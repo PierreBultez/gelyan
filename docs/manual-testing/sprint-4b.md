@@ -117,3 +117,36 @@ Covers PR 2 of Sprint 4 on branch `sprint/4b-storefront-kopang-e2e`, and the who
     rm -f /tmp/gelyan-s4b-owner.cookies && rm -rf .gelyan-e2e && psql 'postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres' -c 'DROP DATABASE IF EXISTS gelyan_e2e' -c 'DROP DATABASE IF EXISTS gelyan_s4b_gate'
     ```
     ✅ Ports `4200`, `8090`, `7700`, `12111` are free; the cookie file, the E2E state and both disposable databases are removed.
+
+## Retest after fix — roadmap poster (21/35) and flaky Stripe concurrency test
+
+- **Roadmap poster**: it saved **every** checkbox in `localStorage` (`gelyan-poster-v1`), so a state saved before Sprint 4 kept `s4-1…s4-5 = false` and hid the boxes checked in the file. It now stores only the boxes changed by hand (`gelyan-poster-v2`) and discards the legacy key.
+- **`t9a_card_declined_concurrent_retries_expire_prior_and_succeed`** (Sprint 4a test, found while rerunning the gate): the two « concurrent » retries only overlapped thanks to a 50 ms mock delay; on a loaded machine the second one could start after the first had finished and then legitimately open attempt 3 (sequential retries, still a single open session), failing `exactly one concurrent retry must win`. The mock now holds the winner inside Stripe session creation until the loser has received `409 payment_attempt_in_progress`, so the overlap is deterministic. No production code changed.
+
+R1. **Run the gate again on a disposable database** (Terminal B):
+   ```bash
+   psql 'postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres' -c 'DROP DATABASE IF EXISTS gelyan_s4b_gate' -c 'CREATE DATABASE gelyan_s4b_gate' && DATABASE_URL="postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_s4b_gate" ./scripts/check-all.sh
+   ```
+   ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Playwright `15 passed`).
+
+R1b. **Repeat the Stripe concurrency suite** (Terminal B, the gate database from R1 still exists):
+   ```bash
+   for i in 1 2 3 4 5; do DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_s4b_gate SQLX_OFFLINE=true cargo test -q -p gelyan-payment-stripe --test stripe_t8_t9_t10 2>&1 | grep 'test result'; done
+   ```
+   ✅ Five times `test result: ok. 10 passed; 0 failed`.
+
+R2. **Check the file defaults** (Terminal B):
+   ```bash
+   grep -c 'data-id="[^"]*" checked' docs/roadmap-poster.html && grep -o 'data-id="s4-[0-9]" checked' docs/roadmap-poster.html
+   ```
+   ✅ `26`, then `s4-1` … `s4-5` all `checked`.
+
+R3. **Open `docs/roadmap-poster.html` in the browser where it showed `21/35`** (browser, without clicking « Réinitialiser »):
+   - ✅ « Avancement : 26/35 (74%) » and the five Sprint 4 tasks are checked and struck through.
+   - Tick any P1 task and reload: ✅ `27/35`, the tick is kept. Click **Réinitialiser**: ✅ back to `26/35`.
+
+R4. **Clean up**:
+   ```bash
+   psql 'postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres' -c 'DROP DATABASE IF EXISTS gelyan_s4b_gate'
+   ```
+   ✅ The disposable gate database is removed.
