@@ -1,0 +1,229 @@
+/*
+ * Kopang — default Gelyan storefront theme ("Granite" direction).
+ * Tailwind CSS v4 design tokens. Source of truth: docs/design/kopang/README.md
+ *
+ * Usage (apps/storefront-angular/src/styles.css):
+ *   @import "tailwindcss";
+ *   @import "../../../docs/design/kopang/kopang-theme.css";   (or a copy under src/styles/)
+ *
+ * Every text/background pair used by components is listed with its WCAG 2.1 ratio
+ * in README.md §2. Never introduce a colour that is not a token here.
+ */
+
+/* ------------------------------------------------------------------ */
+/* Self-hosted fonts (OFL-1.1). Never fonts.googleapis.com / gstatic.  */
+/* Files: apps/storefront-angular/public/fonts/*.woff2 (Latin subset,  */
+/* weight axis clamped: Inter 400–600, Space Grotesk 500–700).         */
+/* ------------------------------------------------------------------ */
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/inter-latin-wght-400-600.woff2") format("woff2");
+  font-weight: 400 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Space Grotesk";
+  src: url("/fonts/space-grotesk-latin-wght-500-700.woff2") format("woff2");
+  font-weight: 500 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Metric-matched fallbacks: limit layout shift (CLS) while the web fonts load.
+   Values computed from the font files against Arial / Liberation Sans. */
+@font-face {
+  font-family: "Inter Fallback";
+  src: local("Arial"), local("Liberation Sans"), local("Helvetica");
+  size-adjust: 106.55%;
+  ascent-override: 90.92%;
+  descent-override: 22.64%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "Space Grotesk Fallback";
+  src: local("Arial Bold"), local("Arial"), local("Liberation Sans"), local("Helvetica");
+  size-adjust: 107.41%;
+  ascent-override: 91.62%;
+  descent-override: 27.19%;
+  line-gap-override: 0%;
+}
+
+@theme {
+  /* Reset Tailwind defaults: only Kopang tokens are allowed. */
+  --color-*: initial;
+  --radius-*: initial;
+  --shadow-*: initial;
+  --font-*: initial;
+
+  /* ---------------------------- Colours ---------------------------- */
+  /* Surfaces */
+  --color-surface: #f7f7f5;          /* paper — page background */
+  --color-surface-raised: #ffffff;   /* cards, fields, dialogs, menus */
+  --color-surface-sunken: #e6e6e2;   /* concrete — image placeholders, disabled, skeleton */
+  --color-surface-inverse: #0e0e0e;  /* ink — footer, demo banner, selected rows */
+
+  /* Text */
+  --color-text: #0e0e0e;             /* 18.00:1 on surface */
+  --color-text-muted: #5a5a5a;       /* 6.43:1 on surface, 5.51:1 on sunken */
+  --color-text-inverse: #f7f7f5;     /* 18.00:1 on inverse */
+  --color-text-inverse-muted: #a9a9a4; /* 8.18:1 on inverse */
+
+  /* Brand / actions (monochrome) */
+  --color-primary: #0e0e0e;
+  --color-primary-hover: #33332f;    /* on-primary 11.83:1 */
+  --color-on-primary: #f7f7f5;
+
+  /* Borders */
+  --color-border: #767676;           /* form controls: 4.23:1 surface, 4.54:1 raised, 3.63:1 sunken */
+  --color-border-strong: #0e0e0e;    /* 2 px structural rules, cards, buttons */
+  --color-border-subtle: #d2d2cc;    /* decoration only — never the sole boundary of a control */
+
+  /* Focus */
+  --color-focus: #0e0e0e;            /* 3 px outline, 3 px offset */
+  --color-focus-inverse: #f7f7f5;    /* on inverse surfaces */
+
+  /* Promotion signal — ONLY when the API returns show_discount_badge = true */
+  --color-sale: #c2410c;             /* text: 4.83:1 surface, 5.18:1 raised. Never on surface-sunken (4.14:1) */
+  --color-on-sale: #ffffff;          /* 5.18:1 on sale */
+
+  /* Feedback states — always with an icon AND a text label */
+  --color-success: #1e6b3a;
+  --color-success-surface: #e3eee5;
+  --color-warning: #8a5300;
+  --color-warning-surface: #f5ead3;
+  --color-error: #b0201c;
+  --color-error-surface: #f8e2df;
+  --color-info: #1f4e8c;
+  --color-info-surface: #e2e9f3;
+
+  --color-scrim: rgb(14 14 14 / 0.64); /* dialog / drawer backdrop */
+
+  /* --------------------------- Typography -------------------------- */
+  --font-display: "Space Grotesk", "Space Grotesk Fallback", ui-sans-serif, system-ui, -apple-system,
+    "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-sans: "Inter", "Inter Fallback", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+
+  /* Weights: Inter 400 / 600 — Space Grotesk 500 / 700. No italic shipped. */
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;   /* Space Grotesk only */
+  --font-weight-semibold: 600; /* Inter only */
+  --font-weight-bold: 700;     /* Space Grotesk only */
+
+  /* Type scale (rem, 16 px root) */
+  --text-xs: 0.75rem;   --text-xs--line-height: 1rem;        /* 12/16 overlines, legal small print */
+  --text-sm: 0.875rem;  --text-sm--line-height: 1.25rem;     /* 14/20 UI, helper text */
+  --text-base: 1rem;    --text-base--line-height: 1.5rem;    /* 16/24 body, inputs (no iOS zoom) */
+  --text-lg: 1.125rem;  --text-lg--line-height: 1.75rem;     /* 18/28 lead */
+  --text-xl: 1.25rem;   --text-xl--line-height: 1.75rem;     /* 20/28 card price, H4 */
+  --text-2xl: 1.5rem;   --text-2xl--line-height: 1.875rem;   /* 24/30 H3 */
+  --text-3xl: 2rem;     --text-3xl--line-height: 2.25rem;    /* 32/36 H2, product price */
+  --text-4xl: 2.5rem;   --text-4xl--line-height: 2.5rem;     /* 40/40 H1 mobile, product title */
+  --text-5xl: 3.5rem;   --text-5xl--line-height: 3.25rem;    /* 56/52 H1 desktop */
+  --text-6xl: 4.5rem;   --text-6xl--line-height: 4rem;       /* 72/64 home hero */
+
+  --tracking-tightest: -0.06em; /* wordmark only */
+  --tracking-tighter: -0.04em;  /* display H1/H2 (uppercase) */
+  --tracking-tight: -0.02em;    /* H3/H4, card titles */
+  --tracking-normal: 0em;
+  --tracking-caps: 0.1em;       /* buttons, labels, tabs (uppercase Inter 600) */
+  --tracking-overline: 0.16em;  /* overlines, section labels */
+
+  /* ----------------------- Spacing & layout ------------------------ */
+  --spacing: 0.25rem;           /* 4 px base: p-4 = 16 px, gap-6 = 24 px … */
+  --container-page: 80rem;      /* 1280 px max content width */
+  --container-prose: 42rem;     /* legal pages, long copy */
+
+  /* Breakpoints (mobile-first; mockups at 375 and 1280) */
+  --breakpoint-sm: 40rem;   /* 640 */
+  --breakpoint-md: 48rem;   /* 768 */
+  --breakpoint-lg: 64rem;   /* 1024 — desktop header, 2-column product page */
+  --breakpoint-xl: 80rem;   /* 1280 */
+
+  /* --------------------------- Shape ------------------------------- */
+  --radius-none: 0;         /* everything: buttons, fields, cards, dialogs */
+  --radius-full: 9999px;    /* radio dot only */
+
+  /* Hard offset shadows, no blur: only for floating layers */
+  --shadow-hard-sm: 4px 4px 0 0 #0e0e0e;  /* listbox, menus, toast */
+  --shadow-hard: 8px 8px 0 0 #0e0e0e;     /* dialog */
+
+  /* --------------------------- Motion ------------------------------ */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --animate-skeleton: kp-skeleton 1.6s linear infinite;
+  --animate-spin: kp-spin 0.8s linear infinite;
+  --animate-toast-in: kp-toast-in 200ms var(--ease-standard) both;
+  --animate-dialog-in: kp-dialog-in 160ms var(--ease-standard) both;
+
+  @keyframes kp-skeleton {
+    0% { background-position: 100% 0; }
+    100% { background-position: -100% 0; }
+  }
+  @keyframes kp-spin {
+    to { transform: rotate(360deg); }
+  }
+  @keyframes kp-toast-in {
+    from { transform: translateY(12px); opacity: 0; }
+  }
+  @keyframes kp-dialog-in {
+    from { transform: translateY(8px); opacity: 0; }
+  }
+}
+
+/* Non-utility design constants */
+:root {
+  --duration-fast: 120ms;   /* hover, colour */
+  --duration-base: 200ms;   /* toast, accordion */
+  --duration-slow: 320ms;   /* drawer */
+  --border-structural: 2px; /* cards, buttons, section rules */
+  --border-hairline: 1px;   /* table rows, list dividers */
+  --focus-ring-width: 3px;
+  --focus-ring-offset: 3px;
+  --target-min: 2.75rem;    /* 44 px minimum touch target */
+  --header-height: 4rem;    /* 64 px mobile, 5rem desktop */
+  --z-header: 30;
+  --z-overlay: 40;
+  --z-dialog: 50;
+  --z-toast: 60;
+}
+
+@layer base {
+  html {
+    background: var(--color-surface);
+    color: var(--color-text);
+    font-family: var(--font-sans);
+    font-synthesis-weight: none;  /* never fake bold */
+    -webkit-text-size-adjust: 100%;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* Prices, quantities, totals, order numbers, tables: always tabular figures. */
+  .price, data, table, output, [data-numeric] {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Emphasis without an italic file: semibold, upright. */
+  em, i, cite { font-style: normal; font-weight: var(--font-weight-semibold); }
+
+  :focus-visible {
+    outline: var(--focus-ring-width) solid var(--color-focus);
+    outline-offset: var(--focus-ring-offset);
+  }
+  .surface-inverse :focus-visible {
+    outline-color: var(--color-focus-inverse);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, ::before, ::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}

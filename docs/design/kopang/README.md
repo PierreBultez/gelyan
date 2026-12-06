@@ -1,0 +1,167 @@
+# Kopang — Storefront Design System ("Granite")
+
+> Default Gelyan storefront theme and demo brand. Direction **Granite** chosen by the owner on 2026-12-05.
+> Visual source: Design canvas *Kopang — Design System Granite* (private artifact, owner's account).
+> This file is the developer handoff and the single source of truth for Sprint 4 and P1 storefront pages.
+
+| File | Purpose |
+|---|---|
+| `kopang-theme.css` | Tailwind CSS v4 `@theme` tokens, `@font-face`, base layer (focus ring, `tabular-nums`, reduced motion) |
+| `kopang-wordmark.svg` / `kopang-wordmark-inverse.svg` | Outlined wordmark (Space Grotesk 700, tracking −0.06 em), ink `#0E0E0E` / paper `#F7F7F5`, viewBox `0 0 336.2 72.8` (ratio 4.618:1) |
+| `kopang-favicon.svg` | Paper "K" on an ink square, 32×32 grid, no radius |
+
+---
+
+## 1. Principles
+
+- **Monochrome first.** Ink, paper, concrete. The only brand colour is the promotion signal `--color-sale`, used **only** when the API returns `show_discount_badge: true`.
+- **Square, ruled, flat.** Radius 0 everywhere, 2 px structural rules, hard offset shadows (no blur) for floating layers only.
+- **Never colour alone.** Every state carries an icon **and** a text label (stock, alerts, errors, selection, disabled).
+- **Server-formatted money.** Prices arrive formatted by the backend (`Money::display()`, French locale, U+202F narrow no-break space). The frontend never formats or rounds money.
+
+## 2. Colour tokens and contrast (WCAG 2.1, computed)
+
+| Token | Hex | Role | Ratios |
+|---|---|---|---|
+| `--color-surface` | `#F7F7F5` | Page background | text 18.00 |
+| `--color-surface-raised` | `#FFFFFF` | Cards, fields, dialogs, menus | text 19.30 |
+| `--color-surface-sunken` | `#E6E6E2` | Image placeholders, disabled, skeleton | text 15.43 · muted 5.51 |
+| `--color-surface-inverse` | `#0E0E0E` | Footer, demo banner, selected rows | text-inverse 18.00 |
+| `--color-text` | `#0E0E0E` | Body text | 18.00 on surface |
+| `--color-text-muted` | `#5A5A5A` | Secondary text | 6.43 surface · 6.90 raised · 5.51 sunken |
+| `--color-text-inverse` | `#F7F7F5` | Text on ink | 18.00 |
+| `--color-text-inverse-muted` | `#A9A9A4` | Secondary text on ink | 8.18 |
+| `--color-primary` / `-hover` | `#0E0E0E` / `#33332F` | Primary action | on-primary 18.00 / 11.83 |
+| `--color-on-primary` | `#F7F7F5` | Label on primary | — |
+| `--color-border` | `#767676` | Form control outlines (UI ≥ 3:1) | 4.23 surface · 4.54 raised · 3.63 sunken |
+| `--color-border-strong` | `#0E0E0E` | 2 px rules, cards, buttons | 18.00 |
+| `--color-border-subtle` | `#D2D2CC` | Decoration only (placeholder grid) | never the sole boundary of a control |
+| `--color-focus` / `-inverse` | `#0E0E0E` / `#F7F7F5` | 3 px outline, 3 px offset | ≥ 15.43 on every light surface / 18.00 on ink |
+| `--color-sale` | `#C2410C` | Omnibus-approved promotion only | text 4.83 surface · 5.18 raised · **forbidden on sunken (4.14)** |
+| `--color-on-sale` | `#FFFFFF` | Label on sale badge | 5.18 |
+| `--color-success` / `-surface` | `#1E6B3A` / `#E3EEE5` | Success | 6.08 surface · 5.48 on its surface · text 16.20 |
+| `--color-warning` / `-surface` | `#8A5300` / `#F5EAD3` | Warning | 5.90 · 5.30 · text 16.17 |
+| `--color-error` / `-surface` | `#B0201C` / `#F8E2DF` | Errors | 6.38 · 5.52 · text 15.57 · outline 6.84 on raised |
+| `--color-info` / `-surface` | `#1F4E8C` / `#E2E9F3` | Information | 7.75 · 6.80 · text 15.80 |
+| `--color-scrim` | `rgb(14 14 14 / .64)` | Dialog / drawer backdrop | — |
+
+Muted text also passes on every state surface (5.56–5.79). Thresholds: 4.5:1 text, 3:1 control boundaries and focus.
+
+## 3. Typography
+
+| Token | Value |
+|---|---|
+| `--font-display` | Space Grotesk → "Space Grotesk Fallback" → system stack. Weights **500, 700**. Headings and the (outlined) wordmark. |
+| `--font-sans` | Inter → "Inter Fallback" → system stack. Weights **400, 600**. Body, UI, forms, prices. |
+| Italic | **Not shipped.** `em`/`i`/`cite` render as Inter 600 upright. |
+| `tabular-nums` | **Yes**: prices, quantities, totals, order numbers, every table (`.price`, `data`, `table`, `output`, `[data-numeric]`). |
+
+Scale (`--text-*`, size/line-height): xs 12/16 · sm 14/20 · base 16/24 · lg 18/28 · xl 20/28 · 2xl 24/30 · 3xl 32/36 · 4xl 40/40 · 5xl 56/52 · 6xl 72/64.
+Headings: H1 `4xl` mobile → `5xl` ≥ 1024 px, Space Grotesk 700 uppercase, tracking −0.04 em; H3 Space Grotesk 500, −0.02 em; card titles Space Grotesk 700 uppercase 15 px mobile / 20 px desktop.
+Tracking tokens: `tightest` −0.06 (wordmark), `tighter` −0.04, `tight` −0.02, `caps` +0.1 (buttons, labels, tabs), `overline` +0.16.
+
+### Font files (to do when integrating, see roadmap Sprint 3 / 4)
+
+The raw Google Fonts download in `apps/storefront-angular/public/fonts/` (~21 MB) must be reduced before it is committed:
+
+```bash
+pip install fonttools brotli
+fonttools varLib.instancer Inter-VariableFont_opsz,wght.ttf wght=400:600 opsz=14:32 -o inter-tmp.ttf
+pyftsubset inter-tmp.ttf --unicodes="U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD" --layout-features="kern,liga,calt,tnum,case,ccmp,locl,mark,mkmk" --flavor=woff2 --output-file=inter-latin-wght-400-600.woff2
+fonttools varLib.instancer SpaceGrotesk-VariableFont_wght.ttf wght=500:700 -o sg-tmp.ttf
+pyftsubset sg-tmp.ttf --unicodes="<same range>" --layout-features="kern,liga,calt,tnum,case,ccmp,locl,mark,mkmk" --flavor=woff2 --output-file=space-grotesk-latin-wght-500-700.woff2
+```
+
+Keep each `OFL.txt`, delete `static/` folders and italic files, preload only Inter (`<link rel="preload" as="font" type="font/woff2" crossorigin>`), record font, version, source and licence in the licensing docs. Never `fonts.googleapis.com` / `fonts.gstatic.com`, never `@fontsource/*`.
+Metric fallbacks (computed against Liberation Sans / Arial): Inter `size-adjust 106.55% · ascent 90.92% · descent 22.64%`; Space Grotesk `107.41% · 91.62% · 27.19%`.
+
+## 4. Layout, shape, motion
+
+- `--spacing: 0.25rem` (4 px grid). Page gutters 16 px (< 1024) / 32 px (≥ 1024). Max content width `--container-page` 1280 px; long copy `--container-prose` 672 px.
+- Breakpoints: sm 640 · md 768 · **lg 1024 (desktop header, 2-column product/cart/checkout, 4-column grids)** · xl 1280. Mockups at 375 and 1280 share the same markup.
+- Product grids: 2 columns < 1024, 4 columns ≥ 1024 (3 next to the search filters). Cards share 2 px borders (no gap).
+- Radius: `--radius-none` everywhere, `--radius-full` for the radio dot and spinner only.
+- Shadows: `--shadow-hard-sm` (listbox, menus, cookie banner), `--shadow-hard` (dialog). Nothing else casts a shadow.
+- Motion: `--ease-standard`, 120 ms hover, 200 ms toast/accordion, 320 ms drawer. `prefers-reduced-motion: reduce` collapses all animations/transitions to 0.01 ms; skeletons become static; loading stays announced by text.
+- Focus: `:focus-visible` → 3 px solid outline, 3 px offset, `--color-focus` (`--color-focus-inverse` inside `.surface-inverse`). Never removed.
+- Touch targets ≥ 44 px (buttons 48 px, purchase actions 56 px, links in nav/footer/breadcrumb 44 px high).
+
+## 5. Component mapping (Angular v22 + Material/CDK v22 + Tailwind v4)
+
+Material components are themed through `mat.*-overrides()` mixins fed with the tokens above (shape 0, ink container, paper label, outline appearance for form fields). Where Material adds nothing for accessibility or SEO, use a standalone component with Tailwind utilities.
+
+| Component | Implementation | States | Accessibility rules |
+|---|---|---|---|
+| Button primary / secondary / tertiary / danger | `mat-flat-button` / `mat-stroked-button` / `mat-button` / stroked + icon | default, hover (`primary-hover`, sunken bg, thicker underline, error tint for danger), focus-visible, disabled (dashed border + explicit label), loading (spinner + action label) | Loading uses `aria-disabled="true"` (stays focusable) and blocks double submit; icon-only buttons need `aria-label`. Error state is not applicable: errors live on fields/alerts. |
+| Text field | `mat-form-field appearance="outline"` + `matInput` | default, hover (ink border), focus, filled, error, disabled (dashed, sunken), loading (suffix spinner + `role="status"` hint) | Visible `<mat-label>` always; `aria-describedby` hint/error; `aria-invalid`; validate on blur and submit, focus first invalid field, error summary `role="alert"`; 16 px font; `autocomplete` on every address field; optional fields marked « (facultatif) ». |
+| Select | `mat-select` (outline) | closed, hover, focus, open (listbox + hard shadow), error, disabled, loading | Material combobox/listbox semantics; selected option bold + check icon, active option sunken. |
+| Checkbox / radio | `mat-checkbox` / `mat-radio-group` | unchecked, checked, focus, indeterminate (filters), error, disabled | 24 px box, 44 px row; checked = ink fill + check; radio = dot. Choice cards (`.kp-choice`): radio + 6 px left rule + ink border. |
+| Quantity selector | standalone `kp-quantity` (`matInput` + 2 `mat-icon-button`) | default, hover, focus, min reached (− disabled), error (« Maximum : 10 par commande. »), loading (« Mise à jour du prix… ») | `inputmode="numeric"`, labelled input, buttons named with product (« Diminuer la quantité de … »); unit price change announced in `role="status"` (300 ms debounce). Out of stock: selector replaced by « Rupture ». |
+| Badge | Tailwind primitive | sale, ink, outline | Sale badge only if `show_discount_badge`; `−X %` comes from the server (floor). Hidden from AT on cards (`aria-hidden`) with an sr-only « Promotion −X %. » before the price. |
+| Stock | Tailwind primitive | « En stock » (check icon), « Rupture » (cross icon, muted) | Never a quantity, never urgency. |
+| Alert / banner | Tailwind primitive | info, success, warning, error, neutral (L221-28) | `role="alert"` for errors, `role="status"` for async success, `role="note"` for static notices; 6 px left rule + icon + bold title. |
+| Product card | standalone `kp-product-card` | default, hover (title underline), focus (inset ring), sale, out of stock, loading (skeleton), missing image (placeholder) | Whole card clickable via the title link's stretched `::after`: one tab stop. Image 4:5 with explicit size, `alt` = product description. |
+| Breadcrumb | `<nav aria-label="Fil d'Ariane"><ol>` | link hover, focus, current (`aria-current="page"`) | Wraps, never truncated; JSON-LD `BreadcrumbList` from the same data. |
+| Pagination | real links `?page=N` (**not** `mat-paginator`) | current (ink), hover, focus, disabled prev/next (dashed) | `<nav aria-label="Pagination">`, `aria-current="page"`, `rel="next"`; SSR-crawlable. Mobile hides page 3 and step labels (sr-only kept). |
+| Tabs | `mat-tab-nav-bar` (routed, account) / `mat-tab-group` (in-page) | selected (6 px rule), hover, focus, disabled (strike-through) | Arrow-key navigation from Material. |
+| Accordion | `cdk-accordion` + Tailwind | closed, hover, focus, open | Content rendered server-side even when collapsed; trigger is a `<button aria-expanded aria-controls>` inside a heading. GPSR block lives here. |
+| Modal | `MatDialog` | open (scrim 64 %, hard shadow) | Focus trapped, initial focus on title, restored on close, Esc closes; bottom sheet below 640 px. |
+| Toast / live status | `MatSnackBar` | success (`politeness: 'polite'`), error (`'assertive'`, stays until action), loading | ≥ 5 s, pauses on hover/focus; never the only carrier of essential information. |
+| Skeleton | Tailwind `animate-skeleton` | loading | Container `aria-busy="true"` + sr-only « Chargement… »; same box size as final content. |
+| Header + instant search | standalone header + `mat-autocomplete` (ARIA 1.2 combobox) | closed, focused, open with suggestions, active option | Suggestions after 2 chars, 200 ms debounce, via the API (never Meilisearch from the browser); match in bold; result count in `role="status"`; Enter without active option → results page; Esc closes then clears. Skip link « Aller au contenu » first in DOM. |
+| Mobile menu | `MatSidenav` (mode `over`) | open/closed | Focus trapped, Esc/backdrop/close button. |
+| Footer | standalone, `surface-inverse` | — | Permanent « Renoncer au contrat ici » link (visible without login); « Prix en euros, TTC, TVA française incluse. » |
+| Demo banner | standalone, `surface-inverse`, `role="note"` | — | On every page incl. 404/503; not dismissible; driven by store "demo mode" config. |
+| Cookie banner | standalone, non-modal, end of DOM | open/dismissed | Information only (strictly necessary cookies, no consent needed); no cookie wall; dismissal stored locally for 6 months. |
+
+## 6. Page rules (Sprint 4)
+
+- **Prices**: TTC + « TTC · TVA 20 % incluse » on the product page, « TTC » on cards; 4-digit prices fit on 2-column mobile cards (`1 299,00 €`).
+- **Unit price**: « soit 129,00 € / l », « / kg », « / paire », « / pièce » under the price when the product has one.
+- **Omnibus**: sale price in `--color-sale`, `−X %` badge, « Prix antérieur (30 j.) : <s>39,90 €</s> ». A fake promotion shows none of these.
+- **Degressive pricing**: table « Quantité / Prix unitaire », current tier row inverted (ink) + text « · votre quantité » + `aria-current`; status « Prix unitaire pour N : … » and « Dès N unités : … »; no struck-through price.
+- **GPSR**: « Sécurité produit » accordion: Fabricant (name, postal address, e-mail/URL), Responsable UE, Consignes.
+- **L221-28**: neutral alert on the product page of personalised items, on the cart line, and in the checkout summary; legal conformity guarantee always mentioned.
+- **Checkout**: one page, 4 numbered fieldsets (Coordonnées, Adresse de livraison + optional B2B « J'achète pour une entreprise » → Raison sociale, SIREN, N° TVA intracommunautaire; Livraison; Paiement: Carte bancaire (Stripe) / Virement bancaire). CGV checkbox (unchecked by default, required) right above the final button « Commande avec obligation de paiement ». Header reduced to logo + « Paiement sécurisé ».
+- **Confirmation (bank transfer)**: amount, beneficiary, IBAN, BIC, reference, each with a « Copier » button (toast « IBAN copié »); warning with reference and cancellation date; tracking steps.
+- **404**: big numeral, search, home link, department links. **503**: static HTML served by the reverse proxy with `Retry-After`, inline CSS and inline SVG logo, no external request.
+- **Images**: WebP q80, explicit `width`/`height`, `srcset`; product 4:5 (1600×2000 page, 1200×1500 card, 240×300 cart), department 1:1 800×800, campaign 3:2 2400×1600, editorial band 21:9 2520×1080. Original or CC0 only, licence recorded per file. Placeholder: concrete + 24 px grid, same ratio.
+
+## 7. Voice and copy (French UI strings)
+
+Customer is addressed with **« vous »**. Short, factual, verb-first buttons, exact figures, no exclamation marks, no emoji, no urgency. Uppercase comes from CSS only (screen readers read sentence case). Typography: U+202F before `€`, `%` and as thousands separator; French quotes « » ; « 5 décembre 2026 » ; « 14 h 00 ».
+
+| Key | Exact copy |
+|---|---|
+| Add to cart | Ajouter au panier · {total} |
+| Add to cart (loading) | Ajout en cours… |
+| Add to cart (no size) | Choisissez une taille |
+| Out of stock button | Épuisé |
+| Stock | En stock · Rupture |
+| Omnibus reference | Prix antérieur (30 j.) : {price} |
+| Tax line | TTC · TVA {rate} % incluse |
+| Degressive status | Prix unitaire pour {n} : {price} · Dès {n} unités : {price} |
+| Legal guarantee | Garantie légale de conformité : 2 ans. |
+| L221-28 | Article personnalisé : pas de droit de rétractation (art. L221-28 du Code de la consommation). La garantie légale de conformité s'applique. |
+| Checkout submit | Commande avec obligation de paiement |
+| CGV | J'ai lu et j'accepte les conditions générales de vente. |
+| CGV error | Acceptez les conditions générales de vente pour commander. |
+| Postal code error | Code postal requis : 5 chiffres. |
+| Quantity max | Maximum : 10 par commande. |
+| Optional marker | (facultatif) |
+| Order confirmed | Commande enregistrée. Un e-mail de suivi vous sera envoyé à l'expédition. |
+| Bank transfer warning | Indiquez la référence {ref} dans le libellé du virement. Sans virement reçu le {date}, la commande sera annulée. |
+| Withdrawal link / button | Renoncer au contrat ici |
+| Withdrawal step 2 | Confirmer la rétractation *(to validate against `docs/specs` before P1)* |
+| Demo banner | Kopang est une marque fictive. Aucune commande n'est expédiée ni débitée. |
+| Cookie banner | Ce site utilise seulement les cookies indispensables à son fonctionnement : panier, connexion, sécurité. Aucun cookie publicitaire ni de mesure d'audience, donc aucun consentement à donner. — J'ai compris |
+| 404 | Page introuvable · Cette page n'existe pas ou a été déplacée. |
+| 503 | La boutique revient vite · Une mise à jour est en cours. Votre panier est conservé. |
+| Skip link | Aller au contenu |
+
+## 8. Open points
+
+- Wordmark and favicon PNG exports (`apple-touch-icon` 180 px, `favicon.ico` 32/16) to generate from the SVGs at integration.
+- Exact `mat.*-overrides()` token names to confirm against Angular Material v22 when theming (`ng generate @angular/material:theme-color` is not used: the palette is monochrome).
+- Withdrawal step-2 wording and the 2-step flow to be specified in `docs/specs/` before P1.
+- INPI / EUIPO clearance of the name "Kopang" before any public release (unchanged).
