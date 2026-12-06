@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO tax_classes (\n                code, name, class_type, vat_category_code, exemption_mention, exemption_reason_code\n            )\n            VALUES ($1, $2, $3, $4, $5, $6)\n            ON CONFLICT (code) DO UPDATE\n            SET name = EXCLUDED.name,\n                vat_category_code = COALESCE(tax_classes.vat_category_code, EXCLUDED.vat_category_code),\n                exemption_mention = COALESCE(tax_classes.exemption_mention, EXCLUDED.exemption_mention),\n                exemption_reason_code = COALESCE(tax_classes.exemption_reason_code, EXCLUDED.exemption_reason_code)\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Bpchar",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f500ae1d25e45b5fd81ec8a14e9cf405c64e6970c4dfbc1044dad88a82a11c55"
+}

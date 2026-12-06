@@ -11,27 +11,27 @@ async fn migrations_create_dedicated_core_table_and_exclude_future_sprint_tables
             .fetch_one(&pool)
             .await
             .expect("should query _sqlx_migrations_core");
-    assert_eq!(applied, 3);
+    assert_eq!(applied, 4);
 
-    let sprint2_and_3_tables = [
+    let sprint2_to_4_tables = [
         "admin_users",
         "sessions",
         "config_values",
         "product_categories",
         "product_media",
+        "webhook_events",
+        "payment_refunds",
     ];
-    for table in sprint2_and_3_tables {
+    for table in sprint2_to_4_tables {
         let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
             .bind(format!("public.{table}"))
             .fetch_one(&pool)
             .await
             .expect("to_regclass query failed");
-        assert!(exists, "Sprint 2/3 table `{table}` must exist");
+        assert!(exists, "Sprint 2-4 table `{table}` must exist");
     }
 
     let forbidden_tables = [
-        "webhook_events",
-        "payment_refunds",
         "invoices",
         "invoice_items",
         "credit_memos",
@@ -48,7 +48,7 @@ async fn migrations_create_dedicated_core_table_and_exclude_future_sprint_tables
             .expect("to_regclass query failed");
         assert!(
             !exists,
-            "table `{table}` must NOT exist in Sprint 0-3 migrations"
+            "P1 table `{table}` must NOT exist in Sprint 0-4 migrations"
         );
     }
 }
@@ -154,7 +154,7 @@ async fn gelyan_app_role_has_least_privilege_and_can_read_migrations_table(pool:
         .fetch_one(&mut *tx)
         .await
         .expect("gelyan_app must be allowed to SELECT from _sqlx_migrations_core");
-    assert_eq!(migration_count, 3);
+    assert_eq!(migration_count, 4);
 
     // 2. gelyan_app CAN insert into append-only price_history...
     let history_id: Uuid = sqlx::query_scalar(
