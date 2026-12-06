@@ -5,9 +5,12 @@
  * Gelyan open-source e-commerce engine REST API (Storefront, Search, Admin Auth, Multi-Scope Config, Hybrid Catalog, Categories, Omnibus Pricing, Media, and Orders).
  * OpenAPI spec version: 0.1.0
  */
+import type { StorefrontBreadcrumbDto } from './storefrontBreadcrumbDto';
 import type { StorefrontProductSummaryDto } from './storefrontProductSummaryDto';
 
 export interface StorefrontCategoryDetailDto {
+  /** Active ancestor categories, root first (the category itself excluded). */
+  breadcrumbs: StorefrontBreadcrumbDto[];
   canonical_path: string;
   /** @nullable */
   description?: string | null;
@@ -17,6 +20,16 @@ export interface StorefrontCategoryDetailDto {
   /** @nullable */
   meta_title?: string | null;
   name: string;
+  /**
+     * 1-based page number (`/resolve?path=…&page=N`).
+     * @minimum 0
+     */
+  page: number;
+  /** @minimum 0 */
+  page_size: number;
+  /** Products of page `page` (at most `page_size`). */
   products: StorefrontProductSummaryDto[];
   slug: string;
+  /** Visible products in the whole category subtree (every page). */
+  total_products: number;
 }

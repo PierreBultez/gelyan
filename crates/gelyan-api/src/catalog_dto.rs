@@ -8,8 +8,8 @@ use gelyan_core::{
     AttributeSetItemView, AttributeSetView, CategoryDetailView, CategoryTreeNode,
     CategoryTreeResponse, OmnibusReferenceView, PriceHistoryView, ProductCategoryLinkView,
     ProductChannelView, ProductInventoryView, ProductMediaView, ProductPriceView,
-    ProductPromotionView, ProductTranslationView, StorefrontCategoryDetail, TaxClassView,
-    UnitPriceDisplay,
+    ProductPromotionView, ProductTranslationView, StorefrontBreadcrumb, StorefrontCategoryDetail,
+    TaxClassView, UnitPriceDisplay,
 };
 use gelyan_ext::{SearchDocument, SearchResults};
 use gelyan_types::{CurrencyCode, Money};
@@ -122,7 +122,32 @@ pub struct StorefrontCategoryDetailDto {
     pub meta_title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meta_description: Option<String>,
+    /// Active ancestor categories, root first (the category itself excluded).
+    pub breadcrumbs: Vec<StorefrontBreadcrumbDto>,
+    /// Products of page `page` (at most `page_size`).
     pub products: Vec<StorefrontProductSummaryDto>,
+    /// Visible products in the whole category subtree (every page).
+    pub total_products: i64,
+    /// 1-based page number (`/resolve?path=…&page=N`).
+    pub page: u32,
+    pub page_size: u32,
+}
+
+/// One ancestor category (breadcrumb trail and JSON-LD `BreadcrumbList`).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StorefrontBreadcrumbDto {
+    pub name: String,
+    /// Canonical category path, without the `/c/` page prefix.
+    pub path: String,
+}
+
+impl From<StorefrontBreadcrumb> for StorefrontBreadcrumbDto {
+    fn from(v: StorefrontBreadcrumb) -> Self {
+        Self {
+            name: v.name,
+            path: v.path,
+        }
+    }
 }
 
 impl From<StorefrontCategoryDetail> for StorefrontCategoryDetailDto {
@@ -135,7 +160,11 @@ impl From<StorefrontCategoryDetail> for StorefrontCategoryDetailDto {
             description: v.description,
             meta_title: v.meta_title,
             meta_description: v.meta_description,
+            breadcrumbs: v.breadcrumbs.into_iter().map(Into::into).collect(),
             products: v.products.into_iter().map(Into::into).collect(),
+            total_products: v.total_products,
+            page: v.page,
+            page_size: v.page_size,
         }
     }
 }

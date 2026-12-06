@@ -7,6 +7,7 @@
  */
 import type { CartItemDtoCustomOptions } from './cartItemDtoCustomOptions';
 import type { Money } from './money';
+import type { OmnibusReferenceDto } from './omnibusReferenceDto';
 
 export interface CartItemDto {
   custom_options: CartItemDtoCustomOptions;
@@ -18,8 +19,12 @@ export interface CartItemDto {
   image_url?: string | null;
   /** `false` if the product was archived or disabled on this channel after being added to the cart. */
   is_available: boolean;
-  /** Art. L221-28 Code de la consommation: no withdrawal right for this item (e.g. personalised). */
+  /**
+     * Art. L221-28 Code de la consommation: no withdrawal right for this item, whatever the ground
+     * (personalised, perishable, sealed hygiene goods…); the ground is `withdrawal_exclusion_reason`.
+     */
   is_withdrawal_excluded: boolean;
+  omnibus?: OmnibusReferenceDto | null;
   product_id: string;
   product_name: string;
   qty: string;

@@ -20,6 +20,7 @@ use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::catalog::{parse_currency, resolve_active_store};
+use crate::pricing::{OmnibusReferenceView, compute_omnibus_reference_for_locale};
 use crate::tax::{
     CalculationLineInput, CalculationShippingInput, CartCalculationInput, CartCalculationOutput,
     ResolvedTaxRate, SellerTaxProfile, TaxBreakdownEntry, calculate_cart_totals,
@@ -53,13 +54,17 @@ pub struct CartItemView {
     pub row_total_excl_tax_display: String,
     pub row_total_incl_tax: Money,
     pub row_total_incl_tax_display: String,
-    /// Art. L221-28 Code de la consommation: no withdrawal right for this item (e.g. personalised).
+    /// Art. L221-28 Code de la consommation: no withdrawal right for this item (any ground of the
+    /// article: personalised, perishable, sealed hygiene goods…). The ground is in `withdrawal_exclusion_reason`.
     pub is_withdrawal_excluded: bool,
     pub withdrawal_exclusion_reason: Option<String>,
     /// `false` for `virtual` / `downloadable` products (no shipping method needed for them).
     pub requires_shipping: bool,
     /// Public URL of the main product image (`/media/...`), if any.
     pub image_url: Option<String>,
+    /// EU Omnibus 30-day reference of the product (same evaluation as the product page), filled for
+    /// available lines by the `*_with_services` entry points; `None` otherwise.
+    pub omnibus: Option<OmnibusReferenceView>,
 }
 
 /// Complete recalculated cart returned on every cart read and mutation.
@@ -78,8 +83,9 @@ pub struct CartView {
     pub is_vat_exempt: bool,
     pub vat_exemption_mention: Option<String>,
     pub has_unavailable_items: bool,
-    /// `true` when at least one available line is a physical good: the storefront must then
-    /// require a shipping method before `place-order` (`422 shipping_method_required`).
+    /// `true` when a shipping method must be selected before `place-order` — exactly the
+    /// `PlaceOrder` rule (`422 shipping_method_required`): at least one available line is a physical
+    /// good AND at least one shipping carrier is enabled for the cart scope.
     pub requires_shipping: bool,
     pub items: Vec<CartItemView>,
     pub subtotal_excl_tax: Money,
@@ -178,6 +184,18 @@ pub async fn get_guest_cart_with_hooks(
 /// Fetch an existing active guest cart, re-quoting selected shipping rates outside any SQL TX
 /// and running registered [`CartHook`]s.
 pub async fn get_guest_cart_with_services(
+    pool: &PgPool,
+    cart_token: Option<&str>,
+    store_code: Option<&str>,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    cart_hooks: &[Arc<dyn CartHook>],
+) -> Result<CartWithToken, GelyanError> {
+    let out =
+        get_guest_cart_inner(pool, cart_token, store_code, shipping_carriers, cart_hooks).await?;
+    finalize_cart_for_storefront(pool, out, shipping_carriers).await
+}
+
+async fn get_guest_cart_inner(
     pool: &PgPool,
     cart_token: Option<&str>,
     store_code: Option<&str>,
@@ -448,7 +466,7 @@ pub async fn update_cart_destination_with_services(
     shipping_carriers: &[Arc<dyn ShippingCarrier>],
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
-    update_cart_destination_inner(
+    let out = update_cart_destination_inner(
         pool,
         cart_token,
         store_code,
@@ -457,7 +475,8 @@ pub async fn update_cart_destination_with_services(
         shipping_carriers,
         cart_hooks,
     )
-    .await
+    .await?;
+    finalize_cart_for_storefront(pool, out, shipping_carriers).await
 }
 
 async fn update_cart_destination_inner(
@@ -650,7 +669,7 @@ pub async fn add_cart_item_with_services(
     shipping_carriers: &[Arc<dyn ShippingCarrier>],
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
-    add_cart_item_inner(
+    let out = add_cart_item_inner(
         pool,
         cart_token,
         store_code,
@@ -660,7 +679,8 @@ pub async fn add_cart_item_with_services(
         shipping_carriers,
         cart_hooks,
     )
-    .await
+    .await?;
+    finalize_cart_for_storefront(pool, out, shipping_carriers).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -828,7 +848,7 @@ pub async fn update_cart_item_with_services(
     shipping_carriers: &[Arc<dyn ShippingCarrier>],
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
-    update_cart_item_inner(
+    let out = update_cart_item_inner(
         pool,
         cart_token,
         item_id,
@@ -836,7 +856,8 @@ pub async fn update_cart_item_with_services(
         shipping_carriers,
         cart_hooks,
     )
-    .await
+    .await?;
+    finalize_cart_for_storefront(pool, out, shipping_carriers).await
 }
 
 async fn update_cart_item_inner(
@@ -897,10 +918,15 @@ async fn update_cart_item_inner(
     .await?;
     tx.commit().await.map_err(db_err)?;
 
-    Ok(CartWithToken {
-        cart_token: Some(cart_token.trim().to_owned()),
-        cart,
-    })
+    finalize_cart_for_storefront(
+        pool,
+        CartWithToken {
+            cart_token: Some(cart_token.trim().to_owned()),
+            cart,
+        },
+        shipping_carriers,
+    )
+    .await
 }
 
 /// Remove a line from a guest cart and return the full recalculated cart.
@@ -931,7 +957,9 @@ pub async fn remove_cart_item_with_services(
     shipping_carriers: &[Arc<dyn ShippingCarrier>],
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
-    remove_cart_item_inner(pool, cart_token, item_id, shipping_carriers, cart_hooks).await
+    let out =
+        remove_cart_item_inner(pool, cart_token, item_id, shipping_carriers, cart_hooks).await?;
+    finalize_cart_for_storefront(pool, out, shipping_carriers).await
 }
 
 async fn remove_cart_item_inner(
@@ -1654,6 +1682,57 @@ pub(crate) fn product_requires_shipping(product_type: &str) -> bool {
     !matches!(product_type, "virtual" | "downloadable")
 }
 
+/// `true` when at least one registered shipping carrier is enabled for the channel / store scope.
+pub(crate) async fn any_shipping_carrier_enabled(
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    channel_id: Uuid,
+    store_id: Uuid,
+) -> Result<bool, GelyanError> {
+    for carrier in shipping_carriers {
+        if carrier.is_enabled_for_scope(channel_id, store_id).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Storefront-facing finishing pass, run OUTSIDE any SQL transaction by every `*_with_services`
+/// entry point:
+/// - `requires_shipping` follows the exact `PlaceOrder` rule (physical goods AND an enabled carrier),
+///   so the storefront never blocks a checkout that the API would accept;
+/// - each available line gets the product's EU Omnibus reference (same evaluation as the product page).
+async fn finalize_cart_for_storefront(
+    pool: &PgPool,
+    mut out: CartWithToken,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+) -> Result<CartWithToken, GelyanError> {
+    let cart = &mut out.cart;
+    if cart.requires_shipping
+        && !any_shipping_carrier_enabled(shipping_carriers, cart.channel_id, cart.store_id).await?
+    {
+        cart.requires_shipping = false;
+    }
+    if cart.items.iter().any(|item| item.is_available) {
+        let locale = sqlx::query_scalar!("SELECT locale FROM stores WHERE id = $1", cart.store_id)
+            .fetch_one(pool)
+            .await
+            .map_err(db_err)?;
+        let eval_ts = OffsetDateTime::now_utc();
+        for item in cart.items.iter_mut().filter(|item| item.is_available) {
+            item.omnibus = compute_omnibus_reference_for_locale(
+                pool,
+                item.product_id,
+                cart.channel_id,
+                cart.currency_code,
+                eval_ts,
+                &locale,
+            )
+            .await?;
+        }
+    }
+    Ok(out)
+}
+
 pub(crate) struct CartItemMeta {
     pub cart_item_id: Uuid,
     pub product_id: Uuid,
@@ -2369,6 +2448,7 @@ pub(crate) async fn recalculate_cart_tx(
                     withdrawal_exclusion_reason: meta.withdrawal_exclusion_reason.clone(),
                     requires_shipping: product_requires_shipping(&meta.product_type),
                     image_url: meta.image_key.as_ref().map(|k| format!("/media/{k}")),
+                    omnibus: None,
                 }
             }
             None => CartItemView {
@@ -2397,6 +2477,7 @@ pub(crate) async fn recalculate_cart_tx(
                 withdrawal_exclusion_reason: meta.withdrawal_exclusion_reason.clone(),
                 requires_shipping: product_requires_shipping(&meta.product_type),
                 image_url: meta.image_key.as_ref().map(|k| format!("/media/{k}")),
+                omnibus: None,
             },
         })
         .collect();

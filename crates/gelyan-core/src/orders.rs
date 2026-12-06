@@ -791,16 +791,12 @@ async fn place_order_inner(
         let policy = payment_provider
             .resolve_expiry_policy(scope_row.channel_id, scope_row.store_id)
             .await?;
-        let mut any_carrier_enabled = false;
-        for carrier in shipping_carriers {
-            if carrier
-                .is_enabled_for_scope(scope_row.channel_id, scope_row.store_id)
-                .await?
-            {
-                any_carrier_enabled = true;
-                break;
-            }
-        }
+        let any_carrier_enabled = crate::cart::any_shipping_carrier_enabled(
+            shipping_carriers,
+            scope_row.channel_id,
+            scope_row.store_id,
+        )
+        .await?;
         (title, exp_secs, policy, any_carrier_enabled)
     } else {
         (

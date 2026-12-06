@@ -15,7 +15,7 @@ use gelyan_core::{
     CreatePaymentAttemptInput, PlaceOrderInput, add_cart_item_with_services,
     create_order_payment_attempt, get_guest_cart_with_services, get_storefront_bootstrap,
     place_order_with_services, quote_cart_shipping_rates, remove_cart_item_with_services,
-    resolve_storefront_path, search_storefront_products, select_cart_shipping_method,
+    resolve_storefront_path_page, search_storefront_products, select_cart_shipping_method,
     update_cart_destination_with_services, update_cart_item_with_services,
 };
 use gelyan_ext::{NoopSearchEngine, SearchEngine};
@@ -30,7 +30,8 @@ use crate::dto::{
     AddCartItemRequestDto, CartResponseDto, CartShippingRatesResponseDto,
     CreatePaymentAttemptRequestDto, PaymentAttemptResponseDto, PlaceOrderRequestDto,
     PlaceOrderResponseDto, ResolveRouteResponseDto, SelectCartShippingRequestDto,
-    StorefrontBootstrapDto, UpdateCartDestinationRequestDto, UpdateCartItemRequestDto,
+    StorefrontBootstrapDto, StorefrontPaymentMethodDto, UpdateCartDestinationRequestDto,
+    UpdateCartItemRequestDto,
 };
 use crate::{ApiError, AppState};
 
@@ -49,6 +50,8 @@ pub struct ResolveQuery {
     pub path: String,
     /// Optional store code override.
     pub store: Option<String>,
+    /// 1-based page of a category listing (`48` products per page); ignored for products.
+    pub page: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -131,7 +134,29 @@ pub async fn get_bootstrap(
     let bootstrap = get_storefront_bootstrap(&state.db, query.store.as_deref())
         .await
         .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/bootstrap"))?;
-    let dto = StorefrontBootstrapDto::from_core(bootstrap, state.demo_mode);
+    let mut payment_methods = Vec::new();
+    for provider in state.registry.payment_providers() {
+        let enabled = provider
+            .is_enabled_for_scope(bootstrap.channel_id, bootstrap.store_id)
+            .await
+            .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/bootstrap"))?;
+        if enabled {
+            let title = provider
+                .resolve_title(bootstrap.channel_id, bootstrap.store_id)
+                .await
+                .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/bootstrap"))?;
+            payment_methods.push(StorefrontPaymentMethodDto {
+                code: provider.code().to_owned(),
+                title,
+            });
+        }
+    }
+    let dto = StorefrontBootstrapDto::from_core(
+        bootstrap,
+        state.demo_mode,
+        payment_methods,
+        state.terms_version.clone(),
+    );
     Ok(public_cacheable_json(dto))
 }
 
@@ -151,9 +176,14 @@ pub async fn resolve_path(
     State(state): State<AppState>,
     Query(query): Query<ResolveQuery>,
 ) -> Result<Response, ApiError> {
-    let resolved = resolve_storefront_path(&state.db, &query.path, query.store.as_deref())
-        .await
-        .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/resolve"))?;
+    let resolved = resolve_storefront_path_page(
+        &state.db,
+        &query.path,
+        query.store.as_deref(),
+        query.page.unwrap_or(1),
+    )
+    .await
+    .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/resolve"))?;
     let dto = ResolveRouteResponseDto::from(resolved);
     Ok(public_cacheable_json(dto))
 }
@@ -470,6 +500,25 @@ pub async fn post_place_order(
     Json(body): Json<PlaceOrderRequestDto>,
 ) -> Result<(StatusCode, Json<PlaceOrderResponseDto>), ApiError> {
     let token = require_cart_token(&headers)?;
+
+    // The accepted CGV must be the published version (`GELYAN_TERMS_VERSION`), when one is set.
+    if let Some(expected) = state.terms_version.as_deref()
+        && body.terms_version.trim() != expected
+    {
+        let mut fields = BTreeMap::new();
+        fields.insert(
+            "terms_version".to_owned(),
+            vec![format!(
+                "the published terms of sale version is '{expected}'"
+            )],
+        );
+        return Err(ApiError::from(GelyanError::Validation {
+            code: "terms_version_mismatch".to_owned(),
+            message: "the accepted terms of sale are not the published version".to_owned(),
+            fields,
+        })
+        .with_instance("/api/store/v1/checkout/place-order"));
+    }
 
     let provider_code = body.payment_provider_code.trim().to_owned();
     let payment_provider = state

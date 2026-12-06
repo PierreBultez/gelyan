@@ -24,7 +24,8 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::catalog_dto::{
-    OmnibusReferenceDto, ProductMediaDto, StorefrontCategoryDetailDto, UnitPriceDisplayDto,
+    OmnibusReferenceDto, ProductMediaDto, StorefrontBreadcrumbDto, StorefrontCategoryDetailDto,
+    UnitPriceDisplayDto,
 };
 
 pub(crate) fn format_rfc3339(ts: OffsetDateTime) -> String {
@@ -99,6 +100,10 @@ pub struct StorefrontBootstrapDto {
     pub store_code: String,
     pub store_name: String,
     pub locale: String,
+    /// Public storefront origin (`stores.base_url`, no trailing slash) for absolute SSR URLs
+    /// (canonical link, JSON-LD), independent of the request host and proxy scheme.
+    #[schema(example = "https://boutique.example.fr")]
+    pub base_url: String,
     pub channel_id: Uuid,
     pub channel_code: String,
     pub currency_code: CurrencyCode,
@@ -111,18 +116,40 @@ pub struct StorefrontBootstrapDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vat_exemption_mention: Option<String>,
     pub demo_mode: bool,
+    /// Payment modules enabled for this channel / store, in registration order: the only methods
+    /// the checkout may offer (`place-order` rejects any other).
+    pub payment_methods: Vec<StorefrontPaymentMethodDto>,
+    /// Version of the published general terms of sale (CGV) the shopper accepts at checkout, sent
+    /// back as `terms_version`. `null` = no published CGV: the storefront must not take orders.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terms_version: Option<String>,
     pub featured_products: Vec<StorefrontProductSummaryDto>,
     pub countries: Vec<StorefrontCountryDto>,
 }
 
+/// Enabled payment module offered at checkout.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StorefrontPaymentMethodDto {
+    /// Module code sent as `payment_provider_code` (`bank_transfer`, `stripe`).
+    pub code: String,
+    /// Merchant-configured title for this scope.
+    pub title: String,
+}
+
 impl StorefrontBootstrapDto {
     #[must_use]
-    pub fn from_core(v: StorefrontBootstrap, demo_mode: bool) -> Self {
+    pub fn from_core(
+        v: StorefrontBootstrap,
+        demo_mode: bool,
+        payment_methods: Vec<StorefrontPaymentMethodDto>,
+        terms_version: Option<String>,
+    ) -> Self {
         Self {
             store_id: v.store_id,
             store_code: v.store_code,
             store_name: v.store_name,
             locale: v.locale,
+            base_url: v.base_url,
             channel_id: v.channel_id,
             channel_code: v.channel_code,
             currency_code: v.currency_code,
@@ -134,6 +161,8 @@ impl StorefrontBootstrapDto {
             is_vat_exempt: v.is_vat_exempt,
             vat_exemption_mention: v.vat_exemption_mention,
             demo_mode,
+            payment_methods,
+            terms_version,
             featured_products: v.featured_products.into_iter().map(Into::into).collect(),
             countries: v.countries.into_iter().map(Into::into).collect(),
         }
@@ -148,6 +177,8 @@ pub struct StorefrontProductDetailDto {
     pub name: String,
     pub slug: String,
     pub path: String,
+    /// Primary category trail, root first (primary category included); empty when uncategorised.
+    pub breadcrumbs: Vec<StorefrontBreadcrumbDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub short_description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -235,6 +266,7 @@ impl From<StorefrontProductDetail> for StorefrontProductDetailDto {
             name: v.name,
             slug: v.slug,
             path: v.path,
+            breadcrumbs: v.breadcrumbs.into_iter().map(Into::into).collect(),
             short_description: v.short_description,
             description: v.description,
             meta_title: v.meta_title,
@@ -397,13 +429,17 @@ pub struct CartItemDto {
     pub row_total_incl_tax: Money,
     #[schema(example = "79,90\u{202F}€")]
     pub row_total_incl_tax_display: String,
-    /// Art. L221-28 Code de la consommation: no withdrawal right for this item (e.g. personalised).
+    /// Art. L221-28 Code de la consommation: no withdrawal right for this item, whatever the ground
+    /// (personalised, perishable, sealed hygiene goods…); the ground is `withdrawal_exclusion_reason`.
     pub is_withdrawal_excluded: bool,
     pub withdrawal_exclusion_reason: Option<String>,
     /// `false` for `virtual` / `downloadable` products.
     pub requires_shipping: bool,
     /// Public URL of the main product image (`/media/...`), if any.
     pub image_url: Option<String>,
+    /// EU Omnibus 30-day reference of the product (available lines only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub omnibus: Option<OmnibusReferenceDto>,
 }
 
 impl From<CartItemView> for CartItemDto {
@@ -434,6 +470,7 @@ impl From<CartItemView> for CartItemDto {
             withdrawal_exclusion_reason: v.withdrawal_exclusion_reason,
             requires_shipping: v.requires_shipping,
             image_url: v.image_url,
+            omnibus: v.omnibus.map(Into::into),
         }
     }
 }
@@ -458,8 +495,9 @@ pub struct CartDto {
     pub vat_exemption_mention: Option<String>,
     /// `true` when at least one cart line is no longer active/enabled and must be removed before checkout.
     pub has_unavailable_items: bool,
-    /// `true` when at least one available line is a physical good: a shipping method must be
-    /// selected (`PATCH /cart/shipping`) before `place-order` (else `422 shipping_method_required`).
+    /// `true` when a shipping method must be selected (`PATCH /cart/shipping`) before `place-order`
+    /// (else `422 shipping_method_required`): at least one available line is a physical good AND
+    /// at least one shipping carrier is enabled — the exact `place-order` rule.
     pub requires_shipping: bool,
     pub items: Vec<CartItemDto>,
     pub subtotal_excl_tax: Money,

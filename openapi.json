@@ -4381,6 +4381,20 @@
                 "null"
               ]
             }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "1-based page of a category listing (`48` products per page); ignored for products.",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -6948,7 +6962,7 @@
           },
           "requires_shipping": {
             "type": "boolean",
-            "description": "`true` when at least one available line is a physical good: a shipping method must be\nselected (`PATCH /cart/shipping`) before `place-order` (else `422 shipping_method_required`)."
+            "description": "`true` when a shipping method must be selected (`PATCH /cart/shipping`) before `place-order`\n(else `422 shipping_method_required`): at least one available line is a physical good AND\nat least one shipping carrier is enabled — the exact `place-order` rule."
           },
           "shipping_carrier_code": {
             "type": [
@@ -7066,7 +7080,18 @@
           },
           "is_withdrawal_excluded": {
             "type": "boolean",
-            "description": "Art. L221-28 Code de la consommation: no withdrawal right for this item (e.g. personalised)."
+            "description": "Art. L221-28 Code de la consommation: no withdrawal right for this item, whatever the ground\n(personalised, perishable, sealed hygiene goods…); the ground is `withdrawal_exclusion_reason`."
+          },
+          "omnibus": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OmnibusReferenceDto",
+                "description": "EU Omnibus 30-day reference of the product (available lines only)."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "product_id": {
             "type": "string",
@@ -8664,6 +8689,7 @@
           "store_code",
           "store_name",
           "locale",
+          "base_url",
           "channel_id",
           "channel_code",
           "currency_code",
@@ -8674,10 +8700,16 @@
           "legal_entity_name",
           "is_vat_exempt",
           "demo_mode",
+          "payment_methods",
           "featured_products",
           "countries"
         ],
         "properties": {
+          "base_url": {
+            "type": "string",
+            "description": "Public storefront origin (`stores.base_url`, no trailing slash) for absolute SSR URLs\n(canonical link, JSON-LD), independent of the request host and proxy scheme.",
+            "example": "https://boutique.example.fr"
+          },
           "channel_code": {
             "type": "string"
           },
@@ -8726,6 +8758,13 @@
           "locale": {
             "type": "string"
           },
+          "payment_methods": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorefrontPaymentMethodDto"
+            },
+            "description": "Payment modules enabled for this channel / store, in registration order: the only methods\nthe checkout may offer (`place-order` rejects any other)."
+          },
           "store_code": {
             "type": "string"
           },
@@ -8736,11 +8775,35 @@
           "store_name": {
             "type": "string"
           },
+          "terms_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Version of the published general terms of sale (CGV) the shopper accepts at checkout, sent\nback as `terms_version`. `null` = no published CGV: the storefront must not take orders."
+          },
           "vat_exemption_mention": {
             "type": [
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "StorefrontBreadcrumbDto": {
+        "type": "object",
+        "description": "One ancestor category (breadcrumb trail and JSON-LD `BreadcrumbList`).",
+        "required": [
+          "name",
+          "path"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "Canonical category path, without the `/c/` page prefix."
           }
         }
       },
@@ -8751,9 +8814,20 @@
           "name",
           "slug",
           "canonical_path",
-          "products"
+          "breadcrumbs",
+          "products",
+          "total_products",
+          "page",
+          "page_size"
         ],
         "properties": {
+          "breadcrumbs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorefrontBreadcrumbDto"
+            },
+            "description": "Active ancestor categories, root first (the category itself excluded)."
+          },
           "canonical_path": {
             "type": "string"
           },
@@ -8782,14 +8856,31 @@
           "name": {
             "type": "string"
           },
+          "page": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1-based page number (`/resolve?path=…&page=N`).",
+            "minimum": 0
+          },
+          "page_size": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
           "products": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/StorefrontProductSummaryDto"
-            }
+            },
+            "description": "Products of page `page` (at most `page_size`)."
           },
           "slug": {
             "type": "string"
+          },
+          "total_products": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Visible products in the whole category subtree (every page)."
           }
         }
       },
@@ -8816,6 +8907,24 @@
           }
         }
       },
+      "StorefrontPaymentMethodDto": {
+        "type": "object",
+        "description": "Enabled payment module offered at checkout.",
+        "required": [
+          "code",
+          "title"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Module code sent as `payment_provider_code` (`bank_transfer`, `stripe`)."
+          },
+          "title": {
+            "type": "string",
+            "description": "Merchant-configured title for this scope."
+          }
+        }
+      },
       "StorefrontProductDetailDto": {
         "type": "object",
         "required": [
@@ -8825,6 +8934,7 @@
           "name",
           "slug",
           "path",
+          "breadcrumbs",
           "price",
           "price_display",
           "tax_included",
@@ -8843,6 +8953,13 @@
           },
           "attributes_i18n": {
             "type": "object"
+          },
+          "breadcrumbs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorefrontBreadcrumbDto"
+            },
+            "description": "Primary category trail, root first (primary category included); empty when uncategorised."
           },
           "description": {
             "type": [

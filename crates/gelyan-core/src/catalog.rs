@@ -32,6 +32,9 @@ pub struct StorefrontBootstrap {
     pub store_code: String,
     pub store_name: String,
     pub locale: String,
+    /// Public origin of the storefront (`stores.base_url`, no trailing slash): absolute URLs in
+    /// SSR output (canonical link, JSON-LD) never depend on the request host or the proxy scheme.
+    pub base_url: String,
     pub channel_id: Uuid,
     pub channel_code: String,
     pub currency_code: CurrencyCode,
@@ -74,6 +77,9 @@ pub struct StorefrontProductDetail {
     pub name: String,
     pub slug: String,
     pub path: String,
+    /// Category trail of the product's primary category (lowest merchandising position), root
+    /// first, the primary category included. Empty when the product is in no active category.
+    pub breadcrumbs: Vec<StorefrontBreadcrumb>,
     pub short_description: Option<String>,
     pub description: Option<String>,
     pub meta_title: Option<String>,
@@ -163,6 +169,17 @@ pub fn effective_tier_prices(
     out
 }
 
+/// One ancestor category of a storefront page (breadcrumb trail, `BreadcrumbList`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorefrontBreadcrumb {
+    pub name: String,
+    /// Canonical category path (without the `/c/` page prefix).
+    pub path: String,
+}
+
+/// Products per category page (`/resolve?path=...&page=N`).
+pub const CATEGORY_PAGE_SIZE: u32 = 48;
+
 /// Storefront category page detail returned when `/resolve?path=...` hits an active category.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StorefrontCategoryDetail {
@@ -173,7 +190,15 @@ pub struct StorefrontCategoryDetail {
     pub description: Option<String>,
     pub meta_title: Option<String>,
     pub meta_description: Option<String>,
+    /// Active ancestor categories, root first (the category itself is not included).
+    pub breadcrumbs: Vec<StorefrontBreadcrumb>,
+    /// Products of this page (at most [`CATEGORY_PAGE_SIZE`]).
     pub products: Vec<StorefrontProductSummary>,
+    /// Number of visible products in the whole category subtree (every page).
+    pub total_products: i64,
+    /// 1-based page number of `products`.
+    pub page: u32,
+    pub page_size: u32,
 }
 
 /// Outcome of resolving a normalized storefront path via `route_aliases`.
@@ -233,6 +258,7 @@ pub(crate) async fn resolve_active_store(
                 s.code AS store_code,
                 s.name AS store_name,
                 s.locale AS locale,
+                s.base_url AS base_url,
                 c.id AS channel_id,
                 c.code AS channel_code,
                 c.base_currency AS currency_code,
@@ -263,6 +289,7 @@ pub(crate) async fn resolve_active_store(
                 s.code AS store_code,
                 s.name AS store_name,
                 s.locale AS locale,
+                s.base_url AS base_url,
                 c.id AS channel_id,
                 c.code AS channel_code,
                 c.base_currency AS currency_code,
@@ -297,6 +324,7 @@ pub(crate) struct ActiveStoreRow {
     pub store_code: String,
     pub store_name: String,
     pub locale: String,
+    pub base_url: String,
     pub channel_id: Uuid,
     pub channel_code: String,
     pub currency_code: String,
@@ -489,6 +517,7 @@ pub async fn get_storefront_bootstrap(
         store_code: store.store_code,
         store_name: store.store_name,
         locale: store.locale,
+        base_url: store.base_url.trim().trim_end_matches('/').to_owned(),
         channel_id: store.channel_id,
         channel_code: store.channel_code,
         currency_code: currency,
@@ -510,6 +539,18 @@ pub async fn resolve_storefront_path(
     raw_path: &str,
     store_code: Option<&str>,
 ) -> Result<ResolvedStorefrontRoute, GelyanError> {
+    resolve_storefront_path_page(pool, raw_path, store_code, 1).await
+}
+
+/// [`resolve_storefront_path`] for page `page` (1-based) of a category listing; ignored for
+/// products and redirects. A category page past the last one is a `404` (no soft empty page).
+pub async fn resolve_storefront_path_page(
+    pool: &PgPool,
+    raw_path: &str,
+    store_code: Option<&str>,
+    page: u32,
+) -> Result<ResolvedStorefrontRoute, GelyanError> {
+    let page = page.max(1);
     let path = normalize_route_path(raw_path);
     if path.is_empty() {
         return Err(GelyanError::NotFound {
@@ -552,8 +593,16 @@ pub async fn resolve_storefront_path(
         let category_id = alias.target_id.ok_or_else(|| GelyanError::NotFound {
             resource: format!("category for route '{path}'"),
         })?;
-        return resolve_storefront_category(pool, &store, currency, minor_units, category_id, path)
-            .await;
+        return resolve_storefront_category(
+            pool,
+            &store,
+            currency,
+            minor_units,
+            category_id,
+            path,
+            page,
+        )
+        .await;
     }
 
     if alias.target_type != "product" {
@@ -768,10 +817,13 @@ pub async fn resolve_storefront_path(
     };
     let in_stock = !manage_stock || allow_backorder || available > Decimal::ZERO;
 
+    let breadcrumbs = load_product_trail(pool, store.store_id, row.id).await?;
+
     Ok(ResolvedStorefrontRoute::Product {
         http_status: 200,
         canonical_path: path.clone(),
         product: Box::new(StorefrontProductDetail {
+            breadcrumbs,
             id: row.id,
             sku: row.sku,
             product_type: row.product_type,
@@ -814,6 +866,7 @@ async fn resolve_storefront_category(
     minor_units: u32,
     category_id: Uuid,
     canonical_path: String,
+    page: u32,
 ) -> Result<ResolvedStorefrontRoute, GelyanError> {
     let cat = sqlx::query!(
         r#"
@@ -849,7 +902,8 @@ async fn resolve_storefront_category(
             inv.reserved_qty AS "reserved_qty?",
             inv.manage_stock AS "manage_stock?",
             inv.allow_backorder AS "allow_backorder?",
-            media.storage_key AS "image_key?"
+            media.storage_key AS "image_key?",
+            COUNT(*) OVER () AS "total_products!"
         FROM products p
         -- One row per product (no DISTINCT ON, which forced an ORDER BY p.id): its display rank is
         -- the lowest merchandising `position` among its links to the category subtree.
@@ -908,16 +962,26 @@ async fn resolve_storefront_category(
         WHERE p.status = 'active'
           AND p.visibility IN ('catalog_search', 'catalog')
         ORDER BY rank.link_position ASC, pt.name ASC, p.id ASC
-        LIMIT 48
+        LIMIT $5 OFFSET $6
         "#,
         store.channel_id,
         store.store_id,
         store.currency_code.trim(),
         cat.ltree_path,
+        i64::from(CATEGORY_PAGE_SIZE),
+        i64::from(page - 1) * i64::from(CATEGORY_PAGE_SIZE),
     )
     .fetch_all(pool)
     .await
     .map_err(db_err)?;
+
+    if product_rows.is_empty() && page > 1 {
+        return Err(GelyanError::NotFound {
+            resource: format!("category '{canonical_path}' page {page}"),
+        });
+    }
+    let total_products = product_rows.first().map_or(0, |row| row.total_products);
+    let breadcrumbs = load_category_trail(pool, store.store_id, &cat.ltree_path, false).await?;
 
     let eval_ts = OffsetDateTime::now_utc();
     let mut products = Vec::with_capacity(product_rows.len());
@@ -981,9 +1045,79 @@ async fn resolve_storefront_category(
             description: cat.description,
             meta_title: cat.meta_title,
             meta_description: cat.meta_description,
+            breadcrumbs,
             products,
+            total_products,
+            page,
+            page_size: CATEGORY_PAGE_SIZE,
         }),
     })
+}
+
+/// Active categories on the ltree path of `ltree_path` that own a canonical route, root first.
+/// `include_self` keeps the category at `ltree_path` itself (product pages).
+async fn load_category_trail(
+    pool: &PgPool,
+    store_id: Uuid,
+    ltree_path: &str,
+    include_self: bool,
+) -> Result<Vec<StorefrontBreadcrumb>, GelyanError> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT DISTINCT ON (nlevel(c.path), c.id) ct.name, ra.path
+        FROM categories c
+        JOIN category_translations ct ON ct.category_id = c.id AND ct.store_id = $1
+        JOIN route_aliases ra
+          ON ra.store_id = $1
+         AND ra.target_type = 'category'
+         AND ra.target_id = c.id
+         AND ra.http_status = 200
+        WHERE c.is_active = TRUE
+          AND c.path @> text2ltree($2)
+          AND ($3 OR c.path <> text2ltree($2))
+        ORDER BY nlevel(c.path) ASC, c.id ASC, ra.created_at DESC
+        "#,
+        store_id,
+        ltree_path,
+        include_self,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    // `DISTINCT ON`: one row per category (its newest canonical alias), root first.
+    Ok(rows
+        .into_iter()
+        .map(|row| StorefrontBreadcrumb {
+            name: row.name,
+            path: row.path,
+        })
+        .collect())
+}
+
+/// Trail of the product's primary category: its lowest-position active category link.
+async fn load_product_trail(
+    pool: &PgPool,
+    store_id: Uuid,
+    product_id: Uuid,
+) -> Result<Vec<StorefrontBreadcrumb>, GelyanError> {
+    let primary = sqlx::query_scalar!(
+        r#"
+        SELECT c.path::text AS "ltree_path!"
+        FROM product_categories pcat
+        JOIN categories c ON c.id = pcat.category_id AND c.is_active = TRUE
+        WHERE pcat.product_id = $1
+        ORDER BY pcat.position ASC, nlevel(c.path) DESC, c.id ASC
+        LIMIT 1
+        "#,
+        product_id,
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+    match primary {
+        Some(ltree_path) => load_category_trail(pool, store_id, &ltree_path, true).await,
+        None => Ok(Vec::new()),
+    }
 }
 
 pub(crate) fn parse_currency(raw: &str) -> Result<CurrencyCode, GelyanError> {
