@@ -61,4 +61,13 @@ npm run build:apps
 echo "==> 12. Running automated SSR hydration smoke test (allowedHosts + HTTP_TRANSFER_CACHE_ORIGIN_MAP)"
 npm run test:ssr-smoke
 
+echo "==> 13. Running Playwright E2E + axe WCAG 2.1 AA (disposable gelyan_e2e DB, Meilisearch CE, local Stripe mock)"
+if [[ "${GELYAN_SKIP_E2E:-}" == "1" ]]; then
+  echo "WARN: GELYAN_SKIP_E2E=1 — Playwright E2E skipped (NOT a full Definition of Done run)." >&2
+else
+  command -v meilisearch >/dev/null 2>&1 || [[ -x "${HOME}/.local/bin/meilisearch" ]] ||
+    { echo "ERROR: Meilisearch CE is required for E2E (docs/development-setup.md §2b)." >&2; exit 1; }
+  npm run test:e2e
+fi
+
 echo "ALL DEFINITION-OF-DONE CHECKS PASSED."

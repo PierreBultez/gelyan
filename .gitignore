@@ -44,3 +44,8 @@ Thumbs.db
 !.vscode/settings.json
 
 # NOTE: AGENTS.md and .mcp.json are shared repository files and MUST NEVER be ignored.
+
+# Playwright E2E (Sprint 4b)
+/.gelyan-e2e/
+/e2e/test-results/
+/e2e/playwright-report/

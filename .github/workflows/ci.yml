@@ -115,3 +115,26 @@ jobs:
 
       - name: Automated SSR hydration smoke test (allowedHosts + HTTP_TRANSFER_CACHE_ORIGIN_MAP)
         run: npm run test:ssr-smoke
+
+      - name: Install native Meilisearch Community Edition v1.59.0 (MIT, never the Enterprise binary)
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL "https://github.com/meilisearch/meilisearch/releases/download/v1.59.0/meilisearch-linux-amd64" \
+            -o "$HOME/.local/bin/meilisearch"
+          chmod +x "$HOME/.local/bin/meilisearch"
+          "$HOME/.local/bin/meilisearch" --version
+
+      - name: Playwright E2E + axe WCAG 2.1 AA (system Google Chrome, disposable gelyan_e2e DB, local Stripe mock)
+        run: |
+          google-chrome --version
+          npm run test:e2e
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            e2e/playwright-report
+            e2e/test-results
+          retention-days: 7
