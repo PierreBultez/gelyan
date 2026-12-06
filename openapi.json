@@ -2109,7 +2109,7 @@
             }
           },
           "403": {
-            "description": "Missing X-Gelyan-Client anti-CSRF header",
+            "description": "Missing X-Gelyan-Client anti-CSRF header, or role not allowed to record payment refunds",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2129,7 +2129,7 @@
             }
           },
           "409": {
-            "description": "Order is not canceled",
+            "description": "Order is not canceled, or this bank reference is already recorded",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2358,7 +2358,7 @@
         },
         "responses": {
           "200": {
-            "description": "Refund marked succeeded",
+            "description": "Refund marked succeeded (idempotent)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2378,7 +2378,7 @@
             }
           },
           "403": {
-            "description": "Missing X-Gelyan-Client anti-CSRF header",
+            "description": "Missing X-Gelyan-Client anti-CSRF header, or role not allowed to settle payment refunds",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5157,15 +5157,23 @@
           "contract_snapshot",
           "tax_breakdown_snapshot",
           "subtotal_excl_tax",
+          "subtotal_excl_tax_display",
           "subtotal_incl_tax",
+          "subtotal_incl_tax_display",
           "discount_amount",
+          "discount_amount_display",
           "shipping_excl_tax",
+          "shipping_excl_tax_display",
           "shipping_incl_tax",
+          "shipping_incl_tax_display",
           "tax_amount",
+          "tax_amount_display",
           "grand_total",
           "grand_total_display",
           "total_paid",
+          "total_paid_display",
           "total_refunded",
+          "total_refunded_display",
           "has_payment_anomaly",
           "items",
           "payments",
@@ -5217,6 +5225,10 @@
           },
           "discount_amount": {
             "$ref": "#/components/schemas/Money"
+          },
+          "discount_amount_display": {
+            "type": "string",
+            "example": "79,90 €"
           },
           "expires_at": {
             "type": [
@@ -5306,8 +5318,16 @@
           "shipping_excl_tax": {
             "$ref": "#/components/schemas/Money"
           },
+          "shipping_excl_tax_display": {
+            "type": "string",
+            "example": "79,90 €"
+          },
           "shipping_incl_tax": {
             "$ref": "#/components/schemas/Money"
+          },
+          "shipping_incl_tax_display": {
+            "type": "string",
+            "example": "79,90 €"
           },
           "shipping_method_code": {
             "type": [
@@ -5318,11 +5338,23 @@
           "subtotal_excl_tax": {
             "$ref": "#/components/schemas/Money"
           },
+          "subtotal_excl_tax_display": {
+            "type": "string",
+            "example": "79,90 €"
+          },
           "subtotal_incl_tax": {
             "$ref": "#/components/schemas/Money"
           },
+          "subtotal_incl_tax_display": {
+            "type": "string",
+            "example": "79,90 €"
+          },
           "tax_amount": {
             "$ref": "#/components/schemas/Money"
+          },
+          "tax_amount_display": {
+            "type": "string",
+            "example": "79,90 €"
           },
           "tax_breakdown_snapshot": {
             "type": "array",
@@ -5340,8 +5372,16 @@
           "total_paid": {
             "$ref": "#/components/schemas/Money"
           },
+          "total_paid_display": {
+            "type": "string",
+            "example": "79,90 €"
+          },
           "total_refunded": {
             "$ref": "#/components/schemas/Money"
+          },
+          "total_refunded_display": {
+            "type": "string",
+            "example": "79,90 €"
           },
           "updated_at": {
             "type": "string",
@@ -5363,11 +5403,13 @@
           "qty_canceled",
           "unit_price_excl_tax",
           "unit_price_incl_tax",
+          "unit_price_incl_tax_display",
           "tax_rate_percent",
           "row_discount_amount",
           "row_tax_amount",
           "row_total_excl_tax",
-          "row_total_incl_tax"
+          "row_total_incl_tax",
+          "row_total_incl_tax_display"
         ],
         "properties": {
           "id": {
@@ -5414,6 +5456,10 @@
           "row_total_incl_tax": {
             "$ref": "#/components/schemas/Money"
           },
+          "row_total_incl_tax_display": {
+            "type": "string",
+            "example": "79,90 €"
+          },
           "sku": {
             "type": "string"
           },
@@ -5425,6 +5471,10 @@
           },
           "unit_price_incl_tax": {
             "$ref": "#/components/schemas/Money"
+          },
+          "unit_price_incl_tax_display": {
+            "type": "string",
+            "example": "79,90 €"
           }
         }
       },
@@ -5457,6 +5507,7 @@
           "currency_code",
           "amount_authorized",
           "amount_captured",
+          "amount_captured_display",
           "amount_refunded",
           "status",
           "created_at"
@@ -5467,6 +5518,10 @@
           },
           "amount_captured": {
             "$ref": "#/components/schemas/Money"
+          },
+          "amount_captured_display": {
+            "type": "string",
+            "example": "79,90 €"
           },
           "amount_refunded": {
             "$ref": "#/components/schemas/Money"
@@ -5559,6 +5614,7 @@
           "grand_total",
           "grand_total_display",
           "total_paid",
+          "total_paid_display",
           "has_payment_anomaly",
           "created_at"
         ],
@@ -5618,6 +5674,10 @@
           },
           "total_paid": {
             "$ref": "#/components/schemas/Money"
+          },
+          "total_paid_display": {
+            "type": "string",
+            "example": "79,90 €"
           }
         }
       },
@@ -8275,14 +8335,13 @@
       "RecordLateWireRefundRequestDto": {
         "type": "object",
         "required": [
-          "received_amount"
+          "received_amount",
+          "bank_reference"
         ],
         "properties": {
           "bank_reference": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string",
+            "description": "Mandatory bank statement reference of the late wire (idempotency key per order, `C4`)."
           },
           "comment": {
             "type": [

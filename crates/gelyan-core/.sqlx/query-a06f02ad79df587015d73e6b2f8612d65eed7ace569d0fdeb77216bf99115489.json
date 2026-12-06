@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT COUNT(*)::bigint AS \"count!\"\n            FROM tax_rules\n            WHERE id <> $1\n              AND product_tax_class_id = $2\n              AND customer_tax_class_id = $3\n              AND country_code = $4\n              AND valid_period @> now()\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Bpchar"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "a06f02ad79df587015d73e6b2f8612d65eed7ace569d0fdeb77216bf99115489"
+}

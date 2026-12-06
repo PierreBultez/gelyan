@@ -787,6 +787,8 @@ pub struct AdminOrderSummaryDto {
     #[schema(example = "79,90\u{202F}€")]
     pub grand_total_display: String,
     pub total_paid: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub total_paid_display: String,
     /// `true` when at least one `payment_refunds` anomaly/refund record exists for this order.
     pub has_payment_anomaly: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -811,6 +813,7 @@ impl From<AdminOrderSummary> for AdminOrderSummaryDto {
             grand_total: v.grand_total,
             grand_total_display: v.grand_total_display,
             total_paid: v.total_paid,
+            total_paid_display: v.total_paid_display,
             has_payment_anomaly: v.has_payment_anomaly,
             expires_at: v.expires_at.map(format_rfc3339),
             created_at: format_rfc3339(v.created_at),
@@ -839,11 +842,15 @@ pub struct AdminOrderItemDto {
     pub qty_canceled: String,
     pub unit_price_excl_tax: Money,
     pub unit_price_incl_tax: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub unit_price_incl_tax_display: String,
     pub tax_rate_percent: String,
     pub row_discount_amount: Money,
     pub row_tax_amount: Money,
     pub row_total_excl_tax: Money,
     pub row_total_incl_tax: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub row_total_incl_tax_display: String,
 }
 
 impl From<AdminOrderItemView> for AdminOrderItemDto {
@@ -861,11 +868,13 @@ impl From<AdminOrderItemView> for AdminOrderItemDto {
             qty_canceled: v.qty_canceled,
             unit_price_excl_tax: v.unit_price_excl_tax,
             unit_price_incl_tax: v.unit_price_incl_tax,
+            unit_price_incl_tax_display: v.unit_price_incl_tax_display,
             tax_rate_percent: v.tax_rate_percent,
             row_discount_amount: v.row_discount_amount,
             row_tax_amount: v.row_tax_amount,
             row_total_excl_tax: v.row_total_excl_tax,
             row_total_incl_tax: v.row_total_incl_tax,
+            row_total_incl_tax_display: v.row_total_incl_tax_display,
         }
     }
 }
@@ -881,6 +890,8 @@ pub struct AdminOrderPaymentDto {
     pub currency_code: CurrencyCode,
     pub amount_authorized: Money,
     pub amount_captured: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub amount_captured_display: String,
     pub amount_refunded: Money,
     pub status: OrderPaymentStatus,
     #[schema(format = DateTime)]
@@ -898,6 +909,7 @@ impl From<AdminOrderPaymentView> for AdminOrderPaymentDto {
             currency_code: v.currency_code,
             amount_authorized: v.amount_authorized,
             amount_captured: v.amount_captured,
+            amount_captured_display: v.amount_captured_display,
             amount_refunded: v.amount_refunded,
             status: v.status,
             created_at: format_rfc3339(v.created_at),
@@ -1016,16 +1028,32 @@ pub struct AdminOrderDetailDto {
     pub contract_snapshot: serde_json::Value,
     pub tax_breakdown_snapshot: Vec<TaxBreakdownEntryDto>,
     pub subtotal_excl_tax: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub subtotal_excl_tax_display: String,
     pub subtotal_incl_tax: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub subtotal_incl_tax_display: String,
     pub discount_amount: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub discount_amount_display: String,
     pub shipping_excl_tax: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub shipping_excl_tax_display: String,
     pub shipping_incl_tax: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub shipping_incl_tax_display: String,
     pub tax_amount: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub tax_amount_display: String,
     pub grand_total: Money,
     #[schema(example = "79,90\u{202F}€")]
     pub grand_total_display: String,
     pub total_paid: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub total_paid_display: String,
     pub total_refunded: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub total_refunded_display: String,
     pub has_payment_anomaly: bool,
     #[serde(default)]
     #[schema(value_type = Object)]
@@ -1072,15 +1100,23 @@ impl From<AdminOrderDetail> for AdminOrderDetailDto {
                 .map(Into::into)
                 .collect(),
             subtotal_excl_tax: v.subtotal_excl_tax,
+            subtotal_excl_tax_display: v.subtotal_excl_tax_display,
             subtotal_incl_tax: v.subtotal_incl_tax,
+            subtotal_incl_tax_display: v.subtotal_incl_tax_display,
             discount_amount: v.discount_amount,
+            discount_amount_display: v.discount_amount_display,
             shipping_excl_tax: v.shipping_excl_tax,
+            shipping_excl_tax_display: v.shipping_excl_tax_display,
             shipping_incl_tax: v.shipping_incl_tax,
+            shipping_incl_tax_display: v.shipping_incl_tax_display,
             tax_amount: v.tax_amount,
+            tax_amount_display: v.tax_amount_display,
             grand_total: v.grand_total,
             grand_total_display: v.grand_total_display,
             total_paid: v.total_paid,
+            total_paid_display: v.total_paid_display,
             total_refunded: v.total_refunded,
+            total_refunded_display: v.total_refunded_display,
             has_payment_anomaly: v.has_payment_anomaly,
             extension_data: v.extension_data,
             items: v.items.into_iter().map(Into::into).collect(),
@@ -1139,8 +1175,8 @@ pub struct AddOrderCommentRequestDto {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct RecordLateWireRefundRequestDto {
     pub received_amount: Money,
-    #[serde(default)]
-    pub bank_reference: Option<String>,
+    /// Mandatory bank statement reference of the late wire (idempotency key per order, `C4`).
+    pub bank_reference: String,
     #[serde(default)]
     pub comment: Option<String>,
 }

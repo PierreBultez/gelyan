@@ -414,7 +414,65 @@ pub async fn update_cart_destination_with_hooks(
     postcode: Option<&str>,
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
+    update_cart_destination_inner(
+        pool,
+        cart_token,
+        store_code,
+        country_code,
+        postcode,
+        &[],
+        cart_hooks,
+    )
+    .await
+}
+
+/// Persist the customer's chosen shipping destination and refresh any selected shipping rate
+/// strictly outside SQL transactions before committing in ONE atomic transaction (`m10`).
+pub async fn update_cart_destination_with_services(
+    pool: &PgPool,
+    cart_token: Option<&str>,
+    store_code: Option<&str>,
+    country_code: &str,
+    postcode: Option<&str>,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    cart_hooks: &[Arc<dyn CartHook>],
+) -> Result<CartWithToken, GelyanError> {
+    update_cart_destination_inner(
+        pool,
+        cart_token,
+        store_code,
+        country_code,
+        postcode,
+        shipping_carriers,
+        cart_hooks,
+    )
+    .await
+}
+
+async fn update_cart_destination_inner(
+    pool: &PgPool,
+    cart_token: Option<&str>,
+    store_code: Option<&str>,
+    country_code: &str,
+    postcode: Option<&str>,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    cart_hooks: &[Arc<dyn CartHook>],
+) -> Result<CartWithToken, GelyanError> {
     let (token, cart_id) = resolve_or_create_active_cart(pool, cart_token, store_code).await?;
+
+    // Resolve updated shipping quote strictly OUTSIDE the mutation TX so we never commit
+    // an intermediate `shipping = 0` state between two transactions.
+    let shipping_res = resolve_selected_shipping_projected_outside_tx(
+        pool,
+        &token,
+        CartShippingProjection::Destination {
+            country_code,
+            postcode,
+        },
+        None,
+        shipping_carriers,
+    )
+    .await?;
 
     let mut tx = pool.begin().await.map_err(db_err)?;
 
@@ -475,7 +533,7 @@ pub async fn update_cart_destination_with_hooks(
         normalized_postcode.as_deref(),
         false,
         false,
-        &ShippingResolution::Unchanged,
+        &shipping_res,
         cart_hooks,
     )
     .await?;
@@ -485,35 +543,6 @@ pub async fn update_cart_destination_with_hooks(
         cart_token: Some(token),
         cart,
     })
-}
-
-/// Persist the customer's chosen shipping destination and refresh any selected shipping rate
-/// outside SQL transactions before final recalculation.
-pub async fn update_cart_destination_with_services(
-    pool: &PgPool,
-    cart_token: Option<&str>,
-    store_code: Option<&str>,
-    country_code: &str,
-    postcode: Option<&str>,
-    shipping_carriers: &[Arc<dyn ShippingCarrier>],
-    cart_hooks: &[Arc<dyn CartHook>],
-) -> Result<CartWithToken, GelyanError> {
-    let updated = update_cart_destination_with_hooks(
-        pool,
-        cart_token,
-        store_code,
-        country_code,
-        postcode,
-        cart_hooks,
-    )
-    .await?;
-    if shipping_carriers.is_empty() || updated.cart.shipping_carrier_code.is_none() {
-        return Ok(updated);
-    }
-    let Some(token) = updated.cart_token.as_deref() else {
-        return Ok(updated);
-    };
-    get_guest_cart_with_services(pool, Some(token), store_code, shipping_carriers, cart_hooks).await
 }
 
 async fn resolve_or_create_active_cart(
@@ -584,6 +613,56 @@ pub async fn add_cart_item_with_hooks(
     custom_options: serde_json::Value,
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
+    add_cart_item_inner(
+        pool,
+        cart_token,
+        store_code,
+        product_id,
+        qty,
+        custom_options,
+        &[],
+        cart_hooks,
+    )
+    .await
+}
+
+/// Add a product line and refresh any previously selected shipping rate strictly outside SQL
+/// transactions before committing in ONE atomic transaction (`m10`).
+#[allow(clippy::too_many_arguments)]
+pub async fn add_cart_item_with_services(
+    pool: &PgPool,
+    cart_token: Option<&str>,
+    store_code: Option<&str>,
+    product_id: Uuid,
+    qty: Decimal,
+    custom_options: serde_json::Value,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    cart_hooks: &[Arc<dyn CartHook>],
+) -> Result<CartWithToken, GelyanError> {
+    add_cart_item_inner(
+        pool,
+        cart_token,
+        store_code,
+        product_id,
+        qty,
+        custom_options,
+        shipping_carriers,
+        cart_hooks,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn add_cart_item_inner(
+    pool: &PgPool,
+    cart_token: Option<&str>,
+    store_code: Option<&str>,
+    product_id: Uuid,
+    qty: Decimal,
+    custom_options: serde_json::Value,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    cart_hooks: &[Arc<dyn CartHook>],
+) -> Result<CartWithToken, GelyanError> {
     validate_positive_qty(qty)?;
     if !custom_options.is_object() {
         let mut fields = BTreeMap::new();
@@ -599,6 +678,19 @@ pub async fn add_cart_item_with_hooks(
     }
 
     let (token, cart_id) = resolve_or_create_active_cart(pool, cart_token, store_code).await?;
+
+    let shipping_res = resolve_selected_shipping_projected_outside_tx(
+        pool,
+        &token,
+        CartShippingProjection::AddItem {
+            product_id,
+            qty,
+            custom_options: &custom_options,
+        },
+        None,
+        shipping_carriers,
+    )
+    .await?;
 
     let mut tx = pool.begin().await.map_err(db_err)?;
 
@@ -682,7 +774,7 @@ pub async fn add_cart_item_with_hooks(
         None,
         false,
         false,
-        &ShippingResolution::Unchanged,
+        &shipping_res,
         cart_hooks,
     )
     .await?;
@@ -692,37 +784,6 @@ pub async fn add_cart_item_with_hooks(
         cart_token: Some(token),
         cart,
     })
-}
-
-/// Add a product line and refresh any previously selected shipping rate outside SQL transactions.
-#[allow(clippy::too_many_arguments)]
-pub async fn add_cart_item_with_services(
-    pool: &PgPool,
-    cart_token: Option<&str>,
-    store_code: Option<&str>,
-    product_id: Uuid,
-    qty: Decimal,
-    custom_options: serde_json::Value,
-    shipping_carriers: &[Arc<dyn ShippingCarrier>],
-    cart_hooks: &[Arc<dyn CartHook>],
-) -> Result<CartWithToken, GelyanError> {
-    let added = add_cart_item_with_hooks(
-        pool,
-        cart_token,
-        store_code,
-        product_id,
-        qty,
-        custom_options,
-        cart_hooks,
-    )
-    .await?;
-    if shipping_carriers.is_empty() || added.cart.shipping_carrier_code.is_none() {
-        return Ok(added);
-    }
-    let Some(token) = added.cart_token.as_deref() else {
-        return Ok(added);
-    };
-    get_guest_cart_with_services(pool, Some(token), store_code, shipping_carriers, cart_hooks).await
 }
 
 /// Update the quantity of an existing cart line and return the full recalculated cart.
@@ -743,7 +804,48 @@ pub async fn update_cart_item_with_hooks(
     qty: Decimal,
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
+    update_cart_item_inner(pool, cart_token, item_id, qty, &[], cart_hooks).await
+}
+
+/// Update cart line quantity and refresh any selected shipping rate strictly outside SQL
+/// transactions before committing in ONE atomic transaction (`m10`).
+pub async fn update_cart_item_with_services(
+    pool: &PgPool,
+    cart_token: &str,
+    item_id: Uuid,
+    qty: Decimal,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    cart_hooks: &[Arc<dyn CartHook>],
+) -> Result<CartWithToken, GelyanError> {
+    update_cart_item_inner(
+        pool,
+        cart_token,
+        item_id,
+        qty,
+        shipping_carriers,
+        cart_hooks,
+    )
+    .await
+}
+
+async fn update_cart_item_inner(
+    pool: &PgPool,
+    cart_token: &str,
+    item_id: Uuid,
+    qty: Decimal,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    cart_hooks: &[Arc<dyn CartHook>],
+) -> Result<CartWithToken, GelyanError> {
     validate_positive_qty(qty)?;
+    let shipping_res = resolve_selected_shipping_projected_outside_tx(
+        pool,
+        cart_token,
+        CartShippingProjection::UpdateItem { item_id, qty },
+        None,
+        shipping_carriers,
+    )
+    .await?;
+
     let token_hash = hash_opaque_token(cart_token.trim());
 
     let mut tx = pool.begin().await.map_err(db_err)?;
@@ -778,7 +880,7 @@ pub async fn update_cart_item_with_hooks(
         None,
         false,
         false,
-        &ShippingResolution::Unchanged,
+        &shipping_res,
         cart_hooks,
     )
     .await?;
@@ -788,22 +890,6 @@ pub async fn update_cart_item_with_hooks(
         cart_token: Some(cart_token.trim().to_owned()),
         cart,
     })
-}
-
-/// Update cart line quantity and refresh any selected shipping rate outside SQL transactions.
-pub async fn update_cart_item_with_services(
-    pool: &PgPool,
-    cart_token: &str,
-    item_id: Uuid,
-    qty: Decimal,
-    shipping_carriers: &[Arc<dyn ShippingCarrier>],
-    cart_hooks: &[Arc<dyn CartHook>],
-) -> Result<CartWithToken, GelyanError> {
-    let updated = update_cart_item_with_hooks(pool, cart_token, item_id, qty, cart_hooks).await?;
-    if shipping_carriers.is_empty() || updated.cart.shipping_carrier_code.is_none() {
-        return Ok(updated);
-    }
-    get_guest_cart_with_services(pool, Some(cart_token), None, shipping_carriers, cart_hooks).await
 }
 
 /// Remove a line from a guest cart and return the full recalculated cart.
@@ -822,6 +908,37 @@ pub async fn remove_cart_item_with_hooks(
     item_id: Uuid,
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
+    remove_cart_item_inner(pool, cart_token, item_id, &[], cart_hooks).await
+}
+
+/// Remove a cart item and refresh any selected shipping rate strictly outside SQL
+/// transactions before committing in ONE atomic transaction (`m10`).
+pub async fn remove_cart_item_with_services(
+    pool: &PgPool,
+    cart_token: &str,
+    item_id: Uuid,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    cart_hooks: &[Arc<dyn CartHook>],
+) -> Result<CartWithToken, GelyanError> {
+    remove_cart_item_inner(pool, cart_token, item_id, shipping_carriers, cart_hooks).await
+}
+
+async fn remove_cart_item_inner(
+    pool: &PgPool,
+    cart_token: &str,
+    item_id: Uuid,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    cart_hooks: &[Arc<dyn CartHook>],
+) -> Result<CartWithToken, GelyanError> {
+    let shipping_res = resolve_selected_shipping_projected_outside_tx(
+        pool,
+        cart_token,
+        CartShippingProjection::RemoveItem { item_id },
+        None,
+        shipping_carriers,
+    )
+    .await?;
+
     let token_hash = hash_opaque_token(cart_token.trim());
 
     let mut tx = pool.begin().await.map_err(db_err)?;
@@ -854,7 +971,7 @@ pub async fn remove_cart_item_with_hooks(
         None,
         false,
         false,
-        &ShippingResolution::Unchanged,
+        &shipping_res,
         cart_hooks,
     )
     .await?;
@@ -864,21 +981,6 @@ pub async fn remove_cart_item_with_hooks(
         cart_token: Some(cart_token.trim().to_owned()),
         cart,
     })
-}
-
-/// Remove a cart item and refresh any selected shipping rate outside SQL transactions.
-pub async fn remove_cart_item_with_services(
-    pool: &PgPool,
-    cart_token: &str,
-    item_id: Uuid,
-    shipping_carriers: &[Arc<dyn ShippingCarrier>],
-    cart_hooks: &[Arc<dyn CartHook>],
-) -> Result<CartWithToken, GelyanError> {
-    let updated = remove_cart_item_with_hooks(pool, cart_token, item_id, cart_hooks).await?;
-    if shipping_carriers.is_empty() || updated.cart.shipping_carrier_code.is_none() {
-        return Ok(updated);
-    }
-    get_guest_cart_with_services(pool, Some(cart_token), None, shipping_carriers, cart_hooks).await
 }
 
 /// Quote all eligible shipping methods across registered [`ShippingCarrier`]s for an active cart.
@@ -983,11 +1085,53 @@ pub async fn select_cart_shipping_method(
     })
 }
 
+#[derive(Debug, Clone)]
+enum CartShippingProjection<'a> {
+    Current {
+        dest_country_override: Option<&'a str>,
+        dest_postcode_override: Option<&'a str>,
+    },
+    Destination {
+        country_code: &'a str,
+        postcode: Option<&'a str>,
+    },
+    AddItem {
+        product_id: Uuid,
+        qty: Decimal,
+        custom_options: &'a serde_json::Value,
+    },
+    UpdateItem {
+        item_id: Uuid,
+        qty: Decimal,
+    },
+    RemoveItem {
+        item_id: Uuid,
+    },
+}
+
 async fn quote_raw_shipping_rates_outside_tx(
     pool: &PgPool,
     cart_token: &str,
     dest_country_override: Option<&str>,
     dest_postcode_override: Option<&str>,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+) -> Result<(String, u32, Vec<ShippingRateQuote>), GelyanError> {
+    quote_raw_shipping_rates_projected_outside_tx(
+        pool,
+        cart_token,
+        CartShippingProjection::Current {
+            dest_country_override,
+            dest_postcode_override,
+        },
+        shipping_carriers,
+    )
+    .await
+}
+
+async fn quote_raw_shipping_rates_projected_outside_tx(
+    pool: &PgPool,
+    cart_token: &str,
+    projection: CartShippingProjection<'_>,
     shipping_carriers: &[Arc<dyn ShippingCarrier>],
 ) -> Result<(String, u32, Vec<ShippingRateQuote>), GelyanError> {
     let token_hash = hash_opaque_token(cart_token.trim());
@@ -1001,8 +1145,6 @@ async fn quote_raw_shipping_rates_outside_tx(
             ca.expires_at,
             ca.currency_code,
             ca.shipping_address,
-            ca.subtotal_excl_tax,
-            ca.subtotal_incl_tax,
             s.locale AS store_locale,
             ch.default_country,
             ch.default_tax_included,
@@ -1028,6 +1170,20 @@ async fn quote_raw_shipping_rates_outside_tx(
             message: "cart is expired or inactive".to_owned(),
         });
     }
+
+    let (dest_country_override, dest_postcode_override) = match &projection {
+        CartShippingProjection::Current {
+            dest_country_override,
+            dest_postcode_override,
+        } => (*dest_country_override, *dest_postcode_override),
+        CartShippingProjection::Destination {
+            country_code,
+            postcode,
+        } => (Some(*country_code), *postcode),
+        CartShippingProjection::AddItem { .. }
+        | CartShippingProjection::UpdateItem { .. }
+        | CartShippingProjection::RemoveItem { .. } => (None, None),
+    };
 
     let saved_country = header
         .shipping_address
@@ -1056,20 +1212,44 @@ async fn quote_raw_shipping_rates_outside_tx(
         .or(saved_postcode)
         .map(str::to_owned);
 
-    let dest_eu_member: bool = sqlx::query_scalar!(
-        "SELECT eu_member FROM countries WHERE code = $1 AND is_active = TRUE",
+    let country_flags = sqlx::query!(
+        "SELECT eu_member, is_eu_vat_territory FROM countries WHERE code = $1 AND is_active = TRUE",
         dest_country.as_str(),
     )
     .fetch_optional(pool)
     .await
-    .map_err(db_err)?
-    .unwrap_or(false);
+    .map_err(db_err)?;
 
-    let item_stats = sqlx::query!(
+    let (dest_eu_member, dest_is_eu_vat_territory) = match country_flags {
+        Some(row) => {
+            let territory = resolve_vat_territory(
+                &dest_country,
+                dest_postcode.as_deref().unwrap_or(""),
+                true,
+                row.is_eu_vat_territory,
+            );
+            (row.eu_member, territory.is_inside_eu_vat())
+        }
+        None => (false, false),
+    };
+
+    let currency = parse_currency(&header.currency_code)?;
+    let minor_units = header.minor_units as u32;
+
+    if shipping_carriers.is_empty() {
+        return Ok((header.store_locale, minor_units, Vec::new()));
+    }
+
+    // Load active cart lines read-only so we always compute FRESH merchandise subtotals from
+    // live `product_prices` + active `product_promotions` (never stale `carts.subtotal_*`, `m9`).
+    let existing_lines = sqlx::query!(
         r#"
         SELECT
-            COUNT(*)::bigint AS "item_count!",
-            COALESCE(SUM(COALESCE(p.weight_grams, 0)::numeric * ci.qty), 0)::bigint AS "total_weight_grams!"
+            ci.id,
+            ci.product_id,
+            ci.qty,
+            ci.custom_options,
+            COALESCE(p.weight_grams, 0) AS "weight_grams!"
         FROM cart_items ci
         JOIN products p ON p.id = ci.product_id
         JOIN product_channels pc ON pc.product_id = p.id AND pc.channel_id = $2
@@ -1080,29 +1260,200 @@ async fn quote_raw_shipping_rates_outside_tx(
         header.id,
         header.channel_id,
     )
-    .fetch_one(pool)
+    .fetch_all(pool)
     .await
     .map_err(db_err)?;
 
-    let currency = parse_currency(&header.currency_code)?;
-    let minor_units = header.minor_units as u32;
+    struct ProjectedLine {
+        product_id: Uuid,
+        qty: Decimal,
+        weight_grams: i32,
+    }
 
-    if item_stats.item_count == 0 || shipping_carriers.is_empty() {
+    let mut projected_lines: Vec<ProjectedLine> = Vec::with_capacity(existing_lines.len() + 1);
+    match &projection {
+        CartShippingProjection::Current { .. } | CartShippingProjection::Destination { .. } => {
+            for row in existing_lines {
+                projected_lines.push(ProjectedLine {
+                    product_id: row.product_id,
+                    qty: row.qty,
+                    weight_grams: row.weight_grams,
+                });
+            }
+        }
+        CartShippingProjection::UpdateItem { item_id, qty } => {
+            for row in existing_lines {
+                projected_lines.push(ProjectedLine {
+                    product_id: row.product_id,
+                    qty: if row.id == *item_id { *qty } else { row.qty },
+                    weight_grams: row.weight_grams,
+                });
+            }
+        }
+        CartShippingProjection::RemoveItem { item_id } => {
+            for row in existing_lines {
+                if row.id != *item_id {
+                    projected_lines.push(ProjectedLine {
+                        product_id: row.product_id,
+                        qty: row.qty,
+                        weight_grams: row.weight_grams,
+                    });
+                }
+            }
+        }
+        CartShippingProjection::AddItem {
+            product_id,
+            qty,
+            custom_options,
+        } => {
+            let mut merged = false;
+            for row in existing_lines {
+                if !merged
+                    && row.product_id == *product_id
+                    && row.custom_options == **custom_options
+                {
+                    merged = true;
+                    projected_lines.push(ProjectedLine {
+                        product_id: row.product_id,
+                        qty: row.qty + *qty,
+                        weight_grams: row.weight_grams,
+                    });
+                } else {
+                    projected_lines.push(ProjectedLine {
+                        product_id: row.product_id,
+                        qty: row.qty,
+                        weight_grams: row.weight_grams,
+                    });
+                }
+            }
+            if !merged {
+                let added_weight: Option<i32> = sqlx::query_scalar!(
+                    r#"
+                    SELECT COALESCE(p.weight_grams, 0) AS "weight_grams!"
+                    FROM products p
+                    JOIN product_channels pc ON pc.product_id = p.id
+                    WHERE p.id = $1
+                      AND p.status = 'active'
+                      AND pc.channel_id = $2
+                      AND pc.is_enabled = TRUE
+                    "#,
+                    *product_id,
+                    header.channel_id,
+                )
+                .fetch_optional(pool)
+                .await
+                .map_err(db_err)?;
+
+                if let Some(w) = added_weight {
+                    projected_lines.push(ProjectedLine {
+                        product_id: *product_id,
+                        qty: *qty,
+                        weight_grams: w,
+                    });
+                }
+            }
+        }
+    }
+
+    if projected_lines.is_empty() {
         return Ok((header.store_locale, minor_units, Vec::new()));
+    }
+
+    let mut total_weight_grams: i64 = 0;
+    let mut fresh_subtotal_incl = Decimal::ZERO;
+    let mut fresh_subtotal_excl = Decimal::ZERO;
+
+    for line in &projected_lines {
+        let line_weight = round_currency(Decimal::from(line.weight_grams) * line.qty, 0);
+        let line_weight_i64 = i64::try_from(line_weight).unwrap_or(i64::MAX);
+        total_weight_grams = total_weight_grams.saturating_add(line_weight_i64);
+
+        let base_price = sqlx::query!(
+            r#"
+            SELECT price, tax_included
+            FROM product_prices
+            WHERE product_id = $1
+              AND channel_id = $2
+              AND customer_group_id IS NULL
+              AND currency_code = $3
+              AND min_qty <= $4
+              AND valid_period @> now()
+            ORDER BY price ASC, min_qty DESC, updated_at DESC
+            LIMIT 1
+            "#,
+            line.product_id,
+            header.channel_id,
+            header.currency_code.trim(),
+            line.qty,
+        )
+        .fetch_optional(pool)
+        .await
+        .map_err(db_err)?;
+
+        let Some(base) = base_price else {
+            continue;
+        };
+
+        let promo_price = sqlx::query!(
+            r#"
+            SELECT promotional_price, tax_included
+            FROM product_promotions
+            WHERE product_id = $1
+              AND channel_id = $2
+              AND customer_group_id IS NULL
+              AND currency_code = $3
+              AND valid_period @> now()
+            ORDER BY promotional_price ASC
+            LIMIT 1
+            "#,
+            line.product_id,
+            header.channel_id,
+            header.currency_code.trim(),
+        )
+        .fetch_optional(pool)
+        .await
+        .map_err(db_err)?;
+
+        let (unit_price, price_tax_included) = match promo_price {
+            Some(promo)
+                if promo.tax_included == base.tax_included
+                    && promo.promotional_price < base.price =>
+            {
+                (promo.promotional_price, promo.tax_included)
+            }
+            _ => (base.price, base.tax_included),
+        };
+
+        let line_total = round_currency(unit_price * line.qty, minor_units);
+        if price_tax_included {
+            fresh_subtotal_incl += line_total;
+        } else {
+            fresh_subtotal_excl += line_total;
+        }
+    }
+
+    // Ensure both subtotal fields reflect live totals even if every catalog price uses only one
+    // tax mode (matching `channel_tax_included`).
+    if header.default_tax_included && fresh_subtotal_incl == Decimal::ZERO {
+        fresh_subtotal_incl = fresh_subtotal_excl;
+    } else if !header.default_tax_included && fresh_subtotal_excl == Decimal::ZERO {
+        fresh_subtotal_excl = fresh_subtotal_incl;
     }
 
     let req = ShippingRateRequest {
         channel_id: header.channel_id,
         store_id: header.store_id,
+        store_locale: header.store_locale.clone(),
         destination_country: dest_country,
         destination_postcode: dest_postcode,
         destination_is_eu_member: dest_eu_member,
+        destination_is_eu_vat_territory: dest_is_eu_vat_territory,
         currency,
         currency_minor_units: minor_units,
-        subtotal_excl_tax: header.subtotal_excl_tax,
-        subtotal_incl_tax: header.subtotal_incl_tax,
-        total_weight_grams: item_stats.total_weight_grams,
-        item_count: item_stats.item_count as usize,
+        subtotal_excl_tax: round_currency(fresh_subtotal_excl, minor_units),
+        subtotal_incl_tax: round_currency(fresh_subtotal_incl, minor_units),
+        total_weight_grams,
+        item_count: projected_lines.len(),
         channel_tax_included: header.default_tax_included,
     };
 
@@ -1129,6 +1480,26 @@ pub(crate) async fn resolve_selected_shipping_outside_tx(
     cart_token: &str,
     dest_country_override: Option<&str>,
     dest_postcode_override: Option<&str>,
+    explicit_selection: Option<(&str, &str)>,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+) -> Result<ShippingResolution, GelyanError> {
+    resolve_selected_shipping_projected_outside_tx(
+        pool,
+        cart_token,
+        CartShippingProjection::Current {
+            dest_country_override,
+            dest_postcode_override,
+        },
+        explicit_selection,
+        shipping_carriers,
+    )
+    .await
+}
+
+async fn resolve_selected_shipping_projected_outside_tx(
+    pool: &PgPool,
+    cart_token: &str,
+    projection: CartShippingProjection<'_>,
     explicit_selection: Option<(&str, &str)>,
     shipping_carriers: &[Arc<dyn ShippingCarrier>],
 ) -> Result<ShippingResolution, GelyanError> {
@@ -1174,11 +1545,10 @@ pub(crate) async fn resolve_selected_shipping_outside_tx(
         },
     };
 
-    let (_, _, quotes) = quote_raw_shipping_rates_outside_tx(
+    let (_, _, quotes) = quote_raw_shipping_rates_projected_outside_tx(
         pool,
         cart_token,
-        dest_country_override,
-        dest_postcode_override,
+        projection,
         shipping_carriers,
     )
     .await?;
@@ -1663,8 +2033,10 @@ pub(crate) async fn recalculate_cart_tx(
 
     // Determine effective tax jurisdiction per `docs/specs/vat-and-rounding.md §2.3 & §5.2`:
     // - Short-circuits (Art. 293 B, Export G, Intra-EU B2B K) skip `tax_rules` lookup.
+    //   Note (`m15`): P0 guest checkout passes `buyer_vat_validated = false` until live VIES
+    //   validation lands in P1; the Category `K` short-circuit is implemented and tested.
     // - Domestic / Monaco (`MC` -> `FR`) uses origin jurisdiction.
-    // - Intra-EU B2C uses destination country if OSS applies (opt-in OR S_prev > 10k OR
+    // - Intra-EU B2C uses destination country if OSS applies (voluntary opt-in OR S_prev > 10k OR
     //   S_curr > 10k OR S_curr + cart_net_eur > 10k), otherwise origin country.
     let short_circuited = header.is_vat_exempt
         || (header.origin_is_eu_vat_territory && !dest_territory.is_inside_eu_vat())
@@ -1688,19 +2060,31 @@ pub(crate) async fn recalculate_cart_tx(
                 origin_country.clone()
             }
             crate::tax::VatTerritory::EuVatTerritory { effective_country } => {
-                let oss_totals = compute_oss_totals_tx(
-                    tx,
-                    header.legal_entity_id,
-                    &origin_country,
-                    &header.timezone,
-                    header.eval_now,
-                )
-                .await?;
-                if oss_totals.should_apply_destination_vat(tax_settings.oss_opted_in, cart_net_eur)
-                {
+                if tax_settings.oss_opted_in {
                     effective_country.clone()
                 } else {
-                    origin_country.clone()
+                    // P0 OSS guard (`M9`): do not sum non-EUR cart amounts 1:1 against the EUR 10,000
+                    // EU VAT Directive Art. 59c threshold until multi-currency ECB FX rates land in P1.
+                    if currency != CurrencyCode::EUR {
+                        return Err(GelyanError::Internal {
+                            message: format!(
+                                "cannot evaluate EU OSS EUR 10,000 threshold for non-EUR cart currency '{currency}' without voluntary OSS opt-in (FX conversion arrives in P1)"
+                            ),
+                        });
+                    }
+                    let oss_totals = compute_oss_totals_tx(
+                        tx,
+                        header.legal_entity_id,
+                        &origin_country,
+                        &header.timezone,
+                        header.eval_now,
+                    )
+                    .await?;
+                    if oss_totals.should_apply_destination_vat(false, cart_net_eur) {
+                        effective_country.clone()
+                    } else {
+                        origin_country.clone()
+                    }
                 }
             }
             crate::tax::VatTerritory::OutsideEuVat => origin_country.clone(),

@@ -15,7 +15,7 @@ use gelyan_core::{
     AsyncWorker, ConfigService, CreatePaymentAttemptInput, ExpireOrderOutcome,
     IN_FLIGHT_ATTEMPT_STALE_AFTER_SECS, JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY,
     JOB_TYPE_STRIPE_EXECUTE_REFUND, JOB_TYPE_STRIPE_EXPIRE_SESSION, MasterKey, PlaceOrderInput,
-    WebhookProcessOutcome, WorkerConfig, WorkerStepOutcome, add_cart_item,
+    WebhookProcessOutcome, WorkerConfig, WorkerStepOutcome, add_cart_item, cancel_order,
     create_order_payment_attempt, create_order_payment_attempt_with_clock, expire_unpaid_order,
     install_demo_data, place_order, place_order_with_phase2_clock,
     process_stripe_webhook_event_in_tx,
@@ -35,6 +35,23 @@ use tokio::net::TcpListener;
 use tokio::sync::{Barrier, Mutex};
 use tower::ServiceExt;
 use uuid::Uuid;
+
+/// Build a pool where EVERY connection runs `SET ROLE gelyan_app`, so the code under test is
+/// exercised with the least-privilege runtime grants (`checkout-and-payment-state-machine.md §8`).
+async fn connect_as_gelyan_app(migrator_pool: &PgPool) -> PgPool {
+    let connect_options = (*migrator_pool.connect_options()).clone();
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(16)
+        .after_connect(|conn, _meta| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE gelyan_app").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect_with(connect_options)
+        .await
+        .expect("failed to build gelyan_app pool")
+}
 
 const TEST_SECRET_KEY: &str = "sk_test_gelyan_mock_secret";
 const TEST_WEBHOOK_SECRET: &str = "whsec_test_gelyan_mock_webhook";
@@ -488,7 +505,8 @@ fn completed_session_event(
 }
 
 #[sqlx::test(migrations = "../gelyan-core/migrations")]
-async fn t8a_webhook_replay_3x_sequential_and_concurrent_and_hmac_rejection(pool: PgPool) {
+async fn t8a_webhook_replay_3x_sequential_and_concurrent_and_hmac_rejection(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let mock = MockStripeServer::start().await;
     let provider = mock.provider();
     let (_, input) = setup_cart_and_input(&pool, 1).await;
@@ -611,7 +629,8 @@ async fn t8a_webhook_replay_3x_sequential_and_concurrent_and_hmac_rejection(pool
 }
 
 #[sqlx::test(migrations = "../gelyan-core/migrations")]
-async fn t8b_webhook_mid_transaction_rollback_allows_clean_redelivery(pool: PgPool) {
+async fn t8b_webhook_mid_transaction_rollback_allows_clean_redelivery(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let mock = MockStripeServer::start().await;
     let provider = mock.provider();
     let (_, input) = setup_cart_and_input(&pool, 1).await;
@@ -685,7 +704,8 @@ async fn t8b_webhook_mid_transaction_rollback_allows_clean_redelivery(pool: PgPo
 }
 
 #[sqlx::test(migrations = "../gelyan-core/migrations")]
-async fn t9a_card_declined_concurrent_retries_expire_prior_and_succeed(pool: PgPool) {
+async fn t9a_card_declined_concurrent_retries_expire_prior_and_succeed(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let mock = MockStripeServer::start().await;
     let provider = mock.provider();
     let (product_id, input) = setup_cart_and_input(&pool, 2).await;
@@ -833,7 +853,8 @@ async fn t9a_card_declined_concurrent_retries_expire_prior_and_succeed(pool: PgP
 }
 
 #[sqlx::test(migrations = "../gelyan-core/migrations")]
-async fn t9b_phase2_drift_aligns_expiry_and_enforces_max_reservation_cap(pool: PgPool) {
+async fn t9b_phase2_drift_aligns_expiry_and_enforces_max_reservation_cap(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let mock = MockStripeServer::start().await;
     let provider = mock.provider();
     let (_, input) = setup_cart_and_input(&pool, 1).await;
@@ -906,7 +927,8 @@ async fn t9b_phase2_drift_aligns_expiry_and_enforces_max_reservation_cap(pool: P
 }
 
 #[sqlx::test(migrations = "../gelyan-core/migrations")]
-async fn t9c_stale_in_flight_attempt_recovery_replays_same_idempotency_key(pool: PgPool) {
+async fn t9c_stale_in_flight_attempt_recovery_replays_same_idempotency_key(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let mock = MockStripeServer::start().await;
     let provider = mock.provider();
     let (_, input) = setup_cart_and_input(&pool, 1).await;
@@ -984,7 +1006,8 @@ async fn t9c_stale_in_flight_attempt_recovery_replays_same_idempotency_key(pool:
 }
 
 #[sqlx::test(migrations = "../gelyan-core/migrations")]
-async fn t10a_late_webhook_after_expiration_queues_and_executes_auto_refund(pool: PgPool) {
+async fn t10a_late_webhook_after_expiration_queues_and_executes_auto_refund(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let mock = MockStripeServer::start().await;
     let provider = mock.provider();
     let (product_id, input) = setup_cart_and_input(&pool, 2).await;
@@ -1133,8 +1156,9 @@ async fn t10a_late_webhook_after_expiration_queues_and_executes_auto_refund(pool
 
 #[sqlx::test(migrations = "../gelyan-core/migrations")]
 async fn t10b_duplicate_overpayment_on_paid_order_auto_refunds_without_inflating_total_paid(
-    pool: PgPool,
+    migrator_pool: PgPool,
 ) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let mock = MockStripeServer::start().await;
     let provider = mock.provider();
     let (_, input) = setup_cart_and_input(&pool, 1).await;
@@ -1239,4 +1263,171 @@ async fn t10b_duplicate_overpayment_on_paid_order_auto_refunds_without_inflating
     .await
     .expect("alert count");
     assert_eq!(alert_count, 1);
+}
+
+fn retry_input(
+    order_id: Uuid,
+    tracking_token: &str,
+    provider_code: &str,
+) -> CreatePaymentAttemptInput {
+    CreatePaymentAttemptInput {
+        order_id,
+        tracking_token: tracking_token.to_owned(),
+        payment_provider_code: provider_code.to_owned(),
+        success_url: None,
+        cancel_url: None,
+    }
+}
+
+/// `C1`: a Checkout Session completed with an asynchronous method (`status = complete`,
+/// `payment_status = unpaid`) must NEVER be reconciled as paid, and no duplicate session opens.
+#[sqlx::test(migrations = "../gelyan-core/migrations")]
+async fn c1_async_processing_session_blocks_retry_without_marking_paid(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
+    let mock = MockStripeServer::start().await;
+    let provider = mock.provider();
+    let (_, input) = setup_cart_and_input(&pool, 1).await;
+    let placed = place_order(&pool, &input, provider.as_ref())
+        .await
+        .expect("place Stripe order");
+
+    {
+        let mut st = mock.state.lock().await;
+        let rec = st.sessions_by_id.get_mut("cs_test_1").expect("cs_test_1");
+        rec.status = "complete".to_owned();
+        rec.payment_status = "unpaid".to_owned();
+    }
+
+    let err = create_order_payment_attempt(
+        &pool,
+        &retry_input(placed.order_id, &placed.tracking_token, "stripe"),
+        provider.as_ref(),
+    )
+    .await
+    .expect_err("processing async payment must block retry");
+    assert!(
+        matches!(err, GelyanError::Conflict { ref code, .. } if code == "payment_processing"),
+        "got {err:?}"
+    );
+
+    let (order_status, payment_status, total_paid): (String, String, Decimal) =
+        sqlx::query_as("SELECT order_status, payment_status, total_paid FROM orders WHERE id = $1")
+            .bind(placed.order_id)
+            .fetch_one(&pool)
+            .await
+            .expect("order");
+    assert_eq!(order_status, "pending");
+    assert_eq!(payment_status, "pending");
+    assert_eq!(total_paid, Decimal::ZERO);
+    let attempts: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM order_payments WHERE order_id = $1")
+            .bind(placed.order_id)
+            .fetch_one(&pool)
+            .await
+            .expect("attempts");
+    assert_eq!(attempts, 1, "no duplicate session/attempt may be opened");
+}
+
+/// `M2` + `M3`: foreign redirect URLs and cross-provider retries are refused BEFORE any prior
+/// Checkout Session is expired at the PSP.
+#[sqlx::test(migrations = "../gelyan-core/migrations")]
+async fn m2_m3_retry_rejects_foreign_redirect_and_cross_provider_before_touching_stripe(
+    migrator_pool: PgPool,
+) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
+    let mock = MockStripeServer::start().await;
+    let provider = mock.provider();
+    let (_, input) = setup_cart_and_input(&pool, 1).await;
+    let placed = place_order(&pool, &input, provider.as_ref())
+        .await
+        .expect("place Stripe order");
+
+    let mut phishing = retry_input(placed.order_id, &placed.tracking_token, "stripe");
+    phishing.success_url = Some("https://evil.example/phish".to_owned());
+    let err = create_order_payment_attempt(&pool, &phishing, provider.as_ref())
+        .await
+        .expect_err("foreign success_url must be refused");
+    assert!(
+        matches!(err, GelyanError::Validation { ref code, .. } if code == "invalid_redirect_url"),
+        "got {err:?}"
+    );
+
+    let bank = gelyan_payment_bank_transfer::BankTransferProvider::demo();
+    let err = create_order_payment_attempt(
+        &pool,
+        &retry_input(placed.order_id, &placed.tracking_token, "bank_transfer"),
+        &bank,
+    )
+    .await
+    .expect_err("cross-provider retry must be refused");
+    assert!(
+        matches!(err, GelyanError::Conflict { ref code, .. } if code == "payment_provider_mismatch"),
+        "got {err:?}"
+    );
+
+    let st = mock.state.lock().await;
+    assert!(
+        !st.events.iter().any(|e| e.starts_with("expire:")),
+        "no session may be expired by a refused retry: {:?}",
+        st.events
+    );
+}
+
+/// `M1`: if the order is canceled while the retry is creating its Stripe session, TX 3 must
+/// not attach the session to the voided attempt, and the orphan session is expired immediately.
+#[sqlx::test(migrations = "../gelyan-core/migrations")]
+async fn m1_cancel_during_inflight_retry_expires_orphan_session(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
+    let mock = MockStripeServer::start().await;
+    let provider = mock.provider();
+    let (_, input) = setup_cart_and_input(&pool, 1).await;
+    let placed = place_order(&pool, &input, provider.as_ref())
+        .await
+        .expect("place Stripe order");
+
+    mock.state.lock().await.create_delay_ms = 400;
+    let retry_pool = pool.clone();
+    let retry_provider = provider.clone();
+    let retry = retry_input(placed.order_id, &placed.tracking_token, "stripe");
+    let handle = tokio::spawn(async move {
+        create_order_payment_attempt(&retry_pool, &retry, retry_provider.as_ref()).await
+    });
+
+    tokio::time::sleep(StdDuration::from_millis(200)).await;
+    cancel_order(
+        &pool,
+        placed.order_id,
+        Some("Canceled during payment"),
+        None,
+    )
+    .await
+    .expect("cancel while retry in flight");
+
+    let err = handle
+        .await
+        .expect("join")
+        .expect_err("retry must fail once the order is canceled");
+    assert!(
+        matches!(err, GelyanError::Conflict { ref code, .. } if code == "order_not_retryable"),
+        "got {err:?}"
+    );
+
+    let attached: Option<String> = sqlx::query_scalar(
+        "SELECT provider_transaction_id FROM order_payments WHERE order_id = $1 AND attempt_number = 2",
+    )
+    .bind(placed.order_id)
+    .fetch_one(&pool)
+    .await
+    .expect("attempt 2");
+    assert!(
+        attached.is_none(),
+        "orphan session must never be attached to a voided attempt"
+    );
+
+    let st = mock.state.lock().await;
+    assert!(
+        st.events.iter().any(|e| e == "expire:cs_test_2"),
+        "orphan cs_test_2 must be expired immediately: {:?}",
+        st.events
+    );
 }

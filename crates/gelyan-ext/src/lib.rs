@@ -30,6 +30,19 @@ pub trait GelyanModule: Send + Sync {
     fn config_sections(&self) -> Vec<ConfigSectionSchema> {
         Vec::new()
     }
+
+    /// Optional cross-field / security validation hook invoked inside `ConfigService::update_values`
+    /// BEFORE committing changes to PostgreSQL.
+    ///
+    /// `merged_explicit` contains all effective explicit overrides (both non-secret JSON values
+    /// and decrypted `Secret` strings) for this module at `scope` after applying the pending batch.
+    fn validate_config(
+        &self,
+        _scope: Scope,
+        _merged_explicit: &BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), GelyanError> {
+        Ok(())
+    }
 }
 
 /// Zero-Axum, zero-SQLx configuration reader passed to modules that read live
@@ -65,6 +78,17 @@ pub trait ConfigResolver: Send + Sync {
         module_id: &str,
         path: &str,
     ) -> Result<Option<String>, GelyanError>;
+
+    /// List and decrypt all configured `Secret` values for `(module_id, path)` across every scope
+    /// (Global, Channel, Store). Used by webhook endpoints to verify multi-channel signing secrets
+    /// before parsing untrusted webhook bodies (`C2`).
+    async fn list_secret_values_all_scopes(
+        &self,
+        _module_id: &str,
+        _path: &str,
+    ) -> Result<Vec<(Scope, String)>, GelyanError> {
+        Ok(Vec::new())
+    }
 }
 
 /// Context passed to a [`PaymentProvider`] during Phase 2 of `PlaceOrder`
@@ -111,7 +135,12 @@ pub struct PaymentExpiryPolicy {
 pub enum ExpireSessionOutcome {
     /// Session was expired cleanly (or was already expired/void).
     Expired,
-    /// Session was ALREADY paid/completed at the PSP — caller MUST abort retry and reconcile capture!
+    /// Session completed checkout with an asynchronous payment method (e.g. SEPA Direct Debit)
+    /// whose settlement is STILL in progress (`status == "complete"`, `payment_status == "unpaid"`).
+    /// Caller MUST NOT mark the order paid and MUST NOT create a duplicate session (`C1`).
+    Processing,
+    /// Session was ALREADY settled/paid at the PSP (`payment_status ∈ {"paid", "no_payment_required"}`)
+    /// — caller MUST abort retry and reconcile capture!
     AlreadyPaid {
         provider_transaction_id: String,
         amount_minor: i64,
@@ -241,10 +270,14 @@ pub struct PickupPoint {
 pub struct ShippingRateRequest {
     pub channel_id: Uuid,
     pub store_id: Uuid,
+    /// Active store BCP 47 locale (e.g. `"fr-FR"`, `"en-US"`) for localized shipping descriptions.
+    pub store_locale: String,
     /// ISO 3166-1 alpha-2 destination country code (e.g. `"FR"`, `"DE"`, `"GP"`).
     pub destination_country: String,
     pub destination_postcode: Option<String>,
     pub destination_is_eu_member: bool,
+    /// `true` ONLY when destination belongs to the EU VAT territory (excludes DOM & special zones).
+    pub destination_is_eu_vat_territory: bool,
     pub currency: CurrencyCode,
     pub currency_minor_units: u32,
     pub subtotal_excl_tax: Decimal,

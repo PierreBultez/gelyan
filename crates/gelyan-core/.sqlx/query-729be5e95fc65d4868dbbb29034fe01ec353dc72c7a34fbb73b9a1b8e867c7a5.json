@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT id, attempt_number, provider_transaction_id, updated_at\n            FROM order_payments\n            WHERE order_id = $1 AND status = 'pending'\n            ORDER BY attempt_number DESC\n            LIMIT 1\n            FOR UPDATE\n            ",
+  "query": "\n            SELECT id, attempt_number, provider_transaction_id, updated_at\n            FROM order_payments\n            WHERE order_id = $1\n              AND provider_code = $2\n              AND status = 'pending'\n            ORDER BY attempt_number DESC\n            LIMIT 1\n            FOR UPDATE\n            ",
   "describe": {
     "columns": [
       {
@@ -50,7 +50,8 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "Uuid",
+        "Text"
       ]
     },
     "nullable": [
@@ -60,5 +61,5 @@
       false
     ]
   },
-  "hash": "ac707a4591d7258d3b666a985b60329befdf051544eb39bd4ab777c71559bb11"
+  "hash": "729be5e95fc65d4868dbbb29034fe01ec353dc72c7a34fbb73b9a1b8e867c7a5"
 }

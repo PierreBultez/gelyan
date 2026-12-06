@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            id, attempt_number, provider_code, method_title, provider_transaction_id,\n            currency_code, amount_authorized, amount_captured, amount_refunded, status, created_at\n        FROM order_payments\n        WHERE order_id = $1\n        ORDER BY attempt_number ASC\n        ",
+  "query": "\n        SELECT\n            op.id, op.attempt_number, op.provider_code, op.method_title, op.provider_transaction_id,\n            op.currency_code, cur.minor_units AS pay_minor_units,\n            op.amount_authorized, op.amount_captured, op.amount_refunded, op.status, op.created_at\n        FROM order_payments op\n        JOIN currencies cur ON cur.code = op.currency_code\n        WHERE op.order_id = $1\n        ORDER BY op.attempt_number ASC\n        ",
   "describe": {
     "columns": [
       {
@@ -71,6 +71,17 @@
       },
       {
         "ordinal": 6,
+        "name": "pay_minor_units",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "currencies",
+            "name": "minor_units"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
         "name": "amount_authorized",
         "type_info": "Numeric",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "amount_captured",
         "type_info": "Numeric",
         "origin": {
@@ -92,7 +103,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "amount_refunded",
         "type_info": "Numeric",
         "origin": {
@@ -103,7 +114,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "status",
         "type_info": "Text",
         "origin": {
@@ -114,7 +125,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -141,8 +152,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "fc37d18c9d2cdbe1d91eda5d511936e6b9aeeb172a924b13b0edeb3db34e52be"
+  "hash": "5f6566b404716d5fde4e27d4acdbf283c92d6688e093c1c7320daef2860a4e0a"
 }

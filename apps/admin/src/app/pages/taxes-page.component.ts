@@ -4,15 +4,24 @@ import { FormField, FormRoot, form, required } from '@angular/forms/signals';
 import { MatButtonModule } from '@angular/material/button';
 import { MatCardModule } from '@angular/material/card';
 import { MatChipsModule } from '@angular/material/chips';
+import { MatDialog, MatDialogModule } from '@angular/material/dialog';
 import { MatTableModule } from '@angular/material/table';
 import {
   type AdminOssLegalEntityStatusDto,
+  type AdminTaxRuleDto,
   GelyanAPIService,
   getAdminOssStatusResource,
   listAdminTaxClassesResource,
   listAdminTaxRulesResource,
 } from '@gelyan/sdk-angular';
 import { firstValueFrom } from 'rxjs';
+
+import { AdminAuthService } from '../core/admin-auth.service';
+import {
+  ConfirmActionDialogComponent,
+  type ConfirmActionDialogData,
+  type ConfirmActionDialogResult,
+} from './confirm-action-dialog.component';
 
 interface NewTaxRuleModel {
   name: string;
@@ -23,11 +32,20 @@ interface NewTaxRuleModel {
   postcodePattern: string;
   rate: string;
   validFrom: string;
+  validTo: string;
 }
 
 @Component({
   selector: 'gelyan-admin-taxes-page',
-  imports: [FormRoot, FormField, MatButtonModule, MatCardModule, MatChipsModule, MatTableModule],
+  imports: [
+    FormRoot,
+    FormField,
+    MatButtonModule,
+    MatCardModule,
+    MatChipsModule,
+    MatDialogModule,
+    MatTableModule,
+  ],
   template: `
     <section aria-labelledby="taxes-heading" class="space-y-6">
       <div class="flex flex-wrap items-center justify-between gap-4">
@@ -42,6 +60,13 @@ interface NewTaxRuleModel {
         </div>
         <button mat-stroked-button type="button" (click)="reloadAll()">Actualiser</button>
       </div>
+
+      @if (!auth.canWriteConfig()) {
+        <p role="note" class="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
+          Lecture seule : votre rôle ({{ auth.admin()?.role_code }}) ne permet pas de modifier les
+          règles de TVA ni le régime fiscal.
+        </p>
+      }
 
       @if (feedbackMessage()) {
         <div
@@ -86,7 +111,7 @@ interface NewTaxRuleModel {
                     <p class="text-xs text-slate-600">
                       Exercice {{ entity.current_year }} :
                       <strong>{{ entity.current_year_total_display }}</strong> /
-                      {{ entity.threshold_display }} ({{ entity.percent_of_threshold }} %) ·
+                      {{ entity.threshold_display }} ({{ entity.percent_of_threshold.replace('.', ',') }} %) ·
                       {{ entity.qualifying_orders_current_year }} commande(s) UE B2C éligibles
                     </p>
                   </div>
@@ -105,7 +130,7 @@ interface NewTaxRuleModel {
                     role="alert"
                     class="rounded border border-red-300 bg-red-50 p-3 text-xs text-red-900"
                   >
-                    <strong>Seuil OSS UE dépassé (≥ 10 000 €) :</strong> la TVA du pays de
+                    <strong>Seuil OSS UE dépassé (&gt; 10 000 €) :</strong> la TVA du pays de
                     destination s'applique automatiquement (art. 59c(4) directive 2006/112/CE).
                   </div>
                 } @else if (entity.alert_level === 'warning80') {
@@ -126,7 +151,7 @@ interface NewTaxRuleModel {
                   <button
                     mat-stroked-button
                     type="button"
-                    [disabled]="busy()"
+                    [disabled]="busy() || !auth.canWriteConfig()"
                     (click)="toggleVatExempt(entity)"
                   >
                     {{
@@ -254,12 +279,24 @@ interface NewTaxRuleModel {
               />
             </div>
 
+            <div>
+              <label for="ruleValidTo" class="block text-xs font-medium text-slate-700">
+                Valide jusqu'au (RFC 3339, exclu, optionnel)
+              </label>
+              <input
+                id="ruleValidTo"
+                type="text"
+                [formField]="ruleForm.validTo"
+                class="mt-1 w-full rounded border border-slate-300 px-3 py-1.5 font-mono text-sm"
+              />
+            </div>
+
             <div class="sm:col-span-2 lg:col-span-4">
               <button
                 mat-flat-button
                 color="primary"
                 type="submit"
-                [disabled]="busy() || ruleForm().invalid()"
+                [disabled]="busy() || ruleForm().invalid() || !auth.canWriteConfig()"
               >
                 Créer la règle de TVA
               </button>
@@ -309,15 +346,32 @@ interface NewTaxRuleModel {
                       {{ rule.rate }} %
                     </td>
                   </ng-container>
+                  <ng-container matColumnDef="validity">
+                    <th mat-header-cell *matHeaderCellDef>Validité</th>
+                    <td mat-cell *matCellDef="let rule" class="font-mono text-xs">
+                      {{ rule.valid_from }} →
+                      {{ rule.valid_to ?? '∞' }}
+                    </td>
+                  </ng-container>
                   <ng-container matColumnDef="actions">
                     <th mat-header-cell *matHeaderCellDef>Actions</th>
                     <td mat-cell *matCellDef="let rule">
+                      @if (!rule.valid_to) {
+                        <button
+                          mat-button
+                          type="button"
+                          [disabled]="busy() || !auth.canWriteConfig()"
+                          (click)="closeRule(rule)"
+                        >
+                          Clôturer
+                        </button>
+                      }
                       <button
                         mat-button
                         color="warn"
                         type="button"
-                        [disabled]="busy()"
-                        (click)="deleteRule(rule.id)"
+                        [disabled]="busy() || !auth.canWriteConfig()"
+                        (click)="deleteRule(rule)"
                       >
                         Supprimer
                       </button>
@@ -337,6 +391,8 @@ interface NewTaxRuleModel {
 })
 export class TaxesPageComponent {
   private readonly api = inject(GelyanAPIService);
+  private readonly dialog = inject(MatDialog);
+  protected readonly auth = inject(AdminAuthService);
 
   protected readonly ossResource = getAdminOssStatusResource();
   protected readonly rulesResource = listAdminTaxRulesResource();
@@ -349,7 +405,7 @@ export class TaxesPageComponent {
     (this.taxClassesResource.value()?.items ?? []).filter((c) => c.class_type === 'customer'),
   );
 
-  protected readonly ruleColumns = ['name', 'zone', 'classes', 'rate', 'actions'];
+  protected readonly ruleColumns = ['name', 'zone', 'classes', 'rate', 'validity', 'actions'];
   protected readonly busy = signal(false);
   protected readonly feedbackMessage = signal<string | null>(null);
   protected readonly errorMessage = signal<string | null>(null);
@@ -363,6 +419,7 @@ export class TaxesPageComponent {
     postcodePattern: '',
     rate: '20.0000',
     validFrom: '2026-01-01T00:00:00Z',
+    validTo: '',
   });
 
   protected readonly ruleForm = form(
@@ -390,18 +447,52 @@ export class TaxesPageComponent {
     this.taxClassesResource.reload();
   }
 
+  private async confirmAction(
+    data: ConfirmActionDialogData,
+  ): Promise<ConfirmActionDialogResult | null> {
+    const ref = this.dialog.open<
+      ConfirmActionDialogComponent,
+      ConfirmActionDialogData,
+      ConfirmActionDialogResult
+    >(ConfirmActionDialogComponent, { data, width: '520px' });
+    const result = await firstValueFrom(ref.afterClosed());
+    return result?.confirmed ? result : null;
+  }
+
   protected async toggleVatExempt(entity: AdminOssLegalEntityStatusDto): Promise<void> {
+    const nextExempt = !entity.is_vat_exempt;
+    const confirmed = await this.confirmAction(
+      nextExempt
+        ? {
+            title: `Activer la franchise art. 293 B pour ${entity.legal_entity_name} ?`,
+            message:
+              'Les nouveaux paniers et commandes seront facturés sans TVA (catégorie E). Les commandes existantes conservent leur snapshot.',
+            confirmLabel: 'Activer la franchise',
+            inputLabel: 'Mention légale obligatoire',
+            inputInitialValue:
+              entity.vat_exemption_mention ?? 'TVA non applicable, art. 293 B du CGI',
+            inputRequired: true,
+            destructive: true,
+          }
+        : {
+            title: `Réactiver l'assujettissement TVA pour ${entity.legal_entity_name} ?`,
+            message:
+              'Les nouveaux paniers et commandes appliqueront à nouveau la TVA. Les commandes existantes conservent leur snapshot.',
+            confirmLabel: 'Réactiver la TVA',
+            destructive: true,
+          },
+    );
+    if (!confirmed) {
+      return;
+    }
     this.busy.set(true);
     this.feedbackMessage.set(null);
     this.errorMessage.set(null);
-    const nextExempt = !entity.is_vat_exempt;
     try {
       await firstValueFrom(
         this.api.updateAdminLegalEntityTaxRegime(entity.legal_entity_id, {
           is_vat_exempt: nextExempt,
-          vat_exemption_mention: nextExempt
-            ? 'TVA non applicable, art. 293 B du CGI'
-            : null,
+          vat_exemption_mention: nextExempt ? confirmed.value : null,
         }),
       );
       this.feedbackMessage.set(
@@ -435,6 +526,7 @@ export class TaxesPageComponent {
           postcode_pattern: v.postcodePattern.trim() || undefined,
           rate: v.rate.trim(),
           valid_from: v.validFrom.trim(),
+          valid_to: v.validTo.trim() || undefined,
         }),
       );
       this.ruleModel.set({
@@ -442,6 +534,7 @@ export class TaxesPageComponent {
         name: '',
         regionCode: '',
         postcodePattern: '',
+        validTo: '',
       });
       this.feedbackMessage.set('Règle de TVA créée.');
       this.rulesResource.reload();
@@ -452,12 +545,49 @@ export class TaxesPageComponent {
     }
   }
 
-  protected async deleteRule(ruleId: string): Promise<void> {
+  protected async closeRule(rule: AdminTaxRuleDto): Promise<void> {
+    const confirmed = await this.confirmAction({
+      title: `Clôturer la règle « ${rule.name} » ?`,
+      message:
+        "La règle cessera de s'appliquer à la date indiquée (borne exclue). Créez au préalable la règle qui lui succède pour éviter tout pays sans taux.",
+      confirmLabel: 'Clôturer la règle',
+      inputLabel: 'Fin de validité (RFC 3339)',
+      inputInitialValue: new Date().toISOString(),
+      inputRequired: true,
+    });
+    if (!confirmed) {
+      return;
+    }
     this.busy.set(true);
     this.feedbackMessage.set(null);
     this.errorMessage.set(null);
     try {
-      await firstValueFrom(this.api.deleteAdminTaxRule(ruleId));
+      await firstValueFrom(this.api.updateAdminTaxRule(rule.id, { valid_to: confirmed.value }));
+      this.feedbackMessage.set('Règle de TVA clôturée.');
+      this.rulesResource.reload();
+    } catch (err) {
+      this.errorMessage.set(this.extractError(err, 'Impossible de clôturer cette règle de TVA.'));
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  protected async deleteRule(rule: AdminTaxRuleDto): Promise<void> {
+    const confirmed = await this.confirmAction({
+      title: `Supprimer la règle « ${rule.name} » ?`,
+      message:
+        "Suppression définitive. Préférez « Clôturer » pour conserver l'historique ; la dernière règle active d'un pays ne peut pas être supprimée.",
+      confirmLabel: 'Supprimer',
+      destructive: true,
+    });
+    if (!confirmed) {
+      return;
+    }
+    this.busy.set(true);
+    this.feedbackMessage.set(null);
+    this.errorMessage.set(null);
+    try {
+      await firstValueFrom(this.api.deleteAdminTaxRule(rule.id));
       this.feedbackMessage.set('Règle de TVA supprimée.');
       this.rulesResource.reload();
     } catch (err) {

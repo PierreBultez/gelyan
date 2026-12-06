@@ -288,6 +288,7 @@ pub struct AdminOrderSummary {
     pub grand_total: Money,
     pub grand_total_display: String,
     pub total_paid: Money,
+    pub total_paid_display: String,
     pub has_payment_anomaly: bool,
     pub expires_at: Option<OffsetDateTime>,
     pub created_at: OffsetDateTime,
@@ -308,11 +309,13 @@ pub struct AdminOrderItemView {
     pub qty_canceled: String,
     pub unit_price_excl_tax: Money,
     pub unit_price_incl_tax: Money,
+    pub unit_price_incl_tax_display: String,
     pub tax_rate_percent: String,
     pub row_discount_amount: Money,
     pub row_tax_amount: Money,
     pub row_total_excl_tax: Money,
     pub row_total_incl_tax: Money,
+    pub row_total_incl_tax_display: String,
 }
 
 /// Payment attempt row returned in Admin order detail.
@@ -326,6 +329,7 @@ pub struct AdminOrderPaymentView {
     pub currency_code: CurrencyCode,
     pub amount_authorized: Money,
     pub amount_captured: Money,
+    pub amount_captured_display: String,
     pub amount_refunded: Money,
     pub status: OrderPaymentStatus,
     pub created_at: OffsetDateTime,
@@ -406,15 +410,23 @@ pub struct AdminOrderDetail {
     pub contract_snapshot: serde_json::Value,
     pub tax_breakdown_snapshot: Vec<TaxBreakdownEntry>,
     pub subtotal_excl_tax: Money,
+    pub subtotal_excl_tax_display: String,
     pub subtotal_incl_tax: Money,
+    pub subtotal_incl_tax_display: String,
     pub discount_amount: Money,
+    pub discount_amount_display: String,
     pub shipping_excl_tax: Money,
+    pub shipping_excl_tax_display: String,
     pub shipping_incl_tax: Money,
+    pub shipping_incl_tax_display: String,
     pub tax_amount: Money,
+    pub tax_amount_display: String,
     pub grand_total: Money,
     pub grand_total_display: String,
     pub total_paid: Money,
+    pub total_paid_display: String,
     pub total_refunded: Money,
+    pub total_refunded_display: String,
     pub has_payment_anomaly: bool,
     pub extension_data: serde_json::Value,
     pub items: Vec<AdminOrderItemView>,
@@ -732,7 +744,73 @@ async fn place_order_inner(
         .map(|a| a.postcode.as_str())
         .unwrap_or(input.billing_address.postcode.as_str());
 
-    // Resolve shipping rate strictly OUTSIDE any SQL transaction (`AGENTS.md` §3.4).
+    // Resolve shipping rate AND payment/carrier scope config strictly OUTSIDE any SQL
+    // transaction (`AGENTS.md` §3.4, `M7`, `M8`).
+    let token_hash = hash_opaque_token(input.cart_token.trim());
+    let pre_cart_scope = sqlx::query!(
+        r#"
+        SELECT channel_id, store_id
+        FROM carts
+        WHERE guest_token_hash = $1
+          AND status = 'active'
+          AND expires_at > now()
+        "#,
+        token_hash,
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+
+    let (
+        resolved_payment_title,
+        resolved_expiration_secs,
+        expiry_policy,
+        has_enabled_shipping_carrier,
+    ) = if let Some(scope_row) = pre_cart_scope {
+        if !payment_provider
+            .is_enabled_for_scope(scope_row.channel_id, scope_row.store_id)
+            .await?
+        {
+            let mut fields = BTreeMap::new();
+            fields.insert(
+                "payment_provider_code".to_owned(),
+                vec!["selected payment provider is disabled for this channel".to_owned()],
+            );
+            return Err(GelyanError::Validation {
+                code: "validation_failed".to_owned(),
+                message: "checkout payload validation failed".to_owned(),
+                fields,
+            });
+        }
+        let title = payment_provider
+            .resolve_title(scope_row.channel_id, scope_row.store_id)
+            .await?;
+        let exp_secs = payment_provider
+            .resolve_order_expiration_seconds(scope_row.channel_id, scope_row.store_id)
+            .await?;
+        let policy = payment_provider
+            .resolve_expiry_policy(scope_row.channel_id, scope_row.store_id)
+            .await?;
+        let mut any_carrier_enabled = false;
+        for carrier in shipping_carriers {
+            if carrier
+                .is_enabled_for_scope(scope_row.channel_id, scope_row.store_id)
+                .await?
+            {
+                any_carrier_enabled = true;
+                break;
+            }
+        }
+        (title, exp_secs, policy, any_carrier_enabled)
+    } else {
+        (
+            payment_provider.title().to_owned(),
+            payment_provider.order_expiration_seconds(),
+            gelyan_ext::PaymentExpiryPolicy::default(),
+            false,
+        )
+    };
+
     let shipping_resolution = resolve_selected_shipping_outside_tx(
         pool,
         &input.cart_token,
@@ -746,7 +824,6 @@ async fn place_order_inner(
     // ========================================================================
     // Phase 1 — Short SQL Transaction (No External Calls)
     // ========================================================================
-    let token_hash = hash_opaque_token(input.cart_token.trim());
     let mut tx = pool.begin().await.map_err(db_err)?;
 
     // 1. Lock Cart FOR UPDATE
@@ -775,6 +852,7 @@ async fn place_order_inner(
     .await?;
 
     if ctx.items_meta.is_empty() {
+        tx.rollback().await.map_err(db_err)?;
         return Err(GelyanError::Validation {
             code: "empty_cart".to_owned(),
             message: "cannot place an order with an empty cart".to_owned(),
@@ -782,29 +860,24 @@ async fn place_order_inner(
         });
     }
 
-    // Scope-aware payment provider resolution (reads live channel/global config overrides).
-    if !payment_provider
-        .is_enabled_for_scope(ctx.channel_id, ctx.store_id)
-        .await?
-    {
+    // Mandatory shipping selection for physical goods whenever at least one carrier is active (`C3`).
+    let has_physical_items = ctx
+        .items_meta
+        .iter()
+        .any(|item| !matches!(item.product_type.as_str(), "virtual" | "downloadable"));
+    if has_enabled_shipping_carrier && has_physical_items && ctx.shipping_carrier_code.is_none() {
         tx.rollback().await.map_err(db_err)?;
         let mut fields = BTreeMap::new();
         fields.insert(
-            "payment_provider_code".to_owned(),
-            vec!["selected payment provider is disabled for this channel".to_owned()],
+            "shipping_method_code".to_owned(),
+            vec!["a valid shipping method must be selected before placing the order".to_owned()],
         );
         return Err(GelyanError::Validation {
-            code: "validation_failed".to_owned(),
-            message: "checkout payload validation failed".to_owned(),
+            code: "shipping_method_required".to_owned(),
+            message: "a valid shipping method is required for physical goods".to_owned(),
             fields,
         });
     }
-    let resolved_payment_title = payment_provider
-        .resolve_title(ctx.channel_id, ctx.store_id)
-        .await?;
-    let resolved_expiration_secs = payment_provider
-        .resolve_order_expiration_seconds(ctx.channel_id, ctx.store_id)
-        .await?;
 
     let expected_rounded =
         round_currency(input.expected_grand_total.amount, ctx.currency_minor_units);
@@ -1281,10 +1354,6 @@ async fn place_order_inner(
     // ========================================================================
     // Phase 2 — External / Provider Initiation (STRICTLY Outside Any SQL TX)
     // ========================================================================
-    let expiry_policy = payment_provider
-        .resolve_expiry_policy(ctx.channel_id, ctx.store_id)
-        .await
-        .unwrap_or_default();
     let phase2_now = phase2_clock_override.unwrap_or_else(OffsetDateTime::now_utc);
     let (session_expires_at, aligned_order_expires_at) = match align_session_expiry_outside_tx(
         pool,
@@ -1356,44 +1425,91 @@ async fn place_order_inner(
         }
     };
 
-    // Persist provider transaction ID and/or metadata in a tiny independent TX 3 if present.
+    // Persist provider transaction ID and/or metadata in a tiny conditional TX 3 (`M1`).
+    // Guarded by `AND status = 'pending' RETURNING id` so a concurrent cancel/expiration during
+    // Phase 2 is NEVER overwritten with an active session URL.
     let has_provider_tx = init_result.provider_transaction_id.is_some();
     let has_metadata = !init_result.metadata.is_null() && init_result.metadata != json!({});
-    if (has_provider_tx || has_metadata)
-        && let Err(err) = sqlx::query!(
+    if has_provider_tx || has_metadata {
+        match sqlx::query_scalar!(
             r#"
             UPDATE order_payments
             SET provider_transaction_id = COALESCE($2, provider_transaction_id),
                 metadata = metadata || $3,
                 updated_at = now()
             WHERE id = $1
+              AND status = 'pending'
+            RETURNING id
             "#,
             order_payment_id,
             init_result.provider_transaction_id.as_deref(),
             init_result.metadata,
         )
-        .execute(pool)
+        .fetch_optional(pool)
         .await
-    {
-        tracing::error!(
-            order_id = %order_id,
-            order_number = %order_number,
-            error = %err,
-            "Phase 2 post-commit payment metadata persistence failed"
-        );
-        // For offline Bank Transfer, wire instructions depend solely on the committed order
-        // and merchant config — still return them so the shopper is never blocked.
-        if init_result.bank_transfer_instructions.is_none() {
-            let mut extensions = BTreeMap::new();
-            extensions.insert("order_id".to_owned(), json!(order_id.to_string()));
-            extensions.insert("order_number".to_owned(), json!(order_number));
-            extensions.insert("tracking_token".to_owned(), json!(tracking_token));
-            extensions.insert("retryable".to_owned(), json!(true));
-            return Err(GelyanError::PaymentInitiationRetryable {
-                code: "payment_initiation_failed".to_owned(),
-                message: "order was created but payment metadata persistence failed; retain order_number and tracking_token and contact support if needed".to_owned(),
-                extensions,
-            });
+        {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                // Attempt was canceled/expired concurrently during Phase 2: expire the newly
+                // created provider session immediately so the shopper cannot pay a canceled order.
+                if let Some(session_id) = init_result.provider_transaction_id.as_deref()
+                    && let Err(exp_err) = payment_provider
+                        .expire_session(ctx.channel_id, ctx.store_id, session_id)
+                        .await
+                {
+                    tracing::warn!(
+                        order_id = %order_id,
+                        session_id = %session_id,
+                        error = %exp_err,
+                        "immediate cleanup of orphan Phase 2 session failed; enqueuing async expire job"
+                    );
+                    let payload = json!({
+                        "order_id": order_id,
+                        "channel_id": ctx.channel_id,
+                        "store_id": ctx.store_id,
+                        "provider_transaction_id": session_id,
+                    });
+                    let _ = sqlx::query!(
+                        r#"
+                        INSERT INTO async_jobs (queue, job_type, payload, max_attempts)
+                        VALUES ('default', $1, $2, 5)
+                        "#,
+                        JOB_TYPE_STRIPE_EXPIRE_SESSION,
+                        payload,
+                    )
+                    .execute(pool)
+                    .await;
+                }
+                return Err(GelyanError::Conflict {
+                    code: "order_not_retryable".to_owned(),
+                    message: format!(
+                        "order {} was canceled or expired while initializing payment",
+                        order_number
+                    ),
+                });
+            }
+            Err(err) => {
+                tracing::error!(
+                    order_id = %order_id,
+                    order_number = %order_number,
+                    error = %err,
+                    "Phase 2 post-commit payment metadata persistence failed"
+                );
+                // For offline Bank Transfer, wire instructions depend solely on the committed order
+                // and merchant config — still return them so the shopper is never blocked.
+                if init_result.bank_transfer_instructions.is_none() {
+                    let mut extensions = BTreeMap::new();
+                    extensions.insert("order_id".to_owned(), json!(order_id.to_string()));
+                    extensions.insert("order_number".to_owned(), json!(order_number));
+                    extensions.insert("tracking_token".to_owned(), json!(tracking_token));
+                    extensions.insert("retryable".to_owned(), json!(true));
+                    return Err(GelyanError::PaymentInitiationRetryable {
+                        code: "payment_initiation_failed".to_owned(),
+                        message: "order was created but payment metadata persistence failed; retain order_number and tracking_token and contact support if needed".to_owned(),
+                        extensions,
+                    });
+                }
+            }
         }
     }
 
@@ -2144,6 +2260,19 @@ pub async fn record_late_bank_transfer_refund(
     }
 
     let bank_ref = normalize_opt_str(&input.bank_reference);
+    let Some(bank_ref_value) = bank_ref.clone() else {
+        tx.rollback().await.map_err(db_err)?;
+        let mut fields = BTreeMap::new();
+        fields.insert(
+            "bank_reference".to_owned(),
+            vec!["bank reference is required to record a late wire idempotently".to_owned()],
+        );
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "bank_reference is required".to_owned(),
+            fields,
+        });
+    };
     let next_attempt: i32 = sqlx::query_scalar!(
         r#"SELECT COALESCE(MAX(attempt_number), 0) + 1 AS "next!" FROM order_payments WHERE order_id = $1"#,
         order_id,
@@ -2156,7 +2285,7 @@ pub async fn record_late_bank_transfer_refund(
         "late_wire_after_cancel": true,
         "bank_reference": bank_ref,
     });
-    let order_payment_id: Uuid = sqlx::query_scalar!(
+    let order_payment_id: Uuid = match sqlx::query_scalar!(
         r#"
         INSERT INTO order_payments (
             order_id, attempt_number, provider_code, method_title,
@@ -2167,14 +2296,17 @@ pub async fn record_late_bank_transfer_refund(
         "#,
         order_id,
         next_attempt,
-        bank_ref.as_deref(),
+        bank_ref_value.as_str(),
         order.currency_code.trim(),
         amount,
         pay_meta,
     )
     .fetch_one(&mut *tx)
     .await
-    .map_err(db_err)?;
+    {
+        Ok(id) => id,
+        Err(err) => return Err(map_late_wire_unique_err(err)),
+    };
 
     let refund_meta = json!({
         "reason": "late_wire_after_expiry",
@@ -2183,7 +2315,7 @@ pub async fn record_late_bank_transfer_refund(
         "bank_reference": bank_ref,
         "recorded_by_admin_id": input.admin_id,
     });
-    let refund_id: Uuid = sqlx::query_scalar!(
+    let refund_id: Uuid = match sqlx::query_scalar!(
         r#"
         INSERT INTO payment_refunds (
             order_payment_id, credit_memo_id, provider_code, currency_code,
@@ -2199,7 +2331,10 @@ pub async fn record_late_bank_transfer_refund(
     )
     .fetch_one(&mut *tx)
     .await
-    .map_err(db_err)?;
+    {
+        Ok(id) => id,
+        Err(err) => return Err(map_late_wire_unique_err(err)),
+    };
 
     let amount_str = Money::new(amount, order_currency).display_with_minor_units(minor_units);
     let comment = input
@@ -2245,35 +2380,64 @@ pub async fn complete_admin_payment_refund(
     comment: Option<&str>,
     admin_id: Option<Uuid>,
 ) -> Result<AdminOrderDetail, GelyanError> {
-    let info = sqlx::query!(
+    let trimmed_ref = provider_refund_id.map(str::trim).filter(|s| !s.is_empty());
+
+    // `M12`: single atomic TX with a conditional transition (`pending`/`failed` -> `succeeded`)
+    // so concurrent double-clicks emit exactly ONE settlement event and ONE audit entry.
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let transitioned = sqlx::query!(
         r#"
-        SELECT
-            pr.id,
-            pr.status,
+        UPDATE payment_refunds pr
+        SET provider_refund_id = COALESCE($2, pr.provider_refund_id),
+            status = 'succeeded',
+            metadata = pr.metadata || jsonb_build_object('settled_manually_by_admin_id', $3::uuid),
+            updated_at = now()
+        FROM order_payments op
+        JOIN orders o ON o.id = op.order_id,
+        currencies cur
+        WHERE pr.id = $1
+          AND pr.status IN ('pending', 'failed')
+          AND pr.order_payment_id = op.id
+          AND cur.code = pr.currency_code
+        RETURNING
             o.id AS order_id,
+            o.legal_entity_id,
             o.order_status,
             o.payment_status,
-            o.fulfillment_status
-        FROM payment_refunds pr
-        JOIN order_payments op ON op.id = pr.order_payment_id
-        JOIN orders o ON o.id = op.order_id
-        WHERE pr.id = $1
+            o.fulfillment_status,
+            pr.order_payment_id,
+            pr.amount,
+            pr.currency_code,
+            cur.minor_units
         "#,
         payment_refund_id,
+        trimmed_ref,
+        admin_id,
     )
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
-    .map_err(db_err)?
-    .ok_or_else(|| GelyanError::NotFound {
-        resource: format!("payment_refund {payment_refund_id}"),
-    })?;
+    .map_err(map_late_wire_unique_err)?;
 
-    if info.status == "succeeded" {
-        return get_admin_order_detail(pool, info.order_id).await;
-    }
-
-    let trimmed_ref = provider_refund_id.map(str::trim).filter(|s| !s.is_empty());
-    crate::payments::mark_payment_refund_succeeded(pool, payment_refund_id, trimmed_ref).await?;
+    let Some(row) = transitioned else {
+        tx.rollback().await.map_err(db_err)?;
+        let existing = sqlx::query!(
+            r#"
+            SELECT pr.status, op.order_id
+            FROM payment_refunds pr
+            JOIN order_payments op ON op.id = pr.order_payment_id
+            WHERE pr.id = $1
+            "#,
+            payment_refund_id,
+        )
+        .fetch_optional(pool)
+        .await
+        .map_err(db_err)?
+        .ok_or_else(|| GelyanError::NotFound {
+            resource: format!("payment_refund {payment_refund_id}"),
+        })?;
+        // Idempotent replay: an already-succeeded refund simply returns the current detail.
+        return get_admin_order_detail(pool, existing.order_id).await;
+    };
 
     let history_comment = comment
         .map(str::trim)
@@ -2292,18 +2456,45 @@ pub async fn complete_admin_payment_refund(
         )
         VALUES ($1, $2, $3, $4, $5, $6)
         "#,
-        info.order_id,
-        info.order_status.as_str(),
-        info.payment_status.as_str(),
-        info.fulfillment_status.as_str(),
+        row.order_id,
+        row.order_status.as_str(),
+        row.payment_status.as_str(),
+        row.fulfillment_status.as_str(),
         history_comment,
         admin_id,
     )
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(db_err)?;
 
-    get_admin_order_detail(pool, info.order_id).await
+    tx.commit().await.map_err(db_err)?;
+
+    let currency = parse_currency(&row.currency_code)?;
+    emit_payment_settlement_event(&PaymentSettlementEvent {
+        legal_entity_id: row.legal_entity_id,
+        order_id: row.order_id,
+        order_payment_id: row.order_payment_id,
+        payment_refund_id: Some(payment_refund_id),
+        event_kind: "refund_succeeded",
+        amount: Money::rounded(row.amount, currency, row.minor_units as u32),
+        settled_at: OffsetDateTime::now_utc(),
+    });
+
+    get_admin_order_detail(pool, row.order_id).await
+}
+
+/// Map unique violations on late-wire / provider refund identifiers to an idempotent `409` (`C4`).
+fn map_late_wire_unique_err(err: sqlx::Error) -> GelyanError {
+    if let sqlx::Error::Database(ref db) = err
+        && db.code().as_deref() == Some("23505")
+    {
+        return GelyanError::Conflict {
+            code: "late_wire_already_recorded".to_owned(),
+            message: "this bank reference / provider refund reference is already recorded"
+                .to_owned(),
+        };
+    }
+    db_err(err)
 }
 
 /// Phase 3 — Reusable unpaid-order expiration helper (called by Sprint 2 `SKIP LOCKED` worker & Sprint 1 concurrency tests `T6`).
@@ -2635,6 +2826,8 @@ pub async fn list_admin_orders(
         let grand_total_display =
             grand_total.display_for_locale_with_minor_units(&row.store_locale, minor_units);
         let total_paid = Money::rounded(row.total_paid, currency, minor_units);
+        let total_paid_display =
+            total_paid.display_for_locale_with_minor_units(&row.store_locale, minor_units);
 
         orders.push(AdminOrderSummary {
             id: row.id,
@@ -2649,6 +2842,7 @@ pub async fn list_admin_orders(
             grand_total,
             grand_total_display,
             total_paid,
+            total_paid_display,
             has_payment_anomaly: row.has_payment_anomaly,
             expires_at: row.expires_at,
             created_at: row.created_at,
@@ -2720,6 +2914,8 @@ pub async fn get_admin_order_detail(
 
     let currency = parse_currency(&row.currency_code)?;
     let minor_units = row.minor_units as u32;
+    let locale = row.store_locale.clone();
+    let fmt = |m: Money| m.display_for_locale_with_minor_units(&locale, minor_units);
 
     let item_rows = sqlx::query!(
         r#"
@@ -2740,35 +2936,43 @@ pub async fn get_admin_order_detail(
 
     let items = item_rows
         .into_iter()
-        .map(|it| AdminOrderItemView {
-            id: it.id,
-            product_id: it.product_id,
-            product_type: it.product_type,
-            sku: it.sku,
-            product_name: it.product_name,
-            qty_ordered: it.qty_ordered.normalize().to_string(),
-            qty_invoiced: it.qty_invoiced.normalize().to_string(),
-            qty_shipped: it.qty_shipped.normalize().to_string(),
-            qty_refunded: it.qty_refunded.normalize().to_string(),
-            qty_canceled: it.qty_canceled.normalize().to_string(),
-            unit_price_excl_tax: Money::rounded(it.unit_price_excl_tax, currency, minor_units),
-            unit_price_incl_tax: Money::rounded(it.unit_price_incl_tax, currency, minor_units),
-            tax_rate_percent: format_rate(it.tax_rate, 2),
-            row_discount_amount: Money::rounded(it.row_discount_amount, currency, minor_units),
-            row_tax_amount: Money::rounded(it.row_tax_amount, currency, minor_units),
-            row_total_excl_tax: Money::rounded(it.row_total_excl_tax, currency, minor_units),
-            row_total_incl_tax: Money::rounded(it.row_total_incl_tax, currency, minor_units),
+        .map(|it| {
+            let unit_incl = Money::rounded(it.unit_price_incl_tax, currency, minor_units);
+            let row_incl = Money::rounded(it.row_total_incl_tax, currency, minor_units);
+            AdminOrderItemView {
+                id: it.id,
+                product_id: it.product_id,
+                product_type: it.product_type,
+                sku: it.sku,
+                product_name: it.product_name,
+                qty_ordered: it.qty_ordered.normalize().to_string(),
+                qty_invoiced: it.qty_invoiced.normalize().to_string(),
+                qty_shipped: it.qty_shipped.normalize().to_string(),
+                qty_refunded: it.qty_refunded.normalize().to_string(),
+                qty_canceled: it.qty_canceled.normalize().to_string(),
+                unit_price_excl_tax: Money::rounded(it.unit_price_excl_tax, currency, minor_units),
+                unit_price_incl_tax: unit_incl,
+                unit_price_incl_tax_display: fmt(unit_incl),
+                tax_rate_percent: format_rate(it.tax_rate, 2),
+                row_discount_amount: Money::rounded(it.row_discount_amount, currency, minor_units),
+                row_tax_amount: Money::rounded(it.row_tax_amount, currency, minor_units),
+                row_total_excl_tax: Money::rounded(it.row_total_excl_tax, currency, minor_units),
+                row_total_incl_tax: row_incl,
+                row_total_incl_tax_display: fmt(row_incl),
+            }
         })
         .collect();
 
     let payment_rows = sqlx::query!(
         r#"
         SELECT
-            id, attempt_number, provider_code, method_title, provider_transaction_id,
-            currency_code, amount_authorized, amount_captured, amount_refunded, status, created_at
-        FROM order_payments
-        WHERE order_id = $1
-        ORDER BY attempt_number ASC
+            op.id, op.attempt_number, op.provider_code, op.method_title, op.provider_transaction_id,
+            op.currency_code, cur.minor_units AS pay_minor_units,
+            op.amount_authorized, op.amount_captured, op.amount_refunded, op.status, op.created_at
+        FROM order_payments op
+        JOIN currencies cur ON cur.code = op.currency_code
+        WHERE op.order_id = $1
+        ORDER BY op.attempt_number ASC
         "#,
         order_id,
     )
@@ -2779,6 +2983,8 @@ pub async fn get_admin_order_detail(
     let mut payments = Vec::with_capacity(payment_rows.len());
     for pay in payment_rows {
         let pay_cur = parse_currency(&pay.currency_code)?;
+        let pay_minor = pay.pay_minor_units as u32;
+        let captured = Money::rounded(pay.amount_captured, pay_cur, pay_minor);
         payments.push(AdminOrderPaymentView {
             id: pay.id,
             attempt_number: pay.attempt_number,
@@ -2786,9 +2992,11 @@ pub async fn get_admin_order_detail(
             method_title: pay.method_title,
             provider_transaction_id: pay.provider_transaction_id,
             currency_code: pay_cur,
-            amount_authorized: Money::rounded(pay.amount_authorized, pay_cur, minor_units),
-            amount_captured: Money::rounded(pay.amount_captured, pay_cur, minor_units),
-            amount_refunded: Money::rounded(pay.amount_refunded, pay_cur, minor_units),
+            amount_authorized: Money::rounded(pay.amount_authorized, pay_cur, pay_minor),
+            amount_captured: captured,
+            amount_captured_display: captured
+                .display_for_locale_with_minor_units(&row.store_locale, pay_minor),
+            amount_refunded: Money::rounded(pay.amount_refunded, pay_cur, pay_minor),
             status: OrderPaymentStatus::from_str(&pay.status).map_err(|msg| {
                 GelyanError::Internal {
                     message: format!("invalid order_payments.status: {msg}"),
@@ -2886,8 +3094,15 @@ pub async fn get_admin_order_detail(
         })?;
 
     let grand_total = Money::rounded(row.grand_total, currency, minor_units);
-    let grand_total_display =
-        grand_total.display_for_locale_with_minor_units(&row.store_locale, minor_units);
+    let grand_total_display = fmt(grand_total);
+    let subtotal_excl_tax = Money::rounded(row.subtotal_excl_tax, currency, minor_units);
+    let subtotal_incl_tax = Money::rounded(row.subtotal_incl_tax, currency, minor_units);
+    let discount_amount = Money::rounded(row.discount_amount, currency, minor_units);
+    let shipping_excl_tax = Money::rounded(row.shipping_excl_tax, currency, minor_units);
+    let shipping_incl_tax = Money::rounded(row.shipping_incl_tax, currency, minor_units);
+    let tax_amount = Money::rounded(row.tax_amount, currency, minor_units);
+    let total_paid = Money::rounded(row.total_paid, currency, minor_units);
+    let total_refunded = Money::rounded(row.total_refunded, currency, minor_units);
 
     Ok(AdminOrderDetail {
         id: row.id,
@@ -2914,16 +3129,24 @@ pub async fn get_admin_order_detail(
         shipping_description: row.shipping_description,
         contract_snapshot: row.contract_snapshot,
         tax_breakdown_snapshot,
-        subtotal_excl_tax: Money::rounded(row.subtotal_excl_tax, currency, minor_units),
-        subtotal_incl_tax: Money::rounded(row.subtotal_incl_tax, currency, minor_units),
-        discount_amount: Money::rounded(row.discount_amount, currency, minor_units),
-        shipping_excl_tax: Money::rounded(row.shipping_excl_tax, currency, minor_units),
-        shipping_incl_tax: Money::rounded(row.shipping_incl_tax, currency, minor_units),
-        tax_amount: Money::rounded(row.tax_amount, currency, minor_units),
+        subtotal_excl_tax,
+        subtotal_excl_tax_display: fmt(subtotal_excl_tax),
+        subtotal_incl_tax,
+        subtotal_incl_tax_display: fmt(subtotal_incl_tax),
+        discount_amount,
+        discount_amount_display: fmt(discount_amount),
+        shipping_excl_tax,
+        shipping_excl_tax_display: fmt(shipping_excl_tax),
+        shipping_incl_tax,
+        shipping_incl_tax_display: fmt(shipping_incl_tax),
+        tax_amount,
+        tax_amount_display: fmt(tax_amount),
         grand_total,
         grand_total_display,
-        total_paid: Money::rounded(row.total_paid, currency, minor_units),
-        total_refunded: Money::rounded(row.total_refunded, currency, minor_units),
+        total_paid,
+        total_paid_display: fmt(total_paid),
+        total_refunded,
+        total_refunded_display: fmt(total_refunded),
         has_payment_anomaly,
         extension_data: row.extension_data,
         items,

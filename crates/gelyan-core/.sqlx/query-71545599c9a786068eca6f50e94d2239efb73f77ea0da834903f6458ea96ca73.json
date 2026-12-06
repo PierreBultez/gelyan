@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        UPDATE payment_refunds pr\n        SET provider_refund_id = COALESCE($2, pr.provider_refund_id),\n            status = 'succeeded',\n            updated_at = now()\n        FROM order_payments op\n        JOIN orders o ON o.id = op.order_id,\n        currencies cur\n        WHERE pr.id = $1\n          AND pr.order_payment_id = op.id\n          AND cur.code = pr.currency_code\n        RETURNING\n            o.legal_entity_id,\n            o.id AS order_id,\n            pr.order_payment_id,\n            pr.amount,\n            pr.currency_code,\n            cur.minor_units\n        ",
+  "query": "\n        UPDATE payment_refunds pr\n        SET provider_refund_id = COALESCE($2, pr.provider_refund_id),\n            status = 'succeeded',\n            updated_at = now()\n        FROM order_payments op\n        JOIN orders o ON o.id = op.order_id,\n        currencies cur\n        WHERE pr.id = $1\n          AND pr.status = 'pending'\n          AND pr.order_payment_id = op.id\n          AND cur.code = pr.currency_code\n        RETURNING\n            o.legal_entity_id,\n            o.id AS order_id,\n            pr.order_payment_id,\n            pr.amount,\n            pr.currency_code,\n            cur.minor_units\n        ",
   "describe": {
     "columns": [
       {
@@ -85,5 +85,5 @@
       false
     ]
   },
-  "hash": "005d3ad547181dbe57671aa13981e48d912e932e7319fc6ddb9243630494c4c3"
+  "hash": "71545599c9a786068eca6f50e94d2239efb73f77ea0da834903f6458ea96ca73"
 }

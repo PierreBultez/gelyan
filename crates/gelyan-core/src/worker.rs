@@ -355,10 +355,12 @@ pub async fn sweep_expired_unpaid_orders(
 pub struct HousekeepingReport {
     pub purged_jobs: u64,
     pub purged_sessions: u64,
+    pub purged_webhook_events: u64,
 }
 
-/// Purge `completed` jobs and expired/revoked `sessions` older than `retention`
-/// (`dead` jobs are kept for operator inspection).
+/// Purge `completed` jobs, expired/revoked `sessions`, and aged `webhook_events` (90-day GDPR
+/// retention via `SECURITY DEFINER` `purge_expired_webhook_events`) while keeping `dead` jobs
+/// for operator inspection.
 pub async fn purge_housekeeping(
     pool: &PgPool,
     retention: StdDuration,
@@ -392,9 +394,16 @@ pub async fn purge_housekeeping(
     .map_err(db_err)?
     .rows_affected();
 
+    let purged_webhook_events_i64: i64 =
+        sqlx::query_scalar!(r#"SELECT purge_expired_webhook_events(90) AS "purged!""#)
+            .fetch_one(pool)
+            .await
+            .map_err(db_err)?;
+
     Ok(HousekeepingReport {
         purged_jobs,
         purged_sessions,
+        purged_webhook_events: u64::try_from(purged_webhook_events_i64).unwrap_or(0),
     })
 }
 

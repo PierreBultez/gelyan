@@ -71,6 +71,16 @@ CREATE INDEX idx_payment_refunds_currency ON payment_refunds (currency_code);
 CREATE UNIQUE INDEX idx_payment_refunds_provider_id
     ON payment_refunds (provider_code, provider_refund_id)
     WHERE provider_refund_id IS NOT NULL;
+CREATE UNIQUE INDEX idx_payment_refunds_late_wire_ref
+    ON payment_refunds (provider_code, (metadata->>'order_id'), (metadata->>'bank_reference'))
+    WHERE metadata->>'reason' = 'late_wire_after_expiry'
+      AND metadata->>'bank_reference' IS NOT NULL;
+
+-- Partial index accelerating SQL-aggregated EU OSS €10,000 threshold checks per legal entity.
+CREATE INDEX idx_orders_oss_legal_entity_created_at
+    ON orders (legal_entity_id, created_at)
+    WHERE order_status IN ('confirmed', 'on_hold', 'completed')
+      AND payment_status IN ('paid', 'partially_refunded');
 
 -- ============================================================================
 -- Domain E (Sprint 4) — Incoming PSP Webhook Idempotency Ledger
@@ -87,10 +97,38 @@ CREATE TABLE webhook_events (
     UNIQUE (provider_code, external_event_id)
 );
 
--- Runtime role `gelyan_app` can SELECT / INSERT / UPDATE these ledgers, never DELETE or TRUNCATE them.
+CREATE INDEX idx_webhook_events_created_at ON webhook_events (created_at);
+
+-- GDPR-safe controlled purge of aged webhook idempotency records (minimum 7 days retention,
+-- default 90 days) without granting blanket DELETE on `webhook_events` to `gelyan_app`.
+CREATE OR REPLACE FUNCTION purge_expired_webhook_events(p_retention_days INTEGER DEFAULT 90)
+RETURNS BIGINT
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_days INTEGER := GREATEST(COALESCE(p_retention_days, 90), 7);
+    v_deleted BIGINT;
+BEGIN
+    DELETE FROM webhook_events
+     WHERE created_at < now() - make_interval(days => v_days);
+    GET DIAGNOSTICS v_deleted = ROW_COUNT;
+    RETURN v_deleted;
+END;
+$$;
+
+-- Least-privilege runtime grants for `gelyan_app`:
+-- - Never DELETE or TRUNCATE `payment_refunds` or `webhook_events`.
+-- - On `payment_refunds`, restrict UPDATE strictly to operational lifecycle columns so
+--   financial columns (`amount`, `currency_code`, `order_payment_id`, `provider_code`) are immutable.
+-- - Allow invoking the controlled SECURITY DEFINER `purge_expired_webhook_events` function.
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gelyan_app') THEN
         REVOKE DELETE, TRUNCATE ON payment_refunds, webhook_events FROM gelyan_app;
+        REVOKE UPDATE ON payment_refunds FROM gelyan_app;
+        GRANT UPDATE (status, provider_refund_id, metadata, updated_at) ON payment_refunds TO gelyan_app;
+        GRANT EXECUTE ON FUNCTION purge_expired_webhook_events(INTEGER) TO gelyan_app;
     END IF;
 END $$;

@@ -910,6 +910,7 @@ dependencies = [
  "gelyan-api",
  "gelyan-core",
  "gelyan-ext",
+ "gelyan-payment-bank-transfer",
  "gelyan-types",
  "hex",
  "hmac",

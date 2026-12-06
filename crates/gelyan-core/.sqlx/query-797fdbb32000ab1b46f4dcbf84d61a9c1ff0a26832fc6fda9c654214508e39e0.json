@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT eu_member, is_eu_vat_territory FROM countries WHERE code = $1 AND is_active = TRUE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "eu_member",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "countries",
+            "name": "eu_member"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "is_eu_vat_territory",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "countries",
+            "name": "is_eu_vat_territory"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bpchar"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "797fdbb32000ab1b46f4dcbf84d61a9c1ff0a26832fc6fda9c654214508e39e0"
+}

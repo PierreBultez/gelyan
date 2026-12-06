@@ -16,6 +16,23 @@ use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+/// Build a pool where EVERY connection runs `SET ROLE gelyan_app`, so the code under test is
+/// exercised with the least-privilege runtime grants (`checkout-and-payment-state-machine.md §8`).
+async fn connect_as_gelyan_app(migrator_pool: &PgPool) -> PgPool {
+    let connect_options = (*migrator_pool.connect_options()).clone();
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(16)
+        .after_connect(|conn, _meta| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE gelyan_app").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect_with(connect_options)
+        .await
+        .expect("failed to build gelyan_app pool")
+}
+
 fn fr_addr() -> Address {
     Address {
         first_name: "Claire".to_owned(),
@@ -85,7 +102,8 @@ async fn create_test_admin(pool: &PgPool) -> Uuid {
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn admin_hold_unhold_orthogonal_fulfillment_and_audit_comments(pool: PgPool) {
+async fn admin_hold_unhold_orthogonal_fulfillment_and_audit_comments(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let (_, placed) = place_bank_order(&pool, 1).await;
     let admin_id = create_test_admin(&pool).await;
 
@@ -214,7 +232,10 @@ async fn admin_hold_unhold_orthogonal_fulfillment_and_audit_comments(pool: PgPoo
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn admin_cancel_unpaid_on_hold_releases_stock_and_late_wire_records_refund(pool: PgPool) {
+async fn admin_cancel_unpaid_on_hold_releases_stock_and_late_wire_records_refund(
+    migrator_pool: PgPool,
+) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let (product_id, placed) = place_bank_order(&pool, 3).await;
     let admin_id = create_test_admin(&pool).await;
 
@@ -265,6 +286,52 @@ async fn admin_cancel_unpaid_on_hold_releases_stock_and_late_wire_records_refund
     assert!(with_refund.refunds[0].credit_memo_id.is_none());
     assert_eq!(with_refund.refunds[0].status, "pending");
 
+    // `C4`: replaying the SAME bank reference is idempotent (409), never a duplicate refund row.
+    let replay_err = record_late_bank_transfer_refund(
+        &pool,
+        placed.order_id,
+        &RecordLateWireRefundInput {
+            received_amount: Money::new(
+                Decimal::from_str("269.70").expect("dec"),
+                CurrencyCode::EUR,
+            ),
+            bank_reference: Some("VIR-LATE-DAY8".to_owned()),
+            comment: None,
+            admin_id: Some(admin_id),
+        },
+    )
+    .await
+    .expect_err("duplicate late wire must be rejected");
+    assert!(matches!(
+        replay_err,
+        GelyanError::Conflict { ref code, .. } if code == "late_wire_already_recorded"
+    ));
+    // `C4`: a late wire without bank reference cannot be recorded idempotently -> 422.
+    let missing_ref_err = record_late_bank_transfer_refund(
+        &pool,
+        placed.order_id,
+        &RecordLateWireRefundInput {
+            received_amount: Money::new(
+                Decimal::from_str("269.70").expect("dec"),
+                CurrencyCode::EUR,
+            ),
+            bank_reference: Some("   ".to_owned()),
+            comment: None,
+            admin_id: Some(admin_id),
+        },
+    )
+    .await
+    .expect_err("missing bank reference must be rejected");
+    assert!(matches!(missing_ref_err, GelyanError::Validation { .. }));
+    let refund_rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM payment_refunds pr JOIN order_payments op ON op.id = pr.order_payment_id WHERE op.order_id = $1",
+    )
+    .bind(placed.order_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count refunds");
+    assert_eq!(refund_rows, 1);
+
     // Verify Admin list surfaces `has_payment_anomaly = true`.
     let (orders, _) = list_admin_orders(&pool, &AdminOrderListFilter::default())
         .await
@@ -291,6 +358,22 @@ async fn admin_cancel_unpaid_on_hold_releases_stock_and_late_wire_records_refund
         completed.refunds[0].provider_refund_id.as_deref(),
         Some("SEPA-RET-001")
     );
+
+    // `M12`: a concurrent double-click settles exactly once (one audit entry, idempotent replay).
+    let (a, b) = tokio::join!(
+        complete_admin_payment_refund(&pool, refund_id, None, Some("Double click"), Some(admin_id)),
+        complete_admin_payment_refund(&pool, refund_id, None, Some("Double click"), Some(admin_id)),
+    );
+    a.expect("first replay");
+    b.expect("second replay");
+    let settled_entries: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM order_status_history WHERE order_id = $1 AND (comment = 'Returned via SEPA wire' OR comment = 'Double click')",
+    )
+    .bind(placed.order_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count settlement history");
+    assert_eq!(settled_entries, 1);
 
     // Stock remains 0 (untouched).
     let detail_again = get_admin_order_detail(&pool, placed.order_id)

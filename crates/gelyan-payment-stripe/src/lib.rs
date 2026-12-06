@@ -26,7 +26,8 @@ use axum::routing::post;
 use gelyan_api::{ApiError, ApiModuleExtension, AppState};
 use gelyan_core::{
     AsyncJobHandler, ClaimedAsyncJob, StripeWebhookEvent, StripeWebhookEventKind,
-    mark_payment_refund_failed, mark_payment_refund_succeeded, process_stripe_webhook_event,
+    is_payment_refund_pending, mark_payment_refund_failed, mark_payment_refund_succeeded,
+    process_stripe_webhook_event, record_payment_refund_provider_id,
 };
 use gelyan_ext::{
     ConfigResolver, ExpireSessionOutcome, GelyanModule, PaymentExpiryPolicy,
@@ -60,7 +61,10 @@ const BOFIP_EMI_NOTICE: &str = "Important (France — BOI-TVA-DECLA-30-10-30-202
 type HmacSha256 = Hmac<Sha256>;
 
 /// Validated runtime configuration for the built-in Stripe Checkout Sessions module (`§6.1`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Implements manual [`std::fmt::Debug`] so `secret_key` and `webhook_secret` are never printed
+/// in logs or panic diagnostics (`m1`).
+#[derive(Clone, PartialEq, Eq)]
 pub struct StripeConfig {
     pub enabled: bool,
     pub title: String,
@@ -72,6 +76,40 @@ pub struct StripeConfig {
     pub order_expiry_buffer_minutes: i64,
     pub max_reservation_minutes: i64,
     pub demo_mode: bool,
+}
+
+impl std::fmt::Debug for StripeConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StripeConfig")
+            .field("enabled", &self.enabled)
+            .field("title", &self.title)
+            .field("publishable_key", &self.publishable_key)
+            .field(
+                "secret_key",
+                &if self.secret_key.is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .field(
+                "webhook_secret",
+                &if self.webhook_secret.is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .field("api_base_url", &self.api_base_url)
+            .field("session_expiry_minutes", &self.session_expiry_minutes)
+            .field(
+                "order_expiry_buffer_minutes",
+                &self.order_expiry_buffer_minutes,
+            )
+            .field("max_reservation_minutes", &self.max_reservation_minutes)
+            .field("demo_mode", &self.demo_mode)
+            .finish()
+    }
 }
 
 impl StripeConfig {
@@ -97,13 +135,13 @@ impl StripeConfig {
         let mut fields = BTreeMap::new();
 
         if self.demo_mode && has_live_stripe_key(&self.secret_key, &self.publishable_key) {
-            fields.insert(
-                "secret_key".to_owned(),
-                vec![
-                    "Stripe live keys (sk_live_/pk_live_/rk_live_) are strictly forbidden when GELYAN_DEMO_MODE=true"
-                        .to_owned(),
-                ],
-            );
+            let msg = "Stripe live keys (sk_live_/pk_live_/rk_live_) are strictly forbidden when GELYAN_DEMO_MODE=true";
+            if has_live_stripe_key(&self.secret_key, "") {
+                fields.insert("secret_key".to_owned(), vec![msg.to_owned()]);
+            }
+            if has_live_stripe_key("", &self.publishable_key) {
+                fields.insert("publishable_key".to_owned(), vec![msg.to_owned()]);
+            }
             return Err(GelyanError::Validation {
                 code: "stripe_live_key_in_demo_mode".to_owned(),
                 message: "refusing to activate Stripe with live keys while GELYAN_DEMO_MODE=true"
@@ -112,10 +150,13 @@ impl StripeConfig {
             });
         }
 
-        if !(31..=1440).contains(&self.session_expiry_minutes) {
+        if !(31..=420).contains(&self.session_expiry_minutes) {
             fields.insert(
                 "session_expiry_minutes".to_owned(),
-                vec!["must be between 31 and 1440 minutes (Stripe requires >= 30 min)".to_owned()],
+                vec![
+                    "must be between 31 and 420 minutes (so session + buffer <= 480 min)"
+                        .to_owned(),
+                ],
             );
         }
         if !(3..=60).contains(&self.order_expiry_buffer_minutes) {
@@ -233,23 +274,13 @@ impl StripePaymentProvider {
         &self.config
     }
 
-    /// Resolve effective runtime configuration (merging channel/global overrides on top of env defaults).
-    pub async fn resolve_effective_config(
+    fn apply_explicit_config(
         &self,
-        channel_id: Option<Uuid>,
-        store_id: Option<Uuid>,
+        explicit: &BTreeMap<String, serde_json::Value>,
+        secret_key_override: Option<String>,
+        webhook_secret_override: Option<String>,
     ) -> Result<StripeConfig, GelyanError> {
         let mut cfg = self.config.clone();
-        let Some(resolver) = &self.config_resolver else {
-            return Ok(cfg);
-        };
-
-        let scope = match (store_id, channel_id) {
-            (Some(s), _) => Scope::Store(s),
-            (None, Some(c)) => Scope::Channel(c),
-            (None, None) => Scope::Global,
-        };
-        let explicit = resolver.get_module_values(scope, MODULE_ID).await?;
         let text = |path: &str| {
             explicit
                 .get(path)
@@ -268,10 +299,18 @@ impl StripePaymentProvider {
         if let Some(v) = text("publishable_key") {
             cfg.publishable_key = v;
         }
-        if let Some(v) = text("secret_key") {
+        if let Some(v) = secret_key_override
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .or_else(|| text("secret_key"))
+        {
             cfg.secret_key = v;
         }
-        if let Some(v) = text("webhook_secret") {
+        if let Some(v) = webhook_secret_override
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .or_else(|| text("webhook_secret"))
+        {
             cfg.webhook_secret = v;
         }
         if let Some(mins) = explicit
@@ -297,7 +336,58 @@ impl StripePaymentProvider {
         Ok(cfg)
     }
 
+    /// Resolve effective runtime configuration (merging channel/global overrides AND decrypted
+    /// AES-256-GCM `Secret` fields on top of env defaults, `C2`).
+    pub async fn resolve_effective_config(
+        &self,
+        channel_id: Option<Uuid>,
+        store_id: Option<Uuid>,
+    ) -> Result<StripeConfig, GelyanError> {
+        let Some(resolver) = &self.config_resolver else {
+            return Ok(self.config.clone());
+        };
+
+        let scope = match (store_id, channel_id) {
+            (Some(s), _) => Scope::Store(s),
+            (None, Some(c)) => Scope::Channel(c),
+            (None, None) => Scope::Global,
+        };
+        let explicit = resolver.get_module_values(scope, MODULE_ID).await?;
+        let secret_key = resolver.get_secret(scope, MODULE_ID, "secret_key").await?;
+        let webhook_secret = resolver
+            .get_secret(scope, MODULE_ID, "webhook_secret")
+            .await?;
+
+        self.apply_explicit_config(&explicit, secret_key, webhook_secret)
+    }
+
+    /// Collect all non-empty configured webhook signing secrets across env fallback and every
+    /// persisted Admin scope (Global / Channel / Store) so per-channel Stripe accounts verify
+    /// cleanly on `POST /api/webhooks/v1/stripe` (`C2`).
+    pub async fn resolve_candidate_webhook_secrets(&self) -> Result<Vec<String>, GelyanError> {
+        let mut secrets: Vec<String> = Vec::new();
+        if let Some(resolver) = &self.config_resolver {
+            for (_scope, secret) in resolver
+                .list_secret_values_all_scopes(MODULE_ID, "webhook_secret")
+                .await?
+            {
+                let trimmed = secret.trim();
+                if !trimmed.is_empty() && !secrets.iter().any(|s| s == trimmed) {
+                    secrets.push(trimmed.to_owned());
+                }
+            }
+        }
+        let env_secret = self.config.webhook_secret.trim();
+        if !env_secret.is_empty() && !secrets.iter().any(|s| s == env_secret) {
+            secrets.push(env_secret.to_owned());
+        }
+        Ok(secrets)
+    }
+
     /// Execute `POST /v1/refunds` with `Idempotency-Key: refund:{payment_refund_id}` (`§6.6`).
+    ///
+    /// Returns `(provider_refund_id, stripe_refund_status)` so the caller only marks the ledger row
+    /// `'succeeded'` immediately when Stripe reports `status = "succeeded"` (`M12`).
     #[allow(clippy::too_many_arguments)]
     pub async fn execute_refund(
         &self,
@@ -309,11 +399,12 @@ impl StripePaymentProvider {
         charge_id: Option<&str>,
         amount_minor: i64,
         reason: &str,
-    ) -> Result<String, GelyanError> {
+    ) -> Result<(String, Option<String>), GelyanError> {
         let cfg = self.resolve_effective_config(channel_id, store_id).await?;
         if cfg.secret_key.trim().is_empty() {
+            tracing::error!(order_id = %order_id, "cannot execute Stripe refund: secret_key missing");
             return Err(GelyanError::Internal {
-                message: "cannot execute Stripe refund: secret_key is not configured".to_owned(),
+                message: "payment provider credentials are not configured".to_owned(),
             });
         }
 
@@ -350,24 +441,32 @@ impl StripePaymentProvider {
             .body(body)
             .send()
             .await
-            .map_err(|err| GelyanError::Internal {
-                message: format!("Stripe refund request failed: {err}"),
+            .map_err(|err| {
+                tracing::error!(order_id = %order_id, error = %err, "Stripe refund HTTP request failed");
+                GelyanError::Internal {
+                    message: "payment provider refund request failed".to_owned(),
+                }
             })?;
 
         let status = resp.status();
-        let text = resp.text().await.map_err(|err| GelyanError::Internal {
-            message: format!("failed reading Stripe refund response body: {err}"),
+        let text = resp.text().await.map_err(|err| {
+            tracing::error!(order_id = %order_id, error = %err, "failed reading Stripe refund body");
+            GelyanError::Internal {
+                message: "payment provider response could not be read".to_owned(),
+            }
         })?;
 
         if !status.is_success() {
             return Err(map_stripe_http_error(status, &text, "create_refund"));
         }
 
-        let parsed: StripeRefundResponse =
-            serde_json::from_str(&text).map_err(|err| GelyanError::Internal {
-                message: format!("invalid Stripe refund response JSON: {err}"),
-            })?;
-        Ok(parsed.id)
+        let parsed: StripeRefundResponse = serde_json::from_str(&text).map_err(|err| {
+            tracing::error!(order_id = %order_id, error = %err, "invalid Stripe refund JSON");
+            GelyanError::Internal {
+                message: "payment provider returned an invalid response".to_owned(),
+            }
+        })?;
+        Ok((parsed.id, parsed.status))
     }
 }
 
@@ -393,6 +492,8 @@ struct StripeCheckoutSessionResponse {
 #[derive(Debug, Deserialize)]
 struct StripeRefundResponse {
     id: String,
+    #[serde(default)]
+    status: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -430,23 +531,43 @@ fn map_stripe_http_error(
         .and_then(|b| b.message.as_deref())
         .unwrap_or("Stripe API rejected request");
 
-    if err_type == "idempotency_error" || err_code == "idempotency_key_in_use" {
+    // Log full diagnostic internally, NEVER expose raw provider errors to external callers (`m2`).
+    tracing::warn!(
+        operation = operation,
+        http_status = %status,
+        stripe_error_type = err_type,
+        stripe_error_code = err_code,
+        stripe_error_message = err_msg,
+        "Stripe API returned error response"
+    );
+
+    // Distinguish concurrent in-flight lock contention (`idempotency_key_in_use`, HTTP 409) from
+    // parameter mismatch (`idempotency_error`, HTTP 400) so retry recovery NEVER voids an active
+    // session (`M4`).
+    if err_code == "idempotency_key_in_use" || status == reqwest::StatusCode::CONFLICT {
+        return GelyanError::Conflict {
+            code: "payment_attempt_in_progress".to_owned(),
+            message: "a payment request is already in progress; please retry shortly".to_owned(),
+        };
+    }
+
+    if err_type == "idempotency_error" {
         return GelyanError::Conflict {
             code: "idempotency_mismatch".to_owned(),
-            message: format!("Stripe idempotency error during {operation}: {err_msg}"),
+            message: "payment session parameters changed; allocating a fresh attempt".to_owned(),
         };
     }
 
     if status.is_client_error() && status != reqwest::StatusCode::TOO_MANY_REQUESTS {
         return GelyanError::Validation {
             code: "stripe_request_rejected".to_owned(),
-            message: format!("Stripe rejected {operation} ({status}): {err_msg}"),
+            message: "payment provider rejected the request".to_owned(),
             fields: BTreeMap::new(),
         };
     }
 
     GelyanError::Internal {
-        message: format!("Stripe transient failure during {operation} ({status}): {err_msg}"),
+        message: "payment provider is temporarily unavailable".to_owned(),
     }
 }
 
@@ -579,9 +700,9 @@ impl GelyanModule for StripePaymentProvider {
                 },
                 ConfigFieldSchema {
                     path: "session_expiry_minutes".to_owned(),
-                    label: "Checkout Session expiry (minutes, 31–1440)".to_owned(),
+                    label: "Checkout Session expiry (minutes, 31–420)".to_owned(),
                     description: Some(
-                        "Stripe requires at least 30 minutes; Gelyan enforces >= 31 minutes."
+                        "Stripe requires at least 30 minutes; Gelyan enforces 31–420 minutes so session + buffer <= 480 min."
                             .to_owned(),
                     ),
                     field_type: ConfigFieldType::Integer,
@@ -589,7 +710,7 @@ impl GelyanModule for StripePaymentProvider {
                     default_value: Some(json!(self.config.session_expiry_minutes)),
                     options: Vec::new(),
                     min: Some(31),
-                    max: Some(1440),
+                    max: Some(420),
                 },
                 ConfigFieldSchema {
                     path: "order_expiry_buffer_minutes".to_owned(),
@@ -620,6 +741,15 @@ impl GelyanModule for StripePaymentProvider {
                 },
             ],
         }]
+    }
+
+    fn validate_config(
+        &self,
+        _scope: Scope,
+        merged_explicit: &BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), GelyanError> {
+        self.apply_explicit_config(merged_explicit, None, None)
+            .map(|_| ())
     }
 }
 
@@ -709,7 +839,10 @@ impl PaymentProvider for StripePaymentProvider {
         let idempotency_key = format!("order:{}:attempt:{}", ctx.order_id, ctx.attempt_number);
 
         let success_url = ctx.success_url.clone().unwrap_or_else(|| {
-            format!("https://localhost/confirmation?order={}", ctx.order_number)
+            format!(
+                "https://localhost/order-confirmation?order={}",
+                ctx.order_number
+            )
         });
         let cancel_url = ctx
             .cancel_url
@@ -718,6 +851,9 @@ impl PaymentProvider for StripePaymentProvider {
 
         let mut form: Vec<(&str, String)> = vec![
             ("mode", "payment".to_owned()),
+            // Pin explicit synchronous card payment method in P0 (`C1`) so asynchronous methods
+            // (e.g. SEPA Direct Debit) are never silently enabled without explicit merchant opt-in.
+            ("payment_method_types[0]", "card".to_owned()),
             ("success_url", success_url),
             ("cancel_url", cancel_url),
             ("client_reference_id", ctx.order_id.to_string()),
@@ -769,13 +905,19 @@ impl PaymentProvider for StripePaymentProvider {
             .body(body)
             .send()
             .await
-            .map_err(|err| GelyanError::Internal {
-                message: format!("Stripe Checkout Session creation request failed: {err}"),
+            .map_err(|err| {
+                tracing::error!(order_id = %ctx.order_id, error = %err, "Stripe Checkout Session HTTP request failed");
+                GelyanError::Internal {
+                    message: "payment provider is temporarily unavailable".to_owned(),
+                }
             })?;
 
         let status = resp.status();
-        let text = resp.text().await.map_err(|err| GelyanError::Internal {
-            message: format!("failed reading Stripe Checkout Session response: {err}"),
+        let text = resp.text().await.map_err(|err| {
+            tracing::error!(order_id = %ctx.order_id, error = %err, "failed reading Stripe Checkout Session response");
+            GelyanError::Internal {
+                message: "payment provider response could not be read".to_owned(),
+            }
         })?;
 
         if !status.is_success() {
@@ -786,10 +928,12 @@ impl PaymentProvider for StripePaymentProvider {
             ));
         }
 
-        let session: StripeCheckoutSessionResponse =
-            serde_json::from_str(&text).map_err(|err| GelyanError::Internal {
-                message: format!("invalid Stripe Checkout Session JSON: {err}"),
-            })?;
+        let session: StripeCheckoutSessionResponse = serde_json::from_str(&text).map_err(|err| {
+            tracing::error!(order_id = %ctx.order_id, error = %err, "invalid Stripe Checkout Session JSON");
+            GelyanError::Internal {
+                message: "payment provider returned an invalid response".to_owned(),
+            }
+        })?;
 
         let payment_intent_id = extract_stripe_object_id(session.payment_intent.as_ref());
 
@@ -816,8 +960,12 @@ impl PaymentProvider for StripePaymentProvider {
             .resolve_effective_config(Some(channel_id), Some(store_id))
             .await?;
         if cfg.secret_key.trim().is_empty() {
+            tracing::error!(
+                session_id = provider_transaction_id,
+                "cannot expire Stripe session: secret_key missing"
+            );
             return Err(GelyanError::Internal {
-                message: "cannot expire Stripe session: secret_key is not configured".to_owned(),
+                message: "payment provider credentials are not configured".to_owned(),
             });
         }
 
@@ -829,8 +977,11 @@ impl PaymentProvider for StripePaymentProvider {
             .bearer_auth(cfg.secret_key.trim())
             .send()
             .await
-            .map_err(|err| GelyanError::Internal {
-                message: format!("Stripe expire session request failed: {err}"),
+            .map_err(|err| {
+                tracing::error!(session_id = provider_transaction_id, error = %err, "Stripe expire session request failed");
+                GelyanError::Internal {
+                    message: "payment provider is temporarily unavailable".to_owned(),
+                }
             })?;
 
         if resp.status().is_success() {
@@ -840,8 +991,8 @@ impl PaymentProvider for StripePaymentProvider {
         let expire_status = resp.status();
         let expire_body = resp.text().await.unwrap_or_default();
 
-        // If Stripe rejected expiration (e.g. session already expired OR already completed/paid),
-        // inspect the authoritative session state via `GET /v1/checkout/sessions/{id}` (`§6.3`).
+        // If Stripe rejected expiration (e.g. session already expired, completed/paid, processing,
+        // or 404 unknown), inspect the authoritative session state via `GET /v1/checkout/sessions/{id}` (`§6.3`).
         if expire_status.is_client_error() {
             let get_url = format!("{base}/v1/checkout/sessions/{provider_transaction_id}");
             let get_resp = self
@@ -850,27 +1001,46 @@ impl PaymentProvider for StripePaymentProvider {
                 .bearer_auth(cfg.secret_key.trim())
                 .send()
                 .await
-                .map_err(|err| GelyanError::Internal {
-                    message: format!("Stripe get session fallback request failed: {err}"),
+                .map_err(|err| {
+                    tracing::error!(session_id = provider_transaction_id, error = %err, "Stripe get session fallback failed");
+                    GelyanError::Internal {
+                        message: "payment provider is temporarily unavailable".to_owned(),
+                    }
                 })?;
+
+            // If both expire and GET return 404 (e.g. session belongs to a rotated/old key or
+            // was deleted), treat it as Expired so retries are never permanently wedged (`m7`).
+            if expire_status == reqwest::StatusCode::NOT_FOUND
+                && get_resp.status() == reqwest::StatusCode::NOT_FOUND
+            {
+                tracing::warn!(
+                    session_id = provider_transaction_id,
+                    "Stripe Checkout Session returned 404 on expire and GET; treating prior session as expired"
+                );
+                return Ok(ExpireSessionOutcome::Expired);
+            }
 
             if get_resp.status().is_success() {
-                let get_text = get_resp.text().await.map_err(|err| GelyanError::Internal {
-                    message: format!("failed reading Stripe get session body: {err}"),
+                let get_text = get_resp.text().await.map_err(|err| {
+                    tracing::error!(session_id = provider_transaction_id, error = %err, "failed reading Stripe get session body");
+                    GelyanError::Internal {
+                        message: "payment provider response could not be read".to_owned(),
+                    }
                 })?;
-                let session: StripeCheckoutSessionResponse = serde_json::from_str(&get_text)
-                    .map_err(|err| GelyanError::Internal {
-                        message: format!("invalid Stripe get session JSON: {err}"),
+                let session: StripeCheckoutSessionResponse =
+                    serde_json::from_str(&get_text).map_err(|err| {
+                        tracing::error!(session_id = provider_transaction_id, error = %err, "invalid Stripe get session JSON");
+                        GelyanError::Internal {
+                            message: "payment provider returned an invalid response".to_owned(),
+                        }
                     })?;
 
-                let is_paid = session
-                    .payment_status
-                    .as_deref()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("paid"))
-                    || session
-                        .status
-                        .as_deref()
-                        .is_some_and(|s| s.eq_ignore_ascii_case("complete"));
+                // `C1`: NEVER treat `status == "complete"` alone as paid! Asynchronous payment
+                // methods (SEPA Direct Debit, Sofort, etc.) report `status = "complete"` with
+                // `payment_status = "unpaid"` while funds are still clearing.
+                let is_paid = session.payment_status.as_deref().is_some_and(|s| {
+                    s.eq_ignore_ascii_case("paid") || s.eq_ignore_ascii_case("no_payment_required")
+                });
                 if is_paid {
                     return Ok(ExpireSessionOutcome::AlreadyPaid {
                         provider_transaction_id: session.id,
@@ -884,6 +1054,13 @@ impl PaymentProvider for StripePaymentProvider {
                         ),
                         charge_id: None,
                     });
+                }
+                if session
+                    .status
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("complete"))
+                {
+                    return Ok(ExpireSessionOutcome::Processing);
                 }
                 if session
                     .status
@@ -1108,7 +1285,7 @@ pub fn parse_stripe_webhook_event(raw_body: &[u8]) -> Result<StripeWebhookEvent,
                 order_id: meta_order_id,
             }
         }
-        "refund.updated" => {
+        "refund.created" | "refund.updated" => {
             let provider_refund_id = required_str(obj, "id")?;
             let status = obj
                 .get("status")
@@ -1144,10 +1321,28 @@ pub fn parse_stripe_webhook_event(raw_body: &[u8]) -> Result<StripeWebhookEvent,
         _ => StripeWebhookEventKind::Unhandled,
     };
 
+    // GDPR PII minimization (`M15`): strip `customer_details`, `customer_email`, `billing_details`,
+    // `shipping_details`, names, addresses, and phones before persisting into `webhook_events.payload`.
+    let minimized_payload = json!({
+        "id": external_event_id,
+        "type": event_type,
+        "object_id": obj.get("id").and_then(serde_json::Value::as_str),
+        "status": obj.get("status").and_then(serde_json::Value::as_str),
+        "payment_status": obj.get("payment_status").and_then(serde_json::Value::as_str),
+        "amount_total": obj.get("amount_total").and_then(serde_json::Value::as_i64),
+        "currency": obj.get("currency").and_then(serde_json::Value::as_str),
+        "payment_intent": extract_stripe_object_id(obj.get("payment_intent")),
+        "latest_charge": extract_stripe_object_id(obj.get("latest_charge")),
+        "metadata": {
+            "order_id": meta_order_id,
+            "attempt_number": meta_attempt,
+        },
+    });
+
     Ok(StripeWebhookEvent {
         external_event_id,
         event_type,
-        raw_payload,
+        raw_payload: minimized_payload,
         kind,
     })
 }
@@ -1205,8 +1400,8 @@ async fn handle_stripe_webhook(
 ) -> Result<impl IntoResponse, ApiError> {
     const WEBHOOK_PATH: &str = "/api/webhooks/v1/stripe";
 
-    let cfg = provider
-        .resolve_effective_config(None, None)
+    let candidate_secrets = provider
+        .resolve_candidate_webhook_secrets()
         .await
         .map_err(|err| ApiError::from(err).with_instance(WEBHOOK_PATH))?;
 
@@ -1225,16 +1420,42 @@ async fn handle_stripe_webhook(
             )
         })?;
 
-    let now_unix = OffsetDateTime::now_utc().unix_timestamp();
-    if let Err(reason) = verify_stripe_signature(sig_header, &body, &cfg.webhook_secret, now_unix) {
-        tracing::warn!(reason = %reason, "rejected Stripe webhook signature");
+    if candidate_secrets.is_empty() {
+        tracing::warn!("rejected Stripe webhook: no webhook_secret configured in env or Admin");
         return Err(ApiError::from_problem(
             ProblemDetails::new(
                 "invalid_webhook_signature",
                 "Invalid Webhook Signature",
                 400,
             )
-            .with_detail(reason)
+            .with_detail("Stripe webhook secret is not configured")
+            .with_instance(WEBHOOK_PATH),
+        ));
+    }
+
+    let now_unix = OffsetDateTime::now_utc().unix_timestamp();
+    let mut last_reason = "Stripe-Signature HMAC-SHA256 digest mismatch".to_owned();
+    let mut verified = false;
+    for secret in &candidate_secrets {
+        match verify_stripe_signature(sig_header, &body, secret, now_unix) {
+            Ok(()) => {
+                verified = true;
+                break;
+            }
+            Err(reason) => {
+                last_reason = reason;
+            }
+        }
+    }
+    if !verified {
+        tracing::warn!(reason = %last_reason, "rejected Stripe webhook signature");
+        return Err(ApiError::from_problem(
+            ProblemDetails::new(
+                "invalid_webhook_signature",
+                "Invalid Webhook Signature",
+                400,
+            )
+            .with_detail(last_reason)
             .with_instance(WEBHOOK_PATH),
         ));
     }
@@ -1309,6 +1530,17 @@ impl AsyncJobHandler for StripeExecuteRefundHandler {
             .and_then(serde_json::Value::as_str)
             .unwrap_or("anomaly_refund");
 
+        // Skip calling Stripe if this refund is no longer pending (`M12` — e.g. already settled
+        // by an Admin action or an earlier webhook/worker delivery).
+        if !is_payment_refund_pending(&self.pool, payment_refund_id).await? {
+            tracing::info!(
+                payment_refund_id = %payment_refund_id,
+                order_id = %order_id,
+                "skipping stripe.execute_refund because payment_refunds row is no longer pending"
+            );
+            return Ok(());
+        }
+
         match self
             .provider
             .execute_refund(
@@ -1323,15 +1555,58 @@ impl AsyncJobHandler for StripeExecuteRefundHandler {
             )
             .await
         {
-            Ok(refund_id) => {
-                mark_payment_refund_succeeded(&self.pool, payment_refund_id, Some(&refund_id))
-                    .await?;
-                tracing::info!(
-                    payment_refund_id = %payment_refund_id,
-                    provider_refund_id = %refund_id,
-                    order_id = %order_id,
-                    "executed automatic Stripe anomaly refund"
-                );
+            Ok((refund_id, stripe_status)) => {
+                let status_lower = stripe_status
+                    .as_deref()
+                    .map(str::to_ascii_lowercase)
+                    .unwrap_or_else(|| "pending".to_owned());
+                match status_lower.as_str() {
+                    "succeeded" => {
+                        mark_payment_refund_succeeded(
+                            &self.pool,
+                            payment_refund_id,
+                            Some(&refund_id),
+                        )
+                        .await?;
+                        tracing::info!(
+                            payment_refund_id = %payment_refund_id,
+                            provider_refund_id = %refund_id,
+                            order_id = %order_id,
+                            "executed and finalized automatic Stripe anomaly refund"
+                        );
+                    }
+                    "failed" | "canceled" => {
+                        record_payment_refund_provider_id(
+                            &self.pool,
+                            payment_refund_id,
+                            &refund_id,
+                        )
+                        .await?;
+                        mark_payment_refund_failed(
+                            &self.pool,
+                            payment_refund_id,
+                            &format!("Stripe returned immediate refund status '{status_lower}'"),
+                        )
+                        .await?;
+                    }
+                    _ => {
+                        // Refund is still pending/requires_action at Stripe (`M12`): persist
+                        // `provider_refund_id` and wait for `refund.updated` webhook to settle!
+                        record_payment_refund_provider_id(
+                            &self.pool,
+                            payment_refund_id,
+                            &refund_id,
+                        )
+                        .await?;
+                        tracing::info!(
+                            payment_refund_id = %payment_refund_id,
+                            provider_refund_id = %refund_id,
+                            stripe_status = %status_lower,
+                            order_id = %order_id,
+                            "recorded pending Stripe anomaly refund; awaiting refund.updated webhook"
+                        );
+                    }
+                }
                 Ok(())
             }
             Err(err) => {
@@ -1385,6 +1660,15 @@ impl AsyncJobHandler for StripeExpireSessionHandler {
                     order_id = %order_id,
                     stripe_session_id = %session_id,
                     "expired Stripe Checkout Session asynchronously after order cancellation/expiration"
+                );
+            }
+            ExpireSessionOutcome::Processing => {
+                // Async payment (e.g. SEPA Debit) is clearing after cancellation (`C1`):
+                // wait for `checkout.session.async_payment_succeeded` / `failed` webhook.
+                tracing::warn!(
+                    order_id = %order_id,
+                    stripe_session_id = %session_id,
+                    "Stripe Checkout Session is complete/unpaid (async payment processing); awaiting settlement webhook"
                 );
             }
             ExpireSessionOutcome::AlreadyPaid {
@@ -1527,5 +1811,99 @@ mod tests {
         // Stale timestamp (> 300s) rejected.
         let stale_sig = sign_stripe_webhook_payload(secret, now - 301, body).unwrap();
         assert!(verify_stripe_signature(&stale_sig, body, secret, now).is_err());
+    }
+
+    #[test]
+    fn debug_format_redacts_stripe_secrets() {
+        let mut cfg = StripeConfig::disabled(true);
+        cfg.secret_key = "sk_test_super_secret_value".to_owned();
+        cfg.webhook_secret = "whsec_super_secret_value".to_owned();
+        let formatted = format!("{cfg:?}");
+        assert!(!formatted.contains("sk_test_super_secret_value"));
+        assert!(!formatted.contains("whsec_super_secret_value"));
+        assert!(formatted.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn validate_config_blocks_live_keys_and_invalid_expiry_at_save_time() {
+        let provider = StripePaymentProvider::new(StripeConfig::disabled(true)).unwrap();
+        let mut live_map = BTreeMap::new();
+        live_map.insert("secret_key".to_owned(), json!("sk_live_blocked"));
+        assert!(matches!(
+            provider.validate_config(Scope::Global, &live_map),
+            Err(GelyanError::Validation { code, .. }) if code == "stripe_live_key_in_demo_mode"
+        ));
+
+        let mut bad_expiry = BTreeMap::new();
+        bad_expiry.insert("session_expiry_minutes".to_owned(), json!(450));
+        assert!(matches!(
+            provider.validate_config(Scope::Global, &bad_expiry),
+            Err(GelyanError::Validation { code, .. }) if code == "invalid_stripe_config"
+        ));
+    }
+
+    #[test]
+    fn maps_idempotency_key_in_use_to_attempt_in_progress_not_mismatch() {
+        let in_use = map_stripe_http_error(
+            reqwest::StatusCode::CONFLICT,
+            r#"{"error":{"type":"idempotency_error","code":"idempotency_key_in_use","message":"Concurrent request"}}"#,
+            "create_checkout_session",
+        );
+        assert!(matches!(
+            in_use,
+            GelyanError::Conflict { code, .. } if code == "payment_attempt_in_progress"
+        ));
+
+        let mismatch = map_stripe_http_error(
+            reqwest::StatusCode::BAD_REQUEST,
+            r#"{"error":{"type":"idempotency_error","message":"Keys for idempotent requests can only be used with the same parameters"}}"#,
+            "create_checkout_session",
+        );
+        assert!(matches!(
+            mismatch,
+            GelyanError::Conflict { code, .. } if code == "idempotency_mismatch"
+        ));
+    }
+
+    #[test]
+    fn webhook_parser_strips_pii_and_accepts_refund_created() {
+        let body = br#"{
+            "id": "evt_pii_1",
+            "type": "checkout.session.completed",
+            "data": {
+                "object": {
+                    "id": "cs_test_pii",
+                    "payment_status": "paid",
+                    "amount_total": 7990,
+                    "currency": "eur",
+                    "customer_email": "alice@example.com",
+                    "customer_details": {
+                        "email": "alice@example.com",
+                        "name": "Alice Dupont",
+                        "phone": "+33612345678",
+                        "address": {"line1": "10 rue de la Paix"}
+                    },
+                    "metadata": {"attempt_number": "1"}
+                }
+            }
+        }"#;
+        let parsed = parse_stripe_webhook_event(body).unwrap();
+        let serialized = parsed.raw_payload.to_string();
+        assert!(!serialized.contains("alice@example.com"));
+        assert!(!serialized.contains("Alice Dupont"));
+        assert!(!serialized.contains("10 rue de la Paix"));
+        assert!(serialized.contains("cs_test_pii"));
+
+        let refund_body = br#"{
+            "id": "evt_ref_created",
+            "type": "refund.created",
+            "data": { "object": { "id": "re_test_1", "status": "succeeded" } }
+        }"#;
+        let refund_evt = parse_stripe_webhook_event(refund_body).unwrap();
+        assert!(matches!(
+            refund_evt.kind,
+            StripeWebhookEventKind::RefundUpdated { provider_refund_id, status }
+                if provider_refund_id == "re_test_1" && status == "succeeded"
+        ));
     }
 }

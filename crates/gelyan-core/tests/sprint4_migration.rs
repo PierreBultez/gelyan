@@ -421,7 +421,25 @@ async fn payment_refunds_enforces_constraints_partial_unique_and_least_privilege
         .await
         .expect("rollback savepoint");
 
-    // 5. gelyan_app MUST NOT DELETE or TRUNCATE payment_refunds.
+    // 5. gelyan_app MUST NOT mutate financial columns (`amount`, `currency_code`, `order_payment_id`)
+    //    and MUST NOT DELETE or TRUNCATE payment_refunds.
+    sqlx::query("SAVEPOINT sp_immut_amt")
+        .execute(&mut *tx)
+        .await
+        .expect("savepoint");
+    let mut_amt = sqlx::query("UPDATE payment_refunds SET amount = 1.00 WHERE id = $1")
+        .bind(r1)
+        .execute(&mut *tx)
+        .await;
+    assert!(
+        mut_amt.is_err(),
+        "gelyan_app must not be allowed to UPDATE payment_refunds.amount"
+    );
+    sqlx::query("ROLLBACK TO SAVEPOINT sp_immut_amt")
+        .execute(&mut *tx)
+        .await
+        .expect("rollback savepoint");
+
     sqlx::query("SAVEPOINT sp_del")
         .execute(&mut *tx)
         .await
@@ -441,7 +459,30 @@ async fn payment_refunds_enforces_constraints_partial_unique_and_least_privilege
 
     tx.commit().await.expect("commit");
 
-    // 6. ON DELETE RESTRICT protects order_payments referenced by payment_refunds.
+    // 6. Controlled SECURITY DEFINER purge_expired_webhook_events works under gelyan_app.
+    sqlx::query(
+        r#"
+        INSERT INTO webhook_events (provider_code, external_event_id, event_type, payload, created_at)
+        VALUES ('stripe', 'evt_old_purge_1', 'checkout.session.completed', '{}'::jsonb, now() - interval '120 days')
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .expect("insert aged webhook_event");
+
+    let mut purge_tx = pool.begin().await.expect("begin purge tx");
+    sqlx::query("SET LOCAL ROLE gelyan_app")
+        .execute(&mut *purge_tx)
+        .await
+        .expect("set role gelyan_app");
+    let purged: i64 = sqlx::query_scalar("SELECT purge_expired_webhook_events(90)")
+        .fetch_one(&mut *purge_tx)
+        .await
+        .expect("gelyan_app must be able to execute purge_expired_webhook_events");
+    assert_eq!(purged, 1);
+    purge_tx.commit().await.expect("commit purge tx");
+
+    // 7. ON DELETE RESTRICT protects order_payments referenced by payment_refunds.
     let del_pay = sqlx::query("DELETE FROM order_payments WHERE id = $1")
         .bind(order_payment_id)
         .execute(&pool)

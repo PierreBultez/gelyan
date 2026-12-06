@@ -24,6 +24,12 @@ import {
 } from '@gelyan/sdk-angular';
 import { firstValueFrom } from 'rxjs';
 
+import { AdminAuthService } from '../core/admin-auth.service';
+import {
+  ConfirmActionDialogComponent,
+  type ConfirmActionDialogData,
+  type ConfirmActionDialogResult,
+} from './confirm-action-dialog.component';
 import {
   ConfirmCancelDialogComponent,
   type ConfirmCancelDialogData,
@@ -154,7 +160,7 @@ interface LateWireRefundModel {
                   <ng-container matColumnDef="total">
                     <th mat-header-cell *matHeaderCellDef>Total TTC</th>
                     <td mat-cell *matCellDef="let item" class="font-semibold">
-                      {{ item.row_total_incl_tax.amount }} {{ item.row_total_incl_tax.currency }}
+                      {{ item.row_total_incl_tax_display }}
                     </td>
                   </ng-container>
 
@@ -166,7 +172,7 @@ interface LateWireRefundModel {
                 <dl class="space-y-1 text-sm">
                   <div class="flex justify-between">
                     <dt class="text-slate-600">Sous-total HT</dt>
-                    <dd>{{ order.subtotal_excl_tax.amount }} {{ order.currency_code }}</dd>
+                    <dd>{{ order.subtotal_excl_tax_display }}</dd>
                   </div>
                   @if (order.shipping_description || order.shipping_incl_tax.amount !== '0.00') {
                     <div class="flex justify-between">
@@ -176,12 +182,12 @@ interface LateWireRefundModel {
                           ({{ order.shipping_description }})
                         }
                       </dt>
-                      <dd>{{ order.shipping_incl_tax.amount }} {{ order.currency_code }}</dd>
+                      <dd>{{ order.shipping_incl_tax_display }}</dd>
                     </div>
                   }
                   <div class="flex justify-between">
                     <dt class="text-slate-600">TVA</dt>
-                    <dd>{{ order.tax_amount.amount }} {{ order.currency_code }}</dd>
+                    <dd>{{ order.tax_amount_display }}</dd>
                   </div>
                   <div class="flex justify-between text-base font-bold">
                     <dt>Total TTC</dt>
@@ -189,7 +195,7 @@ interface LateWireRefundModel {
                   </div>
                   <div class="flex justify-between text-emerald-800">
                     <dt>Montant encaissé</dt>
-                    <dd>{{ order.total_paid.amount }} {{ order.currency_code }}</dd>
+                    <dd>{{ order.total_paid_display }}</dd>
                   </div>
                 </dl>
 
@@ -245,7 +251,7 @@ interface LateWireRefundModel {
                           </div>
                           <div class="flex items-center gap-2">
                             <span class="font-mono">
-                              Capturé : {{ pay.amount_captured.amount }} {{ pay.currency_code }}
+                              Capturé : {{ pay.amount_captured_display }}
                             </span>
                             <mat-chip>{{ pay.status }}</mat-chip>
                           </div>
@@ -278,7 +284,7 @@ interface LateWireRefundModel {
                               }
                             </div>
                           </div>
-                          @if (rf.status === 'pending') {
+                          @if (rf.status !== 'succeeded' && auth.canWritePayments()) {
                             <button
                               mat-stroked-button
                               type="button"
@@ -447,7 +453,8 @@ interface LateWireRefundModel {
 
             @if (
               (order.order_status === 'pending' || order.order_status === 'on_hold') &&
-              order.payment_status === 'pending'
+              order.payment_status === 'pending' &&
+              hasPendingBankTransfer(order)
             ) {
               <mat-card appearance="outlined">
                 <mat-card-header>
@@ -462,7 +469,7 @@ interface LateWireRefundModel {
                       <input
                         id="wireAmount"
                         type="text"
-                        placeholder="ex. 89.90"
+                        placeholder="ex. 89,90"
                         [formField]="wireForm.receivedAmount"
                         class="mt-1 w-full rounded border border-slate-300 px-3 py-2 font-mono text-sm"
                       />
@@ -530,7 +537,7 @@ interface LateWireRefundModel {
               </mat-card>
             }
 
-            @if (order.order_status === 'canceled') {
+            @if (order.order_status === 'canceled' && auth.canWritePayments()) {
               <mat-card appearance="outlined">
                 <mat-card-header>
                   <mat-card-title>Virement tardif après annulation</mat-card-title>
@@ -548,14 +555,14 @@ interface LateWireRefundModel {
                       <input
                         id="lateWireAmount"
                         type="text"
-                        placeholder="ex. 89.90"
+                        placeholder="ex. 89,90"
                         [formField]="lateWireForm.receivedAmount"
                         class="mt-1 w-full rounded border border-slate-300 px-3 py-1.5 font-mono text-sm"
                       />
                     </div>
                     <div>
                       <label for="lateWireRef" class="block text-xs font-medium text-slate-700">
-                        Référence bancaire
+                        Référence bancaire *
                       </label>
                       <input
                         id="lateWireRef"
@@ -599,6 +606,7 @@ export class OrderDetailPageComponent {
 
   private readonly api = inject(GelyanAPIService);
   private readonly dialog = inject(MatDialog);
+  protected readonly auth = inject(AdminAuthService);
   private readonly tabGroups = inject(ORDER_DETAIL_TABS, { optional: true }) as
     | readonly (readonly AdminDetailTabExtension[])[]
     | null;
@@ -654,6 +662,7 @@ export class OrderDetailPageComponent {
     this.lateWireModel,
     (schemaPath) => {
       required(schemaPath.receivedAmount);
+      required(schemaPath.bankReference);
     },
     {
       submission: {
@@ -675,6 +684,27 @@ export class OrderDetailPageComponent {
       this.actionMessage.set(null);
       this.actionError.set(null);
     });
+  }
+
+  protected hasPendingBankTransfer(order: AdminOrderDetailDto): boolean {
+    return order.payments.some(
+      (pay) => pay.provider_code === 'bank_transfer' && pay.status === 'pending',
+    );
+  }
+
+  /** Accept a French decimal comma (`89,90`) and send the canonical `89.90` string to the API. */
+  private normalizeAmount(raw: string): string {
+    return raw.trim().replace(/\s/g, '').replace(',', '.');
+  }
+
+  private async confirmAction(data: ConfirmActionDialogData): Promise<ConfirmActionDialogResult | null> {
+    const ref = this.dialog.open<
+      ConfirmActionDialogComponent,
+      ConfirmActionDialogData,
+      ConfirmActionDialogResult
+    >(ConfirmActionDialogComponent, { data, width: '480px' });
+    const result = await firstValueFrom(ref.afterClosed());
+    return result?.confirmed ? result : null;
   }
 
   protected canHold(order: AdminOrderDetailDto): boolean {
@@ -772,9 +802,21 @@ export class OrderDetailPageComponent {
   }
 
   protected async markRefundSucceeded(refundId: string): Promise<void> {
+    const confirmed = await this.confirmAction({
+      title: 'Confirmer le remboursement effectué ?',
+      message:
+        "Marque ce remboursement comme réellement exécuté (virement retour ou remboursement PSP). Cette écriture comptable est irréversible.",
+      confirmLabel: 'Marquer remboursé',
+      inputLabel: 'Référence du remboursement (optionnel)',
+      destructive: true,
+    });
+    if (!confirmed) {
+      return;
+    }
     await this.runAction(async () => {
       await firstValueFrom(
         this.api.markAdminPaymentRefundSucceeded(refundId, {
+          provider_refund_id: confirmed.value || undefined,
           comment: 'Remboursement confirmé manuellement depuis Admin',
         }),
       );
@@ -801,14 +843,24 @@ export class OrderDetailPageComponent {
       return;
     }
     const values = this.lateWireModel();
+    const amount = this.normalizeAmount(values.receivedAmount);
+    const confirmed = await this.confirmAction({
+      title: 'Enregistrer ce virement tardif ?',
+      message: `Un remboursement de ${amount} ${order.currency_code} (référence ${values.bankReference.trim()}) sera inscrit au registre ; la commande reste annulée et le stock intact.`,
+      confirmLabel: 'Enregistrer le remboursement',
+      destructive: true,
+    });
+    if (!confirmed) {
+      return;
+    }
     await this.runAction(async () => {
       await firstValueFrom(
         this.api.recordAdminLateWireRefund(order.id, {
           received_amount: {
-            amount: values.receivedAmount.trim(),
+            amount,
             currency: order.currency_code,
           },
-          bank_reference: values.bankReference.trim() || undefined,
+          bank_reference: values.bankReference.trim(),
           comment: values.comment.trim() || undefined,
         }),
       );
@@ -829,7 +881,7 @@ export class OrderDetailPageComponent {
       await firstValueFrom(
         this.api.confirmAdminBankTransfer(order.id, {
           received_amount: {
-            amount: values.receivedAmount.trim(),
+            amount: this.normalizeAmount(values.receivedAmount),
             currency: order.currency_code,
           },
           bank_reference: values.bankReference.trim() || undefined,

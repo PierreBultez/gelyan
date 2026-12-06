@@ -26,6 +26,16 @@ export class AdminAuthService {
     const role = this._admin()?.role_code;
     return role === 'super_admin' || role === 'admin';
   });
+  /** `super_admin` and `admin` may change tax/module configuration (`CONFIG_WRITE_ROLES`). */
+  readonly canWriteConfig = computed(() => {
+    const role = this._admin()?.role_code;
+    return role === 'super_admin' || role === 'admin';
+  });
+  /** `super_admin` and `admin` may record or settle payment refunds (`PAYMENT_WRITE_ROLES`). */
+  readonly canWritePayments = computed(() => {
+    const role = this._admin()?.role_code;
+    return role === 'super_admin' || role === 'admin';
+  });
 
   /**
    * Verify whether the browser already holds a valid `HttpOnly` Admin session cookie.

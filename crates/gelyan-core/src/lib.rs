@@ -41,9 +41,9 @@ pub use auth::{
     ALLOWED_ADMIN_ROLES, AdminLoginResult, AdminUserView, AuthenticatedAdminSession,
     CATALOG_SCHEMA_WRITE_ROLES, CONFIG_WRITE_ROLES, CreateAdminInput,
     DEFAULT_ADMIN_SESSION_TTL_HOURS, LOCKOUT_DURATION_MINUTES, MAX_FAILED_LOGIN_ATTEMPTS,
-    MIN_ADMIN_PASSWORD_LEN, authenticate_admin, can_write_catalog_schema, can_write_config,
-    create_admin_user, hash_password, revoke_admin_session, verify_admin_session, verify_password,
-    verify_password_off_runtime,
+    MIN_ADMIN_PASSWORD_LEN, PAYMENT_WRITE_ROLES, authenticate_admin, can_write_catalog_schema,
+    can_write_config, can_write_payments, create_admin_user, hash_password, revoke_admin_session,
+    verify_admin_session, verify_password, verify_password_off_runtime,
 };
 pub use cart::{
     CartItemView, CartView, CartWithToken, ShippingRateOptionView, add_cart_item,
@@ -93,12 +93,12 @@ pub use orders::{
 pub use payments::{
     CreatePaymentAttemptInput, IN_FLIGHT_ATTEMPT_STALE_AFTER_SECS,
     JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY, JOB_TYPE_STRIPE_EXECUTE_REFUND,
-    JOB_TYPE_STRIPE_EXPIRE_SESSION, PaymentAttemptOutput, STRIPE_MIN_SESSION_EXPIRY_MINUTES,
-    StripeWebhookEvent, StripeWebhookEventKind, WebhookProcessOutcome,
-    align_session_expiry_outside_tx, create_order_payment_attempt,
-    create_order_payment_attempt_with_clock, mark_payment_refund_failed,
+    JOB_TYPE_STRIPE_EXPIRE_SESSION, PaymentAttemptOutput, STRIPE_MAX_SESSION_EXPIRY_MINUTES,
+    STRIPE_MIN_SESSION_EXPIRY_MINUTES, StripeWebhookEvent, StripeWebhookEventKind,
+    WebhookProcessOutcome, align_session_expiry_outside_tx, create_order_payment_attempt,
+    create_order_payment_attempt_with_clock, is_payment_refund_pending, mark_payment_refund_failed,
     mark_payment_refund_succeeded, process_stripe_webhook_event,
-    process_stripe_webhook_event_in_tx,
+    process_stripe_webhook_event_in_tx, record_payment_refund_provider_id, validate_redirect_url,
 };
 pub use pricing::{
     ALLOWED_UNIT_MEASURES, CreateProductPriceInput, CreateProductPromotionInput,
@@ -134,9 +134,10 @@ pub use tax::{
     OssAlertLevel, OssLegalEntityStatusView, OssTotals, ResolvedTaxRate, SellerTaxProfile,
     TaxBreakdownEntry, TaxRuleListFilter, TaxRuleView, UpdateTaxRuleInput, VatTerritory,
     allocate_largest_remainder, calculate_cart_totals, compute_oss_totals_tx, core_config_sections,
-    core_tax_config_section, create_tax_rule, delete_tax_rule, list_oss_status, list_tax_rules,
-    postcode_matches_pattern, resolve_tax_rate_with_short_circuits, resolve_vat_territory,
-    update_legal_entity_tax_regime, update_tax_rule,
+    core_oss_config_section, core_tax_config_section, create_tax_rule, delete_tax_rule,
+    list_oss_status, list_tax_rules, postcode_matches_pattern,
+    resolve_tax_rate_with_short_circuits, resolve_vat_territory, update_legal_entity_tax_regime,
+    update_tax_rule,
 };
 pub use worker::{
     AsyncJobHandler, AsyncWorker, ClaimedAsyncJob, ExpireSweepReport, HousekeepingReport,

@@ -273,7 +273,13 @@ async fn serve() -> Result<(), GelyanError> {
     schemas.extend(stripe_base.config_sections());
     schemas.extend(shipping_standard_base.config_sections());
     schemas.extend(meilisearch.config_sections());
-    let config_service = Arc::new(ConfigService::new(pool.clone(), master_key, schemas)?);
+    let config_service = Arc::new(
+        ConfigService::new(pool.clone(), master_key, schemas)?.with_validators(vec![
+            Arc::new(bank_transfer_base.clone()),
+            Arc::new(stripe_base.clone()),
+            Arc::new(shipping_standard_base.clone()),
+        ]),
+    );
 
     // Wire providers to the live multi-scope ConfigService.
     let bank_transfer = Arc::new(bank_transfer_base.with_config_resolver(config_service.clone()));

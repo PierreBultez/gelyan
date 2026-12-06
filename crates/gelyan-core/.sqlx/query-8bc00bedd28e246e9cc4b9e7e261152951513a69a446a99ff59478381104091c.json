@@ -1,0 +1,90 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT path, scope_type, scope_id, is_secret, value_json, encrypted_value\n            FROM (\n                SELECT DISTINCT ON (path)\n                       path, scope_type, scope_id, is_secret, value_json, encrypted_value,\n                       CASE scope_type WHEN 'store' THEN 0 WHEN 'channel' THEN 1 ELSE 2 END AS rank\n                FROM config_values\n                WHERE module_id = $1\n                  AND (\n                      (scope_type = 'global' AND scope_id IS NULL)\n                      OR ($2::uuid IS NOT NULL AND scope_type = 'channel' AND scope_id = $2)\n                      OR ($3::uuid IS NOT NULL AND scope_type = 'store' AND scope_id = $3)\n                  )\n                ORDER BY path, rank\n            ) effective\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "path",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "config_values",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "scope_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "config_values",
+            "name": "scope_type"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "scope_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "config_values",
+            "name": "scope_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "is_secret",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "config_values",
+            "name": "is_secret"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "value_json",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "config_values",
+            "name": "value_json"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "encrypted_value",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "config_values",
+            "name": "encrypted_value"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "8bc00bedd28e246e9cc4b9e7e261152951513a69a446a99ff59478381104091c"
+}

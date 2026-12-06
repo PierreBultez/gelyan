@@ -1,16 +1,16 @@
 {
   "db_name": "PostgreSQL",
-  "query": "DELETE FROM tax_rules WHERE id = $1 RETURNING id",
+  "query": "SELECT status FROM payment_refunds WHERE id = $1",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "id",
-        "type_info": "Uuid",
+        "name": "status",
+        "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "tax_rules",
-            "name": "id"
+            "table": "payment_refunds",
+            "name": "status"
           }
         }
       }
@@ -24,5 +24,5 @@
       false
     ]
   },
-  "hash": "2e557fb96fc0846beace2d4bd000032d63b0ad873cce012917e3cdf1d92965fe"
+  "hash": "86ceeabdce68fddb46c7aee3b0474d11d09d05dd7d422730abac5fd07b536c47"
 }

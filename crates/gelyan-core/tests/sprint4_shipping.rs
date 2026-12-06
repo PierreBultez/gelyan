@@ -27,6 +27,23 @@ use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+/// Build a pool where EVERY connection runs `SET ROLE gelyan_app`, so the code under test is
+/// exercised with the least-privilege runtime grants (`checkout-and-payment-state-machine.md §8`).
+async fn connect_as_gelyan_app(migrator_pool: &PgPool) -> PgPool {
+    let connect_options = (*migrator_pool.connect_options()).clone();
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(16)
+        .after_connect(|conn, _meta| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE gelyan_app").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect_with(connect_options)
+        .await
+        .expect("failed to build gelyan_app pool")
+}
+
 fn dec(s: &str) -> Decimal {
     Decimal::from_str(s).unwrap()
 }
@@ -47,7 +64,8 @@ fn address(country_code: &str, postcode: &str) -> Address {
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn shipping_rates_selection_vat_threshold_drop_and_order_snapshot(pool: PgPool) {
+async fn shipping_rates_selection_vat_threshold_drop_and_order_snapshot(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let report = install_demo_data(&pool).await.expect("demo install");
     let carriers: Vec<Arc<dyn ShippingCarrier>> =
         vec![Arc::new(StandardShippingCarrier::with_defaults())];
@@ -125,7 +143,8 @@ async fn shipping_rates_selection_vat_threshold_drop_and_order_snapshot(pool: Pg
     assert_eq!(with_flat.cart.tax_breakdown[0].vat_amount, "1.15");
     assert_eq!(with_flat.cart.tax_breakdown[1].rate, "5.5000");
 
-    // 3. Switch destination to DOM Guadeloupe (`GP`): shipping strips 20% FR VAT -> 5.75 EUR @ 0% (G)
+    // 3. Switch destination to DOM Guadeloupe (`GP`): the domestic flat rate is restricted to
+    //    `FR`/`MC` (`M14`), so the saved selection is cleared instead of shipping to DOM at 6.90.
     let gp_cart = update_cart_destination_with_services(
         &pool,
         Some(&token),
@@ -137,11 +156,30 @@ async fn shipping_rates_selection_vat_threshold_drop_and_order_snapshot(pool: Pg
     )
     .await
     .expect("dest GP");
-    assert_eq!(gp_cart.cart.shipping_excl_tax.amount, dec("5.75"));
-    assert_eq!(gp_cart.cart.shipping_incl_tax.amount, dec("5.75"));
-    assert_eq!(gp_cart.cart.tax_amount.amount, dec("0.00"));
+    assert!(gp_cart.cart.shipping_carrier_code.is_none());
+    assert_eq!(gp_cart.cart.shipping_incl_tax.amount, dec("0.00"));
+    let gp_rates = quote_cart_shipping_rates(&pool, &token, &carriers)
+        .await
+        .expect("GP rates");
+    assert!(gp_rates.iter().all(|r| r.method_code != METHOD_FLAT_RATE));
+    assert!(gp_rates.iter().any(|r| r.method_code == "dom_outremer"));
+
+    // DOM table rate (16.90 EUR TTC) strips 20% FR VAT -> 14.08 EUR @ 0% (G, export Art. 294 CGI).
+    let gp_dom = select_cart_shipping_method(
+        &pool,
+        &token,
+        SHIPPING_STANDARD_CARRIER_CODE,
+        "dom_outremer",
+        &carriers,
+        &[],
+    )
+    .await
+    .expect("select dom_outremer");
+    assert_eq!(gp_dom.cart.shipping_excl_tax.amount, dec("14.08"));
+    assert_eq!(gp_dom.cart.shipping_incl_tax.amount, dec("14.08"));
+    assert_eq!(gp_dom.cart.tax_amount.amount, dec("0.00"));
     assert_eq!(
-        gp_cart.cart.tax_breakdown[0].vat_category_code,
+        gp_dom.cart.tax_breakdown[0].vat_category_code,
         VatCategoryCode::G
     );
 
@@ -294,4 +332,101 @@ async fn shipping_rates_selection_vat_threshold_drop_and_order_snapshot(pool: Pg
     assert_eq!(ship_293b.cart.shipping_incl_tax.amount, dec("6.90"));
     assert_eq!(ship_293b.cart.tax_amount.amount, dec("0.00"));
     assert_eq!(ship_293b.cart.grand_total.amount, dec("24.90"));
+}
+
+/// `C3`: physical goods can NEVER be ordered without a shipping method while a carrier is active,
+/// and the domestic flat rate / free shipping are never offered outside `FR`/`MC` (`M14`).
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn place_order_requires_shipping_for_physical_goods_and_flat_rate_is_domestic_only(
+    migrator_pool: PgPool,
+) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
+    install_demo_data(&pool).await.expect("demo install");
+    let carriers: Vec<Arc<dyn ShippingCarrier>> =
+        vec![Arc::new(StandardShippingCarrier::with_defaults())];
+    let payment = BankTransferProvider::demo();
+    let hoodie_id: Uuid = sqlx::query_scalar("SELECT id FROM products WHERE sku = $1")
+        .bind(DEMO_PRODUCT_SKU)
+        .fetch_one(&pool)
+        .await
+        .expect("hoodie");
+
+    let cart = add_cart_item_with_services(
+        &pool,
+        None,
+        None,
+        hoodie_id,
+        Decimal::ONE,
+        json!({}),
+        &carriers,
+        &[],
+    )
+    .await
+    .expect("add hoodie");
+    let token = cart.cart_token.expect("token");
+    let fr_addr = address("FR", "69001");
+
+    let err = place_order_with_services(
+        &pool,
+        &PlaceOrderInput {
+            cart_token: token.clone(),
+            customer_email: "noship@example.invalid".to_owned(),
+            customer_first_name: "Lucas".to_owned(),
+            customer_last_name: "Moreau".to_owned(),
+            billing_address: fr_addr.clone(),
+            shipping_address: Some(fr_addr),
+            buyer_company_name: None,
+            buyer_siren: None,
+            buyer_vat_number: None,
+            payment_provider_code: "bank_transfer".to_owned(),
+            terms_accepted: true,
+            terms_version: "v1.0-fr".to_owned(),
+            expected_grand_total: cart.cart.grand_total,
+        },
+        &payment,
+        &carriers,
+        None,
+        &[],
+    )
+    .await
+    .expect_err("physical order without shipping must be refused");
+    assert!(matches!(
+        err,
+        gelyan_types::GelyanError::Validation { ref code, .. } if code == "shipping_method_required"
+    ));
+    let orders: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM orders")
+        .fetch_one(&pool)
+        .await
+        .expect("count orders");
+    assert_eq!(
+        orders, 0,
+        "zero order and zero stock reservation on refusal"
+    );
+
+    // `M14`: a US destination is offered neither the 6.90 domestic flat rate nor free shipping.
+    let us_cart = update_cart_destination_with_services(
+        &pool,
+        Some(&token),
+        None,
+        "US",
+        None,
+        &carriers,
+        &[],
+    )
+    .await
+    .expect("dest US");
+    assert!(us_cart.cart.shipping_carrier_code.is_none());
+    let us_rates = quote_cart_shipping_rates(&pool, &token, &carriers)
+        .await
+        .expect("US rates");
+    assert!(
+        us_rates
+            .iter()
+            .all(|r| r.method_code != METHOD_FLAT_RATE && r.method_code != METHOD_FREE_SHIPPING)
+    );
+    assert!(
+        us_rates
+            .iter()
+            .any(|r| r.method_code == "international_standard")
+    );
 }

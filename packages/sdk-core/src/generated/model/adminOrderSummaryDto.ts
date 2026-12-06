@@ -29,4 +29,5 @@ export interface AdminOrderSummaryDto {
   order_status: OrderStatus;
   payment_status: PaymentStatus;
   total_paid: Money;
+  total_paid_display: string;
 }

@@ -26,6 +26,23 @@ use sqlx::PgPool;
 use time::macros::datetime;
 use uuid::Uuid;
 
+/// Build a pool where EVERY connection runs `SET ROLE gelyan_app`, so the code under test is
+/// exercised with the least-privilege runtime grants (`checkout-and-payment-state-machine.md §8`).
+async fn connect_as_gelyan_app(migrator_pool: &PgPool) -> PgPool {
+    let connect_options = (*migrator_pool.connect_options()).clone();
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(16)
+        .after_connect(|conn, _meta| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE gelyan_app").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect_with(connect_options)
+        .await
+        .expect("failed to build gelyan_app pool")
+}
+
 fn dec(s: &str) -> Decimal {
     Decimal::from_str(s).unwrap()
 }
@@ -124,7 +141,8 @@ async fn insert_test_product(
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn tax_rules_crud_enforces_without_overlaps_and_on_delete_restrict(pool: PgPool) {
+async fn tax_rules_crud_enforces_without_overlaps_and_on_delete_restrict(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let _seeded = seed_baseline(&pool).await.expect("seed");
 
     let classes = list_tax_classes(&pool, None).await.expect("tax classes");
@@ -275,7 +293,8 @@ async fn tax_rules_crud_enforces_without_overlaps_and_on_delete_restrict(pool: P
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn tax_rule_precedence_and_en16931_tax_class_categories(pool: PgPool) {
+async fn tax_rule_precedence_and_en16931_tax_class_categories(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let seeded = seed_baseline(&pool).await.expect("seed");
     let classes = list_tax_classes(&pool, None).await.expect("classes");
     let prod_std = classes
@@ -428,7 +447,10 @@ async fn tax_rule_precedence_and_en16931_tax_class_categories(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn eu_oss_threshold_tracker_crossing_cart_fixed_gross_fixed_net_and_exclusions(pool: PgPool) {
+async fn eu_oss_threshold_tracker_crossing_cart_fixed_gross_fixed_net_and_exclusions(
+    migrator_pool: PgPool,
+) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let seeded = seed_baseline(&pool).await.expect("seed");
     let classes = list_tax_classes(&pool, None).await.expect("classes");
     let prod_std = classes
@@ -627,9 +649,26 @@ async fn eu_oss_threshold_tracker_crossing_cart_fixed_gross_fixed_net_and_exclus
     assert_eq!(oss_exceeded[0].alert_level, OssAlertLevel::Exceeded100);
     assert!(oss_exceeded[0].oss_active);
 
-    // 8. Also test voluntary `tax.oss_opted_in` on a fresh cart with `oss_opted_in = true`
+    // 8. Voluntary `tax.oss_opted_in` is a legal-entity-wide election (`m16`): it is refused at
+    //    Channel scope and accepted at Global scope so every channel stays consistent.
+    let channel_err = cfg
+        .update_values(
+            Scope::Channel(seeded.channel_id),
+            &[ConfigValueUpdate {
+                module_id: CORE_MODULE_ID.to_owned(),
+                path: CONFIG_TAX_OSS_OPTED_IN.to_owned(),
+                value: Some(json!(true)),
+                inherit: false,
+            }],
+        )
+        .await
+        .expect_err("oss_opted_in must not be configurable per channel");
+    assert!(matches!(
+        channel_err,
+        gelyan_types::GelyanError::Validation { ref code, .. } if code == "invalid_config_scope"
+    ));
     cfg.update_values(
-        Scope::Channel(seeded.channel_id),
+        Scope::Global,
         &[ConfigValueUpdate {
             module_id: CORE_MODULE_ID.to_owned(),
             path: CONFIG_TAX_OSS_OPTED_IN.to_owned(),
@@ -644,7 +683,10 @@ async fn eu_oss_threshold_tracker_crossing_cart_fixed_gross_fixed_net_and_exclus
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn art_293_b_exemption_prospective_toggle_and_multi_rate_breakdown_snapshot(pool: PgPool) {
+async fn art_293_b_exemption_prospective_toggle_and_multi_rate_breakdown_snapshot(
+    migrator_pool: PgPool,
+) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let report = install_demo_data(&pool).await.expect("demo install");
     let provider = BankTransferProvider::demo();
 

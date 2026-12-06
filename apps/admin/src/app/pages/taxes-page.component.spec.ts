@@ -1,25 +1,55 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { MatDialog } from '@angular/material/dialog';
+import { of } from 'rxjs';
+import { vi } from 'vitest';
 
+import { AdminAuthService } from '../core/admin-auth.service';
 import { TaxesPageComponent } from './taxes-page.component';
+
+function fakeAuth(role: string) {
+  const privileged = role === 'super_admin' || role === 'admin';
+  return {
+    admin: signal({ role_code: role }),
+    canWriteConfig: signal(privileged),
+    canWritePayments: signal(privileged),
+    canWriteCatalogSchema: signal(privileged),
+  };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 6; i++) {
+    await Promise.resolve();
+  }
+}
 
 describe('TaxesPageComponent', () => {
   let httpMock: HttpTestingController;
+  let dialogOpenSpy: ReturnType<typeof vi.fn>;
 
-  beforeEach(async () => {
+  async function setup(role = 'admin'): Promise<void> {
+    dialogOpenSpy = vi.fn(() => ({ afterClosed: () => of({ confirmed: false, value: '' }) }));
     await TestBed.configureTestingModule({
       imports: [TaxesPageComponent],
-      providers: [provideHttpClient(), provideHttpClientTesting()],
-    }).compileComponents();
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: AdminAuthService, useValue: fakeAuth(role) },
+      ],
+    })
+      .overrideProvider(MatDialog, { useValue: { open: dialogOpenSpy } })
+      .compileComponents();
     httpMock = TestBed.inject(HttpTestingController);
-  });
+  }
 
   afterEach(() => {
     httpMock.verify();
   });
 
   it('displays EU OSS €10k threshold alert and toggles Art. 293 B regime', async () => {
+    await setup();
     const fixture = TestBed.createComponent(TaxesPageComponent);
     fixture.detectChanges();
 
@@ -81,7 +111,19 @@ describe('TaxesPageComponent', () => {
       fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
     ).find((b) => b.textContent?.includes('Activer franchise art. 293 B'));
     expect(toggleBtn).toBeDefined();
+    expect(text).toContain('85,00 %');
+
+    // Dismissed confirmation -> no PATCH.
     toggleBtn?.click();
+    await fixture.whenStable();
+    httpMock.expectNone('/api/admin/v1/legal-entities/le-1/tax-regime');
+
+    dialogOpenSpy.mockReturnValueOnce({
+      afterClosed: () =>
+        of({ confirmed: true, value: 'TVA non applicable, art. 293 B du CGI' }),
+    });
+    toggleBtn?.click();
+    await flushMicrotasks();
 
     const patchReq = httpMock.expectOne('/api/admin/v1/legal-entities/le-1/tax-regime');
     expect(patchReq.request.method).toBe('PATCH');
@@ -98,5 +140,22 @@ describe('TaxesPageComponent', () => {
     await Promise.resolve();
     fixture.detectChanges();
     httpMock.expectOne('/api/admin/v1/tax/oss-status').flush({ items: [] });
+  });
+
+  it('renders tax configuration read-only for the operator role', async () => {
+    await setup('operator');
+    const fixture = TestBed.createComponent(TaxesPageComponent);
+    fixture.detectChanges();
+    httpMock.expectOne('/api/admin/v1/tax/oss-status').flush({ items: [] });
+    httpMock.expectOne('/api/admin/v1/tax-rules').flush({ items: [] });
+    httpMock.expectOne('/api/admin/v1/tax-classes').flush({ items: [] });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).toContain('Lecture seule');
+    const createBtn = Array.from(
+      fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
+    ).find((b) => b.textContent?.includes('Créer la règle de TVA'));
+    expect(createBtn?.disabled).toBe(true);
   });
 });

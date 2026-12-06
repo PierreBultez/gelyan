@@ -40,19 +40,28 @@ pub const CONFIG_ENABLED: &str = "enabled";
 pub const CONFIG_FLAT_RATE_ENABLED: &str = "flat_rate.enabled";
 pub const CONFIG_FLAT_RATE_TITLE: &str = "flat_rate.title";
 pub const CONFIG_FLAT_RATE_PRICE: &str = "flat_rate.price";
+pub const CONFIG_FLAT_RATE_ALLOWED_COUNTRIES: &str = "flat_rate.allowed_countries";
+pub const CONFIG_FLAT_RATE_MAX_WEIGHT_GRAMS: &str = "flat_rate.max_weight_grams";
 pub const CONFIG_FREE_SHIPPING_ENABLED: &str = "free_shipping.enabled";
 pub const CONFIG_FREE_SHIPPING_TITLE: &str = "free_shipping.title";
 pub const CONFIG_FREE_SHIPPING_MIN_AMOUNT: &str = "free_shipping.min_order_amount";
+pub const CONFIG_FREE_SHIPPING_ALLOWED_COUNTRIES: &str = "free_shipping.allowed_countries";
+pub const CONFIG_FREE_SHIPPING_MAX_WEIGHT_GRAMS: &str = "free_shipping.max_weight_grams";
 pub const CONFIG_TABLE_RATES_ENABLED: &str = "table_rates.enabled";
 pub const CONFIG_TABLE_RATES_ROWS: &str = "table_rates.rows";
+
+/// Default maximum parcel weight (30 kg) for flat-rate and free-shipping offers.
+pub const DEFAULT_STANDARD_MAX_WEIGHT_GRAMS: i64 = 30_000;
 
 /// Single declarative EU / international table-rate rule row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableRateRow {
     /// Destination matcher: ISO 3166-1 alpha-2 country code (e.g. `"FR"`, `"DE"`, `"GP"`),
-    /// `"EU"` (matches any EU Member State), or `"*"` (fallback for any country).
+    /// `"DOM"` (French overseas departments GP/MQ/GF/RE/YT), `"EU"` (EU VAT territory),
+    /// or `"*"` (fallback for any country).
     pub country_code: String,
     /// Stable method code exposed for this rate band (e.g. `"eu_standard"`, `"eu_express"`, `"dom_outremer"`).
+    /// Must not reuse reserved codes `"flat_rate"` or `"free_shipping"`.
     pub method_code: String,
     /// Human-readable label shown at checkout.
     pub title: String,
@@ -83,6 +92,14 @@ fn default_zero_decimal_str() -> String {
     "0.00".to_owned()
 }
 
+fn default_domestic_allowed_countries() -> Vec<String> {
+    vec!["FR".to_owned(), "MC".to_owned()]
+}
+
+fn default_max_weight_grams() -> Option<i64> {
+    Some(DEFAULT_STANDARD_MAX_WEIGHT_GRAMS)
+}
+
 /// Startup / resolved runtime configuration for [`StandardShippingCarrier`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StandardShippingConfig {
@@ -90,9 +107,17 @@ pub struct StandardShippingConfig {
     pub flat_rate_enabled: bool,
     pub flat_rate_title: String,
     pub flat_rate_price: Decimal,
+    #[serde(default = "default_domestic_allowed_countries")]
+    pub flat_rate_allowed_countries: Vec<String>,
+    #[serde(default = "default_max_weight_grams")]
+    pub flat_rate_max_weight_grams: Option<i64>,
     pub free_shipping_enabled: bool,
     pub free_shipping_title: String,
     pub free_shipping_min_order_amount: Decimal,
+    #[serde(default = "default_domestic_allowed_countries")]
+    pub free_shipping_allowed_countries: Vec<String>,
+    #[serde(default = "default_max_weight_grams")]
+    pub free_shipping_max_weight_grams: Option<i64>,
     pub table_rates_enabled: bool,
     pub table_rates: Vec<TableRateRow>,
 }
@@ -104,13 +129,136 @@ impl Default for StandardShippingConfig {
             flat_rate_enabled: true,
             flat_rate_title: "Livraison standard".to_owned(),
             flat_rate_price: Decimal::new(690, 2),
+            flat_rate_allowed_countries: default_domestic_allowed_countries(),
+            flat_rate_max_weight_grams: default_max_weight_grams(),
             free_shipping_enabled: true,
             free_shipping_title: "Livraison offerte".to_owned(),
             free_shipping_min_order_amount: Decimal::new(8000, 2),
+            free_shipping_allowed_countries: default_domestic_allowed_countries(),
+            free_shipping_max_weight_grams: default_max_weight_grams(),
             table_rates_enabled: true,
             table_rates: default_eu_table_rates(),
         }
     }
+}
+
+/// Returns `true` when `country_code` (uppercase ISO-2) is a French overseas department (DOM).
+fn is_french_dom(country_code: &str) -> bool {
+    matches!(country_code, "GP" | "MQ" | "GF" | "RE" | "YT")
+}
+
+/// Validate a single country matcher (`"*"`, `"EU"`, `"DOM"`, or 2-letter ISO-3166 alpha-2).
+fn is_valid_country_matcher(raw: &str) -> bool {
+    let trimmed = raw.trim().to_ascii_uppercase();
+    if trimmed == "*" || trimmed == "EU" || trimmed == "DOM" {
+        return true;
+    }
+    trimmed.len() == 2 && trimmed.bytes().all(|b| b.is_ascii_alphabetic())
+}
+
+/// Returns `true` if `dest_country` matches any entry in `allowed_countries`.
+/// An empty list restricts nothing (equivalent to `["*"]`).
+fn matches_allowed_countries(
+    allowed: &[String],
+    dest_country: &str,
+    dest_is_eu_vat_territory: bool,
+) -> bool {
+    if allowed.is_empty() {
+        return true;
+    }
+    allowed.iter().any(|entry| {
+        let m = entry.trim().to_ascii_uppercase();
+        m == "*"
+            || m == dest_country
+            || (m == "DOM" && is_french_dom(dest_country))
+            || (m == "EU" && dest_is_eu_vat_territory)
+    })
+}
+
+fn parse_allowed_countries_value(
+    val: &serde_json::Value,
+    field_path: &str,
+) -> Result<Vec<String>, GelyanError> {
+    let raw_items: Vec<String> = match val {
+        serde_json::Value::String(s) => s
+            .split(',')
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(|t| t.to_ascii_uppercase())
+            .collect(),
+        serde_json::Value::Array(arr) => {
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                let Some(s) = item.as_str() else {
+                    let mut fields = BTreeMap::new();
+                    fields.insert(
+                        field_path.to_owned(),
+                        vec!["every country matcher entry must be a string".to_owned()],
+                    );
+                    return Err(GelyanError::Validation {
+                        code: "invalid_shipping_config".to_owned(),
+                        message: "invalid standard shipping configuration".to_owned(),
+                        fields,
+                    });
+                };
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    out.push(trimmed.to_ascii_uppercase());
+                }
+            }
+            out
+        }
+        _ => {
+            let mut fields = BTreeMap::new();
+            fields.insert(
+                field_path.to_owned(),
+                vec![
+                    "must be a comma-separated string (e.g. 'FR,MC') or array of country codes"
+                        .to_owned(),
+                ],
+            );
+            return Err(GelyanError::Validation {
+                code: "invalid_shipping_config".to_owned(),
+                message: "invalid standard shipping configuration".to_owned(),
+                fields,
+            });
+        }
+    };
+    Ok(raw_items)
+}
+
+fn parse_max_weight_value(
+    val: &serde_json::Value,
+    field_path: &str,
+) -> Result<Option<i64>, GelyanError> {
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(n) = val.as_i64() else {
+        let mut fields = BTreeMap::new();
+        fields.insert(
+            field_path.to_owned(),
+            vec!["must be an integer >= 0 (0 = unlimited)".to_owned()],
+        );
+        return Err(GelyanError::Validation {
+            code: "invalid_shipping_config".to_owned(),
+            message: "invalid standard shipping configuration".to_owned(),
+            fields,
+        });
+    };
+    if n < 0 {
+        let mut fields = BTreeMap::new();
+        fields.insert(
+            field_path.to_owned(),
+            vec!["must be >= 0 (0 = unlimited)".to_owned()],
+        );
+        return Err(GelyanError::Validation {
+            code: "invalid_shipping_config".to_owned(),
+            message: "invalid standard shipping configuration".to_owned(),
+            fields,
+        });
+    }
+    Ok(if n == 0 { None } else { Some(n) })
 }
 
 /// Default French + European Union + DOM table-rate matrix covering weight and order amount bands.
@@ -170,10 +318,13 @@ pub fn default_eu_table_rates() -> Vec<TableRateRow> {
             estimated_days_max: Some(7),
         },
         TableRateRow {
-            country_code: "GP".to_owned(),
+            country_code: "DOM".to_owned(),
             method_code: "dom_outremer".to_owned(),
-            title: "Livraison Outre-mer (Guadeloupe)".to_owned(),
-            description: Some("Livraison suivie outre-mer en 5 à 10 jours ouvrés.".to_owned()),
+            title: "Livraison Outre-mer (DOM)".to_owned(),
+            description: Some(
+                "Livraison suivie outre-mer (GP, MQ, GF, RE, YT) en 5 à 10 jours ouvrés."
+                    .to_owned(),
+            ),
             min_weight_grams: 0,
             max_weight_grams: Some(10_000),
             min_order_amount: "0.00".to_owned(),
@@ -199,7 +350,7 @@ pub fn default_eu_table_rates() -> Vec<TableRateRow> {
 }
 
 impl StandardShippingConfig {
-    /// Validate configuration invariants (non-negative prices and valid table-rate decimal strings).
+    /// Validate configuration invariants (non-negative prices, valid matchers, no reserved method codes).
     pub fn validate(&self) -> Result<(), GelyanError> {
         let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
         if self.flat_rate_price < Decimal::ZERO {
@@ -208,53 +359,110 @@ impl StandardShippingConfig {
                 vec!["must be >= 0".to_owned()],
             );
         }
+        if let Some(max_w) = self.flat_rate_max_weight_grams
+            && max_w < 0
+        {
+            fields.insert(
+                CONFIG_FLAT_RATE_MAX_WEIGHT_GRAMS.to_owned(),
+                vec!["must be >= 0".to_owned()],
+            );
+        }
+        if let Some(bad) = self
+            .flat_rate_allowed_countries
+            .iter()
+            .find(|c| !is_valid_country_matcher(c))
+        {
+            fields.insert(
+                CONFIG_FLAT_RATE_ALLOWED_COUNTRIES.to_owned(),
+                vec![format!(
+                    "invalid country matcher '{bad}'; expected ISO-2 code, 'EU', 'DOM', or '*'"
+                )],
+            );
+        }
         if self.free_shipping_min_order_amount < Decimal::ZERO {
             fields.insert(
                 CONFIG_FREE_SHIPPING_MIN_AMOUNT.to_owned(),
                 vec!["must be >= 0".to_owned()],
             );
         }
+        if let Some(max_w) = self.free_shipping_max_weight_grams
+            && max_w < 0
+        {
+            fields.insert(
+                CONFIG_FREE_SHIPPING_MAX_WEIGHT_GRAMS.to_owned(),
+                vec!["must be >= 0".to_owned()],
+            );
+        }
+        if let Some(bad) = self
+            .free_shipping_allowed_countries
+            .iter()
+            .find(|c| !is_valid_country_matcher(c))
+        {
+            fields.insert(
+                CONFIG_FREE_SHIPPING_ALLOWED_COUNTRIES.to_owned(),
+                vec![format!(
+                    "invalid country matcher '{bad}'; expected ISO-2 code, 'EU', 'DOM', or '*'"
+                )],
+            );
+        }
         for (idx, row) in self.table_rates.iter().enumerate() {
-            if row.country_code.trim().is_empty() {
+            if !is_valid_country_matcher(&row.country_code) {
                 fields.insert(
                     format!("table_rates[{idx}].country_code"),
-                    vec!["must not be empty".to_owned()],
+                    vec!["must be a 2-letter ISO country code, 'EU', 'DOM', or '*'".to_owned()],
                 );
             }
-            if row.method_code.trim().is_empty() {
+            let method_trimmed = row.method_code.trim();
+            if method_trimmed.is_empty() {
                 fields.insert(
                     format!("table_rates[{idx}].method_code"),
                     vec!["must not be empty".to_owned()],
                 );
+            } else if method_trimmed.eq_ignore_ascii_case(METHOD_FLAT_RATE)
+                || method_trimmed.eq_ignore_ascii_case(METHOD_FREE_SHIPPING)
+            {
+                fields.insert(
+                    format!("table_rates[{idx}].method_code"),
+                    vec![format!(
+                        "method_code '{method_trimmed}' is reserved for built-in flat_rate/free_shipping methods"
+                    )],
+                );
             }
-            if Decimal::from_str(row.price.trim()).is_err_and(|_| true)
-                || Decimal::from_str(row.price.trim())
-                    .map(|p| p < Decimal::ZERO)
-                    .unwrap_or(true)
+            if Decimal::from_str(row.price.trim())
+                .map(|p| p < Decimal::ZERO)
+                .unwrap_or(true)
             {
                 fields.insert(
                     format!("table_rates[{idx}].price"),
                     vec!["must be a non-negative decimal string".to_owned()],
                 );
             }
-            if Decimal::from_str(row.min_order_amount.trim())
-                .map(|v| v < Decimal::ZERO)
-                .unwrap_or(true)
-            {
+            let min_amt_parsed = Decimal::from_str(row.min_order_amount.trim()).ok();
+            if min_amt_parsed.map(|v| v < Decimal::ZERO).unwrap_or(true) {
                 fields.insert(
                     format!("table_rates[{idx}].min_order_amount"),
                     vec!["must be a non-negative decimal string".to_owned()],
                 );
             }
-            if let Some(max_raw) = row.max_order_amount.as_deref()
-                && Decimal::from_str(max_raw.trim())
-                    .map(|v| v < Decimal::ZERO)
-                    .unwrap_or(true)
-            {
-                fields.insert(
-                    format!("table_rates[{idx}].max_order_amount"),
-                    vec!["must be a non-negative decimal string".to_owned()],
-                );
+            if let Some(max_raw) = row.max_order_amount.as_deref() {
+                match Decimal::from_str(max_raw.trim()) {
+                    Ok(max_v) if max_v >= Decimal::ZERO => {
+                        if let Some(min_v) = min_amt_parsed
+                            && max_v < min_v
+                        {
+                            fields.insert(
+                                format!("table_rates[{idx}].max_order_amount"),
+                                vec!["must be >= min_order_amount".to_owned()],
+                            );
+                        }
+                    }
+                    _ => {
+                        fields.insert(
+                            format!("table_rates[{idx}].max_order_amount"),
+                            vec!["must be a non-negative decimal string".to_owned()],
+                        );
+                    }
+                }
             }
             if row.min_weight_grams < 0 {
                 fields.insert(
@@ -386,6 +594,28 @@ impl StandardShippingCarrier {
                     max: None,
                 },
                 ConfigFieldSchema {
+                    path: CONFIG_FLAT_RATE_ALLOWED_COUNTRIES.to_owned(),
+                    label: "Pays éligibles au forfait".to_owned(),
+                    description: Some("Codes ISO-2 séparés par des virgules ou jokers ('FR,MC', 'EU', 'DOM', '*').".to_owned()),
+                    field_type: ConfigFieldType::Text,
+                    required: false,
+                    default_value: Some(json!(defaults.flat_rate_allowed_countries.join(","))),
+                    options: Vec::new(),
+                    min: None,
+                    max: None,
+                },
+                ConfigFieldSchema {
+                    path: CONFIG_FLAT_RATE_MAX_WEIGHT_GRAMS.to_owned(),
+                    label: "Poids maximum du forfait (grammes)".to_owned(),
+                    description: Some("Poids colis maximum en grammes (0 = illimité, défaut : 30000 g).".to_owned()),
+                    field_type: ConfigFieldType::Integer,
+                    required: false,
+                    default_value: Some(json!(defaults.flat_rate_max_weight_grams.unwrap_or(0))),
+                    options: Vec::new(),
+                    min: Some(0),
+                    max: None,
+                },
+                ConfigFieldSchema {
                     path: CONFIG_FREE_SHIPPING_ENABLED.to_owned(),
                     label: "Activer la livraison offerte au-delà d'un seuil".to_owned(),
                     description: None,
@@ -421,6 +651,28 @@ impl StandardShippingCarrier {
                     max: None,
                 },
                 ConfigFieldSchema {
+                    path: CONFIG_FREE_SHIPPING_ALLOWED_COUNTRIES.to_owned(),
+                    label: "Pays éligibles à la livraison offerte".to_owned(),
+                    description: Some("Codes ISO-2 séparés par des virgules ou jokers ('FR,MC', 'EU', 'DOM', '*').".to_owned()),
+                    field_type: ConfigFieldType::Text,
+                    required: false,
+                    default_value: Some(json!(defaults.free_shipping_allowed_countries.join(","))),
+                    options: Vec::new(),
+                    min: None,
+                    max: None,
+                },
+                ConfigFieldSchema {
+                    path: CONFIG_FREE_SHIPPING_MAX_WEIGHT_GRAMS.to_owned(),
+                    label: "Poids maximum livraison offerte (grammes)".to_owned(),
+                    description: Some("Poids colis maximum en grammes (0 = illimité, défaut : 30000 g).".to_owned()),
+                    field_type: ConfigFieldType::Integer,
+                    required: false,
+                    default_value: Some(json!(defaults.free_shipping_max_weight_grams.unwrap_or(0))),
+                    options: Vec::new(),
+                    min: Some(0),
+                    max: None,
+                },
+                ConfigFieldSchema {
                     path: CONFIG_TABLE_RATES_ENABLED.to_owned(),
                     label: "Activer les grilles tarifaires UE (pays / poids / montant)".to_owned(),
                     description: None,
@@ -435,7 +687,7 @@ impl StandardShippingCarrier {
                     path: CONFIG_TABLE_RATES_ROWS.to_owned(),
                     label: "Grille tarifaire UE (JSON)".to_owned(),
                     description: Some(
-                        "Tableau JSON de règles : country_code ('FR', 'DE', 'EU', '*'), method_code, title, min_weight_grams, max_weight_grams, min_order_amount, max_order_amount, price."
+                        "Tableau JSON de règles : country_code ('FR', 'DE', 'DOM', 'EU', '*'), method_code, title, min_weight_grams, max_weight_grams, min_order_amount, max_order_amount, price."
                             .to_owned(),
                     ),
                     field_type: ConfigFieldType::JsonTable,
@@ -449,31 +701,34 @@ impl StandardShippingCarrier {
         }
     }
 
-    async fn resolve_config_for_channel(
+    fn apply_overrides(
         &self,
-        channel_id: Uuid,
+        overrides: &BTreeMap<String, serde_json::Value>,
     ) -> Result<StandardShippingConfig, GelyanError> {
-        let Some(resolver) = &self.config_resolver else {
-            return Ok(self.config.clone());
-        };
-
         let mut cfg = self.config.clone();
-        let scope = Scope::Channel(channel_id);
-        let overrides = resolver
-            .get_module_values(scope, SHIPPING_STANDARD_MODULE_ID)
-            .await?;
+        let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
-        if let Some(v) = overrides
-            .get(CONFIG_ENABLED)
-            .and_then(serde_json::Value::as_bool)
-        {
-            cfg.enabled = v;
+        if let Some(v) = overrides.get(CONFIG_ENABLED) {
+            match v.as_bool() {
+                Some(b) => cfg.enabled = b,
+                None => {
+                    fields.insert(
+                        CONFIG_ENABLED.to_owned(),
+                        vec!["must be a boolean".to_owned()],
+                    );
+                }
+            }
         }
-        if let Some(v) = overrides
-            .get(CONFIG_FLAT_RATE_ENABLED)
-            .and_then(serde_json::Value::as_bool)
-        {
-            cfg.flat_rate_enabled = v;
+        if let Some(v) = overrides.get(CONFIG_FLAT_RATE_ENABLED) {
+            match v.as_bool() {
+                Some(b) => cfg.flat_rate_enabled = b,
+                None => {
+                    fields.insert(
+                        CONFIG_FLAT_RATE_ENABLED.to_owned(),
+                        vec!["must be a boolean".to_owned()],
+                    );
+                }
+            }
         }
         if let Some(v) = overrides
             .get(CONFIG_FLAT_RATE_TITLE)
@@ -482,18 +737,41 @@ impl StandardShippingCarrier {
         {
             cfg.flat_rate_title = v.trim().to_owned();
         }
-        if let Some(v) = overrides
-            .get(CONFIG_FLAT_RATE_PRICE)
-            .and_then(serde_json::Value::as_str)
-            && let Ok(dec) = Decimal::from_str(v.trim())
-        {
-            cfg.flat_rate_price = dec;
+        if let Some(v) = overrides.get(CONFIG_FLAT_RATE_PRICE) {
+            match v.as_str().and_then(|s| Decimal::from_str(s.trim()).ok()) {
+                Some(dec) => cfg.flat_rate_price = dec,
+                None => {
+                    fields.insert(
+                        CONFIG_FLAT_RATE_PRICE.to_owned(),
+                        vec!["must be a valid decimal string".to_owned()],
+                    );
+                }
+            }
         }
-        if let Some(v) = overrides
-            .get(CONFIG_FREE_SHIPPING_ENABLED)
-            .and_then(serde_json::Value::as_bool)
-        {
-            cfg.free_shipping_enabled = v;
+        if let Some(v) = overrides.get(CONFIG_FLAT_RATE_ALLOWED_COUNTRIES) {
+            match parse_allowed_countries_value(v, CONFIG_FLAT_RATE_ALLOWED_COUNTRIES) {
+                Ok(list) => cfg.flat_rate_allowed_countries = list,
+                Err(GelyanError::Validation { fields: err_f, .. }) => fields.extend(err_f),
+                Err(err) => return Err(err),
+            }
+        }
+        if let Some(v) = overrides.get(CONFIG_FLAT_RATE_MAX_WEIGHT_GRAMS) {
+            match parse_max_weight_value(v, CONFIG_FLAT_RATE_MAX_WEIGHT_GRAMS) {
+                Ok(max_w) => cfg.flat_rate_max_weight_grams = max_w,
+                Err(GelyanError::Validation { fields: err_f, .. }) => fields.extend(err_f),
+                Err(err) => return Err(err),
+            }
+        }
+        if let Some(v) = overrides.get(CONFIG_FREE_SHIPPING_ENABLED) {
+            match v.as_bool() {
+                Some(b) => cfg.free_shipping_enabled = b,
+                None => {
+                    fields.insert(
+                        CONFIG_FREE_SHIPPING_ENABLED.to_owned(),
+                        vec!["must be a boolean".to_owned()],
+                    );
+                }
+            }
         }
         if let Some(v) = overrides
             .get(CONFIG_FREE_SHIPPING_TITLE)
@@ -502,27 +780,80 @@ impl StandardShippingCarrier {
         {
             cfg.free_shipping_title = v.trim().to_owned();
         }
-        if let Some(v) = overrides
-            .get(CONFIG_FREE_SHIPPING_MIN_AMOUNT)
-            .and_then(serde_json::Value::as_str)
-            && let Ok(dec) = Decimal::from_str(v.trim())
-        {
-            cfg.free_shipping_min_order_amount = dec;
+        if let Some(v) = overrides.get(CONFIG_FREE_SHIPPING_MIN_AMOUNT) {
+            match v.as_str().and_then(|s| Decimal::from_str(s.trim()).ok()) {
+                Some(dec) => cfg.free_shipping_min_order_amount = dec,
+                None => {
+                    fields.insert(
+                        CONFIG_FREE_SHIPPING_MIN_AMOUNT.to_owned(),
+                        vec!["must be a valid decimal string".to_owned()],
+                    );
+                }
+            }
         }
-        if let Some(v) = overrides
-            .get(CONFIG_TABLE_RATES_ENABLED)
-            .and_then(serde_json::Value::as_bool)
-        {
-            cfg.table_rates_enabled = v;
+        if let Some(v) = overrides.get(CONFIG_FREE_SHIPPING_ALLOWED_COUNTRIES) {
+            match parse_allowed_countries_value(v, CONFIG_FREE_SHIPPING_ALLOWED_COUNTRIES) {
+                Ok(list) => cfg.free_shipping_allowed_countries = list,
+                Err(GelyanError::Validation { fields: err_f, .. }) => fields.extend(err_f),
+                Err(err) => return Err(err),
+            }
         }
-        if let Some(raw_rows) = overrides.get(CONFIG_TABLE_RATES_ROWS)
-            && let Ok(parsed) = serde_json::from_value::<Vec<TableRateRow>>(raw_rows.clone())
-        {
-            cfg.table_rates = parsed;
+        if let Some(v) = overrides.get(CONFIG_FREE_SHIPPING_MAX_WEIGHT_GRAMS) {
+            match parse_max_weight_value(v, CONFIG_FREE_SHIPPING_MAX_WEIGHT_GRAMS) {
+                Ok(max_w) => cfg.free_shipping_max_weight_grams = max_w,
+                Err(GelyanError::Validation { fields: err_f, .. }) => fields.extend(err_f),
+                Err(err) => return Err(err),
+            }
+        }
+        if let Some(v) = overrides.get(CONFIG_TABLE_RATES_ENABLED) {
+            match v.as_bool() {
+                Some(b) => cfg.table_rates_enabled = b,
+                None => {
+                    fields.insert(
+                        CONFIG_TABLE_RATES_ENABLED.to_owned(),
+                        vec!["must be a boolean".to_owned()],
+                    );
+                }
+            }
+        }
+        if let Some(raw_rows) = overrides.get(CONFIG_TABLE_RATES_ROWS) {
+            match serde_json::from_value::<Vec<TableRateRow>>(raw_rows.clone()) {
+                Ok(parsed) => cfg.table_rates = parsed,
+                Err(err) => {
+                    fields.insert(
+                        CONFIG_TABLE_RATES_ROWS.to_owned(),
+                        vec![format!("invalid table_rates rows JSON: {err}")],
+                    );
+                }
+            }
+        }
+
+        if !fields.is_empty() {
+            return Err(GelyanError::Validation {
+                code: "invalid_shipping_config".to_owned(),
+                message: "invalid standard shipping configuration".to_owned(),
+                fields,
+            });
         }
 
         cfg.validate()?;
         Ok(cfg)
+    }
+
+    async fn resolve_config_for_channel(
+        &self,
+        channel_id: Uuid,
+    ) -> Result<StandardShippingConfig, GelyanError> {
+        let Some(resolver) = &self.config_resolver else {
+            return Ok(self.config.clone());
+        };
+
+        let scope = Scope::Channel(channel_id);
+        let overrides = resolver
+            .get_module_values(scope, SHIPPING_STANDARD_MODULE_ID)
+            .await?;
+
+        self.apply_overrides(&overrides)
     }
 
     /// Pure deterministic rate evaluation given an already-resolved [`StandardShippingConfig`].
@@ -541,21 +872,42 @@ impl StandardShippingCarrier {
         };
         let dest_country = request.destination_country.trim().to_ascii_uppercase();
         let d = request.currency_minor_units;
+        let locale = if request.store_locale.trim().is_empty() {
+            "fr-FR"
+        } else {
+            request.store_locale.trim()
+        };
 
         let mut quotes = Vec::new();
 
-        // 1. Free Shipping threshold (offered first when eligible!)
-        if cfg.free_shipping_enabled && order_amount >= cfg.free_shipping_min_order_amount {
+        // 1. Free Shipping threshold (restricted by eligible countries & parcel max weight)
+        let free_country_ok = matches_allowed_countries(
+            &cfg.free_shipping_allowed_countries,
+            &dest_country,
+            request.destination_is_eu_vat_territory,
+        );
+        let free_weight_ok = cfg
+            .free_shipping_max_weight_grams
+            .is_none_or(|max_w| request.total_weight_grams <= max_w);
+        if cfg.free_shipping_enabled
+            && free_country_ok
+            && free_weight_ok
+            && order_amount >= cfg.free_shipping_min_order_amount
+        {
+            let formatted_threshold =
+                Money::rounded(cfg.free_shipping_min_order_amount, request.currency, d)
+                    .display_for_locale_with_minor_units(locale, d);
+            let description = if locale.to_ascii_lowercase().starts_with("en") {
+                format!("Free on orders from {formatted_threshold}")
+            } else {
+                format!("Offerte dès {formatted_threshold} de commande")
+            };
             quotes.push(ShippingRateQuote {
                 carrier_code: SHIPPING_STANDARD_CARRIER_CODE.to_owned(),
                 method_code: METHOD_FREE_SHIPPING.to_owned(),
                 carrier_title: "Livraison standard".to_owned(),
                 method_title: cfg.free_shipping_title.clone(),
-                description: Some(format!(
-                    "Offerte dès {} de commande",
-                    Money::rounded(cfg.free_shipping_min_order_amount, request.currency, d)
-                        .display_for_locale_with_minor_units("fr-FR", d)
-                )),
+                description: Some(description),
                 amount: Money::rounded(Decimal::ZERO, request.currency, d),
                 price_tax_included: request.channel_tax_included,
                 estimated_days_min: Some(2),
@@ -563,8 +915,16 @@ impl StandardShippingCarrier {
             });
         }
 
-        // 2. Flat Rate
-        if cfg.flat_rate_enabled {
+        // 2. Flat Rate (restricted by eligible countries & parcel max weight)
+        let flat_country_ok = matches_allowed_countries(
+            &cfg.flat_rate_allowed_countries,
+            &dest_country,
+            request.destination_is_eu_vat_territory,
+        );
+        let flat_weight_ok = cfg
+            .flat_rate_max_weight_grams
+            .is_none_or(|max_w| request.total_weight_grams <= max_w);
+        if cfg.flat_rate_enabled && flat_country_ok && flat_weight_ok {
             quotes.push(ShippingRateQuote {
                 carrier_code: SHIPPING_STANDARD_CARRIER_CODE.to_owned(),
                 method_code: METHOD_FLAT_RATE.to_owned(),
@@ -579,7 +939,7 @@ impl StandardShippingCarrier {
         }
 
         // 3. EU Table Rates by country / weight / amount.
-        // Specificity rank: exact country (2) > "EU" wildcard (1) > "*" fallback (0).
+        // Specificity rank: exact country (3) > "DOM" (2) > "EU" VAT territory (1) > "*" fallback (0).
         // Within a distinct `method_code`, highest specificity wins, then lowest price.
         if cfg.table_rates_enabled {
             let mut best_by_method: BTreeMap<String, (u8, Decimal, &TableRateRow)> =
@@ -588,8 +948,10 @@ impl StandardShippingCarrier {
             for row in &cfg.table_rates {
                 let matcher = row.country_code.trim().to_ascii_uppercase();
                 let specificity = if matcher == dest_country {
+                    3_u8
+                } else if matcher == "DOM" && is_french_dom(&dest_country) {
                     2_u8
-                } else if matcher == "EU" && request.destination_is_eu_member {
+                } else if matcher == "EU" && request.destination_is_eu_vat_territory {
                     1_u8
                 } else if matcher == "*" {
                     0_u8
@@ -638,8 +1000,8 @@ impl StandardShippingCarrier {
                 }
             }
 
-            // If we have exact or EU table rates matching this country, suppress the generic `*`
-            // fallback unless no more specific table rate matched.
+            // If we have exact, DOM, or EU table rates matching this country, suppress the generic
+            // `*` fallback unless no more specific table rate matched.
             let max_specificity = best_by_method
                 .values()
                 .map(|(spec, _, _)| *spec)
@@ -684,6 +1046,14 @@ impl GelyanModule for StandardShippingCarrier {
     fn config_sections(&self) -> Vec<ConfigSectionSchema> {
         vec![Self::config_section_schema_with_defaults(&self.config)]
     }
+
+    fn validate_config(
+        &self,
+        _scope: Scope,
+        merged_explicit: &BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), GelyanError> {
+        self.apply_overrides(merged_explicit).map(|_| ())
+    }
 }
 
 #[async_trait]
@@ -724,7 +1094,9 @@ mod tests {
 
     fn sample_req(
         country: &str,
-        is_eu: bool,
+        is_eu_member: bool,
+        is_eu_vat: bool,
+        locale: &str,
         subtotal: &str,
         weight_grams: i64,
     ) -> ShippingRateRequest {
@@ -732,9 +1104,11 @@ mod tests {
         ShippingRateRequest {
             channel_id: Uuid::now_v7(),
             store_id: Uuid::now_v7(),
+            store_locale: locale.to_owned(),
             destination_country: country.to_owned(),
             destination_postcode: None,
-            destination_is_eu_member: is_eu,
+            destination_is_eu_member: is_eu_member,
+            destination_is_eu_vat_territory: is_eu_vat,
             currency: CurrencyCode::EUR,
             currency_minor_units: 2,
             subtotal_excl_tax: amt,
@@ -759,7 +1133,7 @@ mod tests {
 
         // 1. FR order below 80.00 EUR (50.00 EUR, 500 g) -> no free shipping, flat 6.90 + FR <= 2kg 5.90
         let fr_small = carrier
-            .quote_rates(&sample_req("FR", true, "50.00", 500))
+            .quote_rates(&sample_req("FR", true, true, "fr-FR", "50.00", 500))
             .await
             .unwrap();
         assert!(
@@ -788,18 +1162,15 @@ mod tests {
 
         // 2. FR order >= 80.00 EUR (89.90 EUR, 3500 g) -> unlocks free shipping (0.00) + heavy FR table rate (11.90)
         let fr_heavy = carrier
-            .quote_rates(&sample_req("FR", true, "89.90", 3500))
+            .quote_rates(&sample_req("FR", true, true, "fr-FR", "89.90", 3500))
             .await
             .unwrap();
-        assert_eq!(
-            fr_heavy
-                .iter()
-                .find(|q| q.method_code == METHOD_FREE_SHIPPING)
-                .unwrap()
-                .amount
-                .amount,
-            Decimal::ZERO
-        );
+        let free_fr = fr_heavy
+            .iter()
+            .find(|q| q.method_code == METHOD_FREE_SHIPPING)
+            .unwrap();
+        assert_eq!(free_fr.amount.amount, Decimal::ZERO);
+        assert!(free_fr.description.as_deref().unwrap().contains("80,00"));
         assert_eq!(
             fr_heavy
                 .iter()
@@ -810,9 +1181,35 @@ mod tests {
             Decimal::new(1190, 2)
         );
 
-        // 3. DE EU order (1500 g) -> matches EU <= 2kg 12.90 (and suppresses generic `*` international)
+        // 2b. English store locale formats threshold in en-US (€80.00)
+        let en_free = carrier
+            .quote_rates(&sample_req("FR", true, true, "en-US", "90.00", 500))
+            .await
+            .unwrap();
+        assert!(
+            en_free
+                .iter()
+                .find(|q| q.method_code == METHOD_FREE_SHIPPING)
+                .unwrap()
+                .description
+                .as_deref()
+                .unwrap()
+                .contains("€80.00")
+        );
+
+        // 2c. Overweight 80 kg parcel in FR -> rejected from flat_rate, free_shipping, AND table_rates!
+        let fr_80kg = carrier
+            .quote_rates(&sample_req("FR", true, true, "fr-FR", "250.00", 80_000))
+            .await
+            .unwrap();
+        assert!(
+            fr_80kg.is_empty(),
+            "80kg parcel must not receive flat_rate or free_shipping capped at 30kg"
+        );
+
+        // 3. DE EU order (1500 g, 120 EUR) -> EU table rate 12.90, NO domestic flat/free shipping, NO `*`
         let de = carrier
-            .quote_rates(&sample_req("DE", true, "60.00", 1500))
+            .quote_rates(&sample_req("DE", true, true, "fr-FR", "120.00", 1500))
             .await
             .unwrap();
         assert_eq!(
@@ -823,21 +1220,78 @@ mod tests {
                 .amount,
             Decimal::new(1290, 2)
         );
+        assert!(de.iter().all(|q| q.method_code != METHOD_FLAT_RATE));
+        assert!(de.iter().all(|q| q.method_code != METHOD_FREE_SHIPPING));
         assert!(de.iter().all(|q| q.method_code != "international_standard"));
 
-        // 4. US non-EU order -> matches `*` international 24.90
-        let us = carrier
-            .quote_rates(&sample_req("US", false, "60.00", 1000))
+        // 4. DOM (MQ, RE) -> matches DOM wildcard (16.90), NOT EU standard, NOT domestic flat/free
+        let mq = carrier
+            .quote_rates(&sample_req("MQ", false, false, "fr-FR", "120.00", 1500))
             .await
             .unwrap();
         assert_eq!(
-            us.iter()
-                .find(|q| q.method_code == "international_standard")
+            mq.iter()
+                .find(|q| q.method_code == "dom_outremer")
                 .unwrap()
                 .amount
                 .amount,
-            Decimal::new(2490, 2)
+            Decimal::new(1690, 2)
         );
+        assert!(mq.iter().all(|q| q.method_code != METHOD_FLAT_RATE));
+        assert!(mq.iter().all(|q| q.method_code != METHOD_FREE_SHIPPING));
+        assert!(mq.iter().all(|q| q.method_code != "eu_standard"));
+
+        // 5. US non-EU order (120 EUR) -> matches `*` international 24.90 ONLY (no flat/free!)
+        let us = carrier
+            .quote_rates(&sample_req("US", false, false, "fr-FR", "120.00", 1000))
+            .await
+            .unwrap();
+        assert_eq!(us.len(), 1);
+        assert_eq!(us[0].method_code, "international_standard");
+        assert_eq!(us[0].amount.amount, Decimal::new(2490, 2));
+    }
+
+    #[test]
+    fn validate_config_rejects_invalid_json_reserved_codes_and_bad_matchers() {
+        let carrier = StandardShippingCarrier::with_defaults();
+
+        // Malformed table_rates.rows JSON must return 422 instead of silently falling back
+        let mut bad_rows = BTreeMap::new();
+        bad_rows.insert(
+            CONFIG_TABLE_RATES_ROWS.to_owned(),
+            json!([{"country_code": "FR"}]),
+        );
+        assert!(matches!(
+            carrier.validate_config(Scope::Global, &bad_rows),
+            Err(GelyanError::Validation { code, .. }) if code == "invalid_shipping_config"
+        ));
+
+        // Reserved method_code `flat_rate` inside table_rates must be rejected
+        let mut reserved = BTreeMap::new();
+        reserved.insert(
+            CONFIG_TABLE_RATES_ROWS.to_owned(),
+            json!([{
+                "country_code": "FR",
+                "method_code": "flat_rate",
+                "title": "Shadow flat rate",
+                "price": "1.00"
+            }]),
+        );
+        assert!(matches!(
+            carrier.validate_config(Scope::Global, &reserved),
+            Err(GelyanError::Validation { code, .. }) if code == "invalid_shipping_config"
+        ));
+
+        // Invalid country matcher must be rejected
+        let mut bad_country = BTreeMap::new();
+        bad_country.insert(
+            CONFIG_FLAT_RATE_ALLOWED_COUNTRIES.to_owned(),
+            json!("FRANCE,123"),
+        );
+        assert!(matches!(
+            carrier.validate_config(Scope::Global, &bad_country),
+            Err(GelyanError::Validation { code, .. }) if code == "invalid_shipping_config"
+        ));
     }
 
     struct StaticResolver(BTreeMap<String, serde_json::Value>);
@@ -880,7 +1334,7 @@ mod tests {
             .with_config_resolver(Arc::new(StaticResolver(overrides)));
 
         let quotes = carrier
-            .quote_rates(&sample_req("FR", true, "45.00", 500))
+            .quote_rates(&sample_req("FR", true, true, "fr-FR", "45.00", 500))
             .await
             .unwrap();
         assert_eq!(

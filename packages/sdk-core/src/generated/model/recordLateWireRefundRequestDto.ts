@@ -8,8 +8,8 @@
 import type { Money } from './money';
 
 export interface RecordLateWireRefundRequestDto {
-  /** @nullable */
-  bank_reference?: string | null;
+  /** Mandatory bank statement reference of the late wire (idempotency key per order, `C4`). */
+  bank_reference: string;
   /** @nullable */
   comment?: string | null;
   received_amount: Money;

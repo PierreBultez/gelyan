@@ -28,6 +28,8 @@ pub const IN_FLIGHT_ATTEMPT_STALE_AFTER_SECS: i64 = 60;
 
 /// Minimum remaining lifetime required by Stripe Checkout Sessions (`§6.2`).
 pub const STRIPE_MIN_SESSION_EXPIRY_MINUTES: i64 = 31;
+/// Maximum lifetime accepted by Stripe Checkout Sessions (`24h - 1m`, `M3`).
+pub const STRIPE_MAX_SESSION_EXPIRY_MINUTES: i64 = 24 * 60 - 1;
 
 /// Outbox job type executed by `gelyan-payment-stripe` worker handler to issue a Stripe refund.
 pub const JOB_TYPE_STRIPE_EXECUTE_REFUND: &str = "stripe.execute_refund";
@@ -35,6 +37,80 @@ pub const JOB_TYPE_STRIPE_EXECUTE_REFUND: &str = "stripe.execute_refund";
 pub const JOB_TYPE_STRIPE_EXPIRE_SESSION: &str = "stripe.expire_session";
 /// Outbox job type alerting Admin/Ops of a late webhook, overpayment, or currency mismatch anomaly.
 pub const JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY: &str = "admin.alert_payment_anomaly";
+
+/// Extract strict `(scheme_lower, host_port_lower)` origin from an HTTP(S) URL, rejecting
+/// credentials (`@`), backslashes, whitespace, control characters, or non-HTTP(S) schemes.
+fn parse_strict_http_origin(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("//")
+        || trimmed
+            .bytes()
+            .any(|b| b <= 0x20 || b == 0x7f || b == b'\\')
+    {
+        return None;
+    }
+    let (scheme, rest) = if let Some(r) = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("HTTPS://"))
+    {
+        ("https".to_owned(), r)
+    } else if let Some(r) = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("HTTP://"))
+    {
+        ("http".to_owned(), r)
+    } else {
+        // Case-insensitive scheme fallback for mixed-case schemes like `Https://`
+        let lower_prefix = trimmed.get(..8).map(str::to_ascii_lowercase);
+        if lower_prefix.as_deref() == Some("https://") {
+            ("https".to_owned(), &trimmed[8..])
+        } else if trimmed.get(..7).map(str::to_ascii_lowercase).as_deref() == Some("http://") {
+            ("http".to_owned(), &trimmed[7..])
+        } else {
+            return None;
+        }
+    };
+
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    Some((scheme, authority.to_ascii_lowercase()))
+}
+
+/// Validate a client-supplied payment redirect URL strictly against the store's configured origin
+/// (`M2` — prevents open redirect / phishing via `POST /api/store/v1/orders/{id}/payment-attempts`).
+pub fn validate_redirect_url(
+    raw: &str,
+    store_base_url: &str,
+    field_name: &str,
+) -> Result<String, GelyanError> {
+    let expected =
+        parse_strict_http_origin(store_base_url).ok_or_else(|| GelyanError::Internal {
+            message: "store base_url is not a valid HTTP(S) origin".to_owned(),
+        })?;
+    let trimmed = raw.trim();
+    match parse_strict_http_origin(trimmed) {
+        Some(actual) if actual == expected => Ok(trimmed.to_owned()),
+        _ => {
+            let mut fields = BTreeMap::new();
+            fields.insert(
+                field_name.to_owned(),
+                vec![
+                    "redirect URL must share the exact scheme and host[:port] of the store origin"
+                        .to_owned(),
+                ],
+            );
+            Err(GelyanError::Validation {
+                code: "invalid_redirect_url".to_owned(),
+                message: format!("{field_name} must target the configured store origin"),
+                fields,
+            })
+        }
+    }
+}
 
 /// Input payload for creating a serialized payment retry attempt (`POST /api/store/v1/orders/{id}/payment-attempts`).
 #[derive(Debug, Clone)]
@@ -107,7 +183,8 @@ pub async fn align_session_expiry_outside_tx(
         });
     };
 
-    let target_session_exp = current_order_exp - buffer;
+    let max_session_cap = now_p2 + Duration::minutes(STRIPE_MAX_SESSION_EXPIRY_MINUTES);
+    let target_session_exp = (current_order_exp - buffer).min(max_session_cap);
     if target_session_exp >= now_p2 + min_session {
         return Ok((Some(target_session_exp), Some(current_order_exp)));
     }
@@ -137,7 +214,10 @@ pub async fn align_session_expiry_outside_tx(
         });
     }
 
-    let desired_session_mins = session_mins.max(STRIPE_MIN_SESSION_EXPIRY_MINUTES);
+    let desired_session_mins = session_mins.clamp(
+        STRIPE_MIN_SESSION_EXPIRY_MINUTES,
+        STRIPE_MAX_SESSION_EXPIRY_MINUTES,
+    );
     let new_session_exp = now_p2 + Duration::minutes(desired_session_mins);
     let new_order_exp = new_session_exp + buffer;
 
@@ -365,16 +445,49 @@ pub async fn create_order_payment_attempt_with_clock(
             grand_total: Money::rounded(order.grand_total, currency, minor_units),
         };
 
+        // Reject cross-provider retry mismatches (`M3`, e.g., retrying a Bank Transfer order via Stripe).
+        let latest_provider: Option<String> = sqlx::query_scalar!(
+            r#"
+            SELECT provider_code
+            FROM order_payments
+            WHERE order_id = $1
+            ORDER BY attempt_number DESC
+            LIMIT 1
+            "#,
+            input.order_id,
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+
+        if let Some(existing_provider) = latest_provider
+            && existing_provider != payment_provider.code()
+        {
+            tx.rollback().await.map_err(db_err)?;
+            return Err(GelyanError::Conflict {
+                code: "payment_provider_mismatch".to_owned(),
+                message: format!(
+                    "order {} was initiated with provider '{}' and cannot be retried with '{}'",
+                    order.order_number,
+                    existing_provider,
+                    payment_provider.code()
+                ),
+            });
+        }
+
         let pending_attempt = sqlx::query!(
             r#"
             SELECT id, attempt_number, provider_transaction_id, updated_at
             FROM order_payments
-            WHERE order_id = $1 AND status = 'pending'
+            WHERE order_id = $1
+              AND provider_code = $2
+              AND status = 'pending'
             ORDER BY attempt_number DESC
             LIMIT 1
             FOR UPDATE
             "#,
             input.order_id,
+            payment_provider.code(),
         )
         .fetch_optional(&mut *tx)
         .await
@@ -469,6 +582,60 @@ pub async fn create_order_payment_attempt_with_clock(
         outcome
     };
 
+    // Validate client-supplied redirect URLs (`M2`) AND provider enabled status (`m6`) STRICTLY
+    // BEFORE Step B expires any currently open Checkout Session!
+    let step_meta = match &step_a {
+        StepAOutcome::ReplayStale { meta, .. }
+        | StepAOutcome::ExpirePriorThenAllocate { meta, .. }
+        | StepAOutcome::AllocateFresh { meta } => meta,
+    };
+
+    let success_url = match input
+        .success_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(validate_redirect_url(
+            raw,
+            &step_meta.store_base_url,
+            "success_url",
+        )?),
+        None => Some(default_success_url(
+            &step_meta.store_base_url,
+            &step_meta.order_number,
+        )),
+    };
+    let cancel_url = match input
+        .cancel_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(validate_redirect_url(
+            raw,
+            &step_meta.store_base_url,
+            "cancel_url",
+        )?),
+        None => Some(default_cancel_url(
+            &step_meta.store_base_url,
+            input.order_id,
+        )),
+    };
+
+    if !payment_provider
+        .is_enabled_for_scope(step_meta.channel_id, step_meta.store_id)
+        .await?
+    {
+        return Err(GelyanError::Conflict {
+            code: "payment_provider_disabled".to_owned(),
+            message: format!(
+                "payment provider '{}' is disabled for this channel",
+                payment_provider.code()
+            ),
+        });
+    }
+
     let (meta, mut prior_payment_to_void, replay_slot) = match step_a {
         StepAOutcome::ReplayStale {
             order_payment_id,
@@ -489,6 +656,14 @@ pub async fn create_order_payment_attempt_with_clock(
                     .await?
                 {
                     ExpireSessionOutcome::Expired => {}
+                    ExpireSessionOutcome::Processing => {
+                        // Asynchronous payment (e.g. SEPA Debit) is still clearing (`C1`):
+                        // NEVER reconcile as paid and NEVER open a duplicate session!
+                        return Err(GelyanError::Conflict {
+                            code: "payment_processing".to_owned(),
+                            message: "previous payment is currently processing asynchronously; wait for settlement before retrying".to_owned(),
+                        });
+                    }
                     ExpireSessionOutcome::AlreadyPaid {
                         provider_transaction_id,
                         amount_minor,
@@ -530,36 +705,12 @@ pub async fn create_order_payment_attempt_with_clock(
         StepAOutcome::AllocateFresh { meta } => (meta, None, None),
     };
 
-    if !payment_provider
-        .is_enabled_for_scope(meta.channel_id, meta.store_id)
-        .await?
-    {
-        return Err(GelyanError::Conflict {
-            code: "payment_provider_disabled".to_owned(),
-            message: format!(
-                "payment provider '{}' is disabled for this channel",
-                payment_provider.code()
-            ),
-        });
-    }
-
     let policy = payment_provider
         .resolve_expiry_policy(meta.channel_id, meta.store_id)
         .await?;
     let resolved_title = payment_provider
         .resolve_title(meta.channel_id, meta.store_id)
         .await?;
-
-    let success_url = input.success_url.clone().or_else(|| {
-        Some(default_success_url(
-            &meta.store_base_url,
-            &meta.order_number,
-        ))
-    });
-    let cancel_url = input
-        .cancel_url
-        .clone()
-        .or_else(|| Some(default_cancel_url(&meta.store_base_url, input.order_id)));
 
     // If Step A claimed a stale in-flight slot, replay that SAME attempt directly at Step D!
     if let Some((stale_payment_id, stale_attempt)) = replay_slot {
@@ -582,13 +733,29 @@ pub async fn create_order_payment_attempt_with_clock(
 
         match payment_provider.initiate_payment(&init_ctx).await {
             Ok(res) => {
-                persist_attempt_session_tx3(
+                let updated = persist_attempt_session_tx3(
                     pool,
                     stale_payment_id,
                     res.provider_transaction_id.as_deref(),
                     &res.metadata,
                 )
                 .await?;
+                if !updated {
+                    cleanup_orphan_session_after_tx3_miss(
+                        pool,
+                        payment_provider,
+                        input.order_id,
+                        meta.channel_id,
+                        meta.store_id,
+                        res.provider_transaction_id.as_deref(),
+                    )
+                    .await;
+                    return Err(GelyanError::Conflict {
+                        code: "order_not_retryable".to_owned(),
+                        message: "order was canceled or expired while creating payment session"
+                            .to_owned(),
+                    });
+                }
                 return Ok(PaymentAttemptOutput {
                     order_id: input.order_id,
                     order_number: meta.order_number,
@@ -744,13 +911,28 @@ pub async fn create_order_payment_attempt_with_clock(
         }
     };
 
-    persist_attempt_session_tx3(
+    let updated = persist_attempt_session_tx3(
         pool,
         new_payment_id,
         init_res.provider_transaction_id.as_deref(),
         &init_res.metadata,
     )
     .await?;
+    if !updated {
+        cleanup_orphan_session_after_tx3_miss(
+            pool,
+            payment_provider,
+            input.order_id,
+            meta.channel_id,
+            meta.store_id,
+            init_res.provider_transaction_id.as_deref(),
+        )
+        .await;
+        return Err(GelyanError::Conflict {
+            code: "order_not_retryable".to_owned(),
+            message: "order was canceled or expired while creating payment session".to_owned(),
+        });
+    }
 
     Ok(PaymentAttemptOutput {
         order_id: input.order_id,
@@ -765,28 +947,75 @@ pub async fn create_order_payment_attempt_with_clock(
     })
 }
 
+async fn cleanup_orphan_session_after_tx3_miss(
+    pool: &PgPool,
+    payment_provider: &dyn PaymentProvider,
+    order_id: Uuid,
+    channel_id: Uuid,
+    store_id: Uuid,
+    provider_transaction_id: Option<&str>,
+) {
+    let Some(session_id) = provider_transaction_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
+    if let Err(err) = payment_provider
+        .expire_session(channel_id, store_id, session_id)
+        .await
+    {
+        tracing::warn!(
+            order_id = %order_id,
+            session_id = %session_id,
+            error = %err,
+            "immediate cleanup of orphan retry session failed; enqueuing async expire job"
+        );
+        let payload = json!({
+            "order_id": order_id,
+            "channel_id": channel_id,
+            "store_id": store_id,
+            "provider_transaction_id": session_id,
+        });
+        let _ = sqlx::query!(
+            r#"
+            INSERT INTO async_jobs (queue, job_type, payload, max_attempts)
+            VALUES ('default', $1, $2, 5)
+            "#,
+            JOB_TYPE_STRIPE_EXPIRE_SESSION,
+            payload,
+        )
+        .execute(pool)
+        .await;
+    }
+}
+
+/// Conditionally persist provider session ID/metadata ONLY while the attempt is still `'pending'` (`M1`).
+/// Returns `Ok(false)` if a concurrent cancellation or expiration won before TX 3 ran.
 pub(crate) async fn persist_attempt_session_tx3(
     pool: &PgPool,
     order_payment_id: Uuid,
     provider_transaction_id: Option<&str>,
     metadata: &serde_json::Value,
-) -> Result<(), GelyanError> {
-    sqlx::query!(
+) -> Result<bool, GelyanError> {
+    let updated = sqlx::query_scalar!(
         r#"
         UPDATE order_payments
         SET provider_transaction_id = COALESCE($2, provider_transaction_id),
             metadata = metadata || $3,
             updated_at = now()
         WHERE id = $1
+          AND status = 'pending'
+        RETURNING id
         "#,
         order_payment_id,
         provider_transaction_id,
         metadata,
     )
-    .execute(pool)
+    .fetch_optional(pool)
     .await
     .map_err(db_err)?;
-    Ok(())
+    Ok(updated.is_some())
 }
 
 pub(crate) async fn mark_payment_attempt_failed(
@@ -809,7 +1038,7 @@ pub(crate) async fn mark_payment_attempt_failed(
 
 pub(crate) fn default_success_url(store_base_url: &str, order_number: &str) -> String {
     let base = store_base_url.trim_end_matches('/');
-    format!("{base}/checkout/confirmation?order={order_number}&payment=stripe_success")
+    format!("{base}/order-confirmation?order={order_number}&payment=stripe_success")
 }
 
 pub(crate) fn default_cancel_url(store_base_url: &str, order_id: Uuid) -> String {
@@ -881,12 +1110,14 @@ pub enum WebhookProcessOutcome {
     Duplicate,
     /// Order captured and transitioned cleanly (`pending` -> `confirmed`, `paid`, `expires_at = NULL`).
     Captured { order_id: Uuid },
-    /// Late webhook after cancellation/expiry, overpayment, or currency mismatch triggered automatic `payment_refunds`.
+    /// Late webhook after cancellation/expiry, overpayment, underpayment, or currency mismatch triggered automatic `payment_refunds`.
     AnomalyRefundQueued {
         order_id: Uuid,
         payment_refund_id: Uuid,
         reason: String,
     },
+    /// Settled currency is unsupported in `currencies`; high-severity Admin alert enqueued without fabricating an EUR row (`M6`).
+    AnomalyAlertOnly { order_id: Uuid, reason: String },
     /// Declined / failed payment recorded; order kept in `pending` with stock reserved for retry.
     PaymentFailed { order_id: Uuid },
     /// Expired checkout session voided on `order_payments`.
@@ -945,7 +1176,9 @@ pub async fn process_stripe_webhook_event_in_tx(
             payment_intent_id,
             charge_id,
         } => {
-            if !payment_status.eq_ignore_ascii_case("paid") {
+            if !payment_status.eq_ignore_ascii_case("paid")
+                && !payment_status.eq_ignore_ascii_case("no_payment_required")
+            {
                 WebhookProcessOutcome::Ignored
             } else {
                 reconcile_stripe_capture_tx(
@@ -1025,7 +1258,9 @@ pub async fn process_stripe_webhook_event_in_tx(
             sqlx::query!(
                 r#"
                 UPDATE order_payments
-                SET status = 'voided', updated_at = now()
+                SET status = 'voided',
+                    metadata = metadata || '{"session_expired": true}'::jsonb,
+                    updated_at = now()
                 WHERE provider_code = 'stripe'
                   AND provider_transaction_id = $1
                   AND status = 'pending'
@@ -1049,19 +1284,83 @@ pub async fn process_stripe_webhook_event_in_tx(
                 _ => None,
             };
             if let Some(target_status) = mapped_status {
-                sqlx::query!(
+                // Guard with `AND pr.status = 'pending'` so terminal `succeeded` refunds can NEVER
+                // be downgraded back to `failed` on out-of-order webhooks (`m5`).
+                let transitioned = sqlx::query!(
                     r#"
-                    UPDATE payment_refunds
+                    UPDATE payment_refunds pr
                     SET status = $2, updated_at = now()
-                    WHERE provider_code = 'stripe'
-                      AND provider_refund_id = $1
+                    FROM order_payments op
+                    JOIN orders o ON o.id = op.order_id,
+                    currencies cur
+                    WHERE pr.provider_code = 'stripe'
+                      AND pr.provider_refund_id = $1
+                      AND pr.status = 'pending'
+                      AND pr.order_payment_id = op.id
+                      AND cur.code = pr.currency_code
+                    RETURNING
+                        pr.id AS payment_refund_id,
+                        o.legal_entity_id,
+                        o.id AS order_id,
+                        pr.order_payment_id,
+                        pr.amount,
+                        pr.currency_code,
+                        cur.minor_units
                     "#,
                     provider_refund_id.as_str(),
                     target_status,
                 )
-                .execute(&mut **tx)
+                .fetch_optional(&mut **tx)
                 .await
                 .map_err(db_err)?;
+
+                if let Some(r) = transitioned {
+                    if target_status == "succeeded" {
+                        let currency = parse_currency(&r.currency_code)?;
+                        emit_payment_settlement_event(&PaymentSettlementEvent {
+                            legal_entity_id: r.legal_entity_id,
+                            order_id: r.order_id,
+                            order_payment_id: r.order_payment_id,
+                            payment_refund_id: Some(r.payment_refund_id),
+                            event_kind: "refund_succeeded",
+                            amount: Money::rounded(r.amount, currency, r.minor_units as u32),
+                            settled_at: OffsetDateTime::now_utc(),
+                        });
+                    }
+                } else {
+                    // Distinguish already-terminal Gelyan refunds from untracked Stripe Dashboard refunds (`m5`).
+                    let known: bool = sqlx::query_scalar!(
+                        r#"
+                        SELECT EXISTS(
+                            SELECT 1 FROM payment_refunds
+                            WHERE provider_code = 'stripe'
+                              AND provider_refund_id = $1
+                        ) AS "exists!"
+                        "#,
+                        provider_refund_id.as_str(),
+                    )
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(db_err)?;
+
+                    if !known {
+                        let alert_payload = json!({
+                            "reason": "untracked_provider_refund",
+                            "provider_code": "stripe",
+                            "provider_refund_id": provider_refund_id,
+                            "status": target_status,
+                            "stripe_event_id": event.external_event_id,
+                        });
+                        sqlx::query!(
+                            "INSERT INTO async_jobs (queue, job_type, payload, max_attempts) VALUES ('default', $1, $2, 3)",
+                            JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY,
+                            alert_payload,
+                        )
+                        .execute(&mut **tx)
+                        .await
+                        .map_err(db_err)?;
+                    }
+                }
             }
             WebhookProcessOutcome::RefundReconciled {
                 provider_refund_id: provider_refund_id.clone(),
@@ -1165,9 +1464,71 @@ async fn reconcile_stripe_capture_tx(
     };
 
     let order_currency = parse_currency(&order.currency_code)?;
-    let minor_units = order.minor_units as u32;
+    let order_minor_units = order.minor_units as u32;
     let incoming_currency = stripe_currency.trim().to_ascii_uppercase();
-    let incoming_amount = Decimal::new(amount_total_minor, minor_units);
+
+    // Look up authoritative `minor_units` for the settled Stripe currency (`M6`):
+    // NEVER fabricate an EUR amount when Stripe settled in a different or unsupported currency!
+    let settled_minor_units_opt: Option<i16> = sqlx::query_scalar!(
+        "SELECT minor_units FROM currencies WHERE code = $1",
+        incoming_currency.as_str(),
+    )
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db_err)?;
+
+    let Some(settled_minor_units_i16) = settled_minor_units_opt else {
+        // Settled currency is not seeded in `currencies`: emit high-severity Admin alert +
+        // status history warning without fabricating a bogus EUR `order_payments`/`payment_refunds` row.
+        let warning_comment = format!(
+            "ALERT: Stripe settled unsupported currency {incoming_currency} (amount_minor={amount_total_minor}) for session {session_id}; manual refund required in Stripe Dashboard"
+        );
+        sqlx::query!(
+            r#"
+            INSERT INTO order_status_history (
+                order_id, order_status, payment_status, fulfillment_status, comment
+            )
+            VALUES ($1, $2, $3, $4, $5)
+            "#,
+            order_id,
+            order.order_status.as_str(),
+            order.payment_status.as_str(),
+            order.fulfillment_status.as_str(),
+            warning_comment,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
+
+        let alert_payload = json!({
+            "order_id": order_id,
+            "order_number": order.order_number,
+            "reason": "unsupported_settled_currency",
+            "settled_currency": incoming_currency,
+            "amount_minor": amount_total_minor,
+            "stripe_session_id": session_id,
+            "payment_intent_id": payment_intent_id,
+            "charge_id": charge_id,
+            "stripe_event_id": stripe_event_id,
+        });
+        sqlx::query!(
+            "INSERT INTO async_jobs (queue, job_type, payload, max_attempts) VALUES ('default', $1, $2, 3)",
+            JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY,
+            alert_payload,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
+
+        return Ok(WebhookProcessOutcome::AnomalyAlertOnly {
+            order_id,
+            reason: "unsupported_settled_currency".to_owned(),
+        });
+    };
+
+    let settled_minor_units = settled_minor_units_i16 as u32;
+    let settled_currency = parse_currency(&incoming_currency)?;
+    let incoming_amount = Decimal::new(amount_total_minor, settled_minor_units);
 
     if incoming_amount <= Decimal::ZERO {
         return Ok(WebhookProcessOutcome::Ignored);
@@ -1206,6 +1567,7 @@ async fn reconcile_stripe_capture_tx(
             r#"
             UPDATE order_payments
             SET status = 'captured',
+                currency_code = $4,
                 amount_captured = $2,
                 metadata = metadata || $3,
                 updated_at = now()
@@ -1214,6 +1576,7 @@ async fn reconcile_stripe_capture_tx(
             row.id,
             incoming_amount,
             &capture_meta,
+            incoming_currency.as_str(),
         )
         .execute(&mut **tx)
         .await
@@ -1241,6 +1604,7 @@ async fn reconcile_stripe_capture_tx(
             r#"
             UPDATE order_payments
             SET status = 'captured',
+                currency_code = $5,
                 amount_captured = $2,
                 provider_transaction_id = COALESCE(provider_transaction_id, $3),
                 metadata = metadata || $4,
@@ -1251,6 +1615,7 @@ async fn reconcile_stripe_capture_tx(
             incoming_amount,
             session_id,
             &capture_meta,
+            incoming_currency.as_str(),
         )
         .execute(&mut **tx)
         .await
@@ -1276,7 +1641,7 @@ async fn reconcile_stripe_capture_tx(
             order_id,
             next_attempt,
             session_id,
-            order.currency_code.trim(),
+            incoming_currency.as_str(),
             incoming_amount,
             &capture_meta,
         )
@@ -1320,10 +1685,60 @@ async fn reconcile_stripe_capture_tx(
         .await
         .map_err(db_err)?;
 
+        // Void any sibling open attempts on this order and enqueue asynchronous expiration of
+        // any still-open sibling Stripe Checkout Sessions (`M5`).
+        let voided_siblings = sqlx::query!(
+            r#"
+            UPDATE order_payments
+            SET status = 'voided',
+                metadata = metadata || '{"session_expired": true, "voided_by_sibling_capture": true}'::jsonb,
+                updated_at = now()
+            WHERE order_id = $1
+              AND id <> $2
+              AND (
+                  status = 'pending'
+                  OR (status = 'failed'
+                      AND provider_transaction_id IS NOT NULL
+                      AND NOT COALESCE((metadata->>'session_expired')::boolean, false))
+              )
+            RETURNING provider_code, provider_transaction_id
+            "#,
+            order_id,
+            order_payment_id,
+        )
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db_err)?;
+
+        for sib in voided_siblings {
+            if sib.provider_code == "stripe"
+                && let Some(sib_session_id) = sib
+                    .provider_transaction_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                let expire_payload = json!({
+                    "order_id": order_id,
+                    "channel_id": order.channel_id,
+                    "store_id": order.store_id,
+                    "provider_transaction_id": sib_session_id,
+                });
+                sqlx::query!(
+                    "INSERT INTO async_jobs (queue, job_type, payload, max_attempts) VALUES ('default', $1, $2, 5)",
+                    JOB_TYPE_STRIPE_EXPIRE_SESSION,
+                    expire_payload,
+                )
+                .execute(&mut **tx)
+                .await
+                .map_err(db_err)?;
+            }
+        }
+
         let comment = format!(
             "Stripe payment captured (session {session_id}, amount {} {})",
-            Money::rounded(incoming_amount, order_currency, minor_units)
-                .display_with_minor_units(minor_units),
+            Money::rounded(incoming_amount, order_currency, order_minor_units)
+                .display_with_minor_units(order_minor_units),
             order_currency
         );
         sqlx::query!(
@@ -1346,8 +1761,8 @@ async fn reconcile_stripe_capture_tx(
             "order_id": order_id,
             "order_number": order.order_number,
             "provider_code": "stripe",
-            "amount_captured": Money::rounded(incoming_amount, order_currency, minor_units)
-                .display_with_minor_units(minor_units),
+            "amount_captured": Money::rounded(incoming_amount, order_currency, order_minor_units)
+                .display_with_minor_units(order_minor_units),
             "currency_code": order_currency.as_str(),
         });
         sqlx::query!(
@@ -1364,7 +1779,7 @@ async fn reconcile_stripe_capture_tx(
             order_payment_id,
             payment_refund_id: None,
             event_kind: "stripe_captured",
-            amount: Money::rounded(incoming_amount, order_currency, minor_units),
+            amount: Money::rounded(incoming_amount, order_currency, order_minor_units),
             settled_at: OffsetDateTime::now_utc(),
         });
 
@@ -1372,7 +1787,7 @@ async fn reconcile_stripe_capture_tx(
     }
 
     // ========================================================================
-    // §6.6 Anomaly Refund Guard — Late Webhook, Overpayment, or Currency Mismatch
+    // §6.6 Anomaly Refund Guard — Late Webhook, Overpayment, Underpayment, or Currency Mismatch
     // ========================================================================
     let (anomaly_reason, refund_amount, refund_amount_minor) = if !currency_matches {
         (
@@ -1383,6 +1798,12 @@ async fn reconcile_stripe_capture_tx(
     } else if order.order_status == "canceled" {
         (
             "late_webhook_after_expiry".to_owned(),
+            incoming_amount,
+            amount_total_minor,
+        )
+    } else if order_accepts_payment && order.total_paid + incoming_amount < order.grand_total {
+        (
+            "underpayment".to_owned(),
             incoming_amount,
             amount_total_minor,
         )
@@ -1405,9 +1826,6 @@ async fn reconcile_stripe_capture_tx(
         "settled_currency": incoming_currency,
     });
 
-    // Always use order currency column FK if incoming currency isn't seeded; otherwise use order currency.
-    let refund_currency_fk = order.currency_code.trim();
-
     let payment_refund_id: Uuid = sqlx::query_scalar!(
         r#"
         INSERT INTO payment_refunds (
@@ -1418,7 +1836,7 @@ async fn reconcile_stripe_capture_tx(
         RETURNING id
         "#,
         order_payment_id,
-        refund_currency_fk,
+        incoming_currency.as_str(),
         refund_amount,
         &refund_meta,
     )
@@ -1426,11 +1844,10 @@ async fn reconcile_stripe_capture_tx(
     .await
     .map_err(db_err)?;
 
+    let refund_amount_str = Money::rounded(refund_amount, settled_currency, settled_minor_units)
+        .display_with_minor_units(settled_minor_units);
     let warning_comment = format!(
-        "ALERT: Stripe payment anomaly ({anomaly_reason}) for session {session_id}; automatic refund {payment_refund_id} queued for {} {}",
-        Money::rounded(refund_amount, order_currency, minor_units)
-            .display_with_minor_units(minor_units),
-        incoming_currency
+        "ALERT: Stripe payment anomaly ({anomaly_reason}) for session {session_id}; automatic refund {payment_refund_id} queued for {refund_amount_str} {incoming_currency}"
     );
     sqlx::query!(
         r#"
@@ -1475,8 +1892,7 @@ async fn reconcile_stripe_capture_tx(
         "order_number": order.order_number,
         "payment_refund_id": payment_refund_id,
         "reason": anomaly_reason,
-        "amount": Money::rounded(refund_amount, order_currency, minor_units)
-            .display_with_minor_units(minor_units),
+        "amount": refund_amount_str,
         "currency": incoming_currency,
         "stripe_event_id": stripe_event_id,
     });
@@ -1626,7 +2042,47 @@ async fn reconcile_stripe_failure_tx(
     Ok(WebhookProcessOutcome::PaymentFailed { order_id })
 }
 
-/// Mark a `payment_refunds` row as `succeeded` after Stripe `/v1/refunds` returns a refund ID.
+/// Check whether a `payment_refunds` row is still `'pending'` before calling an external PSP (`M12`).
+pub async fn is_payment_refund_pending(
+    pool: &PgPool,
+    payment_refund_id: Uuid,
+) -> Result<bool, GelyanError> {
+    let status: Option<String> = sqlx::query_scalar!(
+        "SELECT status FROM payment_refunds WHERE id = $1",
+        payment_refund_id,
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+    Ok(status.as_deref() == Some("pending"))
+}
+
+/// Record the PSP's `provider_refund_id` on a still-`'pending'` refund row when Stripe returns
+/// an asynchronous/pending refund status (`M12` — finalized later by `refund.updated`).
+pub async fn record_payment_refund_provider_id(
+    pool: &PgPool,
+    payment_refund_id: Uuid,
+    provider_refund_id: &str,
+) -> Result<(), GelyanError> {
+    sqlx::query!(
+        r#"
+        UPDATE payment_refunds
+        SET provider_refund_id = COALESCE($2, provider_refund_id),
+            updated_at = now()
+        WHERE id = $1
+          AND status = 'pending'
+        "#,
+        payment_refund_id,
+        provider_refund_id,
+    )
+    .execute(pool)
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
+
+/// Mark a `'pending'` `payment_refunds` row as `succeeded` after Stripe `/v1/refunds` confirms
+/// `status = "succeeded"` (`M12` — strictly guarded by `AND pr.status = 'pending'`).
 pub async fn mark_payment_refund_succeeded(
     pool: &PgPool,
     payment_refund_id: Uuid,
@@ -1642,6 +2098,7 @@ pub async fn mark_payment_refund_succeeded(
         JOIN orders o ON o.id = op.order_id,
         currencies cur
         WHERE pr.id = $1
+          AND pr.status = 'pending'
           AND pr.order_payment_id = op.id
           AND cur.code = pr.currency_code
         RETURNING
@@ -1674,7 +2131,7 @@ pub async fn mark_payment_refund_succeeded(
     Ok(())
 }
 
-/// Mark a `payment_refunds` row as `failed` and record the failure diagnostic in `metadata`.
+/// Mark a `'pending'` `payment_refunds` row as `failed` and record the failure diagnostic in `metadata`.
 pub async fn mark_payment_refund_failed(
     pool: &PgPool,
     payment_refund_id: Uuid,
@@ -1688,6 +2145,7 @@ pub async fn mark_payment_refund_failed(
             metadata = metadata || $2,
             updated_at = now()
         WHERE id = $1
+          AND status = 'pending'
         "#,
         payment_refund_id,
         patch,
@@ -1701,5 +2159,39 @@ pub async fn mark_payment_refund_failed(
 fn db_err(err: sqlx::Error) -> GelyanError {
     GelyanError::Internal {
         message: format!("payment database error: {err}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_redirect_url_enforces_exact_store_origin() {
+        let base = "https://shop.gelyan.fr";
+
+        assert_eq!(
+            validate_redirect_url(
+                "https://shop.gelyan.fr/order-confirmation?order=ORD-2026-000001",
+                base,
+                "success_url"
+            )
+            .unwrap(),
+            "https://shop.gelyan.fr/order-confirmation?order=ORD-2026-000001"
+        );
+        assert!(validate_redirect_url("https://evil.example/phish", base, "success_url").is_err());
+        assert!(
+            validate_redirect_url("https://shop.gelyan.fr.evil.example/x", base, "success_url")
+                .is_err()
+        );
+        assert!(
+            validate_redirect_url("https://shop.gelyan.fr@evil.example/x", base, "success_url")
+                .is_err()
+        );
+        assert!(validate_redirect_url("//evil.example/x", base, "success_url").is_err());
+        assert!(
+            validate_redirect_url("http://shop.gelyan.fr/downgrade", base, "success_url").is_err()
+        );
+        assert!(validate_redirect_url("javascript:alert(1)", base, "success_url").is_err());
     }
 }

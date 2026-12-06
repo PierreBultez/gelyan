@@ -14,12 +14,13 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gelyan_core::{
     AdminOrderListFilter, CONFIG_WRITE_ROLES, ConfigValueUpdate, ConfirmBankTransferInput,
-    CreateTaxRuleInput, RecordLateWireRefundInput, TaxRuleListFilter, TransitionOrderAxesInput,
-    UpdateTaxRuleInput, add_order_comment, authenticate_admin, can_write_config, cancel_order,
-    complete_admin_payment_refund, confirm_bank_transfer, create_tax_rule, delete_tax_rule,
-    get_admin_order_detail, hold_order, list_admin_orders, list_admin_scopes, list_oss_status,
-    list_tax_rules, record_late_bank_transfer_refund, revoke_admin_session, transition_order_axes,
-    unhold_order, update_legal_entity_tax_regime, update_tax_rule,
+    CreateTaxRuleInput, PAYMENT_WRITE_ROLES, RecordLateWireRefundInput, TaxRuleListFilter,
+    TransitionOrderAxesInput, UpdateTaxRuleInput, add_order_comment, authenticate_admin,
+    can_write_config, can_write_payments, cancel_order, complete_admin_payment_refund,
+    confirm_bank_transfer, create_tax_rule, delete_tax_rule, get_admin_order_detail, hold_order,
+    list_admin_orders, list_admin_scopes, list_oss_status, list_tax_rules,
+    record_late_bank_transfer_refund, revoke_admin_session, transition_order_axes, unhold_order,
+    update_legal_entity_tax_regime, update_tax_rule,
 };
 use gelyan_types::{
     FulfillmentStatus, GelyanError, OrderStatus, PaymentStatus, ProblemDetails, Scope, ScopeLevel,
@@ -710,9 +711,9 @@ pub async fn post_order_comment(
     responses(
         (status = 200, description = "Late wire audit capture and pending refund recorded", body = AdminOrderDetailDto),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 403, description = "Missing X-Gelyan-Client anti-CSRF header", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Missing X-Gelyan-Client anti-CSRF header, or role not allowed to record payment refunds", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Order not found", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 409, description = "Order is not canceled", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Order is not canceled, or this bank reference is already recorded", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Invalid amount or currency", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
@@ -722,9 +723,13 @@ pub async fn post_late_wire_refund(
     Path(id): Path<Uuid>,
     Json(body): Json<RecordLateWireRefundRequestDto>,
 ) -> Result<Json<AdminOrderDetailDto>, ApiError> {
+    require_payment_write_role(
+        &auth,
+        &format!("/api/admin/v1/orders/{id}/late-wire-refund"),
+    )?;
     let input = RecordLateWireRefundInput {
         received_amount: body.received_amount,
-        bank_reference: body.bank_reference,
+        bank_reference: Some(body.bank_reference),
         comment: body.comment,
         admin_id: Some(auth.session.admin.id),
     };
@@ -747,9 +752,9 @@ pub async fn post_late_wire_refund(
     ),
     request_body = MarkPaymentRefundSucceededRequestDto,
     responses(
-        (status = 200, description = "Refund marked succeeded", body = AdminOrderDetailDto),
+        (status = 200, description = "Refund marked succeeded (idempotent)", body = AdminOrderDetailDto),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 403, description = "Missing X-Gelyan-Client anti-CSRF header", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Missing X-Gelyan-Client anti-CSRF header, or role not allowed to settle payment refunds", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Payment refund not found", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
@@ -759,6 +764,10 @@ pub async fn post_mark_payment_refund_succeeded(
     Path(id): Path<Uuid>,
     body: Option<Json<MarkPaymentRefundSucceededRequestDto>>,
 ) -> Result<Json<AdminOrderDetailDto>, ApiError> {
+    require_payment_write_role(
+        &auth,
+        &format!("/api/admin/v1/payment-refunds/{id}/mark-succeeded"),
+    )?;
     let (provider_refund_id, comment) = match body {
         Some(Json(b)) => (b.provider_refund_id, b.comment),
         None => (None, None),
@@ -790,9 +799,32 @@ pub struct ListTaxRulesQuery {
     pub active_only: Option<bool>,
 }
 
+fn require_payment_write_role(auth: &AuthenticatedAdmin, instance: &str) -> Result<(), ApiError> {
+    if !can_write_payments(&auth.session.admin.role_code) {
+        tracing::warn!(
+            target: "gelyan::audit",
+            admin_id = %auth.session.admin.id,
+            role = %auth.session.admin.role_code,
+            instance = instance,
+            "payment refund write rejected: insufficient role"
+        );
+        return Err(ApiError::from(GelyanError::ForbiddenCode {
+            code: "insufficient_role".to_owned(),
+            message: format!(
+                "role '{}' cannot record or settle payment refunds (requires one of: {})",
+                auth.session.admin.role_code,
+                PAYMENT_WRITE_ROLES.join(", ")
+            ),
+        })
+        .with_instance(instance));
+    }
+    Ok(())
+}
+
 fn require_config_write_role(auth: &AuthenticatedAdmin, instance: &str) -> Result<(), ApiError> {
     if !can_write_config(&auth.session.admin.role_code) {
-        return Err(ApiError::from(GelyanError::Forbidden {
+        return Err(ApiError::from(GelyanError::ForbiddenCode {
+            code: "insufficient_role".to_owned(),
             message: format!(
                 "role '{}' cannot modify tax configuration (requires one of: {})",
                 auth.session.admin.role_code,

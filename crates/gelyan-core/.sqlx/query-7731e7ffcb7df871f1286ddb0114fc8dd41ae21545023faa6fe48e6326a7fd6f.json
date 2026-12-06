@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            ca.id,\n            ca.channel_id,\n            ca.store_id,\n            ca.status,\n            ca.expires_at,\n            ca.currency_code,\n            ca.shipping_address,\n            ca.subtotal_excl_tax,\n            ca.subtotal_incl_tax,\n            s.locale AS store_locale,\n            ch.default_country,\n            ch.default_tax_included,\n            cur.minor_units\n        FROM carts ca\n        JOIN stores s ON s.id = ca.store_id\n        JOIN channels ch ON ch.id = ca.channel_id\n        JOIN currencies cur ON cur.code = ca.currency_code\n        WHERE ca.guest_token_hash = $1\n        ",
+  "query": "\n        SELECT\n            ca.id,\n            ca.channel_id,\n            ca.store_id,\n            ca.status,\n            ca.expires_at,\n            ca.currency_code,\n            ca.shipping_address,\n            s.locale AS store_locale,\n            ch.default_country,\n            ch.default_tax_included,\n            cur.minor_units\n        FROM carts ca\n        JOIN stores s ON s.id = ca.store_id\n        JOIN channels ch ON ch.id = ca.channel_id\n        JOIN currencies cur ON cur.code = ca.currency_code\n        WHERE ca.guest_token_hash = $1\n        ",
   "describe": {
     "columns": [
       {
@@ -82,28 +82,6 @@
       },
       {
         "ordinal": 7,
-        "name": "subtotal_excl_tax",
-        "type_info": "Numeric",
-        "origin": {
-          "Table": {
-            "table": "carts",
-            "name": "subtotal_excl_tax"
-          }
-        }
-      },
-      {
-        "ordinal": 8,
-        "name": "subtotal_incl_tax",
-        "type_info": "Numeric",
-        "origin": {
-          "Table": {
-            "table": "carts",
-            "name": "subtotal_incl_tax"
-          }
-        }
-      },
-      {
-        "ordinal": 9,
         "name": "store_locale",
         "type_info": "Text",
         "origin": {
@@ -114,7 +92,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 8,
         "name": "default_country",
         "type_info": "Bpchar",
         "origin": {
@@ -125,7 +103,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 9,
         "name": "default_tax_included",
         "type_info": "Bool",
         "origin": {
@@ -136,7 +114,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 10,
         "name": "minor_units",
         "type_info": "Int2",
         "origin": {
@@ -163,10 +141,8 @@
       false,
       false,
       false,
-      false,
-      false,
       false
     ]
   },
-  "hash": "c5220e969f338be5233dd53fe47a78991e35934949e54aea3040d3b986cc1ef5"
+  "hash": "7731e7ffcb7df871f1286ddb0114fc8dd41ae21545023faa6fe48e6326a7fd6f"
 }

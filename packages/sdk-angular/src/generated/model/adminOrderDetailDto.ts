@@ -35,6 +35,7 @@ export interface AdminOrderDetailDto {
   customer_first_name: string;
   customer_last_name: string;
   discount_amount: Money;
+  discount_amount_display: string;
   /** @nullable */
   expires_at?: string | null;
   extension_data?: AdminOrderDetailDtoExtensionData;
@@ -59,16 +60,23 @@ export interface AdminOrderDetailDto {
   /** @nullable */
   shipping_description?: string | null;
   shipping_excl_tax: Money;
+  shipping_excl_tax_display: string;
   shipping_incl_tax: Money;
+  shipping_incl_tax_display: string;
   /** @nullable */
   shipping_method_code?: string | null;
   subtotal_excl_tax: Money;
+  subtotal_excl_tax_display: string;
   subtotal_incl_tax: Money;
+  subtotal_incl_tax_display: string;
   tax_amount: Money;
+  tax_amount_display: string;
   tax_breakdown_snapshot: TaxBreakdownEntryDto[];
   terms_accepted_at: string;
   terms_version: string;
   total_paid: Money;
+  total_paid_display: string;
   total_refunded: Money;
+  total_refunded_display: string;
   updated_at: string;
 }
