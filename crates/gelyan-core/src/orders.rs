@@ -520,6 +520,11 @@ async fn place_order_inner(
         .as_ref()
         .map(|a| a.country_code.as_str())
         .unwrap_or(input.billing_address.country_code.as_str());
+    let dest_region = input
+        .shipping_address
+        .as_ref()
+        .and_then(|a| a.region.as_deref())
+        .or(input.billing_address.region.as_deref());
     let dest_postcode = input
         .shipping_address
         .as_ref()
@@ -530,6 +535,7 @@ async fn place_order_inner(
         &mut tx,
         cart_id,
         Some(dest_country),
+        dest_region,
         Some(dest_postcode),
         false,
         true,

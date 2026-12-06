@@ -217,6 +217,12 @@ pub struct AdminTaxClassDto {
     pub code: String,
     pub name: String,
     pub class_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vat_category_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exemption_mention: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exemption_reason_code: Option<String>,
 }
 
 impl From<TaxClassView> for AdminTaxClassDto {
@@ -226,6 +232,9 @@ impl From<TaxClassView> for AdminTaxClassDto {
             code: v.code,
             name: v.name,
             class_type: v.class_type,
+            vat_category_code: v.vat_category_code,
+            exemption_mention: v.exemption_mention,
+            exemption_reason_code: v.exemption_reason_code,
         }
     }
 }

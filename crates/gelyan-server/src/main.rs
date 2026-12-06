@@ -192,8 +192,8 @@ async fn serve() -> Result<(), GelyanError> {
 
     let pool = gelyan_core::connect_pool(&database_url, 16).await?;
 
-    // Collect validated ConfigSectionSchemas from registered modules to wire ConfigService first.
-    let mut schemas = Vec::new();
+    // Collect validated ConfigSectionSchemas from core and registered modules to wire ConfigService first.
+    let mut schemas = gelyan_core::core_config_sections();
     schemas.extend(bank_transfer_base.config_sections());
     schemas.extend(meilisearch.config_sections());
     let config_service = Arc::new(ConfigService::new(pool.clone(), master_key, schemas)?);

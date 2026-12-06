@@ -17,4 +17,7 @@ pub use order::{
     Address, FulfillmentStatus, OrderPaymentStatus, OrderStatus, PaymentStatus, VatCategoryCode,
 };
 pub use scope::{Scope, ScopeLevel};
-pub use time_utils::{TimeError, calendar_year_in_timezone, subtract_calendar_days_in_timezone};
+pub use time_utils::{
+    TimeError, calendar_year_bounds_utc, calendar_year_in_timezone,
+    subtract_calendar_days_in_timezone,
+};

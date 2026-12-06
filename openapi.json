@@ -1478,6 +1478,89 @@
         }
       }
     },
+    "/api/admin/v1/legal-entities/{id}/tax-regime": {
+      "patch": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Prospectively update a legal entity's Art. 293 B CGI VAT franchise status.",
+        "operationId": "updateAdminLegalEntityTaxRegime",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Legal entity UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateLegalEntityTaxRegimeRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Legal entity VAT regime updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminLegalEntityTaxRegimeDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient role or missing CSRF header",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Legal entity not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/v1/orders": {
       "get": {
         "tags": [
@@ -2913,6 +2996,332 @@
         }
       }
     },
+    "/api/admin/v1/tax-rules": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List EN 16931 temporal tax rules (`tax_rules`).",
+        "operationId": "listAdminTaxRules",
+        "parameters": [
+          {
+            "name": "country_code",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "product_tax_class_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "customer_tax_class_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "active_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tax rules list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminTaxRulesResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Create a new temporal EN 16931 tax rule (`WITHOUT OVERLAPS` enforced in PostgreSQL 18+).",
+        "operationId": "createAdminTaxRule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAdminTaxRuleRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Tax rule created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminTaxRuleDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient role or missing CSRF header",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Overlapping validity period (WITHOUT OVERLAPS)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/tax-rules/{id}": {
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Delete a tax rule by ID.",
+        "operationId": "deleteAdminTaxRule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Tax rule UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Tax rule deleted"
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient role or missing CSRF header",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Tax rule not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Update rate, label, priority, or validity period of an existing EN 16931 tax rule.",
+        "operationId": "updateAdminTaxRule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Tax rule UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAdminTaxRuleRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Tax rule updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminTaxRuleDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient role or missing CSRF header",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Tax rule not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Overlapping validity period (WITHOUT OVERLAPS)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/tax/oss-status": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Return the EU OSS €10,000 intra-EU B2C distance-sales status and 80%/100% alerts per legal entity.",
+        "operationId": "getAdminOssStatus",
+        "responses": {
+          "200": {
+            "description": "Per-legal-entity EU OSS threshold status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminOssStatusResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/store/v1/bootstrap": {
       "get": {
         "tags": [
@@ -3983,6 +4392,41 @@
           }
         }
       },
+      "AdminLegalEntityTaxRegimeDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "code",
+          "legal_name",
+          "is_vat_exempt",
+          "updated_at"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_vat_exempt": {
+            "type": "boolean"
+          },
+          "legal_name": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "vat_exemption_mention": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "AdminLoginRequestDto": {
         "type": "object",
         "required": [
@@ -4446,6 +4890,119 @@
           },
           "total_paid": {
             "$ref": "#/components/schemas/Money"
+          }
+        }
+      },
+      "AdminOssLegalEntityStatusDto": {
+        "type": "object",
+        "required": [
+          "legal_entity_id",
+          "legal_entity_code",
+          "legal_entity_name",
+          "origin_country",
+          "timezone",
+          "is_vat_exempt",
+          "oss_opted_in",
+          "current_year",
+          "previous_year",
+          "previous_year_total_eur",
+          "previous_year_total_display",
+          "current_year_total_eur",
+          "current_year_total_display",
+          "threshold_eur",
+          "threshold_display",
+          "percent_of_threshold",
+          "alert_level",
+          "oss_active",
+          "qualifying_orders_previous_year",
+          "qualifying_orders_current_year"
+        ],
+        "properties": {
+          "alert_level": {
+            "$ref": "#/components/schemas/OssAlertLevelDto"
+          },
+          "current_year": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "current_year_total_display": {
+            "type": "string"
+          },
+          "current_year_total_eur": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "is_vat_exempt": {
+            "type": "boolean"
+          },
+          "legal_entity_code": {
+            "type": "string"
+          },
+          "legal_entity_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "legal_entity_name": {
+            "type": "string"
+          },
+          "origin_country": {
+            "type": "string"
+          },
+          "oss_active": {
+            "type": "boolean"
+          },
+          "oss_opted_in": {
+            "type": "boolean"
+          },
+          "percent_of_threshold": {
+            "type": "string",
+            "example": "42.50"
+          },
+          "previous_year": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "previous_year_total_display": {
+            "type": "string"
+          },
+          "previous_year_total_eur": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "qualifying_orders_current_year": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "qualifying_orders_previous_year": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "threshold_display": {
+            "type": "string"
+          },
+          "threshold_eur": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "vat_exemption_mention": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AdminOssStatusResponseDto": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminOssLegalEntityStatusDto"
+            }
           }
         }
       },
@@ -5214,12 +5771,30 @@
           "code": {
             "type": "string"
           },
+          "exemption_mention": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exemption_reason_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "type": "string",
             "format": "uuid"
           },
           "name": {
             "type": "string"
+          },
+          "vat_category_code": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -5233,6 +5808,103 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/AdminTaxClassDto"
+            }
+          }
+        }
+      },
+      "AdminTaxRuleDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "product_tax_class_id",
+          "product_tax_class_code",
+          "product_tax_class_name",
+          "customer_tax_class_id",
+          "customer_tax_class_code",
+          "customer_tax_class_name",
+          "country_code",
+          "region_code",
+          "postcode_pattern",
+          "rate",
+          "name",
+          "priority",
+          "valid_from",
+          "created_at"
+        ],
+        "properties": {
+          "country_code": {
+            "type": "string",
+            "example": "FR"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "customer_tax_class_code": {
+            "type": "string"
+          },
+          "customer_tax_class_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "customer_tax_class_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "postcode_pattern": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "product_tax_class_code": {
+            "type": "string"
+          },
+          "product_tax_class_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_tax_class_name": {
+            "type": "string"
+          },
+          "rate": {
+            "type": "string",
+            "description": "VAT rate percentage serialized strictly as 4-decimal string (e.g. `\"20.0000\"`).",
+            "example": "20.0000"
+          },
+          "region_code": {
+            "type": "string"
+          },
+          "valid_from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "valid_to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "AdminTaxRulesResponseDto": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminTaxRuleDto"
             }
           }
         }
@@ -6149,6 +6821,61 @@
           }
         }
       },
+      "CreateAdminTaxRuleRequestDto": {
+        "type": "object",
+        "required": [
+          "product_tax_class_id",
+          "customer_tax_class_id",
+          "country_code",
+          "rate",
+          "name",
+          "valid_from"
+        ],
+        "properties": {
+          "country_code": {
+            "type": "string",
+            "example": "DE"
+          },
+          "customer_tax_class_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "example": "DE MwSt Standard 19%"
+          },
+          "postcode_pattern": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "product_tax_class_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "rate": {
+            "type": "string",
+            "description": "VAT rate percentage as decimal string (e.g. `\"19.0000\"`).",
+            "example": "19.0000"
+          },
+          "region_code": {
+            "type": "string"
+          },
+          "valid_from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "valid_to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
       "CurrencyCode": {
         "type": "string",
         "description": "Validated ISO 4217 3-letter uppercase currency code (e.g. `EUR`, `USD`).",
@@ -6334,6 +7061,14 @@
           "on_hold",
           "completed",
           "canceled"
+        ]
+      },
+      "OssAlertLevelDto": {
+        "type": "string",
+        "enum": [
+          "none",
+          "warning80",
+          "exceeded100"
         ]
       },
       "PaymentStatus": {
@@ -7724,6 +8459,47 @@
           }
         }
       },
+      "UpdateAdminTaxRuleRequestDto": {
+        "type": "object",
+        "properties": {
+          "clear_valid_to": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "priority": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "rate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "valid_from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "valid_to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
       "UpdateCartDestinationRequestDto": {
         "type": "object",
         "required": [
@@ -7760,6 +8536,23 @@
             "type": "string",
             "description": "New positive integer quantity represented as a decimal string (e.g. `\"2\"`).",
             "example": "2"
+          }
+        }
+      },
+      "UpdateLegalEntityTaxRegimeRequestDto": {
+        "type": "object",
+        "required": [
+          "is_vat_exempt"
+        ],
+        "properties": {
+          "is_vat_exempt": {
+            "type": "boolean"
+          },
+          "vat_exemption_mention": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

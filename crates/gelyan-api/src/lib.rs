@@ -247,6 +247,20 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
             post(admin::post_confirm_bank_transfer),
         )
         .route("/orders/{id}/cancel", post(admin::post_cancel_order))
+        // Sprint 4 — EN 16931 Tax Rules, EU OSS Tracker & Art. 293 B
+        .route(
+            "/tax-rules",
+            get(admin::get_tax_rules).post(admin::post_tax_rule),
+        )
+        .route(
+            "/tax-rules/{id}",
+            patch(admin::patch_tax_rule).delete(admin::delete_tax_rule_handler),
+        )
+        .route("/tax/oss-status", get(admin::get_oss_status))
+        .route(
+            "/legal-entities/{id}/tax-regime",
+            patch(admin::patch_legal_entity_tax_regime),
+        )
         // Sprint 3 — Hybrid Catalog, Pricing/Omnibus, Categories (`ltree`) & Media
         .route("/tax-classes", get(admin_catalog::list_tax_classes_handler))
         .route(

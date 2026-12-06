@@ -5,15 +5,32 @@
 //! floor truncation for remainder allocation uses [`gelyan_types::floor_minor_units`],
 //! and display serialization uses [`gelyan_types::Money::display_with_minor_units`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use gelyan_types::{
-    CurrencyCode, GelyanError, Money, VatCategoryCode, floor_minor_units, format_rate,
+    ConfigFieldSchema, ConfigFieldType, ConfigSectionSchema, ConfigSelectOption, CurrencyCode,
+    DEFAULT_DISPLAY_LOCALE, GelyanError, Money, ScopeLevel, VatCategoryCode,
+    calendar_year_bounds_utc, calendar_year_in_timezone, floor_minor_units, format_rate,
     round_currency,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sqlx::{PgPool, Postgres, Transaction};
+use time::OffsetDateTime;
 use uuid::Uuid;
+
+/// Core configuration module identifier (`docs/specs/vat-and-rounding.md §5.2–5.3`).
+pub const CORE_MODULE_ID: &str = "core";
+/// Declarative config path for voluntary EU OSS opt-in (`Boolean`, default `false`).
+pub const CONFIG_TAX_OSS_OPTED_IN: &str = "tax.oss_opted_in";
+/// Declarative config path for EU cross-border pricing policy (`fixed_gross` | `fixed_net`).
+pub const CONFIG_TAX_EU_CROSS_BORDER_POLICY: &str = "tax.eu_cross_border_pricing_policy";
+
+/// Annual intra-EU B2C distance-sales threshold under EU VAT Directive Art. 59c (`10,000.00 EUR`).
+pub const EU_OSS_THRESHOLD_EUR: Decimal = Decimal::from_parts(1_000_000, 0, 0, false, 2);
+/// Admin early-warning alert threshold (`80%` = `8,000.00 EUR`).
+pub const EU_OSS_WARNING_THRESHOLD_EUR: Decimal = Decimal::from_parts(800_000, 0, 0, false, 2);
 
 /// French statutory Art. 293 B CGI VATEX code (`docs/specs/vat-and-rounding.md §2.3.1`).
 pub const VATEX_FR_FRANCHISE: &str = "VATEX-FR-FRANCHISE";
@@ -820,6 +837,1186 @@ pub fn calculate_cart_totals(
     })
 }
 
+// ============================================================================
+// Core Declarative Tax Configuration (`docs/specs/vat-and-rounding.md §5.2–5.3`)
+// ============================================================================
+
+/// Declarative configuration schema for core EN 16931 VAT & EU OSS settings (`module_id = "core"`).
+#[must_use]
+pub fn core_tax_config_section() -> ConfigSectionSchema {
+    ConfigSectionSchema {
+        module_id: CORE_MODULE_ID.to_owned(),
+        section_id: "tax".to_owned(),
+        label: "TVA & OSS UE (EN 16931)".to_owned(),
+        description: Some(
+            "Politique tarifaire intracommunautaire (TTC fixe ou HT fixe) et option volontaire Guichet Unique TVA (OSS UE)."
+                .to_owned(),
+        ),
+        scope_level: ScopeLevel::Channel,
+        fields: vec![
+            ConfigFieldSchema {
+                path: CONFIG_TAX_OSS_OPTED_IN.to_owned(),
+                label: "Option volontaire OSS UE (TVA du pays de destination dès le 1er euro)"
+                    .to_owned(),
+                description: Some(
+                    "Active la TVA du pays de destination pour les ventes B2C intracommunautaires même sous le seuil annuel de 10 000 € HT (art. 59 quater directive TVA)."
+                        .to_owned(),
+                ),
+                field_type: ConfigFieldType::Boolean,
+                required: false,
+                default_value: Some(json!(false)),
+                options: Vec::new(),
+                min: None,
+                max: None,
+            },
+            ConfigFieldSchema {
+                path: CONFIG_TAX_EU_CROSS_BORDER_POLICY.to_owned(),
+                label: "Politique de prix transfrontalière UE (catalogue TTC)".to_owned(),
+                description: Some(
+                    "fixed_gross : prix TTC identique dans l'UE (marge absorbant l'écart de taux) ; fixed_net : prix HT fixe recalculé avec la TVA de destination. Les exports (DOM / hors UE) et le B2B intracommunautaire déduisent toujours la TVA d'origine."
+                        .to_owned(),
+                ),
+                field_type: ConfigFieldType::Select,
+                required: true,
+                default_value: Some(json!("fixed_gross")),
+                options: vec![
+                    ConfigSelectOption {
+                        value: "fixed_gross".to_owned(),
+                        label: "Prix TTC identique dans l'UE (fixed_gross)".to_owned(),
+                    },
+                    ConfigSelectOption {
+                        value: "fixed_net".to_owned(),
+                        label: "Prix HT fixe + TVA destination (fixed_net)".to_owned(),
+                    },
+                ],
+                min: None,
+                max: None,
+            },
+        ],
+    }
+}
+
+/// All built-in core configuration sections registered alongside module schemas.
+#[must_use]
+pub fn core_config_sections() -> Vec<ConfigSectionSchema> {
+    vec![core_tax_config_section()]
+}
+
+/// Effective channel/store VAT settings resolved from `config_values`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChannelTaxSettings {
+    pub oss_opted_in: bool,
+    pub cross_border_policy: EuCrossBorderPricingPolicy,
+}
+
+impl Default for ChannelTaxSettings {
+    fn default() -> Self {
+        Self {
+            oss_opted_in: false,
+            cross_border_policy: EuCrossBorderPricingPolicy::FixedGross,
+        }
+    }
+}
+
+/// Resolve `core` tax configuration for `(channel_id, store_id)` inside an active transaction
+/// following strict `Store -> Channel -> Global -> schema default` inheritance.
+pub(crate) async fn load_channel_tax_settings_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    channel_id: Uuid,
+    store_id: Option<Uuid>,
+) -> Result<ChannelTaxSettings, GelyanError> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT scope_type, path, value_json
+        FROM config_values
+        WHERE module_id = 'core'
+          AND path IN ('tax.oss_opted_in', 'tax.eu_cross_border_pricing_policy')
+          AND (
+              (scope_type = 'global' AND scope_id IS NULL)
+              OR (scope_type = 'channel' AND scope_id = $1)
+              OR ($2::uuid IS NOT NULL AND scope_type = 'store' AND scope_id = $2)
+          )
+        "#,
+        channel_id,
+        store_id,
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(tax_db_err)?;
+
+    Ok(resolve_channel_tax_settings_from_rows(
+        rows.into_iter()
+            .map(|r| (r.scope_type, r.path, r.value_json)),
+    ))
+}
+
+fn resolve_channel_tax_settings_from_rows(
+    rows: impl IntoIterator<Item = (String, String, Option<serde_json::Value>)>,
+) -> ChannelTaxSettings {
+    let mut by_scope: HashMap<(String, String), serde_json::Value> = HashMap::new();
+    for (scope_type, path, value_json) in rows {
+        if let Some(val) = value_json {
+            by_scope.insert((scope_type, path), val);
+        }
+    }
+
+    let lookup = |path: &str| -> Option<&serde_json::Value> {
+        by_scope
+            .get(&("store".to_owned(), path.to_owned()))
+            .or_else(|| by_scope.get(&("channel".to_owned(), path.to_owned())))
+            .or_else(|| by_scope.get(&("global".to_owned(), path.to_owned())))
+    };
+
+    let oss_opted_in = lookup(CONFIG_TAX_OSS_OPTED_IN)
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+
+    let cross_border_policy =
+        match lookup(CONFIG_TAX_EU_CROSS_BORDER_POLICY).and_then(serde_json::Value::as_str) {
+            Some("fixed_net") => EuCrossBorderPricingPolicy::FixedNet,
+            _ => EuCrossBorderPricingPolicy::FixedGross,
+        };
+
+    ChannelTaxSettings {
+        oss_opted_in,
+        cross_border_policy,
+    }
+}
+
+// ============================================================================
+// Normative `tax_rules` Postcode Matching & Lookup (`§2.3`)
+// ============================================================================
+
+fn normalize_postcode_token(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_ascii_whitespace() && *c != '-')
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+/// Match a destination postcode against a `tax_rules.postcode_pattern` and return its
+/// deterministic specificity rank (`None` = no match; `Some(0)` = wildcard empty pattern;
+/// longer prefix globs like `"75*"` score higher, exact matches score highest).
+#[must_use]
+pub fn postcode_matches_pattern(postcode: &str, pattern: &str) -> Option<usize> {
+    let norm_pattern = normalize_postcode_token(pattern);
+    if norm_pattern.is_empty() {
+        return Some(0);
+    }
+
+    let norm_postcode = normalize_postcode_token(postcode);
+    if norm_postcode.is_empty() {
+        return None;
+    }
+
+    if let Some(prefix) = norm_pattern.strip_suffix('*') {
+        if norm_postcode.starts_with(prefix) {
+            // Prefix glob beats empty pattern (`0`) and ranks by prefix length.
+            Some(prefix.len().saturating_add(1))
+        } else {
+            None
+        }
+    } else if norm_postcode == norm_pattern {
+        // Exact match beats any prefix glob of comparable length.
+        Some(1_000_000_usize.saturating_add(norm_pattern.len()))
+    } else {
+        None
+    }
+}
+
+fn parse_vat_category_char(raw: Option<&str>) -> Result<VatCategoryCode, GelyanError> {
+    match raw.map(str::trim) {
+        Some("S") => Ok(VatCategoryCode::S),
+        Some("Z") => Ok(VatCategoryCode::Z),
+        Some("E") => Ok(VatCategoryCode::E),
+        Some("G") => Ok(VatCategoryCode::G),
+        Some("K") => Ok(VatCategoryCode::K),
+        other => Err(GelyanError::Internal {
+            message: format!("invalid or missing tax_classes.vat_category_code: {other:?}"),
+        }),
+    }
+}
+
+/// Look up the single winning `tax_rules` candidate for `(product_tax_class_id, customer_tax_class_code,
+/// country_code, region_code, postcode)` at `now()`, reading EN 16931 metadata from `tax_classes`
+/// and applying the exact §2.3 precedence (`priority DESC`, non-empty `postcode_pattern` longest
+/// prefix first, non-empty `region_code` first, `id ASC`).
+pub(crate) async fn lookup_tax_rule_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    product_tax_class_id: Uuid,
+    customer_tax_class_code: &str,
+    country_code: &str,
+    region_code: &str,
+    postcode: &str,
+) -> Result<Option<TaxRuleCandidate>, GelyanError> {
+    let country = country_code.trim().to_ascii_uppercase();
+    let region = region_code.trim().to_ascii_uppercase();
+
+    let rows = sqlx::query!(
+        r#"
+        SELECT
+            tr.id,
+            tr.region_code,
+            tr.postcode_pattern,
+            tr.rate,
+            tr.name,
+            tr.priority,
+            ptc.vat_category_code,
+            ptc.exemption_mention,
+            ptc.exemption_reason_code
+        FROM tax_rules tr
+        JOIN tax_classes ptc ON ptc.id = tr.product_tax_class_id
+        JOIN tax_classes ctc ON ctc.id = tr.customer_tax_class_id
+        WHERE tr.product_tax_class_id = $1
+          AND ctc.code = $2
+          AND tr.country_code = $3
+          AND tr.valid_period @> now()
+        "#,
+        product_tax_class_id,
+        customer_tax_class_code,
+        country,
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(tax_db_err)?;
+
+    let mut matched = Vec::new();
+    for row in rows {
+        let rule_region = row.region_code.trim().to_ascii_uppercase();
+        if !rule_region.is_empty() && rule_region != region {
+            continue;
+        }
+        let Some(postcode_rank) = postcode_matches_pattern(postcode, &row.postcode_pattern) else {
+            continue;
+        };
+        let region_specific = !rule_region.is_empty();
+        matched.push((postcode_rank, region_specific, row));
+    }
+
+    // Normative §2.3 precedence:
+    // 1. priority DESC
+    // 2. non-empty postcode_pattern (higher specificity first)
+    // 3. non-empty region_code before empty
+    // 4. id ASC
+    matched.sort_by(|(pc_a, reg_a, row_a), (pc_b, reg_b, row_b)| {
+        row_b
+            .priority
+            .cmp(&row_a.priority)
+            .then_with(|| pc_b.cmp(pc_a))
+            .then_with(|| reg_b.cmp(reg_a))
+            .then_with(|| row_a.id.cmp(&row_b.id))
+    });
+
+    let Some((_, _, winner)) = matched.into_iter().next() else {
+        return Ok(None);
+    };
+
+    let vat_category_code = parse_vat_category_char(winner.vat_category_code.as_deref())?;
+
+    Ok(Some(TaxRuleCandidate {
+        rate: winner.rate,
+        name: winner.name,
+        vat_category_code,
+        exemption_reason_code: winner.exemption_reason_code,
+        exemption_mention: winner.exemption_mention,
+    }))
+}
+
+// ============================================================================
+// EU OSS €10,000 Distance-Sales Tracker (`docs/specs/vat-and-rounding.md §5.2`)
+// ============================================================================
+
+/// Admin OSS monitoring alert level (`80%` early warning, `100%` threshold exceeded).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OssAlertLevel {
+    None,
+    Warning80,
+    Exceeded100,
+}
+
+/// Raw qualifying intra-EU B2C net (HT) totals in EUR for a legal entity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OssTotals {
+    pub previous_year: i16,
+    pub current_year: i16,
+    pub previous_year_total_eur: Decimal,
+    pub current_year_total_eur: Decimal,
+    pub qualifying_orders_previous_year: i64,
+    pub qualifying_orders_current_year: i64,
+}
+
+impl OssTotals {
+    /// Returns `true` when destination VAT (OSS) MUST apply under Art. 59c (`§5.2`):
+    /// voluntary opt-in OR `S_prev > 10,000` OR `S_curr > 10,000` OR `S_curr + cart_net_eur > 10,000`.
+    #[must_use]
+    pub fn should_apply_destination_vat(&self, oss_opted_in: bool, cart_net_eur: Decimal) -> bool {
+        oss_opted_in
+            || self.previous_year_total_eur > EU_OSS_THRESHOLD_EUR
+            || self.current_year_total_eur > EU_OSS_THRESHOLD_EUR
+            || (self.current_year_total_eur + cart_net_eur) > EU_OSS_THRESHOLD_EUR
+    }
+}
+
+/// Admin view of a legal entity's EU OSS €10,000 distance-sales status and alert state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OssLegalEntityStatusView {
+    pub legal_entity_id: Uuid,
+    pub legal_entity_code: String,
+    pub legal_entity_name: String,
+    pub origin_country: String,
+    pub timezone: String,
+    pub is_vat_exempt: bool,
+    pub vat_exemption_mention: Option<String>,
+    pub oss_opted_in: bool,
+    pub current_year: i16,
+    pub previous_year: i16,
+    pub previous_year_total_eur: Money,
+    pub previous_year_total_display: String,
+    pub current_year_total_eur: Money,
+    pub current_year_total_display: String,
+    pub threshold_eur: Money,
+    pub threshold_display: String,
+    pub percent_of_threshold: String,
+    pub alert_level: OssAlertLevel,
+    pub oss_active: bool,
+    pub qualifying_orders_previous_year: i64,
+    pub qualifying_orders_current_year: i64,
+}
+
+fn breakdown_is_b2b_or_franchise(tax_breakdown_snapshot: &serde_json::Value) -> bool {
+    let Some(arr) = tax_breakdown_snapshot.as_array() else {
+        return false;
+    };
+    arr.iter().any(|entry| {
+        let cat = entry
+            .get("vat_category_code")
+            .and_then(serde_json::Value::as_str);
+        let reason = entry
+            .get("exemption_reason_code")
+            .and_then(serde_json::Value::as_str);
+        cat == Some("K") || reason == Some(VATEX_FR_FRANCHISE)
+    })
+}
+
+/// Compute qualifying intra-EU B2C HT totals (`S_prev`, `S_curr`) for a legal entity inside a
+/// transaction using DST-safe calendar year boundaries in `legal_entities.timezone` via `jiff`.
+pub async fn compute_oss_totals_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    legal_entity_id: Uuid,
+    origin_country: &str,
+    iana_timezone: &str,
+    eval_ts: OffsetDateTime,
+) -> Result<OssTotals, GelyanError> {
+    let current_year =
+        calendar_year_in_timezone(eval_ts, iana_timezone).map_err(|err| GelyanError::Internal {
+            message: format!("failed to compute OSS calendar year: {err}"),
+        })?;
+    let previous_year = current_year
+        .checked_sub(1)
+        .ok_or_else(|| GelyanError::Internal {
+            message: "OSS calendar year underflow".to_owned(),
+        })?;
+
+    let (prev_start, curr_start) =
+        calendar_year_bounds_utc(previous_year, iana_timezone).map_err(|err| {
+            GelyanError::Internal {
+                message: format!("failed to compute previous OSS year bounds: {err}"),
+            }
+        })?;
+    let (_, next_start) = calendar_year_bounds_utc(current_year, iana_timezone).map_err(|err| {
+        GelyanError::Internal {
+            message: format!("failed to compute current OSS year bounds: {err}"),
+        }
+    })?;
+
+    let rows = sqlx::query!(
+        r#"
+        SELECT
+            o.created_at AS "created_at!",
+            o.currency_code AS "currency_code!",
+            o.base_currency_code AS "base_currency_code!",
+            o.currency_rate AS "currency_rate!",
+            o.subtotal_excl_tax AS "subtotal_excl_tax!",
+            o.shipping_excl_tax AS "shipping_excl_tax!",
+            o.tax_breakdown_snapshot AS "tax_breakdown_snapshot!",
+            o.shipping_address_snapshot,
+            o.billing_address_snapshot AS "billing_address_snapshot!",
+            c.is_eu_vat_territory AS "dest_is_eu_vat_territory?"
+        FROM orders o
+        LEFT JOIN countries c
+          ON c.code = UPPER(BTRIM(COALESCE(
+                o.shipping_address_snapshot->>'country_code',
+                o.billing_address_snapshot->>'country_code',
+                ''
+             )))
+        WHERE o.legal_entity_id = $1
+          AND o.order_status IN ('confirmed', 'completed')
+          AND o.payment_status IN ('paid', 'partially_refunded')
+          AND o.created_at >= $2
+          AND o.created_at < $3
+        "#,
+        legal_entity_id,
+        prev_start,
+        next_start,
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(tax_db_err)?;
+
+    let origin_norm = origin_country.trim().to_ascii_uppercase();
+    let mut prev_total = Decimal::ZERO;
+    let mut curr_total = Decimal::ZERO;
+    let mut prev_count = 0_i64;
+    let mut curr_count = 0_i64;
+
+    for row in rows {
+        if breakdown_is_b2b_or_franchise(&row.tax_breakdown_snapshot) {
+            continue;
+        }
+
+        let addr = row
+            .shipping_address_snapshot
+            .as_ref()
+            .unwrap_or(&row.billing_address_snapshot);
+        let dest_country = addr
+            .get("country_code")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let dest_postcode = addr
+            .get("postcode")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let dest_is_eu_vat = row.dest_is_eu_vat_territory.unwrap_or(false);
+
+        let territory = resolve_vat_territory(dest_country, dest_postcode, true, dest_is_eu_vat);
+        let Some(effective_dest) = territory.effective_country() else {
+            // Outside EU VAT territory (DOM, COM, AX, excluded postcodes, non-EU): excluded.
+            continue;
+        };
+        if effective_dest.eq_ignore_ascii_case(&origin_norm) {
+            // Domestic sales (including Monaco `MC` assimilated to `FR`): excluded.
+            continue;
+        }
+
+        let order_net = row.subtotal_excl_tax + row.shipping_excl_tax;
+        let order_net_eur = if row.currency_code.trim().eq_ignore_ascii_case("EUR") {
+            round_currency(order_net, 2)
+        } else if row.base_currency_code.trim().eq_ignore_ascii_case("EUR")
+            && row.currency_rate > Decimal::ZERO
+        {
+            round_currency(order_net / row.currency_rate, 2)
+        } else {
+            round_currency(order_net, 2)
+        };
+
+        if row.created_at < curr_start {
+            prev_total += order_net_eur;
+            prev_count += 1;
+        } else {
+            curr_total += order_net_eur;
+            curr_count += 1;
+        }
+    }
+
+    Ok(OssTotals {
+        previous_year,
+        current_year,
+        previous_year_total_eur: round_currency(prev_total, 2),
+        current_year_total_eur: round_currency(curr_total, 2),
+        qualifying_orders_previous_year: prev_count,
+        qualifying_orders_current_year: curr_count,
+    })
+}
+
+/// Return the EU OSS €10,000 distance-sales status and 80%/100% alert levels for every legal entity.
+pub async fn list_oss_status(pool: &PgPool) -> Result<Vec<OssLegalEntityStatusView>, GelyanError> {
+    let mut tx = pool.begin().await.map_err(tax_db_err)?;
+    let eval_ts: OffsetDateTime = sqlx::query_scalar!(r#"SELECT now() AS "now!""#)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(tax_db_err)?;
+
+    let entities = sqlx::query!(
+        r#"
+        SELECT
+            le.id,
+            le.code,
+            le.legal_name,
+            le.timezone,
+            le.is_vat_exempt,
+            le.vat_exemption_mention,
+            (
+                SELECT ch.id
+                FROM channels ch
+                WHERE ch.legal_entity_id = le.id
+                ORDER BY ch.is_active DESC, ch.code ASC
+                LIMIT 1
+            ) AS primary_channel_id,
+            COALESCE(
+                (
+                    SELECT ch.default_country
+                    FROM channels ch
+                    WHERE ch.legal_entity_id = le.id
+                    ORDER BY ch.is_active DESC, ch.code ASC
+                    LIMIT 1
+                ),
+                'FR'
+            ) AS "origin_country!"
+        FROM legal_entities le
+        ORDER BY le.code ASC
+        "#
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(tax_db_err)?;
+
+    let mut out = Vec::with_capacity(entities.len());
+    let threshold_money = Money::rounded(EU_OSS_THRESHOLD_EUR, CurrencyCode::EUR, 2);
+    let threshold_display =
+        threshold_money.display_for_locale_with_minor_units(DEFAULT_DISPLAY_LOCALE, 2);
+
+    for ent in entities {
+        let origin_country = ent.origin_country.trim().to_ascii_uppercase();
+        let settings = if let Some(ch_id) = ent.primary_channel_id {
+            load_channel_tax_settings_tx(&mut tx, ch_id, None).await?
+        } else {
+            ChannelTaxSettings::default()
+        };
+
+        let totals =
+            compute_oss_totals_tx(&mut tx, ent.id, &origin_country, &ent.timezone, eval_ts).await?;
+
+        let max_total = totals
+            .current_year_total_eur
+            .max(totals.previous_year_total_eur);
+        let pct = round_currency(
+            (totals.current_year_total_eur * Decimal::from(100)) / EU_OSS_THRESHOLD_EUR,
+            2,
+        );
+
+        let alert_level = if ent.is_vat_exempt {
+            OssAlertLevel::None
+        } else if max_total > EU_OSS_THRESHOLD_EUR
+            || totals.current_year_total_eur >= EU_OSS_THRESHOLD_EUR
+        {
+            OssAlertLevel::Exceeded100
+        } else if totals.current_year_total_eur >= EU_OSS_WARNING_THRESHOLD_EUR {
+            OssAlertLevel::Warning80
+        } else {
+            OssAlertLevel::None
+        };
+
+        let oss_active = !ent.is_vat_exempt
+            && totals.should_apply_destination_vat(settings.oss_opted_in, Decimal::ZERO);
+
+        let prev_money = Money::rounded(totals.previous_year_total_eur, CurrencyCode::EUR, 2);
+        let curr_money = Money::rounded(totals.current_year_total_eur, CurrencyCode::EUR, 2);
+
+        out.push(OssLegalEntityStatusView {
+            legal_entity_id: ent.id,
+            legal_entity_code: ent.code,
+            legal_entity_name: ent.legal_name,
+            origin_country,
+            timezone: ent.timezone,
+            is_vat_exempt: ent.is_vat_exempt,
+            vat_exemption_mention: ent.vat_exemption_mention,
+            oss_opted_in: settings.oss_opted_in,
+            current_year: totals.current_year,
+            previous_year: totals.previous_year,
+            previous_year_total_eur: prev_money,
+            previous_year_total_display: prev_money
+                .display_for_locale_with_minor_units(DEFAULT_DISPLAY_LOCALE, 2),
+            current_year_total_eur: curr_money,
+            current_year_total_display: curr_money
+                .display_for_locale_with_minor_units(DEFAULT_DISPLAY_LOCALE, 2),
+            threshold_eur: threshold_money,
+            threshold_display: threshold_display.clone(),
+            percent_of_threshold: format_rate(pct, 2),
+            alert_level,
+            oss_active,
+            qualifying_orders_previous_year: totals.qualifying_orders_previous_year,
+            qualifying_orders_current_year: totals.qualifying_orders_current_year,
+        });
+    }
+
+    tx.commit().await.map_err(tax_db_err)?;
+    Ok(out)
+}
+
+// ============================================================================
+// Admin Tax Rules CRUD (`tax_rules` with `WITHOUT OVERLAPS`) & Art. 293 B
+// ============================================================================
+
+/// Tax rule record returned by Admin APIs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaxRuleView {
+    pub id: Uuid,
+    pub product_tax_class_id: Uuid,
+    pub product_tax_class_code: String,
+    pub product_tax_class_name: String,
+    pub customer_tax_class_id: Uuid,
+    pub customer_tax_class_code: String,
+    pub customer_tax_class_name: String,
+    pub country_code: String,
+    pub region_code: String,
+    pub postcode_pattern: String,
+    pub rate: String,
+    pub name: String,
+    pub priority: i32,
+    pub valid_from: OffsetDateTime,
+    pub valid_to: Option<OffsetDateTime>,
+    pub created_at: OffsetDateTime,
+}
+
+/// Optional filters for `GET /api/admin/v1/tax-rules`.
+#[derive(Debug, Clone, Default)]
+pub struct TaxRuleListFilter {
+    pub country_code: Option<String>,
+    pub product_tax_class_id: Option<Uuid>,
+    pub customer_tax_class_id: Option<Uuid>,
+    pub active_only: bool,
+}
+
+/// Input payload for creating a `tax_rules` entry.
+#[derive(Debug, Clone)]
+pub struct CreateTaxRuleInput {
+    pub product_tax_class_id: Uuid,
+    pub customer_tax_class_id: Uuid,
+    pub country_code: String,
+    pub region_code: String,
+    pub postcode_pattern: String,
+    pub rate: Decimal,
+    pub name: String,
+    pub priority: i32,
+    pub valid_from: OffsetDateTime,
+    pub valid_to: Option<OffsetDateTime>,
+}
+
+/// Input payload for updating an existing `tax_rules` entry.
+#[derive(Debug, Clone)]
+pub struct UpdateTaxRuleInput {
+    pub rate: Option<Decimal>,
+    pub name: Option<String>,
+    pub priority: Option<i32>,
+    pub valid_from: Option<OffsetDateTime>,
+    /// `Some(Some(ts))` sets an end bound; `Some(None)` opens the upper bound (`NULL`); `None` keeps existing.
+    pub valid_to: Option<Option<OffsetDateTime>>,
+}
+
+/// Updated legal entity VAT regime returned after toggling Art. 293 B CGI exemption.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegalEntityTaxRegimeView {
+    pub id: Uuid,
+    pub code: String,
+    pub legal_name: String,
+    pub is_vat_exempt: bool,
+    pub vat_exemption_mention: Option<String>,
+    pub updated_at: OffsetDateTime,
+}
+
+fn validate_tax_rule_fields(
+    country_code: &str,
+    rate: Decimal,
+    name: &str,
+    valid_from: OffsetDateTime,
+    valid_to: Option<OffsetDateTime>,
+) -> Result<String, GelyanError> {
+    let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let country = country_code.trim().to_ascii_uppercase();
+    if country.len() != 2 || !country.bytes().all(|b| b.is_ascii_alphabetic()) {
+        fields.insert(
+            "country_code".to_owned(),
+            vec!["must be a 2-letter ISO 3166-1 alpha-2 country code".to_owned()],
+        );
+    }
+    if rate < Decimal::ZERO || rate >= Decimal::from(100) {
+        fields.insert(
+            "rate".to_owned(),
+            vec!["must be between 0.0000 and 99.9999".to_owned()],
+        );
+    }
+    if name.trim().is_empty() {
+        fields.insert("name".to_owned(), vec!["must not be empty".to_owned()]);
+    }
+    if let Some(end) = valid_to
+        && end <= valid_from
+    {
+        fields.insert(
+            "valid_to".to_owned(),
+            vec!["must be strictly after valid_from".to_owned()],
+        );
+    }
+    if !fields.is_empty() {
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "tax rule validation failed".to_owned(),
+            fields,
+        });
+    }
+    Ok(country)
+}
+
+fn map_tax_rule_db_err(err: sqlx::Error) -> GelyanError {
+    if let sqlx::Error::Database(ref db) = err {
+        match db.code().as_deref() {
+            // PostgreSQL `WITHOUT OVERLAPS` temporal uniqueness exclusion violation
+            Some("23P01") | Some("23505") => {
+                return GelyanError::Conflict {
+                    code: "tax_rule_overlap".to_owned(),
+                    message: "a tax rule already covers an overlapping validity period for this product class, customer class, country, region, and postcode pattern".to_owned(),
+                };
+            }
+            Some("23503") => {
+                return GelyanError::Validation {
+                    code: "invalid_reference".to_owned(),
+                    message: "referenced tax class or country does not exist".to_owned(),
+                    fields: BTreeMap::new(),
+                };
+            }
+            Some("23514") => {
+                return GelyanError::Validation {
+                    code: "validation_failed".to_owned(),
+                    message: format!("tax rule constraint violation: {}", db.message()),
+                    fields: BTreeMap::new(),
+                };
+            }
+            _ => {}
+        }
+    }
+    tax_db_err(err)
+}
+
+/// List `tax_rules` with joined product/customer tax class labels.
+pub async fn list_tax_rules(
+    pool: &PgPool,
+    filter: &TaxRuleListFilter,
+) -> Result<Vec<TaxRuleView>, GelyanError> {
+    let country_filter = filter
+        .country_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_uppercase);
+
+    let rows = sqlx::query!(
+        r#"
+        SELECT
+            tr.id,
+            tr.product_tax_class_id,
+            ptc.code AS product_tax_class_code,
+            ptc.name AS product_tax_class_name,
+            tr.customer_tax_class_id,
+            ctc.code AS customer_tax_class_code,
+            ctc.name AS customer_tax_class_name,
+            tr.country_code,
+            tr.region_code,
+            tr.postcode_pattern,
+            tr.rate,
+            tr.name,
+            tr.priority,
+            lower(tr.valid_period) AS "valid_from!",
+            CASE WHEN upper_inf(tr.valid_period) THEN NULL ELSE upper(tr.valid_period) END AS "valid_to?",
+            tr.created_at
+        FROM tax_rules tr
+        JOIN tax_classes ptc ON ptc.id = tr.product_tax_class_id
+        JOIN tax_classes ctc ON ctc.id = tr.customer_tax_class_id
+        WHERE ($1::text IS NULL OR tr.country_code = $1)
+          AND ($2::uuid IS NULL OR tr.product_tax_class_id = $2)
+          AND ($3::uuid IS NULL OR tr.customer_tax_class_id = $3)
+          AND (NOT $4::boolean OR tr.valid_period @> now())
+        ORDER BY tr.country_code ASC, tr.priority DESC, ptc.code ASC, ctc.code ASC, lower(tr.valid_period) DESC
+        "#,
+        country_filter,
+        filter.product_tax_class_id,
+        filter.customer_tax_class_id,
+        filter.active_only,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(tax_db_err)?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| TaxRuleView {
+            id: r.id,
+            product_tax_class_id: r.product_tax_class_id,
+            product_tax_class_code: r.product_tax_class_code,
+            product_tax_class_name: r.product_tax_class_name,
+            customer_tax_class_id: r.customer_tax_class_id,
+            customer_tax_class_code: r.customer_tax_class_code,
+            customer_tax_class_name: r.customer_tax_class_name,
+            country_code: r.country_code.trim().to_owned(),
+            region_code: r.region_code,
+            postcode_pattern: r.postcode_pattern,
+            rate: format_tax_rate_4dp(r.rate),
+            name: r.name,
+            priority: r.priority,
+            valid_from: r.valid_from,
+            valid_to: r.valid_to,
+            created_at: r.created_at,
+        })
+        .collect())
+}
+
+async fn load_tax_rule_view(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+) -> Result<TaxRuleView, GelyanError> {
+    let row = sqlx::query!(
+        r#"
+        SELECT
+            tr.id,
+            tr.product_tax_class_id,
+            ptc.code AS product_tax_class_code,
+            ptc.name AS product_tax_class_name,
+            tr.customer_tax_class_id,
+            ctc.code AS customer_tax_class_code,
+            ctc.name AS customer_tax_class_name,
+            tr.country_code,
+            tr.region_code,
+            tr.postcode_pattern,
+            tr.rate,
+            tr.name,
+            tr.priority,
+            lower(tr.valid_period) AS "valid_from!",
+            CASE WHEN upper_inf(tr.valid_period) THEN NULL ELSE upper(tr.valid_period) END AS "valid_to?",
+            tr.created_at
+        FROM tax_rules tr
+        JOIN tax_classes ptc ON ptc.id = tr.product_tax_class_id
+        JOIN tax_classes ctc ON ctc.id = tr.customer_tax_class_id
+        WHERE tr.id = $1
+        "#,
+        id,
+    )
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(tax_db_err)?
+    .ok_or_else(|| GelyanError::NotFound {
+        resource: format!("tax_rule {id}"),
+    })?;
+
+    Ok(TaxRuleView {
+        id: row.id,
+        product_tax_class_id: row.product_tax_class_id,
+        product_tax_class_code: row.product_tax_class_code,
+        product_tax_class_name: row.product_tax_class_name,
+        customer_tax_class_id: row.customer_tax_class_id,
+        customer_tax_class_code: row.customer_tax_class_code,
+        customer_tax_class_name: row.customer_tax_class_name,
+        country_code: row.country_code.trim().to_owned(),
+        region_code: row.region_code,
+        postcode_pattern: row.postcode_pattern,
+        rate: format_tax_rate_4dp(row.rate),
+        name: row.name,
+        priority: row.priority,
+        valid_from: row.valid_from,
+        valid_to: row.valid_to,
+        created_at: row.created_at,
+    })
+}
+
+/// Create a new temporal EN 16931 `tax_rules` row (guarded by `WITHOUT OVERLAPS` & `ON DELETE RESTRICT`).
+pub async fn create_tax_rule(
+    pool: &PgPool,
+    input: &CreateTaxRuleInput,
+) -> Result<TaxRuleView, GelyanError> {
+    let country = validate_tax_rule_fields(
+        &input.country_code,
+        input.rate,
+        &input.name,
+        input.valid_from,
+        input.valid_to,
+    )?;
+    let region_code = input.region_code.trim().to_ascii_uppercase();
+    let postcode_pattern = normalize_postcode_token(&input.postcode_pattern);
+    let rate = round_currency(input.rate, 4);
+
+    let mut tx = pool.begin().await.map_err(tax_db_err)?;
+
+    // Verify class types and EN 16931 category compatibility before insert.
+    let product_class = sqlx::query!(
+        "SELECT class_type, vat_category_code FROM tax_classes WHERE id = $1",
+        input.product_tax_class_id,
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(tax_db_err)?
+    .ok_or_else(|| GelyanError::Validation {
+        code: "validation_failed".to_owned(),
+        message: "unknown product_tax_class_id".to_owned(),
+        fields: BTreeMap::from([(
+            "product_tax_class_id".to_owned(),
+            vec!["tax class does not exist".to_owned()],
+        )]),
+    })?;
+    if product_class.class_type != "product" {
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "product_tax_class_id must reference a product tax class".to_owned(),
+            fields: BTreeMap::from([(
+                "product_tax_class_id".to_owned(),
+                vec!["must be of class_type 'product'".to_owned()],
+            )]),
+        });
+    }
+    let category = product_class.vat_category_code.as_deref().map(str::trim);
+    if (rate > Decimal::ZERO && matches!(category, Some("E" | "Z")))
+        || (rate == Decimal::ZERO && !matches!(category, Some("E" | "Z")))
+    {
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message:
+                "tax rule rate is incompatible with product tax class EN 16931 vat_category_code"
+                    .to_owned(),
+            fields: BTreeMap::from([(
+                "rate".to_owned(),
+                vec![format!(
+                    "rate {rate}% is incompatible with product tax class category {category:?}"
+                )],
+            )]),
+        });
+    }
+
+    let customer_class = sqlx::query!(
+        "SELECT class_type FROM tax_classes WHERE id = $1",
+        input.customer_tax_class_id,
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(tax_db_err)?
+    .ok_or_else(|| GelyanError::Validation {
+        code: "validation_failed".to_owned(),
+        message: "unknown customer_tax_class_id".to_owned(),
+        fields: BTreeMap::from([(
+            "customer_tax_class_id".to_owned(),
+            vec!["tax class does not exist".to_owned()],
+        )]),
+    })?;
+    if customer_class.class_type != "customer" {
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "customer_tax_class_id must reference a customer tax class".to_owned(),
+            fields: BTreeMap::from([(
+                "customer_tax_class_id".to_owned(),
+                vec!["must be of class_type 'customer'".to_owned()],
+            )]),
+        });
+    }
+
+    let id: Uuid = sqlx::query_scalar!(
+        r#"
+        INSERT INTO tax_rules (
+            product_tax_class_id,
+            customer_tax_class_id,
+            country_code,
+            region_code,
+            postcode_pattern,
+            rate,
+            name,
+            priority,
+            valid_period
+        )
+        VALUES (
+            $1, $2, $3, $4, $5, $6, $7, $8,
+            tstzrange($9, $10, '[)')
+        )
+        RETURNING id
+        "#,
+        input.product_tax_class_id,
+        input.customer_tax_class_id,
+        country,
+        region_code,
+        postcode_pattern,
+        rate,
+        input.name.trim(),
+        input.priority,
+        input.valid_from,
+        input.valid_to,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(map_tax_rule_db_err)?;
+
+    let view = load_tax_rule_view(&mut tx, id).await?;
+    tx.commit().await.map_err(tax_db_err)?;
+    Ok(view)
+}
+
+/// Update rate, label, priority, or validity period of an existing `tax_rules` row.
+pub async fn update_tax_rule(
+    pool: &PgPool,
+    id: Uuid,
+    input: &UpdateTaxRuleInput,
+) -> Result<TaxRuleView, GelyanError> {
+    let mut tx = pool.begin().await.map_err(tax_db_err)?;
+
+    let current = sqlx::query!(
+        r#"
+        SELECT
+            tr.country_code,
+            tr.rate,
+            tr.name,
+            tr.priority,
+            lower(tr.valid_period) AS "valid_from!",
+            CASE WHEN upper_inf(tr.valid_period) THEN NULL ELSE upper(tr.valid_period) END AS "valid_to?",
+            ptc.vat_category_code
+        FROM tax_rules tr
+        JOIN tax_classes ptc ON ptc.id = tr.product_tax_class_id
+        WHERE tr.id = $1
+        FOR UPDATE OF tr
+        "#,
+        id,
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(tax_db_err)?
+    .ok_or_else(|| GelyanError::NotFound {
+        resource: format!("tax_rule {id}"),
+    })?;
+
+    let new_rate = round_currency(input.rate.unwrap_or(current.rate), 4);
+    let new_name = input
+        .name
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or(current.name.as_str())
+        .to_owned();
+    let new_priority = input.priority.unwrap_or(current.priority);
+    let new_valid_from = input.valid_from.unwrap_or(current.valid_from);
+    let new_valid_to = match input.valid_to {
+        Some(explicit) => explicit,
+        None => current.valid_to,
+    };
+
+    let _ = validate_tax_rule_fields(
+        current.country_code.trim(),
+        new_rate,
+        &new_name,
+        new_valid_from,
+        new_valid_to,
+    )?;
+
+    let category = current.vat_category_code.as_deref().map(str::trim);
+    if (new_rate > Decimal::ZERO && matches!(category, Some("E" | "Z")))
+        || (new_rate == Decimal::ZERO && !matches!(category, Some("E" | "Z")))
+    {
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message:
+                "tax rule rate is incompatible with product tax class EN 16931 vat_category_code"
+                    .to_owned(),
+            fields: BTreeMap::from([(
+                "rate".to_owned(),
+                vec![format!(
+                    "rate {new_rate}% is incompatible with product tax class category {category:?}"
+                )],
+            )]),
+        });
+    }
+
+    sqlx::query!(
+        r#"
+        UPDATE tax_rules
+        SET rate = $1,
+            name = $2,
+            priority = $3,
+            valid_period = tstzrange($4, $5, '[)')
+        WHERE id = $6
+        "#,
+        new_rate,
+        new_name,
+        new_priority,
+        new_valid_from,
+        new_valid_to,
+        id,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(map_tax_rule_db_err)?;
+
+    let view = load_tax_rule_view(&mut tx, id).await?;
+    tx.commit().await.map_err(tax_db_err)?;
+    Ok(view)
+}
+
+/// Delete a `tax_rules` row by ID.
+pub async fn delete_tax_rule(pool: &PgPool, id: Uuid) -> Result<(), GelyanError> {
+    let deleted = sqlx::query_scalar!("DELETE FROM tax_rules WHERE id = $1 RETURNING id", id)
+        .fetch_optional(pool)
+        .await
+        .map_err(tax_db_err)?;
+
+    if deleted.is_none() {
+        return Err(GelyanError::NotFound {
+            resource: format!("tax_rule {id}"),
+        });
+    }
+    Ok(())
+}
+
+/// Prospectively toggle a legal entity's Art. 293 B CGI VAT franchise (`is_vat_exempt` &
+/// `vat_exemption_mention`). Existing historical orders retain their immutable snapshots.
+pub async fn update_legal_entity_tax_regime(
+    pool: &PgPool,
+    legal_entity_id: Uuid,
+    is_vat_exempt: bool,
+    vat_exemption_mention: Option<&str>,
+) -> Result<LegalEntityTaxRegimeView, GelyanError> {
+    let cleaned_mention = vat_exemption_mention
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    if is_vat_exempt && cleaned_mention.is_none() {
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message:
+                "vat_exemption_mention is required when is_vat_exempt is true (Art. 293 B CGI)"
+                    .to_owned(),
+            fields: BTreeMap::from([(
+                "vat_exemption_mention".to_owned(),
+                vec!["must be non-empty when is_vat_exempt is true".to_owned()],
+            )]),
+        });
+    }
+
+    let row = sqlx::query!(
+        r#"
+        UPDATE legal_entities
+        SET is_vat_exempt = $1,
+            vat_exemption_mention = $2,
+            updated_at = now()
+        WHERE id = $3
+        RETURNING id, code, legal_name, is_vat_exempt, vat_exemption_mention, updated_at
+        "#,
+        is_vat_exempt,
+        cleaned_mention,
+        legal_entity_id,
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(tax_db_err)?
+    .ok_or_else(|| GelyanError::NotFound {
+        resource: format!("legal_entity {legal_entity_id}"),
+    })?;
+
+    Ok(LegalEntityTaxRegimeView {
+        id: row.id,
+        code: row.code,
+        legal_name: row.legal_name,
+        is_vat_exempt: row.is_vat_exempt,
+        vat_exemption_mention: row.vat_exemption_mention,
+        updated_at: row.updated_at,
+    })
+}
+
+fn tax_db_err(err: sqlx::Error) -> GelyanError {
+    GelyanError::Internal {
+        message: format!("tax database error: {err}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::str::FromStr;
@@ -1402,5 +2599,157 @@ mod tests {
             }
             prop_assert_eq!(sum_group_vat, out.tax_amount);
         }
+
+        #[test]
+        fn prop_art_293_b_exemption_invariants_across_random_baskets(
+            channel_ttc in any::<bool>(),
+            line_specs in prop::collection::vec((1_i64..=50_000_i64, 1_i64..=10_i64), 1..=8),
+            shipping_cents in 0_i64..=2_500_i64,
+            discount_cents in 0_i64..=10_000_i64,
+        ) {
+            let seller = SellerTaxProfile {
+                origin_country: "FR".to_owned(),
+                origin_is_eu_vat_territory: true,
+                is_vat_exempt: true,
+                vat_exemption_mention: Some("TVA non applicable, art. 293 B du CGI".to_owned()),
+                cross_border_policy: EuCrossBorderPricingPolicy::FixedGross,
+            };
+            let exempt_tax = resolve_tax_rate_with_short_circuits(
+                &seller,
+                &VatTerritory::EuVatTerritory {
+                    effective_country: "FR".to_owned(),
+                },
+                false,
+                None,
+            ).unwrap();
+
+            let lines: Vec<CalculationLineInput> = line_specs.iter().enumerate().map(|(i, &(price_c, qty))| {
+                CalculationLineInput {
+                    item_id: Uuid::from_u128(i as u128 + 100),
+                    qty: Decimal::from(qty),
+                    unit_price: Decimal::new(price_c, 2),
+                    price_tax_included: channel_ttc,
+                    origin_tax_rate: Decimal::ZERO,
+                    tax: exempt_tax.clone(),
+                }
+            }).collect();
+
+            let shipping = if shipping_cents > 0 {
+                Some(CalculationShippingInput {
+                    price: Decimal::new(shipping_cents, 2),
+                    price_tax_included: channel_ttc,
+                    discount: Decimal::ZERO,
+                    origin_tax_rate: Decimal::ZERO,
+                    tax: exempt_tax.clone(),
+                })
+            } else {
+                None
+            };
+
+            let raw_merch: Decimal = lines.iter().map(|l| round_currency(l.unit_price * l.qty, 2)).sum();
+            let requested_disc = Decimal::new(discount_cents, 2);
+
+            let out = calculate_cart_totals(&CartCalculationInput {
+                currency: CurrencyCode::EUR,
+                minor_units: 2,
+                channel_tax_included: channel_ttc,
+                seller,
+                lines,
+                shipping,
+                cart_discount_amount: requested_disc,
+            }).unwrap();
+
+            prop_assert_eq!(out.tax_amount, dec("0.00"));
+            prop_assert_eq!(out.subtotal_excl_tax, out.subtotal_incl_tax);
+            prop_assert_eq!(out.shipping_excl_tax, out.shipping_incl_tax);
+            prop_assert_eq!(out.shipping_tax_amount, dec("0.00"));
+            prop_assert_eq!(out.grand_total, raw_merch - requested_disc.min(raw_merch) + Decimal::new(shipping_cents, 2));
+            for line in &out.lines {
+                prop_assert_eq!(line.row_tax_amount, dec("0.00"));
+                prop_assert_eq!(line.row_total_excl_tax, line.row_total_incl_tax);
+                prop_assert_eq!(line.vat_category_code, VatCategoryCode::E);
+            }
+            if out.grand_total > Decimal::ZERO {
+                prop_assert_eq!(out.tax_breakdown.len(), 1);
+                prop_assert_eq!(out.tax_breakdown[0].vat_category_code, VatCategoryCode::E);
+                prop_assert_eq!(out.tax_breakdown[0].exemption_reason_code.as_deref(), Some(VATEX_FR_FRANCHISE));
+                prop_assert_eq!(out.tax_breakdown[0].vat_amount.as_str(), "0.00");
+            }
+        }
+
+        #[test]
+        fn prop_eu_oss_fixed_gross_vs_fixed_net_invariants(
+            fixed_net in any::<bool>(),
+            origin_rate_bp in prop::sample::select(vec![2000_i64, 1000, 550]),
+            dest_rate_bp in prop::sample::select(vec![1700_i64, 1900, 2000, 2100, 2200, 2500, 2700]),
+            line_specs in prop::collection::vec((100_i64..=30_000_i64, 1_i64..=5_i64), 1..=5),
+        ) {
+            let policy = if fixed_net {
+                EuCrossBorderPricingPolicy::FixedNet
+            } else {
+                EuCrossBorderPricingPolicy::FixedGross
+            };
+            let origin_rate = Decimal::new(origin_rate_bp, 2);
+            let dest_rate = Decimal::new(dest_rate_bp, 2);
+
+            let lines: Vec<CalculationLineInput> = line_specs.iter().enumerate().map(|(i, &(price_c, qty))| {
+                CalculationLineInput {
+                    item_id: Uuid::from_u128(i as u128 + 200),
+                    qty: Decimal::from(qty),
+                    unit_price: Decimal::new(price_c, 2),
+                    price_tax_included: true,
+                    origin_tax_rate: origin_rate,
+                    tax: ResolvedTaxRate {
+                        vat_category_code: VatCategoryCode::S,
+                        rate: dest_rate,
+                        name: format!("EU OSS {dest_rate}%"),
+                        exemption_reason_code: None,
+                        exemption_mention: None,
+                    },
+                }
+            }).collect();
+
+            let raw_advertised: Decimal = lines.iter().map(|l| round_currency(l.unit_price * l.qty, 2)).sum();
+
+            let out = calculate_cart_totals(&CartCalculationInput {
+                currency: CurrencyCode::EUR,
+                minor_units: 2,
+                channel_tax_included: true,
+                seller: fr_seller(policy),
+                lines,
+                shipping: None,
+                cart_discount_amount: Decimal::ZERO,
+            }).unwrap();
+
+            prop_assert_eq!(out.subtotal_excl_tax + out.tax_amount, out.grand_total);
+            prop_assert_eq!(out.tax_breakdown.len(), 1);
+            let entry = &out.tax_breakdown[0];
+            let b = Decimal::from_str(&entry.taxable_amount).unwrap();
+            let v = Decimal::from_str(&entry.vat_amount).unwrap();
+            let t = Decimal::from_str(&entry.gross_total).unwrap();
+            prop_assert_eq!(b + v, t);
+            prop_assert!((v - round_currency(b * (dest_rate / Decimal::from(100)), 2)).abs() <= dec("0.01"));
+
+            if !fixed_net {
+                prop_assert_eq!(out.grand_total, raw_advertised);
+            }
+        }
+    }
+
+    #[test]
+    fn postcode_pattern_matching_ranks_exact_above_prefix_above_wildcard() {
+        assert_eq!(postcode_matches_pattern("75001", ""), Some(0));
+        assert!(postcode_matches_pattern("75001", "75*").unwrap() > 0);
+        assert!(
+            postcode_matches_pattern("75001", "750*").unwrap()
+                > postcode_matches_pattern("75001", "75*").unwrap()
+        );
+        assert!(
+            postcode_matches_pattern("75001", "75001").unwrap()
+                > postcode_matches_pattern("75001", "750*").unwrap()
+        );
+        assert_eq!(postcode_matches_pattern("69001", "75*"), None);
+        assert_eq!(postcode_matches_pattern("", "75*"), None);
+        assert!(postcode_matches_pattern("BT1 1AA", "BT*").is_some());
     }
 }

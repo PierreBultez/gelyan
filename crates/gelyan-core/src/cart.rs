@@ -7,9 +7,7 @@ use std::sync::Arc;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use gelyan_ext::{CartHook, CartHookContext};
-use gelyan_types::{
-    CurrencyCode, GelyanError, Money, VatCategoryCode, format_rate, round_currency,
-};
+use gelyan_types::{CurrencyCode, GelyanError, Money, format_rate, round_currency};
 use rand::RngCore;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -21,9 +19,10 @@ use uuid::Uuid;
 
 use crate::catalog::{parse_currency, resolve_active_store};
 use crate::tax::{
-    CalculationLineInput, CartCalculationInput, CartCalculationOutput, EuCrossBorderPricingPolicy,
-    ResolvedTaxRate, SellerTaxProfile, TaxBreakdownEntry, TaxRuleCandidate, calculate_cart_totals,
-    resolve_tax_rate_with_short_circuits, resolve_vat_territory,
+    CalculationLineInput, CartCalculationInput, CartCalculationOutput, ResolvedTaxRate,
+    SellerTaxProfile, TaxBreakdownEntry, calculate_cart_totals, compute_oss_totals_tx,
+    load_channel_tax_settings_tx, lookup_tax_rule_tx, resolve_tax_rate_with_short_circuits,
+    resolve_vat_territory,
 };
 
 const DEFAULT_CART_TTL_DAYS: i64 = 14;
@@ -153,7 +152,8 @@ pub async fn get_guest_cart_with_hooks(
 
         if let Some(cart_id) = existing {
             let (cart, _) =
-                recalculate_cart_tx(&mut tx, cart_id, None, None, false, false, cart_hooks).await?;
+                recalculate_cart_tx(&mut tx, cart_id, None, None, None, false, false, cart_hooks)
+                    .await?;
             tx.commit().await.map_err(db_err)?;
             return Ok(CartWithToken {
                 cart_token: Some(token.to_owned()),
@@ -271,7 +271,8 @@ async fn create_guest_cart_inner(
     .await
     .map_err(db_err)?;
 
-    let (cart, _) = recalculate_cart_tx(&mut tx, cart_id, None, None, false, false, &[]).await?;
+    let (cart, _) =
+        recalculate_cart_tx(&mut tx, cart_id, None, None, None, false, false, &[]).await?;
     tx.commit().await.map_err(db_err)?;
 
     Ok((token, cart))
@@ -403,6 +404,7 @@ pub async fn update_cart_destination_with_hooks(
         &mut tx,
         cart_id,
         Some(normalized_country.as_str()),
+        None,
         normalized_postcode.as_deref(),
         false,
         false,
@@ -576,7 +578,7 @@ pub async fn add_cart_item_with_hooks(
     .map_err(db_err)?;
 
     let (cart, _) =
-        recalculate_cart_tx(&mut tx, cart_id, None, None, false, false, cart_hooks).await?;
+        recalculate_cart_tx(&mut tx, cart_id, None, None, None, false, false, cart_hooks).await?;
     tx.commit().await.map_err(db_err)?;
 
     Ok(CartWithToken {
@@ -631,7 +633,7 @@ pub async fn update_cart_item_with_hooks(
     }
 
     let (cart, _) =
-        recalculate_cart_tx(&mut tx, cart_id, None, None, false, false, cart_hooks).await?;
+        recalculate_cart_tx(&mut tx, cart_id, None, None, None, false, false, cart_hooks).await?;
     tx.commit().await.map_err(db_err)?;
 
     Ok(CartWithToken {
@@ -681,7 +683,7 @@ pub async fn remove_cart_item_with_hooks(
     }
 
     let (cart, _) =
-        recalculate_cart_tx(&mut tx, cart_id, None, None, false, false, cart_hooks).await?;
+        recalculate_cart_tx(&mut tx, cart_id, None, None, None, false, false, cart_hooks).await?;
     tx.commit().await.map_err(db_err)?;
 
     Ok(CartWithToken {
@@ -768,10 +770,12 @@ pub(crate) struct CartItemMeta {
 /// aborts with `409 urn:gelyan:error:product_unavailable`. When `false` (used by cart reads and
 /// mutations), unavailable lines are returned with `is_available = false` and excluded from totals
 /// so shoppers can inspect and delete them cleanly.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn recalculate_cart_tx(
     tx: &mut Transaction<'_, Postgres>,
     cart_id: Uuid,
     dest_country_override: Option<&str>,
+    dest_region_override: Option<&str>,
     dest_postcode_override: Option<&str>,
     buyer_vat_validated: bool,
     strict_availability: bool,
@@ -801,13 +805,18 @@ pub(crate) async fn recalculate_cart_tx(
             le.timezone,
             le.is_vat_exempt,
             le.vat_exemption_mention,
-            origin_c.is_eu_vat_territory AS origin_is_eu_vat_territory
+            origin_c.is_eu_vat_territory AS origin_is_eu_vat_territory,
+            COALESCE(ctc.code, 'customer_retail') AS "customer_tax_class_code!",
+            now() AS "eval_now!"
         FROM carts ca
         JOIN stores s ON s.id = ca.store_id
         JOIN channels ch ON ch.id = ca.channel_id
         JOIN currencies cur ON cur.code = ca.currency_code
         JOIN legal_entities le ON le.id = ch.legal_entity_id
         JOIN countries origin_c ON origin_c.code = ch.default_country
+        LEFT JOIN customers cu ON cu.id = ca.customer_id
+        LEFT JOIN customer_groups cg ON cg.id = cu.group_id
+        LEFT JOIN tax_classes ctc ON ctc.id = cg.tax_class_id
         WHERE ca.id = $1
         "#,
         cart_id,
@@ -820,11 +829,19 @@ pub(crate) async fn recalculate_cart_tx(
     let base_currency = parse_currency(&header.base_currency)?;
     let minor_units = header.minor_units as u32;
     let origin_country = header.default_country.trim().to_ascii_uppercase();
+    let customer_tax_class_code = header.customer_tax_class_code.as_str();
 
     let saved_dest_country = header
         .shipping_address
         .as_ref()
         .and_then(|v| v.get("country_code"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let saved_dest_region = header
+        .shipping_address
+        .as_ref()
+        .and_then(|v| v.get("region"))
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty());
@@ -844,6 +861,12 @@ pub(crate) async fn recalculate_cart_tx(
     let (dest_country, dest_is_eu_vat) =
         validate_active_country_tx(tx, raw_dest_country, "shipping_address.country_code").await?;
 
+    let dest_region = dest_region_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(saved_dest_region)
+        .unwrap_or("");
+
     let dest_postcode_opt = dest_postcode_override
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -852,13 +875,15 @@ pub(crate) async fn recalculate_cart_tx(
     let dest_postcode = dest_postcode_opt.as_deref().unwrap_or("");
 
     let dest_territory = resolve_vat_territory(&dest_country, dest_postcode, true, dest_is_eu_vat);
+    let tax_settings =
+        load_channel_tax_settings_tx(tx, header.channel_id, Some(header.store_id)).await?;
 
     let seller = SellerTaxProfile {
         origin_country: origin_country.clone(),
         origin_is_eu_vat_territory: header.origin_is_eu_vat_territory,
         is_vat_exempt: header.is_vat_exempt,
         vat_exemption_mention: header.vat_exemption_mention.clone(),
-        cross_border_policy: EuCrossBorderPricingPolicy::FixedGross,
+        cross_border_policy: tax_settings.cross_border_policy,
     };
 
     // Load cart items deterministically ordered by (created_at, id), checking product availability.
@@ -876,7 +901,6 @@ pub(crate) async fn recalculate_cart_tx(
             p.is_withdrawal_excluded,
             p.withdrawal_exclusion_reason,
             pc.is_enabled AS "channel_is_enabled?",
-            tc.code AS tax_class_code,
             pt.name AS product_name,
             pt.slug AS slug
         FROM cart_items ci
@@ -884,7 +908,6 @@ pub(crate) async fn recalculate_cart_tx(
         LEFT JOIN product_channels pc
           ON pc.product_id = p.id
          AND pc.channel_id = $3
-        JOIN tax_classes tc ON tc.id = p.tax_class_id
         JOIN product_translations pt
           ON pt.product_id = p.id
          AND pt.store_id = $2
@@ -899,20 +922,20 @@ pub(crate) async fn recalculate_cart_tx(
     .await
     .map_err(db_err)?;
 
-    let mut calc_lines = Vec::with_capacity(item_rows.len());
+    struct PendingCalcLine {
+        item_id: Uuid,
+        tax_class_id: Uuid,
+        qty: Decimal,
+        unit_price: Decimal,
+        price_tax_included: bool,
+        origin_tax_rate: Decimal,
+    }
+
+    let mut pending_lines = Vec::with_capacity(item_rows.len());
     let mut items_meta = Vec::with_capacity(item_rows.len());
     let mut unavailable_item_ids = Vec::new();
     let mut has_unavailable_items = false;
-
-    // Effective tax country in Sprint 1 (EU OSS > 10k threshold tracking lands in Sprint 4):
-    // domestic / Monaco -> origin_country; other EU B2C -> origin_country unless destination has rules.
-    let effective_tax_country = match &dest_territory {
-        crate::tax::VatTerritory::EuVatDomesticEquivalent { effective_country } => {
-            effective_country.as_str()
-        }
-        crate::tax::VatTerritory::EuVatTerritory { .. } => origin_country.as_str(),
-        crate::tax::VatTerritory::OutsideEuVat => origin_country.as_str(),
-    };
+    let mut cart_net_eur = Decimal::ZERO;
 
     for row in item_rows {
         let is_available = row.product_status == "active" && row.channel_is_enabled == Some(true);
@@ -1009,19 +1032,21 @@ pub(crate) async fn recalculate_cart_tx(
             _ => (base_price.price, base_price.tax_included),
         };
 
-        let origin_rule = lookup_tax_rule_tx(
-            tx,
-            row.tax_class_id,
-            origin_country.as_str(),
-            "customer_retail",
-        )
-        .await?;
         let origin_tax_rate = if header.is_vat_exempt {
             Decimal::ZERO
         } else {
+            let origin_rule = lookup_tax_rule_tx(
+                tx,
+                row.tax_class_id,
+                customer_tax_class_code,
+                origin_country.as_str(),
+                "",
+                "",
+            )
+            .await?;
             origin_rule
                 .as_ref()
-                .map(|(r, _)| *r)
+                .map(|r| r.rate)
                 .ok_or_else(|| GelyanError::Internal {
                     message: format!(
                         "missing origin tax rule for product {} in country {}",
@@ -1030,56 +1055,24 @@ pub(crate) async fn recalculate_cart_tx(
                 })?
         };
 
-        let dest_rule = lookup_tax_rule_tx(
-            tx,
-            row.tax_class_id,
-            effective_tax_country,
-            "customer_retail",
-        )
-        .await?;
-
-        let rule_candidate = dest_rule.map(|(rate, name)| {
-            if rate > Decimal::ZERO {
-                TaxRuleCandidate {
-                    rate,
-                    name,
-                    vat_category_code: VatCategoryCode::S,
-                    exemption_reason_code: None,
-                    exemption_mention: None,
-                }
-            } else if row.tax_class_code == "product_exempt" {
-                TaxRuleCandidate {
-                    rate: Decimal::ZERO,
-                    name,
-                    vat_category_code: VatCategoryCode::E,
-                    exemption_reason_code: Some("VATEX-EU-132".to_owned()),
-                    exemption_mention: Some("Exonération de TVA, art. 261 du CGI".to_owned()),
-                }
+        // Estimate this line's VAT-exclusive amount in EUR for the Art. 59c(4) OSS threshold check.
+        let line_gross_or_net = unit_price * row.qty;
+        let line_net =
+            if price_tax_included && !header.is_vat_exempt && origin_tax_rate > Decimal::ZERO {
+                let divisor = Decimal::ONE + (origin_tax_rate / Decimal::from(100));
+                round_currency(line_gross_or_net / divisor, 2)
             } else {
-                TaxRuleCandidate {
-                    rate: Decimal::ZERO,
-                    name,
-                    vat_category_code: VatCategoryCode::Z,
-                    exemption_reason_code: None,
-                    exemption_mention: None,
-                }
-            }
-        });
+                round_currency(line_gross_or_net, 2)
+            };
+        cart_net_eur += line_net;
 
-        let resolved_tax: ResolvedTaxRate = resolve_tax_rate_with_short_circuits(
-            &seller,
-            &dest_territory,
-            buyer_vat_validated,
-            rule_candidate,
-        )?;
-
-        calc_lines.push(CalculationLineInput {
+        pending_lines.push(PendingCalcLine {
             item_id: row.id,
+            tax_class_id: row.tax_class_id,
             qty: row.qty,
             unit_price,
             price_tax_included,
             origin_tax_rate,
-            tax: resolved_tax,
         });
 
         items_meta.push(CartItemMeta {
@@ -1094,6 +1087,96 @@ pub(crate) async fn recalculate_cart_tx(
             custom_options: row.custom_options,
             is_withdrawal_excluded: row.is_withdrawal_excluded,
             withdrawal_exclusion_reason: row.withdrawal_exclusion_reason,
+        });
+    }
+
+    // Determine effective tax jurisdiction per `docs/specs/vat-and-rounding.md §2.3 & §5.2`:
+    // - Short-circuits (Art. 293 B, Export G, Intra-EU B2B K) skip `tax_rules` lookup.
+    // - Domestic / Monaco (`MC` -> `FR`) uses origin jurisdiction.
+    // - Intra-EU B2C uses destination country if OSS applies (opt-in OR S_prev > 10k OR
+    //   S_curr > 10k OR S_curr + cart_net_eur > 10k), otherwise origin country.
+    let short_circuited = header.is_vat_exempt
+        || (header.origin_is_eu_vat_territory && !dest_territory.is_inside_eu_vat())
+        || (header.origin_is_eu_vat_territory
+            && dest_territory.is_inside_eu_vat()
+            && buyer_vat_validated
+            && dest_territory
+                .effective_country()
+                .is_some_and(|dest| !dest.eq_ignore_ascii_case(&origin_country)));
+
+    let effective_tax_country: String = if short_circuited {
+        origin_country.clone()
+    } else {
+        match &dest_territory {
+            crate::tax::VatTerritory::EuVatDomesticEquivalent { effective_country } => {
+                effective_country.clone()
+            }
+            crate::tax::VatTerritory::EuVatTerritory { effective_country }
+                if effective_country.eq_ignore_ascii_case(&origin_country) =>
+            {
+                origin_country.clone()
+            }
+            crate::tax::VatTerritory::EuVatTerritory { effective_country } => {
+                let oss_totals = compute_oss_totals_tx(
+                    tx,
+                    header.legal_entity_id,
+                    &origin_country,
+                    &header.timezone,
+                    header.eval_now,
+                )
+                .await?;
+                if oss_totals.should_apply_destination_vat(tax_settings.oss_opted_in, cart_net_eur)
+                {
+                    effective_country.clone()
+                } else {
+                    origin_country.clone()
+                }
+            }
+            crate::tax::VatTerritory::OutsideEuVat => origin_country.clone(),
+        }
+    };
+
+    let effective_region = if effective_tax_country.eq_ignore_ascii_case(&dest_country) {
+        dest_region
+    } else {
+        ""
+    };
+    let effective_postcode = if effective_tax_country.eq_ignore_ascii_case(&dest_country) {
+        dest_postcode
+    } else {
+        ""
+    };
+
+    let mut calc_lines = Vec::with_capacity(pending_lines.len());
+    for line in pending_lines {
+        let rule_candidate = if short_circuited {
+            None
+        } else {
+            lookup_tax_rule_tx(
+                tx,
+                line.tax_class_id,
+                customer_tax_class_code,
+                &effective_tax_country,
+                effective_region,
+                effective_postcode,
+            )
+            .await?
+        };
+
+        let resolved_tax: ResolvedTaxRate = resolve_tax_rate_with_short_circuits(
+            &seller,
+            &dest_territory,
+            buyer_vat_validated,
+            rule_candidate,
+        )?;
+
+        calc_lines.push(CalculationLineInput {
+            item_id: line.item_id,
+            qty: line.qty,
+            unit_price: line.unit_price,
+            price_tax_included: line.price_tax_included,
+            origin_tax_rate: line.origin_tax_rate,
+            tax: resolved_tax,
         });
     }
 
@@ -1338,37 +1421,6 @@ pub(crate) async fn recalculate_cart_tx(
     };
 
     Ok((view, ctx))
-}
-
-async fn lookup_tax_rule_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    product_tax_class_id: Uuid,
-    country_code: &str,
-    customer_tax_class_code: &str,
-) -> Result<Option<(Decimal, String)>, GelyanError> {
-    let row = sqlx::query!(
-        r#"
-        SELECT tr.rate, tr.name
-        FROM tax_rules tr
-        JOIN tax_classes ctc ON ctc.id = tr.customer_tax_class_id
-        WHERE tr.product_tax_class_id = $1
-          AND ctc.code = $2
-          AND tr.country_code = $3
-          AND tr.region_code = ''
-          AND tr.postcode_pattern = ''
-          AND tr.valid_period @> now()
-        ORDER BY tr.priority DESC, tr.id ASC
-        LIMIT 1
-        "#,
-        product_tax_class_id,
-        customer_tax_class_code,
-        country_code,
-    )
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(db_err)?;
-
-    Ok(row.map(|r| (r.rate, r.name)))
 }
 
 fn validate_positive_qty(qty: Decimal) -> Result<(), GelyanError> {

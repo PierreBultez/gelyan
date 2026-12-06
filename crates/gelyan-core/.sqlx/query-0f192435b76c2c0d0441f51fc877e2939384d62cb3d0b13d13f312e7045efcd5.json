@@ -1,0 +1,90 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE legal_entities\n        SET is_vat_exempt = $1,\n            vat_exemption_mention = $2,\n            updated_at = now()\n        WHERE id = $3\n        RETURNING id, code, legal_name, is_vat_exempt, vat_exemption_mention, updated_at\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "legal_entities",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_entities",
+            "name": "code"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "legal_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_entities",
+            "name": "legal_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "is_vat_exempt",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "legal_entities",
+            "name": "is_vat_exempt"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "vat_exemption_mention",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_entities",
+            "name": "vat_exemption_mention"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "legal_entities",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "0f192435b76c2c0d0441f51fc877e2939384d62cb3d0b13d13f312e7045efcd5"
+}

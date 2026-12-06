@@ -6,9 +6,10 @@
 use gelyan_core::{
     AdminOrderDetail, AdminOrderItemView, AdminOrderPaymentView, AdminOrderStatusHistoryView,
     AdminOrderSummary, AdminScopeChannel, AdminScopeStore, AdminUserView, CartItemView, CartView,
-    CartWithToken, ConfigValueSource, ConfigValueUpdate, PlaceOrderOutput, ResolvedConfigEntry,
-    ResolvedStorefrontRoute, StorefrontBootstrap, StorefrontCountry, StorefrontProductDetail,
-    StorefrontProductSummary, TaxBreakdownEntry,
+    CartWithToken, ConfigValueSource, ConfigValueUpdate, LegalEntityTaxRegimeView, OssAlertLevel,
+    OssLegalEntityStatusView, PlaceOrderOutput, ResolvedConfigEntry, ResolvedStorefrontRoute,
+    StorefrontBootstrap, StorefrontCountry, StorefrontProductDetail, StorefrontProductSummary,
+    TaxBreakdownEntry, TaxRuleView,
 };
 use gelyan_ext::BankTransferInstructions;
 use gelyan_types::{
@@ -1139,4 +1140,215 @@ pub struct UpdateAdminConfigValuesRequestDto {
     #[serde(default)]
     pub scope_id: Option<Uuid>,
     pub updates: Vec<ConfigValueUpdateDto>,
+}
+
+// ============================================================================
+// Sprint 4 EN 16931 VAT Rules, EU OSS Tracker & Art. 293 B DTOs
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminTaxRuleDto {
+    pub id: Uuid,
+    pub product_tax_class_id: Uuid,
+    pub product_tax_class_code: String,
+    pub product_tax_class_name: String,
+    pub customer_tax_class_id: Uuid,
+    pub customer_tax_class_code: String,
+    pub customer_tax_class_name: String,
+    #[schema(example = "FR")]
+    pub country_code: String,
+    pub region_code: String,
+    pub postcode_pattern: String,
+    /// VAT rate percentage serialized strictly as 4-decimal string (e.g. `"20.0000"`).
+    #[schema(example = "20.0000")]
+    pub rate: String,
+    pub name: String,
+    pub priority: i32,
+    #[schema(format = DateTime)]
+    pub valid_from: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    pub valid_to: Option<String>,
+    #[schema(format = DateTime)]
+    pub created_at: String,
+}
+
+impl From<TaxRuleView> for AdminTaxRuleDto {
+    fn from(v: TaxRuleView) -> Self {
+        Self {
+            id: v.id,
+            product_tax_class_id: v.product_tax_class_id,
+            product_tax_class_code: v.product_tax_class_code,
+            product_tax_class_name: v.product_tax_class_name,
+            customer_tax_class_id: v.customer_tax_class_id,
+            customer_tax_class_code: v.customer_tax_class_code,
+            customer_tax_class_name: v.customer_tax_class_name,
+            country_code: v.country_code,
+            region_code: v.region_code,
+            postcode_pattern: v.postcode_pattern,
+            rate: v.rate,
+            name: v.name,
+            priority: v.priority,
+            valid_from: format_rfc3339(v.valid_from),
+            valid_to: v.valid_to.map(format_rfc3339),
+            created_at: format_rfc3339(v.created_at),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminTaxRulesResponseDto {
+    pub items: Vec<AdminTaxRuleDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CreateAdminTaxRuleRequestDto {
+    pub product_tax_class_id: Uuid,
+    pub customer_tax_class_id: Uuid,
+    #[schema(example = "DE")]
+    pub country_code: String,
+    #[serde(default)]
+    pub region_code: String,
+    #[serde(default)]
+    pub postcode_pattern: String,
+    /// VAT rate percentage as decimal string (e.g. `"19.0000"`).
+    #[schema(example = "19.0000")]
+    pub rate: String,
+    #[schema(example = "DE MwSt Standard 19%")]
+    pub name: String,
+    #[serde(default)]
+    pub priority: i32,
+    #[schema(format = DateTime)]
+    pub valid_from: String,
+    #[serde(default)]
+    #[schema(format = DateTime)]
+    pub valid_to: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UpdateAdminTaxRuleRequestDto {
+    #[serde(default)]
+    pub rate: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub priority: Option<i32>,
+    #[serde(default)]
+    #[schema(format = DateTime)]
+    pub valid_from: Option<String>,
+    #[serde(default)]
+    #[schema(format = DateTime)]
+    pub valid_to: Option<String>,
+    #[serde(default)]
+    pub clear_valid_to: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OssAlertLevelDto {
+    None,
+    Warning80,
+    Exceeded100,
+}
+
+impl From<OssAlertLevel> for OssAlertLevelDto {
+    fn from(v: OssAlertLevel) -> Self {
+        match v {
+            OssAlertLevel::None => Self::None,
+            OssAlertLevel::Warning80 => Self::Warning80,
+            OssAlertLevel::Exceeded100 => Self::Exceeded100,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminOssLegalEntityStatusDto {
+    pub legal_entity_id: Uuid,
+    pub legal_entity_code: String,
+    pub legal_entity_name: String,
+    pub origin_country: String,
+    pub timezone: String,
+    pub is_vat_exempt: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vat_exemption_mention: Option<String>,
+    pub oss_opted_in: bool,
+    pub current_year: i16,
+    pub previous_year: i16,
+    pub previous_year_total_eur: Money,
+    pub previous_year_total_display: String,
+    pub current_year_total_eur: Money,
+    pub current_year_total_display: String,
+    pub threshold_eur: Money,
+    pub threshold_display: String,
+    #[schema(example = "42.50")]
+    pub percent_of_threshold: String,
+    pub alert_level: OssAlertLevelDto,
+    pub oss_active: bool,
+    pub qualifying_orders_previous_year: i64,
+    pub qualifying_orders_current_year: i64,
+}
+
+impl From<OssLegalEntityStatusView> for AdminOssLegalEntityStatusDto {
+    fn from(v: OssLegalEntityStatusView) -> Self {
+        Self {
+            legal_entity_id: v.legal_entity_id,
+            legal_entity_code: v.legal_entity_code,
+            legal_entity_name: v.legal_entity_name,
+            origin_country: v.origin_country,
+            timezone: v.timezone,
+            is_vat_exempt: v.is_vat_exempt,
+            vat_exemption_mention: v.vat_exemption_mention,
+            oss_opted_in: v.oss_opted_in,
+            current_year: v.current_year,
+            previous_year: v.previous_year,
+            previous_year_total_eur: v.previous_year_total_eur,
+            previous_year_total_display: v.previous_year_total_display,
+            current_year_total_eur: v.current_year_total_eur,
+            current_year_total_display: v.current_year_total_display,
+            threshold_eur: v.threshold_eur,
+            threshold_display: v.threshold_display,
+            percent_of_threshold: v.percent_of_threshold,
+            alert_level: v.alert_level.into(),
+            oss_active: v.oss_active,
+            qualifying_orders_previous_year: v.qualifying_orders_previous_year,
+            qualifying_orders_current_year: v.qualifying_orders_current_year,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminOssStatusResponseDto {
+    pub items: Vec<AdminOssLegalEntityStatusDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UpdateLegalEntityTaxRegimeRequestDto {
+    pub is_vat_exempt: bool,
+    #[serde(default)]
+    pub vat_exemption_mention: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminLegalEntityTaxRegimeDto {
+    pub id: Uuid,
+    pub code: String,
+    pub legal_name: String,
+    pub is_vat_exempt: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vat_exemption_mention: Option<String>,
+    #[schema(format = DateTime)]
+    pub updated_at: String,
+}
+
+impl From<LegalEntityTaxRegimeView> for AdminLegalEntityTaxRegimeDto {
+    fn from(v: LegalEntityTaxRegimeView) -> Self {
+        Self {
+            id: v.id,
+            code: v.code,
+            legal_name: v.legal_name,
+            is_vat_exempt: v.is_vat_exempt,
+            vat_exemption_mention: v.vat_exemption_mention,
+            updated_at: format_rfc3339(v.updated_at),
+        }
+    }
 }

@@ -1,0 +1,100 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            le.id,\n            le.code,\n            le.legal_name,\n            le.timezone,\n            le.is_vat_exempt,\n            le.vat_exemption_mention,\n            (\n                SELECT ch.id\n                FROM channels ch\n                WHERE ch.legal_entity_id = le.id\n                ORDER BY ch.is_active DESC, ch.code ASC\n                LIMIT 1\n            ) AS primary_channel_id,\n            COALESCE(\n                (\n                    SELECT ch.default_country\n                    FROM channels ch\n                    WHERE ch.legal_entity_id = le.id\n                    ORDER BY ch.is_active DESC, ch.code ASC\n                    LIMIT 1\n                ),\n                'FR'\n            ) AS \"origin_country!\"\n        FROM legal_entities le\n        ORDER BY le.code ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "legal_entities",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_entities",
+            "name": "code"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "legal_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_entities",
+            "name": "legal_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "timezone",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_entities",
+            "name": "timezone"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "is_vat_exempt",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "legal_entities",
+            "name": "is_vat_exempt"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "vat_exemption_mention",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_entities",
+            "name": "vat_exemption_mention"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "primary_channel_id",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "origin_country!",
+        "type_info": "Bpchar",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "3a761a64b508df09dedb4f33d36f9414f9264ed71175b9de67e906c3f7cdfec1"
+}

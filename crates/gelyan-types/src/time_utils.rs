@@ -1,3 +1,4 @@
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp};
 use thiserror::Error;
@@ -62,6 +63,44 @@ pub fn subtract_calendar_days_in_timezone(
         .map_err(|err| TimeError::OutOfRange(err.to_string()))
 }
 
+/// Compute the half-open UTC bounds `[year-01-01 00:00:00, (year+1)-01-01 00:00:00)` of a
+/// calendar year in the given IANA timezone (DST-safe via `jiff`).
+///
+/// Used by the annual €10,000 EU OSS distance-sales counter (`docs/specs/vat-and-rounding.md §5.2`).
+pub fn calendar_year_bounds_utc(
+    year: i16,
+    iana_timezone: &str,
+) -> Result<(OffsetDateTime, OffsetDateTime), TimeError> {
+    let tz = TimeZone::get(iana_timezone)
+        .map_err(|_| TimeError::InvalidTimezone(iana_timezone.to_owned()))?;
+    let next_year = year
+        .checked_add(1)
+        .ok_or_else(|| TimeError::OutOfRange(format!("year overflow for {year}")))?;
+
+    let start_local = Date::new(year, 1, 1)
+        .map_err(|err| TimeError::OutOfRange(err.to_string()))?
+        .at(0, 0, 0, 0);
+    let end_local = Date::new(next_year, 1, 1)
+        .map_err(|err| TimeError::OutOfRange(err.to_string()))?
+        .at(0, 0, 0, 0);
+
+    let start_ts = tz
+        .to_ambiguous_timestamp(start_local)
+        .compatible()
+        .map_err(|err| TimeError::OutOfRange(err.to_string()))?;
+    let end_ts = tz
+        .to_ambiguous_timestamp(end_local)
+        .compatible()
+        .map_err(|err| TimeError::OutOfRange(err.to_string()))?;
+
+    let start_utc = OffsetDateTime::from_unix_timestamp_nanos(start_ts.as_nanosecond())
+        .map_err(|err| TimeError::OutOfRange(err.to_string()))?;
+    let end_utc = OffsetDateTime::from_unix_timestamp_nanos(end_ts.as_nanosecond())
+        .map_err(|err| TimeError::OutOfRange(err.to_string()))?;
+
+    Ok((start_utc, end_utc))
+}
+
 #[cfg(test)]
 mod tests {
     use time::macros::datetime;
@@ -83,6 +122,14 @@ mod tests {
             calendar_year_in_timezone(after_midnight, "Europe/Paris").unwrap(),
             2027
         );
+    }
+
+    #[test]
+    fn calendar_year_bounds_utc_respects_iana_timezone() {
+        let (start, end) = calendar_year_bounds_utc(2026, "Europe/Paris").unwrap();
+        assert_eq!(start, datetime!(2025-12-31 23:00:00 UTC));
+        assert_eq!(end, datetime!(2026-12-31 23:00:00 UTC));
+        assert!(calendar_year_bounds_utc(2026, "Invalid/Zone").is_err());
     }
 
     #[test]

@@ -9,6 +9,12 @@
 export interface AdminTaxClassDto {
   class_type: string;
   code: string;
+  /** @nullable */
+  exemption_mention?: string | null;
+  /** @nullable */
+  exemption_reason_code?: string | null;
   id: string;
   name: string;
+  /** @nullable */
+  vat_category_code?: string | null;
 }

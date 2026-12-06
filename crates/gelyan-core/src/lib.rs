@@ -109,10 +109,16 @@ pub use search::{
 };
 pub use seed::{SeedSummary, seed_baseline};
 pub use tax::{
-    AllocationEntry, CalculatedLine, CalculationLineInput, CalculationShippingInput,
-    CartCalculationInput, CartCalculationOutput, EuCrossBorderPricingPolicy, ResolvedTaxRate,
-    SellerTaxProfile, TaxBreakdownEntry, VatTerritory, allocate_largest_remainder,
-    calculate_cart_totals, resolve_tax_rate_with_short_circuits, resolve_vat_territory,
+    AllocationEntry, CONFIG_TAX_EU_CROSS_BORDER_POLICY, CONFIG_TAX_OSS_OPTED_IN, CORE_MODULE_ID,
+    CalculatedLine, CalculationLineInput, CalculationShippingInput, CartCalculationInput,
+    CartCalculationOutput, ChannelTaxSettings, CreateTaxRuleInput, EU_OSS_THRESHOLD_EUR,
+    EU_OSS_WARNING_THRESHOLD_EUR, EuCrossBorderPricingPolicy, LegalEntityTaxRegimeView,
+    OssAlertLevel, OssLegalEntityStatusView, OssTotals, ResolvedTaxRate, SellerTaxProfile,
+    TaxBreakdownEntry, TaxRuleListFilter, TaxRuleView, UpdateTaxRuleInput, VatTerritory,
+    allocate_largest_remainder, calculate_cart_totals, compute_oss_totals_tx, core_config_sections,
+    core_tax_config_section, create_tax_rule, delete_tax_rule, list_oss_status, list_tax_rules,
+    postcode_matches_pattern, resolve_tax_rate_with_short_circuits, resolve_vat_territory,
+    update_legal_entity_tax_regime, update_tax_rule,
 };
 pub use worker::{
     AsyncJobHandler, AsyncWorker, ClaimedAsyncJob, ExpireSweepReport, HousekeepingReport,
