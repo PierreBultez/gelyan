@@ -1,71 +1,70 @@
-import { Component, inject } from '@angular/core';
-import { RouterLink, RouterOutlet } from '@angular/router';
-import { getStorefrontBootstrapResource } from '@gelyan/sdk-angular';
+import { isPlatformServer } from '@angular/common';
+import { Component, PLATFORM_ID, RESPONSE_INIT, afterNextRender, effect, inject } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { NavigationEnd, Router, RouterOutlet } from '@angular/router';
+import { filter, map } from 'rxjs';
 
-import { SearchBarComponent } from './components/search-bar.component';
+import { readStoredCartToken } from './core/api-origin';
 import { CartStateService } from './core/cart-state.service';
+import { StoreContextService } from './core/store-context.service';
+import { CookieBannerComponent } from './layout/cookie-banner.component';
+import { DemoBannerComponent } from './layout/demo-banner.component';
+import { SiteFooterComponent } from './layout/site-footer.component';
+import { SiteHeaderComponent } from './layout/site-header.component';
 
 @Component({
   selector: 'gelyan-root',
-  imports: [RouterLink, RouterOutlet, SearchBarComponent],
+  imports: [
+    RouterOutlet,
+    DemoBannerComponent,
+    SiteHeaderComponent,
+    SiteFooterComponent,
+    CookieBannerComponent,
+  ],
   template: `
-    @if ((bootstrap.hasValue() ? bootstrap.value() : undefined)?.demo_mode) {
-      <div
-        role="status"
-        class="bg-amber-950 px-4 py-2 text-center text-sm font-medium text-amber-100"
-      >
-        Mode Démonstration Kopang — Boutique fictive (aucun débit réel, aucun e-mail externe envoyé).
-      </div>
+    <a class="kp-skip" href="#contenu">Aller au contenu</a>
+    @if (store.demoMode()) {
+      <kp-demo-banner />
     }
-
-    <header class="border-b border-stone-200 bg-white">
-      <div class="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-4 px-4 py-4">
-        <a routerLink="/" class="text-xl font-bold tracking-tight text-stone-900">
-          {{ (bootstrap.hasValue() ? bootstrap.value() : undefined)?.store_name ?? 'Kopang' }}
-        </a>
-
-        <gelyan-search-bar class="order-3 w-full md:order-2 md:w-80" />
-
-        <nav
-          aria-label="Navigation principale"
-          class="order-2 flex items-center gap-6 text-sm font-medium md:order-3"
-        >
-          <a routerLink="/" class="text-stone-700 hover:text-stone-950">Catalogue</a>
-          <a
-            routerLink="/cart"
-            class="inline-flex items-center gap-2 rounded-lg bg-stone-900 px-3.5 py-2 text-white hover:bg-stone-800"
-          >
-            <span>Panier</span>
-            @if (cartState.itemCount() > 0) {
-              <span
-                class="rounded-full bg-white px-2 py-0.5 text-xs font-semibold text-stone-900"
-              >
-                {{ cartState.itemCount() }}
-              </span>
-            }
-          </a>
-        </nav>
-      </div>
-    </header>
-
-    <main class="mx-auto max-w-5xl px-4 py-8">
+    <kp-site-header [mode]="checkoutChrome() ? 'checkout' : 'full'" />
+    <main id="contenu" tabindex="-1" class="kp-container pt-4 pb-12 lg:pt-6 outline-none">
       <router-outlet />
     </main>
-
-    <footer class="mt-16 border-t border-stone-200 bg-white">
-      <div class="mx-auto max-w-5xl px-4 py-6 text-xs text-stone-600">
-        <p class="font-medium text-stone-800">
-          {{ (bootstrap.hasValue() ? bootstrap.value() : undefined)?.legal_entity_name ?? 'Kopang' }}
-        </p>
-        <p class="mt-1">
-          Garantie légale de conformité de 2 ans (art. L217-3 et suivants du Code de la consommation)
-          et garantie des vices cachés (art. 1641 du Code civil). Droit de rétractation de 14 jours.
-        </p>
-      </div>
-    </footer>
+    <kp-site-footer [compact]="checkoutChrome()" />
+    <kp-cookie-banner />
   `,
 })
 export class AppComponent {
-  protected readonly bootstrap = getStorefrontBootstrapResource();
-  protected readonly cartState = inject(CartStateService);
+  protected readonly store = inject(StoreContextService);
+  private readonly cartState = inject(CartStateService);
+  private readonly router = inject(Router);
+
+  /** Checkout gets the reduced header « logo + Paiement sécurisé » (README §6). */
+  protected readonly checkoutChrome = toSignal(
+    this.router.events.pipe(
+      filter((event): event is NavigationEnd => event instanceof NavigationEnd),
+      map((event) => event.urlAfterRedirects.startsWith('/checkout')),
+    ),
+    { initialValue: this.router.url.startsWith('/checkout') },
+  );
+
+  constructor() {
+    // API unreachable during SSR: answer 503 so server.ts serves the static maintenance page
+    // (README §6 « 503 ») instead of caching a broken catalog page.
+    const responseInit = inject(RESPONSE_INIT, { optional: true });
+    if (isPlatformServer(inject(PLATFORM_ID)) && responseInit) {
+      effect(() => {
+        if (this.store.bootstrap.error()) {
+          responseInit.status = 503;
+        }
+      });
+    }
+    // Header cart badge: the cart is private data, loaded in the browser after the first paint only
+    // (never during SSR, so cached catalog HTML stays identical for every visitor).
+    afterNextRender(() => {
+      if (readStoredCartToken() && !this.cartState.cart()) {
+        void this.cartState.loadCart().catch(() => undefined);
+      }
+    });
+  }
 }

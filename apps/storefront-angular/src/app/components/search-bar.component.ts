@@ -1,122 +1,107 @@
-import { Component, DestroyRef, inject, signal } from '@angular/core';
+import { Component, DestroyRef, computed, inject, input, signal } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import { GelyanAPIService, type StorefrontSearchHitDto } from '@gelyan/sdk-angular';
 import { firstValueFrom } from 'rxjs';
 
+import { IconComponent } from '../ui/icon.component';
+
+const MIN_CHARS = 2;
+const DEBOUNCE_MS = 200;
+
+/**
+ * Instant search (README §5 « Header + instant search »): ARIA 1.2 combobox, suggestions after
+ * 2 characters with a 200 ms debounce, always through `GET /api/store/v1/search` (never Meilisearch
+ * from the browser), result count announced in `role="status"`, Esc closes then clears.
+ */
 @Component({
   selector: 'gelyan-search-bar',
-  imports: [RouterLink],
+  imports: [RouterLink, IconComponent],
   template: `
-    <div class="relative w-full max-w-md">
-      <form role="search" (submit)="onSubmit($event)" class="relative flex items-center">
-        <label for="storefront-search-input" class="sr-only">Rechercher un produit</label>
+    <form role="search" class="relative" (submit)="onSubmit($event)">
+      <label [for]="inputId()" class="kp-sr">Rechercher un produit</label>
+      <div class="kp-input">
+        <kp-icon name="search" />
         <input
-          id="storefront-search-input"
-          type="text"
+          [id]="inputId()"
+          type="search"
           inputmode="search"
           enterkeyhint="search"
           autocomplete="off"
-          placeholder="Rechercher un produit, SKU…"
+          placeholder="Rechercher"
           [value]="query()"
           (input)="onInput($event)"
           (focus)="onFocus()"
           (keydown)="onKeydown($event)"
           role="combobox"
           aria-autocomplete="list"
-          [attr.aria-expanded]="isOpen() && hits().length > 0"
-          [attr.aria-controls]="isOpen() && hits().length > 0 ? 'storefront-search-results' : null"
-          [attr.aria-activedescendant]="
-            activeIndex() >= 0 ? 'search-hit-' + activeIndex() : null
-          "
-          class="w-full rounded-lg border border-stone-300 bg-white py-2 pr-9 pl-3 text-sm text-stone-900 placeholder:text-stone-500 focus:border-stone-900 focus:outline-2 focus:outline-offset-1 focus:outline-stone-900"
+          [attr.aria-expanded]="listVisible()"
+          [attr.aria-controls]="listVisible() ? listId() : null"
+          [attr.aria-activedescendant]="activeIndex() >= 0 ? optionId(activeIndex()) : null"
         />
         @if (query().length > 0) {
           <button
             type="button"
-            (click)="clear()"
+            class="kp-btn kp-btn--ghost kp-btn--icon"
+            style="min-height: 40px; width: 40px"
             aria-label="Effacer la recherche"
-            class="absolute right-2 rounded px-1.5 py-0.5 text-xs font-medium text-stone-600 hover:bg-stone-100 hover:text-stone-900"
+            (click)="clear()"
           >
-            ✕
+            <kp-icon name="cross" size="sm" />
           </button>
         }
-      </form>
+      </div>
+      <p class="kp-sr" role="status">{{ statusText() }}</p>
 
       @if (isOpen()) {
         <div
-          class="absolute right-0 left-0 z-30 mt-1.5 max-h-96 overflow-y-auto rounded-xl border border-stone-200 bg-white shadow-lg"
+          class="kp-listbox absolute right-0 left-0 z-[var(--z-overlay)] mt-1 max-h-96 overflow-y-auto"
         >
           @if (loading()) {
-            <p role="status" class="px-4 py-3 text-sm text-stone-600">Recherche en cours…</p>
+            <p class="kp-option kp-muted">Recherche en cours…</p>
           } @else if (errorMsg()) {
-            <p role="alert" class="px-4 py-3 text-sm text-red-700">{{ errorMsg() }}</p>
+            <p class="kp-error px-3.5 py-2.5">{{ errorMsg() }}</p>
           } @else if (hits().length === 0) {
-            <p role="status" class="px-4 py-3 text-sm text-stone-600">
-              Aucun produit trouvé pour « {{ query().trim() }} ».
-            </p>
+            <p class="kp-option kp-muted">Aucun produit pour « {{ query().trim() }} ».</p>
           } @else {
-            <ul
-              id="storefront-search-results"
-              role="listbox"
-              aria-label="Résultats de recherche"
-              class="divide-y divide-stone-100"
-            >
+            <ul [id]="listId()" role="listbox" aria-label="Suggestions de produits">
               @for (hit of hits(); track hit.product_id; let idx = $index) {
                 <li role="none">
                   <a
-                    [id]="'search-hit-' + idx"
+                    [id]="optionId(idx)"
                     role="option"
+                    class="kp-option no-underline"
+                    [class.is-active]="activeIndex() === idx"
                     [attr.aria-selected]="activeIndex() === idx"
                     [routerLink]="['/p', hit.path]"
                     (click)="close()"
-                    class="flex items-center justify-between gap-3 px-4 py-3 text-left text-sm transition-colors hover:bg-stone-50"
-                    [class.bg-stone-100]="activeIndex() === idx"
                   >
-                    <div class="flex min-w-0 items-center gap-3">
-                      @if (hit.image_url) {
-                        <img
-                          [src]="hit.image_url"
-                          [alt]="hit.name"
-                          class="h-10 w-10 shrink-0 rounded border border-stone-200 object-cover"
-                        />
+                    <span class="min-w-0 truncate">
+                      @for (part of highlight(hit.name); track $index) {
+                        @if (part.match) {
+                          <strong class="kp-strong">{{ part.text }}</strong>
+                        } @else {
+                          {{ part.text }}
+                        }
                       }
-                      <div class="min-w-0">
-                        <p class="truncate font-medium text-stone-950">{{ hit.name }}</p>
-                        <p class="truncate text-xs text-stone-600">
-                          {{ hit.sku }}
-                          @if (hit.category_names.length > 0) {
-                            · {{ hit.category_names.join(', ') }}
-                          }
-                        </p>
-                      </div>
-                    </div>
-                    <div class="shrink-0 text-right">
-                      <p class="font-semibold text-stone-950">
-                        {{ hit.price_display }}
-                      </p>
-                      <p class="text-xs text-stone-600">
-                        {{ hit.in_stock ? 'En stock' : 'Rupture' }}
-                      </p>
-                    </div>
+                    </span>
+                    <span class="price shrink-0 kp-sm">{{ hit.price_display }}</span>
                   </a>
                 </li>
               }
             </ul>
-            @if (estimatedTotal() > hits().length) {
-              <p class="border-t border-stone-100 px-4 py-2 text-xs text-stone-600">
-                {{ hits().length }} résultats affichés sur {{ estimatedTotal() }}
-              </p>
-            }
           }
         </div>
       }
-    </div>
+    </form>
   `,
 })
 export class SearchBarComponent {
   private readonly api = inject(GelyanAPIService);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
+
+  /** Unique per instance (desktop + mobile headers render one each). */
+  readonly inputId = input('storefront-search-input');
 
   protected readonly query = signal('');
   protected readonly hits = signal<readonly StorefrontSearchHitDto[]>([]);
@@ -126,73 +111,95 @@ export class SearchBarComponent {
   protected readonly isOpen = signal(false);
   protected readonly activeIndex = signal(-1);
 
+  protected readonly listId = computed(() => `${this.inputId()}-results`);
+  protected readonly listVisible = computed(() => this.isOpen() && this.hits().length > 0);
+  protected readonly statusText = computed(() => {
+    if (!this.isOpen() || this.loading() || this.errorMsg()) {
+      return '';
+    }
+    const count = this.hits().length;
+    if (count === 0) {
+      return 'Aucun produit trouvé.';
+    }
+    return count === 1 ? '1 produit suggéré.' : `${count} produits suggérés.`;
+  });
+
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private requestSeq = 0;
 
   constructor() {
-    this.destroyRef.onDestroy(() => {
-      if (this.debounceTimer !== null) {
-        clearTimeout(this.debounceTimer);
-      }
-    });
+    this.destroyRef.onDestroy(() => this.cancelTimer());
+  }
+
+  protected optionId(index: number): string {
+    return `${this.inputId()}-hit-${index}`;
+  }
+
+  /** Split a name around the (case/accent-insensitive) query for bold matches. */
+  protected highlight(name: string): { text: string; match: boolean }[] {
+    const term = this.query().trim();
+    if (term.length < MIN_CHARS) {
+      return [{ text: name, match: false }];
+    }
+    const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+    const index = fold(name).indexOf(fold(term));
+    if (index < 0) {
+      return [{ text: name, match: false }];
+    }
+    return [
+      { text: name.slice(0, index), match: false },
+      { text: name.slice(index, index + term.length), match: true },
+      { text: name.slice(index + term.length), match: false },
+    ].filter((part) => part.text.length > 0);
   }
 
   protected onInput(event: Event): void {
     const val = (event.target as HTMLInputElement).value;
     this.query.set(val);
     this.activeIndex.set(-1);
-
-    if (this.debounceTimer !== null) {
-      clearTimeout(this.debounceTimer);
-    }
+    this.cancelTimer();
 
     const trimmed = val.trim();
-    if (trimmed.length === 0) {
+    if (trimmed.length < MIN_CHARS) {
       this.hits.set([]);
       this.estimatedTotal.set(0);
       this.errorMsg.set(null);
       this.isOpen.set(false);
       return;
     }
-
     this.isOpen.set(true);
-    this.debounceTimer = setTimeout(() => {
-      void this.executeSearch(trimmed);
-    }, 180);
+    this.debounceTimer = setTimeout(() => void this.executeSearch(trimmed), DEBOUNCE_MS);
   }
 
   protected onFocus(): void {
-    if (this.query().trim().length > 0) {
+    if (this.query().trim().length >= MIN_CHARS) {
       this.isOpen.set(true);
     }
   }
 
   protected onKeydown(event: KeyboardEvent): void {
-    if (!this.isOpen()) {
-      return;
-    }
     const list = this.hits();
     if (event.key === 'Escape') {
       event.preventDefault();
-      this.close();
-    } else if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      if (list.length > 0) {
-        this.activeIndex.set((this.activeIndex() + 1) % list.length);
+      if (this.isOpen()) {
+        this.close();
+      } else {
+        this.clear();
       }
+      return;
+    }
+    if (!this.isOpen() || list.length === 0) {
+      return;
+    }
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      this.activeIndex.set((this.activeIndex() + 1) % list.length);
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
-      if (list.length > 0) {
-        const next = this.activeIndex() <= 0 ? list.length - 1 : this.activeIndex() - 1;
-        this.activeIndex.set(next);
-      }
+      this.activeIndex.set(this.activeIndex() <= 0 ? list.length - 1 : this.activeIndex() - 1);
     } else if (event.key === 'Enter' && this.activeIndex() >= 0) {
       event.preventDefault();
-      const hit = list[this.activeIndex()];
-      if (hit) {
-        this.close();
-        void this.router.navigate(['/p', hit.path]);
-      }
+      this.goTo(list[this.activeIndex()]);
     }
   }
 
@@ -202,17 +209,19 @@ export class SearchBarComponent {
     if (trimmed.length === 0) {
       return;
     }
-    const list = this.hits();
-    if (this.activeIndex() >= 0 && list[this.activeIndex()]) {
-      this.close();
-      void this.router.navigate(['/p', list[this.activeIndex()]!.path]);
+    const active = this.hits()[this.activeIndex()];
+    if (active) {
+      this.goTo(active);
       return;
     }
+    // P0 has no results page yet (faceted search arrives in P1.4): show the suggestions.
+    this.cancelTimer();
     this.isOpen.set(true);
     void this.executeSearch(trimmed);
   }
 
   protected clear(): void {
+    this.cancelTimer();
     this.query.set('');
     this.hits.set([]);
     this.estimatedTotal.set(0);
@@ -224,6 +233,21 @@ export class SearchBarComponent {
   protected close(): void {
     this.isOpen.set(false);
     this.activeIndex.set(-1);
+  }
+
+  private goTo(hit: StorefrontSearchHitDto | undefined): void {
+    if (!hit) {
+      return;
+    }
+    this.close();
+    void this.router.navigate(['/p', hit.path]);
+  }
+
+  private cancelTimer(): void {
+    if (this.debounceTimer !== null) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
   }
 
   private async executeSearch(term: string): Promise<void> {
@@ -242,7 +266,7 @@ export class SearchBarComponent {
         return;
       }
       this.hits.set([]);
-      this.errorMsg.set('Recherche temporairement indisponible.');
+      this.errorMsg.set('Recherche momentanément indisponible.');
     } finally {
       if (seq === this.requestSeq) {
         this.loading.set(false);
