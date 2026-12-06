@@ -11,13 +11,21 @@ const DEBOUNCE_MS = 200;
 /**
  * Instant search (README §5 « Header + instant search »): ARIA 1.2 combobox, suggestions after
  * 2 characters with a 200 ms debounce, always through `GET /api/store/v1/search` (never Meilisearch
- * from the browser), result count announced in `role="status"`, Esc closes then clears.
+ * from the browser), result count announced in `role="status"`. Options stay out of the Tab order
+ * (`tabindex="-1"`, `aria-activedescendant` drives them); the popup closes when the focus leaves the
+ * form or on a click outside it, and Esc (anywhere in the form) closes, then clears.
  */
 @Component({
   selector: 'gelyan-search-bar',
   imports: [RouterLink, IconComponent],
   template: `
-    <form role="search" class="relative" (submit)="onSubmit($event)">
+    <form
+      role="search"
+      class="relative"
+      (submit)="onSubmit($event)"
+      (focusout)="onFocusOut($event)"
+      (keydown.escape)="onEscape($event)"
+    >
       <label [for]="inputId()" class="kp-sr">Rechercher un produit</label>
       <div class="kp-input">
         <kp-icon name="search" />
@@ -69,6 +77,7 @@ const DEBOUNCE_MS = 200;
                   <a
                     [id]="optionId(idx)"
                     role="option"
+                    tabindex="-1"
                     class="kp-option no-underline"
                     [class.is-active]="activeIndex() === idx"
                     [attr.aria-selected]="activeIndex() === idx"
@@ -177,17 +186,31 @@ export class SearchBarComponent {
     }
   }
 
+  /** Esc: close the popup (keeping the query), a second Esc clears the field. */
+  protected onEscape(event: Event): void {
+    if (!this.isOpen() && this.query().length === 0) {
+      return; // nothing to do: let an enclosing widget (mobile menu) handle Esc
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (this.isOpen()) {
+      this.close();
+    } else {
+      this.clear();
+    }
+  }
+
+  /** Focus left the search form (Tab away, click elsewhere): close the suggestions. */
+  protected onFocusOut(event: FocusEvent): void {
+    const form = event.currentTarget as HTMLElement;
+    const next = event.relatedTarget as Node | null;
+    if (!next || !form.contains(next)) {
+      this.close();
+    }
+  }
+
   protected onKeydown(event: KeyboardEvent): void {
     const list = this.hits();
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      if (this.isOpen()) {
-        this.close();
-      } else {
-        this.clear();
-      }
-      return;
-    }
     if (!this.isOpen() || list.length === 0) {
       return;
     }

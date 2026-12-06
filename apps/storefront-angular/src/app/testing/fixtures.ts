@@ -20,6 +20,7 @@ export function bootstrapFixture(overrides: Partial<StorefrontBootstrapDto> = {}
     store_code: 'default_fr',
     store_name: 'Boutique France',
     locale: 'fr-FR',
+    base_url: 'https://boutique.example.test',
     channel_id: 'ch1',
     channel_code: 'default',
     currency_code: 'EUR',
@@ -31,6 +32,11 @@ export function bootstrapFixture(overrides: Partial<StorefrontBootstrapDto> = {}
     is_vat_exempt: false,
     vat_exemption_mention: null,
     demo_mode: true,
+    payment_methods: [
+      { code: 'bank_transfer', title: 'Virement bancaire' },
+      { code: 'stripe', title: 'Carte bancaire' },
+    ],
+    terms_version: 'demo-v1.0-fr',
     featured_products: [],
     countries: [
       { code: 'FR', name_fr: 'France', name_en: 'France', is_eu_vat_territory: true },
@@ -58,6 +64,10 @@ export function productFixture(overrides: Partial<StorefrontProductDetailDto> = 
     name: 'Hoodie Essentiel Kopang — Noir',
     slug: 'hoodie-essentiel-kopang-noir',
     path: 'hoodie-essentiel-kopang-noir',
+    breadcrumbs: [
+      { name: 'Vêtements', path: 'vetements' },
+      { name: 'Sweats', path: 'vetements/sweats' },
+    ],
     short_description: 'Coton biologique épais.',
     description: 'Molleton 100 % coton biologique.',
     price: { amount: '89.90', currency: 'EUR' },

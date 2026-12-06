@@ -2,10 +2,15 @@ import { DOCUMENT } from '@angular/common';
 import { Service, inject } from '@angular/core';
 import { Meta, Title } from '@angular/platform-browser';
 
+import { StoreContextService } from './store-context.service';
+
 export interface PageMeta {
   title: string;
   description?: string | null;
-  /** Root-relative canonical path (`/p/...`, `/c/...`); omitted for non-indexable pages. */
+  /**
+   * Root-relative canonical path (`/p/...`, `/c/...`), made absolute with the store's public origin
+   * (`/bootstrap` `base_url`); omitted for non-indexable pages.
+   */
   canonicalPath?: string | null;
   /** `noindex` for cart, checkout, confirmation and error pages. */
   noindex?: boolean;
@@ -32,6 +37,12 @@ export class SeoService {
   private readonly document = inject(DOCUMENT);
   private readonly title = inject(Title);
   private readonly meta = inject(Meta);
+  private readonly store = inject(StoreContextService);
+
+  /** Absolute URL of a root-relative path on the store's public origin (never the request host). */
+  absoluteUrl(path: string): string {
+    return `${this.store.baseUrl()}${path}`;
+  }
 
   setPage(page: PageMeta): void {
     // Merchant meta titles often already carry the brand: never suffix it twice.
@@ -79,6 +90,6 @@ export class SeoService {
       link.rel = 'canonical';
       head.appendChild(link);
     }
-    link.setAttribute('href', path);
+    link.setAttribute('href', this.absoluteUrl(path));
   }
 }

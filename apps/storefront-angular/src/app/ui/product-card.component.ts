@@ -1,8 +1,9 @@
-import { Component, computed, input } from '@angular/core';
+import { Component, computed, inject, input } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import type { OmnibusReferenceDto } from '@gelyan/sdk-angular';
 
 import { discountLabel } from '../core/format';
+import { StoreContextService } from '../core/store-context.service';
 import { StockBadgeComponent } from './badges.component';
 import { PriceBlockComponent } from './price-block.component';
 
@@ -21,7 +22,9 @@ export interface ProductCardData {
 
 /**
  * Product card (README §5): one tab stop (the title link's stretched `::after` makes the whole
- * card clickable), 4:5 image with explicit size, concrete placeholder when the image is missing.
+ * card clickable), 4:5 image with explicit size (decorative `alt=""`: the title link already names
+ * the product), concrete placeholder when the image is missing. « TTC » / « HT » after the price,
+ * nothing under Art. 293 B (no VAT is charged; the footer carries the statutory mention).
  */
 @Component({
   selector: 'kp-product-card',
@@ -32,7 +35,7 @@ export interface ProductCardData {
       @if (product().image_url) {
         <img
           [src]="product().image_url"
-          [alt]="product().name"
+          alt=""
           width="1200"
           height="1500"
           loading="lazy"
@@ -56,7 +59,7 @@ export interface ProductCardData {
         [priceDisplay]="product().price_display"
         [omnibus]="product().omnibus"
         [unitPriceDisplay]="product().unit_price_display"
-        [taxLine]="product().tax_included === false ? 'HT' : 'TTC'"
+        [taxLine]="taxLine()"
       />
       <kp-stock-badge [inStock]="product().in_stock" />
     </div>
@@ -64,6 +67,13 @@ export interface ProductCardData {
 })
 export class ProductCardComponent {
   readonly product = input.required<ProductCardData>();
+  private readonly store = inject(StoreContextService);
+  protected readonly taxLine = computed(() => {
+    if (this.store.vatExemptionMention()) {
+      return '';
+    }
+    return this.product().tax_included === false ? 'HT' : 'TTC';
+  });
   protected readonly badge = computed(() =>
     this.product().omnibus?.show_discount_badge
       ? discountLabel(this.product().omnibus?.discount_percent)

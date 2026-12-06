@@ -1,8 +1,8 @@
-import { Component, computed, inject, input, signal } from '@angular/core';
+import { Component, ElementRef, afterNextRender, computed, inject, input, signal, viewChild } from '@angular/core';
 import { RouterLink } from '@angular/router';
 
 import { CartStateService, type OrderSnapshot } from '../core/cart-state.service';
-import { EXTERNAL_REDIRECT } from '../core/external-redirect';
+import { EXTERNAL_REDIRECT, isSafeRedirect } from '../core/external-redirect';
 import { formatDateTimeFr } from '../core/format';
 import { problemMessage, problemOf } from '../core/problem';
 import { AlertComponent } from '../ui/alert.component';
@@ -10,23 +10,28 @@ import { ButtonComponent } from '../ui/button.component';
 import { IconComponent } from '../ui/icon.component';
 import { OrderSummaryComponent } from './order-summary.component';
 
-/** Only follow PSP redirects over http(s) (never `javascript:` / `data:`). */
-export function isSafeRedirect(url: string | null | undefined): url is string {
-  return !!url && /^https?:\/\//i.test(url);
-}
+export { isSafeRedirect } from '../core/external-redirect';
 
 /**
- * Stripe payment retry (spec checkout §6.3/§6.4): shown on the Stripe cancel return
- * (`/checkout?retry_order={id}&payment=stripe_canceled`) and after `503 payment_initiation_failed`.
- * The order stays `pending` with its stock reserved until `expires_at`; a retry calls
- * `POST /orders/{id}/payment-attempts` with the guest tracking token and follows `redirect_url`.
+ * Why the retry screen is shown:
+ * - `canceled`: Stripe cancel return (`/checkout?retry_order={id}&payment=stripe_canceled`);
+ * - `initiation_failed`: `503 payment_initiation_failed` at place-order, or no usable `redirect_url`;
+ * - `interrupted`: back on `/checkout` (browser « Précédent » from Stripe) while this tab's Stripe
+ *   order is still pending — the cart token is spent, so the order must be paid, not re-placed.
+ */
+export type RetryReason = 'canceled' | 'initiation_failed' | 'interrupted';
+
+/**
+ * Stripe payment retry (spec checkout §6.3/§6.4). The order stays `pending` with its stock reserved
+ * until `expires_at`; a retry calls `POST /orders/{id}/payment-attempts` with the guest tracking
+ * token (from this tab's snapshot only, never from the URL) and follows `redirect_url`.
  */
 @Component({
   selector: 'kp-stripe-retry',
   imports: [RouterLink, AlertComponent, ButtonComponent, IconComponent, OrderSummaryComponent],
   template: `
     <div class="kp-stack gap-1.5 border-b-2 border-border-strong pb-4">
-      <h1 class="kp-h1">Paiement non finalisé</h1>
+      <h1 #heading class="kp-h1 outline-none" tabindex="-1">Paiement non finalisé</h1>
     </div>
     @if (order(); as order) {
       <div class="kp-cols kp-cols--84 kp-cols--g64 items-start pt-6">
@@ -69,23 +74,33 @@ export function isSafeRedirect(url: string | null | undefined): url is string {
 })
 export class StripeRetryComponent {
   readonly order = input<OrderSnapshot | null | undefined>(null);
-  /** `canceled` (Stripe cancel return) or `initiation_failed` (503 at place-order). */
-  readonly reason = input<'canceled' | 'initiation_failed'>('canceled');
+  readonly reason = input<RetryReason>('canceled');
 
   private readonly cartState = inject(CartStateService);
   private readonly redirect = inject(EXTERNAL_REDIRECT);
+  private readonly heading = viewChild<ElementRef<HTMLElement>>('heading');
 
   protected readonly busy = signal(false);
   protected readonly errorMsg = signal<string | null>(null);
   /** Errors after which another attempt cannot succeed (no retry button any more). */
   protected readonly terminal = signal(false);
 
-  protected readonly headline = computed(() =>
-    this.reason() === 'canceled'
-      ? 'Le paiement par carte a été interrompu'
-      : 'Le paiement par carte n’a pas pu être lancé',
-  );
+  protected readonly headline = computed(() => {
+    switch (this.reason()) {
+      case 'canceled':
+        return 'Le paiement par carte a été interrompu';
+      case 'interrupted':
+        return 'Le paiement par carte n’a pas été finalisé';
+      default:
+        return 'Le paiement par carte n’a pas pu être lancé';
+    }
+  });
   protected readonly expiry = computed(() => formatDateTimeFr(this.order()?.expiresAt));
+
+  constructor() {
+    // Announce the outcome: focus the page title (same pattern as the confirmation page).
+    afterNextRender(() => this.heading()?.nativeElement.focus());
+  }
 
   protected async retry(order: OrderSnapshot): Promise<void> {
     if (this.busy()) {

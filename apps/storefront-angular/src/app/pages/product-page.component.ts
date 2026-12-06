@@ -1,5 +1,4 @@
 import { CdkAccordionModule } from '@angular/cdk/accordion';
-import { DOCUMENT } from '@angular/common';
 import { Component, DestroyRef, computed, effect, inject, input, signal } from '@angular/core';
 import { Router } from '@angular/router';
 import {
@@ -157,7 +156,7 @@ export function tierRows(product: StorefrontProductDetailDto): TierRow[] {
                   [class.border-r-2]="!last"
                   [class.border-border-strong]="!last"
                   [attr.aria-label]="'Photo ' + (i + 1) + ' sur ' + gallery().length"
-                  [attr.aria-current]="activeIndex() === i ? 'true' : null"
+                  [attr.aria-pressed]="activeIndex() === i"
                   (click)="activeIndex.set(i)"
                 >
                   <img [src]="media.url" alt="" width="240" height="300" loading="lazy" />
@@ -371,7 +370,6 @@ export class ProductPageComponent {
   private readonly router = inject(Router);
   private readonly seo = inject(SeoService);
   private readonly store = inject(StoreContextService);
-  private readonly document = inject(DOCUMENT);
 
   protected readonly resolveParams = computed(() => ({ path: this.path() }));
   protected readonly resolved = resolveStorefrontPathResource(this.resolveParams);
@@ -433,10 +431,12 @@ export class ProductPageComponent {
     localized(this.product()?.gpsr_safety_warnings_i18n),
   );
 
+  /** Accueil / primary category trail (root first) / product (maquette « Produit »). */
   protected readonly crumbs = computed<Crumb[]>(() => {
     const product = this.product();
     return [
       { label: 'Accueil', url: '/' },
+      ...(product?.breadcrumbs ?? []).map((crumb) => ({ label: crumb.name, url: `/c/${crumb.path}` })),
       { label: product?.name ?? '', url: product ? `/p/${product.path}` : null },
     ];
   });
@@ -455,7 +455,7 @@ export class ProductPageComponent {
         canonicalPath: canonical,
       });
       this.seo.setJsonLd('product', this.productJsonLd(product, canonical));
-      this.seo.setJsonLd('breadcrumb', breadcrumbJsonLd(this.crumbs(), this.origin()));
+      this.seo.setJsonLd('breadcrumb', breadcrumbJsonLd(this.crumbs(), this.store.baseUrl()));
     });
     inject(DestroyRef).onDestroy(() => {
       this.seo.setJsonLd('product', null);
@@ -483,15 +483,14 @@ export class ProductPageComponent {
     }
   }
 
-  private origin(): string {
-    return this.document.location?.origin ?? '';
-  }
-
-  /** schema.org `Product` + `Offer`: machine amount (`price.amount`), never the display string. */
+  /**
+   * schema.org `Product` + `Offer`: machine amount (`price.amount`), never the display string. URLs
+   * use the store's public origin (`/bootstrap` `base_url`), never the SSR request host: this HTML
+   * is cached publicly. No `brand`: the GPSR manufacturer is not necessarily the brand.
+   */
   private productJsonLd(product: StorefrontProductDetailDto, canonical: string): object {
-    const origin = this.origin();
+    const origin = this.store.baseUrl();
     const images = this.gallery().map((m) => (m.url.startsWith('http') ? m.url : `${origin}${m.url}`));
-    const brand = this.manufacturer()?.name;
     return {
       '@context': 'https://schema.org',
       '@type': 'Product',
@@ -501,12 +500,17 @@ export class ProductPageComponent {
         ? { description: product.short_description || product.description }
         : {}),
       ...(images.length > 0 ? { image: images } : {}),
-      ...(brand ? { brand: { '@type': 'Brand', name: brand } } : {}),
       offers: {
         '@type': 'Offer',
         url: `${origin}${canonical}`,
         price: product.price.amount,
         priceCurrency: product.price.currency,
+        priceSpecification: {
+          '@type': 'UnitPriceSpecification',
+          price: product.price.amount,
+          priceCurrency: product.price.currency,
+          valueAddedTaxIncluded: product.tax_included,
+        },
         availability: product.in_stock
           ? 'https://schema.org/InStock'
           : 'https://schema.org/OutOfStock',

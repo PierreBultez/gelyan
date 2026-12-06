@@ -17,7 +17,8 @@ import { problemOf, problemString } from './problem';
 
 const LAST_ORDER_STORAGE_KEY = 'gelyan_last_order_confirmation';
 
-export type PaymentMethodCode = 'bank_transfer' | 'stripe';
+/** Payment module code (`bank_transfer`, `stripe`, …) as listed by `/bootstrap` `payment_methods`. */
+export type PaymentMethodCode = string;
 
 /**
  * What the shopper needs to see after placing an order (confirmation page, Stripe return, Stripe
@@ -48,7 +49,16 @@ export interface OrderSnapshot {
   taxDisplay: string | null;
   taxRatesLabel: string | null;
   vatExemptionMention: string | null;
+  /** Title of the payment module (`/bootstrap` `payment_methods[].title`). */
+  paymentTitle?: string | null;
+  /** Billing line when it differs from the delivery address (`null` = same address). */
+  billingAddressLine?: string | null;
+  /** Set on the Stripe success return: the webhook settles the payment, no retry is offered. */
+  paymentReturned?: boolean;
 }
+
+/** Order snapshots are dropped 14 days after placement (bank transfer deadline + margin). */
+export const SNAPSHOT_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 
 /** Shopper-entered details that the snapshot keeps for the confirmation summary. */
 export interface OrderSnapshotContext {
@@ -58,6 +68,8 @@ export interface OrderSnapshotContext {
   shippingAddressLine: string;
   companyName: string | null;
   shippingLabel: string | null;
+  paymentTitle?: string | null;
+  billingAddressLine?: string | null;
 }
 
 function browserSessionStorage(): Storage | null {
@@ -86,12 +98,38 @@ function readStoredSnapshot(): OrderSnapshot | null {
       typeof (parsed as OrderSnapshot).orderNumber === 'string' &&
       Array.isArray((parsed as OrderSnapshot).lines)
     ) {
-      return parsed as OrderSnapshot;
+      const snapshot = parsed as OrderSnapshot;
+      if (!isSnapshotFresh(snapshot, Date.now())) {
+        storage?.removeItem(LAST_ORDER_STORAGE_KEY);
+        return null;
+      }
+      return snapshot;
     }
   } catch {
     return null;
   }
   return null;
+}
+
+/** `false` once the snapshot is older than {@link SNAPSHOT_TTL_MS} (or has no valid date). */
+export function isSnapshotFresh(snapshot: Pick<OrderSnapshot, 'placedAt'>, now: number): boolean {
+  const placed = Date.parse(snapshot.placedAt);
+  return Number.isFinite(placed) && now - placed < SNAPSHOT_TTL_MS;
+}
+
+/**
+ * `true` for a Stripe order that can still be paid from this tab: not returned from Stripe as
+ * successful, still `pending`, not past its reservation deadline.
+ */
+export function isResumableStripeOrder(snapshot: OrderSnapshot | null, now: number): snapshot is OrderSnapshot {
+  if (!snapshot || snapshot.paymentMethod !== 'stripe' || snapshot.paymentReturned) {
+    return false;
+  }
+  if (snapshot.paymentStatus !== 'pending' || !snapshot.trackingToken) {
+    return false;
+  }
+  const expires = snapshot.expiresAt ? Date.parse(snapshot.expiresAt) : Number.NaN;
+  return !Number.isFinite(expires) || expires > now;
 }
 
 function writeStoredSnapshot(snapshot: OrderSnapshot): void {
@@ -120,12 +158,23 @@ export function taxRatesLabel(cart: CartDto): string | null {
   return rates.length === 1 ? `dont TVA ${rates[0]}` : `dont TVA (${rates.join(', ')})`;
 }
 
-/** Statutory VAT exemption mention (Art. 293 B on the cart, or a per-rate `E` mention). */
+/**
+ * Statutory VAT mention(s): Art. 293 B for an exempt seller, else every distinct per-rate mention of
+ * the breakdown (export / DOM, intra-EU reverse charge, exempt product class) — shown next to the
+ * « dont TVA » line, never instead of it.
+ */
 export function exemptionMention(cart: CartDto): string | null {
   if (cart.vat_exemption_mention) {
     return cart.vat_exemption_mention;
   }
-  return cart.tax_breakdown.find((entry) => entry.exemption_mention)?.exemption_mention ?? null;
+  const mentions = [
+    ...new Set(
+      cart.tax_breakdown
+        .map((entry) => entry.exemption_mention?.trim())
+        .filter((mention): mention is string => !!mention),
+    ),
+  ];
+  return mentions.length > 0 ? mentions.join(' · ') : null;
 }
 
 @Service()
@@ -135,17 +184,19 @@ export class CartStateService {
   private readonly isBrowser = isPlatformBrowser(this.platformId);
 
   private readonly cartSignal = signal<CartDto | null>(null);
-  private readonly loadingSignal = signal(false);
+  /** Pending cart requests (mutations, destination): `loading` stays true until all settle. */
+  private readonly pendingSignal = signal(0);
   private readonly ratesSignal = signal<readonly ShippingRateOptionDto[]>([]);
   private readonly ratesLoadingSignal = signal(false);
   private readonly lastOrderSignal = signal<OrderSnapshot | null>(
     this.isBrowser ? readStoredSnapshot() : null,
   );
-  private destinationSeq = 0;
+  /** Every cart-returning request gets a number; only the latest one may replace the cart. */
+  private cartSeq = 0;
   private ratesSeq = 0;
 
   readonly cart = this.cartSignal.asReadonly();
-  readonly loading = this.loadingSignal.asReadonly();
+  readonly loading = computed(() => this.pendingSignal() > 0);
   readonly shippingRates = this.ratesSignal.asReadonly();
   readonly shippingRatesLoading = this.ratesLoadingSignal.asReadonly();
   readonly lastOrder = this.lastOrderSignal.asReadonly();
@@ -177,27 +228,18 @@ export class CartStateService {
     return this.mutate(() => this.api.removeCartItem(itemId));
   }
 
-  /** `PATCH /cart/destination`; stale responses (older keystrokes) are discarded. */
+  /**
+   * `PATCH /cart/destination`. Returns `null` when a newer cart request was issued meanwhile
+   * (its response, not this stale one, sets the cart).
+   */
   async updateDestination(countryCode: string, postcode?: string): Promise<CartDto | null> {
-    const seq = ++this.destinationSeq;
-    this.loadingSignal.set(true);
-    try {
-      const trimmedPostcode = postcode?.trim();
-      const response = await firstValueFrom(
-        this.api.updateCartDestination({
-          country_code: countryCode.trim().toUpperCase(),
-          postcode: trimmedPostcode ? trimmedPostcode : undefined,
-        }),
-      );
-      if (seq !== this.destinationSeq) {
-        return null;
-      }
-      return this.applyCartResponse(response);
-    } finally {
-      if (seq === this.destinationSeq) {
-        this.loadingSignal.set(false);
-      }
-    }
+    const trimmedPostcode = postcode?.trim();
+    return this.request(() =>
+      this.api.updateCartDestination({
+        country_code: countryCode.trim().toUpperCase(),
+        postcode: trimmedPostcode ? trimmedPostcode : undefined,
+      }),
+    );
   }
 
   /** `GET /cart/shipping-rates` for the current destination and contents. */
@@ -231,7 +273,7 @@ export class CartStateService {
    */
   async placeOrder(payload: PlaceOrderRequestDto, context: OrderSnapshotContext): Promise<OrderSnapshot> {
     const cart = this.cartSignal();
-    this.loadingSignal.set(true);
+    this.pendingSignal.update((n) => n + 1);
     try {
       const response = await firstValueFrom(this.api.placeOrder(payload));
       const snapshot = this.buildSnapshot(cart, context, {
@@ -267,7 +309,7 @@ export class CartStateService {
       }
       throw err;
     } finally {
-      this.loadingSignal.set(false);
+      this.pendingSignal.update((n) => n - 1);
     }
   }
 
@@ -287,19 +329,35 @@ export class CartStateService {
       expiresAt: response.order_expires_at ?? snapshot.expiresAt,
       redirectUrl: response.redirect_url ?? null,
     };
-    this.lastOrderSignal.set(updated);
-    if (this.isBrowser) {
-      writeStoredSnapshot(updated);
-    }
+    this.storeSnapshot(updated);
     return response;
   }
 
-  private rememberOrder(snapshot: OrderSnapshot): void {
+  /**
+   * Stripe success return for this order: the webhook settles the payment, so the snapshot keeps
+   * the summary but drops the guest tracking token (no retry can be needed any more).
+   */
+  markPaymentReturned(orderNumber: string): void {
+    const current = this.lastOrderSignal();
+    if (!current || current.orderNumber !== orderNumber || current.paymentReturned) {
+      return;
+    }
+    this.storeSnapshot({ ...current, paymentReturned: true, trackingToken: '' });
+  }
+
+  private storeSnapshot(snapshot: OrderSnapshot): void {
     this.lastOrderSignal.set(snapshot);
+    if (this.isBrowser) {
+      writeStoredSnapshot(snapshot);
+    }
+  }
+
+  private rememberOrder(snapshot: OrderSnapshot): void {
+    this.storeSnapshot(snapshot);
+    this.cartSeq++; // any in-flight cart response is now stale
     this.cartSignal.set(null);
     this.ratesSignal.set([]);
     if (this.isBrowser) {
-      writeStoredSnapshot(snapshot);
       clearStoredCartToken();
     }
   }
@@ -327,6 +385,8 @@ export class CartStateService {
       customerEmail: context.customerEmail,
       shippingAddressLine: context.shippingAddressLine,
       companyName: context.companyName,
+      paymentTitle: context.paymentTitle ?? null,
+      billingAddressLine: context.billingAddressLine ?? null,
       lines: (cart?.items ?? [])
         .filter((item) => item.is_available)
         .map((item) => ({
@@ -343,21 +403,37 @@ export class CartStateService {
     };
   }
 
+  /** Cart mutation: resolves with the cart it returned (the latest response sets the state). */
   private async mutate(call: () => Observable<CartResponseDto>): Promise<CartDto> {
-    this.loadingSignal.set(true);
-    try {
-      const response = await firstValueFrom(call());
-      return this.applyCartResponse(response);
-    } finally {
-      this.loadingSignal.set(false);
-    }
+    let returned: CartDto | null = null;
+    await this.request(call, (cart) => (returned = cart));
+    return returned!;
   }
 
-  private applyCartResponse(response: CartResponseDto): CartDto {
-    if (this.isBrowser && typeof response.cart_token === 'string' && response.cart_token.length > 0) {
-      writeStoredCartToken(response.cart_token);
+  /**
+   * Run a cart-returning request. Responses can arrive out of order (a slow `PATCH /cart/shipping`
+   * after a newer destination change): only the most recently issued request may replace the cart,
+   * so the summary never shows totals the server has already superseded.
+   */
+  private async request(
+    call: () => Observable<CartResponseDto>,
+    onResponse?: (cart: CartDto) => void,
+  ): Promise<CartDto | null> {
+    const seq = ++this.cartSeq;
+    this.pendingSignal.update((n) => n + 1);
+    try {
+      const response = await firstValueFrom(call());
+      onResponse?.(response.cart);
+      if (seq !== this.cartSeq) {
+        return null;
+      }
+      if (this.isBrowser && typeof response.cart_token === 'string' && response.cart_token.length > 0) {
+        writeStoredCartToken(response.cart_token);
+      }
+      this.cartSignal.set(response.cart);
+      return response.cart;
+    } finally {
+      this.pendingSignal.update((n) => n - 1);
     }
-    this.cartSignal.set(response.cart);
-    return response.cart;
   }
 }

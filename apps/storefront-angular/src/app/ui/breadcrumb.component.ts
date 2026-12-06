@@ -7,7 +7,10 @@ export interface Crumb {
   url?: string | null;
 }
 
-/** `<nav aria-label="Fil d'Ariane"><ol>` — wraps, never truncated; current page `aria-current`. */
+/**
+ * `<nav aria-label="Fil d'Ariane"><ol>` — wraps, never truncated; current page `aria-current`. The
+ * « / » separators are CSS (`.kp-crumbs li + li::before`), so the list announces only real items.
+ */
 @Component({
   selector: 'kp-breadcrumb',
   imports: [RouterLink],
@@ -22,9 +25,6 @@ export interface Crumb {
               <span aria-current="page">{{ crumb.label }}</span>
             }
           </li>
-          @if (!last) {
-            <li aria-hidden="true">/</li>
-          }
         }
       </ol>
     </nav>
@@ -34,7 +34,7 @@ export class BreadcrumbComponent {
   readonly items = input.required<readonly Crumb[]>();
 }
 
-/** JSON-LD `BreadcrumbList` built from the same crumbs (absolute URLs from the page origin). */
+/** JSON-LD `BreadcrumbList` built from the same crumbs (absolute URLs on the store's public origin). */
 export function breadcrumbJsonLd(items: readonly Crumb[], origin: string): object {
   return {
     '@context': 'https://schema.org',

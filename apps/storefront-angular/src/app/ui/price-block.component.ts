@@ -48,7 +48,10 @@ import { SaleBadgeComponent } from './badges.component';
           <span class="kp-sr">Promotion {{ discountText() }}. </span>
         }
         <p class="kp-price" [class.kp-price--sale]="onSale()" data-testid="price">
-          {{ priceDisplay() }} <span class="kp-price__tax">{{ taxLine() }}</span>
+          {{ priceDisplay() }}
+          @if (taxLine()) {
+            <span class="kp-price__tax">{{ taxLine() }}</span>
+          }
         </p>
         @if (onSale() && omnibus()?.reference_price_display) {
           <p class="kp-price__ref" data-testid="omnibus-ref">

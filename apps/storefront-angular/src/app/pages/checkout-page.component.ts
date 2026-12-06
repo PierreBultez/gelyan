@@ -1,5 +1,5 @@
 import { DOCUMENT } from '@angular/common';
-import { Component, ElementRef, OnInit, computed, effect, inject, signal, viewChild } from '@angular/core';
+import { Component, DestroyRef, ElementRef, OnInit, computed, effect, inject, signal, viewChild } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import {
   FormField,
@@ -14,24 +14,25 @@ import {
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatSelectModule } from '@angular/material/select';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import type { ShippingRateOptionDto, StorefrontCountryDto } from '@gelyan/sdk-angular';
+import type { CartDto, ShippingRateOptionDto, StorefrontCountryDto } from '@gelyan/sdk-angular';
 
 import {
   CartStateService,
   type OrderSnapshot,
   type PaymentMethodCode,
   exemptionMention,
+  isResumableStripeOrder,
   taxRatesLabel,
 } from '../core/cart-state.service';
-import { EXTERNAL_REDIRECT } from '../core/external-redirect';
+import { EXTERNAL_REDIRECT, isSafeRedirect } from '../core/external-redirect';
 import { problemMessage, problemOf } from '../core/problem';
 import { SeoService } from '../core/seo.service';
 import { StoreContextService } from '../core/store-context.service';
 import { AlertComponent } from '../ui/alert.component';
 import { ButtonComponent } from '../ui/button.component';
 import { FieldComponent, describedBy } from '../ui/field.component';
-import { IconComponent } from '../ui/icon.component';
-import { StripeRetryComponent, isSafeRedirect } from './stripe-retry.component';
+import { IconComponent, type IconName } from '../ui/icon.component';
+import { type RetryReason, StripeRetryComponent } from './stripe-retry.component';
 
 const FALLBACK_COUNTRIES: readonly StorefrontCountryDto[] = [
   { code: 'FR', name_fr: 'France', name_en: 'France', is_eu_vat_territory: true },
@@ -42,8 +43,19 @@ const FALLBACK_COUNTRIES: readonly StorefrontCountryDto[] = [
 /** French postcodes (metropolitan, Monaco, DOM): exactly 5 digits. */
 const FIVE_DIGIT_POSTCODE_COUNTRIES = new Set(['FR', 'MC', 'GP', 'MQ', 'GF', 'RE', 'YT']);
 
-/** CGV version accepted by the shopper (stored in the order `contract_snapshot`). */
-export const TERMS_VERSION = 'v1.0-fr';
+/** Copy and icon of the known payment modules (others show their merchant title only). */
+const PAYMENT_COPY: Readonly<Record<string, { label: string; icon: IconName; hint: string }>> = {
+  stripe: {
+    label: 'Carte bancaire',
+    icon: 'card',
+    hint: 'Paiement sécurisé opéré par Stripe. Vous serez redirigé vers sa page de paiement.',
+  },
+  bank_transfer: {
+    label: 'Virement bancaire',
+    icon: 'bank',
+    hint: 'Nos coordonnées bancaires s’affichent après la commande. Expédition à réception du virement.',
+  },
+};
 
 export interface CheckoutFormModel {
   email: string;
@@ -55,6 +67,14 @@ export interface CheckoutFormModel {
   city: string;
   countryCode: string;
   phone: string;
+  billingSame: boolean;
+  billingFirstName: string;
+  billingLastName: string;
+  billingStreet1: string;
+  billingStreet2: string;
+  billingPostcode: string;
+  billingCity: string;
+  billingCountryCode: string;
   isCompany: boolean;
   companyName: string;
   siren: string;
@@ -82,11 +102,29 @@ export function rateKey(carrier: string | null | undefined, method: string | nul
   return carrier && method ? `${carrier}:${method}` : null;
 }
 
+/** « 12 rue des Fjords, 35000 Rennes, France » (plus name) for the order summary. */
+function addressLine(
+  name: string,
+  street1: string,
+  street2: string,
+  postcode: string,
+  city: string,
+  country: string,
+): string {
+  return `${name}, ${street1}${street2 ? `, ${street2}` : ''}, ${postcode} ${city}, ${country}`;
+}
+
 /**
- * Checkout (maquette « Checkout »): one page, 4 numbered fieldsets (Coordonnées, Adresse + B2B,
- * Livraison, Paiement), CGV checkbox right above the Art. L221-14 button « Commande avec obligation
- * de paiement ». Shipping is mandatory for physical goods (`422 shipping_method_required`), the
- * destination drives VAT and rates, `409 price_changed` refreshes the summary before a new attempt.
+ * Checkout (maquette « Checkout »): one page, 4 numbered fieldsets (Coordonnées, Adresse + billing
+ * address + B2B, Livraison, Paiement), CGV checkbox right above the Art. L221-14 button « Commande
+ * avec obligation de paiement ».
+ * - Shipping is mandatory exactly when the API says so (`requires_shipping`, `422
+ *   shipping_method_required`); the destination drives VAT and rates; `409 price_changed`
+ *   refreshes the summary and re-syncs the destination before a new attempt.
+ * - Payment methods and the accepted CGV version come from `/bootstrap`: without published CGV
+ *   (`terms_version = null`) the storefront takes no order.
+ * - A pending Stripe order of this tab (back from Stripe, failed initiation) is resumed through the
+ *   retry screen, never re-placed (the cart token is already spent).
  */
 @Component({
   selector: 'gelyan-checkout-page',
@@ -107,7 +145,7 @@ export function rateKey(carrier: string | null | undefined, method: string | nul
       <kp-stripe-retry [order]="retryOrder()" [reason]="retryReason()" />
     } @else {
       <div class="kp-stack gap-1.5 border-b-2 border-border-strong pb-4">
-        <a class="kp-link kp-sm self-start" routerLink="/cart">← Retour au panier</a>
+        <a class="kp-link kp-sm kp-row gap-1 self-start" routerLink="/cart"><kp-icon name="chevron-left" size="sm" />Retour au panier</a>
         <h1 class="kp-h1">Commande</h1>
         <p class="kp-sm kp-muted">Tous les champs sont obligatoires, sauf mention « facultatif ».</p>
       </div>
@@ -121,7 +159,14 @@ export function rateKey(carrier: string | null | undefined, method: string | nul
         </kp-alert>
       }
 
-      @if (cartState.loading() && !cartState.cart()) {
+      @if (redirecting()) {
+        <p role="status" class="kp-muted py-6" data-testid="redirecting">Redirection vers la page de paiement sécurisée…</p>
+      } @else if (checkoutClosed()) {
+        <kp-alert class="mt-6" tone="warning" heading="Commandes en ligne fermées" data-testid="checkout-closed">
+          La boutique ne prend pas encore de commandes en ligne : ses conditions générales de vente ne sont
+          pas publiées.
+        </kp-alert>
+      } @else if ((cartState.loading() && !cartState.cart()) || !store.value()) {
         <p role="status" class="kp-muted py-6">Chargement…</p>
       } @else if (cartState.cart(); as cart) {
         @if (cart.items.length === 0) {
@@ -142,7 +187,7 @@ export function rateKey(carrier: string | null | undefined, method: string | nul
           >
             <div class="kp-stack gap-6">
               @if (showErrorSummary() && invalidFields().length > 0) {
-                <div #errorSummary tabindex="-1">
+                <div #errorSummary tabindex="-1" data-testid="error-summary">
                   <kp-alert tone="error" heading="Corrigez les champs signalés">
                     <ul class="list-disc pl-5">
                       @for (item of invalidFields(); track item.id) {
@@ -159,7 +204,7 @@ export function rateKey(carrier: string | null | undefined, method: string | nul
                 </legend>
                 <kp-field label="Adresse e-mail" for="email" hint="Pour la confirmation et le suivi de la commande." [error]="err(checkoutForm.email)">
                   <input class="kp-input" id="email" type="email" autocomplete="email" [formField]="checkoutForm.email"
-                    [attr.aria-describedby]="desc('email', true, checkoutForm.email)" />
+                    [attr.aria-invalid]="inv(checkoutForm.email)" [attr.aria-describedby]="desc('email', true, checkoutForm.email)" />
                 </kp-field>
               </fieldset>
 
@@ -170,38 +215,33 @@ export function rateKey(carrier: string | null | undefined, method: string | nul
                 <div class="kp-form2">
                   <kp-field label="Prénom" for="firstName" [error]="err(checkoutForm.firstName)">
                     <input class="kp-input" id="firstName" autocomplete="given-name" [formField]="checkoutForm.firstName"
-                      [attr.aria-describedby]="desc('firstName', false, checkoutForm.firstName)" />
+                      [attr.aria-invalid]="inv(checkoutForm.firstName)" [attr.aria-describedby]="desc('firstName', false, checkoutForm.firstName)" />
                   </kp-field>
                   <kp-field label="Nom" for="lastName" [error]="err(checkoutForm.lastName)">
                     <input class="kp-input" id="lastName" autocomplete="family-name" [formField]="checkoutForm.lastName"
-                      [attr.aria-describedby]="desc('lastName', false, checkoutForm.lastName)" />
+                      [attr.aria-invalid]="inv(checkoutForm.lastName)" [attr.aria-describedby]="desc('lastName', false, checkoutForm.lastName)" />
                   </kp-field>
                   <kp-field class="kp-span2" label="Adresse" for="street1" [error]="err(checkoutForm.street1)">
-                    <input class="kp-input" id="street1" autocomplete="address-line1" [formField]="checkoutForm.street1"
-                      [attr.aria-describedby]="desc('street1', false, checkoutForm.street1)" />
+                    <input class="kp-input" id="street1" autocomplete="shipping address-line1" [formField]="checkoutForm.street1"
+                      [attr.aria-invalid]="inv(checkoutForm.street1)" [attr.aria-describedby]="desc('street1', false, checkoutForm.street1)" />
                   </kp-field>
                   <kp-field class="kp-span2" label="Complément d’adresse" for="street2" [optional]="true">
-                    <input class="kp-input" id="street2" autocomplete="address-line2" placeholder="Bâtiment, étage, digicode" [formField]="checkoutForm.street2" />
+                    <input class="kp-input" id="street2" autocomplete="shipping address-line2" placeholder="Bâtiment, étage, digicode" [formField]="checkoutForm.street2" />
                   </kp-field>
                   <div class="kp-form-cp kp-span2">
                     <kp-field label="Code postal" for="postcode" [error]="err(checkoutForm.postcode)">
-                      <input class="kp-input" id="postcode" autocomplete="postal-code" inputmode="numeric" [formField]="checkoutForm.postcode"
-                        [attr.aria-describedby]="desc('postcode', false, checkoutForm.postcode)" />
+                      <input class="kp-input" id="postcode" autocomplete="shipping postal-code" inputmode="numeric" [formField]="checkoutForm.postcode"
+                        [attr.aria-invalid]="inv(checkoutForm.postcode)" [attr.aria-describedby]="desc('postcode', false, checkoutForm.postcode)" />
                     </kp-field>
                     <kp-field label="Ville" for="city" [error]="err(checkoutForm.city)">
-                      <input class="kp-input" id="city" autocomplete="address-level2" [formField]="checkoutForm.city"
-                        [attr.aria-describedby]="desc('city', false, checkoutForm.city)" />
+                      <input class="kp-input" id="city" autocomplete="shipping address-level2" [formField]="checkoutForm.city"
+                        [attr.aria-invalid]="inv(checkoutForm.city)" [attr.aria-describedby]="desc('city', false, checkoutForm.city)" />
                     </kp-field>
                   </div>
                   <div class="kp-field">
                     <span class="kp-label" id="country-label">Pays</span>
                     <mat-form-field appearance="outline" subscriptSizing="dynamic" class="kp-mat-field">
-                      <mat-select
-                        id="country"
-                        aria-labelledby="country-label"
-                        panelWidth="auto"
-                        [formField]="checkoutForm.countryCode"
-                      >
+                      <mat-select id="country" aria-labelledby="country-label" panelWidth="auto" [formField]="checkoutForm.countryCode">
                         @for (country of countries(); track country.code) {
                           <mat-option [value]="country.code">{{ country.name_fr }}</mat-option>
                         }
@@ -217,6 +257,52 @@ export function rateKey(carrier: string | null | undefined, method: string | nul
                 }
 
                 <label class="kp-check">
+                  <input class="kp-sr" type="checkbox" [attr.aria-controls]="model().billingSame ? null : 'billing'" [formField]="checkoutForm.billingSame" />
+                  <span class="kp-check__box"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></span>
+                  <span>Adresse de facturation identique</span>
+                </label>
+                @if (!model().billingSame) {
+                  <div id="billing" class="kp-form2 border border-border bg-surface p-4" role="group" aria-labelledby="billing-title">
+                    <p id="billing-title" class="kp-span2 kp-strong">Adresse de facturation</p>
+                    <kp-field label="Prénom" for="billingFirstName" [error]="err(checkoutForm.billingFirstName)">
+                      <input class="kp-input" id="billingFirstName" autocomplete="billing given-name" [formField]="checkoutForm.billingFirstName"
+                        [attr.aria-invalid]="inv(checkoutForm.billingFirstName)" [attr.aria-describedby]="desc('billingFirstName', false, checkoutForm.billingFirstName)" />
+                    </kp-field>
+                    <kp-field label="Nom" for="billingLastName" [error]="err(checkoutForm.billingLastName)">
+                      <input class="kp-input" id="billingLastName" autocomplete="billing family-name" [formField]="checkoutForm.billingLastName"
+                        [attr.aria-invalid]="inv(checkoutForm.billingLastName)" [attr.aria-describedby]="desc('billingLastName', false, checkoutForm.billingLastName)" />
+                    </kp-field>
+                    <kp-field class="kp-span2" label="Adresse" for="billingStreet1" [error]="err(checkoutForm.billingStreet1)">
+                      <input class="kp-input" id="billingStreet1" autocomplete="billing address-line1" [formField]="checkoutForm.billingStreet1"
+                        [attr.aria-invalid]="inv(checkoutForm.billingStreet1)" [attr.aria-describedby]="desc('billingStreet1', false, checkoutForm.billingStreet1)" />
+                    </kp-field>
+                    <kp-field class="kp-span2" label="Complément d’adresse" for="billingStreet2" [optional]="true">
+                      <input class="kp-input" id="billingStreet2" autocomplete="billing address-line2" [formField]="checkoutForm.billingStreet2" />
+                    </kp-field>
+                    <div class="kp-form-cp kp-span2">
+                      <kp-field label="Code postal" for="billingPostcode" [error]="err(checkoutForm.billingPostcode)">
+                        <input class="kp-input" id="billingPostcode" autocomplete="billing postal-code" [formField]="checkoutForm.billingPostcode"
+                          [attr.aria-invalid]="inv(checkoutForm.billingPostcode)" [attr.aria-describedby]="desc('billingPostcode', false, checkoutForm.billingPostcode)" />
+                      </kp-field>
+                      <kp-field label="Ville" for="billingCity" [error]="err(checkoutForm.billingCity)">
+                        <input class="kp-input" id="billingCity" autocomplete="billing address-level2" [formField]="checkoutForm.billingCity"
+                          [attr.aria-invalid]="inv(checkoutForm.billingCity)" [attr.aria-describedby]="desc('billingCity', false, checkoutForm.billingCity)" />
+                      </kp-field>
+                    </div>
+                    <div class="kp-field kp-span2">
+                      <span class="kp-label" id="billing-country-label">Pays</span>
+                      <mat-form-field appearance="outline" subscriptSizing="dynamic" class="kp-mat-field">
+                        <mat-select id="billingCountry" aria-labelledby="billing-country-label" panelWidth="auto" [formField]="checkoutForm.billingCountryCode">
+                          @for (country of countries(); track country.code) {
+                            <mat-option [value]="country.code">{{ country.name_fr }}</mat-option>
+                          }
+                        </mat-select>
+                      </mat-form-field>
+                    </div>
+                  </div>
+                }
+
+                <label class="kp-check">
                   <input class="kp-sr" type="checkbox" [attr.aria-controls]="model().isCompany ? 'b2b' : null" [formField]="checkoutForm.isCompany" />
                   <span class="kp-check__box"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></span>
                   <span>J’achète pour une entreprise</span>
@@ -225,15 +311,15 @@ export function rateKey(carrier: string | null | undefined, method: string | nul
                   <div id="b2b" class="kp-form2 border border-border bg-surface p-4">
                     <kp-field class="kp-span2" label="Raison sociale" for="companyName" [error]="err(checkoutForm.companyName)">
                       <input class="kp-input" id="companyName" autocomplete="organization" [formField]="checkoutForm.companyName"
-                        [attr.aria-describedby]="desc('companyName', false, checkoutForm.companyName)" />
+                        [attr.aria-invalid]="inv(checkoutForm.companyName)" [attr.aria-describedby]="desc('companyName', false, checkoutForm.companyName)" />
                     </kp-field>
                     <kp-field label="SIREN" for="siren" [optional]="true" hint="9 chiffres. Figure sur la facture." [error]="err(checkoutForm.siren)">
                       <input class="kp-input" id="siren" inputmode="numeric" placeholder="123 456 789" [formField]="checkoutForm.siren"
-                        [attr.aria-describedby]="desc('siren', true, checkoutForm.siren)" />
+                        [attr.aria-invalid]="inv(checkoutForm.siren)" [attr.aria-describedby]="desc('siren', true, checkoutForm.siren)" />
                     </kp-field>
                     <kp-field label="N° de TVA intracommunautaire" for="vatNumber" [optional]="true" hint="Les prix restent affichés TTC." [error]="err(checkoutForm.vatNumber)">
                       <input class="kp-input" id="vatNumber" placeholder="FR 12 345678901" [formField]="checkoutForm.vatNumber"
-                        [attr.aria-describedby]="desc('vatNumber', true, checkoutForm.vatNumber)" />
+                        [attr.aria-invalid]="inv(checkoutForm.vatNumber)" [attr.aria-describedby]="desc('vatNumber', true, checkoutForm.vatNumber)" />
                     </kp-field>
                   </div>
                 }
@@ -250,9 +336,11 @@ export function rateKey(carrier: string | null | undefined, method: string | nul
                   }
                   @if (cartState.shippingRatesLoading() && cartState.shippingRates().length === 0) {
                     <p role="status" class="kp-muted">Recherche des modes de livraison…</p>
+                  } @else if (ratesFailed()) {
+                    <button kpButton="secondary" type="button" class="self-start" (click)="retryRates()">Recharger les modes de livraison</button>
                   } @else if (cartState.shippingRates().length === 0) {
                     <kp-alert tone="warning" heading="Aucune livraison possible">
-                      Aucun mode de livraison n’est proposé pour ce pays. Choisissez une autre adresse de livraison.
+                      Aucun mode de livraison n’est proposé pour cette adresse. Choisissez une autre adresse de livraison.
                     </kp-alert>
                   } @else {
                     @for (rate of cartState.shippingRates(); track rateKeyOf(rate)) {
@@ -276,24 +364,25 @@ export function rateKey(carrier: string | null | undefined, method: string | nul
                 </fieldset>
               }
 
-              <fieldset class="kp-panel kp-pad kp-stack m-0 gap-3">
+              <fieldset class="kp-panel kp-pad kp-stack m-0 gap-3" id="payment" tabindex="-1">
                 <legend class="kp-row float-left mb-4 w-full gap-3">
                   <span class="kp-section-n" aria-hidden="true">{{ cart.requires_shipping ? 4 : 3 }}</span><span class="kp-h4">Paiement</span>
                 </legend>
-                <label class="kp-choice kp-check is-radio" data-testid="pay-stripe">
-                  <input class="kp-sr" type="radio" name="payment" value="stripe" [checked]="paymentMethod() === 'stripe'" (change)="paymentMethod.set('stripe')" />
-                  <span class="kp-check__box"></span>
-                  <span class="kp-strong">Carte bancaire</span>
-                  <kp-icon name="card" />
-                  <span class="kp-sm kp-muted" style="grid-column: 2 / 4">Paiement sécurisé opéré par Stripe. Vous serez redirigé vers sa page de paiement.</span>
-                </label>
-                <label class="kp-choice kp-check is-radio" data-testid="pay-bank-transfer">
-                  <input class="kp-sr" type="radio" name="payment" value="bank_transfer" [checked]="paymentMethod() === 'bank_transfer'" (change)="paymentMethod.set('bank_transfer')" />
-                  <span class="kp-check__box"></span>
-                  <span class="kp-strong">Virement bancaire</span>
-                  <kp-icon name="bank" />
-                  <span class="kp-sm kp-muted" style="grid-column: 2 / 4">Nos coordonnées bancaires s’affichent après la commande. Expédition à réception du virement.</span>
-                </label>
+                @for (method of store.paymentMethods(); track method.code) {
+                  <label class="kp-choice kp-check is-radio" [attr.data-testid]="'pay-' + method.code.replace('_', '-')">
+                    <input class="kp-sr" type="radio" name="payment" [value]="method.code" [checked]="paymentMethod() === method.code" (change)="paymentMethod.set(method.code)" />
+                    <span class="kp-check__box"></span>
+                    <span class="kp-strong">{{ paymentLabel(method.code, method.title) }}</span>
+                    @if (paymentCopy(method.code); as copy) {
+                      <kp-icon [name]="copy.icon" />
+                      <span class="kp-sm kp-muted" style="grid-column: 2 / 4">{{ copy.hint }}</span>
+                    }
+                  </label>
+                } @empty {
+                  <kp-alert tone="warning" heading="Paiement indisponible" data-testid="no-payment-method">
+                    Aucun moyen de paiement n’est disponible pour le moment. Réessayez plus tard.
+                  </kp-alert>
+                }
               </fieldset>
             </div>
 
@@ -320,19 +409,17 @@ export function rateKey(carrier: string | null | undefined, method: string | nul
                 <div class="kp-sum kp-sum--total">
                   <span>{{ cart.is_vat_exempt ? 'Total' : 'Total TTC' }}</span><span data-testid="grand-total">{{ cart.grand_total_display }}</span>
                 </div>
-                @if (cart.is_vat_exempt) {
-                  @if (mention(); as text) {
-                    <p class="kp-sm kp-muted -mt-2" data-testid="vat-mention">{{ text }}</p>
-                  }
-                } @else {
+                @if (!cart.is_vat_exempt) {
                   <p class="kp-sum kp-sm kp-muted -mt-2" data-testid="vat-line"><span>{{ ratesLabel() }}</span><span>{{ cart.tax_amount_display }}</span></p>
+                }
+                @if (mention(); as text) {
+                  <p class="kp-sm kp-muted -mt-2" data-testid="vat-mention">{{ text }}</p>
                 }
               </div>
               @if (excludedNames().length > 0) {
-                <kp-alert tone="neutral">
-                  <strong class="kp-strong">{{ excludedNames().join(', ') }}</strong>
-                  {{ excludedNames().length > 1 ? 'sont personnalisés' : 'est personnalisé' }} : pas de droit de
-                  rétractation (art. L221-28 du Code de la consommation). La garantie légale de conformité s’applique.
+                <kp-alert tone="neutral" data-testid="withdrawal-summary">
+                  <strong class="kp-strong">{{ excludedNames().join(', ') }}</strong> : pas de droit de rétractation
+                  (art. L221-28 du Code de la consommation). La garantie légale de conformité s’applique.
                   @if (excludedNames().length < cart.items.length) {
                     Les autres articles : 14 jours.
                   }
@@ -341,9 +428,10 @@ export function rateKey(carrier: string | null | undefined, method: string | nul
               <div>
                 <label class="kp-check">
                   <input class="kp-sr" id="terms" type="checkbox" [formField]="checkoutForm.termsAccepted"
+                    [attr.aria-invalid]="inv(checkoutForm.termsAccepted)"
                     [attr.aria-describedby]="err(checkoutForm.termsAccepted) ? 'terms-error' : null" />
                   <span class="kp-check__box"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></span>
-                  <span class="kp-sm leading-[22px]">J’ai lu et j’accepte les <a class="kp-link" routerLink="/legal/cgv" target="_blank">conditions générales de vente</a>.</span>
+                  <span class="kp-sm leading-[22px]">J’ai lu et j’accepte les <a class="kp-link" routerLink="/legal/cgv" target="_blank">conditions générales de vente<span class="kp-sr"> (nouvel onglet)</span></a>.</span>
                 </label>
                 @if (err(checkoutForm.termsAccepted); as termsError) {
                   <p class="kp-error" id="terms-error"><kp-icon name="error" /><span>{{ termsError }}</span></p>
@@ -368,7 +456,7 @@ export function rateKey(carrier: string | null | undefined, method: string | nul
 })
 export class CheckoutPageComponent implements OnInit {
   protected readonly cartState = inject(CartStateService);
-  private readonly store = inject(StoreContextService);
+  protected readonly store = inject(StoreContextService);
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
   private readonly document = inject(DOCUMENT);
@@ -378,34 +466,62 @@ export class CheckoutPageComponent implements OnInit {
   protected readonly submitting = signal(false);
   protected readonly selectingShipping = signal(false);
   protected readonly updatingDestination = signal(false);
+  protected readonly ratesFailed = signal(false);
   protected readonly pageError = signal<string | null>(null);
   protected readonly showCartLink = signal(false);
   protected readonly shippingError = signal<string | null>(null);
   protected readonly showErrorSummary = signal(false);
-  protected readonly paymentMethod = signal<PaymentMethodCode>('bank_transfer');
-  /** Set after `503 payment_initiation_failed` on a Stripe order (retry without leaving the page). */
+  protected readonly paymentMethod = signal<PaymentMethodCode | null>(null);
+  /** Order whose card payment could not be started (503, or no usable `redirect_url`). */
   private readonly initiationFailedOrder = signal<OrderSnapshot | null>(null);
+  /** Leaving for the Stripe page: no retry screen flashes meanwhile (reset on a bfcache « Back »). */
+  protected readonly redirecting = signal(false);
+  /** `true` once the cart was read: from then on the destination effect may sync it. */
+  private readonly initialized = signal(false);
 
   private readonly queryParams = toSignal(this.route.queryParamMap, {
     initialValue: this.route.snapshot.queryParamMap,
   });
 
-  /** Stripe cancel return `?retry_order={id}&payment=stripe_canceled` (spec §6.3). */
+  /** No CGV published (`/bootstrap` `terms_version = null`): the storefront takes no order. */
+  protected readonly checkoutClosed = computed(() => !!this.store.value() && !this.store.termsVersion());
+
+  /**
+   * Retry screen (spec §6.3): Stripe cancel return `?retry_order={id}&payment=stripe_canceled` for this
+   * tab's order, a failed initiation, or a still-pending Stripe order of this tab when the cart is
+   * empty (back from Stripe with the browser button: the order must be paid, not re-placed).
+   * `undefined` = a retry URL for an order this tab does not know.
+   */
   protected readonly retryOrder = computed<OrderSnapshot | null | undefined>(() => {
     const failed = this.initiationFailedOrder();
     if (failed) {
       return failed;
     }
-    const orderId = this.queryParams().get('retry_order');
-    if (!orderId) {
-      return null; // normal checkout
-    }
     const snapshot = this.cartState.lastOrder();
-    return snapshot && snapshot.orderId === orderId ? snapshot : undefined;
+    const orderId = this.queryParams().get('retry_order');
+    if (orderId) {
+      if (this.queryParams().get('payment') !== 'stripe_canceled') {
+        return undefined;
+      }
+      return snapshot && snapshot.orderId === orderId ? snapshot : undefined;
+    }
+    const cart = this.cartState.cart();
+    if (
+      this.initialized() &&
+      !this.redirecting() &&
+      (!cart || cart.items.length === 0) &&
+      isResumableStripeOrder(snapshot, Date.now())
+    ) {
+      return snapshot;
+    }
+    return null;
   });
-  protected readonly retryReason = computed(() =>
-    this.initiationFailedOrder() ? ('initiation_failed' as const) : ('canceled' as const),
-  );
+  protected readonly retryReason = computed<RetryReason>(() => {
+    if (this.initiationFailedOrder()) {
+      return 'initiation_failed';
+    }
+    return this.queryParams().get('retry_order') ? 'canceled' : 'interrupted';
+  });
 
   protected readonly model = signal<CheckoutFormModel>({
     email: '',
@@ -417,6 +533,14 @@ export class CheckoutPageComponent implements OnInit {
     city: '',
     countryCode: 'FR',
     phone: '',
+    billingSame: true,
+    billingFirstName: '',
+    billingLastName: '',
+    billingStreet1: '',
+    billingStreet2: '',
+    billingPostcode: '',
+    billingCity: '',
+    billingCountryCode: 'FR',
     isCompany: false,
     companyName: '',
     siren: '',
@@ -444,6 +568,19 @@ export class CheckoutPageComponent implements OnInit {
         when: ({ valueOf }) => FIVE_DIGIT_POSTCODE_COUNTRIES.has(valueOf(p.countryCode)),
       });
       required(p.countryCode, { message: 'Choisissez un pays.' });
+
+      required(p.billingFirstName, { message: 'Indiquez le prénom de facturation.', when: ({ valueOf }) => !valueOf(p.billingSame) });
+      required(p.billingLastName, { message: 'Indiquez le nom de facturation.', when: ({ valueOf }) => !valueOf(p.billingSame) });
+      required(p.billingStreet1, { message: 'Indiquez l’adresse de facturation.', when: ({ valueOf }) => !valueOf(p.billingSame) });
+      required(p.billingCity, { message: 'Indiquez la ville de facturation.', when: ({ valueOf }) => !valueOf(p.billingSame) });
+      required(p.billingPostcode, { message: 'Indiquez le code postal de facturation.', when: ({ valueOf }) => !valueOf(p.billingSame) });
+      pattern(p.billingPostcode, /^\s*\d{5}\s*$/, {
+        message: 'Code postal de facturation : 5 chiffres.',
+        when: ({ valueOf }) =>
+          !valueOf(p.billingSame) && FIVE_DIGIT_POSTCODE_COUNTRIES.has(valueOf(p.billingCountryCode)),
+      });
+      required(p.billingCountryCode, { message: 'Choisissez le pays de facturation.', when: ({ valueOf }) => !valueOf(p.billingSame) });
+
       required(p.companyName, {
         message: 'Indiquez la raison sociale.',
         when: ({ valueOf }) => valueOf(p.isCompany),
@@ -474,10 +611,7 @@ export class CheckoutPageComponent implements OnInit {
           await this.submitOrder();
           return undefined;
         },
-        onInvalid: () => {
-          this.showErrorSummary.set(true);
-          setTimeout(() => this.errorSummary()?.nativeElement.focus());
-        },
+        onInvalid: () => this.revealErrors(),
       },
     },
   );
@@ -490,21 +624,42 @@ export class CheckoutPageComponent implements OnInit {
     ['street1', 'street1'],
     ['postcode', 'postcode'],
     ['city', 'city'],
+    ['billingFirstName', 'billingFirstName'],
+    ['billingLastName', 'billingLastName'],
+    ['billingStreet1', 'billingStreet1'],
+    ['billingPostcode', 'billingPostcode'],
+    ['billingCity', 'billingCity'],
     ['companyName', 'companyName'],
     ['siren', 'siren'],
     ['vatNumber', 'vatNumber'],
     ['termsAccepted', 'terms'],
   ];
 
-  protected readonly invalidFields = computed(() =>
-    this.fieldOrder
+  /** Missing shipping method (physical goods, an enabled carrier) — reported with the fields. */
+  protected readonly shippingMissing = computed(() => {
+    const cart = this.cartState.cart();
+    return !!cart?.requires_shipping && !this.selectedShippingKey();
+  });
+
+  protected readonly invalidFields = computed(() => {
+    const fields = this.fieldOrder
       .map(([key, id]) => {
         const field = this.checkoutForm[key] as FieldTree<unknown>;
         const message = field().errors()[0]?.message;
         return message ? { id, message } : null;
       })
-      .filter((entry): entry is { id: string; message: string } => entry !== null),
-  );
+      .filter((entry): entry is { id: string; message: string } => entry !== null);
+    if (this.shippingMissing()) {
+      // DOM order: the shipping fieldset comes after the address block and before the CGV.
+      const terms = fields.findIndex((f) => f.id === 'terms');
+      const entry = { id: 'shipping', message: 'Choisissez un mode de livraison.' };
+      terms >= 0 ? fields.splice(terms, 0, entry) : fields.push(entry);
+    }
+    if (!this.paymentMethod()) {
+      fields.push({ id: 'payment', message: 'Aucun moyen de paiement n’est disponible.' });
+    }
+    return fields;
+  });
 
   protected readonly countries = computed(() => {
     const loaded = this.store.value()?.countries;
@@ -535,16 +690,44 @@ export class CheckoutPageComponent implements OnInit {
   private lastSyncedCountry = '';
   private lastSyncedPostcode = '';
   private destinationSyncSeq = 0;
+  /** Debounced destination sync not fired yet (flushed by a submit). */
+  private pendingDestinationRun: (() => void) | null = null;
+  /** In-flight destination sync / shipping selection, awaited by a submit. */
+  private destinationSync: Promise<void> = Promise.resolve();
+  private shippingSelection: Promise<void> = Promise.resolve();
 
   constructor() {
     inject(SeoService).setPage({ title: 'Commande', noindex: true });
 
+    // Browser « Back » from Stripe restores this page from the bfcache: offer the retry screen.
+    const view = this.document.defaultView;
+    if (view) {
+      const onPageShow = (event: PageTransitionEvent) => {
+        if (event.persisted) {
+          this.redirecting.set(false);
+        }
+      };
+      view.addEventListener('pageshow', onPageShow);
+      inject(DestroyRef).onDestroy(() => view.removeEventListener('pageshow', onPageShow));
+    }
+
+    // Offer only enabled payment modules; keep the shopper's choice while it stays available.
+    effect(() => {
+      const methods = this.store.paymentMethods();
+      const current = this.paymentMethod();
+      if (!methods.some((m) => m.code === current)) {
+        this.paymentMethod.set(methods[0]?.code ?? null);
+      }
+    });
+
     // Destination drives VAT (EU / DOM / export) and shipping rates: country changes sync at once,
-    // postcode keystrokes are debounced by 300 ms; stale responses are ignored.
+    // postcode keystrokes are debounced by 300 ms; stale responses are ignored. Never before the
+    // cart was read and the form aligned on its destination (`initialized`): otherwise the default
+    // « FR » would overwrite a destination already saved on the cart.
     effect((onCleanup) => {
       const cart = this.cartState.cart();
       const { countryCode, postcode } = this.model();
-      if (!cart || cart.items.length === 0 || this.retryOrder() !== null) {
+      if (!this.initialized() || !cart || cart.items.length === 0 || this.retryOrder() !== null) {
         return;
       }
       const country = countryCode.trim().toUpperCase();
@@ -557,44 +740,59 @@ export class CheckoutPageComponent implements OnInit {
       }
       const countryChanged = country !== this.lastSyncedCountry;
       const run = () => {
+        this.pendingDestinationRun = null;
         this.lastSyncedCountry = country;
         this.lastSyncedPostcode = code;
-        void this.syncDestination(country, code);
+        this.destinationSync = this.syncDestination(country, code);
       };
       if (countryChanged) {
         run();
         return;
       }
+      this.pendingDestinationRun = run;
       const timer = setTimeout(run, 300);
-      onCleanup(() => clearTimeout(timer));
+      onCleanup(() => {
+        clearTimeout(timer);
+        if (this.pendingDestinationRun === run) {
+          this.pendingDestinationRun = null;
+        }
+      });
     });
   }
 
   ngOnInit(): void {
-    if (this.retryOrder() !== null) {
-      return;
+    if (this.queryParams().get('retry_order')) {
+      return; // Stripe cancel return: nothing to load, the snapshot drives the screen
     }
     const existing = this.cartState.cart();
-    const ready = existing ? Promise.resolve(existing) : this.cartState.loadCart();
-    void ready
-      .then((cart) => {
-        const country = cart.destination_country.trim().toUpperCase();
-        const postcode = (cart.destination_postcode ?? '').trim();
-        this.lastSyncedCountry = country;
-        this.lastSyncedPostcode = postcode;
-        this.model.update((prev) => ({
-          ...prev,
-          countryCode: country || prev.countryCode,
-          postcode: postcode || prev.postcode,
-        }));
-        if (cart.requires_shipping && cart.items.length > 0) {
-          return this.refreshRates();
-        }
-        return undefined;
-      })
+    if (existing) {
+      // Synchronously, before the first change detection runs the destination effect.
+      void this.initFrom(existing);
+      return;
+    }
+    void this.cartState
+      .loadCart()
+      .then((cart) => this.initFrom(cart))
       .catch((err: unknown) => {
+        this.initialized.set(true);
         this.pageError.set(problemMessage(err, 'Impossible de charger votre panier. Réessayez.'));
       });
+  }
+
+  /** Align the form on the cart's saved destination, then allow destination syncs. */
+  private initFrom(cart: CartDto): Promise<void> {
+    const country = cart.destination_country.trim().toUpperCase();
+    const postcode = (cart.destination_postcode ?? '').trim();
+    this.model.update((prev) => ({
+      ...prev,
+      countryCode: country || prev.countryCode,
+      postcode: postcode || prev.postcode,
+    }));
+    const synced = this.model();
+    this.lastSyncedCountry = synced.countryCode.trim().toUpperCase();
+    this.lastSyncedPostcode = synced.postcode.trim();
+    this.initialized.set(true);
+    return cart.requires_shipping && cart.items.length > 0 ? this.refreshRates() : Promise.resolve();
   }
 
   protected rateKeyOf(rate: ShippingRateOptionDto): string {
@@ -603,6 +801,14 @@ export class CheckoutPageComponent implements OnInit {
 
   protected delay(rate: ShippingRateOptionDto): string | null {
     return deliveryDelay(rate);
+  }
+
+  protected paymentCopy(code: string) {
+    return PAYMENT_COPY[code] ?? null;
+  }
+
+  protected paymentLabel(code: string, title: string): string {
+    return PAYMENT_COPY[code]?.label ?? title;
   }
 
   /** First validation message once the field was touched (or after a submit attempt). */
@@ -614,6 +820,11 @@ export class CheckoutPageComponent implements OnInit {
     return state.errors()[0]?.message ?? null;
   }
 
+  /** `aria-invalid` (Signal Forms sets no ARIA): only while the error is displayed. */
+  protected inv(field: FieldTree<unknown>): 'true' | null {
+    return this.err(field) ? 'true' : null;
+  }
+
   protected desc(id: string, hasHint: boolean, field: FieldTree<unknown>): string | null {
     return describedBy(id, hasHint, this.err(field));
   }
@@ -623,7 +834,12 @@ export class CheckoutPageComponent implements OnInit {
     this.document.getElementById(id)?.focus();
   }
 
-  protected async chooseShipping(rate: ShippingRateOptionDto): Promise<void> {
+  protected chooseShipping(rate: ShippingRateOptionDto): Promise<void> {
+    this.shippingSelection = this.applyShipping(rate);
+    return this.shippingSelection;
+  }
+
+  private async applyShipping(rate: ShippingRateOptionDto): Promise<void> {
     this.selectingShipping.set(true);
     this.shippingError.set(null);
     this.pageError.set(null);
@@ -637,10 +853,17 @@ export class CheckoutPageComponent implements OnInit {
     }
   }
 
+  protected async retryRates(): Promise<void> {
+    this.shippingError.set(null);
+    await this.refreshRates();
+  }
+
   private async refreshRates(): Promise<void> {
     try {
+      this.ratesFailed.set(false);
       await this.cartState.loadShippingRates();
     } catch (err) {
+      this.ratesFailed.set(true);
       this.shippingError.set(problemMessage(err, 'Les modes de livraison ne peuvent pas être chargés. Réessayez.'));
     }
   }
@@ -673,26 +896,66 @@ export class CheckoutPageComponent implements OnInit {
     }
   }
 
-  private focusShipping(): void {
-    setTimeout(() => this.document.getElementById('shipping')?.focus());
+  /** Re-sync the cart destination when it differs from the address (after a `409 price_changed`). */
+  private async realignDestination(): Promise<boolean> {
+    const cart = this.cartState.cart();
+    const { countryCode, postcode } = this.model();
+    const country = countryCode.trim().toUpperCase();
+    const code = postcode.trim();
+    if (!cart || (cart.destination_country.trim().toUpperCase() === country && (cart.destination_postcode ?? '').trim() === code)) {
+      return false;
+    }
+    this.lastSyncedCountry = country;
+    this.lastSyncedPostcode = code;
+    this.destinationSync = this.syncDestination(country, code);
+    await this.destinationSync; // reloads the rates too
+    return true;
+  }
+
+  /** Show the error summary and move the focus to it. */
+  private revealErrors(): void {
+    this.showErrorSummary.set(true);
+    setTimeout(() => this.errorSummary()?.nativeElement.focus());
   }
 
   private async submitOrder(): Promise<void> {
+    if (!this.cartState.cart() || this.submitting()) {
+      return;
+    }
+    this.submitting.set(true);
+    try {
+      // The summary must match the address being sent: run a pending postcode sync now and wait for
+      // the in-flight destination / shipping requests (else the API answers 409 price_changed).
+      this.pendingDestinationRun?.();
+      await this.destinationSync;
+      await this.shippingSelection;
+      await this.placeOrder();
+    } finally {
+      this.submitting.set(false);
+    }
+  }
+
+  private async placeOrder(): Promise<void> {
     const cart = this.cartState.cart();
-    if (!cart || this.submitting()) {
+    const termsVersion = this.store.termsVersion();
+    const paymentMethod = this.paymentMethod();
+    if (!cart || !termsVersion) {
       return;
     }
     this.pageError.set(null);
     this.showCartLink.set(false);
 
-    if (cart.requires_shipping && !this.selectedShippingKey()) {
-      this.shippingError.set('Choisissez un mode de livraison pour commander.');
-      this.focusShipping();
+    if (this.shippingMissing() || !paymentMethod) {
+      if (this.shippingMissing()) {
+        this.shippingError.set('Choisissez un mode de livraison pour commander.');
+      }
+      this.revealErrors();
       return;
     }
 
     const v = this.model();
     const company = v.isCompany ? v.companyName.trim() : '';
+    const countryName = (code: string) => this.countries().find((c) => c.code === code)?.name_fr ?? code;
     const address = {
       first_name: v.firstName.trim(),
       last_name: v.lastName.trim(),
@@ -704,39 +967,67 @@ export class CheckoutPageComponent implements OnInit {
       country_code: v.countryCode.trim().toUpperCase(),
       phone: v.phone.trim() || undefined,
     };
-    const countryName =
-      this.countries().find((c) => c.code === address.country_code)?.name_fr ?? address.country_code;
+    const billing = v.billingSame
+      ? address
+      : {
+          first_name: v.billingFirstName.trim(),
+          last_name: v.billingLastName.trim(),
+          company: company || undefined,
+          street_line1: v.billingStreet1.trim(),
+          street_line2: v.billingStreet2.trim() || undefined,
+          city: v.billingCity.trim(),
+          postcode: v.billingPostcode.trim(),
+          country_code: v.billingCountryCode.trim().toUpperCase(),
+          phone: v.phone.trim() || undefined,
+        };
+    const line = (a: typeof address) =>
+      addressLine(
+        `${a.first_name} ${a.last_name}`,
+        a.street_line1,
+        a.street_line2 ?? '',
+        a.postcode,
+        a.city,
+        countryName(a.country_code),
+      );
+    const method = this.store.paymentMethods().find((m) => m.code === paymentMethod);
 
-    this.submitting.set(true);
     try {
       const snapshot = await this.cartState.placeOrder(
         {
           customer_email: v.email.trim(),
           customer_first_name: address.first_name,
           customer_last_name: address.last_name,
-          billing_address: address,
+          billing_address: billing,
           shipping_address: cart.requires_shipping ? address : null,
           shipping_carrier_code: cart.shipping_carrier_code ?? undefined,
           shipping_method_code: cart.shipping_method_code ?? undefined,
           buyer_company_name: company || undefined,
           buyer_siren: v.isCompany && v.siren.trim() ? compact(v.siren) : undefined,
           buyer_vat_number: v.isCompany && v.vatNumber.trim() ? compact(v.vatNumber).toUpperCase() : undefined,
-          payment_provider_code: this.paymentMethod(),
+          payment_provider_code: paymentMethod,
           terms_accepted: true,
-          terms_version: TERMS_VERSION,
+          terms_version: termsVersion,
           expected_grand_total: { amount: cart.grand_total.amount, currency: cart.currency_code },
         },
         {
-          paymentMethod: this.paymentMethod(),
+          paymentMethod,
+          paymentTitle: method ? this.paymentLabel(method.code, method.title) : null,
           customerFirstName: address.first_name,
           customerEmail: v.email.trim(),
-          shippingAddressLine: `${address.first_name} ${address.last_name}, ${address.street_line1}${address.street_line2 ? `, ${address.street_line2}` : ''}, ${address.postcode} ${address.city}, ${countryName}`,
+          shippingAddressLine: line(address),
+          billingAddressLine: v.billingSame ? null : line(billing),
           companyName: company || null,
           shippingLabel: this.selectedRate()?.method_title ?? null,
         },
       );
-      if (snapshot.paymentMethod === 'stripe' && isSafeRedirect(snapshot.redirectUrl)) {
-        this.redirect(snapshot.redirectUrl);
+      if (snapshot.paymentMethod === 'stripe') {
+        if (isSafeRedirect(snapshot.redirectUrl)) {
+          this.redirecting.set(true);
+          this.redirect(snapshot.redirectUrl);
+        } else {
+          // Committed order without a usable Stripe page: offer the retry, never a « confirmation ».
+          this.initiationFailedOrder.set(snapshot);
+        }
         return;
       }
       await this.router.navigate(['/order-confirmation'], {
@@ -744,8 +1035,6 @@ export class CheckoutPageComponent implements OnInit {
       });
     } catch (err) {
       await this.handlePlaceOrderError(err);
-    } finally {
-      this.submitting.set(false);
     }
   }
 
@@ -753,9 +1042,11 @@ export class CheckoutPageComponent implements OnInit {
     const problem = problemOf(err);
     switch (problem?.code) {
       case 'price_changed':
-        // Refresh the summary (and rates: a threshold may have moved) before a new attempt.
+        // Refresh the summary, put the cart back on the address being sent, refresh the rates.
         await this.cartState.loadCart().catch(() => undefined);
-        await this.refreshRates();
+        if (!(await this.realignDestination())) {
+          await this.refreshRates();
+        }
         this.pageError.set(problemMessage(err, ''));
         break;
       case 'shipping_method_required':
@@ -763,7 +1054,7 @@ export class CheckoutPageComponent implements OnInit {
         await this.cartState.loadCart().catch(() => undefined);
         await this.refreshRates();
         this.shippingError.set(problemMessage(err, ''));
-        this.focusShipping();
+        this.revealErrors();
         return;
       case 'payment_initiation_failed': {
         const order = this.cartState.lastOrder();

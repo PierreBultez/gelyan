@@ -3,12 +3,14 @@ import { RouterLink } from '@angular/router';
 
 import { MAIN_NAVIGATION } from '../core/navigation';
 import { StoreContextService } from '../core/store-context.service';
+import { withFinalStop } from '../ui/badges.component';
 
 /**
  * Footer (README §5): ink surface, inverse wordmark, permanent « Renoncer au contrat ici » link
  * (Art. L221-18 / D221-5, visible without login), price-basis line. Legal pages (CGV, mentions
  * légales, withdrawal form) arrive with the CMS and withdrawal flow in P1: links point to their
- * reserved URLs, which show a « published with v1.0 » placeholder until then.
+ * reserved URLs, which show a « published with v1.0 » placeholder until then. The demo tagline
+ * and « marque fictive » line only render in demo mode.
  */
 @Component({
   selector: 'kp-site-footer',
@@ -24,15 +26,17 @@ import { StoreContextService } from '../core/store-context.service';
           >
             <img
               src="/kopang-wordmark-inverse.svg"
-              alt="Kopang"
+              [alt]="store.storeName()"
               width="148"
               height="32"
               class="block h-8 w-auto"
             />
-            <p class="kp-sm max-w-[420px] text-text-inverse-muted">
-              Vêtements de travail et de plein air, taillés pour durer. Laine, cuir, toile : rien de
-              superflu.
-            </p>
+            @if (store.demoMode()) {
+              <p class="kp-sm max-w-[420px] text-text-inverse-muted">
+                Vêtements de travail et de plein air, taillés pour durer. Laine, cuir, toile : rien de
+                superflu.
+              </p>
+            }
           </div>
           <div>
             <p class="kp-footer__h">Boutique</p>
@@ -69,7 +73,13 @@ import { StoreContextService } from '../core/store-context.service';
         </div>
       }
       <div class="kp-footer__legal" [class.border-t-0]="compact()">
-        <span>© 2026 {{ store.legalEntityName() }} — Kopang, marque fictive de démonstration · Propulsé par Gelyan</span>
+        <span>
+          © {{ year }} {{ store.legalEntityName() }}
+          @if (store.demoMode()) {
+            — Kopang, marque fictive de démonstration
+          }
+          · Propulsé par Gelyan
+        </span>
         <span>{{ priceBasis() }}</span>
       </div>
     </div>
@@ -81,9 +91,10 @@ export class SiteFooterComponent {
   readonly compact = input(false);
   protected readonly store = inject(StoreContextService);
   protected readonly navigation = MAIN_NAVIGATION;
+  protected readonly year = new Date().getFullYear();
 
   protected priceBasis(): string {
     const mention = this.store.vatExemptionMention();
-    return mention ? `Prix en euros. ${mention}.` : 'Prix en euros, TTC, TVA française incluse.';
+    return mention ? `Prix en euros. ${withFinalStop(mention)}` : 'Prix en euros, TTC, TVA française incluse.';
   }
 }

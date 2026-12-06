@@ -1,18 +1,33 @@
-import { Component, OnInit, computed, inject, signal } from '@angular/core';
+import { Component, OnInit, computed, inject, signal, viewChildren } from '@angular/core';
 import { RouterLink } from '@angular/router';
 
 import { CartStateService, exemptionMention, taxRatesLabel } from '../core/cart-state.service';
-import { parseQty } from '../core/format';
+import { discountLabel, parseQty } from '../core/format';
 import { problemMessage } from '../core/problem';
 import { SeoService } from '../core/seo.service';
 import { AlertComponent } from '../ui/alert.component';
-import { StockBadgeComponent, WithdrawalNoticeComponent } from '../ui/badges.component';
+import { SaleBadgeComponent, StockBadgeComponent, WithdrawalNoticeComponent } from '../ui/badges.component';
 import { IconComponent } from '../ui/icon.component';
 import { QuantityComponent } from '../ui/quantity.component';
 import { MAX_QTY_PER_ORDER } from './product-page.component';
 
+/** Merchant custom options as « Clé : valeur » pairs (keys humanised, nested values skipped). */
+export function customOptionsLabel(options: unknown): string | null {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    return null;
+  }
+  const parts = Object.entries(options as Record<string, unknown>)
+    .filter(([, value]) => ['string', 'number', 'boolean'].includes(typeof value) && String(value).trim() !== '')
+    .map(([key, value]) => {
+      const label = key.replace(/[_-]+/g, ' ').trim();
+      return `${label.charAt(0).toUpperCase()}${label.slice(1)} : ${String(value).trim()}`;
+    });
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
 /**
- * Cart (maquette « Panier »): lines with quantity, L221-28 notice per excluded line, summary with a
+ * Cart (maquette « Panier »): lines with options, Omnibus reference, quantity, L221-28 notice per
+ * excluded line, summary with a
  * shipping line (selected method, or « à l'étape suivante »), Total TTC and either « dont TVA » or
  * the Art. 293 B mention — never both. Every amount is a server `*_display` string.
  */
@@ -23,6 +38,7 @@ import { MAX_QTY_PER_ORDER } from './product-page.component';
     AlertComponent,
     IconComponent,
     QuantityComponent,
+    SaleBadgeComponent,
     StockBadgeComponent,
     WithdrawalNoticeComponent,
   ],
@@ -66,9 +82,25 @@ import { MAX_QTY_PER_ORDER } from './product-page.component';
                     <h2 class="kp-h4">
                       <a class="no-underline hover:underline" [routerLink]="['/p', item.slug]">{{ item.product_name }}</a>
                     </h2>
-                    <p class="kp-sm kp-muted">Réf. {{ item.sku }}</p>
+                    <p class="kp-sm kp-muted" data-testid="line-options">
+                      @if (optionsLabel(item.custom_options); as options) {
+                        {{ options }} ·
+                      }
+                      Réf. {{ item.sku }}
+                    </p>
                     @if (item.is_available) {
-                      <p class="kp-sm num">{{ item.unit_price_incl_tax_display }} l’unité</p>
+                      @if (item.omnibus?.show_discount_badge) {
+                        <p class="kp-row kp-sm num flex-wrap gap-2" data-testid="line-omnibus">
+                          <span class="kp-sr">Promotion {{ discount(item.omnibus?.discount_percent) }}. </span>
+                          <kp-sale-badge [percent]="item.omnibus?.discount_percent" [decorative]="true" />
+                          <span class="text-sale kp-strong">{{ item.unit_price_incl_tax_display }}</span>
+                          @if (item.omnibus?.reference_price_display) {
+                            <span class="kp-muted">· Prix antérieur (30 j.) : <s>{{ item.omnibus?.reference_price_display }}</s></span>
+                          }
+                        </p>
+                      } @else {
+                        <p class="kp-sm num">{{ item.unit_price_incl_tax_display }} l’unité</p>
+                      }
                       <kp-stock-badge [inStock]="true" />
                     } @else {
                       <p class="kp-stock is-out"><kp-icon name="cross" size="sm" />Indisponible, exclu du total</p>
@@ -80,7 +112,7 @@ import { MAX_QTY_PER_ORDER } from './product-page.component';
                         [inputId]="'qty-' + item.id"
                         [productName]="item.product_name"
                         [max]="maxQty"
-                        [disabled]="cartState.loading()"
+                        [busy]="cartState.loading()"
                         [value]="qtyOf(item.qty)"
                         (valueChange)="changeQty(item.id, $event)"
                       />
@@ -89,7 +121,7 @@ import { MAX_QTY_PER_ORDER } from './product-page.component';
                     <button
                       type="button"
                       class="kp-btn kp-btn--tertiary min-h-11 text-xs"
-                      [disabled]="cartState.loading()"
+                      [attr.aria-disabled]="cartState.loading() ? 'true' : null"
                       (click)="remove(item.id)"
                     >
                       <kp-icon name="cross" size="sm" />Retirer<span class="kp-sr"> {{ item.product_name }}</span>
@@ -126,13 +158,13 @@ import { MAX_QTY_PER_ORDER } from './product-page.component';
             <div class="kp-sum kp-sum--total">
               <span>{{ cart.is_vat_exempt ? 'Total' : 'Total TTC' }}</span><span data-testid="grand-total">{{ cart.grand_total_display }}</span>
             </div>
-            @if (mention(); as text) {
-              <p class="kp-sm kp-muted -mt-2" data-testid="vat-mention">{{ text }}</p>
-            }
             @if (!cart.is_vat_exempt) {
               <p class="kp-sum kp-sm kp-muted -mt-2" data-testid="vat-line">
                 <span>{{ ratesLabel() }}</span><span>{{ cart.tax_amount_display }}</span>
               </p>
+            }
+            @if (mention(); as text) {
+              <p class="kp-sm kp-muted -mt-2" data-testid="vat-mention">{{ text }}</p>
             }
             @if (cart.has_unavailable_items) {
               <button type="button" class="kp-btn kp-btn--primary kp-btn--lg kp-btn--block whitespace-normal" disabled>
@@ -166,10 +198,12 @@ export class CartPageComponent implements OnInit {
     const cart = this.cartState.cart();
     return cart ? (taxRatesLabel(cart) ?? 'dont TVA') : 'dont TVA';
   });
+  /** Art. 293 B mention (instead of « dont TVA »), or per-rate mentions (export, reverse charge). */
   protected readonly mention = computed(() => {
     const cart = this.cartState.cart();
-    return cart?.is_vat_exempt ? exemptionMention(cart) : null;
+    return cart ? exemptionMention(cart) : null;
   });
+  private readonly quantities = viewChildren(QuantityComponent);
 
   constructor() {
     inject(SeoService).setPage({ title: 'Panier', noindex: true });
@@ -185,17 +219,39 @@ export class CartPageComponent implements OnInit {
     return parseQty(raw);
   }
 
+  /** `custom_options` (`{"taille":"M","gravure":"E.L."}`) as « Taille : M · Gravure : E.L. ». */
+  protected optionsLabel(options: unknown): string | null {
+    return customOptionsLabel(options);
+  }
+
+  protected discount(percent: number | null | undefined): string {
+    return discountLabel(percent) ?? '';
+  }
+
   protected async changeQty(itemId: string, nextQty: number): Promise<void> {
+    const saved = this.cartState.cart()?.items.find((item) => item.id === itemId);
+    if (saved && parseQty(saved.qty) === nextQty) {
+      return; // the selector was put back on the saved quantity: nothing to save
+    }
     this.errorMsg.set(null);
     try {
       await this.cartState.updateItemQty(itemId, nextQty);
       this.liveMessage.set('Panier mis à jour.');
     } catch (err) {
       this.errorMsg.set(problemMessage(err, 'Impossible de modifier la quantité. Réessayez.'));
+      // The selector already shows the refused value: put the saved quantity back.
+      const current = this.cartState.cart()?.items.find((item) => item.id === itemId);
+      const selector = this.quantities().find((q) => q.inputId() === `qty-${itemId}`);
+      if (current && selector) {
+        selector.value.set(parseQty(current.qty));
+      }
     }
   }
 
   protected async remove(itemId: string): Promise<void> {
+    if (this.cartState.loading()) {
+      return;
+    }
     this.errorMsg.set(null);
     try {
       await this.cartState.removeItem(itemId);

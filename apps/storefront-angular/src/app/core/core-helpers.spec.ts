@@ -1,8 +1,19 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { describe, expect, it } from 'vitest';
 
+import { customOptionsLabel } from '../pages/cart-page.component';
+import { pageParam } from '../pages/category-page.component';
 import { cartFixture, problem, vatExemptCartFixture } from '../testing/fixtures';
-import { exemptionMention, taxRatesLabel } from './cart-state.service';
+import { withFinalStop } from '../ui/badges.component';
+import {
+  type OrderSnapshot,
+  SNAPSHOT_TTL_MS,
+  exemptionMention,
+  isResumableStripeOrder,
+  isSnapshotFresh,
+  taxRatesLabel,
+} from './cart-state.service';
+import { isSafeRedirect } from './external-redirect';
 import { discountLabel, formatDateFr, formatDateTimeFr, formatPercentLabel, formatRatePercent, parseQty } from './format';
 import { problemMessage, problemOf, problemString } from './problem';
 import { serializeJsonLd } from './seo.service';
@@ -82,5 +93,70 @@ describe('serializeJsonLd', () => {
     const out = serializeJsonLd({ name: '</script><script>alert(1)</script>' });
     expect(out).not.toContain('</script>');
     expect(JSON.parse(out).name).toBe('</script><script>alert(1)</script>');
+  });
+});
+
+describe('isSafeRedirect (Stripe-hosted pages only)', () => {
+  it('accepts https Stripe hosts and the local mock on loopback', () => {
+    expect(isSafeRedirect('https://checkout.stripe.com/c/pay/cs_test_1')).toBe(true);
+    expect(isSafeRedirect('http://127.0.0.1:12111/pay/cs_test_mock_1')).toBe(true);
+    expect(isSafeRedirect('http://localhost:12111/pay/x')).toBe(true);
+  });
+
+  it('refuses other hosts, plain http to Stripe and script URLs', () => {
+    expect(isSafeRedirect('https://evil.example/pay')).toBe(false);
+    expect(isSafeRedirect('https://checkout.stripe.com.evil.example/x')).toBe(false);
+    expect(isSafeRedirect('http://checkout.stripe.com/c/pay/x')).toBe(false);
+    expect(isSafeRedirect('javascript:alert(1)')).toBe(false);
+    expect(isSafeRedirect('/relative')).toBe(false);
+    expect(isSafeRedirect(null)).toBe(false);
+  });
+});
+
+describe('order snapshot lifetime and Stripe resumption', () => {
+  const now = Date.UTC(2026, 11, 6, 12);
+  const base = {
+    paymentMethod: 'stripe',
+    paymentStatus: 'pending',
+    trackingToken: 'trk',
+    expiresAt: new Date(now + 3_600_000).toISOString(),
+    placedAt: new Date(now - 60_000).toISOString(),
+  } as OrderSnapshot;
+
+  it('keeps snapshots for 14 days only', () => {
+    expect(isSnapshotFresh(base, now)).toBe(true);
+    expect(isSnapshotFresh({ placedAt: new Date(now - SNAPSHOT_TTL_MS - 1).toISOString() }, now)).toBe(false);
+    expect(isSnapshotFresh({ placedAt: 'garbage' }, now)).toBe(false);
+  });
+
+  it('resumes only a pending, unexpired, not-returned Stripe order with its token', () => {
+    expect(isResumableStripeOrder(base, now)).toBe(true);
+    expect(isResumableStripeOrder({ ...base, paymentMethod: 'bank_transfer' }, now)).toBe(false);
+    expect(isResumableStripeOrder({ ...base, paymentReturned: true }, now)).toBe(false);
+    expect(isResumableStripeOrder({ ...base, trackingToken: '' }, now)).toBe(false);
+    expect(isResumableStripeOrder({ ...base, expiresAt: new Date(now - 1).toISOString() }, now)).toBe(false);
+    expect(isResumableStripeOrder(null, now)).toBe(false);
+  });
+});
+
+describe('display helpers of the pages', () => {
+  it('labels cart custom options as « Clé : valeur »', () => {
+    expect(customOptionsLabel({ gravure: 'E.L.', taille_tour: 95 })).toBe('Gravure : E.L. · Taille tour : 95');
+    expect(customOptionsLabel({ nested: { a: 1 }, empty: ' ' })).toBeNull();
+    expect(customOptionsLabel(null)).toBeNull();
+    expect(customOptionsLabel(['x'])).toBeNull();
+  });
+
+  it('ends a merchant ground with exactly one full stop', () => {
+    expect(withFinalStop('Bien scellé (art. L221-28 5°).')).toBe('Bien scellé (art. L221-28 5°).');
+    expect(withFinalStop(' Denrée périssable ')).toBe('Denrée périssable.');
+  });
+
+  it('reads ?page= as a page number ≥ 1', () => {
+    expect(pageParam(null)).toBe(1);
+    expect(pageParam('3')).toBe(3);
+    expect(pageParam('0')).toBe(1);
+    expect(pageParam('-2')).toBe(1);
+    expect(pageParam('2abc')).toBe(1);
   });
 });

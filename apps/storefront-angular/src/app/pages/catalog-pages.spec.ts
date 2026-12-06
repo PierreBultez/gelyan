@@ -3,7 +3,8 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { PLATFORM_ID, RESPONSE_INIT } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { ActivatedRoute, UrlSegment, convertToParamMap, provideRouter } from '@angular/router';
+import { of } from 'rxjs';
 
 import { bootstrapFixture, flushBootstrap, productFixture, settle } from '../testing/fixtures';
 import { CategoryPageComponent } from './category-page.component';
@@ -93,9 +94,28 @@ describe('ProductPageComponent', () => {
     expect(product.offers.price).toBe('89.90');
     expect(product.offers.priceCurrency).toBe('EUR');
     expect(product.offers.availability).toBe('https://schema.org/InStock');
+    expect(product.offers.priceSpecification.valueAddedTaxIncluded).toBe(true);
+    expect(product.brand).toBeUndefined();
+    // Absolute URLs on the store's public origin (`/bootstrap` base_url), never the request host.
+    expect(product.offers.url).toBe('https://boutique.example.test/p/hoodie-essentiel-kopang-noir');
     const crumbs = JSON.parse(doc.getElementById('ld-breadcrumb')!.textContent!);
     expect(crumbs['@type']).toBe('BreadcrumbList');
-    expect(crumbs.itemListElement).toHaveLength(2);
+    expect(crumbs.itemListElement.map((i: { name: string }) => i.name)).toEqual([
+      'Accueil',
+      'Vêtements',
+      'Sweats',
+      'Hoodie Essentiel Kopang — Noir',
+    ]);
+    expect(crumbs.itemListElement[2].item).toBe('https://boutique.example.test/c/vetements/sweats');
+    expect(doc.querySelector('link[rel=canonical]')?.getAttribute('href')).toBe(
+      'https://boutique.example.test/p/hoodie-essentiel-kopang-noir',
+    );
+  });
+
+  it('shows the primary category trail in the visible breadcrumb', async () => {
+    const { el } = await renderProduct();
+    const links = [...el.querySelectorAll('nav[aria-label="Fil d\'Ariane"] a')].map((a) => a.getAttribute('href'));
+    expect(links).toEqual(['/', '/c/vetements', '/c/vetements/sweats']);
   });
 
   it('replaces the VAT line with the Art. 293 B mention for an exempt store', async () => {
@@ -146,35 +166,125 @@ describe('ProductPageComponent', () => {
 describe('CategoryPageComponent', () => {
   afterEach(() => TestBed.inject(HttpTestingController).verify());
 
-  it('lists product cards with server prices and a product count', async () => {
-    const httpMock = setup();
+  const product = (id: string, name: string, display: string, inStock = true) => ({
+    id,
+    sku: id,
+    name,
+    slug: id,
+    path: id,
+    price: { amount: '1.00', currency: 'EUR' },
+    price_display: display,
+    tax_included: true,
+    in_stock: inStock,
+  });
+
+  const category = (overrides: Record<string, unknown> = {}) => ({
+    kind: 'category',
+    http_status: 200,
+    canonical_path: 'vetements/chaussures',
+    category: {
+      id: 'c1',
+      name: 'Chaussures',
+      slug: 'chaussures',
+      canonical_path: 'vetements/chaussures',
+      description: 'Toile et cuir.',
+      breadcrumbs: [{ name: 'Vêtements', path: 'vetements' }],
+      products: [
+        product('skarv', 'Manteau Skarv', `1${N}299,00${N}€`),
+        product('cire', 'Cire', `12,90${N}€`, false),
+      ],
+      total_products: 2,
+      page: 1,
+      page_size: 48,
+      ...overrides,
+    },
+  });
+
+  async function renderCategory(
+    body: object | null,
+    extraProviders: unknown[] = [],
+    query: Record<string, string> = {},
+  ) {
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        {
+          provide: ActivatedRoute,
+          useValue: {
+            url: of([new UrlSegment('vetements', {}), new UrlSegment('chaussures', {})]),
+            queryParamMap: of(convertToParamMap(query)),
+          },
+        },
+        ...(extraProviders as []),
+      ],
+    });
+    const httpMock = TestBed.inject(HttpTestingController);
     const fixture = TestBed.createComponent(CategoryPageComponent);
     fixture.detectChanges();
     flushBootstrap(httpMock);
-    httpMock.expectOne((r) => r.url === '/api/store/v1/resolve').flush({
-      kind: 'category',
-      http_status: 200,
-      canonical_path: 'vetements',
-      category: {
-        id: 'c1',
-        name: 'Vêtements',
-        slug: 'vetements',
-        canonical_path: 'vetements',
-        description: 'Essentiels textiles.',
-        products: [
-          { id: 'p1', sku: 'A', name: 'Manteau Skarv', slug: 'skarv', path: 'skarv', price: { amount: '1299.00', currency: 'EUR' }, price_display: `1${N}299,00${N}€`, tax_included: true, in_stock: true },
-          { id: 'p2', sku: 'B', name: 'Cire', slug: 'cire', path: 'cire', price: { amount: '12.90', currency: 'EUR' }, price_display: `12,90${N}€`, tax_included: true, in_stock: false },
-        ],
-      },
-    });
+    const req = httpMock.expectOne((r) => r.url === '/api/store/v1/resolve');
+    if (body) {
+      req.flush(body);
+    } else {
+      req.flush({ type: 'urn:gelyan:error:not_found', status: 404 }, { status: 404, statusText: 'Not Found' });
+    }
     await settle(fixture);
-    const el: HTMLElement = fixture.nativeElement;
-    expect(el.querySelector('h1')?.textContent).toContain('Vêtements');
-    expect(el.textContent).toContain('2 produits');
+    return { fixture, el: fixture.nativeElement as HTMLElement, req };
+  }
+
+  it('lists product cards with server prices, the ancestor trail and the whole-subtree count', async () => {
+    const { el } = await renderCategory(category());
+    expect(el.querySelector('h1')?.textContent).toContain('Chaussures');
+    expect(el.querySelector('[data-testid=product-count]')?.textContent).toBe('2 produits');
     expect(el.querySelectorAll('kp-product-card')).toHaveLength(2);
     expect(el.textContent).toContain(`1${N}299,00${N}€`);
     expect(el.textContent).toContain('Rupture');
-    expect(el.querySelector('nav[aria-label="Fil d\'Ariane"] [aria-current=page]')?.textContent).toContain('Vêtements');
+    const crumbs = el.querySelector('nav[aria-label="Fil d\'Ariane"]')!;
+    expect([...crumbs.querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual(['/', '/c/vetements']);
+    expect(crumbs.querySelector('[aria-current=page]')?.textContent).toContain('Chaussures');
+    expect(el.querySelector('nav[aria-label="Pages du rayon"]')).toBeNull();
+  });
+
+  it('paginates: real total, « Produits 49 à 50 sur 50 » and a link back to page 1', async () => {
+    const { el, req } = await renderCategory(
+      category({ total_products: 50, page: 2, products: [product('a', 'A', `1,00${N}€`), product('b', 'B', `1,00${N}€`)] }),
+      [],
+      { page: '2' },
+    );
+    expect(req.request.params.get('page')).toBe('2');
+    expect(el.querySelector('[data-testid=product-count]')?.textContent).toBe('50 produits');
+    expect(el.querySelector('[data-testid=page-range]')?.textContent).toBe('Produits 49 à 50 sur 50');
+    const prev = el.querySelector<HTMLAnchorElement>('a[rel=prev]')!;
+    expect(prev.getAttribute('href')).toBe('/');
+    expect(el.querySelector('a[rel=next]')).toBeNull();
+    expect(TestBed.inject(DOCUMENT).querySelector('link[rel=canonical]')?.getAttribute('href')).toBe(
+      'https://boutique.example.test/c/vetements/chaussures?page=2',
+    );
+  });
+
+  it('answers a real 404 during SSR for an unknown category (no soft 404)', async () => {
+    const responseInit: { status?: number } = {};
+    const { el } = await renderCategory(null, [
+      { provide: PLATFORM_ID, useValue: 'server' },
+      { provide: RESPONSE_INIT, useValue: responseInit },
+    ]);
+    expect(responseInit.status).toBe(404);
+    expect(el.textContent).toContain('Page introuvable');
+  });
+
+  it('answers 301 + Location for a moved category during SSR', async () => {
+    const responseInit: { status?: number; headers?: Record<string, string> } = {};
+    await renderCategory(
+      { kind: 'redirect', http_status: 301, redirect_to: 'chaussures', redirect_target_type: 'category' },
+      [
+        { provide: PLATFORM_ID, useValue: 'server' },
+        { provide: RESPONSE_INIT, useValue: responseInit },
+      ],
+    );
+    expect(responseInit.status).toBe(301);
+    expect(responseInit.headers?.['Location']).toBe('/c/chaussures');
   });
 });
 

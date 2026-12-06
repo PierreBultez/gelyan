@@ -37,11 +37,20 @@ export class SaleBadgeComponent {
   protected readonly label = computed(() => discountLabel(this.percent()));
 }
 
-/** Exact Art. L221-28 copy (README §7) for the product page, the cart line and the checkout. */
-export const WITHDRAWAL_EXCLUDED_TITLE =
-  'Article personnalisé : pas de droit de rétractation';
+/**
+ * Art. L221-28 notice (README §7). The title never names a ground: an item can be excluded because it
+ * is personalised (3°), perishable (4°), a sealed hygiene good once unsealed (5°)… The ground is the
+ * merchant's `withdrawal_exclusion_reason`, shown as is.
+ */
+export const WITHDRAWAL_EXCLUDED_TITLE = 'Pas de droit de rétractation pour cet article';
 export const WITHDRAWAL_EXCLUDED_BODY =
   '(art. L221-28 du Code de la consommation). La garantie légale de conformité s’applique.';
+
+/** `text` with exactly one final full stop (merchant text may already end with one). */
+export function withFinalStop(text: string): string {
+  const trimmed = text.trim();
+  return /[.!?…]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
 
 /** Neutral L221-28 notice (`role="note"`), icon + bold title + text. */
 @Component({
@@ -53,8 +62,8 @@ export const WITHDRAWAL_EXCLUDED_BODY =
         <span class="kp-strong">{{ productName() }}</span> :
       }
       {{ body }}
-      @if (reason()) {
-        <span class="kp-muted"> Motif : {{ reason() }}.</span>
+      @if (reasonText(); as text) {
+        <span class="kp-muted"> Motif : {{ text }}</span>
       }
     </kp-alert>
   `,
@@ -64,4 +73,8 @@ export class WithdrawalNoticeComponent {
   readonly reason = input<string | null | undefined>(null);
   protected readonly title = WITHDRAWAL_EXCLUDED_TITLE;
   protected readonly body = WITHDRAWAL_EXCLUDED_BODY;
+  protected readonly reasonText = computed(() => {
+    const reason = this.reason()?.trim();
+    return reason ? withFinalStop(reason) : null;
+  });
 }

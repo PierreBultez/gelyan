@@ -1,4 +1,4 @@
-import { Component, input } from '@angular/core';
+import { Component, computed, input } from '@angular/core';
 
 import type { OrderSnapshot } from '../core/cart-state.service';
 
@@ -23,19 +23,25 @@ import type { OrderSnapshot } from '../core/cart-state.service';
     </div>
     @if (order().taxDisplay) {
       <p class="kp-sum kp-sm kp-muted -mt-2"><span>{{ order().taxRatesLabel }}</span><span>{{ order().taxDisplay }}</span></p>
-    } @else if (order().vatExemptionMention) {
+    }
+    @if (order().vatExemptionMention) {
       <p class="kp-sm kp-muted -mt-2" data-testid="vat-mention">{{ order().vatExemptionMention }}</p>
     }
     <hr class="kp-hair" />
     <dl class="kp-dl" style="grid-template-columns: 1fr">
-      <dt>Livraison</dt>
+      <dt>{{ order().shippingDisplay ? 'Livraison' : 'Adresse' }}</dt>
       <dd>{{ order().shippingAddressLine }}</dd>
-      @if (order().companyName) {
+      @if (order().billingAddressLine || order().companyName) {
         <dt>Facturation</dt>
-        <dd>{{ order().companyName }} · même adresse</dd>
+        <dd>
+          @if (order().companyName) {
+            {{ order().companyName }} ·
+          }
+          {{ order().billingAddressLine ?? 'même adresse' }}
+        </dd>
       }
       <dt>Paiement</dt>
-      <dd>{{ order().paymentMethod === 'stripe' ? 'Carte bancaire (Stripe)' : 'Virement bancaire' }}</dd>
+      <dd>{{ paymentLabel() }}</dd>
     </dl>
   `,
   host: { class: 'kp-panel kp-pad kp-stack gap-3' },
@@ -43,4 +49,12 @@ import type { OrderSnapshot } from '../core/cart-state.service';
 export class OrderSummaryComponent {
   readonly order = input.required<OrderSnapshot>();
   readonly headingId = input('order-summary-title');
+
+  protected readonly paymentLabel = computed(() => {
+    const order = this.order();
+    if (order.paymentTitle) {
+      return order.paymentTitle;
+    }
+    return order.paymentMethod === 'stripe' ? 'Carte bancaire (Stripe)' : 'Virement bancaire';
+  });
 }

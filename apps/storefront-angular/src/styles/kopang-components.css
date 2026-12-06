@@ -2,17 +2,11 @@
  * Kopang "Granite" component layer, ported from the owner's design canvas
  * (docs/design/kopang/README.md §5). Mockup container queries become viewport media queries;
  * mockup-only preview states (.is-hover, .is-focus) are dropped: real :hover / :focus-visible apply.
+ * The canvas `.kp` page-scope rules are dropped too: Tailwind preflight + kopang-theme.css `@layer base`
+ * already provide the reset, the focus ring and tabular figures globally.
  * Tokens come from docs/design/kopang/kopang-theme.css. Never introduce a colour that is not a token.
  */
 @layer components {
-.kp{font-family:var(--font-sans);font-size:16px;line-height:24px;color:var(--color-text);background:var(--color-surface);-webkit-font-smoothing:antialiased;font-synthesis-weight:none;container:page/inline-size}
-.kp *,.kp *::before,.kp *::after{box-sizing:border-box}
-:where(.kp) :where(h1,h2,h3,h4,p,ul,ol,dl,dd,figure){margin:0}
-:where(.kp) :where(ul,ol){padding:0;list-style:none}
-:where(.kp) :where(button,input,select,textarea){font:inherit;color:inherit}
-.kp :focus-visible{outline:3px solid var(--color-focus);outline-offset:3px}
-.kp .surface-inverse :focus-visible{outline-color:var(--color-focus-inverse)}
-.kp .price,.kp table,.kp .num{font-variant-numeric:tabular-nums}
 .kp-sr{position:absolute!important;width:1px!important;height:1px!important;padding:0!important;margin:-1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;white-space:nowrap!important;border:0!important}
 @media (max-width: 63.99rem) {
   .kp-d{display:none!important}
@@ -110,7 +104,8 @@
 .kp-qty{display:inline-flex;align-items:stretch;height:48px;border:2px solid var(--color-border-strong);background:var(--color-surface-raised)}
 .kp-qty button{width:44px;border:0;background:transparent;display:flex;align-items:center;justify-content:center;cursor:pointer}
 .kp-qty button:hover{background:var(--color-surface-sunken)}
-.kp-qty button[disabled]{color:var(--color-border);cursor:not-allowed}
+.kp-qty button[disabled],.kp-qty button[aria-disabled="true"]{color:var(--color-border);cursor:not-allowed}
+.kp-qty input[readonly]{color:var(--color-text-muted)}
 .kp-qty input{width:52px;border:0;border-left:2px solid var(--color-border-strong);border-right:2px solid var(--color-border-strong);text-align:center;font-weight:600;font-size:16px;background:transparent;font-variant-numeric:tabular-nums}
 .kp-qty--lg{height:52px}
 .kp-badge{display:inline-flex;align-items:center;gap:4px;min-height:24px;padding:2px 8px;border:2px solid var(--color-border-strong);font-size:12px;line-height:16px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;white-space:nowrap}
@@ -173,6 +168,8 @@
 .kp-crumbs a{display:inline-flex;align-items:center;min-height:44px;text-decoration:none}
 .kp-crumbs a:hover{text-decoration:underline;color:var(--color-text)}
 .kp-crumbs [aria-current]{color:var(--color-text)}
+.kp-crumbs li+li::before{content:"/";margin-right:10px;color:var(--color-text-muted)}
+.kp-crumbs li{display:inline-flex;align-items:center}
 .kp-pager{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px}
 .kp-pager a,.kp-pager span{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;padding:0 12px;border:2px solid var(--color-border-strong);text-decoration:none;font-weight:600;font-variant-numeric:tabular-nums}
 .kp-pager a:hover{background:var(--color-surface-sunken)}
@@ -332,6 +329,9 @@
 .kp-check:has(input:disabled){color:var(--color-text-muted);cursor:not-allowed}
 .kp-check:has(input[aria-invalid="true"]) .kp-check__box{border-color:var(--color-error)}
 .kp-input:focus-visible{outline:var(--focus-ring-width) solid var(--color-focus);outline-offset:var(--focus-ring-offset)}
+/* Wrapped inputs (search): the inner <input> has no outline of its own, the wrapper shows the ring. */
+.kp-input:has(input:focus-visible){border-color:var(--color-border-strong);outline:var(--focus-ring-width) solid var(--color-focus);outline-offset:var(--focus-ring-offset)}
+.kp-btn[aria-disabled="true"]:not(.is-loading){border-style:dashed;border-color:var(--color-border);background:var(--color-surface-sunken);color:var(--color-text-muted);cursor:not-allowed}
 .kp-input[aria-invalid="true"]{border-color:var(--color-error)}
 input.kp-input{min-height:48px}
 .kp-btn[aria-disabled="true"]{cursor:progress}
@@ -343,7 +343,7 @@ input.kp-input{min-height:48px}
 .kp-cookie-dock{position:fixed;left:12px;right:12px;bottom:12px;z-index:var(--z-overlay)}
 @media (min-width: 64rem){.kp-cookie-dock{left:auto;right:32px;bottom:32px;width:760px}}
 .kp-gallery__thumb{border:0;padding:0;cursor:pointer}
-.kp-gallery__thumb[aria-current="true"]{outline:3px solid var(--color-border-strong);outline-offset:-8px}
+.kp-gallery__thumb[aria-pressed="true"]{outline:3px solid var(--color-border-strong);outline-offset:-8px}
 .kp-acc__panel[hidden]{display:none}
 @keyframes kp-spin{to{transform:rotate(360deg)}}
 @keyframes kp-skeleton{0%{background-position:100% 0}100%{background-position:-100% 0}}

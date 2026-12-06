@@ -65,8 +65,9 @@ export class HomeComponent {
     effect(() => {
       this.seo.setPage({
         title: this.store.storeName(),
-        description:
-          'Kopang, boutique de démonstration Gelyan : vêtements de travail et de plein air.',
+        description: this.store.demoMode()
+          ? 'Kopang, boutique de démonstration Gelyan : vêtements de travail et de plein air.'
+          : `${this.store.storeName()} : boutique en ligne.`,
         canonicalPath: '/',
       });
     });

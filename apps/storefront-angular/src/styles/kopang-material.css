@@ -224,12 +224,12 @@ html {
   box-shadow: 4px 4px 0 0 var(--color-border) !important;
   min-height: 56px;
 }
-.mat-mdc-snack-bar-container.kp-toast--error .mat-mdc-snackbar-surface {
+.mat-mdc-snack-bar-container.kp-snack--error .mat-mdc-snackbar-surface {
   background: var(--color-error-surface);
   color: var(--color-text);
   border: var(--border-structural) solid var(--color-error);
   box-shadow: 4px 4px 0 0 var(--color-error) !important;
 }
-.mat-mdc-snack-bar-container.kp-toast--error .mat-mdc-snack-bar-label {
+.mat-mdc-snack-bar-container.kp-snack--error .mat-mdc-snack-bar-label {
   color: var(--color-text);
 }

@@ -1,5 +1,5 @@
 import { Clipboard } from '@angular/cdk/clipboard';
-import { Component, ElementRef, afterNextRender, computed, inject, viewChild } from '@angular/core';
+import { Component, ElementRef, afterNextRender, computed, effect, inject, viewChild } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { ActivatedRoute, RouterLink } from '@angular/router';
@@ -16,7 +16,8 @@ const ORDER_NUMBER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/;
 /**
  * Confirmation (maquette « Confirmation »): bank transfer instructions with « Copier » buttons and
  * a toast, warning with the reference and cancellation date, tracking steps; or the Stripe return
- * (`?order=…&payment=stripe_success`) where the webhook, not the redirect, settles the payment.
+ * (`?order=…&payment=stripe_success`) where the webhook, not the redirect, settles the payment: the
+ * page never claims the payment is confirmed.
  */
 @Component({
   selector: 'gelyan-order-confirmation-page',
@@ -34,7 +35,7 @@ const ORDER_NUMBER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/;
         </p>
         <p>
           <span class="kp-badge" data-testid="payment-badge">
-            <kp-icon [name]="stripeReturn() ? 'success' : 'clock'" size="sm" />{{ badge() }}
+            <kp-icon name="clock" size="sm" />{{ badge() }}
           </span>
         </p>
       </div>
@@ -104,9 +105,9 @@ const ORDER_NUMBER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/;
               </div>
             </section>
           } @else if (stripeReturn()) {
-            <kp-alert tone="success" heading="Paiement transmis" role="status">
-              Stripe a pris en compte votre paiement. La confirmation définitive arrive par e-mail dès que la
-              banque l’a validé.
+            <kp-alert tone="info" heading="Paiement en cours de confirmation" role="status">
+              Vous avez validé le paiement sur la page de Stripe. La commande est confirmée dès que Stripe
+              nous notifie le paiement ; vous recevez alors un e-mail.
             </kp-alert>
           }
 
@@ -117,18 +118,13 @@ const ORDER_NUMBER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/;
                 <span class="kp-step__dot"><kp-icon name="check" size="sm" /></span>
                 <div><p class="kp-strong">Commande enregistrée</p><p class="kp-sm kp-muted">{{ placedAt() }}</p></div>
               </li>
-              <li class="kp-step" [class.is-done]="stripeReturn()" [class.is-todo]="!stripeReturn()">
-                <span class="kp-step__dot">
-                  @if (stripeReturn()) {
-                    <kp-icon name="check" size="sm" />
-                  } @else {
-                    2
-                  }
-                </span>
+              <!-- The webhook, never the redirect, settles a card payment: step 2 stays « to do ». -->
+              <li class="kp-step is-todo">
+                <span class="kp-step__dot">2</span>
                 <div>
-                  <p class="kp-strong">{{ order.paymentMethod === 'stripe' ? 'Paiement par carte' : 'Virement reçu' }}</p>
+                  <p class="kp-strong">{{ order.paymentMethod === 'stripe' ? 'Paiement confirmé' : 'Virement reçu' }}</p>
                   <p class="kp-sm kp-muted">
-                    {{ order.paymentMethod === 'stripe' ? 'Confirmé par e-mail après validation bancaire' : '1 à 3 jours ouvrés après votre virement' }}
+                    {{ order.paymentMethod === 'stripe' ? 'Confirmé par e-mail dès que Stripe nous a notifié le paiement' : '1 à 3 jours ouvrés après votre virement' }}
                   </p>
                 </div>
               </li>
@@ -151,8 +147,9 @@ const ORDER_NUMBER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/;
         <h1 class="kp-h1">Merci</h1>
         <p class="kp-lead">Commande <strong class="kp-strong num">{{ orderParam() }}</strong></p>
       </div>
-      <kp-alert class="mt-6" tone="success" heading="Paiement transmis" role="status">
-        Stripe a pris en compte votre paiement. La confirmation définitive arrive par e-mail.
+      <kp-alert class="mt-6" tone="info" heading="Paiement en cours de confirmation" role="status">
+        Vous avez validé le paiement sur la page de Stripe. La commande est confirmée dès que Stripe nous
+        notifie le paiement ; vous recevez alors un e-mail.
       </kp-alert>
       <a class="kp-btn kp-btn--primary mt-6" routerLink="/">Continuer mes achats</a>
     } @else {
@@ -226,6 +223,13 @@ export class OrderConfirmationPageComponent {
     inject(SeoService).setPage({ title: 'Commande enregistrée', noindex: true });
     // Move focus to the heading so screen readers announce the outcome (maquette: h1 tabindex=-1).
     afterNextRender(() => this.heading()?.nativeElement.focus());
+    // Stripe success return for this tab's order: no retry can be needed, drop the tracking token.
+    effect(() => {
+      const order = this.order();
+      if (order && this.stripeReturn() && order.paymentMethod === 'stripe') {
+        this.cartState.markPaymentReturned(order.orderNumber);
+      }
+    });
   }
 
   protected copy(value: string, message: string): void {
@@ -233,7 +237,7 @@ export class OrderConfirmationPageComponent {
     this.snackBar.open(ok ? message : 'Copie impossible : sélectionnez le texte.', undefined, {
       duration: 5000,
       politeness: ok ? 'polite' : 'assertive',
-      panelClass: ok ? undefined : 'kp-toast--error',
+      panelClass: ok ? undefined : 'kp-snack--error',
     });
   }
 }

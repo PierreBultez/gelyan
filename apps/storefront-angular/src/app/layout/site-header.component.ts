@@ -1,6 +1,6 @@
 import { DOCUMENT } from '@angular/common';
-import { Component, inject, input, signal } from '@angular/core';
-import { RouterLink, RouterLinkActive } from '@angular/router';
+import { Component, DestroyRef, inject, input, signal } from '@angular/core';
+import { NavigationEnd, Router, RouterLink, RouterLinkActive } from '@angular/router';
 
 import { CartStateService } from '../core/cart-state.service';
 import { MAIN_NAVIGATION } from '../core/navigation';
@@ -15,7 +15,7 @@ import { IconComponent } from '../ui/icon.component';
 @Component({
   selector: 'kp-site-header',
   imports: [RouterLink, RouterLinkActive, SearchBarComponent, IconComponent],
-  host: { class: 'block' },
+  host: { class: 'block', '(keydown.escape)': 'onEscape()' },
   template: `
     <header class="kp-header">
     <div class="kp-container">
@@ -73,7 +73,6 @@ import { IconComponent } from '../ui/icon.component';
             id="kp-mobile-nav"
             class="kp-nav flex-col border-t-2 border-border-strong pb-2 lg:hidden"
             aria-label="Navigation principale (mobile)"
-            (keydown.escape)="closeMenu()"
           >
             @for (link of navigation; track link.path) {
               <a [routerLink]="link.path" (click)="menuOpen.set(false)">{{ link.label }}</a>
@@ -99,7 +98,21 @@ export class SiteHeaderComponent {
 
   private readonly document = inject(DOCUMENT);
 
-  protected closeMenu(): void {
+  constructor() {
+    // Any navigation (link, back button, search hit) closes the mobile menu.
+    const sub = inject(Router).events.subscribe((event) => {
+      if (event instanceof NavigationEnd) {
+        this.menuOpen.set(false);
+      }
+    });
+    inject(DestroyRef).onDestroy(() => sub.unsubscribe());
+  }
+
+  /** Esc anywhere in the header (toggle button included) closes the menu and returns focus. */
+  protected onEscape(): void {
+    if (!this.menuOpen()) {
+      return;
+    }
     this.menuOpen.set(false);
     this.document.querySelector<HTMLButtonElement>('[data-menu-toggle]')?.focus();
   }

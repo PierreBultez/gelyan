@@ -138,6 +138,12 @@ function tryServeStaticAsset(
     return false;
   }
   const ext = extname(candidate).toLowerCase();
+  // HTML documents are never served raw: `index.csr.html` / `index.server.html` are SSR templates,
+  // and `503.html` must only ever be sent with HTTP 503 (sendMaintenancePage, or the reverse
+  // proxy's error_page reading it from disk) — never as a cacheable 200.
+  if (ext === '.html') {
+    return false;
+  }
   res.writeHead(200, {
     'content-type': MIME_TYPES[ext] ?? 'application/octet-stream',
     'content-length': stat.size,
