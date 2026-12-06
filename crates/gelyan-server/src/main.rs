@@ -12,6 +12,7 @@ use gelyan_core::{AsyncWorker, ConfigService, LocalMediaStorage, MasterKey, Work
 use gelyan_ext::{GelyanBuilder, GelyanModule};
 use gelyan_payment_bank_transfer::{BankTransferConfig, BankTransferProvider};
 use gelyan_search_meilisearch::{MeilisearchConfig, MeilisearchEngine};
+use gelyan_shipping_standard::StandardShippingCarrier;
 use gelyan_types::GelyanError;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
@@ -192,14 +193,19 @@ async fn serve() -> Result<(), GelyanError> {
 
     let pool = gelyan_core::connect_pool(&database_url, 16).await?;
 
+    let shipping_standard_base = StandardShippingCarrier::with_defaults();
+
     // Collect validated ConfigSectionSchemas from core and registered modules to wire ConfigService first.
     let mut schemas = gelyan_core::core_config_sections();
     schemas.extend(bank_transfer_base.config_sections());
+    schemas.extend(shipping_standard_base.config_sections());
     schemas.extend(meilisearch.config_sections());
     let config_service = Arc::new(ConfigService::new(pool.clone(), master_key, schemas)?);
 
-    // Wire Bank Transfer provider to the live multi-scope ConfigService.
+    // Wire providers to the live multi-scope ConfigService.
     let bank_transfer = Arc::new(bank_transfer_base.with_config_resolver(config_service.clone()));
+    let shipping_standard =
+        Arc::new(shipping_standard_base.with_config_resolver(config_service.clone()));
 
     let media_dir = std::env::var("GELYAN_MEDIA_DIR")
         .ok()
@@ -212,6 +218,8 @@ async fn serve() -> Result<(), GelyanError> {
         GelyanBuilder::new()
             .register_module(bank_transfer.clone())
             .register_payment_provider(bank_transfer)
+            .register_module(shipping_standard.clone())
+            .register_shipping_carrier(shipping_standard)
             .register_module(meilisearch.clone())
             .with_search_engine(meilisearch)
             .with_media_storage(media_storage)

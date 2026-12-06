@@ -51,6 +51,7 @@ import type {
   AdminTaxRulesResponseDto,
   CancelOrderRequestDto,
   CartResponseDto,
+  CartShippingRatesResponseDto,
   ConfirmBankTransferRequestDto,
   CreateAdminAttributeOptionRequestDto,
   CreateAdminAttributeRequestDto,
@@ -77,6 +78,7 @@ import type {
   ResolveRouteResponseDto,
   ResolveStorefrontPathParams,
   SearchStorefrontProductsParams,
+  SelectCartShippingRequestDto,
   SetStoreRootCategoryRequestDto,
   StorefrontBootstrapDto,
   StorefrontSearchResponseDto,
@@ -2375,6 +2377,77 @@ return immediately recalculated VAT / DOM / export totals.
   }
 
 /**
+ * @summary Select a shipping carrier and method on the guest cart and return full recalculated totals (incl. shipping VAT).
+ */
+ selectCartShipping<TData = CartResponseDto>(selectCartShippingRequestDto: SelectCartShippingRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ selectCartShipping<TData = CartResponseDto>(selectCartShippingRequestDto: SelectCartShippingRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ selectCartShipping<TData = CartResponseDto>(selectCartShippingRequestDto: SelectCartShippingRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  selectCartShipping<TData = CartResponseDto>(
+    selectCartShippingRequestDto: SelectCartShippingRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.patch<TData>(
+      `/api/store/v1/cart/shipping`,
+      selectCartShippingRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.patch<TData>(
+      `/api/store/v1/cart/shipping`,
+      selectCartShippingRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.patch<TData>(
+      `/api/store/v1/cart/shipping`,
+      selectCartShippingRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Quote eligible shipping rates for the active guest cart across all registered shipping carriers.
+ */
+ getCartShippingRates<TData = CartShippingRatesResponseDto>( options?: HttpClientBodyOptions): Observable<TData>;
+ getCartShippingRates<TData = CartShippingRatesResponseDto>( options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getCartShippingRates<TData = CartShippingRatesResponseDto>( options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getCartShippingRates<TData = CartShippingRatesResponseDto>(
+     options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/store/v1/cart/shipping-rates`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/store/v1/cart/shipping-rates`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/store/v1/cart/shipping-rates`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
  * @summary Execute FK-safe 3-phase `PlaceOrder` for registered payment providers.
  */
  placeOrder<TData = PlaceOrderResponseDto>(placeOrderRequestDto: PlaceOrderRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
@@ -2576,6 +2649,8 @@ export type UpdateCartDestinationClientResult = NonNullable<CartResponseDto>
 export type AddCartItemClientResult = NonNullable<CartResponseDto>
 export type RemoveCartItemClientResult = NonNullable<CartResponseDto>
 export type UpdateCartItemClientResult = NonNullable<CartResponseDto>
+export type SelectCartShippingClientResult = NonNullable<CartResponseDto>
+export type GetCartShippingRatesClientResult = NonNullable<CartShippingRatesResponseDto>
 export type PlaceOrderClientResult = NonNullable<PlaceOrderResponseDto>
 export type ResolveStorefrontPathClientResult = NonNullable<ResolveRouteResponseDto>
 export type SearchStorefrontProductsClientResult = NonNullable<StorefrontSearchResponseDto>

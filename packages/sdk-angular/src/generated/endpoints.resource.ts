@@ -23,6 +23,7 @@ import type {
   AdminTaxClassesResponseDto,
   AdminTaxRulesResponseDto,
   CartResponseDto,
+  CartShippingRatesResponseDto,
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
   GetCartParams,
@@ -460,6 +461,15 @@ export function getCartResource(params?: Signal<GetCartParams | undefined>,
 /**
  * @remarks httpResource is available in Angular 19.2 and later.
  */
+export function getCartShippingRatesResource(options: OrvalHttpResourceOptions<CartShippingRatesResponseDto, unknown> & { defaultValue: NoInfer<CartShippingRatesResponseDto> }): HttpResourceRef<CartShippingRatesResponseDto>;
+export function getCartShippingRatesResource(options?: OrvalHttpResourceOptions<CartShippingRatesResponseDto, unknown>): HttpResourceRef<CartShippingRatesResponseDto | undefined>;
+export function getCartShippingRatesResource(options?: OrvalHttpResourceOptions<CartShippingRatesResponseDto, unknown>): HttpResourceRef<CartShippingRatesResponseDto | undefined> {
+  return httpResource<CartShippingRatesResponseDto>(() => applyOrvalRequestExtension(`/api/store/v1/cart/shipping-rates`, options), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
 export function resolveStorefrontPathResource(params: Signal<ResolveStorefrontPathParams | undefined>,
   options: OrvalHttpResourceOptions<ResolveRouteResponseDto, unknown> & { defaultValue: NoInfer<ResolveRouteResponseDto> }): HttpResourceRef<ResolveRouteResponseDto>;
 export function resolveStorefrontPathResource(params: Signal<ResolveStorefrontPathParams | undefined>,
@@ -522,6 +532,7 @@ export type ListAdminTaxRulesResourceResult = NonNullable<AdminTaxRulesResponseD
 export type GetAdminOssStatusResourceResult = NonNullable<AdminOssStatusResponseDto>
 export type GetStorefrontBootstrapResourceResult = NonNullable<StorefrontBootstrapDto>
 export type GetCartResourceResult = NonNullable<CartResponseDto>
+export type GetCartShippingRatesResourceResult = NonNullable<CartShippingRatesResponseDto>
 export type ResolveStorefrontPathResourceResult = NonNullable<ResolveRouteResponseDto>
 export type SearchStorefrontProductsResourceResult = NonNullable<StorefrontSearchResponseDto>
 export type GetHealthResourceResult = NonNullable<HealthResponse>

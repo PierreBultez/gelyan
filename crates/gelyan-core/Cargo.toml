@@ -31,4 +31,5 @@ webp.workspace = true
 
 [dev-dependencies]
 gelyan-payment-bank-transfer.workspace = true
+gelyan-shipping-standard.workspace = true
 proptest.workspace = true

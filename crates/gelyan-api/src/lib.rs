@@ -210,6 +210,11 @@ fn storefront_routes(state: &AppState) -> Router<AppState> {
             "/cart/destination",
             patch(storefront::patch_cart_destination),
         )
+        .route(
+            "/cart/shipping-rates",
+            get(storefront::get_cart_shipping_rates),
+        )
+        .route("/cart/shipping", patch(storefront::patch_cart_shipping))
         .route("/cart/items", post(storefront::post_cart_item))
         .route(
             "/cart/items/{item_id}",

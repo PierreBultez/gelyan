@@ -28,10 +28,14 @@ export interface CartDto {
   id: string;
   is_vat_exempt: boolean;
   items: CartItemDto[];
+  /** @nullable */
+  shipping_carrier_code?: string | null;
   shipping_excl_tax: Money;
   shipping_excl_tax_display: string;
   shipping_incl_tax: Money;
   shipping_incl_tax_display: string;
+  /** @nullable */
+  shipping_method_code?: string | null;
   status: string;
   store_id: string;
   subtotal_excl_tax: Money;

@@ -855,6 +855,7 @@ dependencies = [
  "base64 0.22.1",
  "gelyan-ext",
  "gelyan-payment-bank-transfer",
+ "gelyan-shipping-standard",
  "gelyan-types",
  "image",
  "ipnet",
@@ -880,6 +881,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "gelyan-types",
+ "rust_decimal",
  "serde",
  "serde_json",
  "uuid",
@@ -924,10 +926,25 @@ dependencies = [
  "gelyan-ext",
  "gelyan-payment-bank-transfer",
  "gelyan-search-meilisearch",
+ "gelyan-shipping-standard",
  "gelyan-types",
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "gelyan-shipping-standard"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "gelyan-ext",
+ "gelyan-types",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

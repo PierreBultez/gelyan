@@ -3609,6 +3609,98 @@
         }
       }
     },
+    "/api/store/v1/cart/shipping": {
+      "patch": {
+        "tags": [
+          "storefront"
+        ],
+        "summary": "Select a shipping carrier and method on the guest cart and return full recalculated totals (incl. shipping VAT).",
+        "operationId": "selectCartShipping",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SelectCartShippingRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated recalculated guest cart with selected shipping method",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CartResponseDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Cart not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Selected shipping method is not eligible",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/cart/shipping-rates": {
+      "get": {
+        "tags": [
+          "storefront"
+        ],
+        "summary": "Quote eligible shipping rates for the active guest cart across all registered shipping carriers.",
+        "operationId": "getCartShippingRates",
+        "responses": {
+          "200": {
+            "description": "Available shipping rate options for the current cart",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CartShippingRatesResponseDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Cart not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Cart expired",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/store/v1/checkout/place-order": {
       "post": {
         "tags": [
@@ -4586,11 +4678,29 @@
               "null"
             ]
           },
+          "shipping_carrier_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shipping_description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "shipping_excl_tax": {
             "$ref": "#/components/schemas/Money"
           },
           "shipping_incl_tax": {
             "$ref": "#/components/schemas/Money"
+          },
+          "shipping_method_code": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "subtotal_excl_tax": {
             "$ref": "#/components/schemas/Money"
@@ -6091,6 +6201,12 @@
               "$ref": "#/components/schemas/CartItemDto"
             }
           },
+          "shipping_carrier_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "shipping_excl_tax": {
             "$ref": "#/components/schemas/Money"
           },
@@ -6104,6 +6220,12 @@
           "shipping_incl_tax_display": {
             "type": "string",
             "example": "0,00 €"
+          },
+          "shipping_method_code": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "status": {
             "type": "string"
@@ -6264,6 +6386,20 @@
               "null"
             ],
             "description": "Opaque guest cart token to pass back via `X-Cart-Token` on subsequent mutations.\nOmitted when `GET /api/store/v1/cart` returns an ephemeral empty cart without DB writes."
+          }
+        }
+      },
+      "CartShippingRatesResponseDto": {
+        "type": "object",
+        "required": [
+          "rates"
+        ],
+        "properties": {
+          "rates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ShippingRateOptionDto"
+            }
           }
         }
       },
@@ -7136,7 +7272,7 @@
           },
           "payment_provider_code": {
             "type": "string",
-            "description": "Payment provider code (`\"bank_transfer\"` in Sprint 1).",
+            "description": "Payment provider code (`\"bank_transfer\"` or `\"stripe\"`).",
             "example": "bank_transfer"
           },
           "shipping_address": {
@@ -7148,6 +7284,20 @@
                 "type": "null"
               }
             ]
+          },
+          "shipping_carrier_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional shipping carrier override (defaults to the carrier selected on the cart)."
+          },
+          "shipping_method_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional shipping method override (must be paired with `shipping_carrier_code`)."
           },
           "terms_accepted": {
             "type": "boolean",
@@ -7501,6 +7651,23 @@
           "store"
         ]
       },
+      "SelectCartShippingRequestDto": {
+        "type": "object",
+        "required": [
+          "carrier_code",
+          "method_code"
+        ],
+        "properties": {
+          "carrier_code": {
+            "type": "string",
+            "example": "standard"
+          },
+          "method_code": {
+            "type": "string",
+            "example": "flat_rate"
+          }
+        }
+      },
       "SetStoreRootCategoryRequestDto": {
         "type": "object",
         "required": [
@@ -7510,6 +7677,66 @@
           "root_category_id": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "ShippingRateOptionDto": {
+        "type": "object",
+        "required": [
+          "carrier_code",
+          "method_code",
+          "carrier_title",
+          "method_title",
+          "amount",
+          "amount_display",
+          "price_tax_included"
+        ],
+        "properties": {
+          "amount": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "amount_display": {
+            "type": "string",
+            "example": "6,90 €"
+          },
+          "carrier_code": {
+            "type": "string",
+            "example": "standard"
+          },
+          "carrier_title": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "estimated_days_max": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "estimated_days_min": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "method_code": {
+            "type": "string",
+            "example": "flat_rate"
+          },
+          "method_title": {
+            "type": "string"
+          },
+          "price_tax_included": {
+            "type": "boolean"
           }
         }
       },

@@ -10,7 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use gelyan_types::{ConfigSectionSchema, GelyanError, Money, Scope};
+use gelyan_types::{ConfigSectionSchema, CurrencyCode, GelyanError, Money, Scope};
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -177,6 +178,40 @@ pub struct PickupPoint {
     pub country_code: String,
 }
 
+/// Cart context passed to [`ShippingCarrier::quote_rates`] to compute shipping options.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShippingRateRequest {
+    pub channel_id: Uuid,
+    pub store_id: Uuid,
+    /// ISO 3166-1 alpha-2 destination country code (e.g. `"FR"`, `"DE"`, `"GP"`).
+    pub destination_country: String,
+    pub destination_postcode: Option<String>,
+    pub destination_is_eu_member: bool,
+    pub currency: CurrencyCode,
+    pub currency_minor_units: u32,
+    pub subtotal_excl_tax: Decimal,
+    pub subtotal_incl_tax: Decimal,
+    /// Total cart weight in grams (sum of `weight_grams * qty`).
+    pub total_weight_grams: i64,
+    pub item_count: usize,
+    /// Whether the active channel prices are tax-inclusive (`channels.default_tax_included`).
+    pub channel_tax_included: bool,
+}
+
+/// Single selectable shipping method quote returned by a [`ShippingCarrier`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShippingRateQuote {
+    pub carrier_code: String,
+    pub method_code: String,
+    pub carrier_title: String,
+    pub method_title: String,
+    pub description: Option<String>,
+    pub amount: Money,
+    pub price_tax_included: bool,
+    pub estimated_days_min: Option<u16>,
+    pub estimated_days_max: Option<u16>,
+}
+
 /// Shipping carrier extension trait (implemented by `gelyan-shipping-*` crates).
 #[async_trait]
 pub trait ShippingCarrier: Send + Sync {
@@ -189,6 +224,23 @@ pub trait ShippingCarrier: Send + Sync {
     /// Whether this carrier supports out-of-home pick-up points / relays.
     fn supports_pickup_points(&self) -> bool {
         false
+    }
+
+    /// Scope-aware enablement check honoring live `config_values` overrides when wired.
+    async fn is_enabled_for_scope(
+        &self,
+        _channel_id: Uuid,
+        _store_id: Uuid,
+    ) -> Result<bool, GelyanError> {
+        Ok(true)
+    }
+
+    /// Compute selectable shipping rate quotes for a cart/checkout destination and weight.
+    async fn quote_rates(
+        &self,
+        _request: &ShippingRateRequest,
+    ) -> Result<Vec<ShippingRateQuote>, GelyanError> {
+        Ok(Vec::new())
     }
 }
 
@@ -571,6 +623,17 @@ impl GelyanRegistry {
     #[must_use]
     pub fn shipping_carrier(&self, code: &str) -> Option<Arc<dyn ShippingCarrier>> {
         self.shipping_carriers.get(code).cloned()
+    }
+
+    /// Iterate over all registered shipping carriers in deterministic code order.
+    pub fn shipping_carriers(&self) -> impl Iterator<Item = &Arc<dyn ShippingCarrier>> {
+        self.shipping_carriers.values()
+    }
+
+    /// Return all registered shipping carriers as a cloned slice-friendly `Vec`.
+    #[must_use]
+    pub fn shipping_carriers_vec(&self) -> Vec<Arc<dyn ShippingCarrier>> {
+        self.shipping_carriers.values().cloned().collect()
     }
 
     /// Active search engine (if registered).

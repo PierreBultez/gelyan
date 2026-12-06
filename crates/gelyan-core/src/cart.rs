@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use gelyan_ext::{CartHook, CartHookContext};
+use gelyan_ext::{
+    CartHook, CartHookContext, ShippingCarrier, ShippingRateQuote, ShippingRateRequest,
+};
 use gelyan_types::{CurrencyCode, GelyanError, Money, format_rate, round_currency};
 use rand::RngCore;
 use rust_decimal::Decimal;
@@ -19,10 +21,10 @@ use uuid::Uuid;
 
 use crate::catalog::{parse_currency, resolve_active_store};
 use crate::tax::{
-    CalculationLineInput, CartCalculationInput, CartCalculationOutput, ResolvedTaxRate,
-    SellerTaxProfile, TaxBreakdownEntry, calculate_cart_totals, compute_oss_totals_tx,
-    load_channel_tax_settings_tx, lookup_tax_rule_tx, resolve_tax_rate_with_short_circuits,
-    resolve_vat_territory,
+    CalculationLineInput, CalculationShippingInput, CartCalculationInput, CartCalculationOutput,
+    ResolvedTaxRate, SellerTaxProfile, TaxBreakdownEntry, calculate_cart_totals,
+    compute_oss_totals_tx, load_channel_tax_settings_tx, lookup_tax_rule_tx,
+    resolve_tax_rate_with_short_circuits, resolve_vat_territory,
 };
 
 const DEFAULT_CART_TTL_DAYS: i64 = 14;
@@ -64,6 +66,8 @@ pub struct CartView {
     pub currency_minor_units: u32,
     pub destination_country: String,
     pub destination_postcode: Option<String>,
+    pub shipping_carrier_code: Option<String>,
+    pub shipping_method_code: Option<String>,
     pub is_vat_exempt: bool,
     pub vat_exemption_mention: Option<String>,
     pub has_unavailable_items: bool,
@@ -95,6 +99,32 @@ pub struct CartView {
 pub struct CartWithToken {
     pub cart_token: Option<String>,
     pub cart: CartView,
+}
+
+/// Selectable shipping rate option with server-side locale-formatted display amount.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShippingRateOptionView {
+    pub carrier_code: String,
+    pub method_code: String,
+    pub carrier_title: String,
+    pub method_title: String,
+    pub description: Option<String>,
+    pub amount: Money,
+    pub amount_display: String,
+    pub price_tax_included: bool,
+    pub estimated_days_min: Option<u16>,
+    pub estimated_days_max: Option<u16>,
+}
+
+/// Shipping quote resolution passed into `recalculate_cart_tx` (always resolved OUTSIDE any SQL TX).
+#[derive(Debug, Clone)]
+pub(crate) enum ShippingResolution {
+    /// Caller did not evaluate shipping carriers (preserve existing cart shipping columns as-is).
+    Unchanged,
+    /// Apply this freshly quoted shipping rate and persist its carrier/method codes on `carts`.
+    Selected(ShippingRateQuote),
+    /// Carriers were evaluated and no method is selected (or the previous selection became ineligible).
+    Cleared,
 }
 
 /// Generate a fresh 32-byte CSPRNG opaque token (URL-safe base64) and its SHA-256 hash.
@@ -132,7 +162,23 @@ pub async fn get_guest_cart_with_hooks(
     store_code: Option<&str>,
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
+    get_guest_cart_with_services(pool, cart_token, store_code, &[], cart_hooks).await
+}
+
+/// Fetch an existing active guest cart, re-quoting selected shipping rates outside any SQL TX
+/// and running registered [`CartHook`]s.
+pub async fn get_guest_cart_with_services(
+    pool: &PgPool,
+    cart_token: Option<&str>,
+    store_code: Option<&str>,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    cart_hooks: &[Arc<dyn CartHook>],
+) -> Result<CartWithToken, GelyanError> {
     if let Some(token) = cart_token.map(str::trim).filter(|s| !s.is_empty()) {
+        let shipping_res =
+            resolve_selected_shipping_outside_tx(pool, token, None, None, None, shipping_carriers)
+                .await?;
+
         let token_hash = hash_opaque_token(token);
         let mut tx = pool.begin().await.map_err(db_err)?;
         let existing = sqlx::query_scalar!(
@@ -151,9 +197,18 @@ pub async fn get_guest_cart_with_hooks(
         .map_err(db_err)?;
 
         if let Some(cart_id) = existing {
-            let (cart, _) =
-                recalculate_cart_tx(&mut tx, cart_id, None, None, None, false, false, cart_hooks)
-                    .await?;
+            let (cart, _) = recalculate_cart_tx(
+                &mut tx,
+                cart_id,
+                None,
+                None,
+                None,
+                false,
+                false,
+                &shipping_res,
+                cart_hooks,
+            )
+            .await?;
             tx.commit().await.map_err(db_err)?;
             return Ok(CartWithToken {
                 cart_token: Some(token.to_owned()),
@@ -207,6 +262,8 @@ async fn ephemeral_empty_cart(
             currency_minor_units: minor_units,
             destination_country: meta.default_country.trim().to_ascii_uppercase(),
             destination_postcode: None,
+            shipping_carrier_code: None,
+            shipping_method_code: None,
             is_vat_exempt: meta.is_vat_exempt,
             vat_exemption_mention: meta.vat_exemption_mention,
             has_unavailable_items: false,
@@ -271,8 +328,18 @@ async fn create_guest_cart_inner(
     .await
     .map_err(db_err)?;
 
-    let (cart, _) =
-        recalculate_cart_tx(&mut tx, cart_id, None, None, None, false, false, &[]).await?;
+    let (cart, _) = recalculate_cart_tx(
+        &mut tx,
+        cart_id,
+        None,
+        None,
+        None,
+        false,
+        false,
+        &ShippingResolution::Unchanged,
+        &[],
+    )
+    .await?;
     tx.commit().await.map_err(db_err)?;
 
     Ok((token, cart))
@@ -408,6 +475,7 @@ pub async fn update_cart_destination_with_hooks(
         normalized_postcode.as_deref(),
         false,
         false,
+        &ShippingResolution::Unchanged,
         cart_hooks,
     )
     .await?;
@@ -417,6 +485,35 @@ pub async fn update_cart_destination_with_hooks(
         cart_token: Some(token),
         cart,
     })
+}
+
+/// Persist the customer's chosen shipping destination and refresh any selected shipping rate
+/// outside SQL transactions before final recalculation.
+pub async fn update_cart_destination_with_services(
+    pool: &PgPool,
+    cart_token: Option<&str>,
+    store_code: Option<&str>,
+    country_code: &str,
+    postcode: Option<&str>,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    cart_hooks: &[Arc<dyn CartHook>],
+) -> Result<CartWithToken, GelyanError> {
+    let updated = update_cart_destination_with_hooks(
+        pool,
+        cart_token,
+        store_code,
+        country_code,
+        postcode,
+        cart_hooks,
+    )
+    .await?;
+    if shipping_carriers.is_empty() || updated.cart.shipping_carrier_code.is_none() {
+        return Ok(updated);
+    }
+    let Some(token) = updated.cart_token.as_deref() else {
+        return Ok(updated);
+    };
+    get_guest_cart_with_services(pool, Some(token), store_code, shipping_carriers, cart_hooks).await
 }
 
 async fn resolve_or_create_active_cart(
@@ -577,14 +674,55 @@ pub async fn add_cart_item_with_hooks(
     .await
     .map_err(db_err)?;
 
-    let (cart, _) =
-        recalculate_cart_tx(&mut tx, cart_id, None, None, None, false, false, cart_hooks).await?;
+    let (cart, _) = recalculate_cart_tx(
+        &mut tx,
+        cart_id,
+        None,
+        None,
+        None,
+        false,
+        false,
+        &ShippingResolution::Unchanged,
+        cart_hooks,
+    )
+    .await?;
     tx.commit().await.map_err(db_err)?;
 
     Ok(CartWithToken {
         cart_token: Some(token),
         cart,
     })
+}
+
+/// Add a product line and refresh any previously selected shipping rate outside SQL transactions.
+#[allow(clippy::too_many_arguments)]
+pub async fn add_cart_item_with_services(
+    pool: &PgPool,
+    cart_token: Option<&str>,
+    store_code: Option<&str>,
+    product_id: Uuid,
+    qty: Decimal,
+    custom_options: serde_json::Value,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    cart_hooks: &[Arc<dyn CartHook>],
+) -> Result<CartWithToken, GelyanError> {
+    let added = add_cart_item_with_hooks(
+        pool,
+        cart_token,
+        store_code,
+        product_id,
+        qty,
+        custom_options,
+        cart_hooks,
+    )
+    .await?;
+    if shipping_carriers.is_empty() || added.cart.shipping_carrier_code.is_none() {
+        return Ok(added);
+    }
+    let Some(token) = added.cart_token.as_deref() else {
+        return Ok(added);
+    };
+    get_guest_cart_with_services(pool, Some(token), store_code, shipping_carriers, cart_hooks).await
 }
 
 /// Update the quantity of an existing cart line and return the full recalculated cart.
@@ -632,14 +770,40 @@ pub async fn update_cart_item_with_hooks(
         });
     }
 
-    let (cart, _) =
-        recalculate_cart_tx(&mut tx, cart_id, None, None, None, false, false, cart_hooks).await?;
+    let (cart, _) = recalculate_cart_tx(
+        &mut tx,
+        cart_id,
+        None,
+        None,
+        None,
+        false,
+        false,
+        &ShippingResolution::Unchanged,
+        cart_hooks,
+    )
+    .await?;
     tx.commit().await.map_err(db_err)?;
 
     Ok(CartWithToken {
         cart_token: Some(cart_token.trim().to_owned()),
         cart,
     })
+}
+
+/// Update cart line quantity and refresh any selected shipping rate outside SQL transactions.
+pub async fn update_cart_item_with_services(
+    pool: &PgPool,
+    cart_token: &str,
+    item_id: Uuid,
+    qty: Decimal,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    cart_hooks: &[Arc<dyn CartHook>],
+) -> Result<CartWithToken, GelyanError> {
+    let updated = update_cart_item_with_hooks(pool, cart_token, item_id, qty, cart_hooks).await?;
+    if shipping_carriers.is_empty() || updated.cart.shipping_carrier_code.is_none() {
+        return Ok(updated);
+    }
+    get_guest_cart_with_services(pool, Some(cart_token), None, shipping_carriers, cart_hooks).await
 }
 
 /// Remove a line from a guest cart and return the full recalculated cart.
@@ -682,14 +846,365 @@ pub async fn remove_cart_item_with_hooks(
         });
     }
 
-    let (cart, _) =
-        recalculate_cart_tx(&mut tx, cart_id, None, None, None, false, false, cart_hooks).await?;
+    let (cart, _) = recalculate_cart_tx(
+        &mut tx,
+        cart_id,
+        None,
+        None,
+        None,
+        false,
+        false,
+        &ShippingResolution::Unchanged,
+        cart_hooks,
+    )
+    .await?;
     tx.commit().await.map_err(db_err)?;
 
     Ok(CartWithToken {
         cart_token: Some(cart_token.trim().to_owned()),
         cart,
     })
+}
+
+/// Remove a cart item and refresh any selected shipping rate outside SQL transactions.
+pub async fn remove_cart_item_with_services(
+    pool: &PgPool,
+    cart_token: &str,
+    item_id: Uuid,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    cart_hooks: &[Arc<dyn CartHook>],
+) -> Result<CartWithToken, GelyanError> {
+    let updated = remove_cart_item_with_hooks(pool, cart_token, item_id, cart_hooks).await?;
+    if shipping_carriers.is_empty() || updated.cart.shipping_carrier_code.is_none() {
+        return Ok(updated);
+    }
+    get_guest_cart_with_services(pool, Some(cart_token), None, shipping_carriers, cart_hooks).await
+}
+
+/// Quote all eligible shipping methods across registered [`ShippingCarrier`]s for an active cart.
+///
+/// Always queries cart metadata with a read-only `SELECT` and executes carrier rate quoting
+/// strictly OUTSIDE any SQL transaction (`AGENTS.md` §3.4).
+pub async fn quote_cart_shipping_rates(
+    pool: &PgPool,
+    cart_token: &str,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+) -> Result<Vec<ShippingRateOptionView>, GelyanError> {
+    let (locale, minor_units, quotes) =
+        quote_raw_shipping_rates_outside_tx(pool, cart_token, None, None, shipping_carriers)
+            .await?;
+
+    Ok(quotes
+        .into_iter()
+        .map(|q| {
+            let amount_display = q
+                .amount
+                .display_for_locale_with_minor_units(&locale, minor_units);
+            ShippingRateOptionView {
+                carrier_code: q.carrier_code,
+                method_code: q.method_code,
+                carrier_title: q.carrier_title,
+                method_title: q.method_title,
+                description: q.description,
+                amount: q.amount,
+                amount_display,
+                price_tax_included: q.price_tax_included,
+                estimated_days_min: q.estimated_days_min,
+                estimated_days_max: q.estimated_days_max,
+            }
+        })
+        .collect())
+}
+
+/// Select a shipping carrier + method on an active guest cart, persist it on `carts`,
+/// and return the full EN 16931 recalculated cart (including shipping VAT).
+pub async fn select_cart_shipping_method(
+    pool: &PgPool,
+    cart_token: &str,
+    carrier_code: &str,
+    method_code: &str,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    cart_hooks: &[Arc<dyn CartHook>],
+) -> Result<CartWithToken, GelyanError> {
+    let carrier_norm = carrier_code.trim();
+    let method_norm = method_code.trim();
+    if carrier_norm.is_empty() || method_norm.is_empty() {
+        let mut fields = BTreeMap::new();
+        if carrier_norm.is_empty() {
+            fields.insert(
+                "carrier_code".to_owned(),
+                vec!["must not be empty".to_owned()],
+            );
+        }
+        if method_norm.is_empty() {
+            fields.insert(
+                "method_code".to_owned(),
+                vec!["must not be empty".to_owned()],
+            );
+        }
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "shipping carrier_code and method_code are required".to_owned(),
+            fields,
+        });
+    }
+
+    let shipping_res = resolve_selected_shipping_outside_tx(
+        pool,
+        cart_token,
+        None,
+        None,
+        Some((carrier_norm, method_norm)),
+        shipping_carriers,
+    )
+    .await?;
+
+    let token_hash = hash_opaque_token(cart_token.trim());
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let cart_id = lock_active_cart_by_token(&mut tx, &token_hash).await?;
+
+    let (cart, _) = recalculate_cart_tx(
+        &mut tx,
+        cart_id,
+        None,
+        None,
+        None,
+        false,
+        false,
+        &shipping_res,
+        cart_hooks,
+    )
+    .await?;
+    tx.commit().await.map_err(db_err)?;
+
+    Ok(CartWithToken {
+        cart_token: Some(cart_token.trim().to_owned()),
+        cart,
+    })
+}
+
+async fn quote_raw_shipping_rates_outside_tx(
+    pool: &PgPool,
+    cart_token: &str,
+    dest_country_override: Option<&str>,
+    dest_postcode_override: Option<&str>,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+) -> Result<(String, u32, Vec<ShippingRateQuote>), GelyanError> {
+    let token_hash = hash_opaque_token(cart_token.trim());
+    let header = sqlx::query!(
+        r#"
+        SELECT
+            ca.id,
+            ca.channel_id,
+            ca.store_id,
+            ca.status,
+            ca.expires_at,
+            ca.currency_code,
+            ca.shipping_address,
+            ca.subtotal_excl_tax,
+            ca.subtotal_incl_tax,
+            s.locale AS store_locale,
+            ch.default_country,
+            ch.default_tax_included,
+            cur.minor_units
+        FROM carts ca
+        JOIN stores s ON s.id = ca.store_id
+        JOIN channels ch ON ch.id = ca.channel_id
+        JOIN currencies cur ON cur.code = ca.currency_code
+        WHERE ca.guest_token_hash = $1
+        "#,
+        token_hash,
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| GelyanError::NotFound {
+        resource: "cart".to_owned(),
+    })?;
+
+    if header.status != "active" || header.expires_at <= OffsetDateTime::now_utc() {
+        return Err(GelyanError::Conflict {
+            code: "cart_expired".to_owned(),
+            message: "cart is expired or inactive".to_owned(),
+        });
+    }
+
+    let saved_country = header
+        .shipping_address
+        .as_ref()
+        .and_then(|v| v.get("country_code"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let saved_postcode = header
+        .shipping_address
+        .as_ref()
+        .and_then(|v| v.get("postcode"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let dest_country = dest_country_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(saved_country)
+        .unwrap_or(header.default_country.trim())
+        .to_ascii_uppercase();
+    let dest_postcode = dest_postcode_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(saved_postcode)
+        .map(str::to_owned);
+
+    let dest_eu_member: bool = sqlx::query_scalar!(
+        "SELECT eu_member FROM countries WHERE code = $1 AND is_active = TRUE",
+        dest_country.as_str(),
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?
+    .unwrap_or(false);
+
+    let item_stats = sqlx::query!(
+        r#"
+        SELECT
+            COUNT(*)::bigint AS "item_count!",
+            COALESCE(SUM(COALESCE(p.weight_grams, 0)::numeric * ci.qty), 0)::bigint AS "total_weight_grams!"
+        FROM cart_items ci
+        JOIN products p ON p.id = ci.product_id
+        JOIN product_channels pc ON pc.product_id = p.id AND pc.channel_id = $2
+        WHERE ci.cart_id = $1
+          AND p.status = 'active'
+          AND pc.is_enabled = TRUE
+        "#,
+        header.id,
+        header.channel_id,
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(db_err)?;
+
+    let currency = parse_currency(&header.currency_code)?;
+    let minor_units = header.minor_units as u32;
+
+    if item_stats.item_count == 0 || shipping_carriers.is_empty() {
+        return Ok((header.store_locale, minor_units, Vec::new()));
+    }
+
+    let req = ShippingRateRequest {
+        channel_id: header.channel_id,
+        store_id: header.store_id,
+        destination_country: dest_country,
+        destination_postcode: dest_postcode,
+        destination_is_eu_member: dest_eu_member,
+        currency,
+        currency_minor_units: minor_units,
+        subtotal_excl_tax: header.subtotal_excl_tax,
+        subtotal_incl_tax: header.subtotal_incl_tax,
+        total_weight_grams: item_stats.total_weight_grams,
+        item_count: item_stats.item_count as usize,
+        channel_tax_included: header.default_tax_included,
+    };
+
+    let mut quotes = Vec::new();
+    for carrier in shipping_carriers {
+        if carrier
+            .is_enabled_for_scope(header.channel_id, header.store_id)
+            .await?
+        {
+            quotes.extend(carrier.quote_rates(&req).await?);
+        }
+    }
+
+    Ok((header.store_locale, minor_units, quotes))
+}
+
+/// Resolve the selected shipping quote strictly OUTSIDE any SQL transaction.
+///
+/// - When `explicit_selection` is `Some((carrier, method))`, rejects with `422` if not offered.
+/// - When `explicit_selection` is `None`, reads the cart's saved `(shipping_carrier_code, shipping_method_code)`;
+///   returns `ShippingResolution::Cleared` if no longer offered (e.g. cart dropped below free-shipping threshold).
+pub(crate) async fn resolve_selected_shipping_outside_tx(
+    pool: &PgPool,
+    cart_token: &str,
+    dest_country_override: Option<&str>,
+    dest_postcode_override: Option<&str>,
+    explicit_selection: Option<(&str, &str)>,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+) -> Result<ShippingResolution, GelyanError> {
+    if shipping_carriers.is_empty() {
+        if explicit_selection.is_some() {
+            return Err(GelyanError::Validation {
+                code: "invalid_shipping_method".to_owned(),
+                message: "no shipping carriers are configured".to_owned(),
+                fields: BTreeMap::from([(
+                    "shipping_carrier_code".to_owned(),
+                    vec!["no shipping carriers available".to_owned()],
+                )]),
+            });
+        }
+        return Ok(ShippingResolution::Unchanged);
+    }
+
+    let token_hash = hash_opaque_token(cart_token.trim());
+    let saved = sqlx::query!(
+        r#"
+        SELECT shipping_carrier_code, shipping_method_code
+        FROM carts
+        WHERE guest_token_hash = $1
+          AND status = 'active'
+          AND expires_at > now()
+        "#,
+        token_hash,
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+
+    let (target_carrier, target_method, is_explicit) = match explicit_selection {
+        Some((c, m)) => (c.trim().to_owned(), m.trim().to_owned(), true),
+        None => match saved {
+            Some(row) => match (row.shipping_carrier_code, row.shipping_method_code) {
+                (Some(c), Some(m)) if !c.trim().is_empty() && !m.trim().is_empty() => {
+                    (c.trim().to_owned(), m.trim().to_owned(), false)
+                }
+                _ => return Ok(ShippingResolution::Cleared),
+            },
+            None => return Ok(ShippingResolution::Unchanged),
+        },
+    };
+
+    let (_, _, quotes) = quote_raw_shipping_rates_outside_tx(
+        pool,
+        cart_token,
+        dest_country_override,
+        dest_postcode_override,
+        shipping_carriers,
+    )
+    .await?;
+
+    if let Some(found) = quotes
+        .into_iter()
+        .find(|q| q.carrier_code == target_carrier && q.method_code == target_method)
+    {
+        Ok(ShippingResolution::Selected(found))
+    } else if is_explicit {
+        Err(GelyanError::Validation {
+            code: "invalid_shipping_method".to_owned(),
+            message: format!(
+                "shipping method '{target_carrier}/{target_method}' is not available for this cart"
+            ),
+            fields: BTreeMap::from([(
+                "shipping_method_code".to_owned(),
+                vec![
+                    "selected shipping method is not eligible for current cart/destination"
+                        .to_owned(),
+                ],
+            )]),
+        })
+    } else {
+        Ok(ShippingResolution::Cleared)
+    }
 }
 
 pub(crate) async fn lock_active_cart_by_token(
@@ -744,6 +1259,9 @@ pub(crate) struct RecalculatedCartContext {
     pub currency_code: CurrencyCode,
     pub base_currency_code: CurrencyCode,
     pub currency_minor_units: u32,
+    pub shipping_carrier_code: Option<String>,
+    pub shipping_method_code: Option<String>,
+    pub shipping_description: Option<String>,
     pub extension_data: serde_json::Value,
     pub items_meta: Vec<CartItemMeta>,
     pub calculation: CartCalculationOutput,
@@ -779,6 +1297,7 @@ pub(crate) async fn recalculate_cart_tx(
     dest_postcode_override: Option<&str>,
     buyer_vat_validated: bool,
     strict_availability: bool,
+    shipping_resolution: &ShippingResolution,
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<(CartView, RecalculatedCartContext), GelyanError> {
     let header = sqlx::query!(
@@ -791,6 +1310,8 @@ pub(crate) async fn recalculate_cart_tx(
             ca.status,
             ca.currency_code,
             ca.shipping_address,
+            ca.shipping_carrier_code,
+            ca.shipping_method_code,
             ca.extension_data,
             ca.expires_at,
             ch.legal_entity_id,
@@ -1090,6 +1611,54 @@ pub(crate) async fn recalculate_cart_tx(
         });
     }
 
+    // Resolve shipping origin tax rate & include shipping net in `cart_net_eur` for OSS Art. 59c(4).
+    let active_shipping_quote: Option<&ShippingRateQuote> = match shipping_resolution {
+        ShippingResolution::Selected(quote) if !pending_lines.is_empty() => Some(quote),
+        _ => None,
+    };
+
+    let (shipping_tax_class_id, shipping_origin_tax_rate) = if let Some(quote) =
+        active_shipping_quote
+    {
+        let std_class_id: Uuid =
+            sqlx::query_scalar!("SELECT id FROM tax_classes WHERE code = 'product_standard'")
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(db_err)?;
+        let orig_rate = if header.is_vat_exempt {
+            Decimal::ZERO
+        } else {
+            let origin_rule = lookup_tax_rule_tx(
+                tx,
+                std_class_id,
+                customer_tax_class_code,
+                origin_country.as_str(),
+                "",
+                "",
+            )
+            .await?;
+            origin_rule
+                .as_ref()
+                .map(|r| r.rate)
+                .ok_or_else(|| GelyanError::Internal {
+                    message: format!("missing origin tax rule for shipping in {origin_country}"),
+                })?
+        };
+        let ship_net =
+            if quote.price_tax_included && !header.is_vat_exempt && orig_rate > Decimal::ZERO {
+                round_currency(
+                    quote.amount.amount / (Decimal::ONE + orig_rate / Decimal::from(100)),
+                    2,
+                )
+            } else {
+                round_currency(quote.amount.amount, 2)
+            };
+        cart_net_eur += ship_net;
+        (Some(std_class_id), orig_rate)
+    } else {
+        (None, Decimal::ZERO)
+    };
+
     // Determine effective tax jurisdiction per `docs/specs/vat-and-rounding.md §2.3 & §5.2`:
     // - Short-circuits (Art. 293 B, Export G, Intra-EU B2B K) skip `tax_rules` lookup.
     // - Domestic / Monaco (`MC` -> `FR`) uses origin jurisdiction.
@@ -1180,15 +1749,61 @@ pub(crate) async fn recalculate_cart_tx(
         });
     }
 
+    let calc_shipping = match (active_shipping_quote, shipping_tax_class_id) {
+        (Some(quote), Some(ship_tax_class_id)) => {
+            let ship_candidate = if short_circuited {
+                None
+            } else {
+                lookup_tax_rule_tx(
+                    tx,
+                    ship_tax_class_id,
+                    customer_tax_class_code,
+                    &effective_tax_country,
+                    effective_region,
+                    effective_postcode,
+                )
+                .await?
+            };
+            let ship_tax = resolve_tax_rate_with_short_circuits(
+                &seller,
+                &dest_territory,
+                buyer_vat_validated,
+                ship_candidate,
+            )?;
+            Some(CalculationShippingInput {
+                price: quote.amount.amount,
+                price_tax_included: quote.price_tax_included,
+                discount: Decimal::ZERO,
+                origin_tax_rate: shipping_origin_tax_rate,
+                tax: ship_tax,
+            })
+        }
+        _ => None,
+    };
+
     let calc_output = calculate_cart_totals(&CartCalculationInput {
         currency,
         minor_units,
         channel_tax_included: header.default_tax_included,
         seller,
         lines: calc_lines,
-        shipping: None,
+        shipping: calc_shipping,
         cart_discount_amount: Decimal::ZERO,
     })?;
+
+    let (persisted_carrier, persisted_method, shipping_description) = match shipping_resolution {
+        ShippingResolution::Selected(quote) if active_shipping_quote.is_some() => (
+            Some(quote.carrier_code.clone()),
+            Some(quote.method_code.clone()),
+            Some(format!("{} — {}", quote.carrier_title, quote.method_title)),
+        ),
+        ShippingResolution::Selected(_) | ShippingResolution::Cleared => (None, None, None),
+        ShippingResolution::Unchanged => (
+            header.shipping_carrier_code.clone(),
+            header.shipping_method_code.clone(),
+            None,
+        ),
+    };
 
     // Persist recalculated line totals back onto `cart_items`.
     for line in &calc_output.lines {
@@ -1262,7 +1877,7 @@ pub(crate) async fn recalculate_cart_tx(
         extension_data = hook_ctx.extension_data;
     }
 
-    // Persist recalculated totals and hook extension_data onto `carts`.
+    // Persist recalculated totals, shipping selection, and hook extension_data onto `carts`.
     sqlx::query!(
         r#"
         UPDATE carts
@@ -1273,9 +1888,11 @@ pub(crate) async fn recalculate_cart_tx(
             shipping_incl_tax = $5,
             tax_amount = $6,
             grand_total = $7,
-            extension_data = $8,
+            shipping_carrier_code = $8,
+            shipping_method_code = $9,
+            extension_data = $10,
             updated_at = now()
-        WHERE id = $9
+        WHERE id = $11
         "#,
         calc_output.subtotal_excl_tax,
         calc_output.subtotal_incl_tax,
@@ -1284,6 +1901,8 @@ pub(crate) async fn recalculate_cart_tx(
         calc_output.shipping_incl_tax,
         calc_output.tax_amount,
         calc_output.grand_total,
+        persisted_carrier.as_deref(),
+        persisted_method.as_deref(),
         extension_data,
         cart_id,
     )
@@ -1377,6 +1996,8 @@ pub(crate) async fn recalculate_cart_tx(
         currency_minor_units: minor_units,
         destination_country: dest_country,
         destination_postcode: dest_postcode_opt,
+        shipping_carrier_code: persisted_carrier.clone(),
+        shipping_method_code: persisted_method.clone(),
         is_vat_exempt: header.is_vat_exempt,
         vat_exemption_mention: header.vat_exemption_mention.clone(),
         has_unavailable_items,
@@ -1415,6 +2036,9 @@ pub(crate) async fn recalculate_cart_tx(
         currency_code: currency,
         base_currency_code: base_currency,
         currency_minor_units: minor_units,
+        shipping_carrier_code: persisted_carrier,
+        shipping_method_code: persisted_method,
+        shipping_description,
         extension_data,
         items_meta,
         calculation: calc_output,

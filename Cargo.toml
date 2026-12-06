@@ -9,6 +9,7 @@ members = [
     "crates/gelyan-server",
     "crates/gelyan-search-meilisearch",
     "crates/gelyan-payment-bank-transfer",
+    "crates/gelyan-shipping-standard",
 ]
 
 [workspace.package]
@@ -24,6 +25,7 @@ gelyan-core = { path = "crates/gelyan-core", version = "0.1.0" }
 gelyan-api = { path = "crates/gelyan-api", version = "0.1.0" }
 gelyan-search-meilisearch = { path = "crates/gelyan-search-meilisearch", version = "0.1.0" }
 gelyan-payment-bank-transfer = { path = "crates/gelyan-payment-bank-transfer", version = "0.1.0" }
+gelyan-shipping-standard = { path = "crates/gelyan-shipping-standard", version = "0.1.0" }
 
 aes-gcm = "0.10"
 argon2 = { version = "0.5", features = ["std"] }

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            ca.id,\n            ca.channel_id,\n            ca.store_id,\n            s.locale AS store_locale,\n            ca.status,\n            ca.currency_code,\n            ca.shipping_address,\n            ca.extension_data,\n            ca.expires_at,\n            ch.legal_entity_id,\n            ch.base_currency,\n            ch.default_country,\n            ch.default_tax_included,\n            cur.minor_units,\n            le.legal_name,\n            le.siren,\n            le.siret,\n            le.vat_number,\n            le.timezone,\n            le.is_vat_exempt,\n            le.vat_exemption_mention,\n            origin_c.is_eu_vat_territory AS origin_is_eu_vat_territory,\n            COALESCE(ctc.code, 'customer_retail') AS \"customer_tax_class_code!\",\n            now() AS \"eval_now!\"\n        FROM carts ca\n        JOIN stores s ON s.id = ca.store_id\n        JOIN channels ch ON ch.id = ca.channel_id\n        JOIN currencies cur ON cur.code = ca.currency_code\n        JOIN legal_entities le ON le.id = ch.legal_entity_id\n        JOIN countries origin_c ON origin_c.code = ch.default_country\n        LEFT JOIN customers cu ON cu.id = ca.customer_id\n        LEFT JOIN customer_groups cg ON cg.id = cu.group_id\n        LEFT JOIN tax_classes ctc ON ctc.id = cg.tax_class_id\n        WHERE ca.id = $1\n        ",
+  "query": "\n        SELECT\n            ca.id,\n            ca.channel_id,\n            ca.store_id,\n            s.locale AS store_locale,\n            ca.status,\n            ca.currency_code,\n            ca.shipping_address,\n            ca.shipping_carrier_code,\n            ca.shipping_method_code,\n            ca.extension_data,\n            ca.expires_at,\n            ch.legal_entity_id,\n            ch.base_currency,\n            ch.default_country,\n            ch.default_tax_included,\n            cur.minor_units,\n            le.legal_name,\n            le.siren,\n            le.siret,\n            le.vat_number,\n            le.timezone,\n            le.is_vat_exempt,\n            le.vat_exemption_mention,\n            origin_c.is_eu_vat_territory AS origin_is_eu_vat_territory,\n            COALESCE(ctc.code, 'customer_retail') AS \"customer_tax_class_code!\",\n            now() AS \"eval_now!\"\n        FROM carts ca\n        JOIN stores s ON s.id = ca.store_id\n        JOIN channels ch ON ch.id = ca.channel_id\n        JOIN currencies cur ON cur.code = ca.currency_code\n        JOIN legal_entities le ON le.id = ch.legal_entity_id\n        JOIN countries origin_c ON origin_c.code = ch.default_country\n        LEFT JOIN customers cu ON cu.id = ca.customer_id\n        LEFT JOIN customer_groups cg ON cg.id = cu.group_id\n        LEFT JOIN tax_classes ctc ON ctc.id = cg.tax_class_id\n        WHERE ca.id = $1\n        ",
   "describe": {
     "columns": [
       {
@@ -82,6 +82,28 @@
       },
       {
         "ordinal": 7,
+        "name": "shipping_carrier_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carts",
+            "name": "shipping_carrier_code"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "shipping_method_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carts",
+            "name": "shipping_method_code"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
         "name": "extension_data",
         "type_info": "Jsonb",
         "origin": {
@@ -92,7 +114,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 10,
         "name": "expires_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -103,7 +125,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 11,
         "name": "legal_entity_id",
         "type_info": "Uuid",
         "origin": {
@@ -114,7 +136,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 12,
         "name": "base_currency",
         "type_info": "Bpchar",
         "origin": {
@@ -125,7 +147,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 13,
         "name": "default_country",
         "type_info": "Bpchar",
         "origin": {
@@ -136,7 +158,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 14,
         "name": "default_tax_included",
         "type_info": "Bool",
         "origin": {
@@ -147,7 +169,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 15,
         "name": "minor_units",
         "type_info": "Int2",
         "origin": {
@@ -158,7 +180,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 16,
         "name": "legal_name",
         "type_info": "Text",
         "origin": {
@@ -169,7 +191,7 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 17,
         "name": "siren",
         "type_info": "Text",
         "origin": {
@@ -180,7 +202,7 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 18,
         "name": "siret",
         "type_info": "Text",
         "origin": {
@@ -191,7 +213,7 @@
         }
       },
       {
-        "ordinal": 17,
+        "ordinal": 19,
         "name": "vat_number",
         "type_info": "Text",
         "origin": {
@@ -202,7 +224,7 @@
         }
       },
       {
-        "ordinal": 18,
+        "ordinal": 20,
         "name": "timezone",
         "type_info": "Text",
         "origin": {
@@ -213,7 +235,7 @@
         }
       },
       {
-        "ordinal": 19,
+        "ordinal": 21,
         "name": "is_vat_exempt",
         "type_info": "Bool",
         "origin": {
@@ -224,7 +246,7 @@
         }
       },
       {
-        "ordinal": 20,
+        "ordinal": 22,
         "name": "vat_exemption_mention",
         "type_info": "Text",
         "origin": {
@@ -235,7 +257,7 @@
         }
       },
       {
-        "ordinal": 21,
+        "ordinal": 23,
         "name": "origin_is_eu_vat_territory",
         "type_info": "Bool",
         "origin": {
@@ -246,13 +268,13 @@
         }
       },
       {
-        "ordinal": 22,
+        "ordinal": 24,
         "name": "customer_tax_class_code!",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 23,
+        "ordinal": 25,
         "name": "eval_now!",
         "type_info": "Timestamptz",
         "origin": "Expression"
@@ -270,6 +292,8 @@
       false,
       false,
       false,
+      true,
+      true,
       true,
       false,
       false,
@@ -290,5 +314,5 @@
       null
     ]
   },
-  "hash": "c073ed6e261ea705c73c11d2d31957fa5eee8a86a7af814a69b5215b2ccc38a2"
+  "hash": "0402e54a556fd05f92aab3b19a274f722a02c29726750f7570976ad8fef8faac"
 }

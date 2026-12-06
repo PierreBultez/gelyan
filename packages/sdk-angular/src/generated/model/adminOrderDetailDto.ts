@@ -51,8 +51,14 @@ export interface AdminOrderDetailDto {
   retention_until: string;
   /** @nullable */
   shipping_address_snapshot?: AdminOrderDetailDtoShippingAddressSnapshot;
+  /** @nullable */
+  shipping_carrier_code?: string | null;
+  /** @nullable */
+  shipping_description?: string | null;
   shipping_excl_tax: Money;
   shipping_incl_tax: Money;
+  /** @nullable */
+  shipping_method_code?: string | null;
   subtotal_excl_tax: Money;
   subtotal_incl_tax: Money;
   tax_amount: Money;

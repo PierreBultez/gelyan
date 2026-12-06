@@ -33,6 +33,7 @@ import type {
   AdminTaxRulesResponseDto,
   CancelOrderRequestDto,
   CartResponseDto,
+  CartShippingRatesResponseDto,
   ConfirmBankTransferRequestDto,
   CreateAdminAttributeOptionRequestDto,
   CreateAdminAttributeRequestDto,
@@ -60,6 +61,7 @@ import type {
   ResolveRouteResponseDto,
   ResolveStorefrontPathParams,
   SearchStorefrontProductsParams,
+  SelectCartShippingRequestDto,
   SetStoreRootCategoryRequestDto,
   StorefrontBootstrapDto,
   StorefrontSearchResponseDto,
@@ -3522,6 +3524,116 @@ export const updateCartItem = async (itemId: string,
 
   const data: updateCartItemResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as updateCartItemResponse
+}
+
+
+
+export type selectCartShippingResponse200 = {
+  data: CartResponseDto
+  status: 200
+}
+
+export type selectCartShippingResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type selectCartShippingResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type selectCartShippingResponseSuccess = (selectCartShippingResponse200) & {
+  headers: Headers;
+};
+export type selectCartShippingResponseError = (selectCartShippingResponse404 | selectCartShippingResponse422) & {
+  headers: Headers;
+};
+
+export type selectCartShippingResponse = (selectCartShippingResponseSuccess | selectCartShippingResponseError)
+
+export const getSelectCartShippingUrl = () => {
+
+
+
+
+  return `/api/store/v1/cart/shipping`
+}
+
+/**
+ * @summary Select a shipping carrier and method on the guest cart and return full recalculated totals (incl. shipping VAT).
+ */
+export const selectCartShipping = async (selectCartShippingRequestDto: SelectCartShippingRequestDto, options?: RequestInit): Promise<selectCartShippingResponse> => {
+
+  const res = await fetch(getSelectCartShippingUrl(),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(selectCartShippingRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: selectCartShippingResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as selectCartShippingResponse
+}
+
+
+
+export type getCartShippingRatesResponse200 = {
+  data: CartShippingRatesResponseDto
+  status: 200
+}
+
+export type getCartShippingRatesResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type getCartShippingRatesResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type getCartShippingRatesResponseSuccess = (getCartShippingRatesResponse200) & {
+  headers: Headers;
+};
+export type getCartShippingRatesResponseError = (getCartShippingRatesResponse404 | getCartShippingRatesResponse409) & {
+  headers: Headers;
+};
+
+export type getCartShippingRatesResponse = (getCartShippingRatesResponseSuccess | getCartShippingRatesResponseError)
+
+export const getGetCartShippingRatesUrl = () => {
+
+
+
+
+  return `/api/store/v1/cart/shipping-rates`
+}
+
+/**
+ * @summary Quote eligible shipping rates for the active guest cart across all registered shipping carriers.
+ */
+export const getCartShippingRates = async ( options?: RequestInit): Promise<getCartShippingRatesResponse> => {
+
+  const res = await fetch(getGetCartShippingRatesUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getCartShippingRatesResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getCartShippingRatesResponse
 }
 
 

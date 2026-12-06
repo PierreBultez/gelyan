@@ -54,11 +54,12 @@ jobs:
         with:
           tool: cargo-deny,sqlx-cli
 
-      - name: Verify crate boundaries (zero Axum in gelyan-ext, gelyan-core, gelyan-payment-bank-transfer)
+      - name: Verify crate boundaries (zero Axum in gelyan-ext, gelyan-core, gelyan-payment-bank-transfer, gelyan-shipping-standard)
         run: |
           ! cargo tree -p gelyan-ext | grep -q "axum"
           ! cargo tree -p gelyan-core | grep -q "axum"
           ! cargo tree -p gelyan-payment-bank-transfer | grep -q "axum"
+          ! cargo tree -p gelyan-shipping-standard | grep -q "axum"
 
       - name: Guard against raw decimal precision formatting (`{:.N}` / `{name:.N}` / `{0:.N}` truncation trap)
         run: |

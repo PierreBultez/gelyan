@@ -8,8 +8,8 @@ use gelyan_core::{
     AdminOrderSummary, AdminScopeChannel, AdminScopeStore, AdminUserView, CartItemView, CartView,
     CartWithToken, ConfigValueSource, ConfigValueUpdate, LegalEntityTaxRegimeView, OssAlertLevel,
     OssLegalEntityStatusView, PlaceOrderOutput, ResolvedConfigEntry, ResolvedStorefrontRoute,
-    StorefrontBootstrap, StorefrontCountry, StorefrontProductDetail, StorefrontProductSummary,
-    TaxBreakdownEntry, TaxRuleView,
+    ShippingRateOptionView, StorefrontBootstrap, StorefrontCountry, StorefrontProductDetail,
+    StorefrontProductSummary, TaxBreakdownEntry, TaxRuleView,
 };
 use gelyan_ext::BankTransferInstructions;
 use gelyan_types::{
@@ -437,6 +437,10 @@ pub struct CartDto {
     pub destination_country: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub destination_postcode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shipping_carrier_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shipping_method_code: Option<String>,
     pub is_vat_exempt: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vat_exemption_mention: Option<String>,
@@ -482,6 +486,8 @@ impl From<CartView> for CartDto {
             currency_minor_units: v.currency_minor_units,
             destination_country: v.destination_country,
             destination_postcode: v.destination_postcode,
+            shipping_carrier_code: v.shipping_carrier_code,
+            shipping_method_code: v.shipping_method_code,
             is_vat_exempt: v.is_vat_exempt,
             vat_exemption_mention: v.vat_exemption_mention,
             has_unavailable_items: v.has_unavailable_items,
@@ -537,6 +543,56 @@ pub struct UpdateCartDestinationRequestDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ShippingRateOptionDto {
+    #[schema(example = "standard")]
+    pub carrier_code: String,
+    #[schema(example = "flat_rate")]
+    pub method_code: String,
+    pub carrier_title: String,
+    pub method_title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub amount: Money,
+    #[schema(example = "6,90\u{202F}€")]
+    pub amount_display: String,
+    pub price_tax_included: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_days_min: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_days_max: Option<u16>,
+}
+
+impl From<ShippingRateOptionView> for ShippingRateOptionDto {
+    fn from(v: ShippingRateOptionView) -> Self {
+        Self {
+            carrier_code: v.carrier_code,
+            method_code: v.method_code,
+            carrier_title: v.carrier_title,
+            method_title: v.method_title,
+            description: v.description,
+            amount: v.amount,
+            amount_display: v.amount_display,
+            price_tax_included: v.price_tax_included,
+            estimated_days_min: v.estimated_days_min,
+            estimated_days_max: v.estimated_days_max,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CartShippingRatesResponseDto {
+    pub rates: Vec<ShippingRateOptionDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SelectCartShippingRequestDto {
+    #[schema(example = "standard")]
+    pub carrier_code: String,
+    #[schema(example = "flat_rate")]
+    pub method_code: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AddCartItemRequestDto {
     pub product_id: Uuid,
     /// Whole positive integer quantity represented as a decimal string (e.g. `"1"`).
@@ -574,7 +630,13 @@ pub struct PlaceOrderRequestDto {
     /// Optional EU B2B buyer VAT number.
     #[serde(default)]
     pub buyer_vat_number: Option<String>,
-    /// Payment provider code (`"bank_transfer"` in Sprint 1).
+    /// Optional shipping carrier override (defaults to the carrier selected on the cart).
+    #[serde(default)]
+    pub shipping_carrier_code: Option<String>,
+    /// Optional shipping method override (must be paired with `shipping_carrier_code`).
+    #[serde(default)]
+    pub shipping_method_code: Option<String>,
+    /// Payment provider code (`"bank_transfer"` or `"stripe"`).
     #[schema(example = "bank_transfer")]
     pub payment_provider_code: String,
     /// Explicit acceptance of Terms & Conditions (French Art. L221-14).
@@ -844,6 +906,12 @@ pub struct AdminOrderDetailDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<Object>)]
     pub shipping_address_snapshot: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shipping_carrier_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shipping_method_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shipping_description: Option<String>,
     #[schema(value_type = Object)]
     pub contract_snapshot: serde_json::Value,
     pub tax_breakdown_snapshot: Vec<TaxBreakdownEntryDto>,
@@ -892,6 +960,9 @@ impl From<AdminOrderDetail> for AdminOrderDetailDto {
             currency_code: v.currency_code,
             billing_address_snapshot: v.billing_address_snapshot,
             shipping_address_snapshot: v.shipping_address_snapshot,
+            shipping_carrier_code: v.shipping_carrier_code,
+            shipping_method_code: v.shipping_method_code,
+            shipping_description: v.shipping_description,
             contract_snapshot: v.contract_snapshot,
             tax_breakdown_snapshot: v
                 .tax_breakdown_snapshot

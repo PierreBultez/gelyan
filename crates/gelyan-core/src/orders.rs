@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use gelyan_ext::{
     BankTransferInstructions, CheckoutHook, CheckoutHookContext, PaymentInitiationContext,
-    PaymentProvider,
+    PaymentProvider, ShippingCarrier,
 };
 use gelyan_types::{
     Address, CurrencyCode, FulfillmentStatus, GelyanError, Money, OrderPaymentStatus, OrderStatus,
@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use crate::cart::{
     generate_opaque_token, hash_opaque_token, lock_active_cart_by_token, recalculate_cart_tx,
-    validate_active_country_tx,
+    resolve_selected_shipping_outside_tx, validate_active_country_tx,
 };
 use crate::catalog::parse_currency;
 use crate::tax::TaxBreakdownEntry;
@@ -254,6 +254,9 @@ pub struct AdminOrderDetail {
     pub currency_code: CurrencyCode,
     pub billing_address_snapshot: serde_json::Value,
     pub shipping_address_snapshot: Option<serde_json::Value>,
+    pub shipping_carrier_code: Option<String>,
+    pub shipping_method_code: Option<String>,
+    pub shipping_description: Option<String>,
     pub contract_snapshot: serde_json::Value,
     pub tax_breakdown_snapshot: Vec<TaxBreakdownEntry>,
     pub subtotal_excl_tax: Money,
@@ -465,7 +468,7 @@ pub async fn place_order(
     input: &PlaceOrderInput,
     payment_provider: &dyn PaymentProvider,
 ) -> Result<PlaceOrderOutput, GelyanError> {
-    place_order_inner(pool, input, payment_provider, &[], None).await
+    place_order_inner(pool, input, payment_provider, &[], None, &[], None).await
 }
 
 /// Execute the full FK-safe 3-phase `PlaceOrder` workflow with registered [`CheckoutHook`]s.
@@ -475,7 +478,38 @@ pub async fn place_order_with_hooks(
     payment_provider: &dyn PaymentProvider,
     checkout_hooks: &[Arc<dyn CheckoutHook>],
 ) -> Result<PlaceOrderOutput, GelyanError> {
-    place_order_inner(pool, input, payment_provider, checkout_hooks, None).await
+    place_order_inner(
+        pool,
+        input,
+        payment_provider,
+        &[],
+        None,
+        checkout_hooks,
+        None,
+    )
+    .await
+}
+
+/// Execute the full FK-safe 3-phase `PlaceOrder` workflow with registered [`ShippingCarrier`]s
+/// (evaluated strictly outside SQL transactions) and [`CheckoutHook`]s.
+pub async fn place_order_with_services(
+    pool: &PgPool,
+    input: &PlaceOrderInput,
+    payment_provider: &dyn PaymentProvider,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    explicit_shipping: Option<(&str, &str)>,
+    checkout_hooks: &[Arc<dyn CheckoutHook>],
+) -> Result<PlaceOrderOutput, GelyanError> {
+    place_order_inner(
+        pool,
+        input,
+        payment_provider,
+        shipping_carriers,
+        explicit_shipping,
+        checkout_hooks,
+        None,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -485,17 +519,56 @@ async fn place_order_at(
     payment_provider: &dyn PaymentProvider,
     eval_now: OffsetDateTime,
 ) -> Result<PlaceOrderOutput, GelyanError> {
-    place_order_inner(pool, input, payment_provider, &[], Some(eval_now)).await
+    place_order_inner(
+        pool,
+        input,
+        payment_provider,
+        &[],
+        None,
+        &[],
+        Some(eval_now),
+    )
+    .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn place_order_inner(
     pool: &PgPool,
     input: &PlaceOrderInput,
     payment_provider: &dyn PaymentProvider,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    explicit_shipping: Option<(&str, &str)>,
     checkout_hooks: &[Arc<dyn CheckoutHook>],
     clock_override: Option<OffsetDateTime>,
 ) -> Result<PlaceOrderOutput, GelyanError> {
     validate_place_order_input(input, payment_provider)?;
+
+    let dest_country = input
+        .shipping_address
+        .as_ref()
+        .map(|a| a.country_code.as_str())
+        .unwrap_or(input.billing_address.country_code.as_str());
+    let dest_region = input
+        .shipping_address
+        .as_ref()
+        .and_then(|a| a.region.as_deref())
+        .or(input.billing_address.region.as_deref());
+    let dest_postcode = input
+        .shipping_address
+        .as_ref()
+        .map(|a| a.postcode.as_str())
+        .unwrap_or(input.billing_address.postcode.as_str());
+
+    // Resolve shipping rate strictly OUTSIDE any SQL transaction (`AGENTS.md` §3.4).
+    let shipping_resolution = resolve_selected_shipping_outside_tx(
+        pool,
+        &input.cart_token,
+        Some(dest_country),
+        Some(dest_postcode),
+        explicit_shipping,
+        shipping_carriers,
+    )
+    .await?;
 
     // ========================================================================
     // Phase 1 — Short SQL Transaction (No External Calls)
@@ -515,22 +588,6 @@ async fn place_order_inner(
     .await?;
 
     // 2. Full EN 16931 Recalculation & Anti-Price-Drift Check (409 PRICE_CHANGED)
-    let dest_country = input
-        .shipping_address
-        .as_ref()
-        .map(|a| a.country_code.as_str())
-        .unwrap_or(input.billing_address.country_code.as_str());
-    let dest_region = input
-        .shipping_address
-        .as_ref()
-        .and_then(|a| a.region.as_deref())
-        .or(input.billing_address.region.as_deref());
-    let dest_postcode = input
-        .shipping_address
-        .as_ref()
-        .map(|a| a.postcode.as_str())
-        .unwrap_or(input.billing_address.postcode.as_str());
-
     let (_cart_view, ctx) = recalculate_cart_tx(
         &mut tx,
         cart_id,
@@ -539,6 +596,7 @@ async fn place_order_inner(
         Some(dest_postcode),
         false,
         true,
+        &shipping_resolution,
         &[],
     )
     .await?;
@@ -842,6 +900,9 @@ async fn place_order_inner(
             base_currency_code,
             billing_address_snapshot,
             shipping_address_snapshot,
+            shipping_carrier_code,
+            shipping_method_code,
+            shipping_description,
             tax_breakdown_snapshot,
             subtotal_excl_tax,
             subtotal_incl_tax,
@@ -858,8 +919,8 @@ async fn place_order_inner(
             $10, $11, $12,
             'pending', 'pending', 'unfulfilled',
             $13, now(), $14, now(), $15,
-            $16, $17, $18, $19, $20,
-            $21, $22, $23, $24, $25, $26, $27, $28
+            $16, $17, $18, $19, $20, $21, $22, $23,
+            $24, $25, $26, $27, $28, $29, $30, $31
         )
         RETURNING id
         "#,
@@ -882,6 +943,9 @@ async fn place_order_inner(
         ctx.base_currency_code.as_str(),
         billing_snapshot,
         shipping_snapshot,
+        ctx.shipping_carrier_code.as_deref(),
+        ctx.shipping_method_code.as_deref(),
+        ctx.shipping_description.as_deref(),
         tax_breakdown_json,
         ctx.calculation.subtotal_excl_tax,
         ctx.calculation.subtotal_incl_tax,
@@ -1767,6 +1831,9 @@ pub async fn get_admin_order_detail(
             s.locale AS store_locale,
             o.billing_address_snapshot,
             o.shipping_address_snapshot,
+            o.shipping_carrier_code,
+            o.shipping_method_code,
+            o.shipping_description,
             o.contract_snapshot,
             o.tax_breakdown_snapshot,
             o.subtotal_excl_tax,
@@ -1936,6 +2003,9 @@ pub async fn get_admin_order_detail(
         currency_code: currency,
         billing_address_snapshot: row.billing_address_snapshot,
         shipping_address_snapshot: row.shipping_address_snapshot,
+        shipping_carrier_code: row.shipping_carrier_code,
+        shipping_method_code: row.shipping_method_code,
+        shipping_description: row.shipping_description,
         contract_snapshot: row.contract_snapshot,
         tax_breakdown_snapshot,
         subtotal_excl_tax: Money::rounded(row.subtotal_excl_tax, currency, minor_units),

@@ -45,10 +45,13 @@ pub use auth::{
     verify_password_off_runtime,
 };
 pub use cart::{
-    CartItemView, CartView, CartWithToken, add_cart_item, add_cart_item_with_hooks,
-    create_guest_cart, generate_opaque_token, get_guest_cart, get_guest_cart_with_hooks,
-    hash_opaque_token, remove_cart_item, remove_cart_item_with_hooks, update_cart_destination,
-    update_cart_destination_with_hooks, update_cart_item, update_cart_item_with_hooks,
+    CartItemView, CartView, CartWithToken, ShippingRateOptionView, add_cart_item,
+    add_cart_item_with_hooks, add_cart_item_with_services, create_guest_cart,
+    generate_opaque_token, get_guest_cart, get_guest_cart_with_hooks, get_guest_cart_with_services,
+    hash_opaque_token, quote_cart_shipping_rates, remove_cart_item, remove_cart_item_with_hooks,
+    remove_cart_item_with_services, select_cart_shipping_method, update_cart_destination,
+    update_cart_destination_with_hooks, update_cart_destination_with_services, update_cart_item,
+    update_cart_item_with_hooks, update_cart_item_with_services,
 };
 pub use catalog::{
     ResolvedStorefrontRoute, StorefrontBootstrap, StorefrontCategoryDetail, StorefrontCountry,
@@ -80,7 +83,7 @@ pub use orders::{
     AdminOrderStatusHistoryView, AdminOrderSummary, ConfirmBankTransferInput, ExpireOrderOutcome,
     OrderAxes, PaymentSettlementEvent, PlaceOrderInput, PlaceOrderOutput, cancel_order,
     confirm_bank_transfer, expire_unpaid_order, format_sequence_number, get_admin_order_detail,
-    list_admin_orders, place_order, place_order_with_hooks,
+    list_admin_orders, place_order, place_order_with_hooks, place_order_with_services,
 };
 pub use pricing::{
     ALLOWED_UNIT_MEASURES, CreateProductPriceInput, CreateProductPromotionInput,

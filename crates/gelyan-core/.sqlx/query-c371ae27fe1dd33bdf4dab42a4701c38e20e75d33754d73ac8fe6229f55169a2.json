@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            o.id,\n            o.order_number,\n            o.is_guest_order,\n            o.customer_email,\n            o.customer_first_name,\n            o.customer_last_name,\n            o.buyer_company_name,\n            o.buyer_siren,\n            o.buyer_vat_number,\n            o.order_status,\n            o.payment_status,\n            o.fulfillment_status,\n            o.expires_at,\n            o.terms_accepted_at,\n            o.terms_version,\n            o.retention_until,\n            o.currency_code,\n            cur.minor_units,\n            s.locale AS store_locale,\n            o.billing_address_snapshot,\n            o.shipping_address_snapshot,\n            o.contract_snapshot,\n            o.tax_breakdown_snapshot,\n            o.subtotal_excl_tax,\n            o.subtotal_incl_tax,\n            o.discount_amount,\n            o.shipping_excl_tax,\n            o.shipping_incl_tax,\n            o.tax_amount,\n            o.grand_total,\n            o.total_paid,\n            o.total_refunded,\n            o.extension_data,\n            o.created_at,\n            o.updated_at\n        FROM orders o\n        JOIN currencies cur ON cur.code = o.currency_code\n        JOIN stores s ON s.id = o.store_id\n        WHERE o.id = $1\n        ",
+  "query": "\n        SELECT\n            o.id,\n            o.order_number,\n            o.is_guest_order,\n            o.customer_email,\n            o.customer_first_name,\n            o.customer_last_name,\n            o.buyer_company_name,\n            o.buyer_siren,\n            o.buyer_vat_number,\n            o.order_status,\n            o.payment_status,\n            o.fulfillment_status,\n            o.expires_at,\n            o.terms_accepted_at,\n            o.terms_version,\n            o.retention_until,\n            o.currency_code,\n            cur.minor_units,\n            s.locale AS store_locale,\n            o.billing_address_snapshot,\n            o.shipping_address_snapshot,\n            o.shipping_carrier_code,\n            o.shipping_method_code,\n            o.shipping_description,\n            o.contract_snapshot,\n            o.tax_breakdown_snapshot,\n            o.subtotal_excl_tax,\n            o.subtotal_incl_tax,\n            o.discount_amount,\n            o.shipping_excl_tax,\n            o.shipping_incl_tax,\n            o.tax_amount,\n            o.grand_total,\n            o.total_paid,\n            o.total_refunded,\n            o.extension_data,\n            o.created_at,\n            o.updated_at\n        FROM orders o\n        JOIN currencies cur ON cur.code = o.currency_code\n        JOIN stores s ON s.id = o.store_id\n        WHERE o.id = $1\n        ",
   "describe": {
     "columns": [
       {
@@ -236,6 +236,39 @@
       },
       {
         "ordinal": 21,
+        "name": "shipping_carrier_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "orders",
+            "name": "shipping_carrier_code"
+          }
+        }
+      },
+      {
+        "ordinal": 22,
+        "name": "shipping_method_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "orders",
+            "name": "shipping_method_code"
+          }
+        }
+      },
+      {
+        "ordinal": 23,
+        "name": "shipping_description",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "orders",
+            "name": "shipping_description"
+          }
+        }
+      },
+      {
+        "ordinal": 24,
         "name": "contract_snapshot",
         "type_info": "Jsonb",
         "origin": {
@@ -246,7 +279,7 @@
         }
       },
       {
-        "ordinal": 22,
+        "ordinal": 25,
         "name": "tax_breakdown_snapshot",
         "type_info": "Jsonb",
         "origin": {
@@ -257,7 +290,7 @@
         }
       },
       {
-        "ordinal": 23,
+        "ordinal": 26,
         "name": "subtotal_excl_tax",
         "type_info": "Numeric",
         "origin": {
@@ -268,7 +301,7 @@
         }
       },
       {
-        "ordinal": 24,
+        "ordinal": 27,
         "name": "subtotal_incl_tax",
         "type_info": "Numeric",
         "origin": {
@@ -279,7 +312,7 @@
         }
       },
       {
-        "ordinal": 25,
+        "ordinal": 28,
         "name": "discount_amount",
         "type_info": "Numeric",
         "origin": {
@@ -290,7 +323,7 @@
         }
       },
       {
-        "ordinal": 26,
+        "ordinal": 29,
         "name": "shipping_excl_tax",
         "type_info": "Numeric",
         "origin": {
@@ -301,7 +334,7 @@
         }
       },
       {
-        "ordinal": 27,
+        "ordinal": 30,
         "name": "shipping_incl_tax",
         "type_info": "Numeric",
         "origin": {
@@ -312,7 +345,7 @@
         }
       },
       {
-        "ordinal": 28,
+        "ordinal": 31,
         "name": "tax_amount",
         "type_info": "Numeric",
         "origin": {
@@ -323,7 +356,7 @@
         }
       },
       {
-        "ordinal": 29,
+        "ordinal": 32,
         "name": "grand_total",
         "type_info": "Numeric",
         "origin": {
@@ -334,7 +367,7 @@
         }
       },
       {
-        "ordinal": 30,
+        "ordinal": 33,
         "name": "total_paid",
         "type_info": "Numeric",
         "origin": {
@@ -345,7 +378,7 @@
         }
       },
       {
-        "ordinal": 31,
+        "ordinal": 34,
         "name": "total_refunded",
         "type_info": "Numeric",
         "origin": {
@@ -356,7 +389,7 @@
         }
       },
       {
-        "ordinal": 32,
+        "ordinal": 35,
         "name": "extension_data",
         "type_info": "Jsonb",
         "origin": {
@@ -367,7 +400,7 @@
         }
       },
       {
-        "ordinal": 33,
+        "ordinal": 36,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -378,7 +411,7 @@
         }
       },
       {
-        "ordinal": 34,
+        "ordinal": 37,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -416,6 +449,9 @@
       false,
       false,
       true,
+      true,
+      true,
+      true,
       false,
       false,
       false,
@@ -432,5 +468,5 @@
       false
     ]
   },
-  "hash": "44774c40ecceed9a6a86cde8a6bf2d3f029aa5c7a85f8665388fa630fc4f679f"
+  "hash": "c371ae27fe1dd33bdf4dab42a4701c38e20e75d33754d73ac8fe6229f55169a2"
 }

@@ -30,9 +30,19 @@ export interface PlaceOrderRequestDto {
   customer_last_name: string;
   /** Client-verified grand total; rejected with `409 urn:gelyan:error:price_changed` on drift. */
   expected_grand_total: Money;
-  /** Payment provider code (`"bank_transfer"` in Sprint 1). */
+  /** Payment provider code (`"bank_transfer"` or `"stripe"`). */
   payment_provider_code: string;
   shipping_address?: Address | null;
+  /**
+     * Optional shipping carrier override (defaults to the carrier selected on the cart).
+     * @nullable
+     */
+  shipping_carrier_code?: string | null;
+  /**
+     * Optional shipping method override (must be paired with `shipping_carrier_code`).
+     * @nullable
+     */
+  shipping_method_code?: string | null;
   /** Explicit acceptance of Terms & Conditions (French Art. L221-14). */
   terms_accepted: boolean;
   /** Version identifier of the accepted CGV / Terms & Conditions. */
