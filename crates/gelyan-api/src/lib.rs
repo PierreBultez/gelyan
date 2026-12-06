@@ -256,6 +256,21 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
             post(admin::post_confirm_bank_transfer),
         )
         .route("/orders/{id}/cancel", post(admin::post_cancel_order))
+        .route("/orders/{id}/hold", post(admin::post_hold_order))
+        .route("/orders/{id}/unhold", post(admin::post_unhold_order))
+        .route(
+            "/orders/{id}/transition",
+            post(admin::post_transition_order),
+        )
+        .route("/orders/{id}/comments", post(admin::post_order_comment))
+        .route(
+            "/orders/{id}/late-wire-refund",
+            post(admin::post_late_wire_refund),
+        )
+        .route(
+            "/payment-refunds/{id}/mark-succeeded",
+            post(admin::post_mark_payment_refund_succeeded),
+        )
         // Sprint 4 — EN 16931 Tax Rules, EU OSS Tracker & Art. 293 B
         .route(
             "/tax-rules",

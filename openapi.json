@@ -1799,6 +1799,89 @@
         }
       }
     },
+    "/api/admin/v1/orders/{id}/comments": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Append an internal audit comment to `order_status_history`.",
+        "operationId": "addAdminOrderComment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Order UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddOrderCommentRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Audit comment appended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminOrderDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing X-Gelyan-Client anti-CSRF header",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Order not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Empty or oversized comment",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/v1/orders/{id}/confirm-bank-transfer": {
       "post": {
         "tags": [
@@ -1881,6 +1964,431 @@
           },
           "422": {
             "description": "Received amount or timestamp invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/orders/{id}/hold": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Place a `pending` or `confirmed` order `on_hold` with an audit trail entry.",
+        "operationId": "holdAdminOrder",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Order UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HoldOrderRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Order placed on_hold",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminOrderDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing X-Gelyan-Client anti-CSRF header",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Order not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Invalid order transition",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/orders/{id}/late-wire-refund": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Record a late bank wire received on an already-canceled order into `payment_refunds` (`§5.2.5`).",
+        "operationId": "recordAdminLateWireRefund",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Canceled Order UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordLateWireRefundRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Late wire audit capture and pending refund recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminOrderDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing X-Gelyan-Client anti-CSRF header",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Order not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Order is not canceled",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid amount or currency",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/orders/{id}/transition": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Execute a validated orthogonal 3-axis transition (`order_status` and/or `fulfillment_status`).",
+        "operationId": "transitionAdminOrder",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Order UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransitionOrderAxesRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Order axes updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminOrderDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing X-Gelyan-Client anti-CSRF header",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Order not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Illegal orthogonal transition",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Empty transition payload",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/orders/{id}/unhold": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Deterministically lift `on_hold` back to `confirmed` (if paid/authorized) or `pending`.",
+        "operationId": "unholdAdminOrder",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Order UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HoldOrderRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Order released from on_hold",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminOrderDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing X-Gelyan-Client anti-CSRF header",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Order not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Order is not on_hold",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/payment-refunds/{id}/mark-succeeded": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Mark a pending `payment_refunds` entry as `'succeeded'` from Admin (e.g. after manual return wire).",
+        "operationId": "markAdminPaymentRefundSucceeded",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Payment Refund UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarkPaymentRefundSucceededRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Refund marked succeeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminOrderDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing X-Gelyan-Client anti-CSRF header",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Payment refund not found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4044,6 +4552,17 @@
           }
         }
       },
+      "AddOrderCommentRequestDto": {
+        "type": "object",
+        "required": [
+          "comment"
+        ],
+        "properties": {
+          "comment": {
+            "type": "string"
+          }
+        }
+      },
       "Address": {
         "type": "object",
         "description": "Structured postal address used for billing and shipping snapshots.",
@@ -4647,8 +5166,10 @@
           "grand_total_display",
           "total_paid",
           "total_refunded",
+          "has_payment_anomaly",
           "items",
           "payments",
+          "refunds",
           "history",
           "created_at",
           "updated_at"
@@ -4717,6 +5238,9 @@
             "type": "string",
             "example": "79,90 €"
           },
+          "has_payment_anomaly": {
+            "type": "boolean"
+          },
           "history": {
             "type": "array",
             "items": {
@@ -4749,6 +5273,12 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/AdminOrderPaymentDto"
+            }
+          },
+          "refunds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminPaymentRefundDto"
             }
           },
           "retention_until": {
@@ -5029,6 +5559,7 @@
           "grand_total",
           "grand_total_display",
           "total_paid",
+          "has_payment_anomaly",
           "created_at"
         ],
         "properties": {
@@ -5067,6 +5598,10 @@
           "grand_total_display": {
             "type": "string",
             "example": "79,90 €"
+          },
+          "has_payment_anomaly": {
+            "type": "boolean",
+            "description": "`true` when at least one `payment_refunds` anomaly/refund record exists for this order."
           },
           "id": {
             "type": "string",
@@ -5196,6 +5731,72 @@
             "items": {
               "$ref": "#/components/schemas/AdminOssLegalEntityStatusDto"
             }
+          }
+        }
+      },
+      "AdminPaymentRefundDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "order_payment_id",
+          "provider_code",
+          "currency_code",
+          "amount",
+          "amount_display",
+          "status",
+          "metadata",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "amount": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "amount_display": {
+            "type": "string",
+            "example": "79,90 €"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "credit_memo_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "currency_code": {
+            "$ref": "#/components/schemas/CurrencyCode"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "order_payment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "provider_code": {
+            "type": "string"
+          },
+          "provider_refund_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "example": "pending"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -7182,6 +7783,34 @@
           }
         }
       },
+      "HoldOrderRequestDto": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "MarkPaymentRefundSucceededRequestDto": {
+        "type": "object",
+        "properties": {
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider_refund_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "Money": {
         "type": "object",
         "description": "Monetary amount paired with its ISO 4217 currency code.\n\n`amount` is strictly serialized as a JSON **`string`** (never a JSON float).",
@@ -7640,6 +8269,29 @@
           },
           "url": {
             "type": "string"
+          }
+        }
+      },
+      "RecordLateWireRefundRequestDto": {
+        "type": "object",
+        "required": [
+          "received_amount"
+        ],
+        "properties": {
+          "bank_reference": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "received_amount": {
+            "$ref": "#/components/schemas/Money"
           }
         }
       },
@@ -8492,6 +9144,37 @@
           },
           "vat_category_code": {
             "$ref": "#/components/schemas/VatCategoryCode"
+          }
+        }
+      },
+      "TransitionOrderAxesRequestDto": {
+        "type": "object",
+        "properties": {
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fulfillment_status": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FulfillmentStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "order_status": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OrderStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },

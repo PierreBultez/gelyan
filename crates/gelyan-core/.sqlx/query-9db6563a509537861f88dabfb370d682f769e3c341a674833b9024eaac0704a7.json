@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO order_payments (\n            order_id, attempt_number, provider_code, method_title,\n            provider_transaction_id, currency_code, amount_captured, status, metadata\n        )\n        VALUES ($1, $2, 'bank_transfer', 'Virement bancaire (tardif après annulation)', $3, $4, $5, 'captured', $6)\n        RETURNING id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "order_payments",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Text",
+        "Bpchar",
+        "Numeric",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9db6563a509537861f88dabfb370d682f769e3c341a674833b9024eaac0704a7"
+}

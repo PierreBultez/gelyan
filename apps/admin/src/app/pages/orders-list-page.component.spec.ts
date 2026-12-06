@@ -20,7 +20,7 @@ describe('OrdersListPageComponent', () => {
     httpMock.verify();
   });
 
-  it('displays all 3 orthogonal order axes from /api/admin/v1/orders', async () => {
+  it('displays all 3 orthogonal order axes and anomaly badge from /api/admin/v1/orders', async () => {
     const fixture = TestBed.createComponent(OrdersListPageComponent);
     fixture.detectChanges();
 
@@ -40,6 +40,7 @@ describe('OrdersListPageComponent', () => {
           grand_total: { amount: '89.90', currency: 'EUR' },
           grand_total_display: '89,90\u202F€',
           total_paid: { amount: '0.00', currency: 'EUR' },
+          has_payment_anomaly: true,
           created_at: '2026-06-01T10:00:00Z',
         },
       ],
@@ -53,6 +54,34 @@ describe('OrdersListPageComponent', () => {
     expect(text).toContain('pending');
     expect(text).toContain('unfulfilled');
     expect(text).toContain('89,90\u202F€');
+    expect(text).toContain('Anomalie / Remboursement');
     expect(text).not.toContain('89,90\u202F€ EUR');
+  });
+
+  it('filters orders across the 3 orthogonal axes via query parameters', async () => {
+    const fixture = TestBed.createComponent(OrdersListPageComponent);
+    fixture.detectChanges();
+
+    httpMock
+      .expectOne('/api/admin/v1/orders?limit=50&offset=0')
+      .flush({ total: 0, items: [] });
+
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const orderSelect = fixture.nativeElement.querySelector(
+      '#filter-order-status',
+    ) as HTMLSelectElement;
+    orderSelect.value = 'on_hold';
+    orderSelect.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+
+    const filteredReq = httpMock.expectOne(
+      '/api/admin/v1/orders?limit=50&offset=0&order_status=on_hold',
+    );
+    expect(filteredReq.request.method).toBe('GET');
+    filteredReq.flush({ total: 0, items: [] });
+
+    await fixture.whenStable();
   });
 });

@@ -5,11 +5,12 @@
 
 use gelyan_core::{
     AdminOrderDetail, AdminOrderItemView, AdminOrderPaymentView, AdminOrderStatusHistoryView,
-    AdminOrderSummary, AdminScopeChannel, AdminScopeStore, AdminUserView, CartItemView, CartView,
-    CartWithToken, ConfigValueSource, ConfigValueUpdate, LegalEntityTaxRegimeView, OssAlertLevel,
-    OssLegalEntityStatusView, PaymentAttemptOutput, PlaceOrderOutput, ResolvedConfigEntry,
-    ResolvedStorefrontRoute, ShippingRateOptionView, StorefrontBootstrap, StorefrontCountry,
-    StorefrontProductDetail, StorefrontProductSummary, TaxBreakdownEntry, TaxRuleView,
+    AdminOrderSummary, AdminPaymentRefundView, AdminScopeChannel, AdminScopeStore, AdminUserView,
+    CartItemView, CartView, CartWithToken, ConfigValueSource, ConfigValueUpdate,
+    LegalEntityTaxRegimeView, OssAlertLevel, OssLegalEntityStatusView, PaymentAttemptOutput,
+    PlaceOrderOutput, ResolvedConfigEntry, ResolvedStorefrontRoute, ShippingRateOptionView,
+    StorefrontBootstrap, StorefrontCountry, StorefrontProductDetail, StorefrontProductSummary,
+    TaxBreakdownEntry, TaxRuleView,
 };
 use gelyan_ext::BankTransferInstructions;
 use gelyan_types::{
@@ -786,6 +787,8 @@ pub struct AdminOrderSummaryDto {
     #[schema(example = "79,90\u{202F}€")]
     pub grand_total_display: String,
     pub total_paid: Money,
+    /// `true` when at least one `payment_refunds` anomaly/refund record exists for this order.
+    pub has_payment_anomaly: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(format = DateTime)]
     pub expires_at: Option<String>,
@@ -808,6 +811,7 @@ impl From<AdminOrderSummary> for AdminOrderSummaryDto {
             grand_total: v.grand_total,
             grand_total_display: v.grand_total_display,
             total_paid: v.total_paid,
+            has_payment_anomaly: v.has_payment_anomaly,
             expires_at: v.expires_at.map(format_rfc3339),
             created_at: format_rfc3339(v.created_at),
         }
@@ -930,6 +934,48 @@ impl From<AdminOrderStatusHistoryView> for AdminOrderStatusHistoryDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminPaymentRefundDto {
+    pub id: Uuid,
+    pub order_payment_id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credit_memo_id: Option<Uuid>,
+    pub provider_code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_refund_id: Option<String>,
+    pub currency_code: CurrencyCode,
+    pub amount: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub amount_display: String,
+    #[schema(example = "pending")]
+    pub status: String,
+    #[schema(value_type = Object)]
+    pub metadata: serde_json::Value,
+    #[schema(format = DateTime)]
+    pub created_at: String,
+    #[schema(format = DateTime)]
+    pub updated_at: String,
+}
+
+impl From<AdminPaymentRefundView> for AdminPaymentRefundDto {
+    fn from(v: AdminPaymentRefundView) -> Self {
+        Self {
+            id: v.id,
+            order_payment_id: v.order_payment_id,
+            credit_memo_id: v.credit_memo_id,
+            provider_code: v.provider_code,
+            provider_refund_id: v.provider_refund_id,
+            currency_code: v.currency_code,
+            amount: v.amount,
+            amount_display: v.amount_display,
+            status: v.status,
+            metadata: v.metadata,
+            created_at: format_rfc3339(v.created_at),
+            updated_at: format_rfc3339(v.updated_at),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AdminOrderDetailDto {
     pub id: Uuid,
     pub order_number: String,
@@ -980,11 +1026,13 @@ pub struct AdminOrderDetailDto {
     pub grand_total_display: String,
     pub total_paid: Money,
     pub total_refunded: Money,
+    pub has_payment_anomaly: bool,
     #[serde(default)]
     #[schema(value_type = Object)]
     pub extension_data: serde_json::Value,
     pub items: Vec<AdminOrderItemDto>,
     pub payments: Vec<AdminOrderPaymentDto>,
+    pub refunds: Vec<AdminPaymentRefundDto>,
     pub history: Vec<AdminOrderStatusHistoryDto>,
     #[schema(format = DateTime)]
     pub created_at: String,
@@ -1033,9 +1081,11 @@ impl From<AdminOrderDetail> for AdminOrderDetailDto {
             grand_total_display: v.grand_total_display,
             total_paid: v.total_paid,
             total_refunded: v.total_refunded,
+            has_payment_anomaly: v.has_payment_anomaly,
             extension_data: v.extension_data,
             items: v.items.into_iter().map(Into::into).collect(),
             payments: v.payments.into_iter().map(Into::into).collect(),
+            refunds: v.refunds.into_iter().map(Into::into).collect(),
             history: v.history.into_iter().map(Into::into).collect(),
             created_at: format_rfc3339(v.created_at),
             updated_at: format_rfc3339(v.updated_at),
@@ -1063,6 +1113,44 @@ pub struct ConfirmBankTransferRequestDto {
 pub struct CancelOrderRequestDto {
     #[serde(default)]
     pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct HoldOrderRequestDto {
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct TransitionOrderAxesRequestDto {
+    #[serde(default)]
+    pub order_status: Option<OrderStatus>,
+    #[serde(default)]
+    pub fulfillment_status: Option<FulfillmentStatus>,
+    #[serde(default)]
+    pub comment: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AddOrderCommentRequestDto {
+    pub comment: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RecordLateWireRefundRequestDto {
+    pub received_amount: Money,
+    #[serde(default)]
+    pub bank_reference: Option<String>,
+    #[serde(default)]
+    pub comment: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct MarkPaymentRefundSucceededRequestDto {
+    #[serde(default)]
+    pub provider_refund_id: Option<String>,
+    #[serde(default)]
+    pub comment: Option<String>,
 }
 
 // ============================================================================

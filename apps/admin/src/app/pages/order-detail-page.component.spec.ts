@@ -8,7 +8,12 @@ import { vi } from 'vitest';
 
 import { OrderDetailPageComponent } from './order-detail-page.component';
 
-function makeOrder(id: string, orderNumber: string, grandTotal: string) {
+function makeOrder(
+  id: string,
+  orderNumber: string,
+  grandTotal: string,
+  overrides: Record<string, unknown> = {},
+) {
   return {
     id,
     order_number: orderNumber,
@@ -36,11 +41,14 @@ function makeOrder(id: string, orderNumber: string, grandTotal: string) {
     grand_total_display: grandTotal,
     total_paid: { amount: '0.00', currency: 'EUR' },
     total_refunded: { amount: '0.00', currency: 'EUR' },
+    has_payment_anomaly: false,
     items: [],
     payments: [],
+    refunds: [],
     history: [],
     created_at: '2026-06-01T10:00:00Z',
     updated_at: '2026-06-01T10:00:00Z',
+    ...overrides,
   };
 }
 
@@ -130,19 +138,110 @@ describe('OrderDetailPageComponent', () => {
     const cancelReq = httpMock.expectOne('/api/admin/v1/orders/order-1/cancel');
     expect(cancelReq.request.method).toBe('POST');
     expect(cancelReq.request.body).toEqual({ reason: 'Demande client' });
-    cancelReq.flush({
-      ...makeOrder('order-1', 'ORD-2026-000001', '89.90'),
-      order_status: 'canceled',
-    });
+    cancelReq.flush(
+      makeOrder('order-1', 'ORD-2026-000001', '89.90', { order_status: 'canceled' }),
+    );
 
     // Reload triggered after cancel succeeds
+    await Promise.resolve();
     await Promise.resolve();
     fixture.detectChanges();
     httpMock
       .expectOne('/api/admin/v1/orders/order-1')
-      .flush({
-        ...makeOrder('order-1', 'ORD-2026-000001', '89.90'),
-        order_status: 'canceled',
-      });
+      .flush(makeOrder('order-1', 'ORD-2026-000001', '89.90', { order_status: 'canceled' }));
+  });
+
+  it('supports on_hold, orthogonal fulfillment transitions, audit comments, and anomaly refunds', async () => {
+    const fixture = TestBed.createComponent(OrderDetailPageComponent);
+    fixture.componentRef.setInput('id', 'order-paid');
+    fixture.detectChanges();
+
+    const paidWithRefund = makeOrder('order-paid', 'ORD-2026-000042', '89.90', {
+      order_status: 'confirmed',
+      payment_status: 'paid',
+      fulfillment_status: 'unfulfilled',
+      has_payment_anomaly: true,
+      refunds: [
+        {
+          id: 'refund-1',
+          order_payment_id: 'pay-1',
+          provider_code: 'stripe',
+          currency_code: 'EUR',
+          amount: { amount: '89.90', currency: 'EUR' },
+          amount_display: '89,90\u202F€',
+          status: 'pending',
+          metadata: { reason: 'overpayment' },
+          created_at: '2026-06-01T10:05:00Z',
+          updated_at: '2026-06-01T10:05:00Z',
+        },
+      ],
+    });
+    httpMock.expectOne('/api/admin/v1/orders/order-paid').flush(paidWithRefund);
+
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('Anomalie de paiement / remboursement détectée');
+    expect(text).toContain('overpayment');
+
+    // 1. Hold order
+    const holdBtn = Array.from(
+      fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
+    ).find((b) => b.textContent?.includes('Mettre en attente (on_hold)'));
+    expect(holdBtn).toBeDefined();
+    holdBtn?.click();
+
+    const holdReq = httpMock.expectOne('/api/admin/v1/orders/order-paid/hold');
+    expect(holdReq.request.method).toBe('POST');
+    holdReq.flush({ ...paidWithRefund, order_status: 'on_hold' });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+    httpMock
+      .expectOne('/api/admin/v1/orders/order-paid')
+      .flush({ ...paidWithRefund, order_status: 'on_hold' });
+
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    // 2. Orthogonal fulfillment transition (mark shipped) even while on_hold/paid
+    const shipBtn = Array.from(
+      fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
+    ).find((b) => b.textContent?.includes('Marquer expédiée (shipped)'));
+    expect(shipBtn).toBeDefined();
+    shipBtn?.click();
+
+    const shipReq = httpMock.expectOne('/api/admin/v1/orders/order-paid/transition');
+    expect(shipReq.request.method).toBe('POST');
+    expect(shipReq.request.body.fulfillment_status).toBe('shipped');
+    shipReq.flush({ ...paidWithRefund, order_status: 'on_hold', fulfillment_status: 'shipped' });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+    httpMock
+      .expectOne('/api/admin/v1/orders/order-paid')
+      .flush({ ...paidWithRefund, order_status: 'on_hold', fulfillment_status: 'shipped' });
+
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    // 3. Mark pending refund succeeded
+    const refundBtn = Array.from(
+      fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
+    ).find((b) => b.textContent?.includes('Marquer remboursé'));
+    expect(refundBtn).toBeDefined();
+    refundBtn?.click();
+
+    const refundReq = httpMock.expectOne('/api/admin/v1/payment-refunds/refund-1/mark-succeeded');
+    expect(refundReq.request.method).toBe('POST');
+    refundReq.flush(paidWithRefund);
+
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+    httpMock.expectOne('/api/admin/v1/orders/order-paid').flush(paidWithRefund);
   });
 });

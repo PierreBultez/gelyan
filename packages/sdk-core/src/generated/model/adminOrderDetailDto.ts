@@ -12,6 +12,7 @@ import type { AdminOrderDetailDtoShippingAddressSnapshot } from './adminOrderDet
 import type { AdminOrderItemDto } from './adminOrderItemDto';
 import type { AdminOrderPaymentDto } from './adminOrderPaymentDto';
 import type { AdminOrderStatusHistoryDto } from './adminOrderStatusHistoryDto';
+import type { AdminPaymentRefundDto } from './adminPaymentRefundDto';
 import type { CurrencyCode } from './currencyCode';
 import type { FulfillmentStatus } from './fulfillmentStatus';
 import type { Money } from './money';
@@ -40,6 +41,7 @@ export interface AdminOrderDetailDto {
   fulfillment_status: FulfillmentStatus;
   grand_total: Money;
   grand_total_display: string;
+  has_payment_anomaly: boolean;
   history: AdminOrderStatusHistoryDto[];
   id: string;
   is_guest_order: boolean;
@@ -48,6 +50,7 @@ export interface AdminOrderDetailDto {
   order_status: OrderStatus;
   payment_status: PaymentStatus;
   payments: AdminOrderPaymentDto[];
+  refunds: AdminPaymentRefundDto[];
   retention_until: string;
   /** @nullable */
   shipping_address_snapshot?: AdminOrderDetailDtoShippingAddressSnapshot;

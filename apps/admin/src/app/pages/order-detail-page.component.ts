@@ -14,7 +14,14 @@ import {
   flattenAdminExtensions,
   ORDER_DETAIL_TABS,
 } from '@gelyan/admin-sdk';
-import { GelyanAPIService, getAdminOrderResource } from '@gelyan/sdk-angular';
+import {
+  type AdminOrderDetailDto,
+  type AdminPaymentRefundDto,
+  type FulfillmentStatus,
+  GelyanAPIService,
+  type OrderStatus,
+  getAdminOrderResource,
+} from '@gelyan/sdk-angular';
 import { firstValueFrom } from 'rxjs';
 
 import {
@@ -24,6 +31,16 @@ import {
 } from './confirm-cancel-dialog.component';
 
 interface ConfirmWireModel {
+  receivedAmount: string;
+  bankReference: string;
+  comment: string;
+}
+
+interface AuditCommentModel {
+  comment: string;
+}
+
+interface LateWireRefundModel {
   receivedAmount: string;
   bankReference: string;
   comment: string;
@@ -79,6 +96,17 @@ interface ConfirmWireModel {
             <mat-chip>Expédition : {{ order.fulfillment_status }}</mat-chip>
           </div>
         </div>
+
+        @if (order.has_payment_anomaly) {
+          <div
+            role="alert"
+            class="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950"
+          >
+            <strong>Anomalie de paiement / remboursement détectée :</strong>
+            vérifiez le registre des remboursements (<code>payment_refunds</code>) ci-dessous
+            (webhook tardif, sur-paiement ou virement tardif après annulation).
+          </div>
+        }
 
         @if (actionMessage()) {
           <div
@@ -140,6 +168,17 @@ interface ConfirmWireModel {
                     <dt class="text-slate-600">Sous-total HT</dt>
                     <dd>{{ order.subtotal_excl_tax.amount }} {{ order.currency_code }}</dd>
                   </div>
+                  @if (order.shipping_description || order.shipping_incl_tax.amount !== '0.00') {
+                    <div class="flex justify-between">
+                      <dt class="text-slate-600">
+                        Livraison
+                        @if (order.shipping_description) {
+                          ({{ order.shipping_description }})
+                        }
+                      </dt>
+                      <dd>{{ order.shipping_incl_tax.amount }} {{ order.currency_code }}</dd>
+                    </div>
+                  }
                   <div class="flex justify-between">
                     <dt class="text-slate-600">TVA</dt>
                     <dd>{{ order.tax_amount.amount }} {{ order.currency_code }}</dd>
@@ -153,28 +192,150 @@ interface ConfirmWireModel {
                     <dd>{{ order.total_paid.amount }} {{ order.currency_code }}</dd>
                   </div>
                 </dl>
+
+                @if (order.tax_breakdown_snapshot.length > 0) {
+                  <div class="mt-4 rounded border border-slate-200 p-3">
+                    <h3 class="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                      Ventilation TVA EN 16931
+                    </h3>
+                    <ul class="mt-2 space-y-1 text-xs text-slate-700">
+                      @for (entry of order.tax_breakdown_snapshot; track entry.name + entry.rate) {
+                        <li class="flex flex-wrap justify-between gap-2">
+                          <span>
+                            [{{ entry.vat_category_code }}] {{ entry.name }} ({{ entry.rate }} %)
+                            @if (entry.exemption_mention) {
+                              — <em>{{ entry.exemption_mention }}</em>
+                            }
+                          </span>
+                          <span class="font-mono">
+                            HT {{ entry.taxable_amount }} · TVA {{ entry.vat_amount }} · TTC
+                            {{ entry.gross_total }}
+                          </span>
+                        </li>
+                      }
+                    </ul>
+                  </div>
+                }
               </mat-card-content>
             </mat-card>
 
             <mat-card appearance="outlined">
               <mat-card-header>
-                <mat-card-title>Journal d'audit (3 axes)</mat-card-title>
+                <mat-card-title>Paiements & registre des remboursements</mat-card-title>
               </mat-card-header>
-              <mat-card-content class="mt-4 space-y-3">
-                @for (entry of order.history; track entry.id) {
-                  <div class="rounded border border-slate-200 p-3 text-sm">
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                      <span class="font-mono text-xs text-slate-700">
-                        {{ entry.order_status }} / {{ entry.payment_status }} /
-                        {{ entry.fulfillment_status }}
-                      </span>
-                      <span class="text-xs text-slate-500">{{ entry.created_at }}</span>
+              <mat-card-content class="mt-4 space-y-4 text-sm">
+                <div>
+                  <h3 class="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                    Tentatives de paiement ({{ order.payments.length }})
+                  </h3>
+                  @if (order.payments.length === 0) {
+                    <p class="mt-1 text-xs text-slate-500">Aucune tentative enregistrée.</p>
+                  } @else {
+                    <div class="mt-2 space-y-2">
+                      @for (pay of order.payments; track pay.id) {
+                        <div
+                          class="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 p-2.5 text-xs"
+                        >
+                          <div>
+                            <span class="font-mono font-semibold">#{{ pay.attempt_number }}</span>
+                            · {{ pay.method_title }} ({{ pay.provider_code }})
+                            @if (pay.provider_transaction_id) {
+                              · <span class="font-mono">{{ pay.provider_transaction_id }}</span>
+                            }
+                          </div>
+                          <div class="flex items-center gap-2">
+                            <span class="font-mono">
+                              Capturé : {{ pay.amount_captured.amount }} {{ pay.currency_code }}
+                            </span>
+                            <mat-chip>{{ pay.status }}</mat-chip>
+                          </div>
+                        </div>
+                      }
                     </div>
-                    @if (entry.comment) {
-                      <p class="mt-1 text-slate-800">{{ entry.comment }}</p>
-                    }
+                  }
+                </div>
+
+                @if (order.refunds && order.refunds.length > 0) {
+                  <mat-divider />
+                  <div>
+                    <h3 class="text-xs font-semibold uppercase tracking-wide text-amber-800">
+                      Remboursements / anomalies ({{ order.refunds.length }})
+                    </h3>
+                    <div class="mt-2 space-y-2">
+                      @for (rf of order.refunds; track rf.id) {
+                        <div
+                          class="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-200 bg-amber-50/50 p-3 text-xs"
+                        >
+                          <div class="space-y-0.5">
+                            <div class="font-semibold">
+                              {{ rf.amount_display }} ({{ rf.provider_code }}) ·
+                              <span class="font-mono">{{ rf.status }}</span>
+                            </div>
+                            <div class="text-slate-600">
+                              Motif : {{ refundReason(rf) }}
+                              @if (rf.provider_refund_id) {
+                                · Réf : <span class="font-mono">{{ rf.provider_refund_id }}</span>
+                              }
+                            </div>
+                          </div>
+                          @if (rf.status === 'pending') {
+                            <button
+                              mat-stroked-button
+                              type="button"
+                              [disabled]="busy()"
+                              (click)="markRefundSucceeded(rf.id)"
+                            >
+                              Marquer remboursé
+                            </button>
+                          }
+                        </div>
+                      }
+                    </div>
                   </div>
                 }
+              </mat-card-content>
+            </mat-card>
+
+            <mat-card appearance="outlined">
+              <mat-card-header>
+                <mat-card-title>Journal d'audit (3 axes) & commentaires</mat-card-title>
+              </mat-card-header>
+              <mat-card-content class="mt-4 space-y-4">
+                <form [formRoot]="commentForm" class="flex flex-col gap-2 sm:flex-row">
+                  <label for="auditComment" class="sr-only">Commentaire d'audit interne</label>
+                  <input
+                    id="auditComment"
+                    type="text"
+                    placeholder="Ajouter un commentaire d'audit interne…"
+                    [formField]="commentForm.comment"
+                    class="flex-1 rounded border border-slate-300 px-3 py-2 text-sm"
+                  />
+                  <button
+                    mat-stroked-button
+                    color="primary"
+                    type="submit"
+                    [disabled]="busy() || commentForm().invalid()"
+                  >
+                    Ajouter le commentaire
+                  </button>
+                </form>
+
+                <div class="space-y-3">
+                  @for (entry of order.history; track entry.id) {
+                    <div class="rounded border border-slate-200 p-3 text-sm">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="font-mono text-xs text-slate-700">
+                          {{ entry.order_status }} / {{ entry.payment_status }} /
+                          {{ entry.fulfillment_status }}
+                        </span>
+                        <span class="text-xs text-slate-500">{{ entry.created_at }}</span>
+                      </div>
+                      @if (entry.comment) {
+                        <p class="mt-1 text-slate-800">{{ entry.comment }}</p>
+                      }
+                    </div>
+                  }
+                </div>
               </mat-card-content>
             </mat-card>
 
@@ -208,7 +369,86 @@ interface ConfirmWireModel {
           </div>
 
           <div class="space-y-6">
-            @if (order.order_status === 'pending' && order.payment_status === 'pending') {
+            <mat-card appearance="outlined">
+              <mat-card-header>
+                <mat-card-title>Transitions 3 axes</mat-card-title>
+              </mat-card-header>
+              <mat-card-content class="mt-4 space-y-3">
+                @if (canHold(order)) {
+                  <button
+                    mat-stroked-button
+                    type="button"
+                    class="w-full"
+                    [disabled]="busy()"
+                    (click)="holdOrder(order.id)"
+                  >
+                    Mettre en attente (on_hold)
+                  </button>
+                }
+                @if (order.order_status === 'on_hold') {
+                  <button
+                    mat-flat-button
+                    color="primary"
+                    type="button"
+                    class="w-full"
+                    [disabled]="busy()"
+                    (click)="unholdOrder(order.id)"
+                  >
+                    Lever la suspension (→ {{ unholdTargetLabel(order) }})
+                  </button>
+                }
+
+                @if (nextFulfillmentTransitions(order).length > 0) {
+                  <mat-divider />
+                  <p class="text-xs font-medium text-slate-600">Expédition (axe orthogonal)</p>
+                  <div class="space-y-2">
+                    @for (step of nextFulfillmentTransitions(order); track step.status) {
+                      <button
+                        mat-stroked-button
+                        color="primary"
+                        type="button"
+                        class="w-full"
+                        [disabled]="busy()"
+                        (click)="transitionOrder(order.id, undefined, step.status, step.label)"
+                      >
+                        {{ step.label }}
+                      </button>
+                    }
+                  </div>
+                }
+
+                @if (canComplete(order)) {
+                  <mat-divider />
+                  <button
+                    mat-flat-button
+                    color="primary"
+                    type="button"
+                    class="w-full"
+                    [disabled]="busy()"
+                    (click)="transitionOrder(order.id, 'completed', undefined, 'Clôture commande')"
+                  >
+                    Clôturer la commande (completed)
+                  </button>
+                }
+
+                @if (
+                  !canHold(order) &&
+                  order.order_status !== 'on_hold' &&
+                  nextFulfillmentTransitions(order).length === 0 &&
+                  !canComplete(order)
+                ) {
+                  <p class="text-xs text-slate-600">
+                    Aucune transition d'état disponible pour ({{ order.order_status }} /
+                    {{ order.payment_status }} / {{ order.fulfillment_status }}).
+                  </p>
+                }
+              </mat-card-content>
+            </mat-card>
+
+            @if (
+              (order.order_status === 'pending' || order.order_status === 'on_hold') &&
+              order.payment_status === 'pending'
+            ) {
               <mat-card appearance="outlined">
                 <mat-card-header>
                   <mat-card-title>Confirmer le virement bancaire</mat-card-title>
@@ -264,15 +504,17 @@ interface ConfirmWireModel {
                   </form>
                 </mat-card-content>
               </mat-card>
+            }
 
+            @if (canCancelPreInvoice(order)) {
               <mat-card appearance="outlined">
                 <mat-card-header>
                   <mat-card-title>Annuler la commande</mat-card-title>
                 </mat-card-header>
                 <mat-card-content class="mt-4 space-y-3">
                   <p class="text-xs text-slate-600">
-                    Transition conditionnelle atomique : annule la commande impayée et libère le
-                    stock réservé exactement une fois.
+                    Annulation pré-facture atomique : annule la commande impayée et libère le stock
+                    réservé exactement une fois par <code>product_id</code> croissant.
                   </p>
                   <button
                     mat-stroked-button
@@ -286,11 +528,63 @@ interface ConfirmWireModel {
                   </button>
                 </mat-card-content>
               </mat-card>
-            } @else {
+            }
+
+            @if (order.order_status === 'canceled') {
               <mat-card appearance="outlined">
-                <mat-card-content class="p-4 text-sm text-slate-600">
-                  Aucune action de virement ou d'annulation en attente pour l'état actuel
-                  ({{ order.order_status }} / {{ order.payment_status }}).
+                <mat-card-header>
+                  <mat-card-title>Virement tardif après annulation</mat-card-title>
+                </mat-card-header>
+                <mat-card-content class="mt-4">
+                  <p class="mb-3 text-xs text-slate-600">
+                    Enregistre un virement reçu après expiration/annulation dans
+                    <code>payment_refunds</code> sans jamais réouvrir la commande ni toucher au stock.
+                  </p>
+                  <form [formRoot]="lateWireForm" class="space-y-3">
+                    <div>
+                      <label for="lateWireAmount" class="block text-xs font-medium text-slate-700">
+                        Montant reçu ({{ order.currency_code }}) *
+                      </label>
+                      <input
+                        id="lateWireAmount"
+                        type="text"
+                        placeholder="ex. 89.90"
+                        [formField]="lateWireForm.receivedAmount"
+                        class="mt-1 w-full rounded border border-slate-300 px-3 py-1.5 font-mono text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label for="lateWireRef" class="block text-xs font-medium text-slate-700">
+                        Référence bancaire
+                      </label>
+                      <input
+                        id="lateWireRef"
+                        type="text"
+                        [formField]="lateWireForm.bankReference"
+                        class="mt-1 w-full rounded border border-slate-300 px-3 py-1.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label for="lateWireComment" class="block text-xs font-medium text-slate-700">
+                        Commentaire
+                      </label>
+                      <input
+                        id="lateWireComment"
+                        type="text"
+                        [formField]="lateWireForm.comment"
+                        class="mt-1 w-full rounded border border-slate-300 px-3 py-1.5 text-sm"
+                      />
+                    </div>
+                    <button
+                      mat-stroked-button
+                      color="warn"
+                      type="submit"
+                      class="w-full"
+                      [disabled]="busy() || lateWireForm().invalid()"
+                    >
+                      Enregistrer le remboursement tardif
+                    </button>
+                  </form>
                 </mat-card-content>
               </mat-card>
             }
@@ -336,19 +630,193 @@ export class OrderDetailPageComponent {
     },
   );
 
+  protected readonly commentModel = signal<AuditCommentModel>({ comment: '' });
+  protected readonly commentForm = form(
+    this.commentModel,
+    (schemaPath) => {
+      required(schemaPath.comment);
+    },
+    {
+      submission: {
+        action: async () => {
+          await this.submitAuditComment();
+        },
+      },
+    },
+  );
+
+  protected readonly lateWireModel = signal<LateWireRefundModel>({
+    receivedAmount: '',
+    bankReference: '',
+    comment: '',
+  });
+  protected readonly lateWireForm = form(
+    this.lateWireModel,
+    (schemaPath) => {
+      required(schemaPath.receivedAmount);
+    },
+    {
+      submission: {
+        action: async () => {
+          await this.submitLateWireRefund();
+        },
+      },
+    },
+  );
+
   constructor() {
-    // Reset bank-reconciliation form & feedback banners whenever navigating to another order.
+    // Reset forms & banners whenever navigating to another order.
     // Never pre-fill `receivedAmount` with `grand_total` so operators verify the bank statement actively.
     effect(() => {
       this.id();
-      this.wireModel.set({
-        receivedAmount: '',
-        bankReference: '',
-        comment: '',
-      });
+      this.wireModel.set({ receivedAmount: '', bankReference: '', comment: '' });
+      this.commentModel.set({ comment: '' });
+      this.lateWireModel.set({ receivedAmount: '', bankReference: '', comment: '' });
       this.actionMessage.set(null);
       this.actionError.set(null);
     });
+  }
+
+  protected canHold(order: AdminOrderDetailDto): boolean {
+    return order.order_status === 'pending' || order.order_status === 'confirmed';
+  }
+
+  protected unholdTargetLabel(order: AdminOrderDetailDto): string {
+    return ['authorized', 'paid', 'partially_refunded', 'refunded'].includes(order.payment_status)
+      ? 'confirmed'
+      : 'pending';
+  }
+
+  protected canCancelPreInvoice(order: AdminOrderDetailDto): boolean {
+    return (
+      (order.order_status === 'pending' || order.order_status === 'on_hold') &&
+      ['unpaid', 'pending', 'failed'].includes(order.payment_status) &&
+      order.fulfillment_status === 'unfulfilled'
+    );
+  }
+
+  protected canComplete(order: AdminOrderDetailDto): boolean {
+    return (
+      order.order_status === 'confirmed' &&
+      ['paid', 'partially_refunded', 'refunded'].includes(order.payment_status) &&
+      ['shipped', 'delivered', 'returned'].includes(order.fulfillment_status)
+    );
+  }
+
+  protected nextFulfillmentTransitions(
+    order: AdminOrderDetailDto,
+  ): Array<{ status: FulfillmentStatus; label: string }> {
+    const canShip =
+      ['confirmed', 'on_hold', 'completed'].includes(order.order_status) &&
+      ['authorized', 'paid', 'partially_refunded', 'refunded'].includes(order.payment_status);
+    if (!canShip) {
+      return [];
+    }
+    switch (order.fulfillment_status) {
+      case 'unfulfilled':
+        return [
+          { status: 'partially_shipped', label: 'Marquer expédition partielle' },
+          { status: 'shipped', label: 'Marquer expédiée (shipped)' },
+        ];
+      case 'partially_shipped':
+        return [{ status: 'shipped', label: 'Marquer totalement expédiée (shipped)' }];
+      case 'shipped':
+        return [
+          { status: 'delivered', label: 'Marquer livrée (delivered)' },
+          { status: 'returned', label: 'Marquer retournée (returned)' },
+        ];
+      case 'delivered':
+        return [{ status: 'returned', label: 'Marquer retournée (returned)' }];
+      default:
+        return [];
+    }
+  }
+
+  protected refundReason(rf: AdminPaymentRefundDto): string {
+    const meta = rf.metadata as Record<string, unknown> | undefined;
+    return typeof meta?.['reason'] === 'string' ? meta['reason'] : 'anomalie';
+  }
+
+  protected async holdOrder(orderId: string): Promise<void> {
+    await this.runAction(async () => {
+      await firstValueFrom(this.api.holdAdminOrder(orderId, { reason: 'Mise en attente Admin' }));
+      this.actionMessage.set('Commande placée en attente (on_hold).');
+    }, 'Impossible de mettre la commande en attente.');
+  }
+
+  protected async unholdOrder(orderId: string): Promise<void> {
+    await this.runAction(async () => {
+      const updated = await firstValueFrom(
+        this.api.unholdAdminOrder(orderId, { reason: 'Levée de suspension Admin' }),
+      );
+      this.actionMessage.set(`Suspension levée : statut commande restauré à ${updated.order_status}.`);
+    }, 'Impossible de lever la suspension.');
+  }
+
+  protected async transitionOrder(
+    orderId: string,
+    orderStatus: OrderStatus | undefined,
+    fulfillmentStatus: FulfillmentStatus | undefined,
+    label: string,
+  ): Promise<void> {
+    await this.runAction(async () => {
+      await firstValueFrom(
+        this.api.transitionAdminOrder(orderId, {
+          order_status: orderStatus,
+          fulfillment_status: fulfillmentStatus,
+          comment: label,
+        }),
+      );
+      this.actionMessage.set(`Transition appliquée : ${label}.`);
+    }, 'Transition refusée par les invariants 3 axes.');
+  }
+
+  protected async markRefundSucceeded(refundId: string): Promise<void> {
+    await this.runAction(async () => {
+      await firstValueFrom(
+        this.api.markAdminPaymentRefundSucceeded(refundId, {
+          comment: 'Remboursement confirmé manuellement depuis Admin',
+        }),
+      );
+      this.actionMessage.set('Remboursement marqué comme effectué (succeeded).');
+    }, 'Impossible de confirmer ce remboursement.');
+  }
+
+  private async submitAuditComment(): Promise<void> {
+    const order = this.orderResource.value();
+    const comment = this.commentModel().comment.trim();
+    if (!order || !comment) {
+      return;
+    }
+    await this.runAction(async () => {
+      await firstValueFrom(this.api.addAdminOrderComment(order.id, { comment }));
+      this.commentModel.set({ comment: '' });
+      this.actionMessage.set("Commentaire d'audit ajouté.");
+    }, "Impossible d'enregistrer le commentaire.");
+  }
+
+  private async submitLateWireRefund(): Promise<void> {
+    const order = this.orderResource.value();
+    if (!order) {
+      return;
+    }
+    const values = this.lateWireModel();
+    await this.runAction(async () => {
+      await firstValueFrom(
+        this.api.recordAdminLateWireRefund(order.id, {
+          received_amount: {
+            amount: values.receivedAmount.trim(),
+            currency: order.currency_code,
+          },
+          bank_reference: values.bankReference.trim() || undefined,
+          comment: values.comment.trim() || undefined,
+        }),
+      );
+      this.lateWireModel.set({ receivedAmount: '', bankReference: '', comment: '' });
+      this.actionMessage.set(
+        'Virement tardif consigné dans payment_refunds (commande maintenue annulée, stock intact).',
+      );
+    }, "Impossible d'enregistrer ce virement tardif.");
   }
 
   private async confirmWire(): Promise<void> {
@@ -356,12 +824,8 @@ export class OrderDetailPageComponent {
     if (!order) {
       return;
     }
-    this.busy.set(true);
-    this.actionError.set(null);
-    this.actionMessage.set(null);
-
-    try {
-      const values = this.wireModel();
+    const values = this.wireModel();
+    await this.runAction(async () => {
       await firstValueFrom(
         this.api.confirmAdminBankTransfer(order.id, {
           received_amount: {
@@ -373,12 +837,7 @@ export class OrderDetailPageComponent {
         }),
       );
       this.actionMessage.set('Virement bancaire confirmé : commande passée en confirmed / paid.');
-      this.orderResource.reload();
-    } catch (err) {
-      this.actionError.set(this.extractProblemMessage(err, 'Échec de la confirmation du virement.'));
-    } finally {
-      this.busy.set(false);
-    }
+    }, 'Échec de la confirmation du virement.');
   }
 
   protected async requestCancelOrder(orderId: string, orderNumber: string): Promise<void> {
@@ -396,26 +855,25 @@ export class OrderDetailPageComponent {
       return;
     }
 
-    await this.cancelOrder(
-      orderId,
-      result.reason || 'Annulation manuelle depuis Gelyan Admin',
-    );
+    await this.cancelOrder(orderId, result.reason || 'Annulation manuelle depuis Gelyan Admin');
   }
 
   private async cancelOrder(orderId: string, reason: string): Promise<void> {
+    await this.runAction(async () => {
+      await firstValueFrom(this.api.cancelAdminOrder(orderId, { reason }));
+      this.actionMessage.set('Commande annulée et stock réservé libéré.');
+    }, "Impossible d'annuler cette commande.");
+  }
+
+  private async runAction(action: () => Promise<void>, fallbackError: string): Promise<void> {
     this.busy.set(true);
     this.actionError.set(null);
     this.actionMessage.set(null);
     try {
-      await firstValueFrom(
-        this.api.cancelAdminOrder(orderId, {
-          reason,
-        }),
-      );
-      this.actionMessage.set('Commande annulée et stock réservé libéré.');
+      await action();
       this.orderResource.reload();
     } catch (err) {
-      this.actionError.set(this.extractProblemMessage(err, "Impossible d'annuler cette commande."));
+      this.actionError.set(this.extractProblemMessage(err, fallbackError));
     } finally {
       this.busy.set(false);
     }

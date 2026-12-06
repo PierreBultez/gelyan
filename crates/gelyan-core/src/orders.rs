@@ -90,6 +90,111 @@ impl OrderAxes {
             Some(OrderStatus::Pending)
         }
     }
+
+    /// Whether an order may be placed `on_hold` by an Admin operator (`§1.2`).
+    #[must_use]
+    pub const fn can_hold(self) -> bool {
+        matches!(
+            self.order_status,
+            OrderStatus::Pending | OrderStatus::Confirmed
+        )
+    }
+
+    /// Enforce orthogonal fulfillment progression (`§1.2` / `§1.3`):
+    /// a `pending`, `canceled`, or unpaid order MUST NEVER advance fulfillment.
+    #[must_use]
+    pub const fn can_transition_fulfillment(self, target: FulfillmentStatus) -> bool {
+        if !self.can_create_shipment() {
+            return false;
+        }
+        matches!(
+            (self.fulfillment_status, target),
+            (
+                FulfillmentStatus::Unfulfilled,
+                FulfillmentStatus::PartiallyShipped | FulfillmentStatus::Shipped
+            ) | (
+                FulfillmentStatus::PartiallyShipped,
+                FulfillmentStatus::Shipped
+            ) | (
+                FulfillmentStatus::Shipped,
+                FulfillmentStatus::Delivered | FulfillmentStatus::Returned
+            ) | (FulfillmentStatus::Delivered, FulfillmentStatus::Returned)
+        )
+    }
+
+    /// Whether an order may transition to terminal `completed` (`§1.2`):
+    /// requires `confirmed`, paid/refunded payment axis, and at least shipped fulfillment.
+    #[must_use]
+    pub const fn can_complete(self) -> bool {
+        matches!(self.order_status, OrderStatus::Confirmed)
+            && matches!(
+                self.payment_status,
+                PaymentStatus::Paid | PaymentStatus::PartiallyRefunded | PaymentStatus::Refunded
+            )
+            && matches!(
+                self.fulfillment_status,
+                FulfillmentStatus::Shipped
+                    | FulfillmentStatus::Delivered
+                    | FulfillmentStatus::Returned
+            )
+    }
+
+    /// Pure domain transition validator for Admin orthogonal 3-axis updates.
+    pub fn apply_admin_transition(
+        self,
+        target_order_status: Option<OrderStatus>,
+        target_fulfillment_status: Option<FulfillmentStatus>,
+    ) -> Result<Self, &'static str> {
+        let mut next = self;
+
+        if let Some(target_fs) = target_fulfillment_status
+            && target_fs != next.fulfillment_status
+        {
+            if !next.can_transition_fulfillment(target_fs) {
+                return Err(
+                    "illegal fulfillment_status transition for current order/payment/fulfillment state",
+                );
+            }
+            next.fulfillment_status = target_fs;
+        }
+
+        if let Some(target_os) = target_order_status
+            && target_os != next.order_status
+        {
+            match target_os {
+                OrderStatus::OnHold => {
+                    if !next.can_hold() {
+                        return Err("only pending or confirmed orders can be placed on_hold");
+                    }
+                    next.order_status = OrderStatus::OnHold;
+                }
+                OrderStatus::Completed => {
+                    if !next.can_complete() {
+                        return Err(
+                            "order can only be completed when confirmed, paid, and shipped/delivered",
+                        );
+                    }
+                    next.order_status = OrderStatus::Completed;
+                }
+                OrderStatus::Pending | OrderStatus::Confirmed => {
+                    if next.unhold_target_status() != Some(target_os) {
+                        return Err(
+                            "use dedicated unhold/payment workflows for pending/confirmed transitions",
+                        );
+                    }
+                    next.order_status = target_os;
+                }
+                OrderStatus::Canceled => {
+                    return Err("use dedicated cancel endpoint for pre-invoice cancellation");
+                }
+                OrderStatus::Draft => {
+                    return Err("cannot transition an order back to draft");
+                }
+            }
+        }
+
+        Ok(next)
+    }
 }
 
 /// Centralized settlement hook payload prepared for P2's immutable hash-chained payment journal (`§7.3`).
@@ -183,6 +288,7 @@ pub struct AdminOrderSummary {
     pub grand_total: Money,
     pub grand_total_display: String,
     pub total_paid: Money,
+    pub has_payment_anomaly: bool,
     pub expires_at: Option<OffsetDateTime>,
     pub created_at: OffsetDateTime,
 }
@@ -237,6 +343,41 @@ pub struct AdminOrderStatusHistoryView {
     pub created_at: OffsetDateTime,
 }
 
+/// Refund ledger row returned in Admin order detail (`payment_refunds` — Sprint 4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminPaymentRefundView {
+    pub id: Uuid,
+    pub order_payment_id: Uuid,
+    pub credit_memo_id: Option<Uuid>,
+    pub provider_code: String,
+    pub provider_refund_id: Option<String>,
+    pub currency_code: CurrencyCode,
+    pub amount: Money,
+    pub amount_display: String,
+    pub status: String,
+    pub metadata: serde_json::Value,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
+}
+
+/// Input payload for Admin orthogonal 3-axis order transition (`POST /api/admin/v1/orders/{id}/transition`).
+#[derive(Debug, Clone)]
+pub struct TransitionOrderAxesInput {
+    pub order_status: Option<OrderStatus>,
+    pub fulfillment_status: Option<FulfillmentStatus>,
+    pub comment: Option<String>,
+    pub admin_id: Option<Uuid>,
+}
+
+/// Input payload for auditable late-wire refund recovery on an already-canceled order (`§5.2.5`).
+#[derive(Debug, Clone)]
+pub struct RecordLateWireRefundInput {
+    pub received_amount: Money,
+    pub bank_reference: Option<String>,
+    pub comment: Option<String>,
+    pub admin_id: Option<Uuid>,
+}
+
 /// Full Admin order detail view.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminOrderDetail {
@@ -274,9 +415,11 @@ pub struct AdminOrderDetail {
     pub grand_total_display: String,
     pub total_paid: Money,
     pub total_refunded: Money,
+    pub has_payment_anomaly: bool,
     pub extension_data: serde_json::Value,
     pub items: Vec<AdminOrderItemView>,
     pub payments: Vec<AdminOrderPaymentView>,
+    pub refunds: Vec<AdminPaymentRefundView>,
     pub history: Vec<AdminOrderStatusHistoryView>,
     pub created_at: OffsetDateTime,
     pub updated_at: OffsetDateTime,
@@ -1519,8 +1662,9 @@ pub async fn cancel_order(
         UPDATE orders
         SET order_status = 'canceled', updated_at = now()
         WHERE id = $1
-          AND order_status = 'pending'
+          AND order_status IN ('pending', 'on_hold')
           AND payment_status IN ('unpaid', 'pending', 'failed')
+          AND fulfillment_status = 'unfulfilled'
         RETURNING id, order_number, channel_id, store_id, payment_status, fulfillment_status
         "#,
         order_id,
@@ -1572,6 +1716,594 @@ pub async fn cancel_order(
     tx.commit().await.map_err(db_err)?;
 
     get_admin_order_detail(pool, order_id).await
+}
+
+/// Place a `pending` or `confirmed` order `on_hold` with an auditable Admin trail (`§1.2`).
+pub async fn hold_order(
+    pool: &PgPool,
+    order_id: Uuid,
+    reason: Option<&str>,
+    admin_id: Option<Uuid>,
+) -> Result<AdminOrderDetail, GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let order = sqlx::query!(
+        r#"
+        SELECT id, order_number, order_status, payment_status, fulfillment_status
+        FROM orders
+        WHERE id = $1
+        FOR UPDATE
+        "#,
+        order_id,
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| GelyanError::NotFound {
+        resource: format!("order {order_id}"),
+    })?;
+
+    let axes = OrderAxes {
+        order_status: parse_order_status(&order.order_status)?,
+        payment_status: parse_payment_status(&order.payment_status)?,
+        fulfillment_status: parse_fulfillment_status(&order.fulfillment_status)?,
+    };
+    if !axes.can_hold() {
+        tx.rollback().await.map_err(db_err)?;
+        return Err(GelyanError::Conflict {
+            code: "invalid_order_transition".to_owned(),
+            message: format!(
+                "order {} in status '{}' cannot be placed on_hold",
+                order.order_number, order.order_status
+            ),
+        });
+    }
+
+    sqlx::query!(
+        "UPDATE orders SET order_status = 'on_hold', updated_at = now() WHERE id = $1",
+        order_id,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    let comment = reason
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Order placed on hold by Admin");
+
+    sqlx::query!(
+        r#"
+        INSERT INTO order_status_history (
+            order_id, order_status, payment_status, fulfillment_status,
+            comment, created_by_admin_id
+        )
+        VALUES ($1, 'on_hold', $2, $3, $4, $5)
+        "#,
+        order_id,
+        order.payment_status.as_str(),
+        order.fulfillment_status.as_str(),
+        comment,
+        admin_id,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    let outbox = json!({
+        "order_id": order_id,
+        "order_number": order.order_number,
+        "order_status": "on_hold",
+    });
+    sqlx::query!(
+        "INSERT INTO async_jobs (queue, job_type, payload) VALUES ('default', 'order.held', $1)",
+        outbox,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    tx.commit().await.map_err(db_err)?;
+    get_admin_order_detail(pool, order_id).await
+}
+
+/// Deterministically lift `on_hold` back to `confirmed` (if paid/authorized) or `pending` (`§1.3` Invariant 5).
+pub async fn unhold_order(
+    pool: &PgPool,
+    order_id: Uuid,
+    reason: Option<&str>,
+    admin_id: Option<Uuid>,
+) -> Result<AdminOrderDetail, GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let order = sqlx::query!(
+        r#"
+        SELECT id, order_number, order_status, payment_status, fulfillment_status
+        FROM orders
+        WHERE id = $1
+        FOR UPDATE
+        "#,
+        order_id,
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| GelyanError::NotFound {
+        resource: format!("order {order_id}"),
+    })?;
+
+    let axes = OrderAxes {
+        order_status: parse_order_status(&order.order_status)?,
+        payment_status: parse_payment_status(&order.payment_status)?,
+        fulfillment_status: parse_fulfillment_status(&order.fulfillment_status)?,
+    };
+    let Some(target) = axes.unhold_target_status() else {
+        tx.rollback().await.map_err(db_err)?;
+        return Err(GelyanError::Conflict {
+            code: "invalid_order_transition".to_owned(),
+            message: format!(
+                "order {} is in status '{}' and cannot be unheld",
+                order.order_number, order.order_status
+            ),
+        });
+    };
+
+    sqlx::query!(
+        "UPDATE orders SET order_status = $2, updated_at = now() WHERE id = $1",
+        order_id,
+        target.as_str(),
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    let default_comment = format!("Order released from hold to {}", target.as_str());
+    let comment = reason
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&default_comment);
+
+    sqlx::query!(
+        r#"
+        INSERT INTO order_status_history (
+            order_id, order_status, payment_status, fulfillment_status,
+            comment, created_by_admin_id
+        )
+        VALUES ($1, $2, $3, $4, $5, $6)
+        "#,
+        order_id,
+        target.as_str(),
+        order.payment_status.as_str(),
+        order.fulfillment_status.as_str(),
+        comment,
+        admin_id,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    let outbox = json!({
+        "order_id": order_id,
+        "order_number": order.order_number,
+        "order_status": target.as_str(),
+    });
+    sqlx::query!(
+        "INSERT INTO async_jobs (queue, job_type, payload) VALUES ('default', 'order.unheld', $1)",
+        outbox,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    tx.commit().await.map_err(db_err)?;
+    get_admin_order_detail(pool, order_id).await
+}
+
+/// Apply validated orthogonal 3-axis transitions (`order_status` and/or `fulfillment_status`)
+/// with strict invariant enforcement (`§1.3`) and auditable `order_status_history`.
+pub async fn transition_order_axes(
+    pool: &PgPool,
+    order_id: Uuid,
+    input: &TransitionOrderAxesInput,
+) -> Result<AdminOrderDetail, GelyanError> {
+    if input.order_status.is_none() && input.fulfillment_status.is_none() {
+        let mut fields = BTreeMap::new();
+        fields.insert(
+            "order_status".to_owned(),
+            vec!["at least one of order_status or fulfillment_status must be supplied".to_owned()],
+        );
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "empty order transition payload".to_owned(),
+            fields,
+        });
+    }
+
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let order = sqlx::query!(
+        r#"
+        SELECT id, order_number, order_status, payment_status, fulfillment_status
+        FROM orders
+        WHERE id = $1
+        FOR UPDATE
+        "#,
+        order_id,
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| GelyanError::NotFound {
+        resource: format!("order {order_id}"),
+    })?;
+
+    let current = OrderAxes {
+        order_status: parse_order_status(&order.order_status)?,
+        payment_status: parse_payment_status(&order.payment_status)?,
+        fulfillment_status: parse_fulfillment_status(&order.fulfillment_status)?,
+    };
+
+    let next = current
+        .apply_admin_transition(input.order_status, input.fulfillment_status)
+        .map_err(|reason| GelyanError::Conflict {
+            code: "invalid_order_transition".to_owned(),
+            message: format!("order {}: {reason}", order.order_number),
+        })?;
+
+    if next == current {
+        tx.rollback().await.map_err(db_err)?;
+        return get_admin_order_detail(pool, order_id).await;
+    }
+
+    sqlx::query!(
+        r#"
+        UPDATE orders
+        SET order_status = $2,
+            fulfillment_status = $3,
+            updated_at = now()
+        WHERE id = $1
+        "#,
+        order_id,
+        next.order_status.as_str(),
+        next.fulfillment_status.as_str(),
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    let default_comment = format!(
+        "Order axes updated: {} / {} / {}",
+        next.order_status.as_str(),
+        next.payment_status.as_str(),
+        next.fulfillment_status.as_str()
+    );
+    let comment = input
+        .comment
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&default_comment);
+
+    sqlx::query!(
+        r#"
+        INSERT INTO order_status_history (
+            order_id, order_status, payment_status, fulfillment_status,
+            comment, created_by_admin_id
+        )
+        VALUES ($1, $2, $3, $4, $5, $6)
+        "#,
+        order_id,
+        next.order_status.as_str(),
+        next.payment_status.as_str(),
+        next.fulfillment_status.as_str(),
+        comment,
+        input.admin_id,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    let outbox = json!({
+        "order_id": order_id,
+        "order_number": order.order_number,
+        "order_status": next.order_status.as_str(),
+        "payment_status": next.payment_status.as_str(),
+        "fulfillment_status": next.fulfillment_status.as_str(),
+    });
+    sqlx::query!(
+        "INSERT INTO async_jobs (queue, job_type, payload) VALUES ('default', 'order.status_changed', $1)",
+        outbox,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    tx.commit().await.map_err(db_err)?;
+    get_admin_order_detail(pool, order_id).await
+}
+
+/// Append an internal Admin audit comment to `order_status_history` without mutating order axes.
+pub async fn add_order_comment(
+    pool: &PgPool,
+    order_id: Uuid,
+    comment: &str,
+    admin_id: Option<Uuid>,
+) -> Result<AdminOrderDetail, GelyanError> {
+    let trimmed = comment.trim();
+    if trimmed.is_empty() || trimmed.len() > 4_000 {
+        let mut fields = BTreeMap::new();
+        fields.insert(
+            "comment".to_owned(),
+            vec!["must be between 1 and 4000 characters".to_owned()],
+        );
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "order audit comment validation failed".to_owned(),
+            fields,
+        });
+    }
+
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let order = sqlx::query!(
+        r#"
+        SELECT order_status, payment_status, fulfillment_status
+        FROM orders
+        WHERE id = $1
+        FOR UPDATE
+        "#,
+        order_id,
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| GelyanError::NotFound {
+        resource: format!("order {order_id}"),
+    })?;
+
+    sqlx::query!(
+        r#"
+        INSERT INTO order_status_history (
+            order_id, order_status, payment_status, fulfillment_status,
+            comment, created_by_admin_id
+        )
+        VALUES ($1, $2, $3, $4, $5, $6)
+        "#,
+        order_id,
+        order.order_status.as_str(),
+        order.payment_status.as_str(),
+        order.fulfillment_status.as_str(),
+        trimmed,
+        admin_id,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    tx.commit().await.map_err(db_err)?;
+    get_admin_order_detail(pool, order_id).await
+}
+
+/// Record a late bank wire received AFTER an order was already `canceled` (`§5.2.5`).
+///
+/// Never uncancels the order and never touches inventory; creates an audit `order_payments`
+/// capture record plus a `payment_refunds` row (`credit_memo_id = NULL`, `status = 'pending'`)
+/// and appends an `order_status_history` audit trail entry.
+pub async fn record_late_bank_transfer_refund(
+    pool: &PgPool,
+    order_id: Uuid,
+    input: &RecordLateWireRefundInput,
+) -> Result<AdminOrderDetail, GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let order = sqlx::query!(
+        r#"
+        SELECT
+            o.id,
+            o.order_number,
+            o.order_status,
+            o.payment_status,
+            o.fulfillment_status,
+            o.currency_code,
+            cur.minor_units
+        FROM orders o
+        JOIN currencies cur ON cur.code = o.currency_code
+        WHERE o.id = $1
+        FOR UPDATE OF o
+        "#,
+        order_id,
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| GelyanError::NotFound {
+        resource: format!("order {order_id}"),
+    })?;
+
+    if order.order_status != "canceled" {
+        tx.rollback().await.map_err(db_err)?;
+        return Err(GelyanError::Conflict {
+            code: "order_not_canceled".to_owned(),
+            message: format!(
+                "late wire refund recovery only applies to canceled orders (order {} is '{}')",
+                order.order_number, order.order_status
+            ),
+        });
+    }
+
+    let order_currency = parse_currency(&order.currency_code)?;
+    let minor_units = order.minor_units as u32;
+    let amount = round_currency(input.received_amount.amount, minor_units);
+    if input.received_amount.currency != order_currency || amount <= Decimal::ZERO {
+        tx.rollback().await.map_err(db_err)?;
+        let mut fields = BTreeMap::new();
+        fields.insert(
+            "received_amount".to_owned(),
+            vec![format!("must be a positive amount in {order_currency}")],
+        );
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "invalid late bank transfer refund amount".to_owned(),
+            fields,
+        });
+    }
+
+    let bank_ref = normalize_opt_str(&input.bank_reference);
+    let next_attempt: i32 = sqlx::query_scalar!(
+        r#"SELECT COALESCE(MAX(attempt_number), 0) + 1 AS "next!" FROM order_payments WHERE order_id = $1"#,
+        order_id,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    let pay_meta = json!({
+        "late_wire_after_cancel": true,
+        "bank_reference": bank_ref,
+    });
+    let order_payment_id: Uuid = sqlx::query_scalar!(
+        r#"
+        INSERT INTO order_payments (
+            order_id, attempt_number, provider_code, method_title,
+            provider_transaction_id, currency_code, amount_captured, status, metadata
+        )
+        VALUES ($1, $2, 'bank_transfer', 'Virement bancaire (tardif après annulation)', $3, $4, $5, 'captured', $6)
+        RETURNING id
+        "#,
+        order_id,
+        next_attempt,
+        bank_ref.as_deref(),
+        order.currency_code.trim(),
+        amount,
+        pay_meta,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    let refund_meta = json!({
+        "reason": "late_wire_after_expiry",
+        "order_id": order_id,
+        "order_number": order.order_number,
+        "bank_reference": bank_ref,
+        "recorded_by_admin_id": input.admin_id,
+    });
+    let refund_id: Uuid = sqlx::query_scalar!(
+        r#"
+        INSERT INTO payment_refunds (
+            order_payment_id, credit_memo_id, provider_code, currency_code,
+            amount, status, metadata
+        )
+        VALUES ($1, NULL, 'bank_transfer', $2, $3, 'pending', $4)
+        RETURNING id
+        "#,
+        order_payment_id,
+        order.currency_code.trim(),
+        amount,
+        refund_meta,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    let amount_str = Money::new(amount, order_currency).display_with_minor_units(minor_units);
+    let comment = input
+        .comment
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            format!(
+                "Late bank transfer recorded on canceled order ({amount_str} {order_currency}); refund {refund_id} queued (order remains canceled, stock untouched)"
+            )
+        });
+
+    sqlx::query!(
+        r#"
+        INSERT INTO order_status_history (
+            order_id, order_status, payment_status, fulfillment_status,
+            comment, created_by_admin_id
+        )
+        VALUES ($1, 'canceled', $2, $3, $4, $5)
+        "#,
+        order_id,
+        order.payment_status.as_str(),
+        order.fulfillment_status.as_str(),
+        comment,
+        input.admin_id,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    tx.commit().await.map_err(db_err)?;
+    get_admin_order_detail(pool, order_id).await
+}
+
+/// Mark a `payment_refunds` row as `'succeeded'` from Admin (e.g. after manual return wire)
+/// and record an auditable history entry on the owning order.
+pub async fn complete_admin_payment_refund(
+    pool: &PgPool,
+    payment_refund_id: Uuid,
+    provider_refund_id: Option<&str>,
+    comment: Option<&str>,
+    admin_id: Option<Uuid>,
+) -> Result<AdminOrderDetail, GelyanError> {
+    let info = sqlx::query!(
+        r#"
+        SELECT
+            pr.id,
+            pr.status,
+            o.id AS order_id,
+            o.order_status,
+            o.payment_status,
+            o.fulfillment_status
+        FROM payment_refunds pr
+        JOIN order_payments op ON op.id = pr.order_payment_id
+        JOIN orders o ON o.id = op.order_id
+        WHERE pr.id = $1
+        "#,
+        payment_refund_id,
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| GelyanError::NotFound {
+        resource: format!("payment_refund {payment_refund_id}"),
+    })?;
+
+    if info.status == "succeeded" {
+        return get_admin_order_detail(pool, info.order_id).await;
+    }
+
+    let trimmed_ref = provider_refund_id.map(str::trim).filter(|s| !s.is_empty());
+    crate::payments::mark_payment_refund_succeeded(pool, payment_refund_id, trimmed_ref).await?;
+
+    let history_comment = comment
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| match trimmed_ref {
+            Some(r) => format!("Payment refund {payment_refund_id} marked succeeded (ref: {r})"),
+            None => format!("Payment refund {payment_refund_id} marked succeeded by Admin"),
+        });
+
+    sqlx::query!(
+        r#"
+        INSERT INTO order_status_history (
+            order_id, order_status, payment_status, fulfillment_status,
+            comment, created_by_admin_id
+        )
+        VALUES ($1, $2, $3, $4, $5, $6)
+        "#,
+        info.order_id,
+        info.order_status.as_str(),
+        info.payment_status.as_str(),
+        info.fulfillment_status.as_str(),
+        history_comment,
+        admin_id,
+    )
+    .execute(pool)
+    .await
+    .map_err(db_err)?;
+
+    get_admin_order_detail(pool, info.order_id).await
 }
 
 /// Phase 3 — Reusable unpaid-order expiration helper (called by Sprint 2 `SKIP LOCKED` worker & Sprint 1 concurrency tests `T6`).
@@ -1868,6 +2600,12 @@ pub async fn list_admin_orders(
             s.locale AS store_locale,
             o.grand_total,
             o.total_paid,
+            EXISTS(
+                SELECT 1
+                FROM payment_refunds pr
+                JOIN order_payments op ON op.id = pr.order_payment_id
+                WHERE op.order_id = o.id
+            ) AS "has_payment_anomaly!",
             o.expires_at,
             o.created_at
         FROM orders o
@@ -1911,6 +2649,7 @@ pub async fn list_admin_orders(
             grand_total,
             grand_total_display,
             total_paid,
+            has_payment_anomaly: row.has_payment_anomaly,
             expires_at: row.expires_at,
             created_at: row.created_at,
         });
@@ -2059,6 +2798,56 @@ pub async fn get_admin_order_detail(
         });
     }
 
+    let refund_rows = sqlx::query!(
+        r#"
+        SELECT
+            pr.id,
+            pr.order_payment_id,
+            pr.credit_memo_id,
+            pr.provider_code,
+            pr.provider_refund_id,
+            pr.currency_code,
+            cur.minor_units,
+            pr.amount,
+            pr.status,
+            pr.metadata,
+            pr.created_at,
+            pr.updated_at
+        FROM payment_refunds pr
+        JOIN order_payments op ON op.id = pr.order_payment_id
+        JOIN currencies cur ON cur.code = pr.currency_code
+        WHERE op.order_id = $1
+        ORDER BY pr.created_at ASC, pr.id ASC
+        "#,
+        order_id,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+
+    let mut refunds = Vec::with_capacity(refund_rows.len());
+    for rf in refund_rows {
+        let rf_cur = parse_currency(&rf.currency_code)?;
+        let rf_minor = rf.minor_units as u32;
+        let rf_money = Money::rounded(rf.amount, rf_cur, rf_minor);
+        let rf_display = rf_money.display_for_locale_with_minor_units(&row.store_locale, rf_minor);
+        refunds.push(AdminPaymentRefundView {
+            id: rf.id,
+            order_payment_id: rf.order_payment_id,
+            credit_memo_id: rf.credit_memo_id,
+            provider_code: rf.provider_code,
+            provider_refund_id: rf.provider_refund_id,
+            currency_code: rf_cur,
+            amount: rf_money,
+            amount_display: rf_display,
+            status: rf.status,
+            metadata: rf.metadata,
+            created_at: rf.created_at,
+            updated_at: rf.updated_at,
+        });
+    }
+    let has_payment_anomaly = !refunds.is_empty();
+
     let history_rows = sqlx::query!(
         r#"
         SELECT
@@ -2135,9 +2924,11 @@ pub async fn get_admin_order_detail(
         grand_total_display,
         total_paid: Money::rounded(row.total_paid, currency, minor_units),
         total_refunded: Money::rounded(row.total_refunded, currency, minor_units),
+        has_payment_anomaly,
         extension_data: row.extension_data,
         items,
         payments,
+        refunds,
         history,
         created_at: row.created_at,
         updated_at: row.updated_at,
@@ -2381,5 +3172,153 @@ mod tests {
                 .expect("ret 2027");
         assert_eq!(ret_2026, datetime!(2036-12-31 23:00:00 UTC));
         assert_eq!(ret_2027, datetime!(2037-12-31 23:00:00 UTC));
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum OrderAction {
+        ConfirmPayment,
+        FailPayment,
+        Hold,
+        Unhold,
+        CancelPreInvoice,
+        ShipPartial,
+        ShipFull,
+        Deliver,
+        Return,
+        Complete,
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(2_000))]
+
+        #[test]
+        fn prop_orthogonal_order_axes_invariants_hold_across_random_action_sequences(
+            actions in proptest::collection::vec(0u8..10u8, 1..30)
+        ) {
+            let mut axes = OrderAxes {
+                order_status: OrderStatus::Pending,
+                payment_status: PaymentStatus::Pending,
+                fulfillment_status: FulfillmentStatus::Unfulfilled,
+            };
+
+            for code in actions {
+                let action = match code {
+                    0 => OrderAction::ConfirmPayment,
+                    1 => OrderAction::FailPayment,
+                    2 => OrderAction::Hold,
+                    3 => OrderAction::Unhold,
+                    4 => OrderAction::CancelPreInvoice,
+                    5 => OrderAction::ShipPartial,
+                    6 => OrderAction::ShipFull,
+                    7 => OrderAction::Deliver,
+                    8 => OrderAction::Return,
+                    _ => OrderAction::Complete,
+                };
+
+                let prev = axes;
+                match action {
+                    OrderAction::ConfirmPayment => {
+                        if matches!(axes.order_status, OrderStatus::Pending | OrderStatus::OnHold)
+                            && matches!(axes.payment_status, PaymentStatus::Pending | PaymentStatus::Failed)
+                        {
+                            axes.payment_status = PaymentStatus::Paid;
+                            if axes.order_status == OrderStatus::Pending {
+                                axes.order_status = OrderStatus::Confirmed;
+                            }
+                        }
+                    }
+                    OrderAction::FailPayment => {
+                        if axes.order_status == OrderStatus::Pending
+                            && matches!(axes.payment_status, PaymentStatus::Pending | PaymentStatus::Failed)
+                        {
+                            axes.payment_status = PaymentStatus::Failed;
+                        }
+                    }
+                    OrderAction::Hold => {
+                        if let Ok(next) = axes.apply_admin_transition(Some(OrderStatus::OnHold), None) {
+                            axes = next;
+                        }
+                    }
+                    OrderAction::Unhold => {
+                        if let Some(target) = axes.unhold_target_status() {
+                            let next = axes
+                                .apply_admin_transition(Some(target), None)
+                                .expect("unhold_target_status must always be accepted");
+                            // Invariant 5: deterministic restoration
+                            if matches!(
+                                axes.payment_status,
+                                PaymentStatus::Authorized
+                                    | PaymentStatus::Paid
+                                    | PaymentStatus::PartiallyRefunded
+                                    | PaymentStatus::Refunded
+                            ) {
+                                proptest::prop_assert_eq!(next.order_status, OrderStatus::Confirmed);
+                            } else {
+                                proptest::prop_assert_eq!(next.order_status, OrderStatus::Pending);
+                            }
+                            axes = next;
+                        }
+                    }
+                    OrderAction::CancelPreInvoice => {
+                        if axes.can_cancel_pre_invoice() {
+                            axes.order_status = OrderStatus::Canceled;
+                        }
+                    }
+                    OrderAction::ShipPartial => {
+                        if let Ok(next) = axes.apply_admin_transition(None, Some(FulfillmentStatus::PartiallyShipped)) {
+                            axes = next;
+                        }
+                    }
+                    OrderAction::ShipFull => {
+                        if let Ok(next) = axes.apply_admin_transition(None, Some(FulfillmentStatus::Shipped)) {
+                            axes = next;
+                        }
+                    }
+                    OrderAction::Deliver => {
+                        if let Ok(next) = axes.apply_admin_transition(None, Some(FulfillmentStatus::Delivered)) {
+                            axes = next;
+                        }
+                    }
+                    OrderAction::Return => {
+                        if let Ok(next) = axes.apply_admin_transition(None, Some(FulfillmentStatus::Returned)) {
+                            axes = next;
+                        }
+                    }
+                    OrderAction::Complete => {
+                        if let Ok(next) = axes.apply_admin_transition(Some(OrderStatus::Completed), None) {
+                            axes = next;
+                        }
+                    }
+                }
+
+                // Global Invariants verified after EVERY step:
+                // 1. A pending or canceled order MUST NEVER be shipped / delivered / returned.
+                if matches!(axes.order_status, OrderStatus::Pending | OrderStatus::Canceled) {
+                    proptest::prop_assert_eq!(axes.fulfillment_status, FulfillmentStatus::Unfulfilled);
+                    proptest::prop_assert!(!axes.can_create_shipment());
+                }
+                // 2. Canceled is strictly terminal.
+                if prev.order_status == OrderStatus::Canceled {
+                    proptest::prop_assert_eq!(axes.order_status, OrderStatus::Canceled);
+                }
+                // 3. Completed is strictly terminal on order_status and requires paid + shipped/delivered/returned.
+                if axes.order_status == OrderStatus::Completed {
+                    proptest::prop_assert_eq!(axes.payment_status, PaymentStatus::Paid);
+                    proptest::prop_assert!(matches!(
+                        axes.fulfillment_status,
+                        FulfillmentStatus::Shipped
+                            | FulfillmentStatus::Delivered
+                            | FulfillmentStatus::Returned
+                    ));
+                }
+                // 4. An unpaid order can never be fulfilled beyond unfulfilled.
+                if matches!(
+                    axes.payment_status,
+                    PaymentStatus::Unpaid | PaymentStatus::Pending | PaymentStatus::Failed
+                ) {
+                    proptest::prop_assert_eq!(axes.fulfillment_status, FulfillmentStatus::Unfulfilled);
+                }
+            }
+        }
     }
 }

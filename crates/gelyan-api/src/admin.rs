@@ -14,10 +14,12 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gelyan_core::{
     AdminOrderListFilter, CONFIG_WRITE_ROLES, ConfigValueUpdate, ConfirmBankTransferInput,
-    CreateTaxRuleInput, TaxRuleListFilter, UpdateTaxRuleInput, authenticate_admin,
-    can_write_config, cancel_order, confirm_bank_transfer, create_tax_rule, delete_tax_rule,
-    get_admin_order_detail, list_admin_orders, list_admin_scopes, list_oss_status, list_tax_rules,
-    revoke_admin_session, update_legal_entity_tax_regime, update_tax_rule,
+    CreateTaxRuleInput, RecordLateWireRefundInput, TaxRuleListFilter, TransitionOrderAxesInput,
+    UpdateTaxRuleInput, add_order_comment, authenticate_admin, can_write_config, cancel_order,
+    complete_admin_payment_refund, confirm_bank_transfer, create_tax_rule, delete_tax_rule,
+    get_admin_order_detail, hold_order, list_admin_orders, list_admin_scopes, list_oss_status,
+    list_tax_rules, record_late_bank_transfer_refund, revoke_admin_session, transition_order_axes,
+    unhold_order, update_legal_entity_tax_regime, update_tax_rule,
 };
 use gelyan_types::{
     FulfillmentStatus, GelyanError, OrderStatus, PaymentStatus, ProblemDetails, Scope, ScopeLevel,
@@ -30,11 +32,13 @@ use utoipa::IntoParams;
 use uuid::Uuid;
 
 use crate::dto::{
-    AdminAuthResponseDto, AdminConfigSchemaResponseDto, AdminConfigValuesResponseDto,
-    AdminLegalEntityTaxRegimeDto, AdminLoginRequestDto, AdminOrderDetailDto,
-    AdminOrderListResponseDto, AdminOssStatusResponseDto, AdminScopesResponseDto, AdminTaxRuleDto,
-    AdminTaxRulesResponseDto, CancelOrderRequestDto, ConfirmBankTransferRequestDto,
-    CreateAdminTaxRuleRequestDto, UpdateAdminConfigValuesRequestDto, UpdateAdminTaxRuleRequestDto,
+    AddOrderCommentRequestDto, AdminAuthResponseDto, AdminConfigSchemaResponseDto,
+    AdminConfigValuesResponseDto, AdminLegalEntityTaxRegimeDto, AdminLoginRequestDto,
+    AdminOrderDetailDto, AdminOrderListResponseDto, AdminOssStatusResponseDto,
+    AdminScopesResponseDto, AdminTaxRuleDto, AdminTaxRulesResponseDto, CancelOrderRequestDto,
+    ConfirmBankTransferRequestDto, CreateAdminTaxRuleRequestDto, HoldOrderRequestDto,
+    MarkPaymentRefundSucceededRequestDto, RecordLateWireRefundRequestDto,
+    TransitionOrderAxesRequestDto, UpdateAdminConfigValuesRequestDto, UpdateAdminTaxRuleRequestDto,
     UpdateLegalEntityTaxRegimeRequestDto, format_rfc3339,
 };
 use crate::security::{
@@ -545,6 +549,232 @@ pub async fn post_cancel_order(
         "admin canceled order"
     );
 
+    Ok(Json(detail.into()))
+}
+
+/// Place a `pending` or `confirmed` order `on_hold` with an audit trail entry.
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/orders/{id}/hold",
+    operation_id = "holdAdminOrder",
+    tag = "admin",
+    params(
+        ("id" = Uuid, Path, description = "Order UUID")
+    ),
+    request_body = HoldOrderRequestDto,
+    responses(
+        (status = 200, description = "Order placed on_hold", body = AdminOrderDetailDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Missing X-Gelyan-Client anti-CSRF header", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Order not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Invalid order transition", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn post_hold_order(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    Path(id): Path<Uuid>,
+    body: Option<Json<HoldOrderRequestDto>>,
+) -> Result<Json<AdminOrderDetailDto>, ApiError> {
+    let reason = body.and_then(|Json(b)| b.reason);
+    let detail = hold_order(
+        &state.db,
+        id,
+        reason.as_deref(),
+        Some(auth.session.admin.id),
+    )
+    .await
+    .map_err(|err| ApiError::from(err).with_instance(format!("/api/admin/v1/orders/{id}/hold")))?;
+    Ok(Json(detail.into()))
+}
+
+/// Deterministically lift `on_hold` back to `confirmed` (if paid/authorized) or `pending`.
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/orders/{id}/unhold",
+    operation_id = "unholdAdminOrder",
+    tag = "admin",
+    params(
+        ("id" = Uuid, Path, description = "Order UUID")
+    ),
+    request_body = HoldOrderRequestDto,
+    responses(
+        (status = 200, description = "Order released from on_hold", body = AdminOrderDetailDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Missing X-Gelyan-Client anti-CSRF header", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Order not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Order is not on_hold", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn post_unhold_order(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    Path(id): Path<Uuid>,
+    body: Option<Json<HoldOrderRequestDto>>,
+) -> Result<Json<AdminOrderDetailDto>, ApiError> {
+    let reason = body.and_then(|Json(b)| b.reason);
+    let detail = unhold_order(
+        &state.db,
+        id,
+        reason.as_deref(),
+        Some(auth.session.admin.id),
+    )
+    .await
+    .map_err(|err| {
+        ApiError::from(err).with_instance(format!("/api/admin/v1/orders/{id}/unhold"))
+    })?;
+    Ok(Json(detail.into()))
+}
+
+/// Execute a validated orthogonal 3-axis transition (`order_status` and/or `fulfillment_status`).
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/orders/{id}/transition",
+    operation_id = "transitionAdminOrder",
+    tag = "admin",
+    params(
+        ("id" = Uuid, Path, description = "Order UUID")
+    ),
+    request_body = TransitionOrderAxesRequestDto,
+    responses(
+        (status = 200, description = "Order axes updated", body = AdminOrderDetailDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Missing X-Gelyan-Client anti-CSRF header", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Order not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Illegal orthogonal transition", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Empty transition payload", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn post_transition_order(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    Path(id): Path<Uuid>,
+    Json(body): Json<TransitionOrderAxesRequestDto>,
+) -> Result<Json<AdminOrderDetailDto>, ApiError> {
+    let input = TransitionOrderAxesInput {
+        order_status: body.order_status,
+        fulfillment_status: body.fulfillment_status,
+        comment: body.comment,
+        admin_id: Some(auth.session.admin.id),
+    };
+    let detail = transition_order_axes(&state.db, id, &input)
+        .await
+        .map_err(|err| {
+            ApiError::from(err).with_instance(format!("/api/admin/v1/orders/{id}/transition"))
+        })?;
+    Ok(Json(detail.into()))
+}
+
+/// Append an internal audit comment to `order_status_history`.
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/orders/{id}/comments",
+    operation_id = "addAdminOrderComment",
+    tag = "admin",
+    params(
+        ("id" = Uuid, Path, description = "Order UUID")
+    ),
+    request_body = AddOrderCommentRequestDto,
+    responses(
+        (status = 200, description = "Audit comment appended", body = AdminOrderDetailDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Missing X-Gelyan-Client anti-CSRF header", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Order not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Empty or oversized comment", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn post_order_comment(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    Path(id): Path<Uuid>,
+    Json(body): Json<AddOrderCommentRequestDto>,
+) -> Result<Json<AdminOrderDetailDto>, ApiError> {
+    let detail = add_order_comment(&state.db, id, &body.comment, Some(auth.session.admin.id))
+        .await
+        .map_err(|err| {
+            ApiError::from(err).with_instance(format!("/api/admin/v1/orders/{id}/comments"))
+        })?;
+    Ok(Json(detail.into()))
+}
+
+/// Record a late bank wire received on an already-canceled order into `payment_refunds` (`§5.2.5`).
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/orders/{id}/late-wire-refund",
+    operation_id = "recordAdminLateWireRefund",
+    tag = "admin",
+    params(
+        ("id" = Uuid, Path, description = "Canceled Order UUID")
+    ),
+    request_body = RecordLateWireRefundRequestDto,
+    responses(
+        (status = 200, description = "Late wire audit capture and pending refund recorded", body = AdminOrderDetailDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Missing X-Gelyan-Client anti-CSRF header", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Order not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Order is not canceled", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Invalid amount or currency", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn post_late_wire_refund(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    Path(id): Path<Uuid>,
+    Json(body): Json<RecordLateWireRefundRequestDto>,
+) -> Result<Json<AdminOrderDetailDto>, ApiError> {
+    let input = RecordLateWireRefundInput {
+        received_amount: body.received_amount,
+        bank_reference: body.bank_reference,
+        comment: body.comment,
+        admin_id: Some(auth.session.admin.id),
+    };
+    let detail = record_late_bank_transfer_refund(&state.db, id, &input)
+        .await
+        .map_err(|err| {
+            ApiError::from(err).with_instance(format!("/api/admin/v1/orders/{id}/late-wire-refund"))
+        })?;
+    Ok(Json(detail.into()))
+}
+
+/// Mark a pending `payment_refunds` entry as `'succeeded'` from Admin (e.g. after manual return wire).
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/payment-refunds/{id}/mark-succeeded",
+    operation_id = "markAdminPaymentRefundSucceeded",
+    tag = "admin",
+    params(
+        ("id" = Uuid, Path, description = "Payment Refund UUID")
+    ),
+    request_body = MarkPaymentRefundSucceededRequestDto,
+    responses(
+        (status = 200, description = "Refund marked succeeded", body = AdminOrderDetailDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Missing X-Gelyan-Client anti-CSRF header", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Payment refund not found", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn post_mark_payment_refund_succeeded(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    Path(id): Path<Uuid>,
+    body: Option<Json<MarkPaymentRefundSucceededRequestDto>>,
+) -> Result<Json<AdminOrderDetailDto>, ApiError> {
+    let (provider_refund_id, comment) = match body {
+        Some(Json(b)) => (b.provider_refund_id, b.comment),
+        None => (None, None),
+    };
+    let detail = complete_admin_payment_refund(
+        &state.db,
+        id,
+        provider_refund_id.as_deref(),
+        comment.as_deref(),
+        Some(auth.session.admin.id),
+    )
+    .await
+    .map_err(|err| {
+        ApiError::from(err)
+            .with_instance(format!("/api/admin/v1/payment-refunds/{id}/mark-succeeded"))
+    })?;
     Ok(Json(detail.into()))
 }
 

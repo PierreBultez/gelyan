@@ -81,11 +81,14 @@ pub use media::{
 };
 pub use orders::{
     AdminOrderDetail, AdminOrderItemView, AdminOrderListFilter, AdminOrderPaymentView,
-    AdminOrderStatusHistoryView, AdminOrderSummary, ConfirmBankTransferInput, ExpireOrderOutcome,
-    OrderAxes, PaymentSettlementEvent, PlaceOrderInput, PlaceOrderOutput, cancel_order,
-    confirm_bank_transfer, expire_unpaid_order, format_sequence_number, get_admin_order_detail,
+    AdminOrderStatusHistoryView, AdminOrderSummary, AdminPaymentRefundView,
+    ConfirmBankTransferInput, ExpireOrderOutcome, OrderAxes, PaymentSettlementEvent,
+    PlaceOrderInput, PlaceOrderOutput, RecordLateWireRefundInput, TransitionOrderAxesInput,
+    add_order_comment, cancel_order, complete_admin_payment_refund, confirm_bank_transfer,
+    expire_unpaid_order, format_sequence_number, get_admin_order_detail, hold_order,
     list_admin_orders, place_order, place_order_with_hooks, place_order_with_phase2_clock,
-    place_order_with_services,
+    place_order_with_services, record_late_bank_transfer_refund, transition_order_axes,
+    unhold_order,
 };
 pub use payments::{
     CreatePaymentAttemptInput, IN_FLIGHT_ATTEMPT_STALE_AFTER_SECS,
