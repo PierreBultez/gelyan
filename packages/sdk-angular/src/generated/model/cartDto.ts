@@ -28,6 +28,11 @@ export interface CartDto {
   id: string;
   is_vat_exempt: boolean;
   items: CartItemDto[];
+  /**
+     * `true` when at least one available line is a physical good: a shipping method must be
+     * selected (`PATCH /cart/shipping`) before `place-order` (else `422 shipping_method_required`).
+     */
+  requires_shipping: boolean;
   /** @nullable */
   shipping_carrier_code?: string | null;
   shipping_excl_tax: Money;

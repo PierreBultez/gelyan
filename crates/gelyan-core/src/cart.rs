@@ -53,6 +53,13 @@ pub struct CartItemView {
     pub row_total_excl_tax_display: String,
     pub row_total_incl_tax: Money,
     pub row_total_incl_tax_display: String,
+    /// Art. L221-28 Code de la consommation: no withdrawal right for this item (e.g. personalised).
+    pub is_withdrawal_excluded: bool,
+    pub withdrawal_exclusion_reason: Option<String>,
+    /// `false` for `virtual` / `downloadable` products (no shipping method needed for them).
+    pub requires_shipping: bool,
+    /// Public URL of the main product image (`/media/...`), if any.
+    pub image_url: Option<String>,
 }
 
 /// Complete recalculated cart returned on every cart read and mutation.
@@ -71,6 +78,9 @@ pub struct CartView {
     pub is_vat_exempt: bool,
     pub vat_exemption_mention: Option<String>,
     pub has_unavailable_items: bool,
+    /// `true` when at least one available line is a physical good: the storefront must then
+    /// require a shipping method before `place-order` (`422 shipping_method_required`).
+    pub requires_shipping: bool,
     pub items: Vec<CartItemView>,
     pub subtotal_excl_tax: Money,
     pub subtotal_excl_tax_display: String,
@@ -267,6 +277,7 @@ async fn ephemeral_empty_cart(
             is_vat_exempt: meta.is_vat_exempt,
             vat_exemption_mention: meta.vat_exemption_mention,
             has_unavailable_items: false,
+            requires_shipping: false,
             items: Vec::new(),
             subtotal_excl_tax: zero,
             subtotal_excl_tax_display: zero_display.clone(),
@@ -1638,6 +1649,11 @@ pub(crate) struct RecalculatedCartContext {
     pub calculation: CartCalculationOutput,
 }
 
+/// Physical goods need a shipping method; `virtual` / `downloadable` products do not.
+pub(crate) fn product_requires_shipping(product_type: &str) -> bool {
+    !matches!(product_type, "virtual" | "downloadable")
+}
+
 pub(crate) struct CartItemMeta {
     pub cart_item_id: Uuid,
     pub product_id: Uuid,
@@ -1650,6 +1666,7 @@ pub(crate) struct CartItemMeta {
     pub custom_options: serde_json::Value,
     pub is_withdrawal_excluded: bool,
     pub withdrawal_exclusion_reason: Option<String>,
+    pub image_key: Option<String>,
 }
 
 /// Recalculate a locked cart inside an open transaction using the EN 16931 VAT engine,
@@ -1795,7 +1812,8 @@ pub(crate) async fn recalculate_cart_tx(
             p.withdrawal_exclusion_reason,
             pc.is_enabled AS "channel_is_enabled?",
             pt.name AS product_name,
-            pt.slug AS slug
+            pt.slug AS slug,
+            media.storage_key AS "image_key?"
         FROM cart_items ci
         JOIN products p ON p.id = ci.product_id
         LEFT JOIN product_channels pc
@@ -1804,6 +1822,13 @@ pub(crate) async fn recalculate_cart_tx(
         JOIN product_translations pt
           ON pt.product_id = p.id
          AND pt.store_id = $2
+        LEFT JOIN LATERAL (
+            SELECT storage_key
+            FROM product_media
+            WHERE product_id = p.id
+            ORDER BY CASE WHEN role = 'main' THEN 0 ELSE 1 END ASC, position ASC, created_at ASC
+            LIMIT 1
+        ) media ON TRUE
         WHERE ci.cart_id = $1
         ORDER BY ci.created_at ASC, ci.id ASC
         "#,
@@ -1860,6 +1885,7 @@ pub(crate) async fn recalculate_cart_tx(
                 custom_options: row.custom_options,
                 is_withdrawal_excluded: row.is_withdrawal_excluded,
                 withdrawal_exclusion_reason: row.withdrawal_exclusion_reason,
+                image_key: row.image_key,
             });
             continue;
         }
@@ -1980,6 +2006,7 @@ pub(crate) async fn recalculate_cart_tx(
             custom_options: row.custom_options,
             is_withdrawal_excluded: row.is_withdrawal_excluded,
             withdrawal_exclusion_reason: row.withdrawal_exclusion_reason,
+            image_key: row.image_key,
         });
     }
 
@@ -2338,6 +2365,10 @@ pub(crate) async fn recalculate_cart_tx(
                     row_total_excl_tax_display: fmt(row_excl),
                     row_total_incl_tax: row_incl,
                     row_total_incl_tax_display: fmt(row_incl),
+                    is_withdrawal_excluded: meta.is_withdrawal_excluded,
+                    withdrawal_exclusion_reason: meta.withdrawal_exclusion_reason.clone(),
+                    requires_shipping: product_requires_shipping(&meta.product_type),
+                    image_url: meta.image_key.as_ref().map(|k| format!("/media/{k}")),
                 }
             }
             None => CartItemView {
@@ -2362,6 +2393,10 @@ pub(crate) async fn recalculate_cart_tx(
                 row_total_excl_tax_display: zero_display.clone(),
                 row_total_incl_tax: zero_money,
                 row_total_incl_tax_display: zero_display.clone(),
+                is_withdrawal_excluded: meta.is_withdrawal_excluded,
+                withdrawal_exclusion_reason: meta.withdrawal_exclusion_reason.clone(),
+                requires_shipping: product_requires_shipping(&meta.product_type),
+                image_url: meta.image_key.as_ref().map(|k| format!("/media/{k}")),
             },
         })
         .collect();
@@ -2372,6 +2407,10 @@ pub(crate) async fn recalculate_cart_tx(
     let shipping_excl_tax = Money::rounded(calc_output.shipping_excl_tax, currency, minor_units);
     let shipping_incl_tax = Money::rounded(calc_output.shipping_incl_tax, currency, minor_units);
     let tax_amount = Money::rounded(calc_output.tax_amount, currency, minor_units);
+
+    let requires_shipping = items_meta
+        .iter()
+        .any(|meta| meta.is_available && product_requires_shipping(&meta.product_type));
 
     let view = CartView {
         id: header.id,
@@ -2387,6 +2426,7 @@ pub(crate) async fn recalculate_cart_tx(
         is_vat_exempt: header.is_vat_exempt,
         vat_exemption_mention: header.vat_exemption_mention.clone(),
         has_unavailable_items,
+        requires_shipping,
         items: items_view,
         subtotal_excl_tax,
         subtotal_excl_tax_display: fmt(subtotal_excl_tax),

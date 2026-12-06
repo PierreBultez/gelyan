@@ -363,6 +363,11 @@ async fn place_order_requires_shipping_for_physical_goods_and_flat_rate_is_domes
     )
     .await
     .expect("add hoodie");
+    // The storefront reads these flags to make the shipping step mandatory and to show the
+    // Art. L221-28 notice per line (Sprint 4 Lot G).
+    assert!(cart.cart.requires_shipping, "a hoodie is a physical good");
+    assert!(cart.cart.items[0].requires_shipping);
+    assert!(!cart.cart.items[0].is_withdrawal_excluded);
     let token = cart.cart_token.expect("token");
     let fr_addr = address("FR", "69001");
 

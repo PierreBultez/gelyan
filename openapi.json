@@ -6870,6 +6870,7 @@
           "destination_country",
           "is_vat_exempt",
           "has_unavailable_items",
+          "requires_shipping",
           "items",
           "subtotal_excl_tax",
           "subtotal_excl_tax_display",
@@ -6944,6 +6945,10 @@
             "items": {
               "$ref": "#/components/schemas/CartItemDto"
             }
+          },
+          "requires_shipping": {
+            "type": "boolean",
+            "description": "`true` when at least one available line is a physical good: a shipping method must be\nselected (`PATCH /cart/shipping`) before `place-order` (else `422 shipping_method_required`)."
           },
           "shipping_carrier_code": {
             "type": [
@@ -7036,7 +7041,9 @@
           "row_total_excl_tax",
           "row_total_excl_tax_display",
           "row_total_incl_tax",
-          "row_total_incl_tax_display"
+          "row_total_incl_tax_display",
+          "is_withdrawal_excluded",
+          "requires_shipping"
         ],
         "properties": {
           "custom_options": {
@@ -7046,9 +7053,20 @@
             "type": "string",
             "format": "uuid"
           },
+          "image_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Public URL of the main product image (`/media/...`), if any."
+          },
           "is_available": {
             "type": "boolean",
             "description": "`false` if the product was archived or disabled on this channel after being added to the cart."
+          },
+          "is_withdrawal_excluded": {
+            "type": "boolean",
+            "description": "Art. L221-28 Code de la consommation: no withdrawal right for this item (e.g. personalised)."
           },
           "product_id": {
             "type": "string",
@@ -7060,6 +7078,10 @@
           "qty": {
             "type": "string",
             "example": "1"
+          },
+          "requires_shipping": {
+            "type": "boolean",
+            "description": "`false` for `virtual` / `downloadable` products."
           },
           "row_discount_amount": {
             "$ref": "#/components/schemas/Money"
@@ -7112,6 +7134,12 @@
           "unit_price_incl_tax_display": {
             "type": "string",
             "example": "79,90 €"
+          },
+          "withdrawal_exclusion_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

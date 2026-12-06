@@ -397,6 +397,13 @@ pub struct CartItemDto {
     pub row_total_incl_tax: Money,
     #[schema(example = "79,90\u{202F}€")]
     pub row_total_incl_tax_display: String,
+    /// Art. L221-28 Code de la consommation: no withdrawal right for this item (e.g. personalised).
+    pub is_withdrawal_excluded: bool,
+    pub withdrawal_exclusion_reason: Option<String>,
+    /// `false` for `virtual` / `downloadable` products.
+    pub requires_shipping: bool,
+    /// Public URL of the main product image (`/media/...`), if any.
+    pub image_url: Option<String>,
 }
 
 impl From<CartItemView> for CartItemDto {
@@ -423,6 +430,10 @@ impl From<CartItemView> for CartItemDto {
             row_total_excl_tax_display: v.row_total_excl_tax_display,
             row_total_incl_tax: v.row_total_incl_tax,
             row_total_incl_tax_display: v.row_total_incl_tax_display,
+            is_withdrawal_excluded: v.is_withdrawal_excluded,
+            withdrawal_exclusion_reason: v.withdrawal_exclusion_reason,
+            requires_shipping: v.requires_shipping,
+            image_url: v.image_url,
         }
     }
 }
@@ -447,6 +458,9 @@ pub struct CartDto {
     pub vat_exemption_mention: Option<String>,
     /// `true` when at least one cart line is no longer active/enabled and must be removed before checkout.
     pub has_unavailable_items: bool,
+    /// `true` when at least one available line is a physical good: a shipping method must be
+    /// selected (`PATCH /cart/shipping`) before `place-order` (else `422 shipping_method_required`).
+    pub requires_shipping: bool,
     pub items: Vec<CartItemDto>,
     pub subtotal_excl_tax: Money,
     #[schema(example = "66,58\u{202F}€")]
@@ -492,6 +506,7 @@ impl From<CartView> for CartDto {
             is_vat_exempt: v.is_vat_exempt,
             vat_exemption_mention: v.vat_exemption_mention,
             has_unavailable_items: v.has_unavailable_items,
+            requires_shipping: v.requires_shipping,
             items: v.items.into_iter().map(Into::into).collect(),
             subtotal_excl_tax: v.subtotal_excl_tax,
             subtotal_excl_tax_display: v.subtotal_excl_tax_display,

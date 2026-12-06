@@ -864,7 +864,7 @@ async fn place_order_inner(
     let has_physical_items = ctx
         .items_meta
         .iter()
-        .any(|item| !matches!(item.product_type.as_str(), "virtual" | "downloadable"));
+        .any(|item| crate::cart::product_requires_shipping(&item.product_type));
     if has_enabled_shipping_carrier && has_physical_items && ctx.shipping_carrier_code.is_none() {
         tx.rollback().await.map_err(db_err)?;
         let mut fields = BTreeMap::new();
