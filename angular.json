@@ -24,10 +24,22 @@
               "entry": "apps/storefront-angular/src/server.ts"
             },
             "security": {
-              "allowedHosts": ["localhost", "127.0.0.1", "[::1]"]
+              "allowedHosts": [
+                "localhost",
+                "127.0.0.1",
+                "[::1]"
+              ]
             },
             "tsConfig": "apps/storefront-angular/tsconfig.app.json",
-            "styles": ["apps/storefront-angular/src/styles.css"]
+            "styles": [
+              "apps/storefront-angular/src/styles.css"
+            ],
+            "assets": [
+              {
+                "glob": "**/*",
+                "input": "apps/storefront-angular/public"
+              }
+            ]
           },
           "configurations": {
             "production": {
