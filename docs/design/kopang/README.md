@@ -60,7 +60,7 @@ Scale (`--text-*`, size/line-height): xs 12/16 · sm 14/20 · base 16/24 · lg 1
 Headings: H1 `4xl` mobile → `5xl` ≥ 1024 px, Space Grotesk 700 uppercase, tracking −0.04 em; H3 Space Grotesk 500, −0.02 em; card titles Space Grotesk 700 uppercase 15 px mobile / 20 px desktop.
 Tracking tokens: `tightest` −0.06 (wordmark), `tighter` −0.04, `tight` −0.02, `caps` +0.1 (buttons, labels, tabs), `overline` +0.16.
 
-### Font files (to do when integrating, see roadmap Sprint 3 / 4)
+### Font files (integrated in Sprint 4b — `scripts/subset-fonts.sh`, `docs/third-party-assets.md`)
 
 The raw Google Fonts download in `apps/storefront-angular/public/fonts/` (~21 MB) must be reduced before it is committed:
 
@@ -161,7 +161,8 @@ Customer is addressed with **« vous »**. Short, factual, verb-first buttons, e
 
 ## 8. Open points
 
-- Wordmark and favicon PNG exports (`apple-touch-icon` 180 px, `favicon.ico` 32/16) to generate from the SVGs at integration.
-- Exact `mat.*-overrides()` token names to confirm against Angular Material v22 when theming (`ng generate @angular/material:theme-color` is not used: the palette is monochrome).
+- ~~Wordmark and favicon PNG exports~~ — done in Sprint 4b (`apps/storefront-angular/public/`: `favicon.svg`, `favicon.ico` 16/32, `apple-touch-icon.png` 180, `icon-192/512.png`, `manifest.webmanifest`).
+- ~~Exact `mat.*-overrides()` token names~~ — done in Sprint 4b without Sass: `apps/storefront-angular/src/styles/kopang-material.css` maps every `--mat-sys-*` system variable (and the form-field / select / snack-bar component tokens) onto the Kopang tokens.
+- Storefront mapping notes (Sprint 4b): text fields, checkboxes and choice cards are native controls styled with the canvas `.kp-*` classes (label above the field, exactly as the mockups); Material is used for the country `mat-select`, the toast (`MatSnackBar`) and the CDK accordion / clipboard. The add-to-cart button reads « Ajouter au panier » without « · {total} »: the line total is not returned by the product API and the frontend never computes money.
 - Withdrawal step-2 wording and the 2-step flow to be specified in `docs/specs/` before P1.
 - INPI / EUIPO clearance of the name "Kopang" before any public release (unchanged).

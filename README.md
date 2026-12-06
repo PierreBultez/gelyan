@@ -4,7 +4,7 @@
 
 **Gelyan** is an open-source, high-performance e-commerce engine being built from scratch in **Rust** (`Tokio` + `Axum` + `sqlx` 0.9 + **PostgreSQL 18+**) with a modern **Angular v22** Admin back-office and SSR storefront.
 
-> **Status**: Sprint 4a engineering complete (Sprint 4 SQL migration with `webhook_events`, `payment_refunds` and EN 16931 VAT categories on `tax_classes`; server-side locale-aware `Money::display_for_locale` with U+202F for `fr-FR`; full EN 16931 VAT engine with `WITHOUT OVERLAPS` `tax_rules` CRUD, EU OSS €10,000 tracker & Art. 293 B toggle; `gelyan-shipping-standard` flat/free-threshold/EU table rates; `gelyan-payment-stripe` Checkout Sessions, constant-time HMAC webhook extension & anomaly refund guard; Admin 3-axis order management with `on_hold`, audit comments, pre-invoice cancel, refund ledger & Taxes/OSS screen). Sprint 4b (Kopang "Granite" Design System storefront integration + Playwright E2E + axe WCAG 2.1 AA) follows next to close P0 (`v0.3`).  
+> **Status**: **Sprint 4 complete — P0 `v0.3`.** Sprint 4a delivered the EN 16931 VAT engine (Art. 293 B, EU OSS €10,000), server-side locale money display (U+202F), `gelyan-shipping-standard`, `gelyan-payment-stripe` (Checkout Sessions, idempotent HMAC webhooks, refund guard) and the 3-axis Admin order screens. Sprint 4b delivered the default **Kopang « Granite »** storefront (self-hosted OFL fonts, Angular Material v22 theme, category / product / cart / checkout / confirmation pages with mandatory shipping, bank transfer & Stripe with retry, GPSR, Omnibus, Art. L221-28 / L221-14, JSON-LD, CNIL cookie notice, SSR `Cache-Control` / `ETag`, static 503 page) and the **Playwright E2E + axe WCAG 2.1 AA** suite (`npm run test:e2e`). Next: P1 (`v0.4 → v1.0`).  
 > **Legal Disclaimer**: Gelyan is designed around French and European e-commerce regulations, but its authors are not legal or tax counsel. Every merchant deploying Gelyan in production remains responsible for legal validation, tax compliance, and French cash-register software rules (*BOI-TVA-DECLA-30-10-30-20260325* — in particular, Stripe is an Electronic Money Institution and does **not** automatically qualify for the BOFiP § 35 cash-register exemption).
 
 ---
@@ -28,7 +28,8 @@
 | **Search & Facets** | **Meilisearch Community Edition** (native Rust binary, MIT) via `gelyan-search-meilisearch` |
 | **SDK Contract** | OpenAPI 3.1 → **Orval 8** (`packages/sdk-core` + `packages/sdk-angular`, TypeScript `~6.0`) |
 | **Admin UI** | Angular v22 · Angular Material & CDK v22 (MIT) · Tailwind CSS · Vitest |
-| **Storefront (v1.0)** | Angular v22 SSR (`@angular/ssr`, incremental hydration) · Tailwind CSS |
+| **Storefront (v1.0)** | Angular v22 SSR (`@angular/ssr`, incremental hydration) · Angular Material & CDK v22 · Tailwind CSS v4 · default theme **Kopang « Granite »** |
+| **Quality gates** | Vitest · Playwright E2E + `@axe-core/playwright` (WCAG 2.1 AA, 375 & 1280 px) · `./scripts/check-all.sh` |
 
 ---
 
@@ -42,6 +43,8 @@ All architecture and specification documents live in `docs/`:
 - [05 — Roadmap & Vertical-Slice P0 Sprints](docs/05-roadmap-and-sprints.md)
 - [Spec — EN 16931 VAT, Commercial Rounding, Territoriality & Omnibus Pricing](docs/specs/vat-and-rounding.md)
 - [Spec — Checkout, Orthogonal Order State Machine & Payment Flows](docs/specs/checkout-and-payment-state-machine.md)
+- [Kopang « Granite » Design System](docs/design/kopang/README.md) · [Third-party assets & licences](docs/third-party-assets.md)
+- [Development setup](docs/development-setup.md) (`npm run dev -- --fresh [--stripe-mock]`, `npm run test:e2e`) · [Manual test walkthroughs](docs/manual-testing/README.md)
 - [sources.md](sources.md) — Approved public references for Clean Room specifications.
 - [AGENTS.md](AGENTS.md) — Agent-agnostic engineering rules & Clean Room workflow.
 

@@ -42,7 +42,8 @@
 7. **Frontend (Angular v22 + TypeScript `~6.0`)**:
    - 100% Standalone Components, default `OnPush` (**do not write explicit `OnPush`**), Signals, native Signal Forms (`form()`/`FormRoot`/`FormField`), `httpResource`, `inject()`, `@Service()`, native control flow, Vitest.
    - Admin (`apps/admin`): **Angular Material + CDK v22** (MIT) + Tailwind CSS + publishable `packages/admin-sdk` (`@gelyan/admin-sdk`).
-   - Storefront (`apps/storefront-angular`): Angular v22 SSR (`allowedHosts`, `HTTP_TRANSFER_CACHE_ORIGIN_MAP`, cookieless `/resolve` without `no-store`/`private`/`Set-Cookie`), WCAG 2.1 AA / RGAA, Art. L221-14 checkout button, Art. D221-5 2-step withdrawal (*« Renoncer au contrat ici »*).
+   - Storefront (`apps/storefront-angular`): Angular v22 SSR (`allowedHosts`, `HTTP_TRANSFER_CACHE_ORIGIN_MAP`, cookieless `/resolve` without `no-store`/`private`/`Set-Cookie`, SSR HTML `Cache-Control` + `ETag`, static `503.html`), WCAG 2.1 AA / RGAA, Art. L221-14 checkout button, Art. D221-5 2-step withdrawal (*« Renoncer au contrat ici »*).
+   - Storefront theme **Kopang « Granite »** (`docs/design/kopang/README.md` is the source of truth): Tailwind v4 tokens from `kopang-theme.css`, **Angular Material + CDK v22** (MIT) themed in pure CSS from those tokens (`src/styles/kopang-material.css`), self-hosted OFL-1.1 woff2 fonts only (never Google Fonts CDN, never `@fontsource/*`; see `docs/third-party-assets.md`). Render `*_display` money strings verbatim — never format, round or compute money in the frontend.
    - Consume only Orval 8 generated SDKs (`packages/sdk-angular` for Angular; `packages/sdk-core` for framework-agnostic `fetch`).
    - Query the pre-configured Angular CLI MCP server ([`.mcp.json`](.mcp.json): `npx -y @angular/cli@22 mcp`) via `search_documentation`, `get_best_practices`, `list_projects`.
 8. **Dependencies & Licenses**:
@@ -56,7 +57,7 @@
 
 - **Rust**: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo deny check licenses advisories`, `cargo test` (unit + `proptest` + `#[sqlx::test]` on native PostgreSQL 18+).
 - **API & SDKs** *(if API changed)*: `openapi.json`, `packages/sdk-core`, and `packages/sdk-angular` regenerated via Orval 8 and compiling under TypeScript `~6.0`.
-- **Frontend** *(if `apps/*` or `packages/*` changed)*: Vitest green, npm license audit green, strict build clean, Playwright + axe WCAG 2.1 AA green on storefront changes.
+- **Frontend** *(if `apps/*` or `packages/*` changed)*: Vitest green, npm license audit green, strict build clean, Playwright + axe WCAG 2.1 AA green on storefront changes (`npm run test:e2e`: disposable `gelyan_e2e` DB, native Meilisearch CE, local Stripe mock, system Chrome, 375 + 1280 px).
 - **Shared config**: **Never ignore `AGENTS.md` or `.mcp.json` in `.gitignore`**. Keep `docs/` in sync.
 
 ---

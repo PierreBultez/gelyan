@@ -1,0 +1,35 @@
+# Third-Party Assets & Licences (non-code)
+
+Code dependencies are audited automatically: Rust with `cargo deny check licenses` (`deny.toml`), npm with
+`npm run audit:licenses` (`scripts/audit-npm-licenses.mjs`, runtime vs dev/build allowlists in `AGENTS.md §3.8`).
+This file records the **non-code assets** shipped with Gelyan, which those tools cannot see.
+
+## Fonts — default Kopang storefront theme
+
+| Font | Version | Use (Design System) | Source | Licence | Shipped file |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Inter** (variable, `opsz` 14–32) | 4.001 (`git-66647c0bb`) | Body, UI, forms, prices — weights 400–600 | Google Fonts download (`Inter-VariableFont_opsz,wght.ttf`), upstream [rsms/inter](https://github.com/rsms/inter) | SIL Open Font License 1.1 (`OFL-1.1`) | `apps/storefront-angular/public/fonts/inter-latin-wght-400-600.woff2` (43.9 KB) + `Inter/OFL.txt` |
+| **Space Grotesk** (variable) | 2.000 | Wordmark (outlined SVG) & headings — weights 500–700 | Google Fonts download (`SpaceGrotesk-VariableFont_wght.ttf`), upstream [floriankarsten/space-grotesk](https://github.com/floriankarsten/space-grotesk) | SIL Open Font License 1.1 (`OFL-1.1`) | `apps/storefront-angular/public/fonts/space-grotesk-latin-wght-500-700.woff2` (19.8 KB) + `SpaceGrotesk/OFL.txt` |
+
+- **Self-hosted only** (owner decision 2026-12-04): never `fonts.googleapis.com` / `fonts.gstatic.com` (IP transfer
+  to Google, GDPR — LG München 3 O 17493/20) and never `@fontsource/*` npm packages (OFL-1.1 is outside the npm
+  runtime allowlist). The files are static assets, not npm dependencies.
+- **Modified font software (OFL §2–5)**: the woff2 files are subsets (Latin range, weight axis clamped, italic and
+  static instances dropped). Neither font declares a Reserved Font Name (copyright lines: « The Inter Project
+  Authors », « The Space Grotesk Project Authors »), so the original family names may be kept; each `OFL.txt`
+  (copyright + licence) is shipped next to the files, which are never sold on their own.
+- **Reproducible build**: `bash scripts/subset-fonts.sh <Inter…ttf> <SpaceGrotesk…ttf>` (fontTools + brotli,
+  Python, MIT — a developer-machine tool, never an npm or runtime dependency). Unicode range and OpenType
+  features (`tnum` kept for tabular prices) are those of `docs/design/kopang/README.md §3`.
+- Total payload ≈ 64 KB; only Inter is preloaded (`apps/storefront-angular/src/index.html`).
+
+## Brand marks & icons
+
+| Asset | Origin | Licence |
+| :--- | :--- | :--- |
+| Kopang wordmarks (`kopang-wordmark*.svg`), favicon (`favicon.svg`, `.ico`, PNG icons, `apple-touch-icon.png`) | Owner's design canvas *Kopang — Design System Granite* (outlined Space Grotesk 700), exported from `docs/design/kopang/` | Project licence (MIT OR Apache-2.0); « Kopang » is a fictional demo brand (INPI / EUIPO clearance pending before any public release) |
+| Stroke icon set (`apps/storefront-angular/src/app/ui/icon.component.ts`) | Drawn in the design canvas for Gelyan | Project licence |
+| Static maintenance page (`apps/storefront-angular/public/503.html`) | Generated from the canvas « Page 503 » mockup | Project licence |
+
+Product photos are not shipped: the demo catalog uses the Design System placeholder (concrete + 24 px grid).
+Any future image must be original or CC0, with its licence recorded per file here.
