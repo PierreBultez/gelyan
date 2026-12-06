@@ -121,7 +121,7 @@ Material components are themed through `mat.*-overrides()` mixins fed with the t
 - **Omnibus**: sale price in `--color-sale`, `−X %` badge, « Prix antérieur (30 j.) : <s>39,90 €</s> ». A fake promotion shows none of these.
 - **Degressive pricing**: table « Quantité / Prix unitaire », current tier row inverted (ink) + text « · votre quantité » + `aria-current`; status « Prix unitaire pour N : … » and « Dès N unités : … »; no struck-through price.
 - **GPSR**: « Sécurité produit » accordion: Fabricant (name, postal address, e-mail/URL), Responsable UE, Consignes.
-- **L221-28**: neutral alert on the product page of personalised items, on the cart line, and in the checkout summary; legal conformity guarantee always mentioned.
+- **L221-28**: neutral alert on the product page of every excluded item (personalised, perishable, sealed hygiene goods…: the merchant's ground is shown, never a hard-coded « personnalisé »), on the cart line, and in the checkout summary; legal conformity guarantee always mentioned.
 - **Checkout**: one page, 4 numbered fieldsets (Coordonnées, Adresse de livraison + optional B2B « J'achète pour une entreprise » → Raison sociale, SIREN, N° TVA intracommunautaire; Livraison; Paiement: Carte bancaire (Stripe) / Virement bancaire). CGV checkbox (unchecked by default, required) right above the final button « Commande avec obligation de paiement ». Header reduced to logo + « Paiement sécurisé ».
 - **Confirmation (bank transfer)**: amount, beneficiary, IBAN, BIC, reference, each with a « Copier » button (toast « IBAN copié »); warning with reference and cancellation date; tracking steps.
 - **404**: big numeral, search, home link, department links. **503**: static HTML served by the reverse proxy with `Retry-After`, inline CSS and inline SVG logo, no external request.
@@ -142,7 +142,7 @@ Customer is addressed with **« vous »**. Short, factual, verb-first buttons, e
 | Tax line | TTC · TVA {rate} % incluse |
 | Degressive status | Prix unitaire pour {n} : {price} · Dès {n} unités : {price} |
 | Legal guarantee | Garantie légale de conformité : 2 ans. |
-| L221-28 | Article personnalisé : pas de droit de rétractation (art. L221-28 du Code de la consommation). La garantie légale de conformité s'applique. |
+| L221-28 | Pas de droit de rétractation pour cet article (art. L221-28 du Code de la consommation). La garantie légale de conformité s'applique. Motif : {withdrawal_exclusion_reason}. *(The title never names a ground: an item may be excluded because it is personalised, perishable, a sealed hygiene good… The ground is the merchant's text.)* |
 | Checkout submit | Commande avec obligation de paiement |
 | CGV | J'ai lu et j'accepte les conditions générales de vente. |
 | CGV error | Acceptez les conditions générales de vente pour commander. |

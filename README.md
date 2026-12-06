@@ -28,7 +28,7 @@
 | **Search & Facets** | **Meilisearch Community Edition** (native Rust binary, MIT) via `gelyan-search-meilisearch` |
 | **SDK Contract** | OpenAPI 3.1 → **Orval 8** (`packages/sdk-core` + `packages/sdk-angular`, TypeScript `~6.0`) |
 | **Admin UI** | Angular v22 · Angular Material & CDK v22 (MIT) · Tailwind CSS · Vitest |
-| **Storefront (v1.0)** | Angular v22 SSR (`@angular/ssr`, incremental hydration) · Angular Material & CDK v22 · Tailwind CSS v4 · default theme **Kopang « Granite »** |
+| **Storefront (v1.0)** | Angular v22 SSR (`@angular/ssr`, full hydration + event replay) · Angular Material & CDK v22 · Tailwind CSS v4 · default theme **Kopang « Granite »** |
 | **Quality gates** | Vitest · Playwright E2E + `@axe-core/playwright` (WCAG 2.1 AA, 375 & 1280 px) · `./scripts/check-all.sh` |
 
 ---

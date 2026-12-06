@@ -150,3 +150,87 @@ R4. **Clean up**:
    psql 'postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres' -c 'DROP DATABASE IF EXISTS gelyan_s4b_gate'
    ```
    ✅ The disposable gate database is removed.
+
+## Retest after fix — code review round 2 (C1–C3, M1–M13, m1–m23, S1–S8)
+
+Fixes pushed after the second in-depth review of PR #19:
+- **API**: `CartDto.requires_shipping` now follows the exact `place-order` rule (physical goods AND an enabled carrier); cart lines carry the product's Omnibus reference; `/bootstrap` exposes `base_url`, the enabled `payment_methods` and the published CGV `terms_version` (`GELYAN_TERMS_VERSION`, `demo-v1.0-fr` in demo mode; `422 terms_version_mismatch` otherwise); `/resolve` returns category / product `breadcrumbs`, and category `total_products`, `page`, `page_size` (`?page=N`, 404 past the last page).
+- **Checkout**: no destination overwrite when the cart is already in memory (C1); a pending Stripe order of the tab is resumed after « Précédent » or a missing / non-Stripe `redirect_url` (C3); payment methods and CGV version from `/bootstrap` (M2, M3); billing address (M10); `aria-invalid` (M6); shipping in the error summary; pending postcode sync flushed before submitting; out-of-order cart responses ignored.
+- **Legal**: the Art. L221-28 notice never says « personnalisé » — it shows the merchant's ground (C2); demo-only texts gated on demo mode.
+- **A11y / UI**: search focus ring, combobox (focus-out, Esc, options out of the Tab order), quantity buttons never `disabled` (focus kept), cart options + Omnibus per line, breadcrumbs with ancestors, category pagination, absolute canonical / JSON-LD URLs on `base_url`, decorative card images, no « TTC » on cards under Art. 293 B.
+- **Server / assets / tooling**: `*.html` never served as static `200`; 503 page without demo banner; Space Grotesk gets U+202F and its real family name; `dev.sh` only rewrites a loopback `base_url` and finds `~/.local/bin/meilisearch`; CI pins the Meilisearch SHA-256; `E2E_DB` must end in `_e2e`; E2E files are self-contained, never retried, and cover the retry screen, the « Précédent » case, the webhook re-delivery and more axe states (18 tests).
+
+RR1. **Run the full gate on a disposable database** (Terminal B):
+   ```bash
+   psql 'postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres' -c 'DROP DATABASE IF EXISTS gelyan_s4b_gate' -c 'CREATE DATABASE gelyan_s4b_gate' && DATABASE_URL="postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_s4b_gate" ./scripts/check-all.sh
+   ```
+   ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.`: storefront Vitest `94 passed`, Rust suite including `sprint4b_storefront` (`3 passed`), Playwright `18 passed`.
+
+RR2. **Start the native stack with the local Stripe mock** (Terminal A — keep open):
+   ```bash
+   npm run dev -- --fresh --stripe-mock
+   ```
+   ✅ The banner lists `Storefront   http://127.0.0.1:4200/` and `Stripe mock  http://127.0.0.1:12111 (…)`.
+
+RR3. **`/bootstrap`, breadcrumbs and category pagination** (Terminal B):
+   ```bash
+   curl -s http://127.0.0.1:4200/api/store/v1/bootstrap | python3 -c 'import sys,json; b=json.load(sys.stdin); print("base_url:", b["base_url"], "| terms:", b.get("terms_version"), "| payment:", [m["code"] for m in b["payment_methods"]])'
+   curl -s 'http://127.0.0.1:4200/api/store/v1/resolve?path=chaussure-toile-ete-ecru' | python3 -c 'import sys,json; p=json.load(sys.stdin)["product"]; print("product trail:", [b["path"] for b in p["breadcrumbs"]])'
+   curl -s 'http://127.0.0.1:4200/api/store/v1/resolve?path=vetements' | python3 -c 'import sys,json; c=json.load(sys.stdin)["category"]; print("category:", c["name"], "| trail:", [b["path"] for b in c["breadcrumbs"]], "| total:", c["total_products"], "| page:", c["page"], "/", c["page_size"], "| on page:", len(c["products"]))'
+   curl -s -o /dev/null -w 'page 2: HTTP %{http_code}\n' 'http://127.0.0.1:4200/api/store/v1/resolve?path=vetements&page=2'
+   ```
+   ✅ `base_url: http://127.0.0.1:4200 | terms: demo-v1.0-fr | payment: ['bank_transfer', 'stripe']`, `product trail: ['vetements', 'vetements/chaussures']`, `category: Vêtements | trail: [] | total: 2 | page: 1 / 48 | on page: 2`, `page 2: HTTP 404`.
+
+RR4. **Cart line Omnibus and the published CGV version guard** (Terminal B):
+   ```bash
+   ( set -e
+     PID=$(curl -s 'http://127.0.0.1:8090/api/store/v1/resolve?path=chaussure-toile-ete-ecru' | python3 -c 'import sys,json; print(json.load(sys.stdin)["product"]["id"])')
+     CART=$(curl -s -X POST -H 'Content-Type: application/json' -d "{\"product_id\":\"${PID}\",\"qty\":\"1\"}" http://127.0.0.1:8090/api/store/v1/cart/items)
+     printf '%s' "$CART" | python3 -c 'import sys,json; c=json.load(sys.stdin)["cart"]; i=c["items"][0]; o=i["omnibus"]; print("requires_shipping:", c["requires_shipping"], "| line omnibus badge:", o["show_discount_badge"], o["discount_percent"], o["reference_price_display"])'
+     T=$(printf '%s' "$CART" | python3 -c 'import sys,json; print(json.load(sys.stdin)["cart_token"])')
+     ADDR='{"first_name":"Erik","last_name":"Lund","street_line1":"12 rue des Fjords","city":"Rennes","postcode":"35000","country_code":"FR"}'
+     BODY="{\"customer_email\":\"s4b@example.test\",\"customer_first_name\":\"Erik\",\"customer_last_name\":\"Lund\",\"billing_address\":${ADDR},\"shipping_address\":${ADDR},\"payment_provider_code\":\"bank_transfer\",\"terms_accepted\":true,\"terms_version\":\"v1.0-fr\",\"expected_grand_total\":{\"amount\":\"1.00\",\"currency\":\"EUR\"}}"
+     curl -s -X POST -H 'Content-Type: application/json' -H "X-Cart-Token: ${T}" -d "$BODY" http://127.0.0.1:8090/api/store/v1/checkout/place-order | python3 -c 'import sys,json; d=json.load(sys.stdin); print("unpublished CGV version:", d["status"], d["type"])'
+   )
+   ```
+   ✅ `requires_shipping: True | line omnibus badge: True 21 100,00 €` and `unpublished CGV version: 422 urn:gelyan:error:terms_version_mismatch` (the checkout sends `demo-v1.0-fr` from `/bootstrap`). Step 10 above still sends `v1.0-fr`: it now answers this `422` before the shipping / price checks.
+
+RR5. **SSR: absolute URLs on `base_url`, no raw HTML files, L221-28 ground** (Terminal B):
+   ```bash
+   curl -s http://127.0.0.1:4200/p/chaussure-toile-ete-ecru | python3 -c 'import sys,re,json; h=sys.stdin.read(); p=json.loads(re.search(r"<script id=\"ld-product\" type=\"application/ld\+json\">(.*?)</script>",h).group(1)); b=json.loads(re.search(r"<script id=\"ld-breadcrumb\" type=\"application/ld\+json\">(.*?)</script>",h).group(1)); c=re.search(r"<link rel=\"canonical\" href=\"([^\"]+)\"",h).group(1); print("offer:", p["offers"]["url"], "| brand:", "brand" in p); print("crumbs:", [i["name"] for i in b["itemListElement"]]); print("canonical:", c)'
+   curl -s -H 'Host: localhost:4200' http://127.0.0.1:4200/p/chaussure-toile-ete-ecru | grep -o '"url":"[^"]*"' | head -1
+   for f in 503.html index.csr.html; do curl -s -o /dev/null -w "/$f: HTTP %{http_code}\n" "http://127.0.0.1:4200/$f"; done
+   curl -s http://127.0.0.1:4200/p/lessive-delicate-bio-500ml | grep -oE 'Pas de droit de rétractation pour cet article|Article personnalisé|Motif : [^<]{0,40}' | sort -u
+   ```
+   ✅ `offer: http://127.0.0.1:4200/p/chaussure-toile-ete-ecru | brand: False`, `crumbs: ['Accueil', 'Vêtements', 'Chaussures', "Chaussure Toile d'Été — Écru"]`, `canonical: http://127.0.0.1:4200/p/…` (absolute); with `Host: localhost:4200` the JSON-LD URL is still `http://127.0.0.1:4200/…` (store `base_url`, never the request host); `/503.html: HTTP 404`, `/index.csr.html: HTTP 404`; the detergent shows `Pas de droit de rétractation pour cet article` and `Motif : Bien scellé ne pouvant être renvoyé pour…`, and **no** « Article personnalisé ».
+
+RR6. **Font fix** (Terminal B):
+   ```bash
+   python3 -I -c 'from fontTools.ttLib import TTFont; t=TTFont("apps/storefront-angular/public/fonts/space-grotesk-latin-wght-500-700.woff2"); print("U+202F:", t.getBestCmap().get(0x202F), "| family:", t["name"].getDebugName(1))'
+   ```
+   ✅ `U+202F: uni2009 | family: Space Grotesk` (needs `pip install fonttools brotli`).
+
+RR7. **Checkout destination kept after a detour through the cart (C1) and per-rate VAT mention** (browser, `http://127.0.0.1:4200/`):
+   - Add « Hoodie Essentiel Kopang — Noir », **Passer la commande**, set **Pays** to Guadeloupe and the postcode to `97110`: ✅ the only shipping option is « Livraison Outre-mer (DOM) 16,90 € », the summary shows `Total TTC 74,92 €` and the mention « Exonération de TVA, art. 262 I / 294 du CGI » under the « dont TVA » line.
+   - Click **Retour au panier**, then **Passer la commande** again: ✅ Pays is still Guadeloupe, the postcode `97110`, the total `74,92 €`; DevTools › Network shows **no** new `PATCH /api/store/v1/cart/destination` (before the fix the cart silently went back to France).
+   - Untick **Adresse de facturation identique**: ✅ a second address block (« Adresse de facturation ») appears; submit with it empty: ✅ the error summary lists its fields and « Choisissez un mode de livraison. ».
+
+RR8. **Cart, keyboard and search** (browser):
+   - Add « Lessive Délicate Bio 500 ml » then « Chaussure Toile d’Été — Écru »: ✅ the detergent line shows « Pas de droit de rétractation pour cet article … Motif : Bien scellé … », the shoe line shows the `−21 %` badge and « Prix antérieur (30 j.) : ~~100,00 €~~ ».
+   - Tab to a « + » button and press Entrée twice: ✅ the focus stays on « + » (it is never `disabled`) and the quantity reaches 3.
+   - Tab into the header search field: ✅ its frame shows the 3 px ring; type `chausure`, then press Tab: ✅ the suggestions close and the focus goes to the next control (not into the list).
+
+RR9. **Stripe: browser « Précédent » from the payment page (C3)** (browser):
+   - Checkout with « Chaussure Toile d’Été — Écru », Colis suivi, **Carte bancaire**, CGV, submit: the local mock page opens. Press the browser **Précédent** button: ✅ « Paiement non finalisé — Le paiement par carte n’a pas été finalisé », the order summary and **Reprendre le paiement par carte** (not « Votre panier est vide »). Click it, then **Payer**: ✅ `/order-confirmation?order=ORD-…&payment=stripe_success` with « Paiement en cours de confirmation » and step 2 « Paiement confirmé » still to do (only the webhook confirms the payment).
+
+RR10. **Run the E2E suite on its own** (Terminal B, own ports and `gelyan_e2e` database):
+   ```bash
+   npm run test:e2e
+   ```
+   ✅ `18 passed` (new: « Précédent » from Stripe, webhook re-delivery, axe on the retry screen, Stripe return, « en préparation », « Aucune commande récente », open search, open mobile menu, cart with an L221-28 line, search focus ring).
+
+RR11. **Stop and clean up**: press `Ctrl+C` in Terminal A, then:
+   ```bash
+   rm -rf .gelyan-e2e && psql 'postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres' -c 'DROP DATABASE IF EXISTS gelyan_e2e' -c 'DROP DATABASE IF EXISTS gelyan_s4b_gate'
+   ```
+   ✅ The E2E state and both disposable databases are removed.

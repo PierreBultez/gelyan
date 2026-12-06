@@ -9,13 +9,16 @@ This file records the **non-code assets** shipped with Gelyan, which those tools
 | Font | Version | Use (Design System) | Source | Licence | Shipped file |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Inter** (variable, `opsz` 14–32) | 4.001 (`git-66647c0bb`) | Body, UI, forms, prices — weights 400–600 | Google Fonts download (`Inter-VariableFont_opsz,wght.ttf`), upstream [rsms/inter](https://github.com/rsms/inter) | SIL Open Font License 1.1 (`OFL-1.1`) | `apps/storefront-angular/public/fonts/inter-latin-wght-400-600.woff2` (43.9 KB) + `Inter/OFL.txt` |
-| **Space Grotesk** (variable) | 2.000 | Wordmark (outlined SVG) & headings — weights 500–700 | Google Fonts download (`SpaceGrotesk-VariableFont_wght.ttf`), upstream [floriankarsten/space-grotesk](https://github.com/floriankarsten/space-grotesk) | SIL Open Font License 1.1 (`OFL-1.1`) | `apps/storefront-angular/public/fonts/space-grotesk-latin-wght-500-700.woff2` (19.8 KB) + `SpaceGrotesk/OFL.txt` |
+| **Space Grotesk** (variable) | 2.000 | Wordmark (outlined SVG) & headings — weights 500–700 | Google Fonts download (`SpaceGrotesk-VariableFont_wght.ttf`), upstream [floriankarsten/space-grotesk](https://github.com/floriankarsten/space-grotesk) | SIL Open Font License 1.1 (`OFL-1.1`) | `apps/storefront-angular/public/fonts/space-grotesk-latin-wght-500-700.woff2` (19.7 KB) + `SpaceGrotesk/OFL.txt` |
 
 - **Self-hosted only** (owner decision 2026-12-04): never `fonts.googleapis.com` / `fonts.gstatic.com` (IP transfer
   to Google, GDPR — LG München 3 O 17493/20) and never `@fontsource/*` npm packages (OFL-1.1 is outside the npm
   runtime allowlist). The files are static assets, not npm dependencies.
 - **Modified font software (OFL §2–5)**: the woff2 files are subsets (Latin range, weight axis clamped, italic and
-  static instances dropped). Neither font declares a Reserved Font Name (copyright lines: « The Inter Project
+  static instances dropped). Space Grotesk ships no U+202F (narrow no-break space of French typography): the
+  subset maps it to the font's own thin space glyph (U+2009), and its names drop the « Light » of the default
+  instance (`scripts/fix-font-metadata.py`). Inter covers the whole French set (`’ « » € œ −`, U+202F); arrows
+  are never typed as text (the UI uses the icon set). Neither font declares a Reserved Font Name (copyright lines: « The Inter Project
   Authors », « The Space Grotesk Project Authors »), so the original family names may be kept; each `OFL.txt`
   (copyright + licence) is shipped next to the files, which are never sold on their own.
 - **Reproducible build**: `bash scripts/subset-fonts.sh <Inter…ttf> <SpaceGrotesk…ttf>` (fontTools + brotli,
