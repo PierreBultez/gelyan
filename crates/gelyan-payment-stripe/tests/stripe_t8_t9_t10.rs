@@ -81,6 +81,9 @@ struct MockStripeState {
     next_session_seq: u64,
     next_refund_seq: u64,
     create_delay_ms: u64,
+    /// When set, `POST /v1/checkout/sessions` waits for a permit before answering: lets a test hold
+    /// the winning retry in-flight (Step D) until the concurrent loser has been rejected.
+    create_gate: Option<Arc<tokio::sync::Semaphore>>,
     sessions_by_id: HashMap<String, MockSessionRecord>,
     sessions_by_idem: HashMap<String, String>,
     refunds_by_idem: HashMap<String, MockRefundRecord>,
@@ -204,9 +207,15 @@ async fn mock_create_session(
         .unwrap_or_else(|| "eur".to_owned());
     let expires_at = params.get("expires_at").and_then(|s| s.parse::<i64>().ok());
 
-    let delay_ms = state.lock().await.create_delay_ms;
+    let (delay_ms, gate) = {
+        let guard = state.lock().await;
+        (guard.create_delay_ms, guard.create_gate.clone())
+    };
     if delay_ms > 0 {
         tokio::time::sleep(StdDuration::from_millis(delay_ms)).await;
+    }
+    if let Some(gate) = gate {
+        gate.acquire().await.expect("create gate closed").forget();
     }
 
     let mut guard = state.lock().await;
@@ -758,14 +767,20 @@ async fn t9a_card_declined_concurrent_retries_expire_prior_and_succeed(migrator_
     );
 
     // 2. Two concurrent retry requests behind a Barrier -> exactly 1 wins, 1 gets 409 payment_attempt_in_progress.
-    // Simulate realistic Stripe network RTT (50 ms) so both requests genuinely overlap in-flight.
-    mock.state.lock().await.create_delay_ms = 50;
+    // The winner is HELD inside Stripe session creation (Step D, its `'pending'` slot already
+    // allocated) until the loser has been answered, so both requests deterministically overlap
+    // in-flight even on a loaded machine. (Without the hold, a late second request could start
+    // after the first one fully completed: it would then legitimately expire `cs_test_2` and open
+    // attempt 3 — sequential retries, not the concurrency case this test asserts.)
+    let create_gate = Arc::new(tokio::sync::Semaphore::new(0));
+    mock.state.lock().await.create_gate = Some(create_gate.clone());
     let barrier = Arc::new(Barrier::new(2));
-    let mut handles = Vec::new();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     for _ in 0..2 {
         let p = pool.clone();
         let prov = provider.clone();
         let b = barrier.clone();
+        let tx = tx.clone();
         let retry_in = CreatePaymentAttemptInput {
             order_id: placed.order_id,
             tracking_token: placed.tracking_token.clone(),
@@ -773,23 +788,38 @@ async fn t9a_card_declined_concurrent_retries_expire_prior_and_succeed(migrator_
             success_url: None,
             cancel_url: None,
         };
-        handles.push(tokio::spawn(async move {
+        tokio::spawn(async move {
             b.wait().await;
-            create_order_payment_attempt(&p, &retry_in, prov.as_ref()).await
-        }));
+            let _ = tx.send(create_order_payment_attempt(&p, &retry_in, prov.as_ref()).await);
+        });
     }
+    drop(tx);
 
     let mut successes = Vec::new();
     let mut conflicts = 0usize;
-    for h in handles {
-        match h.await.expect("join") {
-            Ok(out) => successes.push(out),
-            Err(GelyanError::Conflict { code, .. }) if code == "payment_attempt_in_progress" => {
-                conflicts += 1;
-            }
-            Err(other) => panic!("unexpected retry error: {other:?}"),
+    // The loser answers while the winner is still held in Stripe session creation.
+    let first = tokio::time::timeout(StdDuration::from_secs(10), rx.recv())
+        .await
+        .expect("loser answers while the winner is held in-flight")
+        .expect("first result");
+    match first {
+        Err(GelyanError::Conflict { code, .. }) if code == "payment_attempt_in_progress" => {
+            conflicts += 1;
         }
+        Err(other) => panic!("unexpected retry error: {other:?}"),
+        Ok(_) => panic!("the first answer must be the rejected concurrent loser"),
     }
+    create_gate.add_permits(1);
+    let second = tokio::time::timeout(StdDuration::from_secs(10), rx.recv())
+        .await
+        .expect("winner completes once released")
+        .expect("second result");
+    match second {
+        Ok(out) => successes.push(out),
+        Err(other) => panic!("unexpected retry error: {other:?}"),
+    }
+    mock.state.lock().await.create_gate = None;
+
     assert_eq!(successes.len(), 1, "exactly one concurrent retry must win");
     assert_eq!(
         conflicts, 1,
