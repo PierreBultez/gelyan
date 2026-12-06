@@ -17,12 +17,18 @@ export interface CartItemDto {
   product_name: string;
   qty: string;
   row_discount_amount: Money;
+  row_discount_amount_display: string;
   row_tax_amount: Money;
+  row_tax_amount_display: string;
   row_total_excl_tax: Money;
+  row_total_excl_tax_display: string;
   row_total_incl_tax: Money;
+  row_total_incl_tax_display: string;
   sku: string;
   slug: string;
   tax_rate_percent: string;
   unit_price_excl_tax: Money;
+  unit_price_excl_tax_display: string;
   unit_price_incl_tax: Money;
+  unit_price_incl_tax_display: string;
 }

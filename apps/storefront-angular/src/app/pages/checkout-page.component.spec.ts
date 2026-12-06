@@ -8,6 +8,10 @@ import { clearStoredCartToken, readStoredCartToken, writeStoredCartToken } from 
 import { CartStateService } from '../core/cart-state.service';
 import { CheckoutPageComponent } from './checkout-page.component';
 
+function formatFrDisplay(amount: string): string {
+  return `${amount.replace('.', ',')}\u202F€`;
+}
+
 function makeCart(
   destinationCountry: string,
   grandTotal: string,
@@ -15,6 +19,10 @@ function makeCart(
   exemptionMention?: string,
   destinationPostcode?: string,
 ) {
+  const grandTotalDisplay = formatFrDisplay(grandTotal);
+  const taxDisplay = formatFrDisplay(taxAmount);
+  const subtotalExclDisplay = formatFrDisplay('74.92');
+  const zeroDisplay = formatFrDisplay('0.00');
   return {
     cart_token: 'tok-1',
     cart: {
@@ -39,22 +47,34 @@ function makeCart(
           is_available: true,
           custom_options: {},
           unit_price_excl_tax: { amount: '74.92', currency: 'EUR' },
+          unit_price_excl_tax_display: subtotalExclDisplay,
           unit_price_incl_tax: { amount: grandTotal, currency: 'EUR' },
+          unit_price_incl_tax_display: grandTotalDisplay,
           tax_rate_percent: taxAmount === '0.00' ? '0.00' : '20.00',
           row_discount_amount: { amount: '0.00', currency: 'EUR' },
+          row_discount_amount_display: zeroDisplay,
           row_tax_amount: { amount: taxAmount, currency: 'EUR' },
+          row_tax_amount_display: taxDisplay,
           row_total_excl_tax: { amount: '74.92', currency: 'EUR' },
+          row_total_excl_tax_display: subtotalExclDisplay,
           row_total_incl_tax: { amount: grandTotal, currency: 'EUR' },
+          row_total_incl_tax_display: grandTotalDisplay,
         },
       ],
       subtotal_excl_tax: { amount: '74.92', currency: 'EUR' },
+      subtotal_excl_tax_display: subtotalExclDisplay,
       subtotal_incl_tax: { amount: grandTotal, currency: 'EUR' },
+      subtotal_incl_tax_display: grandTotalDisplay,
       discount_amount: { amount: '0.00', currency: 'EUR' },
+      discount_amount_display: zeroDisplay,
       shipping_excl_tax: { amount: '0.00', currency: 'EUR' },
+      shipping_excl_tax_display: zeroDisplay,
       shipping_incl_tax: { amount: '0.00', currency: 'EUR' },
+      shipping_incl_tax_display: zeroDisplay,
       tax_amount: { amount: taxAmount, currency: 'EUR' },
+      tax_amount_display: taxDisplay,
       grand_total: { amount: grandTotal, currency: 'EUR' },
-      grand_total_display: grandTotal,
+      grand_total_display: grandTotalDisplay,
       tax_breakdown: exemptionMention
         ? [
             {
@@ -166,7 +186,7 @@ describe('CheckoutPageComponent (Art. L221-14 & DOM/export destination)', () => 
     fixture.detectChanges();
 
     const text = fixture.nativeElement.textContent as string;
-    expect(text).toContain('74.92 EUR');
+    expect(text).toContain('74,92\u202F€');
     expect(text).toContain('Exonération de TVA, art. 262 I du CGI');
   });
 
@@ -220,13 +240,13 @@ describe('CheckoutPageComponent (Art. L221-14 & DOM/export destination)', () => 
     // Flush newer FR response first
     reqs[1].flush(makeCart('FR', '89.90', '14.98', undefined, '75001'));
     await frPromise;
-    expect(cartState.cart()?.grand_total_display).toBe('89.90');
+    expect(cartState.cart()?.grand_total_display).toBe('89,90\u202F€');
 
     // Now flush older GP response -> MUST be discarded!
     reqs[0].flush(makeCart('GP', '74.92', '0.00', undefined, '97110'));
     const discarded = await gpPromise;
     expect(discarded).toBeNull();
-    expect(cartState.cart()?.grand_total_display).toBe('89.90');
+    expect(cartState.cart()?.grand_total_display).toBe('89,90\u202F€');
     expect(cartState.cart()?.destination_country).toBe('FR');
 
     // 2. HTTP 503 with committed order_number MUST clear cart & stored token.

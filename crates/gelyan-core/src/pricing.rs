@@ -6,7 +6,8 @@
 use std::collections::BTreeMap;
 
 use gelyan_types::{
-    CurrencyCode, GelyanError, Money, round_currency, subtract_calendar_days_in_timezone,
+    CurrencyCode, DEFAULT_DISPLAY_LOCALE, GelyanError, Money, round_currency,
+    subtract_calendar_days_in_timezone,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -184,7 +185,7 @@ pub struct OmnibusReferenceView {
     pub compliance_warning: Option<String>,
 }
 
-/// Standardized unit price display (e.g., `29.00 €/l`, `18.00 €/pièce`).
+/// Standardized unit price display (e.g., `29,80\u{202F}€ / l`, `18,00\u{202F}€ / pièce`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnitPriceDisplay {
     pub unit_price: Money,
@@ -193,15 +194,16 @@ pub struct UnitPriceDisplay {
 }
 
 /// Compute standardized French/EU unit price (`€/kg`, `€/l`, `€/m`, `€/pièce`) using exact
-/// `Decimal` arithmetic and `round_currency` + `Money::display_with_minor_units` (zero floats).
+/// `Decimal` arithmetic and locale-aware server formatting (`docs/specs/vat-and-rounding.md §1.3`).
 ///
 /// Sub-units `g` and `ml` are normalized to standard reference units `kg` (× 1000) and `l` (× 1000).
 #[must_use]
-pub fn compute_unit_price(
+pub fn compute_unit_price_for_locale(
     effective_price: Money,
     minor_units: u32,
     unit_measure: Option<&str>,
     unit_quantity: Option<Decimal>,
+    locale: &str,
 ) -> Option<UnitPriceDisplay> {
     let measure = unit_measure?.trim();
     let qty = unit_quantity?;
@@ -209,30 +211,49 @@ pub fn compute_unit_price(
         return None;
     }
 
+    let is_fr = locale
+        .trim()
+        .split(['-', '_'])
+        .next()
+        .is_some_and(|l| l.eq_ignore_ascii_case("fr"));
+
     let (multiplier, ref_unit) = match measure {
         "kg" => (Decimal::ONE, "kg"),
         "g" => (Decimal::from(1_000), "kg"),
         "l" => (Decimal::ONE, "l"),
         "ml" => (Decimal::from(1_000), "l"),
         "m" => (Decimal::ONE, "m"),
-        "piece" => (Decimal::ONE, "pièce"),
+        "piece" => (Decimal::ONE, if is_fr { "pièce" } else { "piece" }),
         _ => return None,
     };
 
     let raw_unit_price = (effective_price.amount * multiplier) / qty;
     let rounded = round_currency(raw_unit_price, minor_units);
     let money = Money::new(rounded, effective_price.currency);
-    let formatted = format!(
-        "{} {} / {ref_unit}",
-        money.display_with_minor_units(minor_units),
-        money.currency.as_str()
-    );
+    let formatted = money.display_unit_price_for_locale(locale, minor_units, ref_unit);
 
     Some(UnitPriceDisplay {
         unit_price: money,
         unit_price_display: formatted,
         reference_unit: ref_unit.to_owned(),
     })
+}
+
+/// Compute standardized French/EU unit price using the default display locale (`fr-FR`).
+#[must_use]
+pub fn compute_unit_price(
+    effective_price: Money,
+    minor_units: u32,
+    unit_measure: Option<&str>,
+    unit_quantity: Option<Decimal>,
+) -> Option<UnitPriceDisplay> {
+    compute_unit_price_for_locale(
+        effective_price,
+        minor_units,
+        unit_measure,
+        unit_quantity,
+        DEFAULT_DISPLAY_LOCALE,
+    )
 }
 
 // ============================================================================
@@ -261,11 +282,10 @@ pub struct PriceHistoryPoint {
     pub amount: Decimal,
 }
 
-/// Pure deterministic Omnibus 30-day evaluation (`docs/specs/vat-and-rounding.md §6.2–§6.5`).
-///
-/// All `base_prices`, `promotions`, and `history` MUST already be normalized to the same
-/// currency and `tax_included` basis.
-pub fn evaluate_omnibus_timeline(
+/// Pure deterministic Omnibus 30-day evaluation (`docs/specs/vat-and-rounding.md §6.2–§6.5`),
+/// formatting customer display prices according to `locale`.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_omnibus_timeline_for_locale(
     base_prices: &[PriceInterval],
     promotions: &[PriceInterval],
     history: &[PriceHistoryPoint],
@@ -273,6 +293,7 @@ pub fn evaluate_omnibus_timeline(
     minor_units: u32,
     legal_entity_timezone: &str,
     eval_ts: OffsetDateTime,
+    locale: &str,
 ) -> Result<Option<OmnibusReferenceView>, GelyanError> {
     let base_at = |t: OffsetDateTime| -> Option<Decimal> {
         base_prices
@@ -297,7 +318,7 @@ pub fn evaluate_omnibus_timeline(
         let curr = Money::new(current_base, currency);
         return Ok(Some(OmnibusReferenceView {
             is_on_sale: false,
-            current_price_display: curr.display_with_minor_units(minor_units),
+            current_price_display: curr.display_for_locale_with_minor_units(locale, minor_units),
             current_price: curr,
             reference_price: None,
             reference_price_display: None,
@@ -314,7 +335,7 @@ pub fn evaluate_omnibus_timeline(
         let curr = Money::new(current_base, currency);
         return Ok(Some(OmnibusReferenceView {
             is_on_sale: false,
-            current_price_display: curr.display_with_minor_units(minor_units),
+            current_price_display: curr.display_for_locale_with_minor_units(locale, minor_units),
             current_price: curr,
             reference_price: None,
             reference_price_display: None,
@@ -434,13 +455,12 @@ pub fn evaluate_omnibus_timeline(
         None
     };
 
+    let curr_display = curr_money.display_for_locale_with_minor_units(locale, minor_units);
+    let ref_display = ref_money.display_for_locale_with_minor_units(locale, minor_units);
+
     let compliance_warning = if !show_discount_badge {
         Some(format!(
-            "Badge promotionnel masqué (directive Omnibus / art. L112-1-1) : le prix promotionnel ({} {}) est supérieur ou égal au prix le plus bas des 30 derniers jours ({} {}).",
-            curr_money.display_with_minor_units(minor_units),
-            currency.as_str(),
-            ref_money.display_with_minor_units(minor_units),
-            currency.as_str(),
+            "Badge promotionnel masqué (directive Omnibus / art. L112-1-1) : le prix promotionnel ({curr_display}) est supérieur ou égal au prix le plus bas des 30 derniers jours ({ref_display}).",
         ))
     } else {
         None
@@ -448,9 +468,9 @@ pub fn evaluate_omnibus_timeline(
 
     Ok(Some(OmnibusReferenceView {
         is_on_sale: true,
-        current_price_display: curr_money.display_with_minor_units(minor_units),
+        current_price_display: curr_display,
         current_price: curr_money,
-        reference_price_display: Some(ref_money.display_with_minor_units(minor_units)),
+        reference_price_display: Some(ref_display),
         reference_price: Some(ref_money),
         promo_chain_start: Some(chain_start),
         window_start: Some(window_start),
@@ -458,6 +478,28 @@ pub fn evaluate_omnibus_timeline(
         discount_percent,
         compliance_warning,
     }))
+}
+
+/// Pure deterministic Omnibus 30-day evaluation using the default display locale (`fr-FR`).
+pub fn evaluate_omnibus_timeline(
+    base_prices: &[PriceInterval],
+    promotions: &[PriceInterval],
+    history: &[PriceHistoryPoint],
+    currency: CurrencyCode,
+    minor_units: u32,
+    legal_entity_timezone: &str,
+    eval_ts: OffsetDateTime,
+) -> Result<Option<OmnibusReferenceView>, GelyanError> {
+    evaluate_omnibus_timeline_for_locale(
+        base_prices,
+        promotions,
+        history,
+        currency,
+        minor_units,
+        legal_entity_timezone,
+        eval_ts,
+        DEFAULT_DISPLAY_LOCALE,
+    )
 }
 
 /// Floor-rounded integer discount percentage (`docs/specs/vat-and-rounding.md §6.5`).
@@ -477,13 +519,15 @@ pub fn compute_floor_discount_percent(ref_price: Decimal, current_price: Decimal
 }
 
 /// Compute the live Omnibus 30-day reference price directly from PostgreSQL
-/// (`product_prices` + `product_promotions` + `price_history`) for a product on a channel/currency.
-pub async fn compute_omnibus_reference(
+/// (`product_prices` + `product_promotions` + `price_history`) for a product on a channel/currency,
+/// formatting customer display prices according to `locale`.
+pub async fn compute_omnibus_reference_for_locale(
     pool: &PgPool,
     product_id: Uuid,
     channel_id: Uuid,
     currency_code: CurrencyCode,
     eval_ts: OffsetDateTime,
+    locale: &str,
 ) -> Result<Option<OmnibusReferenceView>, GelyanError> {
     let channel_meta = sqlx::query!(
         r#"
@@ -606,7 +650,7 @@ pub async fn compute_omnibus_reference(
         })
         .collect();
 
-    evaluate_omnibus_timeline(
+    evaluate_omnibus_timeline_for_locale(
         &base_intervals,
         &promo_intervals,
         &history_points,
@@ -614,7 +658,43 @@ pub async fn compute_omnibus_reference(
         minor_units,
         &channel_meta.timezone,
         eval_ts,
+        locale,
     )
+}
+
+/// Compute the live Omnibus 30-day reference price using the channel's default store locale
+/// (fallback `fr-FR`).
+pub async fn compute_omnibus_reference(
+    pool: &PgPool,
+    product_id: Uuid,
+    channel_id: Uuid,
+    currency_code: CurrencyCode,
+    eval_ts: OffsetDateTime,
+) -> Result<Option<OmnibusReferenceView>, GelyanError> {
+    let default_locale: Option<String> = sqlx::query_scalar!(
+        r#"
+        SELECT locale
+        FROM stores
+        WHERE channel_id = $1 AND is_active = TRUE
+        ORDER BY is_default DESC, created_at ASC
+        LIMIT 1
+        "#,
+        channel_id,
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+
+    let locale = default_locale.as_deref().unwrap_or(DEFAULT_DISPLAY_LOCALE);
+    compute_omnibus_reference_for_locale(
+        pool,
+        product_id,
+        channel_id,
+        currency_code,
+        eval_ts,
+        locale,
+    )
+    .await
 }
 
 // ============================================================================
@@ -829,7 +909,8 @@ pub async fn list_product_prices(
                 min_qty: r.min_qty.normalize().to_string(),
                 currency_code: currency,
                 tax_included: r.tax_included,
-                price_display: money.display_with_minor_units(minor),
+                price_display: money
+                    .display_for_locale_with_minor_units(DEFAULT_DISPLAY_LOCALE, minor),
                 price: money,
                 valid_from: r.valid_from,
                 valid_to: r.valid_to,
@@ -1005,7 +1086,8 @@ pub async fn create_product_price(
         min_qty: input.min_qty.normalize().to_string(),
         currency_code: input.currency_code,
         tax_included: input.tax_included,
-        price_display: money.display_with_minor_units(minor_units as u32),
+        price_display: money
+            .display_for_locale_with_minor_units(DEFAULT_DISPLAY_LOCALE, minor_units as u32),
         price: money,
         valid_from: inserted.valid_from,
         valid_to: inserted.valid_to,
@@ -1198,7 +1280,8 @@ pub async fn list_product_promotions(
                 customer_group_id: r.customer_group_id,
                 currency_code: currency,
                 tax_included: r.tax_included,
-                promotional_price_display: money.display_with_minor_units(minor),
+                promotional_price_display: money
+                    .display_for_locale_with_minor_units(DEFAULT_DISPLAY_LOCALE, minor),
                 promotional_price: money,
                 valid_from: r.valid_from,
                 valid_to: r.valid_to,
@@ -1341,7 +1424,8 @@ pub async fn create_product_promotion(
         customer_group_id: input.customer_group_id,
         currency_code: input.currency_code,
         tax_included: input.tax_included,
-        promotional_price_display: money.display_with_minor_units(minor_units as u32),
+        promotional_price_display: money
+            .display_for_locale_with_minor_units(DEFAULT_DISPLAY_LOCALE, minor_units as u32),
         promotional_price: money,
         valid_from: inserted.valid_from,
         valid_to: inserted.valid_to,
@@ -1461,7 +1545,8 @@ pub async fn list_product_price_history(
                 channel_id: r.channel_id,
                 currency_code: currency,
                 tax_included: r.tax_included,
-                effective_price_display: money.display_with_minor_units(minor),
+                effective_price_display: money
+                    .display_for_locale_with_minor_units(DEFAULT_DISPLAY_LOCALE, minor),
                 effective_price: money,
                 recorded_at: r.recorded_at,
             })
@@ -1754,7 +1839,12 @@ mod tests {
         let up = compute_unit_price(soap, 2, Some("ml"), Some(Decimal::from(500))).unwrap();
         assert_eq!(up.reference_unit, "l");
         assert_eq!(up.unit_price.amount, Decimal::new(2900, 2));
-        assert_eq!(up.unit_price_display, "29.00 EUR / l");
+        assert_eq!(up.unit_price_display, "29,00\u{202F}€ / l");
+
+        let up_en =
+            compute_unit_price_for_locale(soap, 2, Some("ml"), Some(Decimal::from(500)), "en-GB")
+                .unwrap();
+        assert_eq!(up_en.unit_price_display, "€29.00 / l");
     }
 
     #[test]

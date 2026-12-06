@@ -14,7 +14,7 @@ export interface StorefrontTierPriceDto {
   /** Minimum quantity (decimal string, e.g. `"5"`). */
   min_qty: string;
   /**
-     * Price per unit of measure at this break (e.g. `"25.00 EUR / l"`).
+     * Price per unit of measure at this break (e.g. `"29,80\u{202F}€ / l"`).
      * @nullable
      */
   unit_measure_price_display?: string | null;

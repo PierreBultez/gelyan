@@ -74,6 +74,8 @@ pub struct PaymentInitiationContext {
     pub order_number: String,
     pub channel_id: Uuid,
     pub store_id: Uuid,
+    /// Store BCP 47 locale (e.g. `fr-FR`) used for customer-facing display strings & PSP locale.
+    pub store_locale: String,
     pub attempt_number: i32,
     pub grand_total: Money,
     pub currency_minor_units: u32,
@@ -812,12 +814,24 @@ impl GelyanBuilder {
     }
 }
 
-/// Helper converting [`Money`] into `(price_minor, price_display)` for search indexing.
+/// Helper converting [`Money`] into `(price_minor, price_display)` for search indexing
+/// using the store's locale (`docs/specs/vat-and-rounding.md §1.3`).
+#[must_use]
+pub fn money_to_search_price_for_locale(
+    money: Money,
+    minor_units: u32,
+    locale: &str,
+) -> Option<(i64, String)> {
+    let minor = money.to_minor_units(minor_units)?;
+    let display = money.display_for_locale_with_minor_units(locale, minor_units);
+    Some((minor, display))
+}
+
+/// Helper converting [`Money`] into `(price_minor, price_display)` for search indexing
+/// using the default display locale (`fr-FR`).
 #[must_use]
 pub fn money_to_search_price(money: Money, minor_units: u32) -> Option<(i64, String)> {
-    let minor = money.to_minor_units(minor_units)?;
-    let display = money.display_with_minor_units(minor_units);
-    Some((minor, display))
+    money_to_search_price_for_locale(money, minor_units, gelyan_types::DEFAULT_DISPLAY_LOCALE)
 }
 
 #[cfg(test)]

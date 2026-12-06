@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use gelyan_ext::MediaStorage;
-use gelyan_types::{GelyanError, Money, round_currency};
+use gelyan_types::{DEFAULT_DISPLAY_LOCALE, GelyanError, Money, round_currency};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Transaction};
@@ -402,7 +402,10 @@ pub async fn list_admin_products(
                     let cur = parse_currency(cur_str)?;
                     let money = Money::rounded(amt, cur, minor as u32);
                     (
-                        Some(money.display_with_minor_units(minor as u32)),
+                        Some(money.display_for_locale_with_minor_units(
+                            DEFAULT_DISPLAY_LOCALE,
+                            minor as u32,
+                        )),
                         Some(cur.as_str().to_owned()),
                     )
                 }

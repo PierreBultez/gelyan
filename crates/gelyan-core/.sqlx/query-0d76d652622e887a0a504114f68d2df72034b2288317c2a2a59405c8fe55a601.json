@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            o.id,\n            o.order_number,\n            o.customer_email,\n            o.customer_first_name,\n            o.customer_last_name,\n            o.buyer_company_name,\n            o.order_status,\n            o.payment_status,\n            o.fulfillment_status,\n            o.currency_code,\n            cur.minor_units,\n            o.grand_total,\n            o.total_paid,\n            o.expires_at,\n            o.created_at\n        FROM orders o\n        JOIN currencies cur ON cur.code = o.currency_code\n        WHERE ($1::text IS NULL OR o.order_status = $1)\n          AND ($2::text IS NULL OR o.payment_status = $2)\n          AND ($3::text IS NULL OR o.fulfillment_status = $3)\n        ORDER BY o.created_at DESC, o.id DESC\n        LIMIT $4 OFFSET $5\n        ",
+  "query": "\n        SELECT\n            o.id,\n            o.order_number,\n            o.customer_email,\n            o.customer_first_name,\n            o.customer_last_name,\n            o.buyer_company_name,\n            o.order_status,\n            o.payment_status,\n            o.fulfillment_status,\n            o.currency_code,\n            cur.minor_units,\n            s.locale AS store_locale,\n            o.grand_total,\n            o.total_paid,\n            o.expires_at,\n            o.created_at\n        FROM orders o\n        JOIN currencies cur ON cur.code = o.currency_code\n        JOIN stores s ON s.id = o.store_id\n        WHERE ($1::text IS NULL OR o.order_status = $1)\n          AND ($2::text IS NULL OR o.payment_status = $2)\n          AND ($3::text IS NULL OR o.fulfillment_status = $3)\n        ORDER BY o.created_at DESC, o.id DESC\n        LIMIT $4 OFFSET $5\n        ",
   "describe": {
     "columns": [
       {
@@ -126,6 +126,17 @@
       },
       {
         "ordinal": 11,
+        "name": "store_locale",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stores",
+            "name": "locale"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
         "name": "grand_total",
         "type_info": "Numeric",
         "origin": {
@@ -136,7 +147,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 13,
         "name": "total_paid",
         "type_info": "Numeric",
         "origin": {
@@ -147,7 +158,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "expires_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -158,7 +169,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -192,9 +203,10 @@
       false,
       false,
       false,
+      false,
       true,
       false
     ]
   },
-  "hash": "c5980745c87673fd6cdb65e37089ed4a1a34ea8550e23500cce7ee8daf3856fb"
+  "hash": "0d76d652622e887a0a504114f68d2df72034b2288317c2a2a59405c8fe55a601"
 }

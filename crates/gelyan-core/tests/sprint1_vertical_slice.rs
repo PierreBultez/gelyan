@@ -183,7 +183,7 @@ async fn demo_install_and_bootstrap_resolve_vertical_slice_under_gelyan_app(pool
         .iter()
         .find(|p| p.id == report.demo_product_id)
         .expect("demo hoodie must be in featured_products");
-    assert_eq!(demo_card.price_display, "89.90");
+    assert_eq!(demo_card.price_display, "89,90\u{202F}€");
 
     let resolved = resolve_storefront_path(&app_pool, DEMO_PRODUCT_SLUG, None)
         .await
@@ -191,7 +191,7 @@ async fn demo_install_and_bootstrap_resolve_vertical_slice_under_gelyan_app(pool
     match resolved {
         gelyan_core::ResolvedStorefrontRoute::Product { product, .. } => {
             assert_eq!(product.id, report.demo_product_id);
-            assert_eq!(product.price_display, "89.90");
+            assert_eq!(product.price_display, "89,90\u{202F}€");
             assert!(product.in_stock);
         }
         other => panic!("expected Product route, got {other:?}"),
@@ -435,7 +435,7 @@ async fn t4_price_drift_rejected_without_touching_stock_or_sequences(pool: PgPoo
     let cart = add_cart_item(&app_pool, None, None, product_id, Decimal::ONE, json!({}))
         .await
         .expect("add to cart");
-    assert_eq!(cart.cart.grand_total_display, "19.99");
+    assert_eq!(cart.cart.grand_total_display, "19,99\u{202F}€");
 
     // Admin updates catalog price to 24.99 EUR before shopper submits checkout.
     sqlx::query(
@@ -759,7 +759,7 @@ async fn review_dom_destination_updates_cart_and_rejects_unknown_country_zz(pool
     .await
     .expect("add demo hoodie");
     let token = added.cart_token.expect("cart_token");
-    assert_eq!(added.cart.grand_total_display, "89.90");
+    assert_eq!(added.cart.grand_total_display, "89,90\u{202F}€");
     assert_eq!(added.cart.destination_country, "FR");
 
     // Unknown country ZZ MUST fail with 422 invalid_country (never silently become 0% export!).
@@ -777,7 +777,7 @@ async fn review_dom_destination_updates_cart_and_rejects_unknown_country_zz(pool
         .expect("update destination to GP");
     assert_eq!(gp_cart.cart.destination_country, "GP");
     assert_eq!(gp_cart.cart.destination_postcode.as_deref(), Some("97100"));
-    assert_eq!(gp_cart.cart.grand_total_display, "74.92");
+    assert_eq!(gp_cart.cart.grand_total_display, "74,92\u{202F}€");
     assert_eq!(gp_cart.cart.tax_amount.display(), "0.00");
     assert_eq!(
         gp_cart.cart.tax_breakdown[0].vat_category_code,
@@ -796,7 +796,7 @@ async fn review_dom_destination_updates_cart_and_rejects_unknown_country_zz(pool
     let placed = place_order(&app_pool, &checkout, &provider)
         .await
         .expect("DOM GP checkout must succeed without 409 price_changed");
-    assert_eq!(placed.grand_total_display, "74.92");
+    assert_eq!(placed.grand_total_display, "74,92\u{202F}€");
 }
 
 /// Review regression: active `product_promotions` are applied consistently across
@@ -827,14 +827,17 @@ async fn review_active_promotion_matches_between_bootstrap_resolve_and_cart(pool
     let bootstrap = get_storefront_bootstrap(&app_pool, None)
         .await
         .expect("bootstrap");
-    assert_eq!(bootstrap.featured_products[0].price_display, "69.90");
+    assert_eq!(
+        bootstrap.featured_products[0].price_display,
+        "69,90\u{202F}€"
+    );
 
     let resolved = resolve_storefront_path(&app_pool, DEMO_PRODUCT_SLUG, None)
         .await
         .expect("resolve");
     match resolved {
         gelyan_core::ResolvedStorefrontRoute::Product { product, .. } => {
-            assert_eq!(product.price_display, "69.90");
+            assert_eq!(product.price_display, "69,90\u{202F}€");
         }
         other => panic!("expected Product, got {other:?}"),
     }
@@ -849,7 +852,7 @@ async fn review_active_promotion_matches_between_bootstrap_resolve_and_cart(pool
     )
     .await
     .expect("cart with promo");
-    assert_eq!(cart.cart.grand_total_display, "69.90");
+    assert_eq!(cart.cart.grand_total_display, "69,90\u{202F}€");
 }
 
 /// Review regression: archiving or disabling a product already in a cart keeps the cart readable
@@ -878,7 +881,7 @@ async fn review_disabled_product_remains_removable_from_cart_and_blocks_checkout
     )
     .await
     .expect("add product B");
-    assert_eq!(cart2.cart.grand_total_display, "114.90");
+    assert_eq!(cart2.cart.grand_total_display, "114,90\u{202F}€");
     assert!(!cart2.cart.has_unavailable_items);
 
     // Archive product A after it was added to the cart.
@@ -910,7 +913,7 @@ async fn review_disabled_product_remains_removable_from_cart_and_blocks_checkout
     assert_eq!(item_a.row_total_incl_tax.display(), "0.00");
     assert!(item_b.is_available);
     assert_eq!(
-        readable.cart.grand_total_display, "25.00",
+        readable.cart.grand_total_display, "25,00\u{202F}€",
         "unavailable item must be excluded from totals"
     );
 
@@ -933,12 +936,12 @@ async fn review_disabled_product_remains_removable_from_cart_and_blocks_checkout
         .expect("remove unavailable item");
     assert!(!cleaned.cart.has_unavailable_items);
     assert_eq!(cleaned.cart.items.len(), 1);
-    assert_eq!(cleaned.cart.grand_total_display, "25.00");
+    assert_eq!(cleaned.cart.grand_total_display, "25,00\u{202F}€");
 
     let placed = place_order(&app_pool, &make_checkout_input(token, "25.00"), &provider)
         .await
         .expect("checkout must succeed once unavailable item is removed");
-    assert_eq!(placed.grand_total_display, "25.00");
+    assert_eq!(placed.grand_total_display, "25,00\u{202F}€");
 }
 
 struct FailingPhase2Provider;
@@ -1035,7 +1038,7 @@ async fn review_get_guest_cart_without_token_inserts_zero_rows(pool: PgPool) {
             .expect("ephemeral empty cart");
         assert!(resp.cart_token.is_none());
         assert!(resp.cart.items.is_empty());
-        assert_eq!(resp.cart.grand_total_display, "0.00");
+        assert_eq!(resp.cart.grand_total_display, "0,00\u{202F}€");
     }
 
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM carts")

@@ -127,7 +127,7 @@ async fn full_http_vertical_slice_and_ssr_cache_headers_and_isolated_admin_route
     assert_eq!(resolved.kind, "product");
     let product = resolved.product.expect("product payload");
     assert_eq!(product.id, report.demo_product_id);
-    assert_eq!(product.price_display, "89.90");
+    assert_eq!(product.price_display, "89,90\u{202F}€");
 
     // 2b. GET /api/store/v1/cart without X-Cart-Token -> ephemeral empty cart, ZERO DB rows
     let resp_empty_cart = storefront_app
@@ -176,11 +176,11 @@ async fn full_http_vertical_slice_and_ssr_cache_headers_and_isolated_admin_route
     assert_eq!(resp_add.status(), StatusCode::OK);
     let cart_resp: CartResponseDto =
         serde_json::from_slice(&to_bytes(resp_add.into_body(), 64 * 1024).await.unwrap()).unwrap();
-    assert_eq!(cart_resp.cart.grand_total_display, "89.90");
+    assert_eq!(cart_resp.cart.grand_total_display, "89,90\u{202F}€");
     assert_eq!(cart_resp.cart.items.len(), 1);
     let cart_token = cart_resp.cart_token.expect("created cart_token");
 
-    // 3b. PATCH /api/store/v1/cart/destination with unknown country ZZ -> 422, GP -> 74.92, FR -> 89.90
+    // 3b. PATCH /api/store/v1/cart/destination with unknown country ZZ -> 422, GP -> 74,92 €, FR -> 89,90 €
     let resp_zz = storefront_app
         .clone()
         .oneshot(
@@ -214,7 +214,7 @@ async fn full_http_vertical_slice_and_ssr_cache_headers_and_isolated_admin_route
     assert_eq!(resp_gp.status(), StatusCode::OK);
     let gp_cart: CartResponseDto =
         serde_json::from_slice(&to_bytes(resp_gp.into_body(), 64 * 1024).await.unwrap()).unwrap();
-    assert_eq!(gp_cart.cart.grand_total_display, "74.92");
+    assert_eq!(gp_cart.cart.grand_total_display, "74,92\u{202F}€");
 
     let resp_fr = storefront_app
         .clone()
@@ -234,7 +234,7 @@ async fn full_http_vertical_slice_and_ssr_cache_headers_and_isolated_admin_route
     assert_eq!(resp_fr.status(), StatusCode::OK);
     let fr_cart: CartResponseDto =
         serde_json::from_slice(&to_bytes(resp_fr.into_body(), 64 * 1024).await.unwrap()).unwrap();
-    assert_eq!(fr_cart.cart.grand_total_display, "89.90");
+    assert_eq!(fr_cart.cart.grand_total_display, "89,90\u{202F}€");
 
     // 4. POST /api/store/v1/checkout/place-order -> 201 Created
     let checkout_payload = json!({

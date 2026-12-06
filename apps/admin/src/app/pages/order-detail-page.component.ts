@@ -146,7 +146,7 @@ interface ConfirmWireModel {
                   </div>
                   <div class="flex justify-between text-base font-bold">
                     <dt>Total TTC</dt>
-                    <dd>{{ order.grand_total_display }} {{ order.currency_code }}</dd>
+                    <dd>{{ order.grand_total_display }}</dd>
                   </div>
                   <div class="flex justify-between text-emerald-800">
                     <dt>Montant encaissé</dt>

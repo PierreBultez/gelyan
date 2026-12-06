@@ -40,12 +40,18 @@ pub struct CartItemView {
     pub is_available: bool,
     pub custom_options: serde_json::Value,
     pub unit_price_excl_tax: Money,
+    pub unit_price_excl_tax_display: String,
     pub unit_price_incl_tax: Money,
+    pub unit_price_incl_tax_display: String,
     pub tax_rate_percent: String,
     pub row_discount_amount: Money,
+    pub row_discount_amount_display: String,
     pub row_tax_amount: Money,
+    pub row_tax_amount_display: String,
     pub row_total_excl_tax: Money,
+    pub row_total_excl_tax_display: String,
     pub row_total_incl_tax: Money,
+    pub row_total_incl_tax_display: String,
 }
 
 /// Complete recalculated cart returned on every cart read and mutation.
@@ -64,11 +70,17 @@ pub struct CartView {
     pub has_unavailable_items: bool,
     pub items: Vec<CartItemView>,
     pub subtotal_excl_tax: Money,
+    pub subtotal_excl_tax_display: String,
     pub subtotal_incl_tax: Money,
+    pub subtotal_incl_tax_display: String,
     pub discount_amount: Money,
+    pub discount_amount_display: String,
     pub shipping_excl_tax: Money,
+    pub shipping_excl_tax_display: String,
     pub shipping_incl_tax: Money,
+    pub shipping_incl_tax_display: String,
     pub tax_amount: Money,
+    pub tax_amount_display: String,
     pub grand_total: Money,
     pub grand_total_display: String,
     pub tax_breakdown: Vec<TaxBreakdownEntry>,
@@ -182,7 +194,7 @@ async fn ephemeral_empty_cart(
     let currency = parse_currency(&store.currency_code)?;
     let minor_units = meta.minor_units as u32;
     let zero = Money::rounded(Decimal::ZERO, currency, minor_units);
-    let zero_display = zero.display_with_minor_units(minor_units);
+    let zero_display = zero.display_for_locale_with_minor_units(&store.locale, minor_units);
 
     Ok(CartWithToken {
         cart_token: None,
@@ -200,11 +212,17 @@ async fn ephemeral_empty_cart(
             has_unavailable_items: false,
             items: Vec::new(),
             subtotal_excl_tax: zero,
+            subtotal_excl_tax_display: zero_display.clone(),
             subtotal_incl_tax: zero,
+            subtotal_incl_tax_display: zero_display.clone(),
             discount_amount: zero,
+            discount_amount_display: zero_display.clone(),
             shipping_excl_tax: zero,
+            shipping_excl_tax_display: zero_display.clone(),
             shipping_incl_tax: zero,
+            shipping_incl_tax_display: zero_display.clone(),
             tax_amount: zero,
+            tax_amount_display: zero_display.clone(),
             grand_total: zero,
             grand_total_display: zero_display,
             tax_breakdown: Vec::new(),
@@ -720,6 +738,7 @@ pub(crate) struct RecalculatedCartContext {
     pub vat_exemption_mention: Option<String>,
     pub channel_id: Uuid,
     pub store_id: Uuid,
+    pub store_locale: String,
     pub currency_code: CurrencyCode,
     pub base_currency_code: CurrencyCode,
     pub currency_minor_units: u32,
@@ -764,6 +783,7 @@ pub(crate) async fn recalculate_cart_tx(
             ca.id,
             ca.channel_id,
             ca.store_id,
+            s.locale AS store_locale,
             ca.status,
             ca.currency_code,
             ca.shipping_address,
@@ -783,6 +803,7 @@ pub(crate) async fn recalculate_cart_tx(
             le.vat_exemption_mention,
             origin_c.is_eu_vat_territory AS origin_is_eu_vat_territory
         FROM carts ca
+        JOIN stores s ON s.id = ca.store_id
         JOIN channels ch ON ch.id = ca.channel_id
         JOIN currencies cur ON cur.code = ca.currency_code
         JOIN legal_entities le ON le.id = ch.legal_entity_id
@@ -1193,39 +1214,44 @@ pub(crate) async fn recalculate_cart_tx(
         .map(|line| (line.item_id, line))
         .collect();
     let zero_money = Money::rounded(Decimal::ZERO, currency, minor_units);
+    let locale = header.store_locale.as_str();
+    let fmt = |m: Money| m.display_for_locale_with_minor_units(locale, minor_units);
+    let zero_display = fmt(zero_money);
 
     let items_view: Vec<CartItemView> = items_meta
         .iter()
         .map(|meta| match calc_by_item_id.get(&meta.cart_item_id) {
-            Some(line) => CartItemView {
-                id: meta.cart_item_id,
-                product_id: meta.product_id,
-                sku: meta.sku.clone(),
-                product_name: meta.product_name.clone(),
-                slug: meta.slug.clone(),
-                qty: meta.qty.normalize().to_string(),
-                is_available: meta.is_available,
-                custom_options: meta.custom_options.clone(),
-                unit_price_excl_tax: Money::rounded(
-                    line.unit_price_excl_tax,
-                    currency,
-                    minor_units,
-                ),
-                unit_price_incl_tax: Money::rounded(
-                    line.unit_price_incl_tax,
-                    currency,
-                    minor_units,
-                ),
-                tax_rate_percent: format_rate(line.tax_rate, 2),
-                row_discount_amount: Money::rounded(
-                    line.row_discount_amount,
-                    currency,
-                    minor_units,
-                ),
-                row_tax_amount: Money::rounded(line.row_tax_amount, currency, minor_units),
-                row_total_excl_tax: Money::rounded(line.row_total_excl_tax, currency, minor_units),
-                row_total_incl_tax: Money::rounded(line.row_total_incl_tax, currency, minor_units),
-            },
+            Some(line) => {
+                let unit_excl = Money::rounded(line.unit_price_excl_tax, currency, minor_units);
+                let unit_incl = Money::rounded(line.unit_price_incl_tax, currency, minor_units);
+                let row_disc = Money::rounded(line.row_discount_amount, currency, minor_units);
+                let row_tax = Money::rounded(line.row_tax_amount, currency, minor_units);
+                let row_excl = Money::rounded(line.row_total_excl_tax, currency, minor_units);
+                let row_incl = Money::rounded(line.row_total_incl_tax, currency, minor_units);
+                CartItemView {
+                    id: meta.cart_item_id,
+                    product_id: meta.product_id,
+                    sku: meta.sku.clone(),
+                    product_name: meta.product_name.clone(),
+                    slug: meta.slug.clone(),
+                    qty: meta.qty.normalize().to_string(),
+                    is_available: meta.is_available,
+                    custom_options: meta.custom_options.clone(),
+                    unit_price_excl_tax: unit_excl,
+                    unit_price_excl_tax_display: fmt(unit_excl),
+                    unit_price_incl_tax: unit_incl,
+                    unit_price_incl_tax_display: fmt(unit_incl),
+                    tax_rate_percent: format_rate(line.tax_rate, 2),
+                    row_discount_amount: row_disc,
+                    row_discount_amount_display: fmt(row_disc),
+                    row_tax_amount: row_tax,
+                    row_tax_amount_display: fmt(row_tax),
+                    row_total_excl_tax: row_excl,
+                    row_total_excl_tax_display: fmt(row_excl),
+                    row_total_incl_tax: row_incl,
+                    row_total_incl_tax_display: fmt(row_incl),
+                }
+            }
             None => CartItemView {
                 id: meta.cart_item_id,
                 product_id: meta.product_id,
@@ -1236,15 +1262,28 @@ pub(crate) async fn recalculate_cart_tx(
                 is_available: false,
                 custom_options: meta.custom_options.clone(),
                 unit_price_excl_tax: zero_money,
+                unit_price_excl_tax_display: zero_display.clone(),
                 unit_price_incl_tax: zero_money,
+                unit_price_incl_tax_display: zero_display.clone(),
                 tax_rate_percent: format_rate(Decimal::ZERO, 2),
                 row_discount_amount: zero_money,
+                row_discount_amount_display: zero_display.clone(),
                 row_tax_amount: zero_money,
+                row_tax_amount_display: zero_display.clone(),
                 row_total_excl_tax: zero_money,
+                row_total_excl_tax_display: zero_display.clone(),
                 row_total_incl_tax: zero_money,
+                row_total_incl_tax_display: zero_display.clone(),
             },
         })
         .collect();
+
+    let subtotal_excl_tax = Money::rounded(calc_output.subtotal_excl_tax, currency, minor_units);
+    let subtotal_incl_tax = Money::rounded(calc_output.subtotal_incl_tax, currency, minor_units);
+    let discount_amount = Money::rounded(calc_output.discount_amount, currency, minor_units);
+    let shipping_excl_tax = Money::rounded(calc_output.shipping_excl_tax, currency, minor_units);
+    let shipping_incl_tax = Money::rounded(calc_output.shipping_incl_tax, currency, minor_units);
+    let tax_amount = Money::rounded(calc_output.tax_amount, currency, minor_units);
 
     let view = CartView {
         id: header.id,
@@ -1259,14 +1298,20 @@ pub(crate) async fn recalculate_cart_tx(
         vat_exemption_mention: header.vat_exemption_mention.clone(),
         has_unavailable_items,
         items: items_view,
-        subtotal_excl_tax: Money::rounded(calc_output.subtotal_excl_tax, currency, minor_units),
-        subtotal_incl_tax: Money::rounded(calc_output.subtotal_incl_tax, currency, minor_units),
-        discount_amount: Money::rounded(calc_output.discount_amount, currency, minor_units),
-        shipping_excl_tax: Money::rounded(calc_output.shipping_excl_tax, currency, minor_units),
-        shipping_incl_tax: Money::rounded(calc_output.shipping_incl_tax, currency, minor_units),
-        tax_amount: Money::rounded(calc_output.tax_amount, currency, minor_units),
+        subtotal_excl_tax,
+        subtotal_excl_tax_display: fmt(subtotal_excl_tax),
+        subtotal_incl_tax,
+        subtotal_incl_tax_display: fmt(subtotal_incl_tax),
+        discount_amount,
+        discount_amount_display: fmt(discount_amount),
+        shipping_excl_tax,
+        shipping_excl_tax_display: fmt(shipping_excl_tax),
+        shipping_incl_tax,
+        shipping_incl_tax_display: fmt(shipping_incl_tax),
+        tax_amount,
+        tax_amount_display: fmt(tax_amount),
         grand_total: grand_total_money,
-        grand_total_display: grand_total_money.display_with_minor_units(minor_units),
+        grand_total_display: fmt(grand_total_money),
         tax_breakdown: calc_output.tax_breakdown.clone(),
         extension_data: extension_data.clone(),
         expires_at: header.expires_at,
@@ -1283,6 +1328,7 @@ pub(crate) async fn recalculate_cart_tx(
         vat_exemption_mention: header.vat_exemption_mention,
         channel_id: header.channel_id,
         store_id: header.store_id,
+        store_locale: header.store_locale,
         currency_code: currency,
         base_currency_code: base_currency,
         currency_minor_units: minor_units,

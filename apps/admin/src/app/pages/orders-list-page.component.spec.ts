@@ -38,7 +38,7 @@ describe('OrdersListPageComponent', () => {
           payment_status: 'pending',
           fulfillment_status: 'unfulfilled',
           grand_total: { amount: '89.90', currency: 'EUR' },
-          grand_total_display: '89.90',
+          grand_total_display: '89,90\u202F€',
           total_paid: { amount: '0.00', currency: 'EUR' },
           created_at: '2026-06-01T10:00:00Z',
         },
@@ -52,6 +52,7 @@ describe('OrdersListPageComponent', () => {
     expect(text).toContain('ORD-2026-000001');
     expect(text).toContain('pending');
     expect(text).toContain('unfulfilled');
-    expect(text).toContain('89.90 EUR');
+    expect(text).toContain('89,90\u202F€');
+    expect(text).not.toContain('89,90\u202F€ EUR');
   });
 });

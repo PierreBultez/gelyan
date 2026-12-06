@@ -43,6 +43,7 @@ pub struct StorefrontProductSummaryDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub short_description: Option<String>,
     pub price: Money,
+    #[schema(example = "79,90\u{202F}€")]
     pub price_display: String,
     pub tax_included: bool,
     pub in_stock: bool,
@@ -154,6 +155,7 @@ pub struct StorefrontProductDetailDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meta_description: Option<String>,
     pub price: Money,
+    #[schema(example = "79,90\u{202F}€")]
     pub price_display: String,
     pub tax_included: bool,
     pub tax_rate_percent: String,
@@ -203,10 +205,11 @@ pub struct StorefrontTierPriceDto {
     #[schema(example = "5")]
     pub min_qty: String,
     pub unit_price: Money,
-    #[schema(example = "79.90")]
+    #[schema(example = "79,90\u{202F}€")]
     pub unit_price_display: String,
-    /// Price per unit of measure at this break (e.g. `"25.00 EUR / l"`).
+    /// Price per unit of measure at this break (e.g. `"29,80\u{202F}€ / l"`).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "29,80\u{202F}€ / l")]
     pub unit_measure_price_display: Option<String>,
 }
 
@@ -373,13 +376,25 @@ pub struct CartItemDto {
     #[schema(value_type = Object)]
     pub custom_options: serde_json::Value,
     pub unit_price_excl_tax: Money,
+    #[schema(example = "66,58\u{202F}€")]
+    pub unit_price_excl_tax_display: String,
     pub unit_price_incl_tax: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub unit_price_incl_tax_display: String,
     #[schema(example = "20.00")]
     pub tax_rate_percent: String,
     pub row_discount_amount: Money,
+    #[schema(example = "0,00\u{202F}€")]
+    pub row_discount_amount_display: String,
     pub row_tax_amount: Money,
+    #[schema(example = "13,32\u{202F}€")]
+    pub row_tax_amount_display: String,
     pub row_total_excl_tax: Money,
+    #[schema(example = "66,58\u{202F}€")]
+    pub row_total_excl_tax_display: String,
     pub row_total_incl_tax: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub row_total_incl_tax_display: String,
 }
 
 impl From<CartItemView> for CartItemDto {
@@ -394,12 +409,18 @@ impl From<CartItemView> for CartItemDto {
             is_available: v.is_available,
             custom_options: v.custom_options,
             unit_price_excl_tax: v.unit_price_excl_tax,
+            unit_price_excl_tax_display: v.unit_price_excl_tax_display,
             unit_price_incl_tax: v.unit_price_incl_tax,
+            unit_price_incl_tax_display: v.unit_price_incl_tax_display,
             tax_rate_percent: v.tax_rate_percent,
             row_discount_amount: v.row_discount_amount,
+            row_discount_amount_display: v.row_discount_amount_display,
             row_tax_amount: v.row_tax_amount,
+            row_tax_amount_display: v.row_tax_amount_display,
             row_total_excl_tax: v.row_total_excl_tax,
+            row_total_excl_tax_display: v.row_total_excl_tax_display,
             row_total_incl_tax: v.row_total_incl_tax,
+            row_total_incl_tax_display: v.row_total_incl_tax_display,
         }
     }
 }
@@ -422,12 +443,25 @@ pub struct CartDto {
     pub has_unavailable_items: bool,
     pub items: Vec<CartItemDto>,
     pub subtotal_excl_tax: Money,
+    #[schema(example = "66,58\u{202F}€")]
+    pub subtotal_excl_tax_display: String,
     pub subtotal_incl_tax: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub subtotal_incl_tax_display: String,
     pub discount_amount: Money,
+    #[schema(example = "0,00\u{202F}€")]
+    pub discount_amount_display: String,
     pub shipping_excl_tax: Money,
+    #[schema(example = "0,00\u{202F}€")]
+    pub shipping_excl_tax_display: String,
     pub shipping_incl_tax: Money,
+    #[schema(example = "0,00\u{202F}€")]
+    pub shipping_incl_tax_display: String,
     pub tax_amount: Money,
+    #[schema(example = "13,32\u{202F}€")]
+    pub tax_amount_display: String,
     pub grand_total: Money,
+    #[schema(example = "79,90\u{202F}€")]
     pub grand_total_display: String,
     pub tax_breakdown: Vec<TaxBreakdownEntryDto>,
     // `extension_data` is intentionally NOT exposed on the public Storefront cart: modules may
@@ -452,11 +486,17 @@ impl From<CartView> for CartDto {
             has_unavailable_items: v.has_unavailable_items,
             items: v.items.into_iter().map(Into::into).collect(),
             subtotal_excl_tax: v.subtotal_excl_tax,
+            subtotal_excl_tax_display: v.subtotal_excl_tax_display,
             subtotal_incl_tax: v.subtotal_incl_tax,
+            subtotal_incl_tax_display: v.subtotal_incl_tax_display,
             discount_amount: v.discount_amount,
+            discount_amount_display: v.discount_amount_display,
             shipping_excl_tax: v.shipping_excl_tax,
+            shipping_excl_tax_display: v.shipping_excl_tax_display,
             shipping_incl_tax: v.shipping_incl_tax,
+            shipping_incl_tax_display: v.shipping_incl_tax_display,
             tax_amount: v.tax_amount,
+            tax_amount_display: v.tax_amount_display,
             grand_total: v.grand_total,
             grand_total_display: v.grand_total_display,
             tax_breakdown: v.tax_breakdown.into_iter().map(Into::into).collect(),
@@ -552,6 +592,7 @@ pub struct BankTransferInstructionsDto {
     pub iban: String,
     pub bic: String,
     pub reference: String,
+    #[schema(example = "79,90\u{202F}€")]
     pub amount_display: String,
     pub currency: String,
     pub instructions: String,
@@ -580,6 +621,7 @@ pub struct PlaceOrderResponseDto {
     pub payment_status: PaymentStatus,
     pub fulfillment_status: FulfillmentStatus,
     pub grand_total: Money,
+    #[schema(example = "79,90\u{202F}€")]
     pub grand_total_display: String,
     /// One-time opaque guest order tracking token (stored hashed in PostgreSQL).
     pub tracking_token: String,
@@ -624,6 +666,7 @@ pub struct AdminOrderSummaryDto {
     pub payment_status: PaymentStatus,
     pub fulfillment_status: FulfillmentStatus,
     pub grand_total: Money,
+    #[schema(example = "79,90\u{202F}€")]
     pub grand_total_display: String,
     pub total_paid: Money,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -810,6 +853,7 @@ pub struct AdminOrderDetailDto {
     pub shipping_incl_tax: Money,
     pub tax_amount: Money,
     pub grand_total: Money,
+    #[schema(example = "79,90\u{202F}€")]
     pub grand_total_display: String,
     pub total_paid: Money,
     pub total_refunded: Money,

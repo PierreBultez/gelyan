@@ -541,12 +541,12 @@ function stableJson(obj: unknown): string {
                   <mat-card-content class="mt-3 space-y-2 text-sm">
                     <div class="flex flex-wrap items-baseline gap-3">
                       <span class="text-xl font-bold text-slate-950">
-                        Prix actuel : {{ omni.current_price_display }} {{ omni.current_price.currency }}
+                        Prix actuel : {{ omni.current_price_display }}
                       </span>
                       @if (omni.reference_price_display) {
                         <span class="text-slate-600">
                           Prix antérieur le plus bas (30 j.) :
-                          <strong>{{ omni.reference_price_display }} {{ omni.current_price.currency }}</strong>
+                          <strong>{{ omni.reference_price_display }}</strong>
                         </span>
                       }
                       @if (omni.show_discount_badge && omni.discount_percent) {
@@ -651,7 +651,7 @@ function stableJson(obj: unknown): string {
                           >
                             <div>
                               <span class="text-sm font-bold text-slate-950">
-                                {{ pr.price_display }} {{ pr.currency_code }}
+                                {{ pr.price_display }}
                               </span>
                               <span class="ml-2 text-slate-600">
                                 {{ pr.tax_included ? 'TTC' : 'HT' }}
@@ -738,7 +738,6 @@ function stableJson(obj: unknown): string {
                             <div>
                               <span class="text-sm font-bold text-slate-950">
                                 Dès {{ pr.min_qty }} unités : {{ pr.price_display }}
-                                {{ pr.currency_code }}
                               </span>
                               <span class="ml-1 text-slate-600">
                                 / unité {{ pr.tax_included ? 'TTC' : 'HT' }}
@@ -858,7 +857,7 @@ function stableJson(obj: unknown): string {
                           >
                             <div>
                               <span class="text-sm font-bold text-emerald-900">
-                                {{ promo.promotional_price_display }} {{ promo.currency_code }}
+                                {{ promo.promotional_price_display }}
                               </span>
                               <div class="text-slate-500">
                                 Du {{ promo.valid_from }} au {{ promo.valid_to ?? 'ouvert (NULL)' }}
@@ -951,7 +950,7 @@ function stableJson(obj: unknown): string {
                       @for (h of product()?.price_history ?? []; track h.id) {
                         <div class="flex flex-wrap justify-between gap-2 border-b border-slate-100 py-1.5">
                           <span>
-                            <strong>{{ h.effective_price_display }} {{ h.currency_code }}</strong>
+                            <strong>{{ h.effective_price_display }}</strong>
                             ({{ h.tax_included ? 'TTC' : 'HT' }})
                           </span>
                           <span class="text-slate-500">

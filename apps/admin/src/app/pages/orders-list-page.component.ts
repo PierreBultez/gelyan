@@ -94,7 +94,7 @@ import {
                   <ng-container matColumnDef="grand_total">
                     <th mat-header-cell *matHeaderCellDef>Total TTC</th>
                     <td mat-cell *matCellDef="let order" class="font-semibold">
-                      {{ order.grand_total_display }} {{ order.grand_total.currency }}
+                      {{ order.grand_total_display }}
                     </td>
                   </ng-container>
 

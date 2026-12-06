@@ -10,7 +10,8 @@ pub mod time_utils;
 pub use config::{ConfigFieldSchema, ConfigFieldType, ConfigSectionSchema, ConfigSelectOption};
 pub use error::{GelyanError, ProblemDetails};
 pub use money::{
-    CurrencyCode, CurrencyCodeError, Money, floor_minor_units, format_rate, round_currency,
+    CurrencyCode, CurrencyCodeError, DEFAULT_DISPLAY_LOCALE, Money, NARROW_NO_BREAK_SPACE,
+    floor_minor_units, format_rate, round_currency,
 };
 pub use order::{
     Address, FulfillmentStatus, OrderPaymentStatus, OrderStatus, PaymentStatus, VatCategoryCode,

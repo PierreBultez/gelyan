@@ -87,8 +87,9 @@ pub use pricing::{
     JOB_TYPE_SEARCH_DELETE_PRODUCT, JOB_TYPE_SEARCH_UPSERT_PRODUCT, OmnibusReferenceView,
     PriceHistoryPoint, PriceHistoryView, PriceInterval, ProductPriceView, ProductPromotionView,
     UnitPriceDisplay, compute_floor_discount_percent, compute_omnibus_reference,
-    compute_unit_price, create_product_price, create_product_promotion, delete_product_price,
-    delete_product_promotion, evaluate_omnibus_timeline, list_product_price_history,
+    compute_omnibus_reference_for_locale, compute_unit_price, compute_unit_price_for_locale,
+    create_product_price, create_product_promotion, delete_product_price, delete_product_promotion,
+    evaluate_omnibus_timeline, evaluate_omnibus_timeline_for_locale, list_product_price_history,
     list_product_prices, list_product_promotions,
 };
 pub use products::{

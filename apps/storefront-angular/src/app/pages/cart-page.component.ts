@@ -57,7 +57,7 @@ import { CartStateService } from '../core/cart-state.service';
                     <h2 class="text-base font-semibold text-stone-950">{{ item.product_name }}</h2>
                     @if (item.is_available) {
                       <p class="mt-1 text-xs text-stone-600">
-                        PU TTC : {{ item.unit_price_incl_tax.amount }} {{ item.unit_price_incl_tax.currency }}
+                        PU TTC : {{ item.unit_price_incl_tax_display }}
                         (TVA {{ item.tax_rate_percent }} %)
                       </p>
                     } @else {
@@ -88,7 +88,7 @@ import { CartStateService } from '../core/cart-state.service';
                       +
                     </button>
                     <p class="ml-3 min-w-24 text-right font-semibold text-stone-950">
-                      {{ item.row_total_incl_tax.amount }} {{ item.row_total_incl_tax.currency }}
+                      {{ item.row_total_incl_tax_display }}
                     </p>
                     <button
                       type="button"
@@ -108,17 +108,17 @@ import { CartStateService } from '../core/cart-state.service';
               <dl class="mt-4 space-y-2 text-sm">
                 <div class="flex justify-between text-stone-700">
                   <dt>Sous-total HT</dt>
-                  <dd>{{ cart.subtotal_excl_tax.amount }} {{ cart.currency_code }}</dd>
+                  <dd>{{ cart.subtotal_excl_tax_display }}</dd>
                 </div>
                 @if (!cart.is_vat_exempt) {
                   <div class="flex justify-between text-stone-700">
                     <dt>TVA</dt>
-                    <dd>{{ cart.tax_amount.amount }} {{ cart.currency_code }}</dd>
+                    <dd>{{ cart.tax_amount_display }}</dd>
                   </div>
                 }
                 <div class="flex justify-between border-t border-stone-200 pt-3 text-base font-bold text-stone-950">
                   <dt>Total TTC</dt>
-                  <dd>{{ cart.grand_total_display }} {{ cart.currency_code }}</dd>
+                  <dd>{{ cart.grand_total_display }}</dd>
                 </div>
               </dl>
 

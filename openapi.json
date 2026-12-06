@@ -4095,7 +4095,8 @@
             "$ref": "#/components/schemas/Money"
           },
           "grand_total_display": {
-            "type": "string"
+            "type": "string",
+            "example": "79,90 €"
           },
           "history": {
             "type": "array",
@@ -4427,7 +4428,8 @@
             "$ref": "#/components/schemas/Money"
           },
           "grand_total_display": {
-            "type": "string"
+            "type": "string",
+            "example": "79,90 €"
           },
           "id": {
             "type": "string",
@@ -5296,7 +5298,8 @@
             "type": "string"
           },
           "amount_display": {
-            "type": "string"
+            "type": "string",
+            "example": "79,90 €"
           },
           "bank_name": {
             "type": "string"
@@ -5343,11 +5346,17 @@
           "has_unavailable_items",
           "items",
           "subtotal_excl_tax",
+          "subtotal_excl_tax_display",
           "subtotal_incl_tax",
+          "subtotal_incl_tax_display",
           "discount_amount",
+          "discount_amount_display",
           "shipping_excl_tax",
+          "shipping_excl_tax_display",
           "shipping_incl_tax",
+          "shipping_incl_tax_display",
           "tax_amount",
+          "tax_amount_display",
           "grand_total",
           "grand_total_display",
           "tax_breakdown",
@@ -5378,6 +5387,10 @@
           "discount_amount": {
             "$ref": "#/components/schemas/Money"
           },
+          "discount_amount_display": {
+            "type": "string",
+            "example": "0,00 €"
+          },
           "expires_at": {
             "type": "string",
             "format": "date-time"
@@ -5386,7 +5399,8 @@
             "$ref": "#/components/schemas/Money"
           },
           "grand_total_display": {
-            "type": "string"
+            "type": "string",
+            "example": "79,90 €"
           },
           "has_unavailable_items": {
             "type": "boolean",
@@ -5408,8 +5422,16 @@
           "shipping_excl_tax": {
             "$ref": "#/components/schemas/Money"
           },
+          "shipping_excl_tax_display": {
+            "type": "string",
+            "example": "0,00 €"
+          },
           "shipping_incl_tax": {
             "$ref": "#/components/schemas/Money"
+          },
+          "shipping_incl_tax_display": {
+            "type": "string",
+            "example": "0,00 €"
           },
           "status": {
             "type": "string"
@@ -5421,11 +5443,23 @@
           "subtotal_excl_tax": {
             "$ref": "#/components/schemas/Money"
           },
+          "subtotal_excl_tax_display": {
+            "type": "string",
+            "example": "66,58 €"
+          },
           "subtotal_incl_tax": {
             "$ref": "#/components/schemas/Money"
           },
+          "subtotal_incl_tax_display": {
+            "type": "string",
+            "example": "79,90 €"
+          },
           "tax_amount": {
             "$ref": "#/components/schemas/Money"
+          },
+          "tax_amount_display": {
+            "type": "string",
+            "example": "13,32 €"
           },
           "tax_breakdown": {
             "type": "array",
@@ -5453,12 +5487,18 @@
           "is_available",
           "custom_options",
           "unit_price_excl_tax",
+          "unit_price_excl_tax_display",
           "unit_price_incl_tax",
+          "unit_price_incl_tax_display",
           "tax_rate_percent",
           "row_discount_amount",
+          "row_discount_amount_display",
           "row_tax_amount",
+          "row_tax_amount_display",
           "row_total_excl_tax",
-          "row_total_incl_tax"
+          "row_total_excl_tax_display",
+          "row_total_incl_tax",
+          "row_total_incl_tax_display"
         ],
         "properties": {
           "custom_options": {
@@ -5486,14 +5526,30 @@
           "row_discount_amount": {
             "$ref": "#/components/schemas/Money"
           },
+          "row_discount_amount_display": {
+            "type": "string",
+            "example": "0,00 €"
+          },
           "row_tax_amount": {
             "$ref": "#/components/schemas/Money"
+          },
+          "row_tax_amount_display": {
+            "type": "string",
+            "example": "13,32 €"
           },
           "row_total_excl_tax": {
             "$ref": "#/components/schemas/Money"
           },
+          "row_total_excl_tax_display": {
+            "type": "string",
+            "example": "66,58 €"
+          },
           "row_total_incl_tax": {
             "$ref": "#/components/schemas/Money"
+          },
+          "row_total_incl_tax_display": {
+            "type": "string",
+            "example": "79,90 €"
           },
           "sku": {
             "type": "string"
@@ -5508,8 +5564,16 @@
           "unit_price_excl_tax": {
             "$ref": "#/components/schemas/Money"
           },
+          "unit_price_excl_tax_display": {
+            "type": "string",
+            "example": "66,58 €"
+          },
           "unit_price_incl_tax": {
             "$ref": "#/components/schemas/Money"
+          },
+          "unit_price_incl_tax_display": {
+            "type": "string",
+            "example": "79,90 €"
           }
         }
       },
@@ -6199,7 +6263,8 @@
             "$ref": "#/components/schemas/Money"
           },
           "current_price_display": {
-            "type": "string"
+            "type": "string",
+            "example": "79,90 €"
           },
           "discount_percent": {
             "type": [
@@ -6232,7 +6297,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "example": "100,00 €"
           },
           "show_discount_badge": {
             "type": "boolean"
@@ -6396,7 +6462,8 @@
             "$ref": "#/components/schemas/Money"
           },
           "grand_total_display": {
-            "type": "string"
+            "type": "string",
+            "example": "79,90 €"
           },
           "order_id": {
             "type": "string",
@@ -6973,7 +7040,8 @@
             "$ref": "#/components/schemas/Money"
           },
           "price_display": {
-            "type": "string"
+            "type": "string",
+            "example": "79,90 €"
           },
           "product_type": {
             "type": "string"
@@ -7087,7 +7155,8 @@
             "$ref": "#/components/schemas/Money"
           },
           "price_display": {
-            "type": "string"
+            "type": "string",
+            "example": "79,90 €"
           },
           "short_description": {
             "type": [
@@ -7159,7 +7228,8 @@
           },
           "price_display": {
             "type": "string",
-            "description": "Pre-formatted commercial price string produced by `Money::display()`."
+            "description": "Locale-formatted server-side display price (e.g. `79,90\\u{202F}€`).",
+            "example": "79,90 €"
           },
           "price_minor": {
             "type": "integer",
@@ -7226,14 +7296,15 @@
               "string",
               "null"
             ],
-            "description": "Price per unit of measure at this break (e.g. `\"25.00 EUR / l\"`)."
+            "description": "Price per unit of measure at this break (e.g. `\"29,80\\u{202F}€ / l\"`).",
+            "example": "29,80 € / l"
           },
           "unit_price": {
             "$ref": "#/components/schemas/Money"
           },
           "unit_price_display": {
             "type": "string",
-            "example": "79.90"
+            "example": "79,90 €"
           }
         }
       },
@@ -7299,7 +7370,8 @@
             "$ref": "#/components/schemas/Money"
           },
           "unit_price_display": {
-            "type": "string"
+            "type": "string",
+            "example": "29,80 € / l"
           }
         }
       },

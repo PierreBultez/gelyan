@@ -746,7 +746,10 @@ async fn place_order_inner(
         ctx.currency_code,
         ctx.currency_minor_units,
     );
-    let grand_total_display = grand_total_money.display_with_minor_units(ctx.currency_minor_units);
+    let grand_total_canonical =
+        grand_total_money.display_with_minor_units(ctx.currency_minor_units);
+    let grand_total_display = grand_total_money
+        .display_for_locale_with_minor_units(&ctx.store_locale, ctx.currency_minor_units);
 
     let buyer_company = normalize_opt_str(&input.buyer_company_name);
     let buyer_siren = normalize_opt_str(&input.buyer_siren);
@@ -800,7 +803,7 @@ async fn place_order_inner(
         "items": items_contract_snapshot,
         "tax_breakdown": tax_breakdown_json,
         "currency_code": ctx.currency_code.as_str(),
-        "grand_total": grand_total_display,
+        "grand_total": grand_total_canonical,
     });
 
     // Trigger `trg_orders_stamp_retention` authoritatively stamps `created_at = now()` and
@@ -1016,7 +1019,7 @@ async fn place_order_inner(
         "order_id": order_id,
         "order_number": order_number,
         "provider_code": payment_provider.code(),
-        "grand_total": grand_total_display,
+        "grand_total": grand_total_canonical,
         "currency_code": ctx.currency_code.as_str(),
     });
     sqlx::query!(
@@ -1040,6 +1043,7 @@ async fn place_order_inner(
         order_number: order_number.clone(),
         channel_id: ctx.channel_id,
         store_id: ctx.store_id,
+        store_locale: ctx.store_locale.clone(),
         attempt_number: 1,
         grand_total: grand_total_money,
         currency_minor_units: ctx.currency_minor_units,
@@ -1674,12 +1678,14 @@ pub async fn list_admin_orders(
             o.fulfillment_status,
             o.currency_code,
             cur.minor_units,
+            s.locale AS store_locale,
             o.grand_total,
             o.total_paid,
             o.expires_at,
             o.created_at
         FROM orders o
         JOIN currencies cur ON cur.code = o.currency_code
+        JOIN stores s ON s.id = o.store_id
         WHERE ($1::text IS NULL OR o.order_status = $1)
           AND ($2::text IS NULL OR o.payment_status = $2)
           AND ($3::text IS NULL OR o.fulfillment_status = $3)
@@ -1701,7 +1707,8 @@ pub async fn list_admin_orders(
         let currency = parse_currency(&row.currency_code)?;
         let minor_units = row.minor_units as u32;
         let grand_total = Money::rounded(row.grand_total, currency, minor_units);
-        let grand_total_display = grand_total.display_with_minor_units(minor_units);
+        let grand_total_display =
+            grand_total.display_for_locale_with_minor_units(&row.store_locale, minor_units);
         let total_paid = Money::rounded(row.total_paid, currency, minor_units);
 
         orders.push(AdminOrderSummary {
@@ -1751,6 +1758,7 @@ pub async fn get_admin_order_detail(
             o.retention_until,
             o.currency_code,
             cur.minor_units,
+            s.locale AS store_locale,
             o.billing_address_snapshot,
             o.shipping_address_snapshot,
             o.contract_snapshot,
@@ -1769,6 +1777,7 @@ pub async fn get_admin_order_detail(
             o.updated_at
         FROM orders o
         JOIN currencies cur ON cur.code = o.currency_code
+        JOIN stores s ON s.id = o.store_id
         WHERE o.id = $1
         "#,
         order_id,
@@ -1898,7 +1907,8 @@ pub async fn get_admin_order_detail(
         })?;
 
     let grand_total = Money::rounded(row.grand_total, currency, minor_units);
-    let grand_total_display = grand_total.display_with_minor_units(minor_units);
+    let grand_total_display =
+        grand_total.display_for_locale_with_minor_units(&row.store_locale, minor_units);
 
     Ok(AdminOrderDetail {
         id: row.id,

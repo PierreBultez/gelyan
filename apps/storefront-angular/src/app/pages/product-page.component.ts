@@ -118,7 +118,7 @@ interface TierRow {
             <div>
               <div class="flex flex-wrap items-baseline gap-2">
                 <p class="text-2xl font-bold text-stone-950">
-                  {{ product.price_display }} {{ product.price.currency }}
+                  {{ product.price_display }}
                 </p>
                 @if (
                   product.omnibus?.show_discount_badge &&
@@ -128,7 +128,7 @@ interface TierRow {
                     class="text-sm text-stone-500 line-through"
                     title="Prix le plus bas des 30 derniers jours (directive Omnibus)"
                   >
-                    {{ product.omnibus?.reference_price_display }} {{ product.price.currency }}
+                    {{ product.omnibus?.reference_price_display }}
                   </span>
                   @if (product.omnibus?.discount_percent) {
                     <span
@@ -146,7 +146,6 @@ interface TierRow {
               ) {
                 <p class="mt-1 text-xs text-stone-600">
                   Prix antérieur (30 j.) : {{ product.omnibus?.reference_price_display }}
-                  {{ product.price.currency }}
                 </p>
               }
 
@@ -191,12 +190,11 @@ interface TierRow {
                 data-testid="qty-unit-price"
               >
                 Prix unitaire pour {{ qty() }} :
-                <strong>{{ active.unitPriceDisplay }} {{ product.price.currency }}</strong>
+                <strong>{{ active.unitPriceDisplay }}</strong>
                 {{ product.tax_included ? 'TTC' : 'HT' }}
                 @if (nextTierRow(rows); as next) {
                   <span class="block text-xs text-stone-600">
-                    Dès {{ next.minQty }} unités : {{ next.unitPriceDisplay }}
-                    {{ product.price.currency }} l'unité
+                    Dès {{ next.minQty }} unités : {{ next.unitPriceDisplay }} l'unité
                   </span>
                 }
               </p>
@@ -225,7 +223,7 @@ interface TierRow {
                       >
                         <td class="py-1.5 pl-1">{{ row.label }}</td>
                         <td class="py-1.5 pr-1 text-right">
-                          {{ row.unitPriceDisplay }} {{ product.price.currency }}
+                          {{ row.unitPriceDisplay }}
                           @if (row.unitMeasureDisplay) {
                             <span class="block text-[11px] font-normal text-stone-600">
                               soit {{ row.unitMeasureDisplay }}

@@ -19,6 +19,7 @@ export interface CartDto {
   /** @nullable */
   destination_postcode?: string | null;
   discount_amount: Money;
+  discount_amount_display: string;
   expires_at: string;
   grand_total: Money;
   grand_total_display: string;
@@ -28,12 +29,17 @@ export interface CartDto {
   is_vat_exempt: boolean;
   items: CartItemDto[];
   shipping_excl_tax: Money;
+  shipping_excl_tax_display: string;
   shipping_incl_tax: Money;
+  shipping_incl_tax_display: string;
   status: string;
   store_id: string;
   subtotal_excl_tax: Money;
+  subtotal_excl_tax_display: string;
   subtotal_incl_tax: Money;
+  subtotal_incl_tax_display: string;
   tax_amount: Money;
+  tax_amount_display: string;
   tax_breakdown: TaxBreakdownEntryDto[];
   /** @nullable */
   vat_exemption_mention?: string | null;

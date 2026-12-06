@@ -44,7 +44,7 @@ describe('SearchBarComponent', () => {
           name: 'Chaussure Toile Été — Écru',
           path: 'chaussure-toile-ete-ecru',
           price_minor: 5990,
-          price_display: '59.90',
+          price_display: '59,90\u202F€',
           currency: 'EUR',
           in_stock: true,
           category_ids: [],
@@ -60,7 +60,8 @@ describe('SearchBarComponent', () => {
 
     const text = fixture.nativeElement.textContent as string;
     expect(text).toContain('Chaussure Toile Été — Écru');
-    expect(text).toContain('59.90 EUR');
+    expect(text).toContain('59,90\u202F€');
+    expect(text).not.toContain('EUR');
     expect(text).toContain('KPG-SHOE-002');
   });
 
