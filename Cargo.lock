@@ -902,6 +902,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "gelyan-payment-stripe"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "gelyan-api",
+ "gelyan-core",
+ "gelyan-ext",
+ "gelyan-types",
+ "hex",
+ "hmac",
+ "reqwest",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "subtle",
+ "time",
+ "tokio",
+ "tower",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "gelyan-search-meilisearch"
 version = "0.1.0"
 dependencies = [
@@ -925,6 +951,7 @@ dependencies = [
  "gelyan-core",
  "gelyan-ext",
  "gelyan-payment-bank-transfer",
+ "gelyan-payment-stripe",
  "gelyan-search-meilisearch",
  "gelyan-shipping-standard",
  "gelyan-types",

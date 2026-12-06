@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        UPDATE orders\n        SET order_status = 'canceled', updated_at = now()\n        WHERE id = $1\n          AND order_status = 'pending'\n          AND payment_status IN ('unpaid', 'pending', 'failed')\n        RETURNING id, order_number, payment_status, fulfillment_status\n        ",
+  "query": "\n        UPDATE orders\n        SET order_status = 'canceled', updated_at = now()\n        WHERE id = $1\n          AND order_status = 'pending'\n          AND payment_status IN ('unpaid', 'pending', 'failed')\n          AND expires_at IS NOT NULL\n          AND expires_at <= now()\n        RETURNING id, order_number, channel_id, store_id, payment_status, fulfillment_status\n        ",
   "describe": {
     "columns": [
       {
@@ -27,6 +27,28 @@
       },
       {
         "ordinal": 2,
+        "name": "channel_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "orders",
+            "name": "channel_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "store_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "orders",
+            "name": "store_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
         "name": "payment_status",
         "type_info": "Text",
         "origin": {
@@ -37,7 +59,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 5,
         "name": "fulfillment_status",
         "type_info": "Text",
         "origin": {
@@ -57,8 +79,10 @@
       false,
       false,
       false,
+      false,
+      false,
       false
     ]
   },
-  "hash": "db3359a7e1d072d808b23ad3b800d3d3fd19c69683a5f79bb10c57775a8b7e3c"
+  "hash": "fdd2d39aa1029725028bb1232bf97e55d32a961d9170c4f3bb46cbcb6b1dceef"
 }

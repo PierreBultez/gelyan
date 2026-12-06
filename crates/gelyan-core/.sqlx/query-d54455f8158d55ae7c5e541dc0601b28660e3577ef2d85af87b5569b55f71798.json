@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO payment_refunds (\n            order_payment_id, credit_memo_id, provider_code, currency_code,\n            amount, status, metadata\n        )\n        VALUES ($1, NULL, 'stripe', $2, $3, 'pending', $4)\n        RETURNING id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "payment_refunds",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bpchar",
+        "Numeric",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d54455f8158d55ae7c5e541dc0601b28660e3577ef2d85af87b5569b55f71798"
+}

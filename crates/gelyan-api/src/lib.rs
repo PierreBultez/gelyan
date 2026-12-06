@@ -221,6 +221,10 @@ fn storefront_routes(state: &AppState) -> Router<AppState> {
             patch(storefront::patch_cart_item).delete(storefront::delete_cart_item),
         )
         .route("/checkout/place-order", post(storefront::post_place_order))
+        .route(
+            "/orders/{id}/payment-attempts",
+            post(storefront::post_order_payment_attempt),
+        )
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             security::rate_limit_api,

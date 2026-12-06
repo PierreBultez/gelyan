@@ -61,6 +61,7 @@ import type {
   CreateAdminProductPromotionRequestDto,
   CreateAdminProductRequestDto,
   CreateAdminTaxRuleRequestDto,
+  CreatePaymentAttemptRequestDto,
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
   GetCartParams,
@@ -71,6 +72,7 @@ import type {
   ListAdminTaxClassesParams,
   ListAdminTaxRulesParams,
   MoveAdminCategoryRequestDto,
+  PaymentAttemptResponseDto,
   PlaceOrderRequestDto,
   PlaceOrderResponseDto,
   ProductMediaDto,
@@ -2485,6 +2487,47 @@ return immediately recalculated VAT / DOM / export totals.
   }
 
 /**
+ * @summary Create a serialized retry payment attempt on a pending/failed order (`checkout-and-payment-state-machine.md §6.3`).
+ */
+ createOrderPaymentAttempt<TData = PaymentAttemptResponseDto>(id: string,
+    createPaymentAttemptRequestDto: CreatePaymentAttemptRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ createOrderPaymentAttempt<TData = PaymentAttemptResponseDto>(id: string,
+    createPaymentAttemptRequestDto: CreatePaymentAttemptRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ createOrderPaymentAttempt<TData = PaymentAttemptResponseDto>(id: string,
+    createPaymentAttemptRequestDto: CreatePaymentAttemptRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  createOrderPaymentAttempt<TData = PaymentAttemptResponseDto>(
+    id: string,
+    createPaymentAttemptRequestDto: CreatePaymentAttemptRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/store/v1/orders/${id}/payment-attempts`,
+      createPaymentAttemptRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/store/v1/orders/${id}/payment-attempts`,
+      createPaymentAttemptRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/store/v1/orders/${id}/payment-attempts`,
+      createPaymentAttemptRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
  * @summary Cookieless storefront route resolver backed by `route_aliases`.
  */
  resolveStorefrontPath<TData = ResolveRouteResponseDto>(params: ResolveStorefrontPathParams, options?: HttpClientBodyOptions): Observable<TData>;
@@ -2652,6 +2695,7 @@ export type UpdateCartItemClientResult = NonNullable<CartResponseDto>
 export type SelectCartShippingClientResult = NonNullable<CartResponseDto>
 export type GetCartShippingRatesClientResult = NonNullable<CartShippingRatesResponseDto>
 export type PlaceOrderClientResult = NonNullable<PlaceOrderResponseDto>
+export type CreateOrderPaymentAttemptClientResult = NonNullable<PaymentAttemptResponseDto>
 export type ResolveStorefrontPathClientResult = NonNullable<ResolveRouteResponseDto>
 export type SearchStorefrontProductsClientResult = NonNullable<StorefrontSearchResponseDto>
 export type GetHealthClientResult = NonNullable<HealthResponse>

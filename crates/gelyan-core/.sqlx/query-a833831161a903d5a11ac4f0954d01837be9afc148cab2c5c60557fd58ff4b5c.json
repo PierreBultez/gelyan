@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                UPDATE order_payments\n                SET status = 'voided', updated_at = now()\n                WHERE provider_code = 'stripe'\n                  AND provider_transaction_id = $1\n                  AND status = 'pending'\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a833831161a903d5a11ac4f0954d01837be9afc148cab2c5c60557fd58ff4b5c"
+}

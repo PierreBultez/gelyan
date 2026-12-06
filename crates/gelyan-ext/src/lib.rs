@@ -68,7 +68,7 @@ pub trait ConfigResolver: Send + Sync {
 }
 
 /// Context passed to a [`PaymentProvider`] during Phase 2 of `PlaceOrder`
-/// (always executed strictly outside any SQL transaction).
+/// or during a serialized retry attempt (always executed strictly outside any SQL transaction).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaymentInitiationContext {
     pub order_id: Uuid,
@@ -77,9 +77,48 @@ pub struct PaymentInitiationContext {
     pub store_id: Uuid,
     /// Store BCP 47 locale (e.g. `fr-FR`) used for customer-facing display strings & PSP locale.
     pub store_locale: String,
+    /// Customer email passed to hosted PSP checkout pages (e.g. Stripe `customer_email`).
+    #[serde(default)]
+    pub customer_email: String,
     pub attempt_number: i32,
     pub grand_total: Money,
     pub currency_minor_units: u32,
+    /// Drift-safe session expiration timestamp (Unix seconds UTC) pre-aligned by `gelyan-core`
+    /// (`session.expires_at >= now + 31 min` and `<= orders.expires_at - buffer`).
+    #[serde(default)]
+    pub session_expires_at_unix: Option<i64>,
+    /// Optional storefront return URL on payment success.
+    #[serde(default)]
+    pub success_url: Option<String>,
+    /// Optional storefront return URL on payment cancellation/abandonment.
+    #[serde(default)]
+    pub cancel_url: Option<String>,
+}
+
+/// Expiry alignment policy exposed by hosted-session payment providers (e.g. Stripe `§6.2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PaymentExpiryPolicy {
+    /// Hosted checkout session duration in minutes (`Some(35)` for Stripe, `None` for offline wire).
+    pub session_expiry_minutes: Option<i64>,
+    /// Safety buffer in minutes separating `session.expires_at` from `orders.expires_at` (Stripe default: `5`).
+    pub order_expiry_buffer_minutes: i64,
+    /// Maximum total reservation window in minutes from `orders.created_at` (Stripe default: `120`).
+    pub max_reservation_minutes: Option<i64>,
+}
+
+/// Result of attempting to explicitly expire a prior open PSP checkout session (`§6.3` Step B).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExpireSessionOutcome {
+    /// Session was expired cleanly (or was already expired/void).
+    Expired,
+    /// Session was ALREADY paid/completed at the PSP — caller MUST abort retry and reconcile capture!
+    AlreadyPaid {
+        provider_transaction_id: String,
+        amount_minor: i64,
+        currency: String,
+        payment_intent_id: Option<String>,
+        charge_id: Option<String>,
+    },
 }
 
 /// Offline wire-transfer instructions displayed to the shopper after placing an order.
@@ -154,6 +193,25 @@ pub trait PaymentProvider: Send + Sync {
         _store_id: Uuid,
     ) -> Result<i64, GelyanError> {
         Ok(self.order_expiration_seconds())
+    }
+
+    /// Scope-aware expiry alignment policy for hosted checkout sessions (default: no hosted session).
+    async fn resolve_expiry_policy(
+        &self,
+        _channel_id: Uuid,
+        _store_id: Uuid,
+    ) -> Result<PaymentExpiryPolicy, GelyanError> {
+        Ok(PaymentExpiryPolicy::default())
+    }
+
+    /// Explicitly expire a prior open PSP session strictly outside any SQL transaction (`§6.3` Step B).
+    async fn expire_session(
+        &self,
+        _channel_id: Uuid,
+        _store_id: Uuid,
+        _provider_transaction_id: &str,
+    ) -> Result<ExpireSessionOutcome, GelyanError> {
+        Ok(ExpireSessionOutcome::Expired)
     }
 
     /// Execute Phase 2 payment initiation outside any SQL transaction.

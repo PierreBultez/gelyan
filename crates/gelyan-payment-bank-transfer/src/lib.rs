@@ -616,9 +616,13 @@ mod tests {
             channel_id,
             store_id,
             store_locale: "fr-FR".to_owned(),
+            customer_email: "alice@example.invalid".to_owned(),
             attempt_number: 1,
             grand_total: Money::new(Decimal::from_str("89.90").unwrap(), CurrencyCode::EUR),
             currency_minor_units: 2,
+            session_expires_at_unix: None,
+            success_url: None,
+            cancel_url: None,
         };
 
         let result = provider

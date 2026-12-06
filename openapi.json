@@ -3762,6 +3762,89 @@
         }
       }
     },
+    "/api/store/v1/orders/{id}/payment-attempts": {
+      "post": {
+        "tags": [
+          "storefront"
+        ],
+        "summary": "Create a serialized retry payment attempt on a pending/failed order (`checkout-and-payment-state-machine.md §6.3`).",
+        "operationId": "createOrderPaymentAttempt",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Pending order identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePaymentAttemptRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Hosted payment attempt created (prior open session expired first)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentAttemptResponseDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Invalid tracking token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Order not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Payment attempt already in progress, order already paid, expired, or reservation window exhausted",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/store/v1/resolve": {
       "get": {
         "tags": [
@@ -7012,6 +7095,38 @@
           }
         }
       },
+      "CreatePaymentAttemptRequestDto": {
+        "type": "object",
+        "required": [
+          "tracking_token",
+          "payment_provider_code"
+        ],
+        "properties": {
+          "cancel_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional explicit cancel redirect URL (defaults to the store's checkout retry route)."
+          },
+          "payment_provider_code": {
+            "type": "string",
+            "description": "Payment provider code (`\"stripe\"`).",
+            "example": "stripe"
+          },
+          "success_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional explicit success redirect URL (defaults to the store's confirmation route)."
+          },
+          "tracking_token": {
+            "type": "string",
+            "description": "Guest order tracking token returned by `POST /api/store/v1/checkout/place-order`."
+          }
+        }
+      },
       "CurrencyCode": {
         "type": "string",
         "description": "Validated ISO 4217 3-letter uppercase currency code (e.g. `EUR`, `USD`).",
@@ -7207,6 +7322,62 @@
           "exceeded100"
         ]
       },
+      "PaymentAttemptResponseDto": {
+        "type": "object",
+        "required": [
+          "order_id",
+          "order_number",
+          "order_payment_id",
+          "attempt_number",
+          "provider_code"
+        ],
+        "properties": {
+          "attempt_number": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "order_expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "order_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "order_number": {
+            "type": "string"
+          },
+          "order_payment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "provider_code": {
+            "type": "string"
+          },
+          "provider_transaction_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "redirect_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
       "PaymentStatus": {
         "type": "string",
         "description": "Orthogonal Axis B — Financial settlement lifecycle status.",
@@ -7362,6 +7533,13 @@
           },
           "payment_status": {
             "$ref": "#/components/schemas/PaymentStatus"
+          },
+          "redirect_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Hosted PSP redirect URL (populated for Stripe Checkout Sessions; omitted for offline Bank Transfer)."
           },
           "tracking_token": {
             "type": "string",

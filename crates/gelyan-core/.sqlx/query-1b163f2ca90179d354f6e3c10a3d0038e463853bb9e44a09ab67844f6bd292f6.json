@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE order_payments\n        SET provider_transaction_id = COALESCE($2, provider_transaction_id),\n            metadata = metadata || $3,\n            updated_at = now()\n        WHERE id = $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1b163f2ca90179d354f6e3c10a3d0038e463853bb9e44a09ab67844f6bd292f6"
+}

@@ -28,6 +28,10 @@ use crate::cart::{
     resolve_selected_shipping_outside_tx, validate_active_country_tx,
 };
 use crate::catalog::parse_currency;
+use crate::payments::{
+    JOB_TYPE_STRIPE_EXPIRE_SESSION, align_session_expiry_outside_tx, default_cancel_url,
+    default_success_url, mark_payment_attempt_failed,
+};
 use crate::tax::TaxBreakdownEntry;
 
 const DEFAULT_INVENTORY_SOURCE: &str = "default";
@@ -100,7 +104,7 @@ pub struct PaymentSettlementEvent {
     pub settled_at: OffsetDateTime,
 }
 
-fn emit_payment_settlement_event(event: &PaymentSettlementEvent) {
+pub(crate) fn emit_payment_settlement_event(event: &PaymentSettlementEvent) {
     tracing::info!(
         legal_entity_id = %event.legal_entity_id,
         order_id = %event.order_id,
@@ -143,6 +147,7 @@ pub struct PlaceOrderOutput {
     pub grand_total_display: String,
     pub tracking_token: String,
     pub expires_at: Option<OffsetDateTime>,
+    pub redirect_url: Option<String>,
     pub bank_transfer_instructions: Option<BankTransferInstructions>,
 }
 
@@ -468,7 +473,7 @@ pub async fn place_order(
     input: &PlaceOrderInput,
     payment_provider: &dyn PaymentProvider,
 ) -> Result<PlaceOrderOutput, GelyanError> {
-    place_order_inner(pool, input, payment_provider, &[], None, &[], None).await
+    place_order_inner(pool, input, payment_provider, &[], None, &[], None, None).await
 }
 
 /// Execute the full FK-safe 3-phase `PlaceOrder` workflow with registered [`CheckoutHook`]s.
@@ -485,6 +490,7 @@ pub async fn place_order_with_hooks(
         &[],
         None,
         checkout_hooks,
+        None,
         None,
     )
     .await
@@ -508,6 +514,28 @@ pub async fn place_order_with_services(
         explicit_shipping,
         checkout_hooks,
         None,
+        None,
+    )
+    .await
+}
+
+/// Same as [`place_order`] with injectable Phase 2 clock timestamp for deterministic verification
+/// of delayed Phase 2 session expiry alignment (`docs/specs/checkout-and-payment-state-machine.md §6.2`, T9(b)).
+pub async fn place_order_with_phase2_clock(
+    pool: &PgPool,
+    input: &PlaceOrderInput,
+    payment_provider: &dyn PaymentProvider,
+    phase2_clock_override: OffsetDateTime,
+) -> Result<PlaceOrderOutput, GelyanError> {
+    place_order_inner(
+        pool,
+        input,
+        payment_provider,
+        &[],
+        None,
+        &[],
+        None,
+        Some(phase2_clock_override),
     )
     .await
 }
@@ -527,6 +555,7 @@ async fn place_order_at(
         None,
         &[],
         Some(eval_now),
+        None,
     )
     .await
 }
@@ -540,6 +569,7 @@ async fn place_order_inner(
     explicit_shipping: Option<(&str, &str)>,
     checkout_hooks: &[Arc<dyn CheckoutHook>],
     clock_override: Option<OffsetDateTime>,
+    phase2_clock_override: Option<OffsetDateTime>,
 ) -> Result<PlaceOrderOutput, GelyanError> {
     validate_place_order_input(input, payment_provider)?;
 
@@ -1108,19 +1138,61 @@ async fn place_order_inner(
     // ========================================================================
     // Phase 2 — External / Provider Initiation (STRICTLY Outside Any SQL TX)
     // ========================================================================
+    let expiry_policy = payment_provider
+        .resolve_expiry_policy(ctx.channel_id, ctx.store_id)
+        .await
+        .unwrap_or_default();
+    let phase2_now = phase2_clock_override.unwrap_or_else(OffsetDateTime::now_utc);
+    let (session_expires_at, aligned_order_expires_at) = match align_session_expiry_outside_tx(
+        pool,
+        order_id,
+        expiry_policy,
+        phase2_now,
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => {
+            tracing::error!(
+                order_id = %order_id,
+                order_number = %order_number,
+                provider_code = payment_provider.code(),
+                error = %err,
+                "Phase 2 session expiry alignment failed after Phase 1 commit"
+            );
+            let mut extensions = BTreeMap::new();
+            extensions.insert("order_id".to_owned(), json!(order_id.to_string()));
+            extensions.insert("order_number".to_owned(), json!(order_number));
+            extensions.insert("tracking_token".to_owned(), json!(tracking_token));
+            extensions.insert("retryable".to_owned(), json!(true));
+            return Err(GelyanError::PaymentInitiationRetryable {
+                    code: "payment_initiation_failed".to_owned(),
+                    message: "order was created but payment session window could not be aligned; retain order_number and tracking_token to retry".to_owned(),
+                    extensions,
+                });
+        }
+    };
+
     let init_ctx = PaymentInitiationContext {
         order_id,
         order_number: order_number.clone(),
         channel_id: ctx.channel_id,
         store_id: ctx.store_id,
         store_locale: ctx.store_locale.clone(),
+        customer_email: input.customer_email.trim().to_owned(),
         attempt_number: 1,
         grand_total: grand_total_money,
         currency_minor_units: ctx.currency_minor_units,
+        session_expires_at_unix: session_expires_at.map(OffsetDateTime::unix_timestamp),
+        success_url: Some(default_success_url(&ctx.store_base_url, &order_number)),
+        cancel_url: Some(default_cancel_url(&ctx.store_base_url, order_id)),
     };
     let init_result = match payment_provider.initiate_payment(&init_ctx).await {
         Ok(res) => res,
         Err(err) => {
+            if matches!(err, GelyanError::Validation { .. }) {
+                let _ = mark_payment_attempt_failed(pool, order_payment_id).await;
+            }
             tracing::error!(
                 order_id = %order_id,
                 order_number = %order_number,
@@ -1141,9 +1213,10 @@ async fn place_order_inner(
         }
     };
 
-    // Persist provider metadata in a tiny independent update if non-empty.
-    if !init_result.metadata.is_null()
-        && init_result.metadata != json!({})
+    // Persist provider transaction ID and/or metadata in a tiny independent TX 3 if present.
+    let has_provider_tx = init_result.provider_transaction_id.is_some();
+    let has_metadata = !init_result.metadata.is_null() && init_result.metadata != json!({});
+    if (has_provider_tx || has_metadata)
         && let Err(err) = sqlx::query!(
             r#"
             UPDATE order_payments
@@ -1190,7 +1263,8 @@ async fn place_order_inner(
         grand_total: grand_total_money,
         grand_total_display,
         tracking_token,
-        expires_at: Some(expires_at),
+        expires_at: aligned_order_expires_at.or(Some(expires_at)),
+        redirect_url: init_result.redirect_url,
         bank_transfer_instructions: init_result.bank_transfer_instructions,
     })
 }
@@ -1447,7 +1521,7 @@ pub async fn cancel_order(
         WHERE id = $1
           AND order_status = 'pending'
           AND payment_status IN ('unpaid', 'pending', 'failed')
-        RETURNING id, order_number, payment_status, fulfillment_status
+        RETURNING id, order_number, channel_id, store_id, payment_status, fulfillment_status
         "#,
         order_id,
     )
@@ -1484,6 +1558,8 @@ pub async fn cancel_order(
         &mut tx,
         row.id,
         &row.order_number,
+        row.channel_id,
+        row.store_id,
         &row.payment_status,
         &row.fulfillment_status,
         "order_canceled",
@@ -1518,7 +1594,7 @@ pub async fn expire_unpaid_order(
           AND payment_status IN ('unpaid', 'pending', 'failed')
           AND expires_at IS NOT NULL
           AND expires_at <= now()
-        RETURNING id, order_number, payment_status, fulfillment_status
+        RETURNING id, order_number, channel_id, store_id, payment_status, fulfillment_status
         "#,
         order_id,
     )
@@ -1536,6 +1612,8 @@ pub async fn expire_unpaid_order(
         &mut tx,
         row.id,
         &row.order_number,
+        row.channel_id,
+        row.store_id,
         &row.payment_status,
         &row.fulfillment_status,
         "order_expired",
@@ -1554,6 +1632,8 @@ async fn finalize_canceled_order_tx(
     tx: &mut Transaction<'_, Postgres>,
     order_id: Uuid,
     order_number: &str,
+    channel_id: Uuid,
+    store_id: Uuid,
     payment_status: &str,
     fulfillment_status: &str,
     reservation_reason: &str,
@@ -1640,18 +1720,55 @@ async fn finalize_canceled_order_tx(
         .map_err(db_err)?;
     }
 
-    // 3. Void any pending payment attempts.
-    sqlx::query!(
+    // 3. Void any pending (or open failed Stripe) payment attempts and enqueue async session expiration (`§4.2`).
+    let voided_payments = sqlx::query!(
         r#"
         UPDATE order_payments
-        SET status = 'voided', updated_at = now()
-        WHERE order_id = $1 AND status = 'pending'
+        SET status = 'voided',
+            metadata = metadata || '{"session_expired": true}'::jsonb,
+            updated_at = now()
+        WHERE order_id = $1
+          AND (
+              status = 'pending'
+              OR (
+                  provider_code = 'stripe'
+                  AND status = 'failed'
+                  AND provider_transaction_id IS NOT NULL
+                  AND NOT COALESCE((metadata->>'session_expired')::boolean, false)
+              )
+          )
+        RETURNING provider_code, provider_transaction_id
         "#,
         order_id,
     )
-    .execute(&mut **tx)
+    .fetch_all(&mut **tx)
     .await
     .map_err(db_err)?;
+
+    for vp in voided_payments {
+        if vp.provider_code == "stripe"
+            && let Some(session_id) = vp.provider_transaction_id
+        {
+            let expire_payload = json!({
+                "order_id": order_id,
+                "order_number": order_number,
+                "channel_id": channel_id,
+                "store_id": store_id,
+                "provider_transaction_id": session_id,
+            });
+            sqlx::query!(
+                r#"
+                INSERT INTO async_jobs (queue, job_type, payload, max_attempts)
+                VALUES ('default', $1, $2, 5)
+                "#,
+                JOB_TYPE_STRIPE_EXPIRE_SESSION,
+                expire_payload,
+            )
+            .execute(&mut **tx)
+            .await
+            .map_err(db_err)?;
+        }
+    }
 
     // 4. Append audit trail row.
     sqlx::query!(

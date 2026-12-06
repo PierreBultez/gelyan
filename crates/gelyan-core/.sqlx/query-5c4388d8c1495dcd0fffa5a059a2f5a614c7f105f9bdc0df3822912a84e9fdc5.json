@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE payment_refunds\n        SET status = 'failed',\n            metadata = metadata || $2,\n            updated_at = now()\n        WHERE id = $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5c4388d8c1495dcd0fffa5a059a2f5a614c7f105f9bdc0df3822912a84e9fdc5"
+}

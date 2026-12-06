@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO order_payments (\n                order_id, attempt_number, provider_code, method_title,\n                currency_code, status, provider_transaction_id\n            )\n            VALUES ($1, $2, $3, $4, $5, 'pending', NULL)\n            RETURNING id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "order_payments",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Text",
+        "Text",
+        "Bpchar"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "17cf363c16428228c26016556126fd0d52c683bcbf7d148637d6c0d7dfded875"
+}

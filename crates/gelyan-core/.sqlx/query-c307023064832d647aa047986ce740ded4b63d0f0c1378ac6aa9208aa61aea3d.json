@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                    UPDATE payment_refunds\n                    SET status = $2, updated_at = now()\n                    WHERE provider_code = 'stripe'\n                      AND provider_refund_id = $1\n                    ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c307023064832d647aa047986ce740ded4b63d0f0c1378ac6aa9208aa61aea3d"
+}

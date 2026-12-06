@@ -16,6 +16,7 @@ gelyan-api.workspace = true
 gelyan-core.workspace = true
 gelyan-ext.workspace = true
 gelyan-payment-bank-transfer.workspace = true
+gelyan-payment-stripe.workspace = true
 gelyan-search-meilisearch.workspace = true
 gelyan-shipping-standard.workspace = true
 gelyan-types.workspace = true

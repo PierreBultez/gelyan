@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                UPDATE orders\n                SET expires_at = $1, updated_at = now()\n                WHERE id = $2 AND order_status = 'pending'\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "754df8be0f92b633ec2a1802cefc5a91b5b0b19505c23ec594a4e4da486745ab"
+}

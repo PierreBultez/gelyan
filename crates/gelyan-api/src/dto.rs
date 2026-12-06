@@ -7,9 +7,9 @@ use gelyan_core::{
     AdminOrderDetail, AdminOrderItemView, AdminOrderPaymentView, AdminOrderStatusHistoryView,
     AdminOrderSummary, AdminScopeChannel, AdminScopeStore, AdminUserView, CartItemView, CartView,
     CartWithToken, ConfigValueSource, ConfigValueUpdate, LegalEntityTaxRegimeView, OssAlertLevel,
-    OssLegalEntityStatusView, PlaceOrderOutput, ResolvedConfigEntry, ResolvedStorefrontRoute,
-    ShippingRateOptionView, StorefrontBootstrap, StorefrontCountry, StorefrontProductDetail,
-    StorefrontProductSummary, TaxBreakdownEntry, TaxRuleView,
+    OssLegalEntityStatusView, PaymentAttemptOutput, PlaceOrderOutput, ResolvedConfigEntry,
+    ResolvedStorefrontRoute, ShippingRateOptionView, StorefrontBootstrap, StorefrontCountry,
+    StorefrontProductDetail, StorefrontProductSummary, TaxBreakdownEntry, TaxRuleView,
 };
 use gelyan_ext::BankTransferInstructions;
 use gelyan_types::{
@@ -691,6 +691,9 @@ pub struct PlaceOrderResponseDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(format = DateTime)]
     pub expires_at: Option<String>,
+    /// Hosted PSP redirect URL (populated for Stripe Checkout Sessions; omitted for offline Bank Transfer).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub redirect_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bank_transfer_instructions: Option<BankTransferInstructionsDto>,
 }
@@ -707,7 +710,58 @@ impl From<PlaceOrderOutput> for PlaceOrderResponseDto {
             grand_total_display: v.grand_total_display,
             tracking_token: v.tracking_token,
             expires_at: v.expires_at.map(format_rfc3339),
+            redirect_url: v.redirect_url,
             bank_transfer_instructions: v.bank_transfer_instructions.map(Into::into),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CreatePaymentAttemptRequestDto {
+    /// Guest order tracking token returned by `POST /api/store/v1/checkout/place-order`.
+    pub tracking_token: String,
+    /// Payment provider code (`"stripe"`).
+    #[schema(example = "stripe")]
+    pub payment_provider_code: String,
+    /// Optional explicit success redirect URL (defaults to the store's confirmation route).
+    #[serde(default)]
+    pub success_url: Option<String>,
+    /// Optional explicit cancel redirect URL (defaults to the store's checkout retry route).
+    #[serde(default)]
+    pub cancel_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PaymentAttemptResponseDto {
+    pub order_id: Uuid,
+    pub order_number: String,
+    pub order_payment_id: Uuid,
+    pub attempt_number: i32,
+    pub provider_code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_transaction_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub redirect_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    pub session_expires_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    pub order_expires_at: Option<String>,
+}
+
+impl From<PaymentAttemptOutput> for PaymentAttemptResponseDto {
+    fn from(v: PaymentAttemptOutput) -> Self {
+        Self {
+            order_id: v.order_id,
+            order_number: v.order_number,
+            order_payment_id: v.order_payment_id,
+            attempt_number: v.attempt_number,
+            provider_code: v.provider_code,
+            provider_transaction_id: v.provider_transaction_id,
+            redirect_url: v.redirect_url,
+            session_expires_at: v.session_expires_at.map(format_rfc3339),
+            order_expires_at: v.order_expires_at.map(format_rfc3339),
         }
     }
 }

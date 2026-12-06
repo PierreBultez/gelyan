@@ -12,11 +12,11 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gelyan_core::{
-    PlaceOrderInput, add_cart_item_with_services, get_guest_cart_with_services,
-    get_storefront_bootstrap, place_order_with_services, quote_cart_shipping_rates,
-    remove_cart_item_with_services, resolve_storefront_path, search_storefront_products,
-    select_cart_shipping_method, update_cart_destination_with_services,
-    update_cart_item_with_services,
+    CreatePaymentAttemptInput, PlaceOrderInput, add_cart_item_with_services,
+    create_order_payment_attempt, get_guest_cart_with_services, get_storefront_bootstrap,
+    place_order_with_services, quote_cart_shipping_rates, remove_cart_item_with_services,
+    resolve_storefront_path, search_storefront_products, select_cart_shipping_method,
+    update_cart_destination_with_services, update_cart_item_with_services,
 };
 use gelyan_ext::{NoopSearchEngine, SearchEngine};
 use gelyan_types::{GelyanError, ProblemDetails};
@@ -27,7 +27,8 @@ use uuid::Uuid;
 
 use crate::catalog_dto::StorefrontSearchResponseDto;
 use crate::dto::{
-    AddCartItemRequestDto, CartResponseDto, CartShippingRatesResponseDto, PlaceOrderRequestDto,
+    AddCartItemRequestDto, CartResponseDto, CartShippingRatesResponseDto,
+    CreatePaymentAttemptRequestDto, PaymentAttemptResponseDto, PlaceOrderRequestDto,
     PlaceOrderResponseDto, ResolveRouteResponseDto, SelectCartShippingRequestDto,
     StorefrontBootstrapDto, UpdateCartDestinationRequestDto, UpdateCartItemRequestDto,
 };
@@ -545,6 +546,63 @@ pub async fn post_place_order(
     )
     .await
     .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/checkout/place-order"))?;
+
+    Ok((StatusCode::CREATED, Json(output.into())))
+}
+
+/// Create a serialized retry payment attempt on a pending/failed order (`checkout-and-payment-state-machine.md §6.3`).
+#[utoipa::path(
+    post,
+    path = "/api/store/v1/orders/{id}/payment-attempts",
+    operation_id = "createOrderPaymentAttempt",
+    tag = "storefront",
+    params(
+        ("id" = Uuid, Path, description = "Pending order identifier")
+    ),
+    request_body = CreatePaymentAttemptRequestDto,
+    responses(
+        (status = 201, description = "Hosted payment attempt created (prior open session expired first)", body = PaymentAttemptResponseDto),
+        (status = 403, description = "Invalid tracking token", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Order not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Payment attempt already in progress, order already paid, expired, or reservation window exhausted", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Validation error", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn post_order_payment_attempt(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    Json(body): Json<CreatePaymentAttemptRequestDto>,
+) -> Result<(StatusCode, Json<PaymentAttemptResponseDto>), ApiError> {
+    let instance = format!("/api/store/v1/orders/{order_id}/payment-attempts");
+    let provider_code = body.payment_provider_code.trim().to_owned();
+    let payment_provider = state
+        .registry
+        .payment_provider(&provider_code)
+        .ok_or_else(|| {
+            let mut fields = BTreeMap::new();
+            fields.insert(
+                "payment_provider_code".to_owned(),
+                vec![format!("unsupported payment provider '{provider_code}'")],
+            );
+            ApiError::from(GelyanError::Validation {
+                code: "validation_failed".to_owned(),
+                message: "payment retry payload validation failed".to_owned(),
+                fields,
+            })
+            .with_instance(instance.clone())
+        })?;
+
+    let input = CreatePaymentAttemptInput {
+        order_id,
+        tracking_token: body.tracking_token,
+        payment_provider_code: provider_code,
+        success_url: body.success_url,
+        cancel_url: body.cancel_url,
+    };
+
+    let output = create_order_payment_attempt(&state.db, &input, payment_provider.as_ref())
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(instance))?;
 
     Ok((StatusCode::CREATED, Json(output.into())))
 }

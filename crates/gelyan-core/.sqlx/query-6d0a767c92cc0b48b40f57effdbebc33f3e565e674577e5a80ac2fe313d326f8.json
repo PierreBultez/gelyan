@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        UPDATE orders\n        SET order_status = 'canceled', updated_at = now()\n        WHERE id = $1\n          AND order_status = 'pending'\n          AND payment_status IN ('unpaid', 'pending', 'failed')\n          AND expires_at IS NOT NULL\n          AND expires_at <= now()\n        RETURNING id, order_number, payment_status, fulfillment_status\n        ",
+  "query": "\n        SELECT id, order_status, payment_status, fulfillment_status\n        FROM orders\n        WHERE id = $1\n        FOR UPDATE\n        ",
   "describe": {
     "columns": [
       {
@@ -16,12 +16,12 @@
       },
       {
         "ordinal": 1,
-        "name": "order_number",
+        "name": "order_status",
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "orders",
-            "name": "order_number"
+            "name": "order_status"
           }
         }
       },
@@ -60,5 +60,5 @@
       false
     ]
   },
-  "hash": "f3c91cd93fc180926a7d36da5930080db5832f3f6bd65b11856ecae4b985463b"
+  "hash": "6d0a767c92cc0b48b40f57effdbebc33f3e565e674577e5a80ac2fe313d326f8"
 }

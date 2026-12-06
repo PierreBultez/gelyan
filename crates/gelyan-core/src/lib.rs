@@ -17,6 +17,7 @@ pub mod demo;
 pub mod hooks;
 pub mod media;
 pub mod orders;
+pub mod payments;
 pub mod pricing;
 pub mod products;
 pub mod routing;
@@ -83,7 +84,18 @@ pub use orders::{
     AdminOrderStatusHistoryView, AdminOrderSummary, ConfirmBankTransferInput, ExpireOrderOutcome,
     OrderAxes, PaymentSettlementEvent, PlaceOrderInput, PlaceOrderOutput, cancel_order,
     confirm_bank_transfer, expire_unpaid_order, format_sequence_number, get_admin_order_detail,
-    list_admin_orders, place_order, place_order_with_hooks, place_order_with_services,
+    list_admin_orders, place_order, place_order_with_hooks, place_order_with_phase2_clock,
+    place_order_with_services,
+};
+pub use payments::{
+    CreatePaymentAttemptInput, IN_FLIGHT_ATTEMPT_STALE_AFTER_SECS,
+    JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY, JOB_TYPE_STRIPE_EXECUTE_REFUND,
+    JOB_TYPE_STRIPE_EXPIRE_SESSION, PaymentAttemptOutput, STRIPE_MIN_SESSION_EXPIRY_MINUTES,
+    StripeWebhookEvent, StripeWebhookEventKind, WebhookProcessOutcome,
+    align_session_expiry_outside_tx, create_order_payment_attempt,
+    create_order_payment_attempt_with_clock, mark_payment_refund_failed,
+    mark_payment_refund_succeeded, process_stripe_webhook_event,
+    process_stripe_webhook_event_in_tx,
 };
 pub use pricing::{
     ALLOWED_UNIT_MEASURES, CreateProductPriceInput, CreateProductPromotionInput,

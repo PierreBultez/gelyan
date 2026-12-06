@@ -43,6 +43,7 @@ import type {
   CreateAdminProductPromotionRequestDto,
   CreateAdminProductRequestDto,
   CreateAdminTaxRuleRequestDto,
+  CreatePaymentAttemptRequestDto,
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
   GetCartParams,
@@ -53,6 +54,7 @@ import type {
   ListAdminTaxClassesParams,
   ListAdminTaxRulesParams,
   MoveAdminCategoryRequestDto,
+  PaymentAttemptResponseDto,
   PlaceOrderRequestDto,
   PlaceOrderResponseDto,
   ProblemDetails,
@@ -3694,6 +3696,72 @@ export const placeOrder = async (placeOrderRequestDto: PlaceOrderRequestDto, opt
 
   const data: placeOrderResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as placeOrderResponse
+}
+
+
+
+export type createOrderPaymentAttemptResponse201 = {
+  data: PaymentAttemptResponseDto
+  status: 201
+}
+
+export type createOrderPaymentAttemptResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type createOrderPaymentAttemptResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type createOrderPaymentAttemptResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type createOrderPaymentAttemptResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type createOrderPaymentAttemptResponseSuccess = (createOrderPaymentAttemptResponse201) & {
+  headers: Headers;
+};
+export type createOrderPaymentAttemptResponseError = (createOrderPaymentAttemptResponse403 | createOrderPaymentAttemptResponse404 | createOrderPaymentAttemptResponse409 | createOrderPaymentAttemptResponse422) & {
+  headers: Headers;
+};
+
+export type createOrderPaymentAttemptResponse = (createOrderPaymentAttemptResponseSuccess | createOrderPaymentAttemptResponseError)
+
+export const getCreateOrderPaymentAttemptUrl = (id: string,) => {
+
+
+
+
+  return `/api/store/v1/orders/${id}/payment-attempts`
+}
+
+/**
+ * @summary Create a serialized retry payment attempt on a pending/failed order (`checkout-and-payment-state-machine.md §6.3`).
+ */
+export const createOrderPaymentAttempt = async (id: string,
+    createPaymentAttemptRequestDto: CreatePaymentAttemptRequestDto, options?: RequestInit): Promise<createOrderPaymentAttemptResponse> => {
+
+  const res = await fetch(getCreateOrderPaymentAttemptUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(createPaymentAttemptRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: createOrderPaymentAttemptResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as createOrderPaymentAttemptResponse
 }
 
 
