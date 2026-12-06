@@ -121,6 +121,8 @@ jobs:
           mkdir -p "$HOME/.local/bin"
           curl -fsSL "https://github.com/meilisearch/meilisearch/releases/download/v1.59.0/meilisearch-linux-amd64" \
             -o "$HOME/.local/bin/meilisearch"
+          # Pinned SHA-256 of the v1.59.0 meilisearch-linux-amd64 release asset (docs/development-setup.md §2b).
+          echo "12c6169aea785dca2b3d8ae75299e05a840c45cf385b5615e974c33da5f63e8b  $HOME/.local/bin/meilisearch" | sha256sum -c -
           chmod +x "$HOME/.local/bin/meilisearch"
           "$HOME/.local/bin/meilisearch" --version
 

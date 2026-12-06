@@ -1,6 +1,10 @@
 import { expect, test } from '@playwright/test';
 
-import { adminApi, dismissCookieNotice, storeContext } from '../support/env';
+import { E2E, adminApi, dismissCookieNotice, storeContext } from '../support/env';
+
+const SKU = 'KPG-BOOK-003';
+const OLD_SLUG = 'lookbook-printemps-ete-edition-imprimee';
+const NEW_SLUG = 'lookbook-printemps-ete-e2e';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -16,26 +20,29 @@ function flatten(nodes: TreeNode[], depth = 0, parent: string | null = null): (T
 }
 
 test('Slug rename answers HTTP 301 to the new canonical product URL (SSR + client)', async ({ request, page }) => {
+  // Self-contained: renames a demo product (the lookbook, used by no other spec).
   const admin = await adminApi();
   const { storeId } = await storeContext();
-  const list = await (await admin.get('/api/admin/v1/products?q=KPG-E2E-BEANIE')).json();
-  const product = (list.items as { id: string; sku: string }[]).find((p) => p.sku === 'KPG-E2E-BEANIE');
-  expect(product, 'product created by 01-admin-catalog-search').toBeDefined();
+  const resolved = await (await request.get(`${E2E.apiUrl}/api/store/v1/resolve?path=${OLD_SLUG}`)).json();
+  const name = resolved.product.name as string;
+  const list = await (await admin.get(`/api/admin/v1/products?q=${SKU}`)).json();
+  const product = (list.items as { id: string; sku: string }[]).find((p) => p.sku === SKU);
+  expect(product, 'demo lookbook').toBeDefined();
   const patch = await admin.patch(`/api/admin/v1/products/${product!.id}`, {
-    data: { translations: [{ store_id: storeId, name: 'Bonnet Torv E2E en mérinos', slug: 'bonnet-torv-merinos-e2e' }] },
+    data: { translations: [{ store_id: storeId, name, slug: NEW_SLUG }] },
   });
   expect(patch.status()).toBe(200);
   await admin.dispose();
 
-  const old = await request.get('/p/bonnet-torv-e2e', { maxRedirects: 0, headers: { Accept: 'text/html' } });
+  const old = await request.get(`/p/${OLD_SLUG}`, { maxRedirects: 0, headers: { Accept: 'text/html' } });
   expect(old.status()).toBe(301);
-  expect(old.headers()['location']).toBe('/p/bonnet-torv-merinos-e2e');
+  expect(old.headers()['location']).toBe(`/p/${NEW_SLUG}`);
   expect(old.headers()['cache-control']).toBe('public, max-age=3600');
 
   await dismissCookieNotice(page);
-  await page.goto('/p/bonnet-torv-e2e');
-  await expect(page).toHaveURL(/\/p\/bonnet-torv-merinos-e2e$/);
-  await expect(page.getByRole('heading', { level: 1 })).toContainText('Bonnet Torv E2E');
+  await page.goto(`/p/${OLD_SLUG}`);
+  await expect(page).toHaveURL(new RegExp(`/p/${NEW_SLUG}$`));
+  await expect(page.getByRole('heading', { level: 1 })).toContainText(name);
 });
 
 test('Category move answers HTTP 301 for the moved category (ltree path rewritten)', async ({ request }) => {

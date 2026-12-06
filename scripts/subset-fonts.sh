@@ -30,4 +30,7 @@ fonttools varLib.instancer "$SG_SRC" wght=500:700 -o "$TMP/sg.ttf" -q
 pyftsubset "$TMP/sg.ttf" --unicodes="$UNICODES" --layout-features="$FEATURES" \
   --flavor=woff2 --output-file="$OUT/space-grotesk-latin-wght-500-700.woff2"
 
+# U+202F → thin space glyph and family names without « Light » (see the script's docstring).
+python3 -I scripts/fix-font-metadata.py "$OUT/space-grotesk-latin-wght-500-700.woff2"
+
 ls -l "$OUT"/*.woff2

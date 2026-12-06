@@ -92,7 +92,11 @@ fail() {
 
 port_in_use() { ss -ltnH "sport = :$1" 2>/dev/null | grep -q .; }
 
+# Native Meilisearch CE: on the PATH, or the documented ~/.local/bin install (development-setup §2b).
 HAS_MEILISEARCH=false
+if ! command -v meilisearch >/dev/null 2>&1 && [[ -x "${HOME}/.local/bin/meilisearch" ]]; then
+  export PATH="${HOME}/.local/bin:${PATH}"
+fi
 if command -v meilisearch >/dev/null 2>&1; then
   HAS_MEILISEARCH=true
 fi
@@ -144,9 +148,11 @@ else
   step "Reusing database ${DB} (applying pending migrations)"
   "${CLI[@]}" migrate >/dev/null
 fi
-# Stripe success / cancel URLs are built from stores.base_url: align it on the storefront origin used
-# by this script (the shopper's sessionStorage order snapshot is per-origin).
-psql "$MIG_URL" -qc "UPDATE stores SET base_url = 'http://127.0.0.1:${STORE_PORT}' WHERE base_url <> 'http://127.0.0.1:${STORE_PORT}'" >/dev/null
+# Stripe success / cancel URLs (and the storefront's canonical / JSON-LD URLs) are built from
+# stores.base_url: align it on the storefront origin used by this script (the shopper's sessionStorage
+# order snapshot is per-origin). Only loopback values are rewritten — a base_url set by hand to a real
+# host is never touched.
+psql "$MIG_URL" -qc "UPDATE stores SET base_url = 'http://127.0.0.1:${STORE_PORT}' WHERE base_url ~ '^https?://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?/?$' AND base_url <> 'http://127.0.0.1:${STORE_PORT}'" >/dev/null
 GELYAN_ADMIN_PASSWORD="$OWNER_PASSWORD" "${CLI[@]}" admin create --email "$OWNER_EMAIL" \
   --role super_admin --if-not-exists >/dev/null
 GELYAN_ADMIN_PASSWORD="$OPS_PASSWORD" "${CLI[@]}" admin create --email "$OPS_EMAIL" \

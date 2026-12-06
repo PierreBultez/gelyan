@@ -13,6 +13,11 @@
  *                            (HMAC-SHA256 `Stripe-Signature: t=…,v1=…`), then 303 → success_url
  *   POST /pay/:id/cancel     303 → cancel_url (session stays open, as on Stripe)
  *   GET  /__sessions         JSON dump for test assertions
+ *   POST /__webhooks/replay  re-delivers the last webhook event as is (same event id): Stripe's
+ *                            at-least-once delivery, to prove the API processes it only once
+ *
+ * Expiring a session (`POST /v1/checkout/sessions/:id/expire`) also sends a signed
+ * `checkout.session.expired` webhook, asynchronously like Stripe.
  *
  * Env: STRIPE_MOCK_PORT (12111), STRIPE_MOCK_HOST (127.0.0.1),
  *      STRIPE_MOCK_WEBHOOK_URL (http://127.0.0.1:8090/api/webhooks/v1/stripe),
@@ -108,6 +113,18 @@ function createSession(form, origin) {
   return session;
 }
 
+/** Last delivered event payload (for `/__webhooks/replay`). */
+let lastWebhookPayload = null;
+
+async function deliver(payload) {
+  const response = await fetch(WEBHOOK_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'stripe-signature': signPayload(payload) },
+    body: payload,
+  });
+  return response.status;
+}
+
 async function sendWebhook(type, session) {
   const event = {
     id: `evt_mock_${randomBytes(8).toString('hex')}`,
@@ -118,13 +135,10 @@ async function sendWebhook(type, session) {
     data: { object: publicSession(session) },
   };
   const payload = JSON.stringify(event);
-  const response = await fetch(WEBHOOK_URL, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'stripe-signature': signPayload(payload) },
-    body: payload,
-  });
-  return { status: response.status, event };
+  lastWebhookPayload = payload;
+  return { status: await deliver(payload), event };
 }
+
 
 const escapeHtml = (s) =>
   String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -154,6 +168,13 @@ const server = createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/__sessions') {
       return json(res, 200, [...sessions.values()].map(publicSession));
     }
+    if (req.method === 'POST' && url.pathname === '/__webhooks/replay') {
+      if (!lastWebhookPayload) {
+        return json(res, 404, { error: 'no webhook delivered yet' });
+      }
+      const payload = lastWebhookPayload;
+      return json(res, 200, { status: await deliver(payload), event_id: JSON.parse(payload).id });
+    }
 
     if (parts[0] === 'v1') {
       if (!checkAuth(req, res)) return;
@@ -178,7 +199,14 @@ const server = createServer(async (req, res) => {
             return stripeError(res, 400, `Session is ${session.status}`, 'checkout_session_not_open');
           }
           session.status = 'expired';
-          return json(res, 200, publicSession(session));
+          json(res, 200, publicSession(session));
+          // Like Stripe: the event arrives after the API call returned (never while it waits).
+          setTimeout(() => {
+            sendWebhook('checkout.session.expired', session)
+              .then((d) => console.log(`[stripe-mock] ${session.id} expired → webhook ${d.event.id} HTTP ${d.status}`))
+              .catch((err) => console.error('[stripe-mock] expired webhook failed', err));
+          }, 50);
+          return;
         }
       }
       if (req.method === 'POST' && url.pathname === '/v1/refunds') {

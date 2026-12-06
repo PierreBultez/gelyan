@@ -1,9 +1,21 @@
 import AxeBuilder from '@axe-core/playwright';
 import { type APIRequestContext, type Locator, type Page, expect, request } from '@playwright/test';
 
+/**
+ * The E2E stack runs `scripts/dev.sh --fresh`, which DROPS its database: only a disposable `*_e2e`
+ * database is accepted, so `E2E_DB=gelyan_dev` can never wipe the development data.
+ */
+export function e2eDatabaseName(raw: string | undefined): string {
+  const db = raw?.trim() || 'gelyan_e2e';
+  if (!/^[a-z][a-z0-9_]*_e2e$/.test(db)) {
+    throw new Error(`E2E_DB must name a disposable database ending in "_e2e" (got "${db}").`);
+  }
+  return db;
+}
+
 /** Dedicated ports / database: never collide with `npm run dev` (8090 / 4200 / 7700 / 12111). */
 export const E2E = {
-  db: process.env['E2E_DB'] ?? 'gelyan_e2e',
+  db: e2eDatabaseName(process.env['E2E_DB']),
   apiPort: 8190,
   storePort: 4300,
   searchPort: 7790,
