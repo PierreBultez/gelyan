@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO async_jobs (queue, job_type, payload, max_attempts) VALUES ('default', $1, $2, 3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "aa9045851c343edca4e1648772704f0ae0894601357ac953f74dc5f092ded35f"
+}

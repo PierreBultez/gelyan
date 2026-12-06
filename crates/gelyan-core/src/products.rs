@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use gelyan_ext::MediaStorage;
-use gelyan_types::{GelyanError, Money, round_currency};
+use gelyan_types::{DEFAULT_DISPLAY_LOCALE, GelyanError, Money, round_currency};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Transaction};
@@ -31,13 +31,16 @@ pub const ALLOWED_PRODUCT_STATUSES: &[&str] = &["draft", "active", "archived"];
 pub const ALLOWED_PRODUCT_VISIBILITIES: &[&str] =
     &["catalog_search", "catalog", "search", "not_visible"];
 
-/// Tax class option exposed for Admin product dropdowns.
+/// Tax class option exposed for Admin product dropdowns and EN 16931 tax rule management.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaxClassView {
     pub id: Uuid,
     pub code: String,
     pub name: String,
     pub class_type: String,
+    pub vat_category_code: Option<String>,
+    pub exemption_mention: Option<String>,
+    pub exemption_reason_code: Option<String>,
 }
 
 /// Channel assignment on a product.
@@ -241,7 +244,7 @@ pub async fn list_tax_classes(
 ) -> Result<Vec<TaxClassView>, GelyanError> {
     let rows = sqlx::query!(
         r#"
-        SELECT id, code, name, class_type
+        SELECT id, code, name, class_type, vat_category_code, exemption_mention, exemption_reason_code
         FROM tax_classes
         WHERE ($1::text IS NULL OR class_type = $1)
         ORDER BY class_type ASC, code ASC
@@ -259,6 +262,9 @@ pub async fn list_tax_classes(
             code: r.code,
             name: r.name,
             class_type: r.class_type,
+            vat_category_code: r.vat_category_code.map(|s| s.trim().to_owned()),
+            exemption_mention: r.exemption_mention,
+            exemption_reason_code: r.exemption_reason_code,
         })
         .collect())
 }
@@ -402,7 +408,10 @@ pub async fn list_admin_products(
                     let cur = parse_currency(cur_str)?;
                     let money = Money::rounded(amt, cur, minor as u32);
                     (
-                        Some(money.display_with_minor_units(minor as u32)),
+                        Some(money.display_for_locale_with_minor_units(
+                            DEFAULT_DISPLAY_LOCALE,
+                            minor as u32,
+                        )),
                         Some(cur.as_str().to_owned()),
                     )
                 }

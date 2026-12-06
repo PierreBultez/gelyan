@@ -336,7 +336,7 @@ RETURNING id;
   - `publishable_key: Text`
   - `secret_key: Secret` (`AES-256-GCM` encrypted in `config_values`)
   - `webhook_secret: Secret` (`AES-256-GCM` encrypted in `config_values`)
-  - `session_expiry_minutes: Integer` (default **`35`**, **strictly validated `>= 31` and `<= 1440`**)
+  - `session_expiry_minutes: Integer` (default **`35`**, **strictly validated `>= 31` and `<= 420`** so that `session_expiry_minutes + order_expiry_buffer_minutes` always fits the `max_reservation_minutes <= 480` cap; every session `expires_at` is additionally clamped to Stripe's 24 h maximum)
   - `order_expiry_buffer_minutes: Integer` (default **`5`**, validated `>= 3` and `<= 60`)
 - **Demo Mode Startup Guard**: When `GELYAN_DEMO_MODE=true`, the server MUST refuse to start (or refuse to activate Stripe) if `secret_key` or `publishable_key` starts with `sk_live_` / `pk_live_`.
 

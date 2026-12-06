@@ -210,12 +210,21 @@ fn storefront_routes(state: &AppState) -> Router<AppState> {
             "/cart/destination",
             patch(storefront::patch_cart_destination),
         )
+        .route(
+            "/cart/shipping-rates",
+            get(storefront::get_cart_shipping_rates),
+        )
+        .route("/cart/shipping", patch(storefront::patch_cart_shipping))
         .route("/cart/items", post(storefront::post_cart_item))
         .route(
             "/cart/items/{item_id}",
             patch(storefront::patch_cart_item).delete(storefront::delete_cart_item),
         )
         .route("/checkout/place-order", post(storefront::post_place_order))
+        .route(
+            "/orders/{id}/payment-attempts",
+            post(storefront::post_order_payment_attempt),
+        )
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             security::rate_limit_api,
@@ -247,6 +256,35 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
             post(admin::post_confirm_bank_transfer),
         )
         .route("/orders/{id}/cancel", post(admin::post_cancel_order))
+        .route("/orders/{id}/hold", post(admin::post_hold_order))
+        .route("/orders/{id}/unhold", post(admin::post_unhold_order))
+        .route(
+            "/orders/{id}/transition",
+            post(admin::post_transition_order),
+        )
+        .route("/orders/{id}/comments", post(admin::post_order_comment))
+        .route(
+            "/orders/{id}/late-wire-refund",
+            post(admin::post_late_wire_refund),
+        )
+        .route(
+            "/payment-refunds/{id}/mark-succeeded",
+            post(admin::post_mark_payment_refund_succeeded),
+        )
+        // Sprint 4 — EN 16931 Tax Rules, EU OSS Tracker & Art. 293 B
+        .route(
+            "/tax-rules",
+            get(admin::get_tax_rules).post(admin::post_tax_rule),
+        )
+        .route(
+            "/tax-rules/{id}",
+            patch(admin::patch_tax_rule).delete(admin::delete_tax_rule_handler),
+        )
+        .route("/tax/oss-status", get(admin::get_oss_status))
+        .route(
+            "/legal-entities/{id}/tax-regime",
+            patch(admin::patch_legal_entity_tax_regime),
+        )
         // Sprint 3 — Hybrid Catalog, Pricing/Omnibus, Categories (`ltree`) & Media
         .route("/tax-classes", get(admin_catalog::list_tax_classes_handler))
         .route(

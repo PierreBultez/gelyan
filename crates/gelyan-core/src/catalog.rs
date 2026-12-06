@@ -11,7 +11,8 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::pricing::{
-    OmnibusReferenceView, UnitPriceDisplay, compute_omnibus_reference, compute_unit_price,
+    OmnibusReferenceView, UnitPriceDisplay, compute_omnibus_reference_for_locale,
+    compute_unit_price_for_locale,
 };
 use crate::products::{ProductMediaView, list_product_media_rows};
 
@@ -442,7 +443,7 @@ pub async fn get_storefront_bootstrap(
         );
         let rounded_price = round_currency(effective_price, minor_units);
         let money = Money::new(rounded_price, currency);
-        let price_display = money.display_with_minor_units(minor_units);
+        let price_display = money.display_for_locale_with_minor_units(&store.locale, minor_units);
         let in_stock = match (
             row.manage_stock,
             row.allow_backorder,
@@ -454,7 +455,15 @@ pub async fn get_storefront_bootstrap(
             _ => false,
         };
         let omnibus = if row.promo_price.is_some() {
-            compute_omnibus_reference(pool, row.id, store.channel_id, currency, eval_ts).await?
+            compute_omnibus_reference_for_locale(
+                pool,
+                row.id,
+                store.channel_id,
+                currency,
+                eval_ts,
+                &store.locale,
+            )
+            .await?
         } else {
             None
         };
@@ -678,16 +687,24 @@ pub async fn resolve_storefront_path(
     );
     let rounded_price = round_currency(effective_price, minor_units);
     let money = Money::new(rounded_price, currency);
-    let price_display = money.display_with_minor_units(minor_units);
+    let price_display = money.display_for_locale_with_minor_units(&store.locale, minor_units);
 
     let eval_ts = OffsetDateTime::now_utc();
-    let omnibus =
-        compute_omnibus_reference(pool, row.id, store.channel_id, currency, eval_ts).await?;
-    let unit_price = compute_unit_price(
+    let omnibus = compute_omnibus_reference_for_locale(
+        pool,
+        row.id,
+        store.channel_id,
+        currency,
+        eval_ts,
+        &store.locale,
+    )
+    .await?;
+    let unit_price = compute_unit_price_for_locale(
         money,
         minor_units,
         row.unit_measure.as_deref(),
         row.unit_quantity,
+        &store.locale,
     );
     let media = list_product_media_rows(pool, row.id).await?;
 
@@ -728,12 +745,14 @@ pub async fn resolve_storefront_path(
         let unit_money = Money::new(round_currency(unit, minor_units), currency);
         StorefrontTierPrice {
             min_qty: min_qty.to_string(),
-            unit_price_display: unit_money.display_with_minor_units(minor_units),
-            unit_measure_price_display: compute_unit_price(
+            unit_price_display: unit_money
+                .display_for_locale_with_minor_units(&store.locale, minor_units),
+            unit_measure_price_display: compute_unit_price_for_locale(
                 unit_money,
                 minor_units,
                 row.unit_measure.as_deref(),
                 row.unit_quantity,
+                &store.locale,
             )
             .map(|u| u.unit_price_display),
             unit_price: unit_money,
@@ -911,7 +930,7 @@ async fn resolve_storefront_category(
         );
         let rounded_price = round_currency(effective_price, minor_units);
         let money = Money::new(rounded_price, currency);
-        let price_display = money.display_with_minor_units(minor_units);
+        let price_display = money.display_for_locale_with_minor_units(&store.locale, minor_units);
         let in_stock = match (
             row.manage_stock,
             row.allow_backorder,
@@ -923,7 +942,15 @@ async fn resolve_storefront_category(
             _ => false,
         };
         let omnibus = if row.promo_price.is_some() {
-            compute_omnibus_reference(pool, row.id, store.channel_id, currency, eval_ts).await?
+            compute_omnibus_reference_for_locale(
+                pool,
+                row.id,
+                store.channel_id,
+                currency,
+                eval_ts,
+                &store.locale,
+            )
+            .await?
         } else {
             None
         };

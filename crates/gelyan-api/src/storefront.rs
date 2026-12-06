@@ -12,9 +12,11 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gelyan_core::{
-    PlaceOrderInput, add_cart_item_with_hooks, get_guest_cart_with_hooks, get_storefront_bootstrap,
-    place_order_with_hooks, remove_cart_item_with_hooks, resolve_storefront_path,
-    search_storefront_products, update_cart_destination_with_hooks, update_cart_item_with_hooks,
+    CreatePaymentAttemptInput, PlaceOrderInput, add_cart_item_with_services,
+    create_order_payment_attempt, get_guest_cart_with_services, get_storefront_bootstrap,
+    place_order_with_services, quote_cart_shipping_rates, remove_cart_item_with_services,
+    resolve_storefront_path, search_storefront_products, select_cart_shipping_method,
+    update_cart_destination_with_services, update_cart_item_with_services,
 };
 use gelyan_ext::{NoopSearchEngine, SearchEngine};
 use gelyan_types::{GelyanError, ProblemDetails};
@@ -25,9 +27,10 @@ use uuid::Uuid;
 
 use crate::catalog_dto::StorefrontSearchResponseDto;
 use crate::dto::{
-    AddCartItemRequestDto, CartResponseDto, PlaceOrderRequestDto, PlaceOrderResponseDto,
-    ResolveRouteResponseDto, StorefrontBootstrapDto, UpdateCartDestinationRequestDto,
-    UpdateCartItemRequestDto,
+    AddCartItemRequestDto, CartResponseDto, CartShippingRatesResponseDto,
+    CreatePaymentAttemptRequestDto, PaymentAttemptResponseDto, PlaceOrderRequestDto,
+    PlaceOrderResponseDto, ResolveRouteResponseDto, SelectCartShippingRequestDto,
+    StorefrontBootstrapDto, UpdateCartDestinationRequestDto, UpdateCartItemRequestDto,
 };
 use crate::{ApiError, AppState};
 
@@ -220,10 +223,12 @@ pub async fn get_cart(
     Query(query): Query<StoreQuery>,
 ) -> Result<Json<CartResponseDto>, ApiError> {
     let token = extract_cart_token(&headers);
-    let cart = get_guest_cart_with_hooks(
+    let carriers = state.registry.shipping_carriers_vec();
+    let cart = get_guest_cart_with_services(
         &state.db,
         token,
         query.store.as_deref(),
+        &carriers,
         state.registry.cart_hooks(),
     )
     .await
@@ -251,16 +256,77 @@ pub async fn patch_cart_destination(
     Json(body): Json<UpdateCartDestinationRequestDto>,
 ) -> Result<Json<CartResponseDto>, ApiError> {
     let token = extract_cart_token(&headers);
-    let cart = update_cart_destination_with_hooks(
+    let carriers = state.registry.shipping_carriers_vec();
+    let cart = update_cart_destination_with_services(
         &state.db,
         token,
         body.store_code.as_deref(),
         &body.country_code,
         body.postcode.as_deref(),
+        &carriers,
         state.registry.cart_hooks(),
     )
     .await
     .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/cart/destination"))?;
+    Ok(Json(cart.into()))
+}
+
+/// Quote eligible shipping rates for the active guest cart across all registered shipping carriers.
+#[utoipa::path(
+    get,
+    path = "/api/store/v1/cart/shipping-rates",
+    operation_id = "getCartShippingRates",
+    tag = "storefront",
+    responses(
+        (status = 200, description = "Available shipping rate options for the current cart", body = CartShippingRatesResponseDto),
+        (status = 404, description = "Cart not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Cart expired", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn get_cart_shipping_rates(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<CartShippingRatesResponseDto>, ApiError> {
+    let token = require_cart_token(&headers)?;
+    let carriers = state.registry.shipping_carriers_vec();
+    let rates = quote_cart_shipping_rates(&state.db, token, &carriers)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/cart/shipping-rates"))?;
+    Ok(Json(CartShippingRatesResponseDto {
+        rates: rates.into_iter().map(Into::into).collect(),
+    }))
+}
+
+/// Select a shipping carrier and method on the guest cart and return full recalculated totals (incl. shipping VAT).
+#[utoipa::path(
+    patch,
+    path = "/api/store/v1/cart/shipping",
+    operation_id = "selectCartShipping",
+    tag = "storefront",
+    request_body = SelectCartShippingRequestDto,
+    responses(
+        (status = 200, description = "Updated recalculated guest cart with selected shipping method", body = CartResponseDto),
+        (status = 404, description = "Cart not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Selected shipping method is not eligible", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn patch_cart_shipping(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<SelectCartShippingRequestDto>,
+) -> Result<Json<CartResponseDto>, ApiError> {
+    let token = require_cart_token(&headers)?;
+    let carriers = state.registry.shipping_carriers_vec();
+    let cart = select_cart_shipping_method(
+        &state.db,
+        token,
+        &body.carrier_code,
+        &body.method_code,
+        &carriers,
+        state.registry.cart_hooks(),
+    )
+    .await
+    .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/cart/shipping"))?;
     Ok(Json(cart.into()))
 }
 
@@ -288,13 +354,15 @@ pub async fn post_cart_item(
         .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
     let token = extract_cart_token(&headers);
 
-    let cart = add_cart_item_with_hooks(
+    let carriers = state.registry.shipping_carriers_vec();
+    let cart = add_cart_item_with_services(
         &state.db,
         token,
         body.store_code.as_deref(),
         body.product_id,
         qty,
         custom_options,
+        &carriers,
         state.registry.cart_hooks(),
     )
     .await
@@ -328,12 +396,19 @@ pub async fn patch_cart_item(
     let token = require_cart_token(&headers)?;
     let qty = parse_qty(&body.qty)?;
 
-    let cart =
-        update_cart_item_with_hooks(&state.db, token, item_id, qty, state.registry.cart_hooks())
-            .await
-            .map_err(|err| {
-                ApiError::from(err).with_instance(format!("/api/store/v1/cart/items/{item_id}"))
-            })?;
+    let carriers = state.registry.shipping_carriers_vec();
+    let cart = update_cart_item_with_services(
+        &state.db,
+        token,
+        item_id,
+        qty,
+        &carriers,
+        state.registry.cart_hooks(),
+    )
+    .await
+    .map_err(|err| {
+        ApiError::from(err).with_instance(format!("/api/store/v1/cart/items/{item_id}"))
+    })?;
 
     Ok(Json(cart.into()))
 }
@@ -359,11 +434,18 @@ pub async fn delete_cart_item(
 ) -> Result<Json<CartResponseDto>, ApiError> {
     let token = require_cart_token(&headers)?;
 
-    let cart = remove_cart_item_with_hooks(&state.db, token, item_id, state.registry.cart_hooks())
-        .await
-        .map_err(|err| {
-            ApiError::from(err).with_instance(format!("/api/store/v1/cart/items/{item_id}"))
-        })?;
+    let carriers = state.registry.shipping_carriers_vec();
+    let cart = remove_cart_item_with_services(
+        &state.db,
+        token,
+        item_id,
+        &carriers,
+        state.registry.cart_hooks(),
+    )
+    .await
+    .map_err(|err| {
+        ApiError::from(err).with_instance(format!("/api/store/v1/cart/items/{item_id}"))
+    })?;
 
     Ok(Json(cart.into()))
 }
@@ -423,14 +505,104 @@ pub async fn post_place_order(
         expected_grand_total: body.expected_grand_total,
     };
 
-    let output = place_order_with_hooks(
+    let explicit_shipping = match (
+        body.shipping_carrier_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        body.shipping_method_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        (Some(c), Some(m)) => Some((c, m)),
+        (None, None) => None,
+        _ => {
+            let mut fields = BTreeMap::new();
+            fields.insert(
+                "shipping_method_code".to_owned(),
+                vec![
+                    "shipping_carrier_code and shipping_method_code must be provided together"
+                        .to_owned(),
+                ],
+            );
+            return Err(ApiError::from(GelyanError::Validation {
+                code: "validation_failed".to_owned(),
+                message: "checkout payload validation failed".to_owned(),
+                fields,
+            })
+            .with_instance("/api/store/v1/checkout/place-order"));
+        }
+    };
+
+    let carriers = state.registry.shipping_carriers_vec();
+    let output = place_order_with_services(
         &state.db,
         &input,
         payment_provider.as_ref(),
+        &carriers,
+        explicit_shipping,
         state.registry.checkout_hooks(),
     )
     .await
     .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/checkout/place-order"))?;
+
+    Ok((StatusCode::CREATED, Json(output.into())))
+}
+
+/// Create a serialized retry payment attempt on a pending/failed order (`checkout-and-payment-state-machine.md §6.3`).
+#[utoipa::path(
+    post,
+    path = "/api/store/v1/orders/{id}/payment-attempts",
+    operation_id = "createOrderPaymentAttempt",
+    tag = "storefront",
+    params(
+        ("id" = Uuid, Path, description = "Pending order identifier")
+    ),
+    request_body = CreatePaymentAttemptRequestDto,
+    responses(
+        (status = 201, description = "Hosted payment attempt created (prior open session expired first)", body = PaymentAttemptResponseDto),
+        (status = 403, description = "Invalid tracking token", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Order not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Payment attempt already in progress, order already paid, expired, or reservation window exhausted", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Validation error", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn post_order_payment_attempt(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    Json(body): Json<CreatePaymentAttemptRequestDto>,
+) -> Result<(StatusCode, Json<PaymentAttemptResponseDto>), ApiError> {
+    let instance = format!("/api/store/v1/orders/{order_id}/payment-attempts");
+    let provider_code = body.payment_provider_code.trim().to_owned();
+    let payment_provider = state
+        .registry
+        .payment_provider(&provider_code)
+        .ok_or_else(|| {
+            let mut fields = BTreeMap::new();
+            fields.insert(
+                "payment_provider_code".to_owned(),
+                vec![format!("unsupported payment provider '{provider_code}'")],
+            );
+            ApiError::from(GelyanError::Validation {
+                code: "validation_failed".to_owned(),
+                message: "payment retry payload validation failed".to_owned(),
+                fields,
+            })
+            .with_instance(instance.clone())
+        })?;
+
+    let input = CreatePaymentAttemptInput {
+        order_id,
+        tracking_token: body.tracking_token,
+        payment_provider_code: provider_code,
+        success_url: body.success_url,
+        cancel_url: body.cancel_url,
+    };
+
+    let output = create_order_payment_attempt(&state.db, &input, payment_provider.as_ref())
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(instance))?;
 
     Ok((StatusCode::CREATED, Json(output.into())))
 }

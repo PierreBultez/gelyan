@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE order_payments\n            SET provider_transaction_id = COALESCE($2, provider_transaction_id),\n                metadata = metadata || $3,\n                updated_at = now()\n            WHERE id = $1\n              AND status = 'pending'\n            RETURNING id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "order_payments",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5acd122a3da88a901aaefda247af37fbac64f89b051edf1e0674a551e44d737f"
+}

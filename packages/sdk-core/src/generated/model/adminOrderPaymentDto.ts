@@ -12,6 +12,7 @@ import type { OrderPaymentStatus } from './orderPaymentStatus';
 export interface AdminOrderPaymentDto {
   amount_authorized: Money;
   amount_captured: Money;
+  amount_captured_display: string;
   amount_refunded: Money;
   attempt_number: number;
   created_at: string;

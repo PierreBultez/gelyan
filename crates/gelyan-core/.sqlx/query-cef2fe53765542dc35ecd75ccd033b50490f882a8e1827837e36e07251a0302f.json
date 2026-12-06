@@ -1,0 +1,114 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            tr.country_code,\n            tr.region_code,\n            tr.postcode_pattern,\n            tr.rate,\n            tr.name,\n            tr.priority,\n            lower(tr.valid_period) AS \"valid_from!\",\n            CASE WHEN upper_inf(tr.valid_period) THEN NULL ELSE upper(tr.valid_period) END AS \"valid_to?\",\n            ptc.vat_category_code\n        FROM tax_rules tr\n        JOIN tax_classes ptc ON ptc.id = tr.product_tax_class_id\n        WHERE tr.id = $1\n        FOR UPDATE OF tr\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "country_code",
+        "type_info": "Bpchar",
+        "origin": {
+          "Table": {
+            "table": "tax_rules",
+            "name": "country_code"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "region_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tax_rules",
+            "name": "region_code"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "postcode_pattern",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tax_rules",
+            "name": "postcode_pattern"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "rate",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "tax_rules",
+            "name": "rate"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tax_rules",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "priority",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "tax_rules",
+            "name": "priority"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "valid_from!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "valid_to?",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "vat_category_code",
+        "type_info": "Bpchar",
+        "origin": {
+          "Table": {
+            "table": "tax_classes",
+            "name": "vat_category_code"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      true
+    ]
+  },
+  "hash": "cef2fe53765542dc35ecd75ccd033b50490f882a8e1827837e36e07251a0302f"
+}

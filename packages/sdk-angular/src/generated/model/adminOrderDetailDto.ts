@@ -12,6 +12,7 @@ import type { AdminOrderDetailDtoShippingAddressSnapshot } from './adminOrderDet
 import type { AdminOrderItemDto } from './adminOrderItemDto';
 import type { AdminOrderPaymentDto } from './adminOrderPaymentDto';
 import type { AdminOrderStatusHistoryDto } from './adminOrderStatusHistoryDto';
+import type { AdminPaymentRefundDto } from './adminPaymentRefundDto';
 import type { CurrencyCode } from './currencyCode';
 import type { FulfillmentStatus } from './fulfillmentStatus';
 import type { Money } from './money';
@@ -34,12 +35,14 @@ export interface AdminOrderDetailDto {
   customer_first_name: string;
   customer_last_name: string;
   discount_amount: Money;
+  discount_amount_display: string;
   /** @nullable */
   expires_at?: string | null;
   extension_data?: AdminOrderDetailDtoExtensionData;
   fulfillment_status: FulfillmentStatus;
   grand_total: Money;
   grand_total_display: string;
+  has_payment_anomaly: boolean;
   history: AdminOrderStatusHistoryDto[];
   id: string;
   is_guest_order: boolean;
@@ -48,18 +51,32 @@ export interface AdminOrderDetailDto {
   order_status: OrderStatus;
   payment_status: PaymentStatus;
   payments: AdminOrderPaymentDto[];
+  refunds: AdminPaymentRefundDto[];
   retention_until: string;
   /** @nullable */
   shipping_address_snapshot?: AdminOrderDetailDtoShippingAddressSnapshot;
+  /** @nullable */
+  shipping_carrier_code?: string | null;
+  /** @nullable */
+  shipping_description?: string | null;
   shipping_excl_tax: Money;
+  shipping_excl_tax_display: string;
   shipping_incl_tax: Money;
+  shipping_incl_tax_display: string;
+  /** @nullable */
+  shipping_method_code?: string | null;
   subtotal_excl_tax: Money;
+  subtotal_excl_tax_display: string;
   subtotal_incl_tax: Money;
+  subtotal_incl_tax_display: string;
   tax_amount: Money;
+  tax_amount_display: string;
   tax_breakdown_snapshot: TaxBreakdownEntryDto[];
   terms_accepted_at: string;
   terms_version: string;
   total_paid: Money;
+  total_paid_display: string;
   total_refunded: Money;
+  total_refunded_display: string;
   updated_at: string;
 }

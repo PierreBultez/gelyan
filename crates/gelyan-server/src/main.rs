@@ -7,11 +7,22 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gelyan_api::{AppState, AppStateConfig, DEFAULT_TRUSTED_PROXIES, TrustedProxies};
-use gelyan_core::{AsyncWorker, ConfigService, LocalMediaStorage, MasterKey, WorkerConfig};
+use gelyan_api::{
+    ApiModuleExtension, AppState, AppStateConfig, DEFAULT_TRUSTED_PROXIES, TrustedProxies,
+};
+use gelyan_core::{
+    AsyncWorker, ConfigService, JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY,
+    JOB_TYPE_STRIPE_EXECUTE_REFUND, JOB_TYPE_STRIPE_EXPIRE_SESSION, LocalMediaStorage, MasterKey,
+    WorkerConfig,
+};
 use gelyan_ext::{GelyanBuilder, GelyanModule};
 use gelyan_payment_bank_transfer::{BankTransferConfig, BankTransferProvider};
+use gelyan_payment_stripe::{
+    AdminPaymentAnomalyAlertHandler, StripeConfig, StripeExecuteRefundHandler,
+    StripeExpireSessionHandler, StripePaymentProvider, StripeWebhookExtension,
+};
 use gelyan_search_meilisearch::{MeilisearchConfig, MeilisearchEngine};
+use gelyan_shipping_standard::StandardShippingCarrier;
 use gelyan_types::GelyanError;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
@@ -130,6 +141,67 @@ where
     BankTransferProvider::new(cfg)
 }
 
+fn build_stripe_provider<F>(
+    demo_mode: bool,
+    get_env: F,
+) -> Result<StripePaymentProvider, GelyanError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let mut cfg = StripeConfig::disabled(demo_mode);
+
+    if let Some(v) = get_env("STRIPE_PUBLISHABLE_KEY")
+        && !v.trim().is_empty()
+    {
+        cfg.publishable_key = v.trim().to_owned();
+    }
+    if let Some(v) = get_env("STRIPE_SECRET_KEY")
+        && !v.trim().is_empty()
+    {
+        cfg.secret_key = v.trim().to_owned();
+    }
+    if let Some(v) = get_env("STRIPE_WEBHOOK_SECRET")
+        && !v.trim().is_empty()
+    {
+        cfg.webhook_secret = v.trim().to_owned();
+    }
+    if let Some(v) = get_env("STRIPE_API_BASE_URL")
+        && !v.trim().is_empty()
+    {
+        cfg.api_base_url = v.trim().to_owned();
+    }
+    if let Some(v) = get_env("STRIPE_SESSION_EXPIRY_MINUTES")
+        && let Ok(mins) = v.trim().parse::<i64>()
+    {
+        cfg.session_expiry_minutes = mins;
+    }
+    if let Some(v) = get_env("STRIPE_ORDER_EXPIRY_BUFFER_MINUTES")
+        && let Ok(mins) = v.trim().parse::<i64>()
+    {
+        cfg.order_expiry_buffer_minutes = mins;
+    }
+    if let Some(v) = get_env("STRIPE_MAX_RESERVATION_MINUTES")
+        && let Ok(mins) = v.trim().parse::<i64>()
+    {
+        cfg.max_reservation_minutes = mins;
+    }
+
+    match get_env("STRIPE_ENABLED")
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => {
+            cfg.enabled = matches!(raw.to_ascii_lowercase().as_str(), "1" | "true" | "yes");
+        }
+        None => {
+            cfg.enabled = !cfg.secret_key.is_empty() && !cfg.webhook_secret.is_empty();
+        }
+    }
+
+    StripePaymentProvider::new(cfg)
+}
+
 fn resolve_admin_static_dir<F>(get_env: F) -> Option<PathBuf>
 where
     F: Fn(&str) -> Option<String>,
@@ -175,6 +247,7 @@ async fn serve() -> Result<(), GelyanError> {
 
     let master_key = load_master_key(demo_mode, |k| std::env::var(k).ok())?;
     let bank_transfer_base = build_bank_transfer_provider(demo_mode, |k| std::env::var(k).ok())?;
+    let stripe_base = build_stripe_provider(demo_mode, |k| std::env::var(k).ok())?;
     if demo_mode && std::env::var("GELYAN_BANK_TRANSFER_IBAN").is_err() {
         tracing::warn!(
             "GELYAN_DEMO_MODE=true without explicit bank transfer env vars: using synthetic demo IBAN/BIC"
@@ -192,14 +265,27 @@ async fn serve() -> Result<(), GelyanError> {
 
     let pool = gelyan_core::connect_pool(&database_url, 16).await?;
 
-    // Collect validated ConfigSectionSchemas from registered modules to wire ConfigService first.
-    let mut schemas = Vec::new();
-    schemas.extend(bank_transfer_base.config_sections());
-    schemas.extend(meilisearch.config_sections());
-    let config_service = Arc::new(ConfigService::new(pool.clone(), master_key, schemas)?);
+    let shipping_standard_base = StandardShippingCarrier::with_defaults();
 
-    // Wire Bank Transfer provider to the live multi-scope ConfigService.
+    // Collect validated ConfigSectionSchemas from core and registered modules to wire ConfigService first.
+    let mut schemas = gelyan_core::core_config_sections();
+    schemas.extend(bank_transfer_base.config_sections());
+    schemas.extend(stripe_base.config_sections());
+    schemas.extend(shipping_standard_base.config_sections());
+    schemas.extend(meilisearch.config_sections());
+    let config_service = Arc::new(
+        ConfigService::new(pool.clone(), master_key, schemas)?.with_validators(vec![
+            Arc::new(bank_transfer_base.clone()),
+            Arc::new(stripe_base.clone()),
+            Arc::new(shipping_standard_base.clone()),
+        ]),
+    );
+
+    // Wire providers to the live multi-scope ConfigService.
     let bank_transfer = Arc::new(bank_transfer_base.with_config_resolver(config_service.clone()));
+    let stripe = Arc::new(stripe_base.with_config_resolver(config_service.clone()));
+    let shipping_standard =
+        Arc::new(shipping_standard_base.with_config_resolver(config_service.clone()));
 
     let media_dir = std::env::var("GELYAN_MEDIA_DIR")
         .ok()
@@ -212,6 +298,10 @@ async fn serve() -> Result<(), GelyanError> {
         GelyanBuilder::new()
             .register_module(bank_transfer.clone())
             .register_payment_provider(bank_transfer)
+            .register_module(stripe.clone())
+            .register_payment_provider(stripe.clone())
+            .register_module(shipping_standard.clone())
+            .register_shipping_carrier(shipping_standard)
             .register_module(meilisearch.clone())
             .with_search_engine(meilisearch)
             .with_media_storage(media_storage)
@@ -230,8 +320,10 @@ async fn serve() -> Result<(), GelyanError> {
         },
     );
 
+    let stripe_webhook_ext = StripeWebhookExtension::new(stripe.clone());
+    let extensions: [&dyn ApiModuleExtension; 1] = [&stripe_webhook_ext];
     let admin_static_dir = resolve_admin_static_dir(|k| std::env::var(k).ok());
-    let app = gelyan_api::build_app_router(state, &[], admin_static_dir.clone());
+    let app = gelyan_api::build_app_router(state, &extensions, admin_static_dir.clone());
 
     let listener = TcpListener::bind(bind_addr)
         .await
@@ -288,7 +380,22 @@ async fn serve() -> Result<(), GelyanError> {
             expiry_sweep_interval: Duration::from_secs(expiry_sweep_secs),
             ..WorkerConfig::default()
         };
-        let worker = AsyncWorker::new(pool, worker_cfg, &registry);
+        let worker = AsyncWorker::new(pool.clone(), worker_cfg, &registry)
+            .with_handler(
+                JOB_TYPE_STRIPE_EXECUTE_REFUND,
+                Arc::new(StripeExecuteRefundHandler::new(
+                    pool.clone(),
+                    stripe.clone(),
+                )),
+            )
+            .with_handler(
+                JOB_TYPE_STRIPE_EXPIRE_SESSION,
+                Arc::new(StripeExpireSessionHandler::new(pool, stripe)),
+            )
+            .with_handler(
+                JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY,
+                Arc::new(AdminPaymentAnomalyAlertHandler),
+            );
         let worker_task = worker.run(shutdown_rx);
         tokio::try_join!(http_srv, worker_task)?;
     } else {
@@ -368,5 +475,27 @@ mod tests {
 
         // Demo mode falls back to ephemeral key cleanly
         assert!(load_master_key(true, |_| None).is_ok());
+    }
+
+    #[test]
+    fn demo_mode_refuses_live_stripe_keys_at_startup() {
+        let err = build_stripe_provider(true, |key| match key {
+            "STRIPE_ENABLED" => Some("true".to_owned()),
+            "STRIPE_SECRET_KEY" => Some("sk_live_not_allowed".to_owned()),
+            "STRIPE_WEBHOOK_SECRET" => Some("whsec_test_123".to_owned()),
+            _ => None,
+        })
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            GelyanError::Validation { code, .. } if code == "stripe_live_key_in_demo_mode"
+        ));
+    }
+
+    #[test]
+    fn stripe_defaults_disabled_when_env_unset() {
+        let provider = build_stripe_provider(false, |_| None)
+            .expect("unset Stripe env vars should cleanly stay disabled");
+        assert!(!provider.config().enabled);
     }
 }

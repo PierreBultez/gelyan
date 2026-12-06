@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO order_status_history (\n            order_id, order_status, payment_status, fulfillment_status,\n            comment, created_by_admin_id\n        )\n        VALUES ($1, 'on_hold', $2, $3, $4, $5)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "22dd7c4864711688f67c6c81038fb7990796bf3d34b9607f7014dd5422dd2051"
+}

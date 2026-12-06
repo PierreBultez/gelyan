@@ -69,7 +69,7 @@ import { bindStorefrontRouteStatus } from '../core/storefront-route';
                   <div>
                     <div class="flex items-baseline gap-2">
                       <p class="text-lg font-bold text-stone-950">
-                        {{ product.price_display }} {{ product.price.currency }}
+                        {{ product.price_display }}
                       </p>
                       @if (
                         product.omnibus?.show_discount_badge &&
@@ -77,7 +77,6 @@ import { bindStorefrontRouteStatus } from '../core/storefront-route';
                       ) {
                         <span class="text-xs text-stone-500 line-through">
                           {{ product.omnibus?.reference_price_display }}
-                          {{ product.price.currency }}
                         </span>
                         @if (product.omnibus?.discount_percent) {
                           <span

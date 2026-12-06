@@ -57,6 +57,11 @@ export const routes: Routes = [
       import('./pages/attributes-page.component').then((m) => m.AttributesPageComponent),
   },
   {
+    path: 'taxes',
+    canActivate: [adminAuthGuard],
+    loadComponent: () => import('./pages/taxes-page.component').then((m) => m.TaxesPageComponent),
+  },
+  {
     path: 'settings',
     canActivate: [adminAuthGuard],
     loadComponent: () =>

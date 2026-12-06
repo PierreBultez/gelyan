@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT scope_type, scope_id, encrypted_value\n            FROM config_values\n            WHERE module_id = $1\n              AND path = $2\n              AND is_secret = TRUE\n              AND encrypted_value IS NOT NULL\n            ORDER BY CASE scope_type WHEN 'global' THEN 0 WHEN 'channel' THEN 1 ELSE 2 END, scope_id ASC\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "scope_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "config_values",
+            "name": "scope_type"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "scope_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "config_values",
+            "name": "scope_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "encrypted_value",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "config_values",
+            "name": "encrypted_value"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "c372b1a962cd4a25b2aac858ca396aefbf8ecf51293fdccf6afa6408a8c71c6a"
+}

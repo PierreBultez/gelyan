@@ -10,7 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use gelyan_types::{ConfigSectionSchema, GelyanError, Money, Scope};
+use gelyan_types::{ConfigSectionSchema, CurrencyCode, GelyanError, Money, Scope};
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -28,6 +29,19 @@ pub trait GelyanModule: Send + Sync {
     /// Declarative configuration sections automatically rendered in the Admin UI.
     fn config_sections(&self) -> Vec<ConfigSectionSchema> {
         Vec::new()
+    }
+
+    /// Optional cross-field / security validation hook invoked inside `ConfigService::update_values`
+    /// BEFORE committing changes to PostgreSQL.
+    ///
+    /// `merged_explicit` contains all effective explicit overrides (both non-secret JSON values
+    /// and decrypted `Secret` strings) for this module at `scope` after applying the pending batch.
+    fn validate_config(
+        &self,
+        _scope: Scope,
+        _merged_explicit: &BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), GelyanError> {
+        Ok(())
     }
 }
 
@@ -64,19 +78,76 @@ pub trait ConfigResolver: Send + Sync {
         module_id: &str,
         path: &str,
     ) -> Result<Option<String>, GelyanError>;
+
+    /// List and decrypt all configured `Secret` values for `(module_id, path)` across every scope
+    /// (Global, Channel, Store). Used by webhook endpoints to verify multi-channel signing secrets
+    /// before parsing untrusted webhook bodies (`C2`).
+    async fn list_secret_values_all_scopes(
+        &self,
+        _module_id: &str,
+        _path: &str,
+    ) -> Result<Vec<(Scope, String)>, GelyanError> {
+        Ok(Vec::new())
+    }
 }
 
 /// Context passed to a [`PaymentProvider`] during Phase 2 of `PlaceOrder`
-/// (always executed strictly outside any SQL transaction).
+/// or during a serialized retry attempt (always executed strictly outside any SQL transaction).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaymentInitiationContext {
     pub order_id: Uuid,
     pub order_number: String,
     pub channel_id: Uuid,
     pub store_id: Uuid,
+    /// Store BCP 47 locale (e.g. `fr-FR`) used for customer-facing display strings & PSP locale.
+    pub store_locale: String,
+    /// Customer email passed to hosted PSP checkout pages (e.g. Stripe `customer_email`).
+    #[serde(default)]
+    pub customer_email: String,
     pub attempt_number: i32,
     pub grand_total: Money,
     pub currency_minor_units: u32,
+    /// Drift-safe session expiration timestamp (Unix seconds UTC) pre-aligned by `gelyan-core`
+    /// (`session.expires_at >= now + 31 min` and `<= orders.expires_at - buffer`).
+    #[serde(default)]
+    pub session_expires_at_unix: Option<i64>,
+    /// Optional storefront return URL on payment success.
+    #[serde(default)]
+    pub success_url: Option<String>,
+    /// Optional storefront return URL on payment cancellation/abandonment.
+    #[serde(default)]
+    pub cancel_url: Option<String>,
+}
+
+/// Expiry alignment policy exposed by hosted-session payment providers (e.g. Stripe `§6.2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PaymentExpiryPolicy {
+    /// Hosted checkout session duration in minutes (`Some(35)` for Stripe, `None` for offline wire).
+    pub session_expiry_minutes: Option<i64>,
+    /// Safety buffer in minutes separating `session.expires_at` from `orders.expires_at` (Stripe default: `5`).
+    pub order_expiry_buffer_minutes: i64,
+    /// Maximum total reservation window in minutes from `orders.created_at` (Stripe default: `120`).
+    pub max_reservation_minutes: Option<i64>,
+}
+
+/// Result of attempting to explicitly expire a prior open PSP checkout session (`§6.3` Step B).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExpireSessionOutcome {
+    /// Session was expired cleanly (or was already expired/void).
+    Expired,
+    /// Session completed checkout with an asynchronous payment method (e.g. SEPA Direct Debit)
+    /// whose settlement is STILL in progress (`status == "complete"`, `payment_status == "unpaid"`).
+    /// Caller MUST NOT mark the order paid and MUST NOT create a duplicate session (`C1`).
+    Processing,
+    /// Session was ALREADY settled/paid at the PSP (`payment_status ∈ {"paid", "no_payment_required"}`)
+    /// — caller MUST abort retry and reconcile capture!
+    AlreadyPaid {
+        provider_transaction_id: String,
+        amount_minor: i64,
+        currency: String,
+        payment_intent_id: Option<String>,
+        charge_id: Option<String>,
+    },
 }
 
 /// Offline wire-transfer instructions displayed to the shopper after placing an order.
@@ -153,6 +224,25 @@ pub trait PaymentProvider: Send + Sync {
         Ok(self.order_expiration_seconds())
     }
 
+    /// Scope-aware expiry alignment policy for hosted checkout sessions (default: no hosted session).
+    async fn resolve_expiry_policy(
+        &self,
+        _channel_id: Uuid,
+        _store_id: Uuid,
+    ) -> Result<PaymentExpiryPolicy, GelyanError> {
+        Ok(PaymentExpiryPolicy::default())
+    }
+
+    /// Explicitly expire a prior open PSP session strictly outside any SQL transaction (`§6.3` Step B).
+    async fn expire_session(
+        &self,
+        _channel_id: Uuid,
+        _store_id: Uuid,
+        _provider_transaction_id: &str,
+    ) -> Result<ExpireSessionOutcome, GelyanError> {
+        Ok(ExpireSessionOutcome::Expired)
+    }
+
     /// Execute Phase 2 payment initiation outside any SQL transaction.
     ///
     /// Bank Transfer performs zero external HTTP calls and never marks an order paid;
@@ -175,6 +265,44 @@ pub struct PickupPoint {
     pub country_code: String,
 }
 
+/// Cart context passed to [`ShippingCarrier::quote_rates`] to compute shipping options.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShippingRateRequest {
+    pub channel_id: Uuid,
+    pub store_id: Uuid,
+    /// Active store BCP 47 locale (e.g. `"fr-FR"`, `"en-US"`) for localized shipping descriptions.
+    pub store_locale: String,
+    /// ISO 3166-1 alpha-2 destination country code (e.g. `"FR"`, `"DE"`, `"GP"`).
+    pub destination_country: String,
+    pub destination_postcode: Option<String>,
+    pub destination_is_eu_member: bool,
+    /// `true` ONLY when destination belongs to the EU VAT territory (excludes DOM & special zones).
+    pub destination_is_eu_vat_territory: bool,
+    pub currency: CurrencyCode,
+    pub currency_minor_units: u32,
+    pub subtotal_excl_tax: Decimal,
+    pub subtotal_incl_tax: Decimal,
+    /// Total cart weight in grams (sum of `weight_grams * qty`).
+    pub total_weight_grams: i64,
+    pub item_count: usize,
+    /// Whether the active channel prices are tax-inclusive (`channels.default_tax_included`).
+    pub channel_tax_included: bool,
+}
+
+/// Single selectable shipping method quote returned by a [`ShippingCarrier`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShippingRateQuote {
+    pub carrier_code: String,
+    pub method_code: String,
+    pub carrier_title: String,
+    pub method_title: String,
+    pub description: Option<String>,
+    pub amount: Money,
+    pub price_tax_included: bool,
+    pub estimated_days_min: Option<u16>,
+    pub estimated_days_max: Option<u16>,
+}
+
 /// Shipping carrier extension trait (implemented by `gelyan-shipping-*` crates).
 #[async_trait]
 pub trait ShippingCarrier: Send + Sync {
@@ -187,6 +315,23 @@ pub trait ShippingCarrier: Send + Sync {
     /// Whether this carrier supports out-of-home pick-up points / relays.
     fn supports_pickup_points(&self) -> bool {
         false
+    }
+
+    /// Scope-aware enablement check honoring live `config_values` overrides when wired.
+    async fn is_enabled_for_scope(
+        &self,
+        _channel_id: Uuid,
+        _store_id: Uuid,
+    ) -> Result<bool, GelyanError> {
+        Ok(true)
+    }
+
+    /// Compute selectable shipping rate quotes for a cart/checkout destination and weight.
+    async fn quote_rates(
+        &self,
+        _request: &ShippingRateRequest,
+    ) -> Result<Vec<ShippingRateQuote>, GelyanError> {
+        Ok(Vec::new())
     }
 }
 
@@ -571,6 +716,17 @@ impl GelyanRegistry {
         self.shipping_carriers.get(code).cloned()
     }
 
+    /// Iterate over all registered shipping carriers in deterministic code order.
+    pub fn shipping_carriers(&self) -> impl Iterator<Item = &Arc<dyn ShippingCarrier>> {
+        self.shipping_carriers.values()
+    }
+
+    /// Return all registered shipping carriers as a cloned slice-friendly `Vec`.
+    #[must_use]
+    pub fn shipping_carriers_vec(&self) -> Vec<Arc<dyn ShippingCarrier>> {
+        self.shipping_carriers.values().cloned().collect()
+    }
+
     /// Active search engine (if registered).
     #[must_use]
     pub fn search_engine(&self) -> Option<Arc<dyn SearchEngine>> {
@@ -812,12 +968,24 @@ impl GelyanBuilder {
     }
 }
 
-/// Helper converting [`Money`] into `(price_minor, price_display)` for search indexing.
+/// Helper converting [`Money`] into `(price_minor, price_display)` for search indexing
+/// using the store's locale (`docs/specs/vat-and-rounding.md §1.3`).
+#[must_use]
+pub fn money_to_search_price_for_locale(
+    money: Money,
+    minor_units: u32,
+    locale: &str,
+) -> Option<(i64, String)> {
+    let minor = money.to_minor_units(minor_units)?;
+    let display = money.display_for_locale_with_minor_units(locale, minor_units);
+    Some((minor, display))
+}
+
+/// Helper converting [`Money`] into `(price_minor, price_display)` for search indexing
+/// using the default display locale (`fr-FR`).
 #[must_use]
 pub fn money_to_search_price(money: Money, minor_units: u32) -> Option<(i64, String)> {
-    let minor = money.to_minor_units(minor_units)?;
-    let display = money.display_with_minor_units(minor_units);
-    Some((minor, display))
+    money_to_search_price_for_locale(money, minor_units, gelyan_types::DEFAULT_DISPLAY_LOCALE)
 }
 
 #[cfg(test)]

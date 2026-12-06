@@ -5,10 +5,12 @@
 
 use gelyan_core::{
     AdminOrderDetail, AdminOrderItemView, AdminOrderPaymentView, AdminOrderStatusHistoryView,
-    AdminOrderSummary, AdminScopeChannel, AdminScopeStore, AdminUserView, CartItemView, CartView,
-    CartWithToken, ConfigValueSource, ConfigValueUpdate, PlaceOrderOutput, ResolvedConfigEntry,
-    ResolvedStorefrontRoute, StorefrontBootstrap, StorefrontCountry, StorefrontProductDetail,
-    StorefrontProductSummary, TaxBreakdownEntry,
+    AdminOrderSummary, AdminPaymentRefundView, AdminScopeChannel, AdminScopeStore, AdminUserView,
+    CartItemView, CartView, CartWithToken, ConfigValueSource, ConfigValueUpdate,
+    LegalEntityTaxRegimeView, OssAlertLevel, OssLegalEntityStatusView, PaymentAttemptOutput,
+    PlaceOrderOutput, ResolvedConfigEntry, ResolvedStorefrontRoute, ShippingRateOptionView,
+    StorefrontBootstrap, StorefrontCountry, StorefrontProductDetail, StorefrontProductSummary,
+    TaxBreakdownEntry, TaxRuleView,
 };
 use gelyan_ext::BankTransferInstructions;
 use gelyan_types::{
@@ -43,6 +45,7 @@ pub struct StorefrontProductSummaryDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub short_description: Option<String>,
     pub price: Money,
+    #[schema(example = "79,90\u{202F}€")]
     pub price_display: String,
     pub tax_included: bool,
     pub in_stock: bool,
@@ -154,6 +157,7 @@ pub struct StorefrontProductDetailDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meta_description: Option<String>,
     pub price: Money,
+    #[schema(example = "79,90\u{202F}€")]
     pub price_display: String,
     pub tax_included: bool,
     pub tax_rate_percent: String,
@@ -203,10 +207,11 @@ pub struct StorefrontTierPriceDto {
     #[schema(example = "5")]
     pub min_qty: String,
     pub unit_price: Money,
-    #[schema(example = "79.90")]
+    #[schema(example = "79,90\u{202F}€")]
     pub unit_price_display: String,
-    /// Price per unit of measure at this break (e.g. `"25.00 EUR / l"`).
+    /// Price per unit of measure at this break (e.g. `"29,80\u{202F}€ / l"`).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "29,80\u{202F}€ / l")]
     pub unit_measure_price_display: Option<String>,
 }
 
@@ -373,13 +378,25 @@ pub struct CartItemDto {
     #[schema(value_type = Object)]
     pub custom_options: serde_json::Value,
     pub unit_price_excl_tax: Money,
+    #[schema(example = "66,58\u{202F}€")]
+    pub unit_price_excl_tax_display: String,
     pub unit_price_incl_tax: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub unit_price_incl_tax_display: String,
     #[schema(example = "20.00")]
     pub tax_rate_percent: String,
     pub row_discount_amount: Money,
+    #[schema(example = "0,00\u{202F}€")]
+    pub row_discount_amount_display: String,
     pub row_tax_amount: Money,
+    #[schema(example = "13,32\u{202F}€")]
+    pub row_tax_amount_display: String,
     pub row_total_excl_tax: Money,
+    #[schema(example = "66,58\u{202F}€")]
+    pub row_total_excl_tax_display: String,
     pub row_total_incl_tax: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub row_total_incl_tax_display: String,
 }
 
 impl From<CartItemView> for CartItemDto {
@@ -394,12 +411,18 @@ impl From<CartItemView> for CartItemDto {
             is_available: v.is_available,
             custom_options: v.custom_options,
             unit_price_excl_tax: v.unit_price_excl_tax,
+            unit_price_excl_tax_display: v.unit_price_excl_tax_display,
             unit_price_incl_tax: v.unit_price_incl_tax,
+            unit_price_incl_tax_display: v.unit_price_incl_tax_display,
             tax_rate_percent: v.tax_rate_percent,
             row_discount_amount: v.row_discount_amount,
+            row_discount_amount_display: v.row_discount_amount_display,
             row_tax_amount: v.row_tax_amount,
+            row_tax_amount_display: v.row_tax_amount_display,
             row_total_excl_tax: v.row_total_excl_tax,
+            row_total_excl_tax_display: v.row_total_excl_tax_display,
             row_total_incl_tax: v.row_total_incl_tax,
+            row_total_incl_tax_display: v.row_total_incl_tax_display,
         }
     }
 }
@@ -415,6 +438,10 @@ pub struct CartDto {
     pub destination_country: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub destination_postcode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shipping_carrier_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shipping_method_code: Option<String>,
     pub is_vat_exempt: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vat_exemption_mention: Option<String>,
@@ -422,12 +449,25 @@ pub struct CartDto {
     pub has_unavailable_items: bool,
     pub items: Vec<CartItemDto>,
     pub subtotal_excl_tax: Money,
+    #[schema(example = "66,58\u{202F}€")]
+    pub subtotal_excl_tax_display: String,
     pub subtotal_incl_tax: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub subtotal_incl_tax_display: String,
     pub discount_amount: Money,
+    #[schema(example = "0,00\u{202F}€")]
+    pub discount_amount_display: String,
     pub shipping_excl_tax: Money,
+    #[schema(example = "0,00\u{202F}€")]
+    pub shipping_excl_tax_display: String,
     pub shipping_incl_tax: Money,
+    #[schema(example = "0,00\u{202F}€")]
+    pub shipping_incl_tax_display: String,
     pub tax_amount: Money,
+    #[schema(example = "13,32\u{202F}€")]
+    pub tax_amount_display: String,
     pub grand_total: Money,
+    #[schema(example = "79,90\u{202F}€")]
     pub grand_total_display: String,
     pub tax_breakdown: Vec<TaxBreakdownEntryDto>,
     // `extension_data` is intentionally NOT exposed on the public Storefront cart: modules may
@@ -447,16 +487,24 @@ impl From<CartView> for CartDto {
             currency_minor_units: v.currency_minor_units,
             destination_country: v.destination_country,
             destination_postcode: v.destination_postcode,
+            shipping_carrier_code: v.shipping_carrier_code,
+            shipping_method_code: v.shipping_method_code,
             is_vat_exempt: v.is_vat_exempt,
             vat_exemption_mention: v.vat_exemption_mention,
             has_unavailable_items: v.has_unavailable_items,
             items: v.items.into_iter().map(Into::into).collect(),
             subtotal_excl_tax: v.subtotal_excl_tax,
+            subtotal_excl_tax_display: v.subtotal_excl_tax_display,
             subtotal_incl_tax: v.subtotal_incl_tax,
+            subtotal_incl_tax_display: v.subtotal_incl_tax_display,
             discount_amount: v.discount_amount,
+            discount_amount_display: v.discount_amount_display,
             shipping_excl_tax: v.shipping_excl_tax,
+            shipping_excl_tax_display: v.shipping_excl_tax_display,
             shipping_incl_tax: v.shipping_incl_tax,
+            shipping_incl_tax_display: v.shipping_incl_tax_display,
             tax_amount: v.tax_amount,
+            tax_amount_display: v.tax_amount_display,
             grand_total: v.grand_total,
             grand_total_display: v.grand_total_display,
             tax_breakdown: v.tax_breakdown.into_iter().map(Into::into).collect(),
@@ -493,6 +541,56 @@ pub struct UpdateCartDestinationRequestDto {
     pub postcode: Option<String>,
     #[serde(default)]
     pub store_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ShippingRateOptionDto {
+    #[schema(example = "standard")]
+    pub carrier_code: String,
+    #[schema(example = "flat_rate")]
+    pub method_code: String,
+    pub carrier_title: String,
+    pub method_title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub amount: Money,
+    #[schema(example = "6,90\u{202F}€")]
+    pub amount_display: String,
+    pub price_tax_included: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_days_min: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_days_max: Option<u16>,
+}
+
+impl From<ShippingRateOptionView> for ShippingRateOptionDto {
+    fn from(v: ShippingRateOptionView) -> Self {
+        Self {
+            carrier_code: v.carrier_code,
+            method_code: v.method_code,
+            carrier_title: v.carrier_title,
+            method_title: v.method_title,
+            description: v.description,
+            amount: v.amount,
+            amount_display: v.amount_display,
+            price_tax_included: v.price_tax_included,
+            estimated_days_min: v.estimated_days_min,
+            estimated_days_max: v.estimated_days_max,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CartShippingRatesResponseDto {
+    pub rates: Vec<ShippingRateOptionDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SelectCartShippingRequestDto {
+    #[schema(example = "standard")]
+    pub carrier_code: String,
+    #[schema(example = "flat_rate")]
+    pub method_code: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -533,7 +631,13 @@ pub struct PlaceOrderRequestDto {
     /// Optional EU B2B buyer VAT number.
     #[serde(default)]
     pub buyer_vat_number: Option<String>,
-    /// Payment provider code (`"bank_transfer"` in Sprint 1).
+    /// Optional shipping carrier override (defaults to the carrier selected on the cart).
+    #[serde(default)]
+    pub shipping_carrier_code: Option<String>,
+    /// Optional shipping method override (must be paired with `shipping_carrier_code`).
+    #[serde(default)]
+    pub shipping_method_code: Option<String>,
+    /// Payment provider code (`"bank_transfer"` or `"stripe"`).
     #[schema(example = "bank_transfer")]
     pub payment_provider_code: String,
     /// Explicit acceptance of Terms & Conditions (French Art. L221-14).
@@ -552,6 +656,7 @@ pub struct BankTransferInstructionsDto {
     pub iban: String,
     pub bic: String,
     pub reference: String,
+    #[schema(example = "79,90\u{202F}€")]
     pub amount_display: String,
     pub currency: String,
     pub instructions: String,
@@ -580,12 +685,16 @@ pub struct PlaceOrderResponseDto {
     pub payment_status: PaymentStatus,
     pub fulfillment_status: FulfillmentStatus,
     pub grand_total: Money,
+    #[schema(example = "79,90\u{202F}€")]
     pub grand_total_display: String,
     /// One-time opaque guest order tracking token (stored hashed in PostgreSQL).
     pub tracking_token: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(format = DateTime)]
     pub expires_at: Option<String>,
+    /// Hosted PSP redirect URL (populated for Stripe Checkout Sessions; omitted for offline Bank Transfer).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub redirect_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bank_transfer_instructions: Option<BankTransferInstructionsDto>,
 }
@@ -602,7 +711,58 @@ impl From<PlaceOrderOutput> for PlaceOrderResponseDto {
             grand_total_display: v.grand_total_display,
             tracking_token: v.tracking_token,
             expires_at: v.expires_at.map(format_rfc3339),
+            redirect_url: v.redirect_url,
             bank_transfer_instructions: v.bank_transfer_instructions.map(Into::into),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CreatePaymentAttemptRequestDto {
+    /// Guest order tracking token returned by `POST /api/store/v1/checkout/place-order`.
+    pub tracking_token: String,
+    /// Payment provider code (`"stripe"`).
+    #[schema(example = "stripe")]
+    pub payment_provider_code: String,
+    /// Optional explicit success redirect URL (defaults to the store's confirmation route).
+    #[serde(default)]
+    pub success_url: Option<String>,
+    /// Optional explicit cancel redirect URL (defaults to the store's checkout retry route).
+    #[serde(default)]
+    pub cancel_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PaymentAttemptResponseDto {
+    pub order_id: Uuid,
+    pub order_number: String,
+    pub order_payment_id: Uuid,
+    pub attempt_number: i32,
+    pub provider_code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_transaction_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub redirect_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    pub session_expires_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    pub order_expires_at: Option<String>,
+}
+
+impl From<PaymentAttemptOutput> for PaymentAttemptResponseDto {
+    fn from(v: PaymentAttemptOutput) -> Self {
+        Self {
+            order_id: v.order_id,
+            order_number: v.order_number,
+            order_payment_id: v.order_payment_id,
+            attempt_number: v.attempt_number,
+            provider_code: v.provider_code,
+            provider_transaction_id: v.provider_transaction_id,
+            redirect_url: v.redirect_url,
+            session_expires_at: v.session_expires_at.map(format_rfc3339),
+            order_expires_at: v.order_expires_at.map(format_rfc3339),
         }
     }
 }
@@ -624,8 +784,13 @@ pub struct AdminOrderSummaryDto {
     pub payment_status: PaymentStatus,
     pub fulfillment_status: FulfillmentStatus,
     pub grand_total: Money,
+    #[schema(example = "79,90\u{202F}€")]
     pub grand_total_display: String,
     pub total_paid: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub total_paid_display: String,
+    /// `true` when at least one `payment_refunds` anomaly/refund record exists for this order.
+    pub has_payment_anomaly: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(format = DateTime)]
     pub expires_at: Option<String>,
@@ -648,6 +813,8 @@ impl From<AdminOrderSummary> for AdminOrderSummaryDto {
             grand_total: v.grand_total,
             grand_total_display: v.grand_total_display,
             total_paid: v.total_paid,
+            total_paid_display: v.total_paid_display,
+            has_payment_anomaly: v.has_payment_anomaly,
             expires_at: v.expires_at.map(format_rfc3339),
             created_at: format_rfc3339(v.created_at),
         }
@@ -675,11 +842,15 @@ pub struct AdminOrderItemDto {
     pub qty_canceled: String,
     pub unit_price_excl_tax: Money,
     pub unit_price_incl_tax: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub unit_price_incl_tax_display: String,
     pub tax_rate_percent: String,
     pub row_discount_amount: Money,
     pub row_tax_amount: Money,
     pub row_total_excl_tax: Money,
     pub row_total_incl_tax: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub row_total_incl_tax_display: String,
 }
 
 impl From<AdminOrderItemView> for AdminOrderItemDto {
@@ -697,11 +868,13 @@ impl From<AdminOrderItemView> for AdminOrderItemDto {
             qty_canceled: v.qty_canceled,
             unit_price_excl_tax: v.unit_price_excl_tax,
             unit_price_incl_tax: v.unit_price_incl_tax,
+            unit_price_incl_tax_display: v.unit_price_incl_tax_display,
             tax_rate_percent: v.tax_rate_percent,
             row_discount_amount: v.row_discount_amount,
             row_tax_amount: v.row_tax_amount,
             row_total_excl_tax: v.row_total_excl_tax,
             row_total_incl_tax: v.row_total_incl_tax,
+            row_total_incl_tax_display: v.row_total_incl_tax_display,
         }
     }
 }
@@ -717,6 +890,8 @@ pub struct AdminOrderPaymentDto {
     pub currency_code: CurrencyCode,
     pub amount_authorized: Money,
     pub amount_captured: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub amount_captured_display: String,
     pub amount_refunded: Money,
     pub status: OrderPaymentStatus,
     #[schema(format = DateTime)]
@@ -734,6 +909,7 @@ impl From<AdminOrderPaymentView> for AdminOrderPaymentDto {
             currency_code: v.currency_code,
             amount_authorized: v.amount_authorized,
             amount_captured: v.amount_captured,
+            amount_captured_display: v.amount_captured_display,
             amount_refunded: v.amount_refunded,
             status: v.status,
             created_at: format_rfc3339(v.created_at),
@@ -770,6 +946,48 @@ impl From<AdminOrderStatusHistoryView> for AdminOrderStatusHistoryDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminPaymentRefundDto {
+    pub id: Uuid,
+    pub order_payment_id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credit_memo_id: Option<Uuid>,
+    pub provider_code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_refund_id: Option<String>,
+    pub currency_code: CurrencyCode,
+    pub amount: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub amount_display: String,
+    #[schema(example = "pending")]
+    pub status: String,
+    #[schema(value_type = Object)]
+    pub metadata: serde_json::Value,
+    #[schema(format = DateTime)]
+    pub created_at: String,
+    #[schema(format = DateTime)]
+    pub updated_at: String,
+}
+
+impl From<AdminPaymentRefundView> for AdminPaymentRefundDto {
+    fn from(v: AdminPaymentRefundView) -> Self {
+        Self {
+            id: v.id,
+            order_payment_id: v.order_payment_id,
+            credit_memo_id: v.credit_memo_id,
+            provider_code: v.provider_code,
+            provider_refund_id: v.provider_refund_id,
+            currency_code: v.currency_code,
+            amount: v.amount,
+            amount_display: v.amount_display,
+            status: v.status,
+            metadata: v.metadata,
+            created_at: format_rfc3339(v.created_at),
+            updated_at: format_rfc3339(v.updated_at),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AdminOrderDetailDto {
     pub id: Uuid,
     pub order_number: String,
@@ -800,24 +1018,49 @@ pub struct AdminOrderDetailDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<Object>)]
     pub shipping_address_snapshot: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shipping_carrier_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shipping_method_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shipping_description: Option<String>,
     #[schema(value_type = Object)]
     pub contract_snapshot: serde_json::Value,
     pub tax_breakdown_snapshot: Vec<TaxBreakdownEntryDto>,
     pub subtotal_excl_tax: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub subtotal_excl_tax_display: String,
     pub subtotal_incl_tax: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub subtotal_incl_tax_display: String,
     pub discount_amount: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub discount_amount_display: String,
     pub shipping_excl_tax: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub shipping_excl_tax_display: String,
     pub shipping_incl_tax: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub shipping_incl_tax_display: String,
     pub tax_amount: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub tax_amount_display: String,
     pub grand_total: Money,
+    #[schema(example = "79,90\u{202F}€")]
     pub grand_total_display: String,
     pub total_paid: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub total_paid_display: String,
     pub total_refunded: Money,
+    #[schema(example = "79,90\u{202F}€")]
+    pub total_refunded_display: String,
+    pub has_payment_anomaly: bool,
     #[serde(default)]
     #[schema(value_type = Object)]
     pub extension_data: serde_json::Value,
     pub items: Vec<AdminOrderItemDto>,
     pub payments: Vec<AdminOrderPaymentDto>,
+    pub refunds: Vec<AdminPaymentRefundDto>,
     pub history: Vec<AdminOrderStatusHistoryDto>,
     #[schema(format = DateTime)]
     pub created_at: String,
@@ -847,6 +1090,9 @@ impl From<AdminOrderDetail> for AdminOrderDetailDto {
             currency_code: v.currency_code,
             billing_address_snapshot: v.billing_address_snapshot,
             shipping_address_snapshot: v.shipping_address_snapshot,
+            shipping_carrier_code: v.shipping_carrier_code,
+            shipping_method_code: v.shipping_method_code,
+            shipping_description: v.shipping_description,
             contract_snapshot: v.contract_snapshot,
             tax_breakdown_snapshot: v
                 .tax_breakdown_snapshot
@@ -854,18 +1100,28 @@ impl From<AdminOrderDetail> for AdminOrderDetailDto {
                 .map(Into::into)
                 .collect(),
             subtotal_excl_tax: v.subtotal_excl_tax,
+            subtotal_excl_tax_display: v.subtotal_excl_tax_display,
             subtotal_incl_tax: v.subtotal_incl_tax,
+            subtotal_incl_tax_display: v.subtotal_incl_tax_display,
             discount_amount: v.discount_amount,
+            discount_amount_display: v.discount_amount_display,
             shipping_excl_tax: v.shipping_excl_tax,
+            shipping_excl_tax_display: v.shipping_excl_tax_display,
             shipping_incl_tax: v.shipping_incl_tax,
+            shipping_incl_tax_display: v.shipping_incl_tax_display,
             tax_amount: v.tax_amount,
+            tax_amount_display: v.tax_amount_display,
             grand_total: v.grand_total,
             grand_total_display: v.grand_total_display,
             total_paid: v.total_paid,
+            total_paid_display: v.total_paid_display,
             total_refunded: v.total_refunded,
+            total_refunded_display: v.total_refunded_display,
+            has_payment_anomaly: v.has_payment_anomaly,
             extension_data: v.extension_data,
             items: v.items.into_iter().map(Into::into).collect(),
             payments: v.payments.into_iter().map(Into::into).collect(),
+            refunds: v.refunds.into_iter().map(Into::into).collect(),
             history: v.history.into_iter().map(Into::into).collect(),
             created_at: format_rfc3339(v.created_at),
             updated_at: format_rfc3339(v.updated_at),
@@ -893,6 +1149,44 @@ pub struct ConfirmBankTransferRequestDto {
 pub struct CancelOrderRequestDto {
     #[serde(default)]
     pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct HoldOrderRequestDto {
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct TransitionOrderAxesRequestDto {
+    #[serde(default)]
+    pub order_status: Option<OrderStatus>,
+    #[serde(default)]
+    pub fulfillment_status: Option<FulfillmentStatus>,
+    #[serde(default)]
+    pub comment: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AddOrderCommentRequestDto {
+    pub comment: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RecordLateWireRefundRequestDto {
+    pub received_amount: Money,
+    /// Mandatory bank statement reference of the late wire (idempotency key per order, `C4`).
+    pub bank_reference: String,
+    #[serde(default)]
+    pub comment: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct MarkPaymentRefundSucceededRequestDto {
+    #[serde(default)]
+    pub provider_refund_id: Option<String>,
+    #[serde(default)]
+    pub comment: Option<String>,
 }
 
 // ============================================================================
@@ -1095,4 +1389,215 @@ pub struct UpdateAdminConfigValuesRequestDto {
     #[serde(default)]
     pub scope_id: Option<Uuid>,
     pub updates: Vec<ConfigValueUpdateDto>,
+}
+
+// ============================================================================
+// Sprint 4 EN 16931 VAT Rules, EU OSS Tracker & Art. 293 B DTOs
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminTaxRuleDto {
+    pub id: Uuid,
+    pub product_tax_class_id: Uuid,
+    pub product_tax_class_code: String,
+    pub product_tax_class_name: String,
+    pub customer_tax_class_id: Uuid,
+    pub customer_tax_class_code: String,
+    pub customer_tax_class_name: String,
+    #[schema(example = "FR")]
+    pub country_code: String,
+    pub region_code: String,
+    pub postcode_pattern: String,
+    /// VAT rate percentage serialized strictly as 4-decimal string (e.g. `"20.0000"`).
+    #[schema(example = "20.0000")]
+    pub rate: String,
+    pub name: String,
+    pub priority: i32,
+    #[schema(format = DateTime)]
+    pub valid_from: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    pub valid_to: Option<String>,
+    #[schema(format = DateTime)]
+    pub created_at: String,
+}
+
+impl From<TaxRuleView> for AdminTaxRuleDto {
+    fn from(v: TaxRuleView) -> Self {
+        Self {
+            id: v.id,
+            product_tax_class_id: v.product_tax_class_id,
+            product_tax_class_code: v.product_tax_class_code,
+            product_tax_class_name: v.product_tax_class_name,
+            customer_tax_class_id: v.customer_tax_class_id,
+            customer_tax_class_code: v.customer_tax_class_code,
+            customer_tax_class_name: v.customer_tax_class_name,
+            country_code: v.country_code,
+            region_code: v.region_code,
+            postcode_pattern: v.postcode_pattern,
+            rate: v.rate,
+            name: v.name,
+            priority: v.priority,
+            valid_from: format_rfc3339(v.valid_from),
+            valid_to: v.valid_to.map(format_rfc3339),
+            created_at: format_rfc3339(v.created_at),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminTaxRulesResponseDto {
+    pub items: Vec<AdminTaxRuleDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CreateAdminTaxRuleRequestDto {
+    pub product_tax_class_id: Uuid,
+    pub customer_tax_class_id: Uuid,
+    #[schema(example = "DE")]
+    pub country_code: String,
+    #[serde(default)]
+    pub region_code: String,
+    #[serde(default)]
+    pub postcode_pattern: String,
+    /// VAT rate percentage as decimal string (e.g. `"19.0000"`).
+    #[schema(example = "19.0000")]
+    pub rate: String,
+    #[schema(example = "DE MwSt Standard 19%")]
+    pub name: String,
+    #[serde(default)]
+    pub priority: i32,
+    #[schema(format = DateTime)]
+    pub valid_from: String,
+    #[serde(default)]
+    #[schema(format = DateTime)]
+    pub valid_to: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UpdateAdminTaxRuleRequestDto {
+    #[serde(default)]
+    pub rate: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub priority: Option<i32>,
+    #[serde(default)]
+    #[schema(format = DateTime)]
+    pub valid_from: Option<String>,
+    #[serde(default)]
+    #[schema(format = DateTime)]
+    pub valid_to: Option<String>,
+    #[serde(default)]
+    pub clear_valid_to: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OssAlertLevelDto {
+    None,
+    Warning80,
+    Exceeded100,
+}
+
+impl From<OssAlertLevel> for OssAlertLevelDto {
+    fn from(v: OssAlertLevel) -> Self {
+        match v {
+            OssAlertLevel::None => Self::None,
+            OssAlertLevel::Warning80 => Self::Warning80,
+            OssAlertLevel::Exceeded100 => Self::Exceeded100,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminOssLegalEntityStatusDto {
+    pub legal_entity_id: Uuid,
+    pub legal_entity_code: String,
+    pub legal_entity_name: String,
+    pub origin_country: String,
+    pub timezone: String,
+    pub is_vat_exempt: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vat_exemption_mention: Option<String>,
+    pub oss_opted_in: bool,
+    pub current_year: i16,
+    pub previous_year: i16,
+    pub previous_year_total_eur: Money,
+    pub previous_year_total_display: String,
+    pub current_year_total_eur: Money,
+    pub current_year_total_display: String,
+    pub threshold_eur: Money,
+    pub threshold_display: String,
+    #[schema(example = "42.50")]
+    pub percent_of_threshold: String,
+    pub alert_level: OssAlertLevelDto,
+    pub oss_active: bool,
+    pub qualifying_orders_previous_year: i64,
+    pub qualifying_orders_current_year: i64,
+}
+
+impl From<OssLegalEntityStatusView> for AdminOssLegalEntityStatusDto {
+    fn from(v: OssLegalEntityStatusView) -> Self {
+        Self {
+            legal_entity_id: v.legal_entity_id,
+            legal_entity_code: v.legal_entity_code,
+            legal_entity_name: v.legal_entity_name,
+            origin_country: v.origin_country,
+            timezone: v.timezone,
+            is_vat_exempt: v.is_vat_exempt,
+            vat_exemption_mention: v.vat_exemption_mention,
+            oss_opted_in: v.oss_opted_in,
+            current_year: v.current_year,
+            previous_year: v.previous_year,
+            previous_year_total_eur: v.previous_year_total_eur,
+            previous_year_total_display: v.previous_year_total_display,
+            current_year_total_eur: v.current_year_total_eur,
+            current_year_total_display: v.current_year_total_display,
+            threshold_eur: v.threshold_eur,
+            threshold_display: v.threshold_display,
+            percent_of_threshold: v.percent_of_threshold,
+            alert_level: v.alert_level.into(),
+            oss_active: v.oss_active,
+            qualifying_orders_previous_year: v.qualifying_orders_previous_year,
+            qualifying_orders_current_year: v.qualifying_orders_current_year,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminOssStatusResponseDto {
+    pub items: Vec<AdminOssLegalEntityStatusDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UpdateLegalEntityTaxRegimeRequestDto {
+    pub is_vat_exempt: bool,
+    #[serde(default)]
+    pub vat_exemption_mention: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminLegalEntityTaxRegimeDto {
+    pub id: Uuid,
+    pub code: String,
+    pub legal_name: String,
+    pub is_vat_exempt: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vat_exemption_mention: Option<String>,
+    #[schema(format = DateTime)]
+    pub updated_at: String,
+}
+
+impl From<LegalEntityTaxRegimeView> for AdminLegalEntityTaxRegimeDto {
+    fn from(v: LegalEntityTaxRegimeView) -> Self {
+        Self {
+            id: v.id,
+            code: v.code,
+            legal_name: v.legal_name,
+            is_vat_exempt: v.is_vat_exempt,
+            vat_exemption_mention: v.vat_exemption_mention,
+            updated_at: format_rfc3339(v.updated_at),
+        }
+    }
 }

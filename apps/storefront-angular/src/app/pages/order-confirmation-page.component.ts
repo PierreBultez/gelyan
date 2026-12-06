@@ -63,7 +63,7 @@ import { CartStateService } from '../core/cart-state.service';
                 <div class="flex justify-between gap-4 border-t border-stone-200 pt-2">
                   <dt class="text-stone-600">Montant exact</dt>
                   <dd class="text-base font-bold text-stone-950">
-                    {{ wire.amount_display }} {{ wire.currency }}
+                    {{ wire.amount_display }}
                   </dd>
                 </div>
               </dl>

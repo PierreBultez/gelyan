@@ -22,6 +22,11 @@ export interface PlaceOrderResponseDto {
   order_number: string;
   order_status: OrderStatus;
   payment_status: PaymentStatus;
+  /**
+     * Hosted PSP redirect URL (populated for Stripe Checkout Sessions; omitted for offline Bank Transfer).
+     * @nullable
+     */
+  redirect_url?: string | null;
   /** One-time opaque guest order tracking token (stored hashed in PostgreSQL). */
   tracking_token: string;
 }

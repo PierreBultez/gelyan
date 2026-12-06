@@ -17,7 +17,7 @@ export interface StorefrontSearchHitDto {
   in_stock: boolean;
   name: string;
   path: string;
-  /** Pre-formatted commercial price string produced by `Money::display()`. */
+  /** Locale-formatted server-side display price (e.g. `79,90\u{202F}€`). */
   price_display: string;
   /** Integer minor units for deterministic range filtering and sorting. */
   price_minor: number;

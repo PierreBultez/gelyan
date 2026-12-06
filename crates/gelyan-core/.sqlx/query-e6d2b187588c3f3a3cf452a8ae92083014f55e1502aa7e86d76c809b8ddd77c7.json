@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT shipping_carrier_code, shipping_method_code\n        FROM carts\n        WHERE guest_token_hash = $1\n          AND status = 'active'\n          AND expires_at > now()\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "shipping_carrier_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carts",
+            "name": "shipping_carrier_code"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "shipping_method_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carts",
+            "name": "shipping_method_code"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "e6d2b187588c3f3a3cf452a8ae92083014f55e1502aa7e86d76c809b8ddd77c7"
+}

@@ -42,6 +42,10 @@ pub const CONFIG_WRITE_ROLES: &[&str] = &["super_admin", "admin"];
 /// `attribute_options`, `attribute_sets`) and store root category assignment.
 pub const CATALOG_SCHEMA_WRITE_ROLES: &[&str] = &["super_admin", "admin"];
 
+/// Roles allowed to execute sensitive financial payment/refund operations (`M11`:
+/// late bank-transfer refund recovery and manual refund settlement).
+pub const PAYMENT_WRITE_ROLES: &[&str] = &["super_admin", "admin"];
+
 /// Whether `role_code` may modify `config_values`.
 #[must_use]
 pub fn can_write_config(role_code: &str) -> bool {
@@ -53,6 +57,12 @@ pub fn can_write_config(role_code: &str) -> bool {
 #[must_use]
 pub fn can_write_catalog_schema(role_code: &str) -> bool {
     CATALOG_SCHEMA_WRITE_ROLES.contains(&role_code)
+}
+
+/// Whether `role_code` may record or finalize financial payment refunds (`M11`).
+#[must_use]
+pub fn can_write_payments(role_code: &str) -> bool {
+    PAYMENT_WRITE_ROLES.contains(&role_code)
 }
 
 /// Public representation of an authenticated Admin user (never includes `password_hash`).

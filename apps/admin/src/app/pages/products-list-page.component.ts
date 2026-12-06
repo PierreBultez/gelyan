@@ -141,7 +141,7 @@ import { ConfirmActionService } from '../core/confirm-action.service';
                     <th mat-header-cell *matHeaderCellDef>Prix</th>
                     <td mat-cell *matCellDef="let p" class="font-semibold">
                       @if (p.price_display) {
-                        {{ p.price_display }} {{ p.currency_code }}
+                        {{ p.price_display }}
                         @if (p.is_on_sale) {
                           <span
                             class="ml-1 rounded bg-emerald-100 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-900"

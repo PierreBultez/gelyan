@@ -968,7 +968,7 @@ async fn media_lossy_webp_reorder_and_async_search_worker_and_demo(pool: PgPool)
                 .unit_price
                 .as_ref()
                 .map(|u| u.unit_price_display.as_str()),
-            Some("22.00 EUR / l")
+            Some("22,00\u{202F}€ / l")
         );
     } else {
         panic!("expected product route");

@@ -17,6 +17,7 @@ pub mod demo;
 pub mod hooks;
 pub mod media;
 pub mod orders;
+pub mod payments;
 pub mod pricing;
 pub mod products;
 pub mod routing;
@@ -40,15 +41,18 @@ pub use auth::{
     ALLOWED_ADMIN_ROLES, AdminLoginResult, AdminUserView, AuthenticatedAdminSession,
     CATALOG_SCHEMA_WRITE_ROLES, CONFIG_WRITE_ROLES, CreateAdminInput,
     DEFAULT_ADMIN_SESSION_TTL_HOURS, LOCKOUT_DURATION_MINUTES, MAX_FAILED_LOGIN_ATTEMPTS,
-    MIN_ADMIN_PASSWORD_LEN, authenticate_admin, can_write_catalog_schema, can_write_config,
-    create_admin_user, hash_password, revoke_admin_session, verify_admin_session, verify_password,
-    verify_password_off_runtime,
+    MIN_ADMIN_PASSWORD_LEN, PAYMENT_WRITE_ROLES, authenticate_admin, can_write_catalog_schema,
+    can_write_config, can_write_payments, create_admin_user, hash_password, revoke_admin_session,
+    verify_admin_session, verify_password, verify_password_off_runtime,
 };
 pub use cart::{
-    CartItemView, CartView, CartWithToken, add_cart_item, add_cart_item_with_hooks,
-    create_guest_cart, generate_opaque_token, get_guest_cart, get_guest_cart_with_hooks,
-    hash_opaque_token, remove_cart_item, remove_cart_item_with_hooks, update_cart_destination,
-    update_cart_destination_with_hooks, update_cart_item, update_cart_item_with_hooks,
+    CartItemView, CartView, CartWithToken, ShippingRateOptionView, add_cart_item,
+    add_cart_item_with_hooks, add_cart_item_with_services, create_guest_cart,
+    generate_opaque_token, get_guest_cart, get_guest_cart_with_hooks, get_guest_cart_with_services,
+    hash_opaque_token, quote_cart_shipping_rates, remove_cart_item, remove_cart_item_with_hooks,
+    remove_cart_item_with_services, select_cart_shipping_method, update_cart_destination,
+    update_cart_destination_with_hooks, update_cart_destination_with_services, update_cart_item,
+    update_cart_item_with_hooks, update_cart_item_with_services,
 };
 pub use catalog::{
     ResolvedStorefrontRoute, StorefrontBootstrap, StorefrontCategoryDetail, StorefrontCountry,
@@ -77,18 +81,33 @@ pub use media::{
 };
 pub use orders::{
     AdminOrderDetail, AdminOrderItemView, AdminOrderListFilter, AdminOrderPaymentView,
-    AdminOrderStatusHistoryView, AdminOrderSummary, ConfirmBankTransferInput, ExpireOrderOutcome,
-    OrderAxes, PaymentSettlementEvent, PlaceOrderInput, PlaceOrderOutput, cancel_order,
-    confirm_bank_transfer, expire_unpaid_order, format_sequence_number, get_admin_order_detail,
-    list_admin_orders, place_order, place_order_with_hooks,
+    AdminOrderStatusHistoryView, AdminOrderSummary, AdminPaymentRefundView,
+    ConfirmBankTransferInput, ExpireOrderOutcome, OrderAxes, PaymentSettlementEvent,
+    PlaceOrderInput, PlaceOrderOutput, RecordLateWireRefundInput, TransitionOrderAxesInput,
+    add_order_comment, cancel_order, complete_admin_payment_refund, confirm_bank_transfer,
+    expire_unpaid_order, format_sequence_number, get_admin_order_detail, hold_order,
+    list_admin_orders, place_order, place_order_with_hooks, place_order_with_phase2_clock,
+    place_order_with_services, record_late_bank_transfer_refund, transition_order_axes,
+    unhold_order,
+};
+pub use payments::{
+    CreatePaymentAttemptInput, IN_FLIGHT_ATTEMPT_STALE_AFTER_SECS,
+    JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY, JOB_TYPE_STRIPE_EXECUTE_REFUND,
+    JOB_TYPE_STRIPE_EXPIRE_SESSION, PaymentAttemptOutput, STRIPE_MAX_SESSION_EXPIRY_MINUTES,
+    STRIPE_MIN_SESSION_EXPIRY_MINUTES, StripeWebhookEvent, StripeWebhookEventKind,
+    WebhookProcessOutcome, align_session_expiry_outside_tx, create_order_payment_attempt,
+    create_order_payment_attempt_with_clock, is_payment_refund_pending, mark_payment_refund_failed,
+    mark_payment_refund_succeeded, process_stripe_webhook_event,
+    process_stripe_webhook_event_in_tx, record_payment_refund_provider_id, validate_redirect_url,
 };
 pub use pricing::{
     ALLOWED_UNIT_MEASURES, CreateProductPriceInput, CreateProductPromotionInput,
     JOB_TYPE_SEARCH_DELETE_PRODUCT, JOB_TYPE_SEARCH_UPSERT_PRODUCT, OmnibusReferenceView,
     PriceHistoryPoint, PriceHistoryView, PriceInterval, ProductPriceView, ProductPromotionView,
     UnitPriceDisplay, compute_floor_discount_percent, compute_omnibus_reference,
-    compute_unit_price, create_product_price, create_product_promotion, delete_product_price,
-    delete_product_promotion, evaluate_omnibus_timeline, list_product_price_history,
+    compute_omnibus_reference_for_locale, compute_unit_price, compute_unit_price_for_locale,
+    create_product_price, create_product_promotion, delete_product_price, delete_product_promotion,
+    evaluate_omnibus_timeline, evaluate_omnibus_timeline_for_locale, list_product_price_history,
     list_product_prices, list_product_promotions,
 };
 pub use products::{
@@ -108,10 +127,17 @@ pub use search::{
 };
 pub use seed::{SeedSummary, seed_baseline};
 pub use tax::{
-    AllocationEntry, CalculatedLine, CalculationLineInput, CalculationShippingInput,
-    CartCalculationInput, CartCalculationOutput, EuCrossBorderPricingPolicy, ResolvedTaxRate,
-    SellerTaxProfile, TaxBreakdownEntry, VatTerritory, allocate_largest_remainder,
-    calculate_cart_totals, resolve_tax_rate_with_short_circuits, resolve_vat_territory,
+    AllocationEntry, CONFIG_TAX_EU_CROSS_BORDER_POLICY, CONFIG_TAX_OSS_OPTED_IN, CORE_MODULE_ID,
+    CalculatedLine, CalculationLineInput, CalculationShippingInput, CartCalculationInput,
+    CartCalculationOutput, ChannelTaxSettings, CreateTaxRuleInput, EU_OSS_THRESHOLD_EUR,
+    EU_OSS_WARNING_THRESHOLD_EUR, EuCrossBorderPricingPolicy, LegalEntityTaxRegimeView,
+    OssAlertLevel, OssLegalEntityStatusView, OssTotals, ResolvedTaxRate, SellerTaxProfile,
+    TaxBreakdownEntry, TaxRuleListFilter, TaxRuleView, UpdateTaxRuleInput, VatTerritory,
+    allocate_largest_remainder, calculate_cart_totals, compute_oss_totals_tx, core_config_sections,
+    core_oss_config_section, core_tax_config_section, create_tax_rule, delete_tax_rule,
+    list_oss_status, list_tax_rules, postcode_matches_pattern,
+    resolve_tax_rate_with_short_circuits, resolve_vat_territory, update_legal_entity_tax_regime,
+    update_tax_rule,
 };
 pub use worker::{
     AsyncJobHandler, AsyncWorker, ClaimedAsyncJob, ExpireSweepReport, HousekeepingReport,

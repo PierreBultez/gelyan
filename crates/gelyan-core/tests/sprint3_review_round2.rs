@@ -969,7 +969,10 @@ async fn tier_prices_shown_on_the_product_page_match_what_the_cart_charges(pool:
         .map(|t| (t.min_qty.as_str(), t.unit_price_display.as_str()))
         .collect();
     // The 20+ break (95) would cost MORE than the 10+ one: never charged, never advertised.
-    assert_eq!(tiers, vec![("5", "90.00"), ("10", "80.00")]);
+    assert_eq!(
+        tiers,
+        vec![("5", "90,00\u{202F}€"), ("10", "80,00\u{202F}€")]
+    );
 
     // The cart charges exactly the advertised unit price for each quantity.
     let cart = gelyan_core::add_cart_item(&pool, None, None, product_id, Decimal::ONE, json!({}))

@@ -740,6 +740,42 @@ async fn operator_role_is_read_only_on_configuration(pool: PgPool) {
         "no configuration row may be written by an operator"
     );
 
+    // `M11`: operators can neither record a late wire refund nor settle a payment refund.
+    let some_id = uuid::Uuid::now_v7();
+    for (uri, body) in [
+        (
+            format!("/api/admin/v1/orders/{some_id}/late-wire-refund"),
+            json!({
+                "received_amount": { "amount": "10.00", "currency": "EUR" },
+                "bank_reference": "VIR-OPS-1"
+            }),
+        ),
+        (
+            format!("/api/admin/v1/payment-refunds/{some_id}/mark-succeeded"),
+            json!({ "comment": "operator attempt" }),
+        ),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(with_peer(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(&uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::COOKIE, &cookie_pair)
+                    .header(CSRF_CLIENT_HEADER, "gelyan-admin")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+                local,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{uri}");
+        let problem: ProblemDetails =
+            serde_json::from_slice(&to_bytes(resp.into_body(), 16 * 1024).await.unwrap()).unwrap();
+        assert_eq!(problem.problem_type, "urn:gelyan:error:insufficient_role");
+    }
+
     // Admin SPA HTML cannot be framed by another origin.
     let resp_html = app
         .oneshot(with_peer(

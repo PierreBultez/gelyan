@@ -27,10 +27,12 @@ use crate::dto::{StorefrontProductSummaryDto, format_rfc3339};
 pub struct OmnibusReferenceDto {
     pub is_on_sale: bool,
     pub current_price: Money,
+    #[schema(example = "79,90\u{202F}€")]
     pub current_price_display: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference_price: Option<Money>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "100,00\u{202F}€")]
     pub reference_price_display: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub promo_chain_start: Option<String>,
@@ -63,6 +65,7 @@ impl From<OmnibusReferenceView> for OmnibusReferenceDto {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct UnitPriceDisplayDto {
     pub unit_price: Money,
+    #[schema(example = "29,80\u{202F}€ / l")]
     pub unit_price_display: String,
     pub reference_unit: String,
 }
@@ -148,7 +151,8 @@ pub struct StorefrontSearchHitDto {
     pub short_description: Option<String>,
     /// Integer minor units for deterministic range filtering and sorting.
     pub price_minor: i64,
-    /// Pre-formatted commercial price string produced by `Money::display()`.
+    /// Locale-formatted server-side display price (e.g. `79,90\u{202F}€`).
+    #[schema(example = "79,90\u{202F}€")]
     pub price_display: String,
     pub currency: String,
     pub in_stock: bool,
@@ -213,6 +217,12 @@ pub struct AdminTaxClassDto {
     pub code: String,
     pub name: String,
     pub class_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vat_category_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exemption_mention: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exemption_reason_code: Option<String>,
 }
 
 impl From<TaxClassView> for AdminTaxClassDto {
@@ -222,6 +232,9 @@ impl From<TaxClassView> for AdminTaxClassDto {
             code: v.code,
             name: v.name,
             class_type: v.class_type,
+            vat_category_code: v.vat_category_code,
+            exemption_mention: v.exemption_mention,
+            exemption_reason_code: v.exemption_reason_code,
         }
     }
 }

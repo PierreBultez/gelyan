@@ -22,8 +22,10 @@ export interface AdminOrderItemDto {
   row_tax_amount: Money;
   row_total_excl_tax: Money;
   row_total_incl_tax: Money;
+  row_total_incl_tax_display: string;
   sku: string;
   tax_rate_percent: string;
   unit_price_excl_tax: Money;
   unit_price_incl_tax: Money;
+  unit_price_incl_tax_display: string;
 }

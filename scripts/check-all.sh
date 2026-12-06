@@ -3,8 +3,8 @@ set -euo pipefail
 
 # Gelyan Local Definition-of-Done Verification Script (100% Native, Zero Docker)
 
-echo "==> 1. Verifying zero-Axum crate boundaries (gelyan-ext, gelyan-core, gelyan-payment-bank-transfer)"
-for crate in gelyan-ext gelyan-core gelyan-payment-bank-transfer; do
+echo "==> 1. Verifying zero-Axum crate boundaries (gelyan-ext, gelyan-core, gelyan-payment-bank-transfer, gelyan-shipping-standard)"
+for crate in gelyan-ext gelyan-core gelyan-payment-bank-transfer gelyan-shipping-standard; do
   if cargo tree -p "${crate}" | grep -q "axum"; then
     echo "ERROR: ${crate} must NEVER depend on axum" >&2
     exit 1

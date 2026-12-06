@@ -69,7 +69,7 @@ async fn meilisearch_ce_live_indexing_and_french_typo_tolerant_search() {
             path: "chaussure-toile-ete-ecru".to_owned(),
             short_description: Some("Toile respirante idéale pour l'été".to_owned()),
             price_minor: 7900,
-            price_display: "79.00".to_owned(),
+            price_display: "79,00\u{202F}€".to_owned(),
             currency: "EUR".to_owned(),
             in_stock: true,
             category_ids: vec![],
@@ -89,7 +89,7 @@ async fn meilisearch_ce_live_indexing_and_french_typo_tolerant_search() {
             path: "lookbook-printemps".to_owned(),
             short_description: Some("Livre relié 96 pages".to_owned()),
             price_minor: 1800,
-            price_display: "18.00".to_owned(),
+            price_display: "18,00\u{202F}€".to_owned(),
             currency: "EUR".to_owned(),
             in_stock: true,
             category_ids: vec![],
@@ -120,7 +120,7 @@ async fn meilisearch_ce_live_indexing_and_french_typo_tolerant_search() {
     assert_eq!(typo_res.hits.len(), 1);
     assert_eq!(typo_res.hits[0].product_id, shoe_id);
     assert_eq!(typo_res.hits[0].price_minor, 7900);
-    assert_eq!(typo_res.hits[0].price_display, "79.00");
+    assert_eq!(typo_res.hits[0].price_display, "79,00\u{202F}€");
 
     // 2. Accent-insensitive French query: `ete` -> matches `Été`
     let accent_res = engine

@@ -7,6 +7,7 @@
  */
 import type {
   AddCartItemRequestDto,
+  AddOrderCommentRequestDto,
   AdminAttributeDefinitionDto,
   AdminAttributeListResponseDto,
   AdminAttributeOptionDto,
@@ -17,9 +18,11 @@ import type {
   AdminCategoryTreeResponseDto,
   AdminConfigSchemaResponseDto,
   AdminConfigValuesResponseDto,
+  AdminLegalEntityTaxRegimeDto,
   AdminLoginRequestDto,
   AdminOrderDetailDto,
   AdminOrderListResponseDto,
+  AdminOssStatusResponseDto,
   AdminProductDetailDto,
   AdminProductListResponseDto,
   AdminProductMediaListResponseDto,
@@ -27,8 +30,11 @@ import type {
   AdminProductPromotionDto,
   AdminScopesResponseDto,
   AdminTaxClassesResponseDto,
+  AdminTaxRuleDto,
+  AdminTaxRulesResponseDto,
   CancelOrderRequestDto,
   CartResponseDto,
+  CartShippingRatesResponseDto,
   ConfirmBankTransferRequestDto,
   CreateAdminAttributeOptionRequestDto,
   CreateAdminAttributeRequestDto,
@@ -37,26 +43,35 @@ import type {
   CreateAdminProductPriceRequestDto,
   CreateAdminProductPromotionRequestDto,
   CreateAdminProductRequestDto,
+  CreateAdminTaxRuleRequestDto,
+  CreatePaymentAttemptRequestDto,
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
   GetCartParams,
   GetStorefrontBootstrapParams,
   HealthResponse,
+  HoldOrderRequestDto,
   ListAdminOrdersParams,
   ListAdminProductsParams,
   ListAdminTaxClassesParams,
+  ListAdminTaxRulesParams,
+  MarkPaymentRefundSucceededRequestDto,
   MoveAdminCategoryRequestDto,
+  PaymentAttemptResponseDto,
   PlaceOrderRequestDto,
   PlaceOrderResponseDto,
   ProblemDetails,
   ProductMediaDto,
+  RecordLateWireRefundRequestDto,
   ReorderAdminProductMediaRequestDto,
   ResolveRouteResponseDto,
   ResolveStorefrontPathParams,
   SearchStorefrontProductsParams,
+  SelectCartShippingRequestDto,
   SetStoreRootCategoryRequestDto,
   StorefrontBootstrapDto,
   StorefrontSearchResponseDto,
+  TransitionOrderAxesRequestDto,
   UpdateAdminAttributeOptionRequestDto,
   UpdateAdminAttributeRequestDto,
   UpdateAdminAttributeSetRequestDto,
@@ -64,8 +79,10 @@ import type {
   UpdateAdminConfigValuesRequestDto,
   UpdateAdminProductMediaRequestDto,
   UpdateAdminProductRequestDto,
+  UpdateAdminTaxRuleRequestDto,
   UpdateCartDestinationRequestDto,
   UpdateCartItemRequestDto,
+  UpdateLegalEntityTaxRegimeRequestDto,
   UploadAdminProductMediaFormDto
 } from './model';
 
@@ -1547,6 +1564,72 @@ export const updateAdminConfigValues = async (updateAdminConfigValuesRequestDto:
 
 
 
+export type updateAdminLegalEntityTaxRegimeResponse200 = {
+  data: AdminLegalEntityTaxRegimeDto
+  status: 200
+}
+
+export type updateAdminLegalEntityTaxRegimeResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type updateAdminLegalEntityTaxRegimeResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type updateAdminLegalEntityTaxRegimeResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type updateAdminLegalEntityTaxRegimeResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type updateAdminLegalEntityTaxRegimeResponseSuccess = (updateAdminLegalEntityTaxRegimeResponse200) & {
+  headers: Headers;
+};
+export type updateAdminLegalEntityTaxRegimeResponseError = (updateAdminLegalEntityTaxRegimeResponse401 | updateAdminLegalEntityTaxRegimeResponse403 | updateAdminLegalEntityTaxRegimeResponse404 | updateAdminLegalEntityTaxRegimeResponse422) & {
+  headers: Headers;
+};
+
+export type updateAdminLegalEntityTaxRegimeResponse = (updateAdminLegalEntityTaxRegimeResponseSuccess | updateAdminLegalEntityTaxRegimeResponseError)
+
+export const getUpdateAdminLegalEntityTaxRegimeUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/legal-entities/${id}/tax-regime`
+}
+
+/**
+ * @summary Prospectively update a legal entity's Art. 293 B CGI VAT franchise status.
+ */
+export const updateAdminLegalEntityTaxRegime = async (id: string,
+    updateLegalEntityTaxRegimeRequestDto: UpdateLegalEntityTaxRegimeRequestDto, options?: RequestInit): Promise<updateAdminLegalEntityTaxRegimeResponse> => {
+
+  const res = await fetch(getUpdateAdminLegalEntityTaxRegimeUrl(id),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(updateLegalEntityTaxRegimeRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: updateAdminLegalEntityTaxRegimeResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as updateAdminLegalEntityTaxRegimeResponse
+}
+
+
+
 export type listAdminOrdersResponse200 = {
   data: AdminOrderListResponseDto
   status: 200
@@ -1725,6 +1808,72 @@ export const cancelAdminOrder = async (id: string,
 
 
 
+export type addAdminOrderCommentResponse200 = {
+  data: AdminOrderDetailDto
+  status: 200
+}
+
+export type addAdminOrderCommentResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type addAdminOrderCommentResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type addAdminOrderCommentResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type addAdminOrderCommentResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type addAdminOrderCommentResponseSuccess = (addAdminOrderCommentResponse200) & {
+  headers: Headers;
+};
+export type addAdminOrderCommentResponseError = (addAdminOrderCommentResponse401 | addAdminOrderCommentResponse403 | addAdminOrderCommentResponse404 | addAdminOrderCommentResponse422) & {
+  headers: Headers;
+};
+
+export type addAdminOrderCommentResponse = (addAdminOrderCommentResponseSuccess | addAdminOrderCommentResponseError)
+
+export const getAddAdminOrderCommentUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/orders/${id}/comments`
+}
+
+/**
+ * @summary Append an internal audit comment to `order_status_history`.
+ */
+export const addAdminOrderComment = async (id: string,
+    addOrderCommentRequestDto: AddOrderCommentRequestDto, options?: RequestInit): Promise<addAdminOrderCommentResponse> => {
+
+  const res = await fetch(getAddAdminOrderCommentUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(addOrderCommentRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: addAdminOrderCommentResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as addAdminOrderCommentResponse
+}
+
+
+
 export type confirmAdminBankTransferResponse200 = {
   data: AdminOrderDetailDto
   status: 200
@@ -1792,6 +1941,341 @@ export const confirmAdminBankTransfer = async (id: string,
 
   const data: confirmAdminBankTransferResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as confirmAdminBankTransferResponse
+}
+
+
+
+export type holdAdminOrderResponse200 = {
+  data: AdminOrderDetailDto
+  status: 200
+}
+
+export type holdAdminOrderResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type holdAdminOrderResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type holdAdminOrderResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type holdAdminOrderResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type holdAdminOrderResponseSuccess = (holdAdminOrderResponse200) & {
+  headers: Headers;
+};
+export type holdAdminOrderResponseError = (holdAdminOrderResponse401 | holdAdminOrderResponse403 | holdAdminOrderResponse404 | holdAdminOrderResponse409) & {
+  headers: Headers;
+};
+
+export type holdAdminOrderResponse = (holdAdminOrderResponseSuccess | holdAdminOrderResponseError)
+
+export const getHoldAdminOrderUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/orders/${id}/hold`
+}
+
+/**
+ * @summary Place a `pending` or `confirmed` order `on_hold` with an audit trail entry.
+ */
+export const holdAdminOrder = async (id: string,
+    holdOrderRequestDto: HoldOrderRequestDto, options?: RequestInit): Promise<holdAdminOrderResponse> => {
+
+  const res = await fetch(getHoldAdminOrderUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(holdOrderRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: holdAdminOrderResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as holdAdminOrderResponse
+}
+
+
+
+export type recordAdminLateWireRefundResponse200 = {
+  data: AdminOrderDetailDto
+  status: 200
+}
+
+export type recordAdminLateWireRefundResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type recordAdminLateWireRefundResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type recordAdminLateWireRefundResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type recordAdminLateWireRefundResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type recordAdminLateWireRefundResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type recordAdminLateWireRefundResponseSuccess = (recordAdminLateWireRefundResponse200) & {
+  headers: Headers;
+};
+export type recordAdminLateWireRefundResponseError = (recordAdminLateWireRefundResponse401 | recordAdminLateWireRefundResponse403 | recordAdminLateWireRefundResponse404 | recordAdminLateWireRefundResponse409 | recordAdminLateWireRefundResponse422) & {
+  headers: Headers;
+};
+
+export type recordAdminLateWireRefundResponse = (recordAdminLateWireRefundResponseSuccess | recordAdminLateWireRefundResponseError)
+
+export const getRecordAdminLateWireRefundUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/orders/${id}/late-wire-refund`
+}
+
+/**
+ * @summary Record a late bank wire received on an already-canceled order into `payment_refunds` (`§5.2.5`).
+ */
+export const recordAdminLateWireRefund = async (id: string,
+    recordLateWireRefundRequestDto: RecordLateWireRefundRequestDto, options?: RequestInit): Promise<recordAdminLateWireRefundResponse> => {
+
+  const res = await fetch(getRecordAdminLateWireRefundUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(recordLateWireRefundRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: recordAdminLateWireRefundResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as recordAdminLateWireRefundResponse
+}
+
+
+
+export type transitionAdminOrderResponse200 = {
+  data: AdminOrderDetailDto
+  status: 200
+}
+
+export type transitionAdminOrderResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type transitionAdminOrderResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type transitionAdminOrderResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type transitionAdminOrderResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type transitionAdminOrderResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type transitionAdminOrderResponseSuccess = (transitionAdminOrderResponse200) & {
+  headers: Headers;
+};
+export type transitionAdminOrderResponseError = (transitionAdminOrderResponse401 | transitionAdminOrderResponse403 | transitionAdminOrderResponse404 | transitionAdminOrderResponse409 | transitionAdminOrderResponse422) & {
+  headers: Headers;
+};
+
+export type transitionAdminOrderResponse = (transitionAdminOrderResponseSuccess | transitionAdminOrderResponseError)
+
+export const getTransitionAdminOrderUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/orders/${id}/transition`
+}
+
+/**
+ * @summary Execute a validated orthogonal 3-axis transition (`order_status` and/or `fulfillment_status`).
+ */
+export const transitionAdminOrder = async (id: string,
+    transitionOrderAxesRequestDto: TransitionOrderAxesRequestDto, options?: RequestInit): Promise<transitionAdminOrderResponse> => {
+
+  const res = await fetch(getTransitionAdminOrderUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(transitionOrderAxesRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: transitionAdminOrderResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as transitionAdminOrderResponse
+}
+
+
+
+export type unholdAdminOrderResponse200 = {
+  data: AdminOrderDetailDto
+  status: 200
+}
+
+export type unholdAdminOrderResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type unholdAdminOrderResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type unholdAdminOrderResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type unholdAdminOrderResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type unholdAdminOrderResponseSuccess = (unholdAdminOrderResponse200) & {
+  headers: Headers;
+};
+export type unholdAdminOrderResponseError = (unholdAdminOrderResponse401 | unholdAdminOrderResponse403 | unholdAdminOrderResponse404 | unholdAdminOrderResponse409) & {
+  headers: Headers;
+};
+
+export type unholdAdminOrderResponse = (unholdAdminOrderResponseSuccess | unholdAdminOrderResponseError)
+
+export const getUnholdAdminOrderUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/orders/${id}/unhold`
+}
+
+/**
+ * @summary Deterministically lift `on_hold` back to `confirmed` (if paid/authorized) or `pending`.
+ */
+export const unholdAdminOrder = async (id: string,
+    holdOrderRequestDto: HoldOrderRequestDto, options?: RequestInit): Promise<unholdAdminOrderResponse> => {
+
+  const res = await fetch(getUnholdAdminOrderUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(holdOrderRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: unholdAdminOrderResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as unholdAdminOrderResponse
+}
+
+
+
+export type markAdminPaymentRefundSucceededResponse200 = {
+  data: AdminOrderDetailDto
+  status: 200
+}
+
+export type markAdminPaymentRefundSucceededResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type markAdminPaymentRefundSucceededResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type markAdminPaymentRefundSucceededResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type markAdminPaymentRefundSucceededResponseSuccess = (markAdminPaymentRefundSucceededResponse200) & {
+  headers: Headers;
+};
+export type markAdminPaymentRefundSucceededResponseError = (markAdminPaymentRefundSucceededResponse401 | markAdminPaymentRefundSucceededResponse403 | markAdminPaymentRefundSucceededResponse404) & {
+  headers: Headers;
+};
+
+export type markAdminPaymentRefundSucceededResponse = (markAdminPaymentRefundSucceededResponseSuccess | markAdminPaymentRefundSucceededResponseError)
+
+export const getMarkAdminPaymentRefundSucceededUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/payment-refunds/${id}/mark-succeeded`
+}
+
+/**
+ * @summary Mark a pending `payment_refunds` entry as `'succeeded'` from Admin (e.g. after manual return wire).
+ */
+export const markAdminPaymentRefundSucceeded = async (id: string,
+    markPaymentRefundSucceededRequestDto: MarkPaymentRefundSucceededRequestDto, options?: RequestInit): Promise<markAdminPaymentRefundSucceededResponse> => {
+
+  const res = await fetch(getMarkAdminPaymentRefundSucceededUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(markPaymentRefundSucceededRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: markAdminPaymentRefundSucceededResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as markAdminPaymentRefundSucceededResponse
 }
 
 
@@ -2823,6 +3307,309 @@ export const listAdminTaxClasses = async (params?: ListAdminTaxClassesParams, op
 
 
 
+export type listAdminTaxRulesResponse200 = {
+  data: AdminTaxRulesResponseDto
+  status: 200
+}
+
+export type listAdminTaxRulesResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type listAdminTaxRulesResponseSuccess = (listAdminTaxRulesResponse200) & {
+  headers: Headers;
+};
+export type listAdminTaxRulesResponseError = (listAdminTaxRulesResponse401) & {
+  headers: Headers;
+};
+
+export type listAdminTaxRulesResponse = (listAdminTaxRulesResponseSuccess | listAdminTaxRulesResponseError)
+
+export const getListAdminTaxRulesUrl = (params?: ListAdminTaxRulesParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/admin/v1/tax-rules?${stringifiedParams}` : `/api/admin/v1/tax-rules`
+}
+
+/**
+ * @summary List EN 16931 temporal tax rules (`tax_rules`).
+ */
+export const listAdminTaxRules = async (params?: ListAdminTaxRulesParams, options?: RequestInit): Promise<listAdminTaxRulesResponse> => {
+
+  const res = await fetch(getListAdminTaxRulesUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: listAdminTaxRulesResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as listAdminTaxRulesResponse
+}
+
+
+
+export type createAdminTaxRuleResponse201 = {
+  data: AdminTaxRuleDto
+  status: 201
+}
+
+export type createAdminTaxRuleResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type createAdminTaxRuleResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type createAdminTaxRuleResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type createAdminTaxRuleResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type createAdminTaxRuleResponseSuccess = (createAdminTaxRuleResponse201) & {
+  headers: Headers;
+};
+export type createAdminTaxRuleResponseError = (createAdminTaxRuleResponse401 | createAdminTaxRuleResponse403 | createAdminTaxRuleResponse409 | createAdminTaxRuleResponse422) & {
+  headers: Headers;
+};
+
+export type createAdminTaxRuleResponse = (createAdminTaxRuleResponseSuccess | createAdminTaxRuleResponseError)
+
+export const getCreateAdminTaxRuleUrl = () => {
+
+
+
+
+  return `/api/admin/v1/tax-rules`
+}
+
+/**
+ * @summary Create a new temporal EN 16931 tax rule (`WITHOUT OVERLAPS` enforced in PostgreSQL 18+).
+ */
+export const createAdminTaxRule = async (createAdminTaxRuleRequestDto: CreateAdminTaxRuleRequestDto, options?: RequestInit): Promise<createAdminTaxRuleResponse> => {
+
+  const res = await fetch(getCreateAdminTaxRuleUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(createAdminTaxRuleRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: createAdminTaxRuleResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as createAdminTaxRuleResponse
+}
+
+
+
+export type deleteAdminTaxRuleResponse204 = {
+  data: void
+  status: 204
+}
+
+export type deleteAdminTaxRuleResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type deleteAdminTaxRuleResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type deleteAdminTaxRuleResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type deleteAdminTaxRuleResponseSuccess = (deleteAdminTaxRuleResponse204) & {
+  headers: Headers;
+};
+export type deleteAdminTaxRuleResponseError = (deleteAdminTaxRuleResponse401 | deleteAdminTaxRuleResponse403 | deleteAdminTaxRuleResponse404) & {
+  headers: Headers;
+};
+
+export type deleteAdminTaxRuleResponse = (deleteAdminTaxRuleResponseSuccess | deleteAdminTaxRuleResponseError)
+
+export const getDeleteAdminTaxRuleUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/tax-rules/${id}`
+}
+
+/**
+ * @summary Delete a tax rule by ID.
+ */
+export const deleteAdminTaxRule = async (id: string, options?: RequestInit): Promise<deleteAdminTaxRuleResponse> => {
+
+  const res = await fetch(getDeleteAdminTaxRuleUrl(id),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: deleteAdminTaxRuleResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as deleteAdminTaxRuleResponse
+}
+
+
+
+export type updateAdminTaxRuleResponse200 = {
+  data: AdminTaxRuleDto
+  status: 200
+}
+
+export type updateAdminTaxRuleResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type updateAdminTaxRuleResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type updateAdminTaxRuleResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type updateAdminTaxRuleResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type updateAdminTaxRuleResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type updateAdminTaxRuleResponseSuccess = (updateAdminTaxRuleResponse200) & {
+  headers: Headers;
+};
+export type updateAdminTaxRuleResponseError = (updateAdminTaxRuleResponse401 | updateAdminTaxRuleResponse403 | updateAdminTaxRuleResponse404 | updateAdminTaxRuleResponse409 | updateAdminTaxRuleResponse422) & {
+  headers: Headers;
+};
+
+export type updateAdminTaxRuleResponse = (updateAdminTaxRuleResponseSuccess | updateAdminTaxRuleResponseError)
+
+export const getUpdateAdminTaxRuleUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/tax-rules/${id}`
+}
+
+/**
+ * @summary Update rate, label, priority, or validity period of an existing EN 16931 tax rule.
+ */
+export const updateAdminTaxRule = async (id: string,
+    updateAdminTaxRuleRequestDto: UpdateAdminTaxRuleRequestDto, options?: RequestInit): Promise<updateAdminTaxRuleResponse> => {
+
+  const res = await fetch(getUpdateAdminTaxRuleUrl(id),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(updateAdminTaxRuleRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: updateAdminTaxRuleResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as updateAdminTaxRuleResponse
+}
+
+
+
+export type getAdminOssStatusResponse200 = {
+  data: AdminOssStatusResponseDto
+  status: 200
+}
+
+export type getAdminOssStatusResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type getAdminOssStatusResponseSuccess = (getAdminOssStatusResponse200) & {
+  headers: Headers;
+};
+export type getAdminOssStatusResponseError = (getAdminOssStatusResponse401) & {
+  headers: Headers;
+};
+
+export type getAdminOssStatusResponse = (getAdminOssStatusResponseSuccess | getAdminOssStatusResponseError)
+
+export const getGetAdminOssStatusUrl = () => {
+
+
+
+
+  return `/api/admin/v1/tax/oss-status`
+}
+
+/**
+ * @summary Return the EU OSS €10,000 intra-EU B2C distance-sales status and 80%/100% alerts per legal entity.
+ */
+export const getAdminOssStatus = async ( options?: RequestInit): Promise<getAdminOssStatusResponse> => {
+
+  const res = await fetch(getGetAdminOssStatusUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getAdminOssStatusResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getAdminOssStatusResponse
+}
+
+
+
 export type getStorefrontBootstrapResponse200 = {
   data: StorefrontBootstrapDto
   status: 200
@@ -3149,6 +3936,116 @@ export const updateCartItem = async (itemId: string,
 
 
 
+export type selectCartShippingResponse200 = {
+  data: CartResponseDto
+  status: 200
+}
+
+export type selectCartShippingResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type selectCartShippingResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type selectCartShippingResponseSuccess = (selectCartShippingResponse200) & {
+  headers: Headers;
+};
+export type selectCartShippingResponseError = (selectCartShippingResponse404 | selectCartShippingResponse422) & {
+  headers: Headers;
+};
+
+export type selectCartShippingResponse = (selectCartShippingResponseSuccess | selectCartShippingResponseError)
+
+export const getSelectCartShippingUrl = () => {
+
+
+
+
+  return `/api/store/v1/cart/shipping`
+}
+
+/**
+ * @summary Select a shipping carrier and method on the guest cart and return full recalculated totals (incl. shipping VAT).
+ */
+export const selectCartShipping = async (selectCartShippingRequestDto: SelectCartShippingRequestDto, options?: RequestInit): Promise<selectCartShippingResponse> => {
+
+  const res = await fetch(getSelectCartShippingUrl(),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(selectCartShippingRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: selectCartShippingResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as selectCartShippingResponse
+}
+
+
+
+export type getCartShippingRatesResponse200 = {
+  data: CartShippingRatesResponseDto
+  status: 200
+}
+
+export type getCartShippingRatesResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type getCartShippingRatesResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type getCartShippingRatesResponseSuccess = (getCartShippingRatesResponse200) & {
+  headers: Headers;
+};
+export type getCartShippingRatesResponseError = (getCartShippingRatesResponse404 | getCartShippingRatesResponse409) & {
+  headers: Headers;
+};
+
+export type getCartShippingRatesResponse = (getCartShippingRatesResponseSuccess | getCartShippingRatesResponseError)
+
+export const getGetCartShippingRatesUrl = () => {
+
+
+
+
+  return `/api/store/v1/cart/shipping-rates`
+}
+
+/**
+ * @summary Quote eligible shipping rates for the active guest cart across all registered shipping carriers.
+ */
+export const getCartShippingRates = async ( options?: RequestInit): Promise<getCartShippingRatesResponse> => {
+
+  const res = await fetch(getGetCartShippingRatesUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getCartShippingRatesResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getCartShippingRatesResponse
+}
+
+
+
 export type placeOrderResponse201 = {
   data: PlaceOrderResponseDto
   status: 201
@@ -3205,6 +4102,72 @@ export const placeOrder = async (placeOrderRequestDto: PlaceOrderRequestDto, opt
 
   const data: placeOrderResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as placeOrderResponse
+}
+
+
+
+export type createOrderPaymentAttemptResponse201 = {
+  data: PaymentAttemptResponseDto
+  status: 201
+}
+
+export type createOrderPaymentAttemptResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type createOrderPaymentAttemptResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type createOrderPaymentAttemptResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type createOrderPaymentAttemptResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type createOrderPaymentAttemptResponseSuccess = (createOrderPaymentAttemptResponse201) & {
+  headers: Headers;
+};
+export type createOrderPaymentAttemptResponseError = (createOrderPaymentAttemptResponse403 | createOrderPaymentAttemptResponse404 | createOrderPaymentAttemptResponse409 | createOrderPaymentAttemptResponse422) & {
+  headers: Headers;
+};
+
+export type createOrderPaymentAttemptResponse = (createOrderPaymentAttemptResponseSuccess | createOrderPaymentAttemptResponseError)
+
+export const getCreateOrderPaymentAttemptUrl = (id: string,) => {
+
+
+
+
+  return `/api/store/v1/orders/${id}/payment-attempts`
+}
+
+/**
+ * @summary Create a serialized retry payment attempt on a pending/failed order (`checkout-and-payment-state-machine.md §6.3`).
+ */
+export const createOrderPaymentAttempt = async (id: string,
+    createPaymentAttemptRequestDto: CreatePaymentAttemptRequestDto, options?: RequestInit): Promise<createOrderPaymentAttemptResponse> => {
+
+  const res = await fetch(getCreateOrderPaymentAttemptUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(createPaymentAttemptRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: createOrderPaymentAttemptResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as createOrderPaymentAttemptResponse
 }
 
 

@@ -53,18 +53,25 @@ Normative properties of `round_currency`:
      - `-0.025` → `-0.03`
      - `-0.001` → `0.00` (positive zero)
 
-### 1.3. Single Authorized Display Formatter & Integer Minor Units
+### 1.3. Single Authorized Display Formatter, Locale Formatting & Integer Minor Units
 
-Every string rendering of a monetary amount (API display fields, Meilisearch `price_display`, emails, PDFs, logs) MUST go through:
+Every string rendering of a monetary amount (API display fields, Meilisearch `price_display`, emails, PDFs, logs) MUST go through the single authorized formatter family in `gelyan-types`:
 
-- `Money::display(&self) -> String` (uses `self.currency.default_minor_units()`), or
-- `Money::display_with_minor_units(&self, minor_units: u32) -> String` (uses `currencies.minor_units` from DB).
+- **Canonical decimal string** (accounting snapshots `tax_breakdown_snapshot`, `contract_snapshot`, JSON `Money.amount`, logs, machine-readable `409 price_changed` fields):
+  - `Money::display(&self) -> String` (uses `self.currency.default_minor_units()`), or
+  - `Money::display_with_minor_units(&self, minor_units: u32) -> String` (uses `currencies.minor_units` from DB).
+- **Locale-aware customer display** (all customer-facing `*_display` fields across storefront APIs, Meilisearch `price_display`, cart, checkout, order confirmation, bank transfer instructions, Admin displays, and emails — owner decision 2026-12-04):
+  - `Money::display_for_locale_with_minor_units(&self, locale: &str, minor_units: u32) -> String` (and `Money::display_for_locale(&self, locale: &str) -> String`), built strictly on top of `Money::display_with_minor_units`,
+  - `Money::display_unit_price_for_locale(&self, locale: &str, minor_units: u32, unit_label: &str) -> String`.
 
 Normative properties:
 1. **Round-Before-Format**: MUST call `round_currency(self.amount, minor_units)` BEFORE converting to string, then pad/trim fractional digits to **exact** `minor_units` places (`0` decimal point when `minor_units == 0`).
-2. **Prohibition of `format!("{:.2}", dec)`**: Direct Rust precision formatting on `rust_decimal::Decimal` is **STRICTLY FORBIDDEN** because `rust_decimal`'s `fmt::Display` precision specifier **truncates** instead of rounding (`format!("{:.2}", 0.999)` yields `"0.99"`, whereas `Money::display()` yields `"1.00"`).
+2. **Prohibition of `format!("{:.2}", dec)`**: Direct Rust precision formatting on `rust_decimal::Decimal` is **STRICTLY FORBIDDEN** because `rust_decimal`'s `fmt::Display` precision specifier **truncates** instead of rounding (`format!("{:.2}", 0.999)` yields `"0.99"`, whereas `Money::display()` yields `"1.00"` and `Money::display_for_locale("fr-FR")` yields `"1,00\u{202F}€"`).
 3. **Integer Minor Units (Search / PSP)**: `Money::to_minor_units(self, minor_units: u32) -> Option<i64>` MUST round via `round_currency` first, then multiply by $10^{\text{minor\_units}}$ (`19.995 EUR` → `2000`, `1234.5 JPY` → `1235`). Used for Meilisearch `price_minor` and Stripe `unit_amount`.
-4. **Locale-Aware Customer Display (owner decision 2026-12-04, implemented in Sprint 4)**: customer-facing display strings are produced by a locale-aware formatter in `gelyan-types` built on top of the rounded value above (never a client-side reformatting of raw amounts): `fr-FR` → `79,90 €` / `1 299,00 €` (decimal comma, U+202F narrow no-break space for thousands and before the symbol), `en-*` → `€79.90`. See `docs/05-roadmap-and-sprints.md` Sprint 4.
+4. **Locale-Aware Customer Display Rules** (single server-side source of truth; storefronts MUST render `*_display` verbatim and MUST NOT reformat raw amounts or append ISO currency codes):
+   - **`fr` / `fr-*`** (e.g. `fr-FR`, `fr-BE`, `fr-CH`): decimal comma `,`, **narrow no-break space `U+202F`** (`\u{202F}`) as thousands separator and before the currency symbol (`79,90 €`, `1 299,00 €`, `-12,50 €`); unit prices `29,80 € / l` (and `/ kg`, `/ m`, `/ pièce`).
+   - **`en` / `en-*`** (e.g. `en-GB`, `en-US`) and default fallback: decimal point `.`, comma `,` as thousands separator, currency symbol prefixed (`€79.90`, `€1,299.00`, `$19.99`, `£19.99`; alphabetic ISO codes separated by a space: `CHF 79.90`); unit prices `€29.80 / l` (and `/ kg`, `/ m`, `/ piece`).
+   - Negative zero MUST normalize to positive zero (`0,00 €` / `€0.00`, NEVER `-0,00 €` / `-€0.00`).
 
 ### 1.4. Machine-Enforced `clippy.toml` Guardrails
 
@@ -391,7 +398,12 @@ For a non-exempt EU legal entity (`is_vat_exempt == FALSE` and `origin_country.i
      - $S_{\text{curr}} + \text{current\_cart\_net\_eur} > 10\,000.00\text{ EUR}$ (Art. 59c(4): the threshold-crossing supply itself is already taxed at destination!).
    - Otherwise, **Origin VAT** (`origin_country`, e.g., `FR`) applies.
 3. **Admin Monitoring Alerts**:
-   - Gelyan MUST expose an OSS tracker gauge per `legal_entity_id` displaying $S_{\text{prev}}$, $S_{\text{curr}}$, percentage of `10,000.00 EUR`, and alert thresholds at **80% (`8,000.00 EUR`)** and **100% (`10,000.00 EUR`)** so the merchant can register for the French DGFiP *Guichet unique TVA (OSS)* in time.
+   - Gelyan MUST expose an OSS tracker gauge per `legal_entity_id` displaying $S_{\text{prev}}$, $S_{\text{curr}}$, percentage of `10,000.00 EUR`, and alert thresholds at **80% (`8,000.00 EUR`)** and **100% (`> 10,000.00 EUR`)** so the merchant can register for the French DGFiP *Guichet unique TVA (OSS)* in time.
+   - `tax.oss_opted_in` is configured at **Global** scope (`module_id = 'core'`, `section_id = 'oss'`) so OSS status stays consistent across all channels of the legal entity.
+4. **P0 Scope Notes (`v0.3`)**:
+   - **Calendar attribution & credit memos**: Until `credit_memos` land in P1.2, P0 OSS aggregation attributes qualifying sales by `orders.created_at` and counts `partially_refunded` orders gross (without deducting credit memos).
+   - **Currency conversion**: P0 converts non-EUR orders only when `base_currency_code = 'EUR'` with a positive `currency_rate` and fails closed on non-EUR carts without voluntary `tax.oss_opted_in` until multi-currency ECB FX rates land in P1.
+   - **Intra-EU B2B (`K`)**: The Category `K` reverse-charge short-circuit is implemented and unit/proptest-verified in the VAT engine; live EU VIES VAT-number validation lands in P1 (P0 guest checkout passes `buyer_vat_validated = false`).
 
 ### 5.3. Configurable Cross-Border Pricing Policy (Per Channel)
 

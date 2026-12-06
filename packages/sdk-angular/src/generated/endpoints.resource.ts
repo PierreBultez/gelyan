@@ -16,11 +16,14 @@ import type {
   AdminConfigValuesResponseDto,
   AdminOrderDetailDto,
   AdminOrderListResponseDto,
+  AdminOssStatusResponseDto,
   AdminProductDetailDto,
   AdminProductListResponseDto,
   AdminScopesResponseDto,
   AdminTaxClassesResponseDto,
+  AdminTaxRulesResponseDto,
   CartResponseDto,
+  CartShippingRatesResponseDto,
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
   GetCartParams,
@@ -29,6 +32,7 @@ import type {
   ListAdminOrdersParams,
   ListAdminProductsParams,
   ListAdminTaxClassesParams,
+  ListAdminTaxRulesParams,
   ResolveRouteResponseDto,
   ResolveStorefrontPathParams,
   SearchStorefrontProductsParams,
@@ -391,6 +395,34 @@ export function listAdminTaxClassesResource(params?: Signal<ListAdminTaxClassesP
 /**
  * @remarks httpResource is available in Angular 19.2 and later.
  */
+export function listAdminTaxRulesResource(params: Signal<ListAdminTaxRulesParams | undefined> | undefined,
+  options: OrvalHttpResourceOptions<AdminTaxRulesResponseDto, unknown> & { defaultValue: NoInfer<AdminTaxRulesResponseDto> }): HttpResourceRef<AdminTaxRulesResponseDto>;
+export function listAdminTaxRulesResource(params?: Signal<ListAdminTaxRulesParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminTaxRulesResponseDto, unknown>): HttpResourceRef<AdminTaxRulesResponseDto | undefined>;
+export function listAdminTaxRulesResource(params?: Signal<ListAdminTaxRulesParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminTaxRulesResponseDto, unknown>): HttpResourceRef<AdminTaxRulesResponseDto | undefined> {
+  return httpResource<AdminTaxRulesResponseDto>(() => {
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/tax-rules`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function getAdminOssStatusResource(options: OrvalHttpResourceOptions<AdminOssStatusResponseDto, unknown> & { defaultValue: NoInfer<AdminOssStatusResponseDto> }): HttpResourceRef<AdminOssStatusResponseDto>;
+export function getAdminOssStatusResource(options?: OrvalHttpResourceOptions<AdminOssStatusResponseDto, unknown>): HttpResourceRef<AdminOssStatusResponseDto | undefined>;
+export function getAdminOssStatusResource(options?: OrvalHttpResourceOptions<AdminOssStatusResponseDto, unknown>): HttpResourceRef<AdminOssStatusResponseDto | undefined> {
+  return httpResource<AdminOssStatusResponseDto>(() => applyOrvalRequestExtension(`/api/admin/v1/tax/oss-status`, options), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
 export function getStorefrontBootstrapResource(params: Signal<GetStorefrontBootstrapParams | undefined> | undefined,
   options: OrvalHttpResourceOptions<StorefrontBootstrapDto, unknown> & { defaultValue: NoInfer<StorefrontBootstrapDto> }): HttpResourceRef<StorefrontBootstrapDto>;
 export function getStorefrontBootstrapResource(params?: Signal<GetStorefrontBootstrapParams | undefined>,
@@ -424,6 +456,15 @@ export function getCartResource(params?: Signal<GetCartParams | undefined>,
     });
     return applyOrvalRequestExtension(request, options);
   }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function getCartShippingRatesResource(options: OrvalHttpResourceOptions<CartShippingRatesResponseDto, unknown> & { defaultValue: NoInfer<CartShippingRatesResponseDto> }): HttpResourceRef<CartShippingRatesResponseDto>;
+export function getCartShippingRatesResource(options?: OrvalHttpResourceOptions<CartShippingRatesResponseDto, unknown>): HttpResourceRef<CartShippingRatesResponseDto | undefined>;
+export function getCartShippingRatesResource(options?: OrvalHttpResourceOptions<CartShippingRatesResponseDto, unknown>): HttpResourceRef<CartShippingRatesResponseDto | undefined> {
+  return httpResource<CartShippingRatesResponseDto>(() => applyOrvalRequestExtension(`/api/store/v1/cart/shipping-rates`, options), options);
 }
 
 /**
@@ -487,8 +528,11 @@ export type ListAdminProductsResourceResult = NonNullable<AdminProductListRespon
 export type GetAdminProductResourceResult = NonNullable<AdminProductDetailDto>
 export type ListAdminScopesResourceResult = NonNullable<AdminScopesResponseDto>
 export type ListAdminTaxClassesResourceResult = NonNullable<AdminTaxClassesResponseDto>
+export type ListAdminTaxRulesResourceResult = NonNullable<AdminTaxRulesResponseDto>
+export type GetAdminOssStatusResourceResult = NonNullable<AdminOssStatusResponseDto>
 export type GetStorefrontBootstrapResourceResult = NonNullable<StorefrontBootstrapDto>
 export type GetCartResourceResult = NonNullable<CartResponseDto>
+export type GetCartShippingRatesResourceResult = NonNullable<CartShippingRatesResponseDto>
 export type ResolveStorefrontPathResourceResult = NonNullable<ResolveRouteResponseDto>
 export type SearchStorefrontProductsResourceResult = NonNullable<StorefrontSearchResponseDto>
 export type GetHealthResourceResult = NonNullable<HealthResponse>

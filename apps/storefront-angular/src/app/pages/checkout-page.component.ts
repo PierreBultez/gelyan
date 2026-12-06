@@ -273,7 +273,7 @@ interface CheckoutFormModel {
                   <li class="flex justify-between gap-2">
                     <span>{{ item.qty }} × {{ item.product_name }}</span>
                     <span class="font-medium">
-                      {{ item.row_total_incl_tax.amount }} {{ cart.currency_code }}
+                      {{ item.row_total_incl_tax_display }}
                     </span>
                   </li>
                 }
@@ -282,17 +282,17 @@ interface CheckoutFormModel {
               <dl class="mt-4 space-y-1.5 border-t border-stone-200 pt-4 text-sm">
                 <div class="flex justify-between text-stone-600">
                   <dt>Total HT</dt>
-                  <dd>{{ cart.subtotal_excl_tax.amount }} {{ cart.currency_code }}</dd>
+                  <dd>{{ cart.subtotal_excl_tax_display }}</dd>
                 </div>
                 @if (!cart.is_vat_exempt) {
                   <div class="flex justify-between text-stone-600">
                     <dt>TVA</dt>
-                    <dd>{{ cart.tax_amount.amount }} {{ cart.currency_code }}</dd>
+                    <dd>{{ cart.tax_amount_display }}</dd>
                   </div>
                 }
                 <div class="flex justify-between pt-2 text-base font-bold text-stone-950">
                   <dt>Total à payer</dt>
-                  <dd>{{ cart.grand_total_display }} {{ cart.currency_code }}</dd>
+                  <dd>{{ cart.grand_total_display }}</dd>
                 </div>
               </dl>
 
@@ -525,7 +525,7 @@ export class CheckoutPageComponent implements OnInit {
         terms_accepted: true,
         terms_version: 'v1.0-fr',
         expected_grand_total: {
-          amount: cart.grand_total_display,
+          amount: cart.grand_total.amount,
           currency: cart.currency_code,
         },
       });

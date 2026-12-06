@@ -469,7 +469,7 @@ impl PaymentProvider for BankTransferProvider {
 
         let amount_display = ctx
             .grand_total
-            .display_with_minor_units(ctx.currency_minor_units);
+            .display_for_locale_with_minor_units(&ctx.store_locale, ctx.currency_minor_units);
 
         let instructions = BankTransferInstructions {
             account_holder: cfg.account_holder,
@@ -615,9 +615,14 @@ mod tests {
             order_number: "ORD-2026-000001".to_owned(),
             channel_id,
             store_id,
+            store_locale: "fr-FR".to_owned(),
+            customer_email: "alice@example.invalid".to_owned(),
             attempt_number: 1,
             grand_total: Money::new(Decimal::from_str("89.90").unwrap(), CurrencyCode::EUR),
             currency_minor_units: 2,
+            session_expires_at_unix: None,
+            success_url: None,
+            cancel_url: None,
         };
 
         let result = provider
@@ -630,7 +635,7 @@ mod tests {
             .bank_transfer_instructions
             .expect("wire instructions must be returned");
         assert_eq!(wire.reference, "ORD-2026-000001");
-        assert_eq!(wire.amount_display, "89.90");
+        assert_eq!(wire.amount_display, "89,90\u{202F}€");
         assert_eq!(wire.currency, "EUR");
         assert_eq!(wire.iban, "FR7630001007941234567890185");
     }

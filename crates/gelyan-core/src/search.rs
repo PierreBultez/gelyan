@@ -10,7 +10,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use gelyan_ext::{
     SearchDocument, SearchEngine, SearchIndexSettings, SearchQuery, SearchResults,
-    money_to_search_price,
+    money_to_search_price_for_locale,
 };
 use gelyan_types::{GelyanError, Money, round_currency};
 use rust_decimal::Decimal;
@@ -203,8 +203,10 @@ pub async fn build_search_document_for_store(
     let rounded = round_currency(effective_price, minor_units);
     let money = Money::new(rounded, currency);
     let (price_minor, price_display) =
-        money_to_search_price(money, minor_units).ok_or_else(|| GelyanError::Internal {
-            message: format!("price out of i64 minor units range for product {}", row.sku),
+        money_to_search_price_for_locale(money, minor_units, &store.locale).ok_or_else(|| {
+            GelyanError::Internal {
+                message: format!("price out of i64 minor units range for product {}", row.sku),
+            }
         })?;
 
     let in_stock = match (

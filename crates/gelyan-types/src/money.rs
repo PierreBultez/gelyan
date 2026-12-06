@@ -6,6 +6,12 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 use utoipa::ToSchema;
 
+/// Narrow no-break space (`U+202F`) used in French (`fr-*`) thousands grouping and before currency symbols.
+pub const NARROW_NO_BREAK_SPACE: char = '\u{202F}';
+
+/// Default store locale used when no explicit store locale is available.
+pub const DEFAULT_DISPLAY_LOCALE: &str = "fr-FR";
+
 /// Single authorized commercial rounding helper across the entire Gelyan workspace.
 ///
 /// Always uses [`RoundingStrategy::MidpointAwayFromZero`] to match PostgreSQL `round()`
@@ -112,6 +118,23 @@ impl CurrencyCode {
             | "UGX" | "VND" | "VUV" | "XAF" | "XOF" | "XPF" => 0,
             "BHD" | "IQD" | "JOD" | "KWD" | "LYD" | "OMR" | "TND" => 3,
             _ => 2,
+        }
+    }
+
+    /// Human-readable currency symbol for customer-facing locale display (falls back to ISO 4217 code).
+    #[must_use]
+    pub fn symbol(&self) -> &str {
+        match self.as_str() {
+            "EUR" => "€",
+            "USD" => "$",
+            "GBP" => "£",
+            "JPY" | "CNY" => "¥",
+            "CHF" => "CHF",
+            "CAD" => "CA$",
+            "AUD" => "A$",
+            "PLN" => "zł",
+            "SEK" | "NOK" | "DKK" => "kr",
+            other => other,
         }
     }
 }
@@ -225,6 +248,110 @@ impl Money {
     pub fn display(&self) -> String {
         self.display_with_minor_units(self.currency.default_minor_units())
     }
+
+    /// Server-side locale-aware customer display built strictly on top of [`Self::display_with_minor_units`]
+    /// (single source of truth; `docs/specs/vat-and-rounding.md §1.3`).
+    ///
+    /// - `fr` / `fr-*` (e.g. `fr-FR`): decimal comma, narrow no-break space (`U+202F`) as thousands
+    ///   separator and before the currency symbol (`79,90\u{202F}€`, `1\u{202F}299,00\u{202F}€`).
+    /// - `en` / `en-*` (e.g. `en-GB`, `en-US`) and fallback locales: decimal point, comma thousands
+    ///   separator, prefixed currency symbol (`€79.90`, `€1,299.00`, `CHF 79.90`).
+    #[must_use]
+    pub fn display_for_locale_with_minor_units(&self, locale: &str, minor_units: u32) -> String {
+        let canonical = self.display_with_minor_units(minor_units);
+        let (is_neg, unsigned) = match canonical.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, canonical.as_str()),
+        };
+        let (int_part, frac_part) = match unsigned.split_once('.') {
+            Some((i, f)) => (i, Some(f)),
+            None => (unsigned, None),
+        };
+        let symbol = self.currency.symbol();
+        let primary_lang = primary_language_subtag(locale);
+
+        if primary_lang == "fr" {
+            let grouped = group_thousands(int_part, "\u{202F}");
+            let mut out = String::with_capacity(grouped.len() + 12);
+            if is_neg {
+                out.push('-');
+            }
+            out.push_str(&grouped);
+            if let Some(frac) = frac_part {
+                out.push(',');
+                out.push_str(frac);
+            }
+            out.push(NARROW_NO_BREAK_SPACE);
+            out.push_str(symbol);
+            out
+        } else {
+            let grouped = group_thousands(int_part, ",");
+            let mut out = String::with_capacity(grouped.len() + 12);
+            if is_neg {
+                out.push('-');
+            }
+            out.push_str(symbol);
+            if symbol.chars().all(char::is_alphabetic) {
+                out.push(' ');
+            }
+            out.push_str(&grouped);
+            if let Some(frac) = frac_part {
+                out.push('.');
+                out.push_str(frac);
+            }
+            out
+        }
+    }
+
+    /// Server-side locale-aware customer display using the currency's ISO 4217 minor units.
+    #[must_use]
+    pub fn display_for_locale(&self, locale: &str) -> String {
+        self.display_for_locale_with_minor_units(locale, self.currency.default_minor_units())
+    }
+
+    /// Format a standardized unit price for `locale` (e.g. `29,80\u{202F}€ / l` in `fr-FR`,
+    /// `€29.80 / l` in `en-GB`).
+    #[must_use]
+    pub fn display_unit_price_for_locale(
+        &self,
+        locale: &str,
+        minor_units: u32,
+        unit_label: &str,
+    ) -> String {
+        format!(
+            "{} / {unit_label}",
+            self.display_for_locale_with_minor_units(locale, minor_units)
+        )
+    }
+}
+
+fn primary_language_subtag(locale: &str) -> String {
+    locale
+        .trim()
+        .split(['-', '_'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+fn group_thousands(int_digits: &str, sep: &str) -> String {
+    let len = int_digits.len();
+    if len <= 3 {
+        return int_digits.to_owned();
+    }
+    let first_group = match len % 3 {
+        0 => 3,
+        rem => rem,
+    };
+    let mut out = String::with_capacity(len + ((len - 1) / 3) * sep.len());
+    out.push_str(&int_digits[..first_group]);
+    let mut idx = first_group;
+    while idx < len {
+        out.push_str(sep);
+        out.push_str(&int_digits[idx..idx + 3]);
+        idx += 3;
+    }
+    out
 }
 
 #[cfg(test)]
@@ -320,6 +447,67 @@ mod tests {
         assert!(CurrencyCode::parse("EU1").is_err());
     }
 
+    #[test]
+    fn locale_aware_money_display_formats_fr_en_and_unit_prices() {
+        let nbsp = NARROW_NO_BREAK_SPACE;
+        let price = Money::new(Decimal::from_str("79.90").unwrap(), CurrencyCode::EUR);
+        assert_eq!(price.display_for_locale("fr-FR"), format!("79,90{nbsp}€"));
+        assert_eq!(price.display_for_locale("fr"), format!("79,90{nbsp}€"));
+        assert_eq!(price.display_for_locale("en-US"), "€79.90");
+        assert_eq!(price.display_for_locale("en-GB"), "€79.90");
+
+        let big = Money::new(Decimal::from_str("1299.00").unwrap(), CurrencyCode::EUR);
+        assert_eq!(
+            big.display_for_locale("fr-FR"),
+            format!("1{nbsp}299,00{nbsp}€")
+        );
+        assert_eq!(big.display_for_locale("en-GB"), "€1,299.00");
+
+        let huge = Money::new(Decimal::from_str("1234567.895").unwrap(), CurrencyCode::EUR);
+        assert_eq!(
+            huge.display_for_locale("fr-FR"),
+            format!("1{nbsp}234{nbsp}567,90{nbsp}€")
+        );
+        assert_eq!(huge.display_for_locale("en-US"), "€1,234,567.90");
+
+        // Round-before-format never truncates 0.999 -> 0,99.
+        let trap = Money::new(Decimal::from_str("0.999").unwrap(), CurrencyCode::EUR);
+        assert_eq!(trap.display_for_locale("fr-FR"), format!("1,00{nbsp}€"));
+        assert_eq!(trap.display_for_locale("en-US"), "€1.00");
+
+        // Negative zero normalizes to positive zero.
+        let neg_zero = Money::new(Decimal::from_str("-0.001").unwrap(), CurrencyCode::EUR);
+        assert_eq!(neg_zero.display_for_locale("fr-FR"), format!("0,00{nbsp}€"));
+        assert_eq!(neg_zero.display_for_locale("en-US"), "€0.00");
+
+        // Unit prices.
+        let unit = Money::new(Decimal::from_str("29.80").unwrap(), CurrencyCode::EUR);
+        assert_eq!(
+            unit.display_unit_price_for_locale("fr-FR", 2, "l"),
+            format!("29,80{nbsp}€ / l")
+        );
+        assert_eq!(
+            unit.display_unit_price_for_locale("en-GB", 2, "l"),
+            "€29.80 / l"
+        );
+
+        // Multi-letter code symbol (CHF) gets a separating space in en-*.
+        let chf = Money::new(Decimal::from_str("79.90").unwrap(), CurrencyCode::CHF);
+        assert_eq!(chf.display_for_locale("fr-CH"), format!("79,90{nbsp}CHF"));
+        assert_eq!(chf.display_for_locale("en-US"), "CHF 79.90");
+
+        // Zero-minor-unit currency (JPY).
+        let jpy = Money::new(
+            Decimal::from_str("1234.5").unwrap(),
+            CurrencyCode::parse("JPY").unwrap(),
+        );
+        assert_eq!(
+            jpy.display_for_locale("fr-FR"),
+            format!("1{nbsp}235{nbsp}¥")
+        );
+        assert_eq!(jpy.display_for_locale("en-US"), "¥1,235");
+    }
+
     proptest! {
         #[test]
         fn prop_round_currency_is_idempotent(mantissa in -10_000_000_i64..=10_000_000_i64, scale in 0_u32..=6_u32, dp in 0_u32..=4_u32) {
@@ -345,6 +533,51 @@ mod tests {
             }
             let parsed = Decimal::from_str(&formatted).unwrap();
             prop_assert_eq!(parsed, round_currency(m.amount, dp));
+        }
+
+        #[test]
+        fn prop_money_display_fr_fr_uses_u202f_and_roundtrips_exactly(mantissa in -100_000_000_i64..=100_000_000_i64, scale in 0_u32..=6_u32, dp in 0_u32..=4_u32) {
+            let m = Money::new(Decimal::new(mantissa, scale), CurrencyCode::EUR);
+            let fr = m.display_for_locale_with_minor_units("fr-FR", dp);
+            let expected_rounded = round_currency(m.amount, dp);
+
+            // Suffix MUST be U+202F followed by € (never regular ASCII space).
+            let suffix = format!("{NARROW_NO_BREAK_SPACE}€");
+            prop_assert!(fr.ends_with(&suffix));
+            prop_assert!(!fr.contains(' '));
+            prop_assert!(!fr.contains('.'));
+
+            // Strip trailing `\u{202F}€`, check grouping & decimal precision, then parse back.
+            let num_part = fr.strip_suffix(&suffix).unwrap();
+            let (is_neg, unsigned) = match num_part.strip_prefix('-') {
+                Some(rest) => (true, rest),
+                None => (false, num_part),
+            };
+            prop_assert!(!(is_neg && expected_rounded.is_zero()));
+            let (int_part, frac_opt) = match unsigned.split_once(',') {
+                Some((i, f)) => (i, Some(f)),
+                None => (unsigned, None),
+            };
+            if dp == 0 {
+                prop_assert!(frac_opt.is_none());
+            } else {
+                prop_assert_eq!(frac_opt.unwrap().len(), dp as usize);
+            }
+            let groups: Vec<&str> = int_part.split(NARROW_NO_BREAK_SPACE).collect();
+            prop_assert!((1..=3).contains(&groups[0].len()));
+            for g in &groups[1..] {
+                prop_assert_eq!(g.len(), 3);
+            }
+
+            let canonical = num_part.replace(NARROW_NO_BREAK_SPACE, "").replace(',', ".");
+            let parsed = Decimal::from_str(&canonical).unwrap();
+            prop_assert_eq!(parsed, expected_rounded);
+
+            // en-GB prefix format also round-trips cleanly.
+            let en = m.display_for_locale_with_minor_units("en-GB", dp);
+            let en_canonical = en.replace(['€', ','], "");
+            let parsed_en = Decimal::from_str(&en_canonical).unwrap();
+            prop_assert_eq!(parsed_en, expected_rounded);
         }
     }
 }

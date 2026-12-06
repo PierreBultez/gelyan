@@ -40,7 +40,7 @@ describe('ProductPageComponent', () => {
           slug: 'hoodie-essentiel-kopang-noir',
           path: 'hoodie-essentiel-kopang-noir',
           price: { amount: '89.90', currency: 'EUR' },
-          price_display: '89.90',
+          price_display: '89,90\u202F€',
           tax_included: true,
           tax_rate_percent: '20.00',
           in_stock: true,
@@ -78,7 +78,7 @@ describe('ProductPageComponent', () => {
           slug: 'chaussure-toile-ete-ecru',
           path: 'chaussure-toile-ete-ecru',
           price: { amount: '59.90', currency: 'EUR' },
-          price_display: '59.90',
+          price_display: '59,90\u202F€',
           tax_included: true,
           tax_rate_percent: '20.00',
           in_stock: true,
@@ -87,10 +87,10 @@ describe('ProductPageComponent', () => {
           is_withdrawal_excluded: false,
           omnibus: {
             current_price: { amount: '59.90', currency: 'EUR' },
-            current_price_display: '59.90',
+            current_price_display: '59,90\u202F€',
             is_on_sale: true,
             reference_price: { amount: '79.90', currency: 'EUR' },
-            reference_price_display: '79.90',
+            reference_price_display: '79,90\u202F€',
             show_discount_badge: true,
             discount_percent: 25,
           },
@@ -98,7 +98,7 @@ describe('ProductPageComponent', () => {
             unit_measure: 'L',
             unit_quantity: '0.500',
             unit_price: { amount: '29.80', currency: 'EUR' },
-            unit_price_display: '29.80 €/L',
+            unit_price_display: '29,80\u202F€ / l',
           },
         },
       });
@@ -107,10 +107,10 @@ describe('ProductPageComponent', () => {
     fixture.detectChanges();
 
     const text = fixture.nativeElement.textContent as string;
-    expect(text).toContain('59.90 EUR');
-    expect(text).toContain('79.90 EUR');
+    expect(text).toContain('59,90\u202F€');
+    expect(text).toContain('79,90\u202F€');
     expect(text).toContain('-25%');
-    expect(text).toContain('29.80 €/L');
+    expect(text).toContain('29,80\u202F€ / l');
   });
 
   function baseProduct(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -122,7 +122,7 @@ describe('ProductPageComponent', () => {
       slug: 'produit-test',
       path: 'produit-test',
       price: { amount: '85.00', currency: 'EUR' },
-      price_display: '85.00',
+      price_display: '85,00\u202F€',
       tax_included: true,
       tax_rate_percent: '20.00',
       in_stock: true,
@@ -158,10 +158,18 @@ describe('ProductPageComponent', () => {
       canonical_path: 'produit-test',
       product: baseProduct({
         price: { amount: '100.00', currency: 'EUR' },
-        price_display: '100.00',
+        price_display: '100,00\u202F€',
         tier_prices: [
-          { min_qty: '5', unit_price: { amount: '90.00', currency: 'EUR' }, unit_price_display: '90.00' },
-          { min_qty: '10', unit_price: { amount: '80.00', currency: 'EUR' }, unit_price_display: '80.00' },
+          {
+            min_qty: '5',
+            unit_price: { amount: '90.00', currency: 'EUR' },
+            unit_price_display: '90,00\u202F€',
+          },
+          {
+            min_qty: '10',
+            unit_price: { amount: '80.00', currency: 'EUR' },
+            unit_price_display: '80,00\u202F€',
+          },
         ],
       }),
     });
@@ -170,23 +178,23 @@ describe('ProductPageComponent', () => {
 
     const root = fixture.nativeElement as HTMLElement;
     const rows = Array.from(root.querySelectorAll('[data-testid="tier-prices"] tbody tr')).map(
-      (tr) => tr.textContent?.replace(/\s+/g, ' ').trim(),
+      (tr) => tr.textContent?.replace(/[ \t\r\n]+/g, ' ').trim(),
     );
-    expect(rows).toEqual(['1 à 4 100.00 EUR', '5 à 9 90.00 EUR', '10 et plus 80.00 EUR']);
+    expect(rows).toEqual(['1 à 4 100,00\u202F€', '5 à 9 90,00\u202F€', '10 et plus 80,00\u202F€']);
     const unitLine = () =>
-      root.querySelector('[data-testid="qty-unit-price"]')?.textContent?.replace(/\s+/g, ' ') ?? '';
-    expect(unitLine()).toContain('Prix unitaire pour 1 : 100.00 EUR TTC');
-    expect(unitLine()).toContain('Dès 5 unités : 90.00 EUR');
+      root.querySelector('[data-testid="qty-unit-price"]')?.textContent?.replace(/[ \t\r\n]+/g, ' ') ?? '';
+    expect(unitLine()).toContain('Prix unitaire pour 1 : 100,00\u202F€ TTC');
+    expect(unitLine()).toContain('Dès 5 unités : 90,00\u202F€');
 
     const qtyInput = root.querySelector('#product-qty') as HTMLInputElement;
     for (const [qty, expected] of [
-      ['5', '90.00'],
-      ['12', '80.00'],
+      ['5', '90,00\u202F€'],
+      ['12', '80,00\u202F€'],
     ] as const) {
       qtyInput.value = qty;
       qtyInput.dispatchEvent(new Event('input'));
       fixture.detectChanges();
-      expect(unitLine()).toContain(`Prix unitaire pour ${qty} : ${expected} EUR`);
+      expect(unitLine()).toContain(`Prix unitaire pour ${qty} : ${expected}`);
       const current = root.querySelector('[data-testid="tier-prices"] tr[aria-current="true"]');
       expect(current?.textContent).toContain(expected);
     }
@@ -215,18 +223,18 @@ describe('ProductPageComponent', () => {
       baseProduct({
         omnibus: {
           current_price: { amount: '85.00', currency: 'EUR' },
-          current_price_display: '85.00',
+          current_price_display: '85,00\u202F€',
           is_on_sale: true,
           reference_price: { amount: '80.00', currency: 'EUR' },
-          reference_price_display: '80.00',
+          reference_price_display: '80,00\u202F€',
           show_discount_badge: false,
           discount_percent: null,
           compliance_warning: 'Badge promotionnel masqué',
         },
       }),
     );
-    expect(text).toContain('85.00 EUR');
-    expect(text).not.toContain('80.00');
+    expect(text).toContain('85,00\u202F€');
+    expect(text).not.toContain('80,00');
     expect(text).not.toMatch(/-\d+%/);
     expect(text).not.toContain('Prix antérieur');
     expect(text).not.toContain('Badge promotionnel masqué');

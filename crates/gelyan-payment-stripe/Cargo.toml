@@ -1,0 +1,32 @@
+[package]
+name = "gelyan-payment-stripe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Thin typed Stripe Checkout Sessions, HMAC webhook extension, and refund guard module for Gelyan"
+
+[dependencies]
+async-trait.workspace = true
+axum.workspace = true
+gelyan-api.workspace = true
+gelyan-core.workspace = true
+gelyan-ext.workspace = true
+gelyan-types.workspace = true
+hex.workspace = true
+hmac.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+subtle.workspace = true
+time.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+gelyan-payment-bank-transfer.workspace = true
+rust_decimal.workspace = true
+tokio.workspace = true
+tower.workspace = true

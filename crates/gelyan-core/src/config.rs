@@ -2,7 +2,7 @@
 //! scope inheritance (`Store -> Channel -> Global -> Rust schema default`)
 //! and `AES-256-GCM` encryption at rest for `Secret` fields (`GELYAN_MASTER_KEY`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use aes_gcm::aead::{Aead, Payload};
@@ -10,7 +10,7 @@ use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE, URL_SAFE_NO_PAD};
-use gelyan_ext::{ConfigResolver, GelyanRegistry};
+use gelyan_ext::{ConfigResolver, GelyanModule, GelyanRegistry};
 use gelyan_types::{
     ConfigFieldSchema, ConfigFieldType, ConfigSectionSchema, GelyanError, Scope, ScopeLevel,
 };
@@ -320,12 +320,14 @@ pub struct ConfigService {
     pool: PgPool,
     master_key: MasterKey,
     sections: Arc<Vec<ConfigSectionSchema>>,
+    validators: Arc<HashMap<String, Arc<dyn GelyanModule>>>,
 }
 
 impl std::fmt::Debug for ConfigService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ConfigService")
             .field("sections_count", &self.sections.len())
+            .field("validators_count", &self.validators.len())
             .finish_non_exhaustive()
     }
 }
@@ -334,10 +336,16 @@ impl ConfigService {
     /// Construct a [`ConfigService`] directly from a validated [`GelyanRegistry`].
     #[must_use]
     pub fn from_registry(pool: PgPool, master_key: MasterKey, registry: &GelyanRegistry) -> Self {
+        let validators: HashMap<String, Arc<dyn GelyanModule>> = registry
+            .modules()
+            .iter()
+            .map(|m| (m.id().to_owned(), m.clone()))
+            .collect();
         Self {
             pool,
             master_key,
             sections: Arc::new(registry.config_sections().to_vec()),
+            validators: Arc::new(validators),
         }
     }
 
@@ -354,7 +362,19 @@ impl ConfigService {
             pool,
             master_key,
             sections: Arc::new(sections),
+            validators: Arc::new(HashMap::new()),
         })
+    }
+
+    /// Attach module validators invoked inside [`Self::update_values`] before committing (`M13`).
+    #[must_use]
+    pub fn with_validators(mut self, modules: Vec<Arc<dyn GelyanModule>>) -> Self {
+        let map: HashMap<String, Arc<dyn GelyanModule>> = modules
+            .into_iter()
+            .map(|m| (m.id().to_owned(), m))
+            .collect();
+        self.validators = Arc::new(map);
+        self
     }
 
     /// All registered declarative configuration sections.
@@ -547,11 +567,13 @@ impl ConfigService {
         scope: Scope,
         updates: &[ConfigValueUpdate],
     ) -> Result<Vec<ResolvedConfigEntry>, GelyanError> {
-        let _ = self.resolve_scope_chain(scope).await?;
+        let (channel_id, store_id) = self.resolve_scope_chain(scope).await?;
 
         let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let mut touched_modules: BTreeSet<String> = BTreeSet::new();
 
         for item in updates {
+            touched_modules.insert(item.module_id.clone());
             let Some((section, field)) = self.find_field(&item.module_id, &item.path) else {
                 let mut fields = BTreeMap::new();
                 fields.insert(
@@ -640,8 +662,76 @@ impl ConfigService {
             }
         }
 
+        // Run cross-field & security validation hooks (`GelyanModule::validate_config`)
+        // on the uncommitted merged effective configuration BEFORE committing (`M13` / `C2`).
+        for module_id in &touched_modules {
+            if let Some(validator) = self.validators.get(module_id) {
+                let merged = self
+                    .load_effective_module_values_tx(&mut tx, channel_id, store_id, module_id)
+                    .await?;
+                validator.validate_config(scope, &merged)?;
+            }
+        }
+
         tx.commit().await.map_err(db_err)?;
         self.get_resolved_values(scope).await
+    }
+
+    async fn load_effective_module_values_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        channel_id: Option<Uuid>,
+        store_id: Option<Uuid>,
+        module_id: &str,
+    ) -> Result<BTreeMap<String, serde_json::Value>, GelyanError> {
+        let rows = sqlx::query!(
+            r#"
+            SELECT path, scope_type, scope_id, is_secret, value_json, encrypted_value
+            FROM (
+                SELECT DISTINCT ON (path)
+                       path, scope_type, scope_id, is_secret, value_json, encrypted_value,
+                       CASE scope_type WHEN 'store' THEN 0 WHEN 'channel' THEN 1 ELSE 2 END AS rank
+                FROM config_values
+                WHERE module_id = $1
+                  AND (
+                      (scope_type = 'global' AND scope_id IS NULL)
+                      OR ($2::uuid IS NOT NULL AND scope_type = 'channel' AND scope_id = $2)
+                      OR ($3::uuid IS NOT NULL AND scope_type = 'store' AND scope_id = $3)
+                  )
+                ORDER BY path, rank
+            ) effective
+            "#,
+            module_id,
+            channel_id,
+            store_id,
+        )
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db_err)?;
+
+        let mut merged = BTreeMap::new();
+        for row in rows {
+            if row.is_secret {
+                if let Some(blob) = row.encrypted_value {
+                    let row_scope = match (row.scope_type.as_str(), row.scope_id) {
+                        ("global", None) => Scope::Global,
+                        ("channel", Some(id)) => Scope::Channel(id),
+                        ("store", Some(id)) => Scope::Store(id),
+                        _ => continue,
+                    };
+                    let aad = config_aad(row_scope, module_id, &row.path);
+                    let plaintext = self.master_key.decrypt(&blob, &aad)?;
+                    let secret =
+                        String::from_utf8(plaintext).map_err(|_| GelyanError::Internal {
+                            message: "decrypted secret is not valid UTF-8".to_owned(),
+                        })?;
+                    merged.insert(row.path, serde_json::Value::String(secret));
+                }
+            } else if let Some(v) = row.value_json {
+                merged.insert(row.path, v);
+            }
+        }
+        Ok(merged)
     }
 }
 
@@ -902,6 +992,49 @@ impl ConfigResolver for ConfigService {
             message: "decrypted secret is not valid UTF-8".to_owned(),
         })?;
         Ok(Some(secret))
+    }
+
+    async fn list_secret_values_all_scopes(
+        &self,
+        module_id: &str,
+        path: &str,
+    ) -> Result<Vec<(Scope, String)>, GelyanError> {
+        let rows = sqlx::query!(
+            r#"
+            SELECT scope_type, scope_id, encrypted_value
+            FROM config_values
+            WHERE module_id = $1
+              AND path = $2
+              AND is_secret = TRUE
+              AND encrypted_value IS NOT NULL
+            ORDER BY CASE scope_type WHEN 'global' THEN 0 WHEN 'channel' THEN 1 ELSE 2 END, scope_id ASC
+            "#,
+            module_id,
+            path,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+
+        let mut results = Vec::with_capacity(rows.len());
+        for row in rows {
+            let Some(blob) = row.encrypted_value else {
+                continue;
+            };
+            let row_scope = match (row.scope_type.as_str(), row.scope_id) {
+                ("global", None) => Scope::Global,
+                ("channel", Some(id)) => Scope::Channel(id),
+                ("store", Some(id)) => Scope::Store(id),
+                _ => continue,
+            };
+            let aad = config_aad(row_scope, module_id, path);
+            let plaintext = self.master_key.decrypt(&blob, &aad)?;
+            let secret = String::from_utf8(plaintext).map_err(|_| GelyanError::Internal {
+                message: "decrypted secret is not valid UTF-8".to_owned(),
+            })?;
+            results.push((row_scope, secret));
+        }
+        Ok(results)
     }
 }
 

@@ -9,6 +9,7 @@ description = "Zero-Axum stable extension traits and module contracts for Gelyan
 [dependencies]
 async-trait.workspace = true
 gelyan-types.workspace = true
+rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true

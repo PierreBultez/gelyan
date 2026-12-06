@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE order_payments\n        SET status = 'failed', updated_at = now()\n        WHERE id = $1 AND status = 'pending'\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f863554f59808d194634597360d6f0eb0e57c6d00cbd6c0566119a89e8232b7d"
+}

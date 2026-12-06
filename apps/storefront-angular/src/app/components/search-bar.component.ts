@@ -92,7 +92,7 @@ import { firstValueFrom } from 'rxjs';
                     </div>
                     <div class="shrink-0 text-right">
                       <p class="font-semibold text-stone-950">
-                        {{ hit.price_display }} {{ hit.currency }}
+                        {{ hit.price_display }}
                       </p>
                       <p class="text-xs text-stone-600">
                         {{ hit.in_stock ? 'En stock' : 'Rupture' }}

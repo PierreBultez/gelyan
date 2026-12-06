@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                UPDATE order_payments\n                SET status = 'voided',\n                    metadata = metadata || '{\"session_expired\": true}'::jsonb,\n                    updated_at = now()\n                WHERE id = $1\n                  AND status IN ('pending', 'failed')\n                  AND NOT COALESCE((metadata->>'session_expired')::boolean, false)\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "27b513021fb13e7c6acbc19f2b7591eb855bf4efdba54cb19e4ff4b1cb3a273f"
+}

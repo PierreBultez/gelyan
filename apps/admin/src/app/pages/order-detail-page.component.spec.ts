@@ -1,14 +1,31 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { MatDialog } from '@angular/material/dialog';
 import { provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 import { vi } from 'vitest';
 
+import { AdminAuthService } from '../core/admin-auth.service';
 import { OrderDetailPageComponent } from './order-detail-page.component';
 
-function makeOrder(id: string, orderNumber: string, grandTotal: string) {
+function fakeAuth(role: string) {
+  const privileged = role === 'super_admin' || role === 'admin';
+  return {
+    admin: signal({ role_code: role }),
+    canWriteConfig: signal(privileged),
+    canWritePayments: signal(privileged),
+    canWriteCatalogSchema: signal(privileged),
+  };
+}
+
+function makeOrder(
+  id: string,
+  orderNumber: string,
+  grandTotal: string,
+  overrides: Record<string, unknown> = {},
+) {
   return {
     id,
     order_number: orderNumber,
@@ -27,6 +44,14 @@ function makeOrder(id: string, orderNumber: string, grandTotal: string) {
     contract_snapshot: { terms_version: 'v1.0-fr' },
     tax_breakdown_snapshot: [],
     subtotal_excl_tax: { amount: '74.92', currency: 'EUR' },
+    subtotal_excl_tax_display: '74,92\u202F€',
+    subtotal_incl_tax_display: `${grandTotal}\u202F€`,
+    discount_amount_display: '0,00\u202F€',
+    shipping_excl_tax_display: '0,00\u202F€',
+    shipping_incl_tax_display: '0,00\u202F€',
+    tax_amount_display: '14,98\u202F€',
+    total_paid_display: '0,00\u202F€',
+    total_refunded_display: '0,00\u202F€',
     subtotal_incl_tax: { amount: grandTotal, currency: 'EUR' },
     discount_amount: { amount: '0.00', currency: 'EUR' },
     shipping_excl_tax: { amount: '0.00', currency: 'EUR' },
@@ -36,34 +61,63 @@ function makeOrder(id: string, orderNumber: string, grandTotal: string) {
     grand_total_display: grandTotal,
     total_paid: { amount: '0.00', currency: 'EUR' },
     total_refunded: { amount: '0.00', currency: 'EUR' },
+    has_payment_anomaly: false,
     items: [],
-    payments: [],
+    payments: [
+      {
+        id: `${id}-pay-1`,
+        attempt_number: 1,
+        provider_code: 'bank_transfer',
+        method_title: 'Virement bancaire',
+        currency_code: 'EUR',
+        amount_authorized: { amount: '0.00', currency: 'EUR' },
+        amount_captured: { amount: '0.00', currency: 'EUR' },
+        amount_captured_display: '0,00\u202F€',
+        amount_refunded: { amount: '0.00', currency: 'EUR' },
+        status: 'pending',
+        created_at: '2026-06-01T10:00:00Z',
+      },
+    ],
+    refunds: [],
     history: [],
     created_at: '2026-06-01T10:00:00Z',
     updated_at: '2026-06-01T10:00:00Z',
+    ...overrides,
   };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 6; i++) {
+    await Promise.resolve();
+  }
 }
 
 describe('OrderDetailPageComponent', () => {
   let httpMock: HttpTestingController;
   let dialogOpenSpy: ReturnType<typeof vi.fn>;
 
-  beforeEach(async () => {
+  async function setup(role = 'admin'): Promise<void> {
     dialogOpenSpy = vi.fn(() => ({ afterClosed: () => of({ confirmed: false, reason: '' }) }));
     await TestBed.configureTestingModule({
       imports: [OrderDetailPageComponent],
-      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
+      providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: AdminAuthService, useValue: fakeAuth(role) },
+      ],
     })
       .overrideProvider(MatDialog, { useValue: { open: dialogOpenSpy } })
       .compileComponents();
     httpMock = TestBed.inject(HttpTestingController);
-  });
+  }
 
   afterEach(() => {
     httpMock.verify();
   });
 
   it('does NOT pre-fill receivedAmount and resets wire input when switching orders', async () => {
+    await setup();
     const fixture = TestBed.createComponent(OrderDetailPageComponent);
     fixture.componentRef.setInput('id', 'order-1');
     fixture.detectChanges();
@@ -98,6 +152,7 @@ describe('OrderDetailPageComponent', () => {
   });
 
   it('requires confirmation dialog before calling POST /cancel', async () => {
+    await setup();
     const fixture = TestBed.createComponent(OrderDetailPageComponent);
     fixture.componentRef.setInput('id', 'order-1');
     fixture.detectChanges();
@@ -130,19 +185,158 @@ describe('OrderDetailPageComponent', () => {
     const cancelReq = httpMock.expectOne('/api/admin/v1/orders/order-1/cancel');
     expect(cancelReq.request.method).toBe('POST');
     expect(cancelReq.request.body).toEqual({ reason: 'Demande client' });
-    cancelReq.flush({
-      ...makeOrder('order-1', 'ORD-2026-000001', '89.90'),
-      order_status: 'canceled',
-    });
+    cancelReq.flush(
+      makeOrder('order-1', 'ORD-2026-000001', '89.90', { order_status: 'canceled' }),
+    );
 
     // Reload triggered after cancel succeeds
+    await Promise.resolve();
     await Promise.resolve();
     fixture.detectChanges();
     httpMock
       .expectOne('/api/admin/v1/orders/order-1')
-      .flush({
-        ...makeOrder('order-1', 'ORD-2026-000001', '89.90'),
+      .flush(makeOrder('order-1', 'ORD-2026-000001', '89.90', { order_status: 'canceled' }));
+  });
+
+  it('supports on_hold, orthogonal fulfillment transitions, audit comments, and anomaly refunds', async () => {
+    await setup();
+    const fixture = TestBed.createComponent(OrderDetailPageComponent);
+    fixture.componentRef.setInput('id', 'order-paid');
+    fixture.detectChanges();
+
+    const paidWithRefund = makeOrder('order-paid', 'ORD-2026-000042', '89.90', {
+      order_status: 'confirmed',
+      payment_status: 'paid',
+      fulfillment_status: 'unfulfilled',
+      has_payment_anomaly: true,
+      refunds: [
+        {
+          id: 'refund-1',
+          order_payment_id: 'pay-1',
+          provider_code: 'stripe',
+          currency_code: 'EUR',
+          amount: { amount: '89.90', currency: 'EUR' },
+          amount_display: '89,90\u202F€',
+          status: 'pending',
+          metadata: { reason: 'overpayment' },
+          created_at: '2026-06-01T10:05:00Z',
+          updated_at: '2026-06-01T10:05:00Z',
+        },
+      ],
+    });
+    httpMock.expectOne('/api/admin/v1/orders/order-paid').flush(paidWithRefund);
+
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('Anomalie de paiement / remboursement détectée');
+    // Admin amounts are rendered from server-side locale `*_display` fields (never raw `.amount` + ISO).
+    expect(text).toContain('74,92\u202F€');
+    expect(text).not.toContain('74.92 EUR');
+    expect(text).toContain('overpayment');
+
+    // 1. Hold order
+    const holdBtn = Array.from(
+      fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
+    ).find((b) => b.textContent?.includes('Mettre en attente (on_hold)'));
+    expect(holdBtn).toBeDefined();
+    holdBtn?.click();
+
+    const holdReq = httpMock.expectOne('/api/admin/v1/orders/order-paid/hold');
+    expect(holdReq.request.method).toBe('POST');
+    holdReq.flush({ ...paidWithRefund, order_status: 'on_hold' });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+    httpMock
+      .expectOne('/api/admin/v1/orders/order-paid')
+      .flush({ ...paidWithRefund, order_status: 'on_hold' });
+
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    // 2. Orthogonal fulfillment transition (mark shipped) even while on_hold/paid
+    const shipBtn = Array.from(
+      fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
+    ).find((b) => b.textContent?.includes('Marquer expédiée (shipped)'));
+    expect(shipBtn).toBeDefined();
+    shipBtn?.click();
+
+    const shipReq = httpMock.expectOne('/api/admin/v1/orders/order-paid/transition');
+    expect(shipReq.request.method).toBe('POST');
+    expect(shipReq.request.body.fulfillment_status).toBe('shipped');
+    shipReq.flush({ ...paidWithRefund, order_status: 'on_hold', fulfillment_status: 'shipped' });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+    httpMock
+      .expectOne('/api/admin/v1/orders/order-paid')
+      .flush({ ...paidWithRefund, order_status: 'on_hold', fulfillment_status: 'shipped' });
+
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    // 3. Mark pending refund succeeded
+    const refundBtn = Array.from(
+      fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
+    ).find((b) => b.textContent?.includes('Marquer remboursé'));
+    expect(refundBtn).toBeDefined();
+
+    // Dismissed confirmation -> zero POST /mark-succeeded.
+    refundBtn?.click();
+    await fixture.whenStable();
+    httpMock.expectNone('/api/admin/v1/payment-refunds/refund-1/mark-succeeded');
+
+    dialogOpenSpy.mockReturnValueOnce({
+      afterClosed: () => of({ confirmed: true, value: 're_manual_1' }),
+    });
+    refundBtn?.click();
+    await flushMicrotasks();
+
+    const refundReq = httpMock.expectOne('/api/admin/v1/payment-refunds/refund-1/mark-succeeded');
+    expect(refundReq.request.method).toBe('POST');
+    expect(refundReq.request.body.provider_refund_id).toBe('re_manual_1');
+    refundReq.flush(paidWithRefund);
+
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+    httpMock.expectOne('/api/admin/v1/orders/order-paid').flush(paidWithRefund);
+  });
+
+  it('hides refund settlement and late-wire recording from the operator role (M11)', async () => {
+    await setup('operator');
+    const fixture = TestBed.createComponent(OrderDetailPageComponent);
+    fixture.componentRef.setInput('id', 'order-canceled');
+    fixture.detectChanges();
+
+    httpMock.expectOne('/api/admin/v1/orders/order-canceled').flush(
+      makeOrder('order-canceled', 'ORD-2026-000050', '89.90', {
         order_status: 'canceled',
-      });
+        refunds: [
+          {
+            id: 'refund-9',
+            order_payment_id: 'pay-9',
+            provider_code: 'bank_transfer',
+            currency_code: 'EUR',
+            amount: { amount: '89.90', currency: 'EUR' },
+            amount_display: '89,90\u202F€',
+            status: 'pending',
+            metadata: { reason: 'late_wire_after_expiry' },
+            created_at: '2026-06-01T10:05:00Z',
+            updated_at: '2026-06-01T10:05:00Z',
+          },
+        ],
+      }),
+    );
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).not.toContain('Marquer remboursé');
+    expect(text).not.toContain('Virement tardif après annulation');
   });
 });

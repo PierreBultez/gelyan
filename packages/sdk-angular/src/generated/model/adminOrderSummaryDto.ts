@@ -22,9 +22,12 @@ export interface AdminOrderSummaryDto {
   fulfillment_status: FulfillmentStatus;
   grand_total: Money;
   grand_total_display: string;
+  /** `true` when at least one `payment_refunds` anomaly/refund record exists for this order. */
+  has_payment_anomaly: boolean;
   id: string;
   order_number: string;
   order_status: OrderStatus;
   payment_status: PaymentStatus;
   total_paid: Money;
+  total_paid_display: string;
 }

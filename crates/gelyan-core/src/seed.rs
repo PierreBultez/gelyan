@@ -382,6 +382,9 @@ struct TaxClassSeed {
     code: &'static str,
     name: &'static str,
     class_type: &'static str,
+    vat_category_code: Option<&'static str>,
+    exemption_mention: Option<&'static str>,
+    exemption_reason_code: Option<&'static str>,
 }
 
 const TAX_CLASSES: &[TaxClassSeed] = &[
@@ -389,36 +392,57 @@ const TAX_CLASSES: &[TaxClassSeed] = &[
         code: "product_standard",
         name: "Standard Rate Goods",
         class_type: "product",
+        vat_category_code: Some("S"),
+        exemption_mention: None,
+        exemption_reason_code: None,
     },
     TaxClassSeed {
         code: "product_reduced_10",
         name: "Intermediate Rate (10%)",
         class_type: "product",
+        vat_category_code: Some("S"),
+        exemption_mention: None,
+        exemption_reason_code: None,
     },
     TaxClassSeed {
         code: "product_reduced_5_5",
         name: "Reduced Rate (5.5%)",
         class_type: "product",
+        vat_category_code: Some("S"),
+        exemption_mention: None,
+        exemption_reason_code: None,
     },
     TaxClassSeed {
         code: "product_super_reduced_2_1",
         name: "Super-Reduced Rate (2.1%)",
         class_type: "product",
+        vat_category_code: Some("S"),
+        exemption_mention: None,
+        exemption_reason_code: None,
     },
     TaxClassSeed {
         code: "product_exempt",
         name: "VAT Exempt",
         class_type: "product",
+        vat_category_code: Some("E"),
+        exemption_mention: Some("Exonération de TVA, art. 261 du CGI"),
+        exemption_reason_code: Some("VATEX-EU-132"),
     },
     TaxClassSeed {
         code: "customer_retail",
         name: "Retail Consumer (B2C)",
         class_type: "customer",
+        vat_category_code: None,
+        exemption_mention: None,
+        exemption_reason_code: None,
     },
     TaxClassSeed {
         code: "customer_b2b",
         name: "Business Customer (B2B)",
         class_type: "customer",
+        vat_category_code: None,
+        exemption_mention: None,
+        exemption_reason_code: None,
     },
 ];
 
@@ -607,18 +631,26 @@ pub async fn seed_baseline(pool: &PgPool) -> Result<SeedSummary, GelyanError> {
     .await
     .map_err(db_err)?;
 
-    // 7. Standard Tax Classes
+    // 7. Standard Tax Classes (with EN 16931 vat_category_code & exemption metadata per §2.3.1)
     for tc in TAX_CLASSES {
         sqlx::query!(
             r#"
-            INSERT INTO tax_classes (code, name, class_type)
-            VALUES ($1, $2, $3)
+            INSERT INTO tax_classes (
+                code, name, class_type, vat_category_code, exemption_mention, exemption_reason_code
+            )
+            VALUES ($1, $2, $3, $4, $5, $6)
             ON CONFLICT (code) DO UPDATE
-            SET name = EXCLUDED.name
+            SET name = EXCLUDED.name,
+                vat_category_code = COALESCE(tax_classes.vat_category_code, EXCLUDED.vat_category_code),
+                exemption_mention = COALESCE(tax_classes.exemption_mention, EXCLUDED.exemption_mention),
+                exemption_reason_code = COALESCE(tax_classes.exemption_reason_code, EXCLUDED.exemption_reason_code)
             "#,
             tc.code,
             tc.name,
             tc.class_type,
+            tc.vat_category_code,
+            tc.exemption_mention,
+            tc.exemption_reason_code,
         )
         .execute(&mut *tx)
         .await

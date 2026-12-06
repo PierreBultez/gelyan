@@ -9,6 +9,8 @@ members = [
     "crates/gelyan-server",
     "crates/gelyan-search-meilisearch",
     "crates/gelyan-payment-bank-transfer",
+    "crates/gelyan-payment-stripe",
+    "crates/gelyan-shipping-standard",
 ]
 
 [workspace.package]
@@ -24,6 +26,8 @@ gelyan-core = { path = "crates/gelyan-core", version = "0.1.0" }
 gelyan-api = { path = "crates/gelyan-api", version = "0.1.0" }
 gelyan-search-meilisearch = { path = "crates/gelyan-search-meilisearch", version = "0.1.0" }
 gelyan-payment-bank-transfer = { path = "crates/gelyan-payment-bank-transfer", version = "0.1.0" }
+gelyan-payment-stripe = { path = "crates/gelyan-payment-stripe", version = "0.1.0" }
+gelyan-shipping-standard = { path = "crates/gelyan-shipping-standard", version = "0.1.0" }
 
 aes-gcm = "0.10"
 argon2 = { version = "0.5", features = ["std"] }
@@ -32,6 +36,8 @@ axum = { version = "0.8", features = ["json", "macros", "multipart"] }
 base64 = "0.22"
 clap = { version = "4.5", features = ["derive", "env"] }
 dotenvy = "0.15"
+hex = "0.4"
+hmac = "0.13"
 http = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 ipnet = "2.11"
@@ -44,6 +50,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "macros", "migrate", "sqlx-toml", "uuid", "time", "rust_decimal", "json"] }
+subtle = "2.6"
 thiserror = "2"
 time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "fs", "time", "sync"] }

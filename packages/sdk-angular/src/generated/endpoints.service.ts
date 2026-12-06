@@ -25,6 +25,7 @@ import type {
 
 import type {
   AddCartItemRequestDto,
+  AddOrderCommentRequestDto,
   AdminAttributeDefinitionDto,
   AdminAttributeListResponseDto,
   AdminAttributeOptionDto,
@@ -35,9 +36,11 @@ import type {
   AdminCategoryTreeResponseDto,
   AdminConfigSchemaResponseDto,
   AdminConfigValuesResponseDto,
+  AdminLegalEntityTaxRegimeDto,
   AdminLoginRequestDto,
   AdminOrderDetailDto,
   AdminOrderListResponseDto,
+  AdminOssStatusResponseDto,
   AdminProductDetailDto,
   AdminProductListResponseDto,
   AdminProductMediaListResponseDto,
@@ -45,8 +48,11 @@ import type {
   AdminProductPromotionDto,
   AdminScopesResponseDto,
   AdminTaxClassesResponseDto,
+  AdminTaxRuleDto,
+  AdminTaxRulesResponseDto,
   CancelOrderRequestDto,
   CartResponseDto,
+  CartShippingRatesResponseDto,
   ConfirmBankTransferRequestDto,
   CreateAdminAttributeOptionRequestDto,
   CreateAdminAttributeRequestDto,
@@ -55,25 +61,34 @@ import type {
   CreateAdminProductPriceRequestDto,
   CreateAdminProductPromotionRequestDto,
   CreateAdminProductRequestDto,
+  CreateAdminTaxRuleRequestDto,
+  CreatePaymentAttemptRequestDto,
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
   GetCartParams,
   GetStorefrontBootstrapParams,
   HealthResponse,
+  HoldOrderRequestDto,
   ListAdminOrdersParams,
   ListAdminProductsParams,
   ListAdminTaxClassesParams,
+  ListAdminTaxRulesParams,
+  MarkPaymentRefundSucceededRequestDto,
   MoveAdminCategoryRequestDto,
+  PaymentAttemptResponseDto,
   PlaceOrderRequestDto,
   PlaceOrderResponseDto,
   ProductMediaDto,
+  RecordLateWireRefundRequestDto,
   ReorderAdminProductMediaRequestDto,
   ResolveRouteResponseDto,
   ResolveStorefrontPathParams,
   SearchStorefrontProductsParams,
+  SelectCartShippingRequestDto,
   SetStoreRootCategoryRequestDto,
   StorefrontBootstrapDto,
   StorefrontSearchResponseDto,
+  TransitionOrderAxesRequestDto,
   UpdateAdminAttributeOptionRequestDto,
   UpdateAdminAttributeRequestDto,
   UpdateAdminAttributeSetRequestDto,
@@ -81,8 +96,10 @@ import type {
   UpdateAdminConfigValuesRequestDto,
   UpdateAdminProductMediaRequestDto,
   UpdateAdminProductRequestDto,
+  UpdateAdminTaxRuleRequestDto,
   UpdateCartDestinationRequestDto,
   UpdateCartItemRequestDto,
+  UpdateLegalEntityTaxRegimeRequestDto,
   UploadAdminProductMediaFormDto
 } from './model';
 
@@ -1102,6 +1119,47 @@ paths, and generates automatic 301 redirects for the category and all descendant
   }
 
 /**
+ * @summary Prospectively update a legal entity's Art. 293 B CGI VAT franchise status.
+ */
+ updateAdminLegalEntityTaxRegime<TData = AdminLegalEntityTaxRegimeDto>(id: string,
+    updateLegalEntityTaxRegimeRequestDto: UpdateLegalEntityTaxRegimeRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ updateAdminLegalEntityTaxRegime<TData = AdminLegalEntityTaxRegimeDto>(id: string,
+    updateLegalEntityTaxRegimeRequestDto: UpdateLegalEntityTaxRegimeRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ updateAdminLegalEntityTaxRegime<TData = AdminLegalEntityTaxRegimeDto>(id: string,
+    updateLegalEntityTaxRegimeRequestDto: UpdateLegalEntityTaxRegimeRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  updateAdminLegalEntityTaxRegime<TData = AdminLegalEntityTaxRegimeDto>(
+    id: string,
+    updateLegalEntityTaxRegimeRequestDto: UpdateLegalEntityTaxRegimeRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.patch<TData>(
+      `/api/admin/v1/legal-entities/${id}/tax-regime`,
+      updateLegalEntityTaxRegimeRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.patch<TData>(
+      `/api/admin/v1/legal-entities/${id}/tax-regime`,
+      updateLegalEntityTaxRegimeRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.patch<TData>(
+      `/api/admin/v1/legal-entities/${id}/tax-regime`,
+      updateLegalEntityTaxRegimeRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
  * @summary List orders across the 3 orthogonal lifecycle axes (`order_status`, `payment_status`, `fulfillment_status`).
  */
  listAdminOrders<TData = AdminOrderListResponseDto>(params?: ListAdminOrdersParams, options?: HttpClientBodyOptions): Observable<TData>;
@@ -1213,6 +1271,47 @@ paths, and generates automatic 301 redirects for the category and all descendant
   }
 
 /**
+ * @summary Append an internal audit comment to `order_status_history`.
+ */
+ addAdminOrderComment<TData = AdminOrderDetailDto>(id: string,
+    addOrderCommentRequestDto: AddOrderCommentRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ addAdminOrderComment<TData = AdminOrderDetailDto>(id: string,
+    addOrderCommentRequestDto: AddOrderCommentRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ addAdminOrderComment<TData = AdminOrderDetailDto>(id: string,
+    addOrderCommentRequestDto: AddOrderCommentRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  addAdminOrderComment<TData = AdminOrderDetailDto>(
+    id: string,
+    addOrderCommentRequestDto: AddOrderCommentRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/orders/${id}/comments`,
+      addOrderCommentRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/orders/${id}/comments`,
+      addOrderCommentRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/orders/${id}/comments`,
+      addOrderCommentRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
  * @summary Manually confirm receipt of a Bank Transfer for an unpaid pending order.
  */
  confirmAdminBankTransfer<TData = AdminOrderDetailDto>(id: string,
@@ -1247,6 +1346,211 @@ paths, and generates automatic 301 redirects for the category and all descendant
     return this.http.post<TData>(
       `/api/admin/v1/orders/${id}/confirm-bank-transfer`,
       confirmBankTransferRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Place a `pending` or `confirmed` order `on_hold` with an audit trail entry.
+ */
+ holdAdminOrder<TData = AdminOrderDetailDto>(id: string,
+    holdOrderRequestDto: HoldOrderRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ holdAdminOrder<TData = AdminOrderDetailDto>(id: string,
+    holdOrderRequestDto: HoldOrderRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ holdAdminOrder<TData = AdminOrderDetailDto>(id: string,
+    holdOrderRequestDto: HoldOrderRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  holdAdminOrder<TData = AdminOrderDetailDto>(
+    id: string,
+    holdOrderRequestDto: HoldOrderRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/orders/${id}/hold`,
+      holdOrderRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/orders/${id}/hold`,
+      holdOrderRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/orders/${id}/hold`,
+      holdOrderRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Record a late bank wire received on an already-canceled order into `payment_refunds` (`§5.2.5`).
+ */
+ recordAdminLateWireRefund<TData = AdminOrderDetailDto>(id: string,
+    recordLateWireRefundRequestDto: RecordLateWireRefundRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ recordAdminLateWireRefund<TData = AdminOrderDetailDto>(id: string,
+    recordLateWireRefundRequestDto: RecordLateWireRefundRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ recordAdminLateWireRefund<TData = AdminOrderDetailDto>(id: string,
+    recordLateWireRefundRequestDto: RecordLateWireRefundRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  recordAdminLateWireRefund<TData = AdminOrderDetailDto>(
+    id: string,
+    recordLateWireRefundRequestDto: RecordLateWireRefundRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/orders/${id}/late-wire-refund`,
+      recordLateWireRefundRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/orders/${id}/late-wire-refund`,
+      recordLateWireRefundRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/orders/${id}/late-wire-refund`,
+      recordLateWireRefundRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Execute a validated orthogonal 3-axis transition (`order_status` and/or `fulfillment_status`).
+ */
+ transitionAdminOrder<TData = AdminOrderDetailDto>(id: string,
+    transitionOrderAxesRequestDto: TransitionOrderAxesRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ transitionAdminOrder<TData = AdminOrderDetailDto>(id: string,
+    transitionOrderAxesRequestDto: TransitionOrderAxesRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ transitionAdminOrder<TData = AdminOrderDetailDto>(id: string,
+    transitionOrderAxesRequestDto: TransitionOrderAxesRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  transitionAdminOrder<TData = AdminOrderDetailDto>(
+    id: string,
+    transitionOrderAxesRequestDto: TransitionOrderAxesRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/orders/${id}/transition`,
+      transitionOrderAxesRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/orders/${id}/transition`,
+      transitionOrderAxesRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/orders/${id}/transition`,
+      transitionOrderAxesRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Deterministically lift `on_hold` back to `confirmed` (if paid/authorized) or `pending`.
+ */
+ unholdAdminOrder<TData = AdminOrderDetailDto>(id: string,
+    holdOrderRequestDto: HoldOrderRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ unholdAdminOrder<TData = AdminOrderDetailDto>(id: string,
+    holdOrderRequestDto: HoldOrderRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ unholdAdminOrder<TData = AdminOrderDetailDto>(id: string,
+    holdOrderRequestDto: HoldOrderRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  unholdAdminOrder<TData = AdminOrderDetailDto>(
+    id: string,
+    holdOrderRequestDto: HoldOrderRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/orders/${id}/unhold`,
+      holdOrderRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/orders/${id}/unhold`,
+      holdOrderRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/orders/${id}/unhold`,
+      holdOrderRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Mark a pending `payment_refunds` entry as `'succeeded'` from Admin (e.g. after manual return wire).
+ */
+ markAdminPaymentRefundSucceeded<TData = AdminOrderDetailDto>(id: string,
+    markPaymentRefundSucceededRequestDto: MarkPaymentRefundSucceededRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ markAdminPaymentRefundSucceeded<TData = AdminOrderDetailDto>(id: string,
+    markPaymentRefundSucceededRequestDto: MarkPaymentRefundSucceededRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ markAdminPaymentRefundSucceeded<TData = AdminOrderDetailDto>(id: string,
+    markPaymentRefundSucceededRequestDto: MarkPaymentRefundSucceededRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  markAdminPaymentRefundSucceeded<TData = AdminOrderDetailDto>(
+    id: string,
+    markPaymentRefundSucceededRequestDto: MarkPaymentRefundSucceededRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/payment-refunds/${id}/mark-succeeded`,
+      markPaymentRefundSucceededRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/payment-refunds/${id}/mark-succeeded`,
+      markPaymentRefundSucceededRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/payment-refunds/${id}/mark-succeeded`,
+      markPaymentRefundSucceededRequestDto,{
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
       }
@@ -1920,6 +2224,188 @@ if(uploadAdminProductMediaFormDto.role !== undefined && uploadAdminProductMediaF
   }
 
 /**
+ * @summary List EN 16931 temporal tax rules (`tax_rules`).
+ */
+ listAdminTaxRules<TData = AdminTaxRulesResponseDto>(params?: ListAdminTaxRulesParams, options?: HttpClientBodyOptions): Observable<TData>;
+ listAdminTaxRules<TData = AdminTaxRulesResponseDto>(params?: ListAdminTaxRulesParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listAdminTaxRules<TData = AdminTaxRulesResponseDto>(params?: ListAdminTaxRulesParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listAdminTaxRules<TData = AdminTaxRulesResponseDto>(
+    params?: ListAdminTaxRulesParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/tax-rules`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/tax-rules`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/tax-rules`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary Create a new temporal EN 16931 tax rule (`WITHOUT OVERLAPS` enforced in PostgreSQL 18+).
+ */
+ createAdminTaxRule<TData = AdminTaxRuleDto>(createAdminTaxRuleRequestDto: CreateAdminTaxRuleRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ createAdminTaxRule<TData = AdminTaxRuleDto>(createAdminTaxRuleRequestDto: CreateAdminTaxRuleRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ createAdminTaxRule<TData = AdminTaxRuleDto>(createAdminTaxRuleRequestDto: CreateAdminTaxRuleRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  createAdminTaxRule<TData = AdminTaxRuleDto>(
+    createAdminTaxRuleRequestDto: CreateAdminTaxRuleRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/tax-rules`,
+      createAdminTaxRuleRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/tax-rules`,
+      createAdminTaxRuleRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/tax-rules`,
+      createAdminTaxRuleRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Delete a tax rule by ID.
+ */
+ deleteAdminTaxRule<TData = void>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ deleteAdminTaxRule<TData = void>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ deleteAdminTaxRule<TData = void>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  deleteAdminTaxRule<TData = void>(
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.delete<TData>(
+      `/api/admin/v1/tax-rules/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.delete<TData>(
+      `/api/admin/v1/tax-rules/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.delete<TData>(
+      `/api/admin/v1/tax-rules/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Update rate, label, priority, or validity period of an existing EN 16931 tax rule.
+ */
+ updateAdminTaxRule<TData = AdminTaxRuleDto>(id: string,
+    updateAdminTaxRuleRequestDto: UpdateAdminTaxRuleRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ updateAdminTaxRule<TData = AdminTaxRuleDto>(id: string,
+    updateAdminTaxRuleRequestDto: UpdateAdminTaxRuleRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ updateAdminTaxRule<TData = AdminTaxRuleDto>(id: string,
+    updateAdminTaxRuleRequestDto: UpdateAdminTaxRuleRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  updateAdminTaxRule<TData = AdminTaxRuleDto>(
+    id: string,
+    updateAdminTaxRuleRequestDto: UpdateAdminTaxRuleRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.patch<TData>(
+      `/api/admin/v1/tax-rules/${id}`,
+      updateAdminTaxRuleRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.patch<TData>(
+      `/api/admin/v1/tax-rules/${id}`,
+      updateAdminTaxRuleRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.patch<TData>(
+      `/api/admin/v1/tax-rules/${id}`,
+      updateAdminTaxRuleRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Return the EU OSS €10,000 intra-EU B2C distance-sales status and 80%/100% alerts per legal entity.
+ */
+ getAdminOssStatus<TData = AdminOssStatusResponseDto>( options?: HttpClientBodyOptions): Observable<TData>;
+ getAdminOssStatus<TData = AdminOssStatusResponseDto>( options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getAdminOssStatus<TData = AdminOssStatusResponseDto>( options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getAdminOssStatus<TData = AdminOssStatusResponseDto>(
+     options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/tax/oss-status`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/tax/oss-status`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/tax/oss-status`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
  * @summary Cookieless storefront bootstrap returning store metadata and featured active products.
  */
  getStorefrontBootstrap<TData = StorefrontBootstrapDto>(params?: GetStorefrontBootstrapParams, options?: HttpClientBodyOptions): Observable<TData>;
@@ -2144,6 +2630,77 @@ return immediately recalculated VAT / DOM / export totals.
   }
 
 /**
+ * @summary Select a shipping carrier and method on the guest cart and return full recalculated totals (incl. shipping VAT).
+ */
+ selectCartShipping<TData = CartResponseDto>(selectCartShippingRequestDto: SelectCartShippingRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ selectCartShipping<TData = CartResponseDto>(selectCartShippingRequestDto: SelectCartShippingRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ selectCartShipping<TData = CartResponseDto>(selectCartShippingRequestDto: SelectCartShippingRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  selectCartShipping<TData = CartResponseDto>(
+    selectCartShippingRequestDto: SelectCartShippingRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.patch<TData>(
+      `/api/store/v1/cart/shipping`,
+      selectCartShippingRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.patch<TData>(
+      `/api/store/v1/cart/shipping`,
+      selectCartShippingRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.patch<TData>(
+      `/api/store/v1/cart/shipping`,
+      selectCartShippingRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Quote eligible shipping rates for the active guest cart across all registered shipping carriers.
+ */
+ getCartShippingRates<TData = CartShippingRatesResponseDto>( options?: HttpClientBodyOptions): Observable<TData>;
+ getCartShippingRates<TData = CartShippingRatesResponseDto>( options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getCartShippingRates<TData = CartShippingRatesResponseDto>( options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getCartShippingRates<TData = CartShippingRatesResponseDto>(
+     options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/store/v1/cart/shipping-rates`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/store/v1/cart/shipping-rates`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/store/v1/cart/shipping-rates`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
  * @summary Execute FK-safe 3-phase `PlaceOrder` for registered payment providers.
  */
  placeOrder<TData = PlaceOrderResponseDto>(placeOrderRequestDto: PlaceOrderRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
@@ -2174,6 +2731,47 @@ return immediately recalculated VAT / DOM / export totals.
     return this.http.post<TData>(
       `/api/store/v1/checkout/place-order`,
       placeOrderRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Create a serialized retry payment attempt on a pending/failed order (`checkout-and-payment-state-machine.md §6.3`).
+ */
+ createOrderPaymentAttempt<TData = PaymentAttemptResponseDto>(id: string,
+    createPaymentAttemptRequestDto: CreatePaymentAttemptRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ createOrderPaymentAttempt<TData = PaymentAttemptResponseDto>(id: string,
+    createPaymentAttemptRequestDto: CreatePaymentAttemptRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ createOrderPaymentAttempt<TData = PaymentAttemptResponseDto>(id: string,
+    createPaymentAttemptRequestDto: CreatePaymentAttemptRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  createOrderPaymentAttempt<TData = PaymentAttemptResponseDto>(
+    id: string,
+    createPaymentAttemptRequestDto: CreatePaymentAttemptRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/store/v1/orders/${id}/payment-attempts`,
+      createPaymentAttemptRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/store/v1/orders/${id}/payment-attempts`,
+      createPaymentAttemptRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/store/v1/orders/${id}/payment-attempts`,
+      createPaymentAttemptRequestDto,{
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
       }
@@ -2312,10 +2910,17 @@ export type MoveAdminCategoryClientResult = NonNullable<AdminCategoryDetailDto>
 export type GetAdminConfigSchemaClientResult = NonNullable<AdminConfigSchemaResponseDto>
 export type GetAdminConfigValuesClientResult = NonNullable<AdminConfigValuesResponseDto>
 export type UpdateAdminConfigValuesClientResult = NonNullable<AdminConfigValuesResponseDto>
+export type UpdateAdminLegalEntityTaxRegimeClientResult = NonNullable<AdminLegalEntityTaxRegimeDto>
 export type ListAdminOrdersClientResult = NonNullable<AdminOrderListResponseDto>
 export type GetAdminOrderClientResult = NonNullable<AdminOrderDetailDto>
 export type CancelAdminOrderClientResult = NonNullable<AdminOrderDetailDto>
+export type AddAdminOrderCommentClientResult = NonNullable<AdminOrderDetailDto>
 export type ConfirmAdminBankTransferClientResult = NonNullable<AdminOrderDetailDto>
+export type HoldAdminOrderClientResult = NonNullable<AdminOrderDetailDto>
+export type RecordAdminLateWireRefundClientResult = NonNullable<AdminOrderDetailDto>
+export type TransitionAdminOrderClientResult = NonNullable<AdminOrderDetailDto>
+export type UnholdAdminOrderClientResult = NonNullable<AdminOrderDetailDto>
+export type MarkAdminPaymentRefundSucceededClientResult = NonNullable<AdminOrderDetailDto>
 export type ListAdminProductsClientResult = NonNullable<AdminProductListResponseDto>
 export type CreateAdminProductClientResult = NonNullable<AdminProductDetailDto>
 export type GetAdminProductClientResult = NonNullable<AdminProductDetailDto>
@@ -2333,13 +2938,21 @@ export type DeleteAdminProductPromotionClientResult = NonNullable<void>
 export type ListAdminScopesClientResult = NonNullable<AdminScopesResponseDto>
 export type SetAdminStoreRootCategoryClientResult = NonNullable<void>
 export type ListAdminTaxClassesClientResult = NonNullable<AdminTaxClassesResponseDto>
+export type ListAdminTaxRulesClientResult = NonNullable<AdminTaxRulesResponseDto>
+export type CreateAdminTaxRuleClientResult = NonNullable<AdminTaxRuleDto>
+export type DeleteAdminTaxRuleClientResult = NonNullable<void>
+export type UpdateAdminTaxRuleClientResult = NonNullable<AdminTaxRuleDto>
+export type GetAdminOssStatusClientResult = NonNullable<AdminOssStatusResponseDto>
 export type GetStorefrontBootstrapClientResult = NonNullable<StorefrontBootstrapDto>
 export type GetCartClientResult = NonNullable<CartResponseDto>
 export type UpdateCartDestinationClientResult = NonNullable<CartResponseDto>
 export type AddCartItemClientResult = NonNullable<CartResponseDto>
 export type RemoveCartItemClientResult = NonNullable<CartResponseDto>
 export type UpdateCartItemClientResult = NonNullable<CartResponseDto>
+export type SelectCartShippingClientResult = NonNullable<CartResponseDto>
+export type GetCartShippingRatesClientResult = NonNullable<CartShippingRatesResponseDto>
 export type PlaceOrderClientResult = NonNullable<PlaceOrderResponseDto>
+export type CreateOrderPaymentAttemptClientResult = NonNullable<PaymentAttemptResponseDto>
 export type ResolveStorefrontPathClientResult = NonNullable<ResolveRouteResponseDto>
 export type SearchStorefrontProductsClientResult = NonNullable<StorefrontSearchResponseDto>
 export type GetHealthClientResult = NonNullable<HealthResponse>

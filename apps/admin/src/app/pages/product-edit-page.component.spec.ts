@@ -401,7 +401,7 @@ describe('ProductEditPageComponent', () => {
       currency_code: 'EUR',
       tax_included: true,
       price: { amount, currency: 'EUR' },
-      price_display: amount,
+      price_display: `${amount.replace('.', ',')}\u202F€`,
       valid_from: new Date(now - 86_400_000).toISOString(),
       valid_to: null,
       updated_at: new Date(now).toISOString(),
@@ -416,8 +416,8 @@ describe('ProductEditPageComponent', () => {
     const baseCard = root.querySelector('[data-testid="base-prices-card"]') as HTMLElement;
     const tierCard = root.querySelector('[data-testid="tier-prices-card"]') as HTMLElement;
 
-    expect(baseCard.textContent).toContain('100.00 EUR');
-    expect(baseCard.textContent).not.toContain('80.00');
+    expect(baseCard.textContent).toContain('100,00\u202F€');
+    expect(baseCard.textContent).not.toContain('80,00');
     expect(baseCard.querySelector('input[aria-label*="Quantité"]')).toBeNull();
 
     const tierText = tierCard.textContent!.replace(/\s+/g, ' ');
