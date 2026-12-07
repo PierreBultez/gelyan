@@ -289,26 +289,27 @@ CREATE UNIQUE INDEX idx_config_values_unique_scope
         path
     );
 
--- [S0] Accounting & Operational Sequences (per legal entity & fiscal year)
+-- [S0] Accounting & Operational Sequences (per legal entity & CALENDAR year — column renamed from
+-- fiscal_year in P0 review Lot C (S4); P1.2 invoice series pick their own period in their spec)
 -- IMPORTANT:
 --   1. Always acquire via atomic UPSERT using legal_entity.timezone via jiff (prevents Jan 1st outage):
---      INSERT INTO sequences (legal_entity_id, entity_type, fiscal_year, prefix, current_value)
+--      INSERT INTO sequences (legal_entity_id, entity_type, calendar_year, prefix, current_value)
 --      VALUES ($1, $2, $3, $4, 1)
---      ON CONFLICT (legal_entity_id, entity_type, fiscal_year)
+--      ON CONFLICT (legal_entity_id, entity_type, calendar_year)
 --      DO UPDATE SET current_value = sequences.current_value + 1
 --      RETURNING prefix, suffix, pad_length, current_value;
---   2. Always embed fiscal_year in the formatted number (e.g., ORD-2026-000001, INV-2026-000001).
+--   2. Always embed calendar_year in the formatted number (e.g., ORD-2026-000001, INV-2026-000001).
 --   3. Acquire right before final INSERTs + COMMIT to minimize row-lock duration.
 CREATE TABLE sequences (
     id              UUID PRIMARY KEY DEFAULT uuidv7(),
     legal_entity_id UUID NOT NULL REFERENCES legal_entities(id) ON DELETE RESTRICT,
     entity_type     TEXT NOT NULL CHECK (entity_type IN ('order', 'invoice', 'shipment', 'credit_memo')),
-    fiscal_year     SMALLINT NOT NULL,          -- Computed in legal_entity.timezone
+    calendar_year   SMALLINT NOT NULL,          -- Calendar year computed in legal_entity.timezone (jiff)
     prefix          TEXT NOT NULL DEFAULT '',
     suffix          TEXT NOT NULL DEFAULT '',
     pad_length      INT NOT NULL DEFAULT 6 CHECK (pad_length BETWEEN 1 AND 16),
     current_value   BIGINT NOT NULL DEFAULT 0 CHECK (current_value >= 0),
-    UNIQUE (legal_entity_id, entity_type, fiscal_year)
+    UNIQUE (legal_entity_id, entity_type, calendar_year)
 );
 ```
 
@@ -936,6 +937,7 @@ CREATE TABLE orders (
                               CHECK (fulfillment_status IN ('unfulfilled', 'partially_shipped', 'shipped', 'delivered', 'returned')),
     expires_at                TIMESTAMPTZ NULL, -- Automatic expiration of unpaid pending orders
     payment_settled_at        TIMESTAMPTZ NULL, -- Sprint 5: bank value date / first Stripe settlement
+    vat_destination_country   CHAR(2) NULL CHECK (vat_destination_country ~ '^[A-Z]{2}$'), -- [P0 review (Lot C) S1] effective EU VAT country from resolve_vat_territory at checkout (MC -> FR, GB BT* -> XI); NULL outside the EU VAT territory; frozen; read by the OSS counter
 
     -- Legal acceptance, frozen contract snapshot & SQL-computed statutory retention
     terms_accepted_at         TIMESTAMPTZ NOT NULL,
@@ -1829,4 +1831,5 @@ Order history backfills known portal/admin origins when the legacy row contains 
 | **P0 review (Lot A)** | Index `idx_async_jobs_processing_lease` on `async_jobs` (no new table) | Serves the stale-`processing` reclaim branch of the `SKIP LOCKED` worker, whose completion and failure writes are now fenced by the `locked_at` lease token. |
 | **P0 review (Lot B)** | `admin_login_lockouts` + `REVOKE EXECUTE ON FUNCTION purge_expired_webhook_events(INTEGER) FROM PUBLIC` | Scopes automatic brute-force login lockouts to `(admin_user_id, client_ip)` CIDR (`/32` IPv4, `/64` IPv6) to prevent targeted account DoS, and restricts the `SECURITY DEFINER` webhook purge helper exclusively to `gelyan_app`. |
 | **P0 review (Lot D)** | `payment_alerts` + settlement CHECKs and immutability triggers on `orders`, `order_items`, `order_payments`; one-way `payment_refunds` transitions; per-order bank reference index; column-scoped `gelyan_app` UPDATE grants (no DELETE) on the three order tables | Makes recorded amounts, captures and refunds tamper-proof at the database level (L123-22 retention), allows one bank reference on several orders, and persists payment anomaly alerts the Admin acknowledges. |
+| **P0 review (Lot C)** | `orders.vat_destination_country` (+ one-time backfill with the corrected territory rules, frozen by `trg_orders_financial_immutability`), OSS partial index now covering `on_hold`, `sequences.fiscal_year` renamed `calendar_year` | The EU OSS counter reads the destination computed once at checkout (no SQL copy of the territory rules) and counts paid orders put on hold; the sequence column says what it really is. |
 | **P1 (after specs)** | `product_variant_axes`, `customer_addresses`, `shipments`, `shipment_items`, `shipment_tracks`, `invoices`, `invoice_items`, `credit_memos`, `credit_memo_items` (+ FK `payment_refunds.credit_memo_id`), `withdrawal_requests`, `sales_rules`, `sales_rule_coupons`, `sales_rule_usages`, `cms_pages`, `cms_page_translations`, `admin_audit_logs` | Every P1 table is introduced **only after** its dedicated Clean Room spec in `docs/specs/` is approved. |

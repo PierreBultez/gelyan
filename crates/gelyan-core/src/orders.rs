@@ -465,10 +465,12 @@ pub struct AdminOrderDetail {
 }
 
 /// Format an annual sequence number deterministically without raw precision format specifiers.
+///
+/// `calendar_year` is the calendar year in the legal entity's timezone (`sequences.calendar_year`).
 #[must_use]
 pub fn format_sequence_number(
     prefix: &str,
-    fiscal_year: i16,
+    calendar_year: i16,
     value: i64,
     pad_length: i32,
     suffix: &str,
@@ -479,7 +481,7 @@ pub fn format_sequence_number(
         .saturating_sub(digits.len());
     let mut out = String::with_capacity(prefix.len() + 5 + pad + digits.len() + suffix.len());
     out.push_str(prefix);
-    out.push_str(&fiscal_year.to_string());
+    out.push_str(&calendar_year.to_string());
     out.push('-');
     for _ in 0..pad {
         out.push('0');
@@ -1020,23 +1022,25 @@ async fn place_order_inner(
             .map_err(db_err)?,
     };
 
-    let fiscal_year =
+    // Review Lot C `S4`: order numbers restart every CALENDAR year in the legal entity's timezone
+    // (`sequences.calendar_year`), independently of its fiscal year-end (`legal_entities`).
+    let calendar_year =
         calendar_year_in_timezone(eval_now, &ctx.legal_entity_timezone).map_err(|err| {
             GelyanError::Internal {
-                message: format!("failed to compute fiscal year in legal entity timezone: {err}"),
+                message: format!("failed to compute calendar year in legal entity timezone: {err}"),
             }
         })?;
 
     let seq = sqlx::query!(
         r#"
-        INSERT INTO sequences (legal_entity_id, entity_type, fiscal_year, prefix, current_value)
+        INSERT INTO sequences (legal_entity_id, entity_type, calendar_year, prefix, current_value)
         VALUES ($1, 'order', $2, 'ORD-', 1)
-        ON CONFLICT (legal_entity_id, entity_type, fiscal_year)
+        ON CONFLICT (legal_entity_id, entity_type, calendar_year)
         DO UPDATE SET current_value = sequences.current_value + 1
         RETURNING prefix, suffix, pad_length, current_value
         "#,
         ctx.legal_entity_id,
-        fiscal_year,
+        calendar_year,
     )
     .fetch_one(&mut *tx)
     .await
@@ -1044,7 +1048,7 @@ async fn place_order_inner(
 
     let order_number = format_sequence_number(
         &seq.prefix,
-        fiscal_year,
+        calendar_year,
         seq.current_value,
         seq.pad_length,
         &seq.suffix,
@@ -1180,7 +1184,8 @@ async fn place_order_inner(
             shipping_incl_tax,
             tax_amount,
             grand_total,
-            extension_data
+            extension_data,
+            vat_destination_country
         )
         VALUES (
             $1, $2, $3, $4, $5,
@@ -1189,7 +1194,7 @@ async fn place_order_inner(
             'pending', 'pending', 'unfulfilled',
             $13, now(), $14, now(), $15,
             $16, $17, $18, $19, $20, $21, $22, $23,
-            $24, $25, $26, $27, $28, $29, $30, $31
+            $24, $25, $26, $27, $28, $29, $30, $31, $32
         )
         RETURNING id
         "#,
@@ -1224,6 +1229,7 @@ async fn place_order_inner(
         ctx.calculation.tax_amount,
         ctx.calculation.grand_total,
         order_extension_data,
+        ctx.vat_destination_country.as_deref(),
     )
     .fetch_one(&mut *tx)
     .await;

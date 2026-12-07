@@ -1675,6 +1675,11 @@ pub(crate) struct RecalculatedCartContext {
     pub extension_data: serde_json::Value,
     pub items_meta: Vec<CartItemMeta>,
     pub calculation: CartCalculationOutput,
+    /// Effective EU VAT country of the destination (`MC` -> `FR`, `GB BT*` -> `XI`), or `None`
+    /// outside the EU VAT territory (DOM, COM, Åland, excluded postal zones, non-EU). Persisted on
+    /// `orders.vat_destination_country` so the OSS counter never re-derives territories in SQL
+    /// (review Lot C, `S1`).
+    pub vat_destination_country: Option<String>,
 }
 
 /// Physical goods need a shipping method; `virtual` / `downloadable` products do not.
@@ -2550,6 +2555,7 @@ pub(crate) async fn recalculate_cart_tx(
         extension_data,
         items_meta,
         calculation: calc_output,
+        vat_destination_country: dest_territory.effective_country().map(str::to_owned),
     };
 
     Ok((view, ctx))

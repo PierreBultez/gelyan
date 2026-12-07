@@ -124,7 +124,7 @@ sequenceDiagram
         API->>PG: BEGIN; SELECT cart FOR UPDATE
         API->>API: Recompute EN 16931 VAT & check expected_grand_total (409 PRICE_CHANGED)
         API->>PG: Reserve inventory_items in ASC (product_id, source_code) order
-        API->>PG: Atomic UPSERT sequences (fiscal_year via jiff in legal_entity.timezone)
+        API->>PG: Atomic UPSERT sequences (calendar_year via jiff in legal_entity.timezone)
         API->>PG: INSERT orders (FIRST!) -> order_items -> inventory_reservations -> order_payments -> history -> carts='converted' -> async_jobs
         API->>PG: COMMIT
     end
@@ -171,17 +171,17 @@ All steps below execute inside a single PostgreSQL `READ COMMITTED` transaction 
    - Execute the conditional atomic `UPDATE` defined in Section 3.1 for each row in sorted order.
    - If any row returns 0 rows → `ROLLBACK` immediately (consuming **zero** sequence numbers!) and return **`409 Conflict`** (`urn:gelyan:error:out_of_stock`) identifying the unavailable `product_id`/`sku`.
 4. **Jan-1-Safe Atomic Annual Sequence UPSERT**:
-   - Compute `fiscal_year: i16` in **`legal_entities.timezone`** using **`jiff`** (e.g., `Europe/Paris`, NEVER system UTC!).
+   - Compute `calendar_year: i16` in **`legal_entities.timezone`** using **`jiff`** (e.g., `Europe/Paris`, NEVER system UTC!). It is the **calendar** year, not the fiscal year (`legal_entities.fiscal_year_end_*`): the column was renamed from `fiscal_year` in review Lot C (`S4`); invoice series (P1.2) choose their own period in `invoicing-and-credit-memos.md`.
    - Execute right before inserts to minimize lock duration:
      ```sql
-     INSERT INTO sequences (legal_entity_id, entity_type, fiscal_year, prefix, current_value)
+     INSERT INTO sequences (legal_entity_id, entity_type, calendar_year, prefix, current_value)
      VALUES ($1, 'order', $2, 'ORD-', 1)
-     ON CONFLICT (legal_entity_id, entity_type, fiscal_year)
+     ON CONFLICT (legal_entity_id, entity_type, calendar_year)
      DO UPDATE SET current_value = sequences.current_value + 1
      RETURNING prefix, suffix, pad_length, current_value;
      ```
-   - Format `order_number` embedding `fiscal_year`: `{prefix}{fiscal_year}-{value:0pad_length}{suffix}` (e.g. `ORD-2026-000001`).
-   - **Jan-1 Guarantee**: At `2027-01-01T00:00:00+01:00[Europe/Paris]`, `jiff` computes `fiscal_year = 2027`; the `UPSERT` atomically creates the `2027` sequence row with `current_value = 1` (`ORD-2027-000001`) with **zero** manual intervention, zero cron dependency, and zero Jan-1 outage.
+   - Format `order_number` embedding `calendar_year`: `{prefix}{calendar_year}-{value:0pad_length}{suffix}` (e.g. `ORD-2026-000001`).
+   - **Jan-1 Guarantee**: At `2027-01-01T00:00:00+01:00[Europe/Paris]`, `jiff` computes `calendar_year = 2027`; the `UPSERT` atomically creates the `2027` sequence row with `current_value = 1` (`ORD-2027-000001`) with **zero** manual intervention, zero cron dependency, and zero Jan-1 outage.
 5. **FK-Safe Writes (Strict Insertion Order)**:
    - **(a) `INSERT INTO orders` FIRST**:
      - `order_status = 'pending'`, `payment_status = 'pending'`, `fulfillment_status = 'unfulfilled'`
