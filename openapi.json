@@ -1478,6 +1478,37 @@
         }
       }
     },
+    "/api/admin/v1/dashboard": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Fetch the task-oriented Admin dashboard (\"À traiter\", 7-day KPIs, recent orders, EU OSS,\nlow stock, incomplete products, and live service health).",
+        "operationId": "getAdminDashboard",
+        "responses": {
+          "200": {
+            "description": "Aggregated Admin dashboard snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminDashboardDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/v1/legal-entities/{id}/tax-regime": {
       "patch": {
         "tags": [
@@ -1566,7 +1597,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "List orders across the 3 orthogonal lifecycle axes (`order_status`, `payment_status`, `fulfillment_status`).",
+        "summary": "List orders across the 3 orthogonal lifecycle axes, named views, search (`q`), and date range.",
         "operationId": "listAdminOrders",
         "parameters": [
           {
@@ -1615,6 +1646,74 @@
             }
           },
           {
+            "name": "q",
+            "in": "query",
+            "description": "Free-text search across order number prefix, customer email, last name, company, and SIREN (max 100 chars).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "created_from",
+            "in": "query",
+            "description": "Inclusive lower bound on `created_at` (RFC 3339 UTC timestamp).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "created_to",
+            "in": "query",
+            "description": "Exclusive upper bound on `created_at` (RFC 3339 UTC timestamp, half-open).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "description": "Named Admin view tab (`all`, `needs_action`, `awaiting_payment`, `to_ship`, `on_hold`, `canceled`).",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/AdminOrderViewDto"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "Explicit sort order (`newest`, `oldest`, `total_desc`, `total_asc`).",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/AdminOrderSortDto"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "required": false,
@@ -1652,6 +1751,308 @@
           },
           "401": {
             "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid filter parameters",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/orders/export.csv": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Stream matching orders as a UTF-8 BOM `;`-delimited CSV protected against formula injection.",
+        "operationId": "exportAdminOrdersCsv",
+        "parameters": [
+          {
+            "name": "order_status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/OrderStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "name": "payment_status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/PaymentStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "name": "fulfillment_status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/FulfillmentStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Free-text search across order number prefix, customer email, last name, company, and SIREN (max 100 chars).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "created_from",
+            "in": "query",
+            "description": "Inclusive lower bound on `created_at` (RFC 3339 UTC timestamp).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "created_to",
+            "in": "query",
+            "description": "Exclusive upper bound on `created_at` (RFC 3339 UTC timestamp, half-open).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "description": "Named Admin view tab (`all`, `needs_action`, `awaiting_payment`, `to_ship`, `on_hold`, `canceled`).",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/AdminOrderViewDto"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "Explicit sort order (`newest`, `oldest`, `total_desc`, `total_asc`).",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/AdminOrderSortDto"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "name": "ids",
+            "in": "query",
+            "description": "Optional comma-separated list of order UUIDs to export (used by bulk table selection).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Streamed UTF-8 BOM CSV export of matching orders",
+            "content": {
+              "text/csv; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid filter parameters",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/orders/view-counts": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Return per-view order counts (`all`, `needs_action`, `awaiting_payment`, `to_ship`, `on_hold`,\n`canceled`) sharing the exact same SQL predicate as the dashboard and order list.",
+        "operationId": "getAdminOrderViewCounts",
+        "parameters": [
+          {
+            "name": "order_status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/OrderStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "name": "payment_status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/PaymentStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "name": "fulfillment_status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/FulfillmentStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Free-text search across order number prefix, customer email, last name, company, and SIREN (max 100 chars).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "created_from",
+            "in": "query",
+            "description": "Inclusive lower bound on `created_at` (RFC 3339 UTC timestamp).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "created_to",
+            "in": "query",
+            "description": "Exclusive upper bound on `created_at` (RFC 3339 UTC timestamp, half-open).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Per-view order counts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminOrderViewCountsDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid filter parameters",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2405,7 +2806,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "List products with optional search (`q`), `status`, and `category_id` filters.",
+        "summary": "List products with optional search (`q`), `status`, `category_id`, `stock_state`, `on_sale`,\n`needs_completion`, and named `view` filters.",
         "operationId": "listAdminProducts",
         "parameters": [
           {
@@ -2440,6 +2841,62 @@
                 "null"
               ],
               "format": "uuid"
+            }
+          },
+          {
+            "name": "stock_state",
+            "in": "query",
+            "description": "Stock availability filter (`in`, `low`, `out`).",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/AdminProductStockStateDto"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "name": "on_sale",
+            "in": "query",
+            "description": "Filter products that currently have an active promotion (`true` or `false`).",
+            "required": false,
+            "schema": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "needs_completion",
+            "in": "query",
+            "description": "Filter products that have at least one completeness issue (`true` or `false`).",
+            "required": false,
+            "schema": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "description": "Named view tab (`all`, `active`, `draft`, `archived`, `needs_completion`).",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/AdminProductViewDto"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           {
@@ -2539,6 +2996,88 @@
           },
           "422": {
             "description": "Validation error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/products/view-counts": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Return per-view product counts (`all`, `active`, `draft`, `archived`, `needs_completion`)\nmatching the shared completeness and filter CTE.",
+        "operationId": "getAdminProductViewCounts",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "category_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "stock_state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/AdminProductStockStateDto"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "name": "on_sale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Per-view product counts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminProductViewCountsDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3788,6 +4327,99 @@
           },
           "422": {
             "description": "Validation error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/tax-rules/{id}/schedule-rate-change": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Atomically schedule a future VAT rate change on an existing tax rule: closes the current rule\nat `effective_from` 00:00 `Europe/Paris` (`jiff`, DST-safe) and inserts the successor rule in\none PostgreSQL transaction (`WITHOUT OVERLAPS` enforced).",
+        "operationId": "scheduleAdminTaxRateChange",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Current tax rule UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleTaxRateChangeRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Current rule closed and successor rule scheduled atomically",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduledTaxRateChangeResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient role or missing CSRF header",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Tax rule not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Scheduled date overlaps an existing or already-scheduled tax rule",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid rate or past/invalid effective_from date",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5100,6 +5732,280 @@
           }
         }
       },
+      "AdminDashboardActivity7dDto": {
+        "type": "object",
+        "required": [
+          "revenue_display",
+          "orders_count",
+          "average_basket_display",
+          "items_per_order",
+          "pending_bank_transfers",
+          "open_stripe_sessions"
+        ],
+        "properties": {
+          "average_basket_display": {
+            "type": "string",
+            "example": "101,46 €"
+          },
+          "items_per_order": {
+            "type": "string",
+            "example": "2,1"
+          },
+          "open_stripe_sessions": {
+            "type": "integer",
+            "format": "int64",
+            "example": 1
+          },
+          "orders_count": {
+            "type": "integer",
+            "format": "int64",
+            "example": 14
+          },
+          "pending_bank_transfers": {
+            "type": "integer",
+            "format": "int64",
+            "example": 2
+          },
+          "revenue_display": {
+            "type": "string",
+            "example": "1 420,50 €"
+          }
+        }
+      },
+      "AdminDashboardDto": {
+        "type": "object",
+        "required": [
+          "demo_mode",
+          "todo",
+          "todo_total",
+          "activity_7d",
+          "recent_orders",
+          "oss",
+          "low_stock",
+          "incomplete_products",
+          "services"
+        ],
+        "properties": {
+          "activity_7d": {
+            "$ref": "#/components/schemas/AdminDashboardActivity7dDto"
+          },
+          "demo_mode": {
+            "type": "boolean"
+          },
+          "incomplete_products": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminDashboardIncompleteProductDto"
+            }
+          },
+          "low_stock": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminDashboardLowStockItemDto"
+            }
+          },
+          "oss": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminOssLegalEntityStatusDto"
+            }
+          },
+          "recent_orders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminOrderSummaryDto"
+            }
+          },
+          "services": {
+            "$ref": "#/components/schemas/AdminDashboardServicesDto"
+          },
+          "todo": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminDashboardTodoItemDto"
+            }
+          },
+          "todo_total": {
+            "type": "integer",
+            "format": "int64",
+            "example": 4
+          }
+        }
+      },
+      "AdminDashboardIncompleteProductDto": {
+        "type": "object",
+        "required": [
+          "product_id",
+          "sku",
+          "name",
+          "completeness_issues"
+        ],
+        "properties": {
+          "completeness_issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductCompletenessIssueDto"
+            }
+          },
+          "name": {
+            "type": "string",
+            "example": "Casquette Granite"
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sku": {
+            "type": "string",
+            "example": "CAP-GRANITE"
+          }
+        }
+      },
+      "AdminDashboardLowStockItemDto": {
+        "type": "object",
+        "required": [
+          "product_id",
+          "sku",
+          "name",
+          "available_qty"
+        ],
+        "properties": {
+          "available_qty": {
+            "type": "string",
+            "example": "3"
+          },
+          "low_stock_threshold": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "5"
+          },
+          "name": {
+            "type": "string",
+            "example": "Hoodie Essentiel Kopang — Noir"
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sku": {
+            "type": "string",
+            "example": "HOODIE-ESS-NOIR"
+          }
+        }
+      },
+      "AdminDashboardSearchServiceDto": {
+        "type": "object",
+        "required": [
+          "status",
+          "pending_jobs"
+        ],
+        "properties": {
+          "last_synced_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "pending_jobs": {
+            "type": "integer",
+            "format": "int64",
+            "example": 0
+          },
+          "status": {
+            "$ref": "#/components/schemas/SearchServiceStatusDto"
+          }
+        }
+      },
+      "AdminDashboardServicesDto": {
+        "type": "object",
+        "required": [
+          "search",
+          "worker",
+          "stripe_mode"
+        ],
+        "properties": {
+          "last_webhook_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "search": {
+            "$ref": "#/components/schemas/AdminDashboardSearchServiceDto"
+          },
+          "stripe_mode": {
+            "$ref": "#/components/schemas/StripeServiceModeDto"
+          },
+          "worker": {
+            "$ref": "#/components/schemas/AdminDashboardWorkerServiceDto"
+          }
+        }
+      },
+      "AdminDashboardTodoItemDto": {
+        "type": "object",
+        "required": [
+          "next_action",
+          "order_id",
+          "order_number",
+          "customer_display",
+          "amount_display",
+          "detail"
+        ],
+        "properties": {
+          "amount_display": {
+            "type": "string",
+            "example": "189,00 €"
+          },
+          "customer_display": {
+            "type": "string",
+            "example": "Atelier Nord SAS (Camille Laurent)"
+          },
+          "deadline_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "detail": {
+            "type": "string",
+            "example": "Virement bancaire attendu · 189,00 €"
+          },
+          "next_action": {
+            "$ref": "#/components/schemas/OrderNextAction"
+          },
+          "order_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "order_number": {
+            "type": "string",
+            "example": "ORD-2026-000124"
+          }
+        }
+      },
+      "AdminDashboardWorkerServiceDto": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "last_heartbeat_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "status": {
+            "$ref": "#/components/schemas/WorkerServiceStatusDto"
+          }
+        }
+      },
       "AdminLegalEntityTaxRegimeDto": {
         "type": "object",
         "required": [
@@ -5156,6 +6062,7 @@
         "required": [
           "id",
           "order_number",
+          "store_name",
           "is_guest_order",
           "customer_email",
           "customer_first_name",
@@ -5163,6 +6070,7 @@
           "order_status",
           "payment_status",
           "fulfillment_status",
+          "next_action",
           "terms_accepted_at",
           "terms_version",
           "retention_until",
@@ -5286,8 +6194,12 @@
               "$ref": "#/components/schemas/AdminOrderItemDto"
             }
           },
+          "next_action": {
+            "$ref": "#/components/schemas/OrderNextAction"
+          },
           "order_number": {
-            "type": "string"
+            "type": "string",
+            "example": "ORD-2026-000124"
           },
           "order_status": {
             "$ref": "#/components/schemas/OrderStatus"
@@ -5348,6 +6260,10 @@
               "string",
               "null"
             ]
+          },
+          "store_name": {
+            "type": "string",
+            "example": "Boutique France"
           },
           "subtotal_excl_tax": {
             "$ref": "#/components/schemas/Money"
@@ -5572,6 +6488,15 @@
           }
         }
       },
+      "AdminOrderSortDto": {
+        "type": "string",
+        "enum": [
+          "newest",
+          "oldest",
+          "total_desc",
+          "total_asc"
+        ]
+      },
       "AdminOrderStatusHistoryDto": {
         "type": "object",
         "required": [
@@ -5579,9 +6504,15 @@
           "order_status",
           "payment_status",
           "fulfillment_status",
+          "actor_display",
           "created_at"
         ],
         "properties": {
+          "actor_display": {
+            "type": "string",
+            "description": "Human-readable actor name (`\"Camille Dupont\"`, `\"Boutique\"`, or `\"Système\"`).",
+            "example": "Système"
+          },
           "comment": {
             "type": [
               "string",
@@ -5625,6 +6556,7 @@
           "order_status",
           "payment_status",
           "fulfillment_status",
+          "next_action",
           "grand_total",
           "grand_total_display",
           "total_paid",
@@ -5637,20 +6569,31 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "example": "Atelier Nord SAS"
+          },
+          "buyer_siren": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "892345678"
           },
           "created_at": {
             "type": "string",
             "format": "date-time"
           },
           "customer_email": {
-            "type": "string"
+            "type": "string",
+            "example": "camille.laurent@exemple.fr"
           },
           "customer_first_name": {
-            "type": "string"
+            "type": "string",
+            "example": "Camille"
           },
           "customer_last_name": {
-            "type": "string"
+            "type": "string",
+            "example": "Laurent"
           },
           "expires_at": {
             "type": [
@@ -5677,11 +6620,22 @@
             "type": "string",
             "format": "uuid"
           },
+          "next_action": {
+            "$ref": "#/components/schemas/OrderNextAction"
+          },
           "order_number": {
-            "type": "string"
+            "type": "string",
+            "example": "ORD-2026-000124"
           },
           "order_status": {
             "$ref": "#/components/schemas/OrderStatus"
+          },
+          "payment_method_title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "Virement bancaire"
           },
           "payment_status": {
             "$ref": "#/components/schemas/PaymentStatus"
@@ -5694,6 +6648,60 @@
             "example": "79,90 €"
           }
         }
+      },
+      "AdminOrderViewCountsDto": {
+        "type": "object",
+        "required": [
+          "all",
+          "needs_action",
+          "awaiting_payment",
+          "to_ship",
+          "on_hold",
+          "canceled"
+        ],
+        "properties": {
+          "all": {
+            "type": "integer",
+            "format": "int64",
+            "example": 42
+          },
+          "awaiting_payment": {
+            "type": "integer",
+            "format": "int64",
+            "example": 3
+          },
+          "canceled": {
+            "type": "integer",
+            "format": "int64",
+            "example": 2
+          },
+          "needs_action": {
+            "type": "integer",
+            "format": "int64",
+            "example": 4
+          },
+          "on_hold": {
+            "type": "integer",
+            "format": "int64",
+            "example": 1
+          },
+          "to_ship": {
+            "type": "integer",
+            "format": "int64",
+            "example": 1
+          }
+        }
+      },
+      "AdminOrderViewDto": {
+        "type": "string",
+        "enum": [
+          "all",
+          "needs_action",
+          "awaiting_payment",
+          "to_ship",
+          "on_hold",
+          "canceled"
+        ]
       },
       "AdminOssLegalEntityStatusDto": {
         "type": "object",
@@ -5916,6 +6924,32 @@
           }
         }
       },
+      "AdminProductActivePromotionDto": {
+        "type": "object",
+        "required": [
+          "price_display"
+        ],
+        "properties": {
+          "ends_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "price_display": {
+            "type": "string",
+            "example": "69,90 €"
+          },
+          "reference_price_display": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "79,90 €"
+          }
+        }
+      },
       "AdminProductCategoryLinkDto": {
         "type": "object",
         "required": [
@@ -5992,6 +7026,7 @@
           "prices",
           "promotions",
           "price_history",
+          "completeness_issues",
           "media",
           "can_delete",
           "created_at",
@@ -6018,6 +7053,12 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/AdminProductChannelDto"
+            }
+          },
+          "completeness_issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductCompletenessIssueDto"
             }
           },
           "created_at": {
@@ -6050,6 +7091,14 @@
           },
           "is_withdrawal_excluded": {
             "type": "boolean"
+          },
+          "lowest_price_30d_display": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Lowest effective selling price observed over the last 30 days (server-formatted `fr-FR`,\nalways populated when a base price exists, even outside an active promotion).",
+            "example": "79,90 €"
           },
           "media": {
             "type": "array",
@@ -6270,6 +7319,14 @@
             ],
             "format": "uuid"
           },
+          "discount_display": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Server-formatted percentage discount compared to the channel's active base price (`min_qty = 1`)\nwhen `min_qty > 1` (e.g. `\"-6,3\\u{202F}%\"`).",
+            "example": "-6,3 %"
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -6281,7 +7338,8 @@
             "$ref": "#/components/schemas/Money"
           },
           "price_display": {
-            "type": "string"
+            "type": "string",
+            "example": "74,90 €"
           },
           "product_id": {
             "type": "string",
@@ -6363,6 +7421,14 @@
           }
         }
       },
+      "AdminProductStockStateDto": {
+        "type": "string",
+        "enum": [
+          "in",
+          "low",
+          "out"
+        ]
+      },
       "AdminProductSummaryDto": {
         "type": "object",
         "required": [
@@ -6373,50 +7439,90 @@
           "visibility",
           "name",
           "is_on_sale",
+          "is_low_stock",
           "manage_stock",
+          "completeness_issues",
           "can_delete",
           "updated_at"
         ],
         "properties": {
+          "active_promotion": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AdminProductActivePromotionDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "available_qty": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "example": "12"
           },
           "can_delete": {
             "type": "boolean"
+          },
+          "completeness_issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductCompletenessIssueDto"
+            }
           },
           "currency_code": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "example": "EUR"
           },
           "id": {
             "type": "string",
             "format": "uuid"
           },
+          "is_low_stock": {
+            "type": "boolean"
+          },
           "is_on_sale": {
             "type": "boolean"
+          },
+          "low_stock_threshold": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "5"
           },
           "manage_stock": {
             "type": "boolean"
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "example": "Hoodie Essentiel Kopang — Noir"
           },
           "price_display": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "example": "79,90 €"
+          },
+          "primary_category_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "Sweats & Hoodies"
           },
           "product_type": {
             "type": "string"
           },
           "sku": {
-            "type": "string"
+            "type": "string",
+            "example": "HOODIE-ESS-NOIR"
           },
           "slug": {
             "type": [
@@ -6425,7 +7531,22 @@
             ]
           },
           "status": {
-            "type": "string"
+            "type": "string",
+            "example": "active"
+          },
+          "thumbnail_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "/media/products/hoodie-noir.webp"
+          },
+          "unit_price_display": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "19,80 € / kg"
           },
           "updated_at": {
             "type": "string"
@@ -6534,6 +7655,53 @@
           }
         }
       },
+      "AdminProductViewCountsDto": {
+        "type": "object",
+        "required": [
+          "all",
+          "active",
+          "draft",
+          "archived",
+          "needs_completion"
+        ],
+        "properties": {
+          "active": {
+            "type": "integer",
+            "format": "int64",
+            "example": 18
+          },
+          "all": {
+            "type": "integer",
+            "format": "int64",
+            "example": 24
+          },
+          "archived": {
+            "type": "integer",
+            "format": "int64",
+            "example": 2
+          },
+          "draft": {
+            "type": "integer",
+            "format": "int64",
+            "example": 4
+          },
+          "needs_completion": {
+            "type": "integer",
+            "format": "int64",
+            "example": 3
+          }
+        }
+      },
+      "AdminProductViewDto": {
+        "type": "string",
+        "enum": [
+          "all",
+          "active",
+          "draft",
+          "archived",
+          "needs_completion"
+        ]
+      },
       "AdminScopeChannelDto": {
         "type": "object",
         "required": [
@@ -6581,16 +7749,22 @@
           "code",
           "name",
           "locale",
+          "base_url",
           "is_default",
           "is_active"
         ],
         "properties": {
+          "base_url": {
+            "type": "string",
+            "example": "https://boutique.exemple.fr"
+          },
           "channel_id": {
             "type": "string",
             "format": "uuid"
           },
           "code": {
-            "type": "string"
+            "type": "string",
+            "example": "fr"
           },
           "id": {
             "type": "string",
@@ -6603,10 +7777,19 @@
             "type": "boolean"
           },
           "locale": {
-            "type": "string"
+            "type": "string",
+            "example": "fr-FR"
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "example": "Boutique France"
+          },
+          "root_category_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           }
         }
       },
@@ -6630,7 +7813,8 @@
           "id",
           "code",
           "name",
-          "class_type"
+          "class_type",
+          "product_count"
         ],
         "properties": {
           "class_type": {
@@ -6657,6 +7841,12 @@
           },
           "name": {
             "type": "string"
+          },
+          "product_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of non-archived products currently assigned to this tax class.",
+            "example": 14
           },
           "vat_category_code": {
             "type": [
@@ -6694,6 +7884,8 @@
           "region_code",
           "postcode_pattern",
           "rate",
+          "rate_display",
+          "product_count",
           "name",
           "priority",
           "valid_from",
@@ -6732,6 +7924,12 @@
             "type": "integer",
             "format": "int32"
           },
+          "product_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of non-archived products currently assigned to this rule's product tax class.",
+            "example": 14
+          },
           "product_tax_class_code": {
             "type": "string"
           },
@@ -6746,6 +7944,11 @@
             "type": "string",
             "description": "VAT rate percentage serialized strictly as 4-decimal string (e.g. `\"20.0000\"`).",
             "example": "20.0000"
+          },
+          "rate_display": {
+            "type": "string",
+            "description": "Server-formatted `fr-FR` VAT rate display string (e.g. `\"20\\u{202F}%\"`, `\"5,5\\u{202F}%\"`).",
+            "example": "5,5 %"
           },
           "region_code": {
             "type": "string"
@@ -7209,6 +8412,10 @@
           "field_type"
         ],
         "properties": {
+          "advanced": {
+            "type": "boolean",
+            "description": "When `true`, rendered inside a collapsed \"Réglages avancés\" group in Admin."
+          },
           "default_value": {
             "description": "Optional default value (never populated for `Secret` fields)."
           },
@@ -7222,6 +8429,16 @@
           "field_type": {
             "$ref": "#/components/schemas/ConfigFieldType",
             "description": "Widget and validation type."
+          },
+          "i18n": {
+            "type": "object",
+            "description": "Optional localized labels and descriptions keyed by BCP 47 locale (e.g. `\"fr-FR\"`).",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ConfigI18nText"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           },
           "label": {
             "type": "string",
@@ -7257,6 +8474,13 @@
           "required": {
             "type": "boolean",
             "description": "Whether the setting is mandatory when the module is enabled."
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional input unit affix (e.g. `\"jours\"`, `\"min\"`, `\"g\"`, `\"EUR\"`)."
           }
         }
       },
@@ -7275,6 +8499,38 @@
           "json_table"
         ]
       },
+      "ConfigI18nText": {
+        "type": "object",
+        "description": "Localized label and optional description for a declarative configuration section, field, or option.",
+        "required": [
+          "label"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional localized help text."
+          },
+          "label": {
+            "type": "string",
+            "description": "Localized display label (e.g. `\"Virement bancaire\"`)."
+          }
+        }
+      },
+      "ConfigSectionCategory": {
+        "type": "string",
+        "description": "Navigation category grouping declarative module configuration sections in the Admin UI.",
+        "enum": [
+          "store",
+          "payments",
+          "shipping",
+          "tax",
+          "search",
+          "extensions"
+        ]
+      },
       "ConfigSectionSchema": {
         "type": "object",
         "description": "Declarative configuration section exposed by a Rust module via `gelyan-ext`.",
@@ -7286,6 +8542,10 @@
           "fields"
         ],
         "properties": {
+          "category": {
+            "$ref": "#/components/schemas/ConfigSectionCategory",
+            "description": "Target Admin settings page category (`store | payments | shipping | tax | search | extensions`)."
+          },
           "description": {
             "type": [
               "string",
@@ -7300,6 +8560,16 @@
             },
             "description": "Ordered list of declarative configuration fields."
           },
+          "i18n": {
+            "type": "object",
+            "description": "Optional localized title and description keyed by BCP 47 locale (e.g. `\"fr-FR\"`).",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ConfigI18nText"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "label": {
             "type": "string",
             "description": "Human-readable section title."
@@ -7307,6 +8577,11 @@
           "module_id": {
             "type": "string",
             "description": "Stable module identifier (e.g. `bank_transfer`, `stripe`, `shipping_standard`)."
+          },
+          "order": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Display ordering priority within `category` (lower numbers appear first)."
           },
           "scope_level": {
             "$ref": "#/components/schemas/ScopeLevel",
@@ -7326,6 +8601,16 @@
           "label"
         ],
         "properties": {
+          "i18n": {
+            "type": "object",
+            "description": "Optional localized labels keyed by BCP 47 locale (e.g. `\"fr-FR\"`).",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ConfigI18nText"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "label": {
             "type": "string"
           },
@@ -8031,6 +9316,18 @@
           }
         }
       },
+      "OrderNextAction": {
+        "type": "string",
+        "description": "Server-computed next merchant action derived from order, payment, refund, and fulfillment state\n(`docs/design/gelyan-admin/README.md §5.2`).",
+        "enum": [
+          "review_refund",
+          "confirm_bank_transfer",
+          "resume_on_hold",
+          "prepare_shipment",
+          "complete",
+          "none"
+        ]
+      },
       "OrderPaymentStatus": {
         "type": "string",
         "description": "Individual payment attempt status in `order_payments`.",
@@ -8339,6 +9636,15 @@
         ],
         "description": "RFC 9457 Problem Details payload (`application/problem+json`).\n\nAll Gelyan error types use the neutral URN namespace `urn:gelyan:error:<code>`."
       },
+      "ProductCompletenessIssueDto": {
+        "type": "string",
+        "enum": [
+          "missing_image",
+          "missing_gpsr_manufacturer",
+          "missing_category",
+          "missing_required_attribute"
+        ]
+      },
       "ProductMediaDto": {
         "type": "object",
         "required": [
@@ -8527,6 +9833,40 @@
           }
         }
       },
+      "ScheduleTaxRateChangeRequestDto": {
+        "type": "object",
+        "required": [
+          "new_rate",
+          "effective_from"
+        ],
+        "properties": {
+          "effective_from": {
+            "type": "string",
+            "description": "Local calendar date (`YYYY-MM-DD`) in `Europe/Paris` when the new rate takes effect at `00:00:00`.",
+            "example": "2027-01-01"
+          },
+          "new_rate": {
+            "type": "string",
+            "description": "New VAT rate percentage as a decimal string (e.g. `\"7.0000\"` or `\"7\"`).",
+            "example": "7.0000"
+          }
+        }
+      },
+      "ScheduledTaxRateChangeResponseDto": {
+        "type": "object",
+        "required": [
+          "closed_rule",
+          "scheduled_rule"
+        ],
+        "properties": {
+          "closed_rule": {
+            "$ref": "#/components/schemas/AdminTaxRuleDto"
+          },
+          "scheduled_rule": {
+            "$ref": "#/components/schemas/AdminTaxRuleDto"
+          }
+        }
+      },
       "Scope": {
         "oneOf": [
           {
@@ -8591,6 +9931,14 @@
           "global",
           "channel",
           "store"
+        ]
+      },
+      "SearchServiceStatusDto": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "lagging",
+          "down"
         ]
       },
       "SelectCartShippingRequestDto": {
@@ -9304,6 +10652,14 @@
           }
         }
       },
+      "StripeServiceModeDto": {
+        "type": "string",
+        "enum": [
+          "disabled",
+          "test",
+          "live"
+        ]
+      },
       "TaxBreakdownEntryDto": {
         "type": "object",
         "required": [
@@ -9891,6 +11247,13 @@
           "K",
           "S",
           "Z"
+        ]
+      },
+      "WorkerServiceStatusDto": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "stalled"
         ]
       }
     }

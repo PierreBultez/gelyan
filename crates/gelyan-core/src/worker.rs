@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration as StdDuration;
 
 use async_trait::async_trait;
@@ -466,12 +467,49 @@ pub async fn purge_housekeeping(
     })
 }
 
+/// Lock-free heartbeat updated by [`AsyncWorker`] on each poll / maintenance tick so the Admin
+/// dashboard can report worker liveness without querying an extra table.
+#[derive(Debug, Clone, Default)]
+pub struct WorkerHeartbeat {
+    last_unix_secs: Arc<AtomicI64>,
+}
+
+impl WorkerHeartbeat {
+    /// Create a fresh heartbeat with no recorded tick yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record the current UTC timestamp as the latest worker heartbeat.
+    pub fn beat(&self) {
+        self.beat_at(OffsetDateTime::now_utc());
+    }
+
+    /// Record a specific UTC timestamp (useful for deterministic tests).
+    pub fn beat_at(&self, at: OffsetDateTime) {
+        self.last_unix_secs
+            .store(at.unix_timestamp(), Ordering::Relaxed);
+    }
+
+    /// Return the last recorded UTC timestamp, or `None` if no tick has occurred yet.
+    #[must_use]
+    pub fn last_at(&self) -> Option<OffsetDateTime> {
+        let ts = self.last_unix_secs.load(Ordering::Relaxed);
+        if ts <= 0 {
+            return None;
+        }
+        OffsetDateTime::from_unix_timestamp(ts).ok()
+    }
+}
+
 /// PostgreSQL `SKIP LOCKED` async job worker with graceful shutdown and periodic unpaid-order expiry.
 pub struct AsyncWorker {
     pool: PgPool,
     config: WorkerConfig,
     handlers: HashMap<String, Arc<dyn AsyncJobHandler>>,
     order_subscribers: Vec<Arc<dyn OrderEventSubscriber>>,
+    heartbeat: Option<WorkerHeartbeat>,
 }
 
 impl AsyncWorker {
@@ -498,7 +536,15 @@ impl AsyncWorker {
             config,
             handlers,
             order_subscribers: registry.order_event_subscribers().to_vec(),
+            heartbeat: None,
         }
+    }
+
+    /// Attach a shared [`WorkerHeartbeat`] updated on each poll / maintenance tick.
+    #[must_use]
+    pub fn with_heartbeat(mut self, heartbeat: WorkerHeartbeat) -> Self {
+        self.heartbeat = Some(heartbeat);
+        self
     }
 
     /// Register a custom [`AsyncJobHandler`] for a specific `job_type`.
@@ -613,6 +659,10 @@ impl AsyncWorker {
             "PostgreSQL SKIP LOCKED async worker started"
         );
 
+        if let Some(hb) = &self.heartbeat {
+            hb.beat();
+        }
+
         tokio::join!(
             self.run_job_loop(shutdown_rx.clone()),
             self.run_maintenance_loop(shutdown_rx)
@@ -625,6 +675,10 @@ impl AsyncWorker {
             if *shutdown_rx.borrow() {
                 tracing::info!("async worker received shutdown signal; exiting cleanly");
                 break;
+            }
+
+            if let Some(hb) = &self.heartbeat {
+                hb.beat();
             }
 
             match self.process_one().await {

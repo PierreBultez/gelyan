@@ -4,12 +4,13 @@
 //! All monetary amounts remain strictly JSON strings (`Money` / `String`), never JSON numbers.
 
 use gelyan_core::{
-    AdminProductDetail, AdminProductSummary, AttributeDefinitionView, AttributeOptionView,
+    AdminProductActivePromotion, AdminProductDetail, AdminProductStockState, AdminProductSummary,
+    AdminProductView, AdminProductViewCounts, AttributeDefinitionView, AttributeOptionView,
     AttributeSetItemView, AttributeSetView, CategoryDetailView, CategoryTreeNode,
     CategoryTreeResponse, OmnibusReferenceView, PriceHistoryView, ProductCategoryLinkView,
-    ProductChannelView, ProductInventoryView, ProductMediaView, ProductPriceView,
-    ProductPromotionView, ProductTranslationView, StorefrontBreadcrumb, StorefrontCategoryDetail,
-    TaxClassView, UnitPriceDisplay,
+    ProductChannelView, ProductCompletenessIssue, ProductInventoryView, ProductMediaView,
+    ProductPriceView, ProductPromotionView, ProductTranslationView, StorefrontBreadcrumb,
+    StorefrontCategoryDetail, TaxClassView, UnitPriceDisplay,
 };
 use gelyan_ext::{SearchDocument, SearchResults};
 use gelyan_types::{CurrencyCode, Money};
@@ -252,6 +253,9 @@ pub struct AdminTaxClassDto {
     pub exemption_mention: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exemption_reason_code: Option<String>,
+    /// Number of non-archived products currently assigned to this tax class.
+    #[schema(example = 14)]
+    pub product_count: i64,
 }
 
 impl From<TaxClassView> for AdminTaxClassDto {
@@ -264,6 +268,7 @@ impl From<TaxClassView> for AdminTaxClassDto {
             vat_category_code: v.vat_category_code,
             exemption_mention: v.exemption_mention,
             exemption_reason_code: v.exemption_reason_code,
+            product_count: v.product_count,
         }
     }
 }
@@ -779,7 +784,13 @@ pub struct AdminProductPriceDto {
     pub currency_code: CurrencyCode,
     pub tax_included: bool,
     pub price: Money,
+    #[schema(example = "74,90\u{202F}€")]
     pub price_display: String,
+    /// Server-formatted percentage discount compared to the channel's active base price (`min_qty = 1`)
+    /// when `min_qty > 1` (e.g. `"-6,3\u{202F}%"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "-6,3\u{202F}%")]
+    pub discount_display: Option<String>,
     pub valid_from: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub valid_to: Option<String>,
@@ -798,6 +809,7 @@ impl From<ProductPriceView> for AdminProductPriceDto {
             tax_included: v.tax_included,
             price: v.price,
             price_display: v.price_display,
+            discount_display: v.discount_display,
             valid_from: format_rfc3339(v.valid_from),
             valid_to: v.valid_to.map(format_rfc3339),
             updated_at: format_rfc3339(v.updated_at),
@@ -867,24 +879,154 @@ impl From<PriceHistoryView> for AdminPriceHistoryDto {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProductCompletenessIssueDto {
+    MissingImage,
+    MissingGpsrManufacturer,
+    MissingCategory,
+    MissingRequiredAttribute,
+}
+
+impl From<ProductCompletenessIssue> for ProductCompletenessIssueDto {
+    fn from(v: ProductCompletenessIssue) -> Self {
+        match v {
+            ProductCompletenessIssue::MissingImage => Self::MissingImage,
+            ProductCompletenessIssue::MissingGpsrManufacturer => Self::MissingGpsrManufacturer,
+            ProductCompletenessIssue::MissingCategory => Self::MissingCategory,
+            ProductCompletenessIssue::MissingRequiredAttribute => Self::MissingRequiredAttribute,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminProductActivePromotionDto {
+    #[schema(example = "69,90\u{202F}€")]
+    pub price_display: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "79,90\u{202F}€")]
+    pub reference_price_display: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    pub ends_at: Option<String>,
+}
+
+impl From<AdminProductActivePromotion> for AdminProductActivePromotionDto {
+    fn from(v: AdminProductActivePromotion) -> Self {
+        Self {
+            price_display: v.price_display,
+            reference_price_display: v.reference_price_display,
+            ends_at: v.ends_at.map(format_rfc3339),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AdminProductStockStateDto {
+    In,
+    Low,
+    Out,
+}
+
+impl From<AdminProductStockStateDto> for AdminProductStockState {
+    fn from(v: AdminProductStockStateDto) -> Self {
+        match v {
+            AdminProductStockStateDto::In => Self::In,
+            AdminProductStockStateDto::Low => Self::Low,
+            AdminProductStockStateDto::Out => Self::Out,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AdminProductViewDto {
+    All,
+    Active,
+    Draft,
+    Archived,
+    NeedsCompletion,
+}
+
+impl From<AdminProductViewDto> for AdminProductView {
+    fn from(v: AdminProductViewDto) -> Self {
+        match v {
+            AdminProductViewDto::All => Self::All,
+            AdminProductViewDto::Active => Self::Active,
+            AdminProductViewDto::Draft => Self::Draft,
+            AdminProductViewDto::Archived => Self::Archived,
+            AdminProductViewDto::NeedsCompletion => Self::NeedsCompletion,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminProductViewCountsDto {
+    #[schema(example = 24)]
+    pub all: i64,
+    #[schema(example = 18)]
+    pub active: i64,
+    #[schema(example = 4)]
+    pub draft: i64,
+    #[schema(example = 2)]
+    pub archived: i64,
+    #[schema(example = 3)]
+    pub needs_completion: i64,
+}
+
+impl From<AdminProductViewCounts> for AdminProductViewCountsDto {
+    fn from(v: AdminProductViewCounts) -> Self {
+        Self {
+            all: v.all,
+            active: v.active,
+            draft: v.draft,
+            archived: v.archived,
+            needs_completion: v.needs_completion,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AdminProductSummaryDto {
     pub id: Uuid,
+    #[schema(example = "HOODIE-ESS-NOIR")]
     pub sku: String,
     pub product_type: String,
+    #[schema(example = "active")]
     pub status: String,
     pub visibility: String,
+    #[schema(example = "Hoodie Essentiel Kopang — Noir")]
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slug: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "/media/products/hoodie-noir.webp")]
+    pub thumbnail_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "Sweats & Hoodies")]
+    pub primary_category_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "79,90\u{202F}€")]
     pub price_display: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "EUR")]
     pub currency_code: Option<String>,
     pub is_on_sale: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_promotion: Option<AdminProductActivePromotionDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "19,80\u{202F}€ / kg")]
+    pub unit_price_display: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "12")]
     pub available_qty: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "5")]
+    pub low_stock_threshold: Option<String>,
+    pub is_low_stock: bool,
     pub manage_stock: bool,
+    pub completeness_issues: Vec<ProductCompletenessIssueDto>,
     pub can_delete: bool,
     pub updated_at: String,
 }
@@ -899,11 +1041,18 @@ impl From<AdminProductSummary> for AdminProductSummaryDto {
             visibility: v.visibility,
             name: v.name,
             slug: v.slug,
+            thumbnail_url: v.thumbnail_url,
+            primary_category_name: v.primary_category_name,
             price_display: v.price_display,
             currency_code: v.currency_code,
             is_on_sale: v.is_on_sale,
+            active_promotion: v.active_promotion.map(Into::into),
+            unit_price_display: v.unit_price_display,
             available_qty: v.available_qty,
+            low_stock_threshold: v.low_stock_threshold,
+            is_low_stock: v.is_low_stock,
             manage_stock: v.manage_stock,
+            completeness_issues: v.completeness_issues.into_iter().map(Into::into).collect(),
             can_delete: v.can_delete,
             updated_at: format_rfc3339(v.updated_at),
         }
@@ -956,6 +1105,12 @@ pub struct AdminProductDetailDto {
     pub price_history: Vec<AdminPriceHistoryDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub omnibus: Option<OmnibusReferenceDto>,
+    /// Lowest effective selling price observed over the last 30 days (server-formatted `fr-FR`,
+    /// always populated when a base price exists, even outside an active promotion).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "79,90\u{202F}€")]
+    pub lowest_price_30d_display: Option<String>,
+    pub completeness_issues: Vec<ProductCompletenessIssueDto>,
     pub media: Vec<ProductMediaDto>,
     pub can_delete: bool,
     pub created_at: String,
@@ -990,6 +1145,8 @@ impl From<AdminProductDetail> for AdminProductDetailDto {
             promotions: v.promotions.into_iter().map(Into::into).collect(),
             price_history: v.price_history.into_iter().map(Into::into).collect(),
             omnibus: v.omnibus.map(Into::into),
+            lowest_price_30d_display: v.lowest_price_30d_display,
+            completeness_issues: v.completeness_issues.into_iter().map(Into::into).collect(),
             media: v.media.into_iter().map(Into::into).collect(),
             can_delete: v.can_delete,
             created_at: format_rfc3339(v.created_at),

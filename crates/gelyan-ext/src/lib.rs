@@ -427,6 +427,11 @@ pub trait SearchEngine: Send + Sync {
 
     /// Execute a storefront search query.
     async fn search(&self, query: &SearchQuery) -> Result<SearchResults, GelyanError>;
+
+    /// Lightweight readiness probe for the Admin dashboard service status card.
+    async fn is_healthy(&self) -> bool {
+        true
+    }
 }
 
 /// No-op [`SearchEngine`] test double for unit and integration tests without a live Meilisearch daemon.
@@ -1047,6 +1052,9 @@ mod tests {
                 label: "Main".to_owned(),
                 description: None,
                 scope_level: ScopeLevel::Global,
+                category: Default::default(),
+                order: 0,
+                i18n: BTreeMap::new(),
                 fields: vec![ConfigFieldSchema {
                     path: "secret_token".to_owned(),
                     label: "Secret Token".to_owned(),
@@ -1057,6 +1065,9 @@ mod tests {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: BTreeMap::new(),
                 }],
             }]
         }
@@ -1080,6 +1091,9 @@ mod tests {
                 label: "General".to_owned(),
                 description: None,
                 scope_level: ScopeLevel::Store,
+                category: Default::default(),
+                order: 0,
+                i18n: BTreeMap::new(),
                 fields: vec![ConfigFieldSchema {
                     path: "enabled".to_owned(),
                     label: "Enabled".to_owned(),
@@ -1090,6 +1104,9 @@ mod tests {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: BTreeMap::new(),
                 }],
             }]
         }

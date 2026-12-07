@@ -9,19 +9,21 @@ use gelyan_ext::MediaStorage;
 use gelyan_types::{DEFAULT_DISPLAY_LOCALE, GelyanError, Money, round_currency};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgPool, Postgres, QueryBuilder, Row, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::attributes::{load_attribute_definitions_for_set_tx, validate_product_attributes};
 use crate::catalog::parse_currency;
+use crate::orders::escape_ilike_pattern;
 use crate::pricing::{
     ALLOWED_UNIT_MEASURES, CreateProductPriceInput, JOB_TYPE_SEARCH_DELETE_PRODUCT,
     JOB_TYPE_SEARCH_UPSERT_PRODUCT, OmnibusReferenceView, PriceHistoryView, ProductPriceView,
-    ProductPromotionView, UnitPriceDisplay, compute_omnibus_reference, compute_unit_price,
-    enqueue_search_product_job_tx, guard_new_period_start, list_product_price_history,
-    list_product_prices, list_product_promotions, map_price_range_err,
-    snapshot_active_prices_to_history_tx, transaction_now_tx,
+    ProductPromotionView, UnitPriceDisplay, compute_lowest_price_30d_display,
+    compute_omnibus_reference, compute_unit_price, enqueue_search_product_job_tx,
+    guard_new_period_start, list_product_price_history, list_product_prices,
+    list_product_promotions, map_price_range_err, snapshot_active_prices_to_history_tx,
+    transaction_now_tx,
 };
 use crate::routing::{delete_entity_routes_tx, is_valid_slug, sync_canonical_route_alias_tx};
 
@@ -41,6 +43,7 @@ pub struct TaxClassView {
     pub vat_category_code: Option<String>,
     pub exemption_mention: Option<String>,
     pub exemption_reason_code: Option<String>,
+    pub product_count: i64,
 }
 
 /// Channel assignment on a product.
@@ -99,6 +102,55 @@ pub struct ProductCategoryLinkView {
     pub position: i32,
 }
 
+/// Missing catalog / compliance items surfaced on Admin product rows and dashboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProductCompletenessIssue {
+    MissingImage,
+    MissingGpsrManufacturer,
+    MissingCategory,
+    MissingRequiredAttribute,
+}
+
+/// Active promotion summary embedded on Admin product list rows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminProductActivePromotion {
+    pub price_display: String,
+    pub reference_price_display: Option<String>,
+    pub ends_at: Option<OffsetDateTime>,
+}
+
+/// Stock state filter for Admin product list (`docs/design/gelyan-admin/README.md §10.6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdminProductStockState {
+    In,
+    Low,
+    Out,
+}
+
+/// Named Admin product list view tab (`docs/design/gelyan-admin/README.md §6.4 & §10.6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdminProductView {
+    #[default]
+    All,
+    Active,
+    Draft,
+    Archived,
+    NeedsCompletion,
+}
+
+/// Per-view product counts returned by `GET /api/admin/v1/products/view-counts`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AdminProductViewCounts {
+    pub all: i64,
+    pub active: i64,
+    pub draft: i64,
+    pub archived: i64,
+    pub needs_completion: i64,
+}
+
 /// Compact row for Admin product list pagination.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminProductSummary {
@@ -109,11 +161,18 @@ pub struct AdminProductSummary {
     pub visibility: String,
     pub name: String,
     pub slug: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub primary_category_name: Option<String>,
     pub price_display: Option<String>,
     pub currency_code: Option<String>,
     pub is_on_sale: bool,
+    pub active_promotion: Option<AdminProductActivePromotion>,
+    pub unit_price_display: Option<String>,
     pub available_qty: Option<String>,
+    pub low_stock_threshold: Option<String>,
+    pub is_low_stock: bool,
     pub manage_stock: bool,
+    pub completeness_issues: Vec<ProductCompletenessIssue>,
     pub can_delete: bool,
     pub updated_at: OffsetDateTime,
 }
@@ -146,6 +205,9 @@ pub struct AdminProductDetail {
     pub promotions: Vec<ProductPromotionView>,
     pub price_history: Vec<PriceHistoryView>,
     pub omnibus: Option<OmnibusReferenceView>,
+    /// Server-formatted 30-day lowest effective price (populated even when no promotion is active).
+    pub lowest_price_30d_display: Option<String>,
+    pub completeness_issues: Vec<ProductCompletenessIssue>,
     pub media: Vec<ProductMediaView>,
     pub can_delete: bool,
     pub created_at: OffsetDateTime,
@@ -158,6 +220,10 @@ pub struct AdminProductListFilter {
     pub q: Option<String>,
     pub status: Option<String>,
     pub category_id: Option<Uuid>,
+    pub stock_state: Option<AdminProductStockState>,
+    pub on_sale: Option<bool>,
+    pub needs_completion: Option<bool>,
+    pub view: Option<AdminProductView>,
     pub limit: i64,
     pub offset: i64,
 }
@@ -237,17 +303,30 @@ pub struct UpdateAdminProductInput {
     pub inventory: Option<ProductInventoryInput>,
 }
 
-/// List tax classes (optionally filtered by `class_type`, e.g. `"product"`).
+/// List tax classes (optionally filtered by `class_type`, e.g. `"product"`) with product usage counts.
 pub async fn list_tax_classes(
     pool: &PgPool,
     class_type: Option<&str>,
 ) -> Result<Vec<TaxClassView>, GelyanError> {
     let rows = sqlx::query!(
         r#"
-        SELECT id, code, name, class_type, vat_category_code, exemption_mention, exemption_reason_code
-        FROM tax_classes
-        WHERE ($1::text IS NULL OR class_type = $1)
-        ORDER BY class_type ASC, code ASC
+        SELECT
+            tc.id,
+            tc.code,
+            tc.name,
+            tc.class_type,
+            tc.vat_category_code,
+            tc.exemption_mention,
+            tc.exemption_reason_code,
+            (
+                SELECT COUNT(*)::bigint
+                FROM products p
+                WHERE p.tax_class_id = tc.id
+                  AND p.status <> 'archived'
+            ) AS "product_count!"
+        FROM tax_classes tc
+        WHERE ($1::text IS NULL OR tc.class_type = $1)
+        ORDER BY tc.class_type ASC, tc.code ASC
         "#,
         class_type,
     )
@@ -265,181 +344,438 @@ pub async fn list_tax_classes(
             vat_category_code: r.vat_category_code.map(|s| s.trim().to_owned()),
             exemption_mention: r.exemption_mention,
             exemption_reason_code: r.exemption_reason_code,
+            product_count: r.product_count,
         })
         .collect())
 }
 
-/// Paginated Admin product list with optional search (`q` on SKU / name), `status`, and `category_id`.
+fn collect_completeness_issues(
+    missing_image: bool,
+    missing_gpsr_manufacturer: bool,
+    missing_category: bool,
+    missing_required_attribute: bool,
+) -> Vec<ProductCompletenessIssue> {
+    let mut issues = Vec::new();
+    if missing_image {
+        issues.push(ProductCompletenessIssue::MissingImage);
+    }
+    if missing_gpsr_manufacturer {
+        issues.push(ProductCompletenessIssue::MissingGpsrManufacturer);
+    }
+    if missing_category {
+        issues.push(ProductCompletenessIssue::MissingCategory);
+    }
+    if missing_required_attribute {
+        issues.push(ProductCompletenessIssue::MissingRequiredAttribute);
+    }
+    issues
+}
+
+/// Shared SQL CTE for Admin product listing, view counts, and dashboard catalog alerts.
+///
+/// Computes `missing_*` completeness flags, `needs_completion`, `is_on_sale`, `is_low_stock`,
+/// `stock_state`, thumbnail, primary category name, active base & promo prices, and applies the
+/// shared base filters (`q`, `category_id`, `stock_state`, `on_sale`).
+pub(crate) fn push_products_base_cte(
+    qb: &mut QueryBuilder<Postgres>,
+    filter: &AdminProductListFilter,
+) {
+    qb.push(
+        r#"
+        WITH scoped_products AS (
+            SELECT
+                p.id,
+                p.sku,
+                p.product_type,
+                p.status,
+                p.visibility,
+                p.unit_measure,
+                p.unit_quantity,
+                p.created_at,
+                p.updated_at,
+                pt.name AS name,
+                pt.slug AS slug,
+                thumb.storage_key AS thumbnail_storage_key,
+                pcat.category_name AS primary_category_name,
+                pp.channel_id AS price_channel_id,
+                pp.price AS base_price,
+                pp.currency_code AS currency_code,
+                pp.minor_units AS minor_units,
+                promo.promotional_price AS promo_price,
+                promo.promo_ends_at AS promo_ends_at,
+                (pp.price IS NOT NULL AND promo.promotional_price IS NOT NULL AND promo.promotional_price < pp.price) AS is_on_sale,
+                inv.quantity AS quantity,
+                inv.reserved_qty AS reserved_qty,
+                COALESCE(inv.manage_stock, TRUE) AS manage_stock,
+                inv.low_stock_threshold AS low_stock_threshold,
+                (inv.quantity - inv.reserved_qty) AS available_qty,
+                (
+                    COALESCE(inv.manage_stock, TRUE)
+                    AND inv.quantity IS NOT NULL
+                    AND (inv.quantity - inv.reserved_qty) > 0
+                    AND inv.low_stock_threshold IS NOT NULL
+                    AND (inv.quantity - inv.reserved_qty) <= inv.low_stock_threshold
+                ) AS is_low_stock,
+                CASE
+                    WHEN NOT COALESCE(inv.manage_stock, TRUE) THEN 'in'
+                    WHEN inv.quantity IS NULL OR (inv.quantity - inv.reserved_qty) <= 0 THEN 'out'
+                    WHEN inv.low_stock_threshold IS NOT NULL AND (inv.quantity - inv.reserved_qty) <= inv.low_stock_threshold THEN 'low'
+                    ELSE 'in'
+                END AS stock_state,
+                (NOT EXISTS(SELECT 1 FROM product_media pm WHERE pm.product_id = p.id)) AS missing_image,
+                (
+                    p.gpsr_manufacturer IS NULL
+                    OR NULLIF(BTRIM(COALESCE(p.gpsr_manufacturer->>'name', '')), '') IS NULL
+                ) AS missing_gpsr_manufacturer,
+                (NOT EXISTS(SELECT 1 FROM product_categories pc_chk WHERE pc_chk.product_id = p.id)) AS missing_category,
+                EXISTS(
+                    SELECT 1
+                    FROM attribute_set_items asi
+                    JOIN attribute_definitions ad ON ad.id = asi.attribute_id
+                    WHERE asi.attribute_set_id = p.attribute_set_id
+                      AND ad.is_required = TRUE
+                      AND (
+                          (NOT ad.is_translatable AND (
+                              NOT (p.attributes ? ad.code)
+                              OR p.attributes->ad.code IS NULL
+                              OR p.attributes->ad.code = 'null'::jsonb
+                              OR p.attributes->ad.code = '""'::jsonb
+                              OR p.attributes->ad.code = '[]'::jsonb
+                          ))
+                          OR (ad.is_translatable AND (
+                              pt.attributes_i18n IS NULL
+                              OR NOT (pt.attributes_i18n ? ad.code)
+                              OR pt.attributes_i18n->ad.code IS NULL
+                              OR pt.attributes_i18n->ad.code = 'null'::jsonb
+                              OR pt.attributes_i18n->ad.code = '""'::jsonb
+                              OR pt.attributes_i18n->ad.code = '[]'::jsonb
+                          ))
+                      )
+                ) AS missing_required_attribute,
+                (
+                    p.status = 'draft'
+                    AND NOT EXISTS(SELECT 1 FROM price_history ph WHERE ph.product_id = p.id)
+                    AND NOT EXISTS(SELECT 1 FROM order_items oi WHERE oi.product_id = p.id)
+                    AND NOT EXISTS(SELECT 1 FROM inventory_reservations ir WHERE ir.product_id = p.id)
+                ) AS can_delete
+            FROM products p
+            LEFT JOIN LATERAL (
+                SELECT t.name, t.slug, t.attributes_i18n
+                FROM product_translations t
+                JOIN stores s ON s.id = t.store_id
+                WHERE t.product_id = p.id
+                ORDER BY s.is_default DESC, s.created_at ASC
+                LIMIT 1
+            ) pt ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT pm.storage_key
+                FROM product_media pm
+                WHERE pm.product_id = p.id
+                ORDER BY (pm.role = 'main') DESC, pm.position ASC, pm.created_at ASC
+                LIMIT 1
+            ) thumb ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT ct.name AS category_name
+                FROM product_categories pc_first
+                JOIN category_translations ct ON ct.category_id = pc_first.category_id
+                JOIN stores s ON s.id = ct.store_id
+                WHERE pc_first.product_id = p.id
+                ORDER BY pc_first.position ASC, s.is_default DESC, s.created_at ASC
+                LIMIT 1
+            ) pcat ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT pr.channel_id, pr.price, pr.currency_code, cur.minor_units
+                FROM product_prices pr
+                JOIN currencies cur ON cur.code = pr.currency_code
+                WHERE pr.product_id = p.id
+                  AND pr.customer_group_id IS NULL
+                  AND pr.min_qty = 1
+                  AND pr.valid_period @> now()
+                ORDER BY pr.updated_at DESC
+                LIMIT 1
+            ) pp ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT
+                    pm.promotional_price,
+                    CASE WHEN upper_inf(pm.valid_period) THEN NULL ELSE upper(pm.valid_period) END AS promo_ends_at
+                FROM product_promotions pm
+                WHERE pm.product_id = p.id
+                  AND pm.customer_group_id IS NULL
+                  AND pm.valid_period @> now()
+                ORDER BY pm.promotional_price ASC
+                LIMIT 1
+            ) promo ON TRUE
+            LEFT JOIN inventory_items inv
+              ON inv.product_id = p.id
+             AND inv.source_code = 'default'
+            WHERE TRUE
+        "#,
+    );
+
+    if let Some(cat_id) = filter.category_id {
+        qb.push(
+            " AND EXISTS(SELECT 1 FROM product_categories pc WHERE pc.product_id = p.id AND pc.category_id = ",
+        );
+        qb.push_bind(cat_id);
+        qb.push(")");
+    }
+
+    if let Some(q) = filter.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let escaped = escape_ilike_pattern(q);
+        let pattern = format!("%{escaped}%");
+        qb.push(" AND (p.sku ILIKE ");
+        qb.push_bind(pattern.clone());
+        qb.push(
+            r#" ESCAPE '\' OR EXISTS(SELECT 1 FROM product_translations t2 WHERE t2.product_id = p.id AND (t2.name ILIKE "#,
+        );
+        qb.push_bind(pattern.clone());
+        qb.push(r#" ESCAPE '\' OR t2.slug ILIKE "#);
+        qb.push_bind(pattern);
+        qb.push(r#" ESCAPE '\')))"#);
+    }
+
+    qb.push(
+        r#"
+        ),
+        enriched_products AS (
+            SELECT
+                sp.*,
+                (
+                    sp.status <> 'archived'
+                    AND (
+                        sp.missing_image
+                        OR sp.missing_gpsr_manufacturer
+                        OR sp.missing_category
+                        OR sp.missing_required_attribute
+                    )
+                ) AS needs_completion
+            FROM scoped_products sp
+            WHERE TRUE
+        "#,
+    );
+
+    if let Some(stock_state) = filter.stock_state {
+        let val = match stock_state {
+            AdminProductStockState::In => "in",
+            AdminProductStockState::Low => "low",
+            AdminProductStockState::Out => "out",
+        };
+        qb.push(" AND sp.stock_state = ");
+        qb.push_bind(val);
+    }
+    if let Some(on_sale) = filter.on_sale {
+        qb.push(" AND sp.is_on_sale = ");
+        qb.push_bind(on_sale);
+    }
+
+    qb.push(") ");
+}
+
+fn push_product_view_and_status_filters(
+    qb: &mut QueryBuilder<Postgres>,
+    filter: &AdminProductListFilter,
+) {
+    qb.push(" WHERE TRUE");
+    if let Some(status) = filter
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        qb.push(" AND status = ");
+        qb.push_bind(status);
+    }
+    if let Some(needs) = filter.needs_completion {
+        qb.push(" AND needs_completion = ");
+        qb.push_bind(needs);
+    }
+    if let Some(view) = filter.view {
+        match view {
+            AdminProductView::All => {}
+            AdminProductView::Active => {
+                qb.push(" AND status = 'active'");
+            }
+            AdminProductView::Draft => {
+                qb.push(" AND status = 'draft'");
+            }
+            AdminProductView::Archived => {
+                qb.push(" AND status = 'archived'");
+            }
+            AdminProductView::NeedsCompletion => {
+                qb.push(" AND needs_completion = TRUE");
+            }
+        }
+    }
+}
+
+/// Paginated Admin product list with search (`q` on SKU / name / slug), `status`, `category_id`,
+/// `stock_state`, `on_sale`, `needs_completion`, and `view` filters.
 pub async fn list_admin_products(
     pool: &PgPool,
     filter: &AdminProductListFilter,
 ) -> Result<(Vec<AdminProductSummary>, i64), GelyanError> {
     let limit = filter.limit.clamp(1, 100);
     let offset = filter.offset.max(0);
-    let q_pattern = filter
-        .q
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| format!("%{s}%"));
-    let status = filter
-        .status
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
 
-    let total: i64 = sqlx::query_scalar!(
-        r#"
-        SELECT COUNT(DISTINCT p.id) AS "count!"
-        FROM products p
-        LEFT JOIN product_translations pt ON pt.product_id = p.id
-        LEFT JOIN product_categories pc ON pc.product_id = p.id
-        WHERE ($1::text IS NULL OR p.status = $1)
-          AND ($2::uuid IS NULL OR pc.category_id = $2)
-          AND ($3::text IS NULL OR p.sku ILIKE $3 OR pt.name ILIKE $3)
-        "#,
-        status,
-        filter.category_id,
-        q_pattern.as_deref(),
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(db_err)?;
+    let mut count_qb: QueryBuilder<Postgres> = QueryBuilder::new("");
+    push_products_base_cte(&mut count_qb, filter);
+    count_qb.push("SELECT COUNT(*)::bigint FROM enriched_products");
+    push_product_view_and_status_filters(&mut count_qb, filter);
+    let total: i64 = count_qb
+        .build_query_scalar()
+        .fetch_one(pool)
+        .await
+        .map_err(db_err)?;
 
-    let rows = sqlx::query!(
-        r#"
-        SELECT
-            p.id,
-            p.sku,
-            p.product_type,
-            p.status,
-            p.visibility,
-            p.updated_at,
-            pt.name AS "name?",
-            pt.slug AS "slug?",
-            pp.price AS "base_price?",
-            pp.currency_code AS "currency_code?",
-            pp.minor_units AS "minor_units?",
-            promo.promotional_price AS "promo_price?",
-            inv.quantity AS "quantity?",
-            inv.reserved_qty AS "reserved_qty?",
-            inv.manage_stock AS "manage_stock?",
-            (
-                p.status = 'draft'
-                AND NOT EXISTS(SELECT 1 FROM price_history ph WHERE ph.product_id = p.id)
-                AND NOT EXISTS(SELECT 1 FROM order_items oi WHERE oi.product_id = p.id)
-                AND NOT EXISTS(SELECT 1 FROM inventory_reservations ir WHERE ir.product_id = p.id)
-            ) AS "can_delete!"
-        FROM products p
-        LEFT JOIN LATERAL (
-            SELECT t.name, t.slug
-            FROM product_translations t
-            JOIN stores s ON s.id = t.store_id
-            WHERE t.product_id = p.id
-            ORDER BY s.is_default DESC, s.created_at ASC
-            LIMIT 1
-        ) pt ON TRUE
-        LEFT JOIN LATERAL (
-            SELECT pr.price, pr.currency_code, cur.minor_units
-            FROM product_prices pr
-            JOIN currencies cur ON cur.code = pr.currency_code
-            WHERE pr.product_id = p.id
-              AND pr.customer_group_id IS NULL
-              AND pr.min_qty = 1
-              AND pr.valid_period @> now()
-            ORDER BY pr.updated_at DESC
-            LIMIT 1
-        ) pp ON TRUE
-        LEFT JOIN LATERAL (
-            SELECT pm.promotional_price
-            FROM product_promotions pm
-            WHERE pm.product_id = p.id
-              AND pm.customer_group_id IS NULL
-              AND pm.valid_period @> now()
-            ORDER BY pm.promotional_price ASC
-            LIMIT 1
-        ) promo ON TRUE
-        LEFT JOIN inventory_items inv
-          ON inv.product_id = p.id
-         AND inv.source_code = 'default'
-        WHERE ($1::text IS NULL OR p.status = $1)
-          AND (
-              $2::uuid IS NULL
-              OR EXISTS(
-                  SELECT 1 FROM product_categories pc
-                  WHERE pc.product_id = p.id AND pc.category_id = $2
-              )
-          )
-          AND (
-              $3::text IS NULL
-              OR p.sku ILIKE $3
-              OR EXISTS(
-                  SELECT 1 FROM product_translations t2
-                  WHERE t2.product_id = p.id AND t2.name ILIKE $3
-              )
-          )
-        ORDER BY p.created_at DESC, p.id DESC
-        LIMIT $4 OFFSET $5
-        "#,
-        status,
-        filter.category_id,
-        q_pattern.as_deref(),
-        limit,
-        offset,
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(db_err)?;
+    let mut list_qb: QueryBuilder<Postgres> = QueryBuilder::new("");
+    push_products_base_cte(&mut list_qb, filter);
+    list_qb.push("SELECT * FROM enriched_products");
+    push_product_view_and_status_filters(&mut list_qb, filter);
+    list_qb.push(" ORDER BY created_at DESC, id DESC LIMIT ");
+    list_qb.push_bind(limit);
+    list_qb.push(" OFFSET ");
+    list_qb.push_bind(offset);
 
+    let rows = list_qb.build().fetch_all(pool).await.map_err(db_err)?;
+    let now = OffsetDateTime::now_utc();
     let mut items = Vec::with_capacity(rows.len());
-    for r in rows {
-        let is_on_sale = match (r.base_price, r.promo_price) {
-            (Some(b), Some(p)) => p < b,
-            _ => false,
-        };
-        let effective_price = match (r.base_price, r.promo_price) {
+
+    for r in &rows {
+        let id: Uuid = r.try_get("id").map_err(db_err)?;
+        let sku: String = r.try_get("sku").map_err(db_err)?;
+        let base_price: Option<Decimal> = r.try_get("base_price").map_err(db_err)?;
+        let promo_price: Option<Decimal> = r.try_get("promo_price").map_err(db_err)?;
+        let promo_ends_at: Option<OffsetDateTime> = r.try_get("promo_ends_at").map_err(db_err)?;
+        let price_channel_id: Option<Uuid> = r.try_get("price_channel_id").map_err(db_err)?;
+        let currency_raw: Option<String> = r.try_get("currency_code").map_err(db_err)?;
+        let minor_units_opt: Option<i16> = r.try_get("minor_units").map_err(db_err)?;
+        let is_on_sale: bool = r.try_get("is_on_sale").map_err(db_err)?;
+        let unit_measure: Option<String> = r.try_get("unit_measure").map_err(db_err)?;
+        let unit_quantity: Option<Decimal> = r.try_get("unit_quantity").map_err(db_err)?;
+
+        let effective_price = match (base_price, promo_price) {
             (Some(b), Some(p)) if p < b => Some(p),
             (Some(b), _) => Some(b),
             _ => None,
         };
-        let (price_display, currency_code) =
-            match (effective_price, r.currency_code.as_deref(), r.minor_units) {
-                (Some(amt), Some(cur_str), Some(minor)) => {
+
+        let (price_display, currency_code, unit_price_display, active_promotion) =
+            match (effective_price, currency_raw.as_deref(), minor_units_opt) {
+                (Some(amt), Some(cur_str), Some(minor_i16)) => {
                     let cur = parse_currency(cur_str)?;
-                    let money = Money::rounded(amt, cur, minor as u32);
+                    let minor = minor_i16 as u32;
+                    let eff_money = Money::rounded(amt, cur, minor);
+                    let eff_display = eff_money
+                        .display_for_locale_with_minor_units(DEFAULT_DISPLAY_LOCALE, minor);
+                    let up_display = compute_unit_price(
+                        eff_money,
+                        minor,
+                        unit_measure.as_deref(),
+                        unit_quantity,
+                    )
+                    .map(|u| u.unit_price_display);
+
+                    let promo_summary = if is_on_sale {
+                        let ref_display = if let Some(ch_id) = price_channel_id {
+                            compute_omnibus_reference(pool, id, ch_id, cur, now)
+                                .await?
+                                .and_then(|o| o.reference_price_display)
+                        } else {
+                            None
+                        }
+                        .or_else(|| {
+                            base_price.map(|b| {
+                                Money::rounded(b, cur, minor).display_for_locale_with_minor_units(
+                                    DEFAULT_DISPLAY_LOCALE,
+                                    minor,
+                                )
+                            })
+                        });
+                        Some(AdminProductActivePromotion {
+                            price_display: eff_display.clone(),
+                            reference_price_display: ref_display,
+                            ends_at: promo_ends_at,
+                        })
+                    } else {
+                        None
+                    };
+
                     (
-                        Some(money.display_for_locale_with_minor_units(
-                            DEFAULT_DISPLAY_LOCALE,
-                            minor as u32,
-                        )),
+                        Some(eff_display),
                         Some(cur.as_str().to_owned()),
+                        up_display,
+                        promo_summary,
                     )
                 }
-                _ => (None, None),
+                _ => (None, None, None, None),
             };
-        let available_qty = match (r.quantity, r.reserved_qty) {
-            (Some(q), Some(res)) => Some((q - res).normalize().to_string()),
-            _ => None,
-        };
+
+        let available_qty_dec: Option<Decimal> = r.try_get("available_qty").map_err(db_err)?;
+        let low_stock_dec: Option<Decimal> = r.try_get("low_stock_threshold").map_err(db_err)?;
+        let thumbnail_key: Option<String> = r.try_get("thumbnail_storage_key").map_err(db_err)?;
+        let completeness_issues = collect_completeness_issues(
+            r.try_get("missing_image").map_err(db_err)?,
+            r.try_get("missing_gpsr_manufacturer").map_err(db_err)?,
+            r.try_get("missing_category").map_err(db_err)?,
+            r.try_get("missing_required_attribute").map_err(db_err)?,
+        );
+
+        let name_opt: Option<String> = r.try_get("name").map_err(db_err)?;
         items.push(AdminProductSummary {
-            id: r.id,
-            sku: r.sku.clone(),
-            product_type: r.product_type,
-            status: r.status,
-            visibility: r.visibility,
-            name: r.name.unwrap_or(r.sku),
-            slug: r.slug,
+            id,
+            sku: sku.clone(),
+            product_type: r.try_get("product_type").map_err(db_err)?,
+            status: r.try_get("status").map_err(db_err)?,
+            visibility: r.try_get("visibility").map_err(db_err)?,
+            name: name_opt.unwrap_or(sku),
+            slug: r.try_get("slug").map_err(db_err)?,
+            thumbnail_url: thumbnail_key.map(|k| format!("/media/{k}")),
+            primary_category_name: r.try_get("primary_category_name").map_err(db_err)?,
             price_display,
             currency_code,
             is_on_sale,
-            available_qty,
-            manage_stock: r.manage_stock.unwrap_or(true),
-            can_delete: r.can_delete,
-            updated_at: r.updated_at,
+            active_promotion,
+            unit_price_display,
+            available_qty: available_qty_dec.map(|v| v.normalize().to_string()),
+            low_stock_threshold: low_stock_dec.map(|v| v.normalize().to_string()),
+            is_low_stock: r.try_get("is_low_stock").map_err(db_err)?,
+            manage_stock: r.try_get("manage_stock").map_err(db_err)?,
+            completeness_issues,
+            can_delete: r.try_get("can_delete").map_err(db_err)?,
+            updated_at: r.try_get("updated_at").map_err(db_err)?,
         });
     }
 
     Ok((items, total))
+}
+
+/// Compute per-view product counts (`all`, `active`, `draft`, `archived`, `needs_completion`)
+/// using the exact same shared completeness & filter CTE as [`list_admin_products`].
+pub async fn count_admin_product_views(
+    pool: &PgPool,
+    filter: &AdminProductListFilter,
+) -> Result<AdminProductViewCounts, GelyanError> {
+    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new("");
+    push_products_base_cte(&mut qb, filter);
+    qb.push(
+        r#"
+        SELECT
+            COUNT(*)::bigint AS all_count,
+            COUNT(*) FILTER (WHERE status = 'active')::bigint AS active_count,
+            COUNT(*) FILTER (WHERE status = 'draft')::bigint AS draft_count,
+            COUNT(*) FILTER (WHERE status = 'archived')::bigint AS archived_count,
+            COUNT(*) FILTER (WHERE needs_completion = TRUE)::bigint AS needs_completion_count
+        FROM enriched_products
+        "#,
+    );
+    let row = qb.build().fetch_one(pool).await.map_err(db_err)?;
+    Ok(AdminProductViewCounts {
+        all: row.try_get("all_count").map_err(db_err)?,
+        active: row.try_get("active_count").map_err(db_err)?,
+        draft: row.try_get("draft_count").map_err(db_err)?,
+        archived: row.try_get("archived_count").map_err(db_err)?,
+        needs_completion: row.try_get("needs_completion_count").map_err(db_err)?,
+    })
 }
 
 /// Fetch complete Admin product detail including translations, channels, categories, stock,
@@ -534,7 +870,7 @@ pub async fn get_admin_product(
     })
     .collect();
 
-    let categories = sqlx::query!(
+    let categories: Vec<ProductCategoryLinkView> = sqlx::query!(
         r#"
         SELECT category_id, position
         FROM product_categories
@@ -605,12 +941,20 @@ pub async fn get_admin_product(
     .await
     .map_err(db_err)?;
 
-    let (omnibus, unit_price) = if let Some(ch) = default_ch {
+    let (omnibus, lowest_price_30d_display, unit_price) = if let Some(ch) = default_ch {
         let cur = parse_currency(&ch.base_currency)?;
         let minor = ch.minor_units as u32;
-        let omni =
-            compute_omnibus_reference(pool, product_id, ch.id, cur, OffsetDateTime::now_utc())
-                .await?;
+        let eval_now = OffsetDateTime::now_utc();
+        let omni = compute_omnibus_reference(pool, product_id, ch.id, cur, eval_now).await?;
+        let lowest_30d = match omni
+            .as_ref()
+            .and_then(|o| o.reference_price_display.clone())
+        {
+            Some(ref_disp) => Some(ref_disp),
+            None => {
+                compute_lowest_price_30d_display(pool, product_id, ch.id, cur, eval_now).await?
+            }
+        };
         let up = omni.as_ref().and_then(|o| {
             compute_unit_price(
                 o.current_price,
@@ -619,12 +963,70 @@ pub async fn get_admin_product(
                 p.unit_quantity,
             )
         });
-        (omni, up)
+        (omni, lowest_30d, up)
     } else {
-        (None, None)
+        (None, None, None)
     };
 
     let media = list_product_media_rows(pool, product_id).await?;
+
+    let missing_required_attribute: bool = sqlx::query_scalar!(
+        r#"
+        SELECT EXISTS(
+            SELECT 1
+            FROM attribute_set_items asi
+            JOIN attribute_definitions ad ON ad.id = asi.attribute_id
+            LEFT JOIN LATERAL (
+                SELECT t.attributes_i18n
+                FROM product_translations t
+                JOIN stores s ON s.id = t.store_id
+                WHERE t.product_id = $1
+                ORDER BY s.is_default DESC, s.created_at ASC
+                LIMIT 1
+            ) pt ON TRUE
+            WHERE asi.attribute_set_id = $2
+              AND ad.is_required = TRUE
+              AND (
+                  (NOT ad.is_translatable AND (
+                      NOT ($3::jsonb ? ad.code)
+                      OR $3::jsonb->ad.code IS NULL
+                      OR $3::jsonb->ad.code = 'null'::jsonb
+                      OR $3::jsonb->ad.code = '""'::jsonb
+                      OR $3::jsonb->ad.code = '[]'::jsonb
+                  ))
+                  OR (ad.is_translatable AND (
+                      pt.attributes_i18n IS NULL
+                      OR NOT (pt.attributes_i18n ? ad.code)
+                      OR pt.attributes_i18n->ad.code IS NULL
+                      OR pt.attributes_i18n->ad.code = 'null'::jsonb
+                      OR pt.attributes_i18n->ad.code = '""'::jsonb
+                      OR pt.attributes_i18n->ad.code = '[]'::jsonb
+                  ))
+              )
+        ) AS "missing!"
+        "#,
+        product_id,
+        p.attribute_set_id,
+        p.attributes,
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(db_err)?;
+
+    let missing_gpsr_manufacturer = p
+        .gpsr_manufacturer
+        .as_ref()
+        .and_then(|v| v.get("name"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .is_none_or(str::is_empty);
+
+    let completeness_issues = collect_completeness_issues(
+        media.is_empty(),
+        missing_gpsr_manufacturer,
+        categories.is_empty(),
+        missing_required_attribute,
+    );
 
     Ok(AdminProductDetail {
         id: p.id,
@@ -652,6 +1054,8 @@ pub async fn get_admin_product(
         promotions,
         price_history,
         omnibus,
+        lowest_price_30d_display,
+        completeness_issues,
         media,
         can_delete: p.can_delete,
         created_at: p.created_at,

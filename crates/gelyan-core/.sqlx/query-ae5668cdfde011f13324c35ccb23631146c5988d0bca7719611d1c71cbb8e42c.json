@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, channel_id, code, name, locale, is_default, is_active\n        FROM stores\n        ORDER BY is_default DESC, code ASC\n        ",
+  "query": "\n        SELECT id, channel_id, root_category_id, code, name, locale, base_url, is_default, is_active\n        FROM stores\n        ORDER BY is_default DESC, code ASC\n        ",
   "describe": {
     "columns": [
       {
@@ -27,6 +27,17 @@
       },
       {
         "ordinal": 2,
+        "name": "root_category_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "stores",
+            "name": "root_category_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
         "name": "code",
         "type_info": "Text",
         "origin": {
@@ -37,7 +48,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "name",
         "type_info": "Text",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "locale",
         "type_info": "Text",
         "origin": {
@@ -59,7 +70,18 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
+        "name": "base_url",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stores",
+            "name": "base_url"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
         "name": "is_default",
         "type_info": "Bool",
         "origin": {
@@ -70,7 +92,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 8,
         "name": "is_active",
         "type_info": "Bool",
         "origin": {
@@ -87,6 +109,8 @@
     "nullable": [
       false,
       false,
+      true,
+      false,
       false,
       false,
       false,
@@ -94,5 +118,5 @@
       false
     ]
   },
-  "hash": "946f4a86394d95641c734c1c7700a427099c7a89a7ae5c173c2f1be6e6f8a924"
+  "hash": "ae5668cdfde011f13324c35ccb23631146c5988d0bca7719611d1c71cbb8e42c"
 }

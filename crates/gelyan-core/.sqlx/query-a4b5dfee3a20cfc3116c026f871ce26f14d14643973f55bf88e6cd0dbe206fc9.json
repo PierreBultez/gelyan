@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO tax_rules (\n            product_tax_class_id,\n            customer_tax_class_id,\n            country_code,\n            region_code,\n            postcode_pattern,\n            rate,\n            name,\n            priority,\n            valid_period\n        )\n        VALUES (\n            $1, $2, $3, $4, $5, $6, $7, $8,\n            tstzrange($9, NULL, '[)')\n        )\n        RETURNING id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "tax_rules",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Bpchar",
+        "Text",
+        "Text",
+        "Numeric",
+        "Text",
+        "Int4",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a4b5dfee3a20cfc3116c026f871ce26f14d14643973f55bf88e6cd0dbe206fc9"
+}

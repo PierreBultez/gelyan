@@ -7,12 +7,15 @@
  */
 import type { FulfillmentStatus } from './fulfillmentStatus';
 import type { Money } from './money';
+import type { OrderNextAction } from './orderNextAction';
 import type { OrderStatus } from './orderStatus';
 import type { PaymentStatus } from './paymentStatus';
 
 export interface AdminOrderSummaryDto {
   /** @nullable */
   buyer_company_name?: string | null;
+  /** @nullable */
+  buyer_siren?: string | null;
   created_at: string;
   customer_email: string;
   customer_first_name: string;
@@ -25,8 +28,11 @@ export interface AdminOrderSummaryDto {
   /** `true` when at least one `payment_refunds` anomaly/refund record exists for this order. */
   has_payment_anomaly: boolean;
   id: string;
+  next_action: OrderNextAction;
   order_number: string;
   order_status: OrderStatus;
+  /** @nullable */
+  payment_method_title?: string | null;
   payment_status: PaymentStatus;
   total_paid: Money;
   total_paid_display: string;

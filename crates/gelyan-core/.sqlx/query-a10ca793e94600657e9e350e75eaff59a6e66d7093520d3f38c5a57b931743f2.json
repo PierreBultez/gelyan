@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            tr.id,\n            tr.product_tax_class_id,\n            ptc.code AS product_tax_class_code,\n            ptc.name AS product_tax_class_name,\n            tr.customer_tax_class_id,\n            ctc.code AS customer_tax_class_code,\n            ctc.name AS customer_tax_class_name,\n            tr.country_code,\n            tr.region_code,\n            tr.postcode_pattern,\n            tr.rate,\n            tr.name,\n            tr.priority,\n            lower(tr.valid_period) AS \"valid_from!\",\n            CASE WHEN upper_inf(tr.valid_period) THEN NULL ELSE upper(tr.valid_period) END AS \"valid_to?\",\n            tr.created_at\n        FROM tax_rules tr\n        JOIN tax_classes ptc ON ptc.id = tr.product_tax_class_id\n        JOIN tax_classes ctc ON ctc.id = tr.customer_tax_class_id\n        WHERE tr.id = $1\n        ",
+  "query": "\n        SELECT\n            tr.id,\n            tr.product_tax_class_id,\n            ptc.code AS product_tax_class_code,\n            ptc.name AS product_tax_class_name,\n            tr.customer_tax_class_id,\n            ctc.code AS customer_tax_class_code,\n            ctc.name AS customer_tax_class_name,\n            tr.country_code,\n            tr.region_code,\n            tr.postcode_pattern,\n            tr.rate,\n            tr.name,\n            tr.priority,\n            lower(tr.valid_period) AS \"valid_from!\",\n            CASE WHEN upper_inf(tr.valid_period) THEN NULL ELSE upper(tr.valid_period) END AS \"valid_to?\",\n            (\n                SELECT COUNT(*)::bigint\n                FROM products p\n                WHERE p.tax_class_id = tr.product_tax_class_id\n                  AND p.status <> 'archived'\n            ) AS \"product_count!\",\n            tr.created_at\n        FROM tax_rules tr\n        JOIN tax_classes ptc ON ptc.id = tr.product_tax_class_id\n        JOIN tax_classes ctc ON ctc.id = tr.customer_tax_class_id\n        WHERE ($1::text IS NULL OR tr.country_code = $1)\n          AND ($2::uuid IS NULL OR tr.product_tax_class_id = $2)\n          AND ($3::uuid IS NULL OR tr.customer_tax_class_id = $3)\n          AND (NOT $4::boolean OR tr.valid_period @> now())\n        ORDER BY tr.country_code ASC, tr.priority DESC, ptc.code ASC, ctc.code ASC, lower(tr.valid_period) DESC\n        ",
   "describe": {
     "columns": [
       {
@@ -160,6 +160,12 @@
       },
       {
         "ordinal": 15,
+        "name": "product_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 16,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -172,7 +178,10 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Bool"
       ]
     },
     "nullable": [
@@ -191,8 +200,9 @@
       false,
       null,
       null,
+      null,
       false
     ]
   },
-  "hash": "75d3e38d6f30048a9da982c38949f13de22b700ddc75510815a47d375ce33aa2"
+  "hash": "a10ca793e94600657e9e350e75eaff59a6e66d7093520d3f38c5a57b931743f2"
 }

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            COUNT(*) FILTER (\n                WHERE o.payment_status = 'pending'\n                  AND o.order_status NOT IN ('canceled', 'completed')\n                  AND latest_pay.provider_code = 'bank_transfer'\n            )::BIGINT AS \"pending_bank_transfers!\",\n            COUNT(*) FILTER (\n                WHERE o.payment_status = 'pending'\n                  AND o.order_status NOT IN ('canceled', 'completed')\n                  AND latest_pay.provider_code = 'stripe'\n            )::BIGINT AS \"open_stripe_sessions!\"\n        FROM orders o\n        LEFT JOIN LATERAL (\n            SELECT op.provider_code\n            FROM order_payments op\n            WHERE op.order_id = o.id\n              AND op.status IN ('pending', 'authorized')\n            ORDER BY op.attempt_number DESC, op.created_at DESC\n            LIMIT 1\n        ) latest_pay ON TRUE\n        WHERE o.payment_status = 'pending'\n          AND o.order_status NOT IN ('canceled', 'completed')\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "pending_bank_transfers!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "open_stripe_sessions!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "c295f669300edc776150af64766e4af5e3789d4ebeee4e6ffed271a72b0a8c2a"
+}

@@ -5,24 +5,37 @@
  * Gelyan open-source e-commerce engine REST API (Storefront, Search, Admin Auth, Multi-Scope Config, Hybrid Catalog, Categories, Omnibus Pricing, Media, and Orders).
  * OpenAPI spec version: 0.1.0
  */
+import type { AdminProductActivePromotionDto } from './adminProductActivePromotionDto';
+import type { ProductCompletenessIssueDto } from './productCompletenessIssueDto';
 
 export interface AdminProductSummaryDto {
+  active_promotion?: AdminProductActivePromotionDto | null;
   /** @nullable */
   available_qty?: string | null;
   can_delete: boolean;
+  completeness_issues: ProductCompletenessIssueDto[];
   /** @nullable */
   currency_code?: string | null;
   id: string;
+  is_low_stock: boolean;
   is_on_sale: boolean;
+  /** @nullable */
+  low_stock_threshold?: string | null;
   manage_stock: boolean;
   name: string;
   /** @nullable */
   price_display?: string | null;
+  /** @nullable */
+  primary_category_name?: string | null;
   product_type: string;
   sku: string;
   /** @nullable */
   slug?: string | null;
   status: string;
+  /** @nullable */
+  thumbnail_url?: string | null;
+  /** @nullable */
+  unit_price_display?: string | null;
   updated_at: string;
   visibility: string;
 }

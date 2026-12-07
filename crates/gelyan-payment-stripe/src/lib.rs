@@ -34,8 +34,8 @@ use gelyan_ext::{
     PaymentInitiationContext, PaymentInitiationResult, PaymentProvider,
 };
 use gelyan_types::{
-    ConfigFieldSchema, ConfigFieldType, ConfigSectionSchema, GelyanError, ProblemDetails, Scope,
-    ScopeLevel,
+    ConfigFieldSchema, ConfigFieldType, ConfigI18nText, ConfigSectionCategory, ConfigSectionSchema,
+    GelyanError, ProblemDetails, Scope, ScopeLevel,
 };
 use hmac::{Hmac, KeyInit, Mac};
 use reqwest::Client;
@@ -627,12 +627,21 @@ impl GelyanModule for StripePaymentProvider {
     }
 
     fn config_sections(&self) -> Vec<ConfigSectionSchema> {
+        let fr = |label: &str, desc: Option<&str>| {
+            BTreeMap::from([("fr-FR".to_owned(), ConfigI18nText::new(label, desc))])
+        };
         vec![ConfigSectionSchema {
             module_id: MODULE_ID.to_owned(),
             section_id: "settings".to_owned(),
             label: "Stripe Checkout (EMI — see French fiscal notice)".to_owned(),
             description: Some(BOFIP_EMI_NOTICE.to_owned()),
             scope_level: ScopeLevel::Channel,
+            category: ConfigSectionCategory::Payments,
+            order: 20,
+            i18n: fr(
+                "Carte bancaire via Stripe",
+                Some("Paiement sur la page sécurisée de Stripe, confirmé automatiquement."),
+            ),
             fields: vec![
                 ConfigFieldSchema {
                     path: "enabled".to_owned(),
@@ -644,6 +653,12 @@ impl GelyanModule for StripePaymentProvider {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr(
+                        "Activé",
+                        Some("Proposer le paiement par carte bancaire via Stripe pour ce canal."),
+                    ),
                 },
                 ConfigFieldSchema {
                     path: "title".to_owned(),
@@ -655,6 +670,12 @@ impl GelyanModule for StripePaymentProvider {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr(
+                        "Nom affiché au client",
+                        Some("Intitulé présenté lors du choix du moyen de paiement."),
+                    ),
                 },
                 ConfigFieldSchema {
                     path: "publishable_key".to_owned(),
@@ -669,6 +690,12 @@ impl GelyanModule for StripePaymentProvider {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr(
+                        "Clé publiable",
+                        Some("Clé publique Stripe (pk_test_… ou pk_live_…). Les clés « live » sont refusées en mode démo."),
+                    ),
                 },
                 ConfigFieldSchema {
                     path: "secret_key".to_owned(),
@@ -683,6 +710,12 @@ impl GelyanModule for StripePaymentProvider {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr(
+                        "Clé secrète",
+                        Some("Chiffrée au repos. Les clés « live » sont refusées en mode démo."),
+                    ),
                 },
                 ConfigFieldSchema {
                     path: "webhook_secret".to_owned(),
@@ -697,6 +730,12 @@ impl GelyanModule for StripePaymentProvider {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr(
+                        "Secret de signature du webhook",
+                        Some("Permet de vérifier la signature des notifications envoyées par Stripe (whsec_…)."),
+                    ),
                 },
                 ConfigFieldSchema {
                     path: "session_expiry_minutes".to_owned(),
@@ -711,6 +750,12 @@ impl GelyanModule for StripePaymentProvider {
                     options: Vec::new(),
                     min: Some(31),
                     max: Some(420),
+                    advanced: true,
+                    unit: Some("min".to_owned()),
+                    i18n: fr(
+                        "Durée de la page de paiement",
+                        Some("Durée de validité de la page Stripe (entre 31 et 420 minutes)."),
+                    ),
                 },
                 ConfigFieldSchema {
                     path: "order_expiry_buffer_minutes".to_owned(),
@@ -724,6 +769,12 @@ impl GelyanModule for StripePaymentProvider {
                     options: Vec::new(),
                     min: Some(3),
                     max: Some(60),
+                    advanced: true,
+                    unit: Some("min".to_owned()),
+                    i18n: fr(
+                        "Marge avant expiration de la commande",
+                        Some("Délai de sécurité entre la fin de la page de paiement et l'expiration de la commande (3 à 60 minutes)."),
+                    ),
                 },
                 ConfigFieldSchema {
                     path: "max_reservation_minutes".to_owned(),
@@ -738,6 +789,12 @@ impl GelyanModule for StripePaymentProvider {
                     options: Vec::new(),
                     min: Some(45),
                     max: Some(480),
+                    advanced: true,
+                    unit: Some("min".to_owned()),
+                    i18n: fr(
+                        "Réservation du stock, au total",
+                        Some("Plafond si le client relance plusieurs fois le paiement (45 à 480 minutes)."),
+                    ),
                 },
             ],
         }]

@@ -13,6 +13,12 @@ export interface AdminProductPriceDto {
   currency_code: CurrencyCode;
   /** @nullable */
   customer_group_id?: string | null;
+  /**
+     * Server-formatted percentage discount compared to the channel's active base price (`min_qty = 1`)
+     * when `min_qty > 1` (e.g. `"-6,3\u{202F}%"`).
+     * @nullable
+     */
+  discount_display?: string | null;
   id: string;
   min_qty: string;
   price: Money;

@@ -7,6 +7,7 @@
  */
 
 export interface AdminScopeStoreDto {
+  base_url: string;
   channel_id: string;
   code: string;
   id: string;
@@ -14,4 +15,6 @@ export interface AdminScopeStoreDto {
   is_default: boolean;
   locale: string;
   name: string;
+  /** @nullable */
+  root_category_id?: string | null;
 }

@@ -22,11 +22,37 @@ pub enum ConfigFieldType {
     JsonTable,
 }
 
+/// Navigation category grouping declarative module configuration sections in the Admin UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigSectionCategory {
+    Store,
+    Payments,
+    Shipping,
+    Tax,
+    Search,
+    #[default]
+    Extensions,
+}
+
+/// Localized label and optional description for a declarative configuration section, field, or option.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ConfigI18nText {
+    /// Localized display label (e.g. `"Virement bancaire"`).
+    pub label: String,
+    /// Optional localized help text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
 /// Option entry for `Select` or `MultiSelect` declarative configuration fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ConfigSelectOption {
     pub value: String,
     pub label: String,
+    /// Optional localized labels keyed by BCP 47 locale (e.g. `"fr-FR"`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub i18n: BTreeMap<String, ConfigI18nText>,
 }
 
 /// Declarative definition of a single configuration setting field.
@@ -56,6 +82,15 @@ pub struct ConfigFieldSchema {
     /// Optional inclusive maximum for `Integer` fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<i64>,
+    /// When `true`, rendered inside a collapsed "Réglages avancés" group in Admin.
+    #[serde(default)]
+    pub advanced: bool,
+    /// Optional input unit affix (e.g. `"jours"`, `"min"`, `"g"`, `"EUR"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// Optional localized labels and descriptions keyed by BCP 47 locale (e.g. `"fr-FR"`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub i18n: BTreeMap<String, ConfigI18nText>,
 }
 
 /// Declarative configuration section exposed by a Rust module via `gelyan-ext`.
@@ -72,6 +107,15 @@ pub struct ConfigSectionSchema {
     pub description: Option<String>,
     /// Minimum/target scope level at which the section can be configured.
     pub scope_level: ScopeLevel,
+    /// Target Admin settings page category (`store | payments | shipping | tax | search | extensions`).
+    #[serde(default)]
+    pub category: ConfigSectionCategory,
+    /// Display ordering priority within `category` (lower numbers appear first).
+    #[serde(default)]
+    pub order: i32,
+    /// Optional localized title and description keyed by BCP 47 locale (e.g. `"fr-FR"`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub i18n: BTreeMap<String, ConfigI18nText>,
     /// Ordered list of declarative configuration fields.
     pub fields: Vec<ConfigFieldSchema>,
 }
@@ -243,6 +287,17 @@ impl ConfigFieldSchema {
     }
 }
 
+impl ConfigI18nText {
+    /// Construct a localized label with an optional description.
+    #[must_use]
+    pub fn new(label: impl Into<String>, description: Option<impl Into<String>>) -> Self {
+        Self {
+            label: label.into(),
+            description: description.map(Into::into),
+        }
+    }
+}
+
 impl ConfigSectionSchema {
     /// Validate all fields in this configuration section (and reject duplicate paths within the section).
     pub fn validate(&self) -> Result<(), GelyanError> {
@@ -267,6 +322,37 @@ impl ConfigSectionSchema {
         }
         Ok(())
     }
+
+    /// Assert that the section, every field, and every select option provide a non-empty localized
+    /// label for `locale` (used to enforce mandatory `fr-FR` labels on all first-party modules).
+    pub fn assert_has_locale(&self, locale: &str) -> Result<(), String> {
+        let has_non_empty = |map: &BTreeMap<String, ConfigI18nText>| {
+            map.get(locale).is_some_and(|t| !t.label.trim().is_empty())
+        };
+        if !has_non_empty(&self.i18n) {
+            return Err(format!(
+                "config section '{}.{}' is missing non-empty i18n['{locale}'].label",
+                self.module_id, self.section_id
+            ));
+        }
+        for field in &self.fields {
+            if !has_non_empty(&field.i18n) {
+                return Err(format!(
+                    "config field '{}.{}.{}' is missing non-empty i18n['{locale}'].label",
+                    self.module_id, self.section_id, field.path
+                ));
+            }
+            for opt in &field.options {
+                if !has_non_empty(&opt.i18n) {
+                    return Err(format!(
+                        "config select option '{}.{}.{}:{}' is missing non-empty i18n['{locale}'].label",
+                        self.module_id, self.section_id, field.path, opt.value
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -284,6 +370,9 @@ mod tests {
             options: Vec::new(),
             min: None,
             max: None,
+            advanced: false,
+            unit: Some("EUR".to_owned()),
+            i18n: BTreeMap::new(),
         }
     }
 
@@ -324,6 +413,9 @@ mod tests {
             options: Vec::new(),
             min: None,
             max: None,
+            advanced: false,
+            unit: None,
+            i18n: BTreeMap::new(),
         };
         assert!(field.validate().is_err());
     }
@@ -340,6 +432,9 @@ mod tests {
             options: Vec::new(),
             min: Some(1),
             max: Some(30),
+            advanced: false,
+            unit: Some("jours".to_owned()),
+            i18n: BTreeMap::new(),
         };
         assert!(field.validate().is_ok());
         assert!(field.validate_value(&serde_json::json!(1)).is_ok());
@@ -347,5 +442,30 @@ mod tests {
         assert!(field.validate_value(&serde_json::json!(0)).is_err());
         assert!(field.validate_value(&serde_json::json!(31)).is_err());
         assert!(field.validate_value(&serde_json::json!("7")).is_err());
+    }
+
+    #[test]
+    fn legacy_json_deserializes_with_safe_defaults() {
+        let legacy = serde_json::json!({
+            "module_id": "custom_ext",
+            "section_id": "settings",
+            "label": "Custom Extension",
+            "scope_level": "channel",
+            "fields": [{
+                "path": "mode",
+                "label": "Mode",
+                "field_type": "select",
+                "options": [{ "value": "a", "label": "Option A" }]
+            }]
+        });
+        let section: ConfigSectionSchema = serde_json::from_value(legacy).unwrap();
+        assert_eq!(section.category, ConfigSectionCategory::Extensions);
+        assert_eq!(section.order, 0);
+        assert!(section.i18n.is_empty());
+        assert!(!section.fields[0].advanced);
+        assert!(section.fields[0].unit.is_none());
+        assert!(section.fields[0].i18n.is_empty());
+        assert!(section.fields[0].options[0].i18n.is_empty());
+        assert!(section.validate().is_ok());
     }
 }

@@ -1,0 +1,66 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            p.id,\n            p.sku,\n            COALESCE(\n                (SELECT pt.name\n                 FROM product_translations pt\n                 JOIN stores s ON s.id = pt.store_id\n                 WHERE pt.product_id = p.id\n                 ORDER BY (s.code = 'fr') DESC, s.code ASC\n                 LIMIT 1),\n                p.sku\n            ) AS \"name!\",\n            (inv.quantity - inv.reserved_qty) AS \"available_qty!: Decimal\",\n            inv.low_stock_threshold AS \"low_stock_threshold: Decimal\"\n        FROM products p\n        JOIN inventory_items inv\n          ON inv.product_id = p.id\n         AND inv.source_code = 'default'\n        WHERE p.status <> 'archived'\n          AND inv.manage_stock = TRUE\n          AND (inv.quantity - inv.reserved_qty) <= COALESCE(inv.low_stock_threshold, 0)\n        ORDER BY (inv.quantity - inv.reserved_qty) ASC, p.sku ASC\n        LIMIT $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "sku",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "sku"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "available_qty!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "low_stock_threshold: Decimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "inventory_items",
+            "name": "low_stock_threshold"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null,
+      true
+    ]
+  },
+  "hash": "ac84af57307e03ba8cee4377154e8e882bf4401b81ee0bf5a3494427a19806fa"
+}

@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use gelyan_types::{
-    CurrencyCode, DEFAULT_DISPLAY_LOCALE, GelyanError, Money, round_currency,
-    subtract_calendar_days_in_timezone,
+    CurrencyCode, DEFAULT_DISPLAY_LOCALE, GelyanError, Money,
+    format_discount_percent_display_for_locale, round_currency, subtract_calendar_days_in_timezone,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -95,6 +95,8 @@ pub struct ProductPriceView {
     pub tax_included: bool,
     pub price: Money,
     pub price_display: String,
+    /// Server-formatted discount percentage vs active `min_qty = 1` base price (populated for tier rows with `min_qty > 1`, e.g. `"-5,6\u{202F}%"`).
+    pub discount_display: Option<String>,
     pub valid_from: OffsetDateTime,
     pub valid_to: Option<OffsetDateTime>,
     pub updated_at: OffsetDateTime,
@@ -478,6 +480,247 @@ pub fn evaluate_omnibus_timeline_for_locale(
         discount_percent,
         compliance_warning,
     }))
+}
+
+/// Compute the lowest effective price over the half-open window `[window_start, window_end)`
+/// across `base_prices`, `promotions`, and `price_history`.
+pub fn lowest_effective_price_in_window(
+    base_prices: &[PriceInterval],
+    promotions: &[PriceInterval],
+    history: &[PriceHistoryPoint],
+    window_start: OffsetDateTime,
+    window_end: OffsetDateTime,
+    fallback_amount: Decimal,
+) -> Decimal {
+    let base_at = |t: OffsetDateTime| -> Option<Decimal> {
+        base_prices
+            .iter()
+            .filter(|b| b.covers(t))
+            .map(|b| b.amount)
+            .min()
+    };
+
+    let mut boundaries: Vec<OffsetDateTime> = vec![window_start, window_end];
+    for interval in base_prices.iter().chain(promotions.iter()) {
+        if interval.start > window_start && interval.start < window_end {
+            boundaries.push(interval.start);
+        }
+        if let Some(end) = interval.end
+            && end > window_start
+            && end < window_end
+        {
+            boundaries.push(end);
+        }
+    }
+    boundaries.sort();
+    boundaries.dedup();
+
+    let mut candidates: Vec<Decimal> = Vec::new();
+    for pair in boundaries.windows(2) {
+        let t_start = pair[0];
+        let base_p = base_at(t_start);
+        let promo_p = promotions
+            .iter()
+            .filter(|p| p.covers(t_start))
+            .map(|p| p.amount)
+            .min();
+        match (base_p, promo_p) {
+            (Some(b), Some(p)) => candidates.push(b.min(p)),
+            (Some(b), None) => candidates.push(b),
+            (None, Some(p)) => candidates.push(p),
+            (None, None) => {}
+        }
+    }
+
+    for h in history
+        .iter()
+        .filter(|h| h.recorded_at >= window_start && h.recorded_at < window_end)
+    {
+        candidates.push(h.amount);
+    }
+
+    let interval_covers_window_start =
+        base_at(window_start).is_some() || promotions.iter().any(|p| p.covers(window_start));
+    if !interval_covers_window_start
+        && let Some(prior_hist) = history
+            .iter()
+            .filter(|h| h.recorded_at < window_start)
+            .max_by_key(|h| h.recorded_at)
+    {
+        candidates.push(prior_hist.amount);
+    }
+
+    candidates.into_iter().min().unwrap_or(fallback_amount)
+}
+
+/// Compute the 30-day lowest effective price display string (even when not currently on sale)
+/// for the Admin product detail pricing card (`docs/design/gelyan-admin/README.md §6.5 & §10.6`).
+pub async fn compute_lowest_price_30d_display(
+    pool: &PgPool,
+    product_id: Uuid,
+    channel_id: Uuid,
+    currency_code: CurrencyCode,
+    eval_ts: OffsetDateTime,
+) -> Result<Option<String>, GelyanError> {
+    let default_locale: Option<String> = sqlx::query_scalar!(
+        r#"
+        SELECT locale
+        FROM stores
+        WHERE channel_id = $1 AND is_active = TRUE
+        ORDER BY is_default DESC, created_at ASC
+        LIMIT 1
+        "#,
+        channel_id,
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+    let locale = default_locale.as_deref().unwrap_or(DEFAULT_DISPLAY_LOCALE);
+
+    let channel_meta = sqlx::query!(
+        r#"
+        SELECT ch.default_tax_included, cur.minor_units, le.timezone
+        FROM channels ch
+        JOIN currencies cur ON cur.code = $2
+        JOIN legal_entities le ON le.id = ch.legal_entity_id
+        WHERE ch.id = $1
+        "#,
+        channel_id,
+        currency_code.as_str(),
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+
+    let Some(channel_meta) = channel_meta else {
+        return Ok(None);
+    };
+    let minor_units = channel_meta.minor_units as u32;
+    let target_tax_included = channel_meta.default_tax_included;
+
+    let price_rows = sqlx::query!(
+        r#"
+        SELECT
+            price,
+            tax_included,
+            lower(valid_period) AS "valid_from!",
+            CASE WHEN upper_inf(valid_period) THEN NULL ELSE upper(valid_period) END AS "valid_to?"
+        FROM product_prices
+        WHERE product_id = $1
+          AND channel_id = $2
+          AND customer_group_id IS NULL
+          AND currency_code = $3
+          AND min_qty = 1
+          AND lower(valid_period) <= $4
+        ORDER BY lower(valid_period) ASC
+        "#,
+        product_id,
+        channel_id,
+        currency_code.as_str(),
+        eval_ts,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+
+    let base_intervals: Vec<PriceInterval> = price_rows
+        .into_iter()
+        .filter(|r| r.tax_included == target_tax_included)
+        .map(|r| PriceInterval {
+            start: r.valid_from,
+            end: r.valid_to,
+            amount: r.price,
+        })
+        .collect();
+
+    let Some(current_base) = base_intervals
+        .iter()
+        .filter(|b| b.covers(eval_ts))
+        .map(|b| b.amount)
+        .min()
+    else {
+        return Ok(None);
+    };
+
+    let promo_rows = sqlx::query!(
+        r#"
+        SELECT
+            promotional_price,
+            tax_included,
+            lower(valid_period) AS "valid_from!",
+            CASE WHEN upper_inf(valid_period) THEN NULL ELSE upper(valid_period) END AS "valid_to?"
+        FROM product_promotions
+        WHERE product_id = $1
+          AND channel_id = $2
+          AND customer_group_id IS NULL
+          AND currency_code = $3
+          AND lower(valid_period) <= $4
+        ORDER BY lower(valid_period) ASC
+        "#,
+        product_id,
+        channel_id,
+        currency_code.as_str(),
+        eval_ts,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+
+    let promo_intervals: Vec<PriceInterval> = promo_rows
+        .into_iter()
+        .filter(|r| r.tax_included == target_tax_included)
+        .map(|r| PriceInterval {
+            start: r.valid_from,
+            end: r.valid_to,
+            amount: r.promotional_price,
+        })
+        .collect();
+
+    let history_rows = sqlx::query!(
+        r#"
+        SELECT effective_price, tax_included, recorded_at
+        FROM price_history
+        WHERE product_id = $1
+          AND channel_id = $2
+          AND currency_code = $3
+          AND recorded_at <= $4
+        ORDER BY recorded_at ASC
+        "#,
+        product_id,
+        channel_id,
+        currency_code.as_str(),
+        eval_ts,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+
+    let history_points: Vec<PriceHistoryPoint> = history_rows
+        .into_iter()
+        .filter(|r| r.tax_included == target_tax_included)
+        .map(|r| PriceHistoryPoint {
+            recorded_at: r.recorded_at,
+            amount: r.effective_price,
+        })
+        .collect();
+
+    let window_start = subtract_calendar_days_in_timezone(eval_ts, 30, &channel_meta.timezone)
+        .map_err(|err| GelyanError::Internal {
+            message: format!("failed to compute 30-day lookback window: {err}"),
+        })?;
+
+    let lowest_raw = lowest_effective_price_in_window(
+        &base_intervals,
+        &promo_intervals,
+        &history_points,
+        window_start,
+        eval_ts,
+        current_base,
+    );
+    let lowest = Money::rounded(lowest_raw, currency_code, minor_units);
+    Ok(Some(
+        lowest.display_for_locale_with_minor_units(locale, minor_units),
+    ))
 }
 
 /// Pure deterministic Omnibus 30-day evaluation using the default display locale (`fr-FR`).
@@ -895,12 +1138,59 @@ pub async fn list_product_prices(
     .await
     .map_err(db_err)?;
 
+    let now = OffsetDateTime::now_utc();
+    // Resolve active `min_qty = 1` base price per (channel_id, customer_group_id, currency_code, tax_included)
+    // to compute server-side `discount_display` on quantity tier rows (`min_qty > 1`).
+    let mut base_prices: BTreeMap<(Uuid, Option<Uuid>, String, bool), Decimal> = BTreeMap::new();
+    for r in &rows {
+        if r.min_qty == Decimal::ONE {
+            let is_active = r.valid_from <= now && r.valid_to.is_none_or(|end| now < end);
+            let key = (
+                r.channel_id,
+                r.customer_group_id,
+                r.currency_code.trim().to_owned(),
+                r.tax_included,
+            );
+            if is_active {
+                base_prices.entry(key).or_insert(r.price);
+            }
+        }
+    }
+    for r in &rows {
+        if r.min_qty == Decimal::ONE {
+            let key = (
+                r.channel_id,
+                r.customer_group_id,
+                r.currency_code.trim().to_owned(),
+                r.tax_included,
+            );
+            base_prices.entry(key).or_insert(r.price);
+        }
+    }
+
     rows.into_iter()
         .map(|r| {
             let currency = parse_currency(&r.currency_code)?;
             let minor = r.minor_units as u32;
             let rounded = round_currency(r.price, minor);
             let money = Money::new(rounded, currency);
+            let discount_display = if r.min_qty > Decimal::ONE {
+                let key = (
+                    r.channel_id,
+                    r.customer_group_id,
+                    r.currency_code.trim().to_owned(),
+                    r.tax_included,
+                );
+                base_prices.get(&key).and_then(|&base| {
+                    format_discount_percent_display_for_locale(
+                        round_currency(base, minor),
+                        rounded,
+                        DEFAULT_DISPLAY_LOCALE,
+                    )
+                })
+            } else {
+                None
+            };
             Ok(ProductPriceView {
                 id: r.id,
                 product_id: r.product_id,
@@ -911,6 +1201,7 @@ pub async fn list_product_prices(
                 tax_included: r.tax_included,
                 price_display: money
                     .display_for_locale_with_minor_units(DEFAULT_DISPLAY_LOCALE, minor),
+                discount_display,
                 price: money,
                 valid_from: r.valid_from,
                 valid_to: r.valid_to,
@@ -1075,6 +1366,40 @@ pub async fn create_product_price(
         .await?;
     }
 
+    let discount_display = if input.min_qty > Decimal::ONE {
+        let base_price: Option<Decimal> = sqlx::query_scalar!(
+            r#"
+            SELECT price
+            FROM product_prices
+            WHERE product_id = $1
+              AND channel_id = $2
+              AND customer_group_id IS NOT DISTINCT FROM $3
+              AND currency_code = $4
+              AND tax_included = $5
+              AND min_qty = 1
+            ORDER BY (valid_period @> now()) DESC, lower(valid_period) DESC
+            LIMIT 1
+            "#,
+            product_id,
+            input.channel_id,
+            input.customer_group_id,
+            input.currency_code.as_str(),
+            input.tax_included,
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        base_price.and_then(|base| {
+            format_discount_percent_display_for_locale(
+                round_currency(base, minor_units as u32),
+                rounded_price,
+                DEFAULT_DISPLAY_LOCALE,
+            )
+        })
+    } else {
+        None
+    };
+
     tx.commit().await.map_err(db_err)?;
 
     let money = Money::new(rounded_price, input.currency_code);
@@ -1088,6 +1413,7 @@ pub async fn create_product_price(
         tax_included: input.tax_included,
         price_display: money
             .display_for_locale_with_minor_units(DEFAULT_DISPLAY_LOCALE, minor_units as u32),
+        discount_display,
         price: money,
         valid_from: inserted.valid_from,
         valid_to: inserted.valid_to,

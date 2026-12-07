@@ -5,11 +5,14 @@
  * Gelyan open-source e-commerce engine REST API (Storefront, Search, Admin Auth, Multi-Scope Config, Hybrid Catalog, Categories, Omnibus Pricing, Media, and Orders).
  * OpenAPI spec version: 0.1.0
  */
+import type { ConfigSelectOptionI18n } from './configSelectOptionI18n';
 
 /**
  * Option entry for `Select` or `MultiSelect` declarative configuration fields.
  */
 export interface ConfigSelectOption {
+  /** Optional localized labels keyed by BCP 47 locale (e.g. `"fr-FR"`). */
+  i18n?: ConfigSelectOptionI18n;
   label: string;
   value: string;
 }

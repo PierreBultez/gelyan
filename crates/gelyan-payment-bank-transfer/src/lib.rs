@@ -22,7 +22,8 @@ use gelyan_ext::{
     PaymentInitiationResult, PaymentProvider,
 };
 use gelyan_types::{
-    ConfigFieldSchema, ConfigFieldType, ConfigSectionSchema, GelyanError, Scope, ScopeLevel,
+    ConfigFieldSchema, ConfigFieldType, ConfigI18nText, ConfigSectionCategory, ConfigSectionSchema,
+    GelyanError, Scope, ScopeLevel,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -281,6 +282,9 @@ impl BankTransferProvider {
     /// Return the declarative [`ConfigSectionSchema`] with specification defaults (`§5.1`).
     #[must_use]
     pub fn config_section_schema() -> ConfigSectionSchema {
+        let fr = |label: &str, desc: Option<&str>| {
+            BTreeMap::from([("fr-FR".to_owned(), ConfigI18nText::new(label, desc))])
+        };
         ConfigSectionSchema {
             module_id: BANK_TRANSFER_CODE.to_owned(),
             section_id: "settings".to_owned(),
@@ -290,6 +294,12 @@ impl BankTransferProvider {
                     .to_owned(),
             ),
             scope_level: ScopeLevel::Channel,
+            category: ConfigSectionCategory::Payments,
+            order: 10,
+            i18n: fr(
+                "Virement bancaire",
+                Some("Vous confirmez vous-même la réception des fonds dans chaque commande."),
+            ),
             fields: vec![
                 ConfigFieldSchema {
                     path: "enabled".to_owned(),
@@ -301,6 +311,12 @@ impl BankTransferProvider {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr(
+                        "Activé",
+                        Some("Proposer le virement bancaire au moment du paiement pour ce canal."),
+                    ),
                 },
                 ConfigFieldSchema {
                     path: "title".to_owned(),
@@ -312,6 +328,12 @@ impl BankTransferProvider {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr(
+                        "Nom affiché au client",
+                        Some("Intitulé présenté lors du choix du moyen de paiement."),
+                    ),
                 },
                 ConfigFieldSchema {
                     path: "account_holder".to_owned(),
@@ -323,6 +345,12 @@ impl BankTransferProvider {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr(
+                        "Titulaire du compte",
+                        Some("Nom du bénéficiaire affiché sur les instructions de virement."),
+                    ),
                 },
                 ConfigFieldSchema {
                     path: "bank_name".to_owned(),
@@ -334,6 +362,12 @@ impl BankTransferProvider {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr(
+                        "Banque",
+                        Some("Nom de l'établissement bancaire destinataire."),
+                    ),
                 },
                 ConfigFieldSchema {
                     path: "iban".to_owned(),
@@ -345,6 +379,12 @@ impl BankTransferProvider {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr(
+                        "IBAN",
+                        Some("Numéro de compte bancaire international pour les virements entrants."),
+                    ),
                 },
                 ConfigFieldSchema {
                     path: "bic".to_owned(),
@@ -356,6 +396,9 @@ impl BankTransferProvider {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr("BIC", Some("Code d'identification bancaire (BIC / SWIFT).")),
                 },
                 ConfigFieldSchema {
                     path: "instructions_i18n".to_owned(),
@@ -372,6 +415,12 @@ impl BankTransferProvider {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr(
+                        "Instructions affichées après la commande",
+                        Some("Texte affiché au client sur l'écran de confirmation."),
+                    ),
                 },
                 ConfigFieldSchema {
                     path: "expiration_days".to_owned(),
@@ -386,6 +435,12 @@ impl BankTransferProvider {
                     options: Vec::new(),
                     min: Some(MIN_EXPIRATION_DAYS),
                     max: Some(MAX_EXPIRATION_DAYS),
+                    advanced: false,
+                    unit: Some("jours".to_owned()),
+                    i18n: fr(
+                        "Annulation si non payée après",
+                        Some("Nombre de jours (1 à 30) avant l'annulation automatique et la libération du stock."),
+                    ),
                 },
             ],
         }

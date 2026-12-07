@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE tax_rules\n        SET valid_period = tstzrange(lower(valid_period), $1, '[)')\n        WHERE id = $2\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8c6525490a96e5ba0a3a06a2560b80610b66432d18a3a73d4bb41e4b8368d461"
+}

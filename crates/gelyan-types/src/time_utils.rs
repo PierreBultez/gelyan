@@ -101,6 +101,30 @@ pub fn calendar_year_bounds_utc(
     Ok((start_utc, end_utc))
 }
 
+/// Convert a civil calendar date (`YYYY-MM-DD`) at local midnight (`00:00:00`) in `iana_timezone`
+/// into an exact UTC [`OffsetDateTime`] (DST-safe via `jiff`).
+///
+/// Used by atomic scheduled tax-rate changes (`POST /api/admin/v1/tax-rules/{id}/schedule-rate-change`,
+/// `Europe/Paris` midnight switchover).
+pub fn parse_local_date_midnight_utc(
+    iso_date: &str,
+    iana_timezone: &str,
+) -> Result<OffsetDateTime, TimeError> {
+    let tz = TimeZone::get(iana_timezone)
+        .map_err(|_| TimeError::InvalidTimezone(iana_timezone.to_owned()))?;
+    let trimmed = iso_date.trim();
+    let date: Date = trimmed
+        .parse()
+        .map_err(|err| TimeError::OutOfRange(format!("invalid ISO date '{trimmed}': {err}")))?;
+    let local_midnight = date.at(0, 0, 0, 0);
+    let ts = tz
+        .to_ambiguous_timestamp(local_midnight)
+        .compatible()
+        .map_err(|err| TimeError::OutOfRange(err.to_string()))?;
+    OffsetDateTime::from_unix_timestamp_nanos(ts.as_nanosecond())
+        .map_err(|err| TimeError::OutOfRange(err.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use time::macros::datetime;
@@ -147,5 +171,31 @@ mod tests {
         let thirty_days_prior =
             subtract_calendar_days_in_timezone(after_spring_forward, 30, "Europe/Paris").unwrap();
         assert_eq!(thirty_days_prior, datetime!(2026-03-06 09:00:00 UTC));
+    }
+
+    #[test]
+    fn parse_local_date_midnight_utc_handles_paris_cet_and_cest() {
+        // Winter (CET, UTC+1): 2027-01-01 00:00 Europe/Paris == 2026-12-31 23:00:00 UTC.
+        assert_eq!(
+            parse_local_date_midnight_utc("2027-01-01", "Europe/Paris").unwrap(),
+            datetime!(2026-12-31 23:00:00 UTC)
+        );
+        // Summer (CEST, UTC+2): 2027-07-01 00:00 Europe/Paris == 2027-06-30 22:00:00 UTC.
+        assert_eq!(
+            parse_local_date_midnight_utc("2027-07-01", "Europe/Paris").unwrap(),
+            datetime!(2027-06-30 22:00:00 UTC)
+        );
+        // DST spring-forward date (2027-03-28): midnight is still CET (+01:00).
+        assert_eq!(
+            parse_local_date_midnight_utc("2027-03-28", "Europe/Paris").unwrap(),
+            datetime!(2027-03-27 23:00:00 UTC)
+        );
+        // Next day (2027-03-29): midnight is CEST (+02:00).
+        assert_eq!(
+            parse_local_date_midnight_utc("2027-03-29", "Europe/Paris").unwrap(),
+            datetime!(2027-03-28 22:00:00 UTC)
+        );
+        assert!(parse_local_date_midnight_utc("2027-13-01", "Europe/Paris").is_err());
+        assert!(parse_local_date_midnight_utc("2027-01-01", "Invalid/Zone").is_err());
     }
 }

@@ -36,16 +36,19 @@ import type {
   AdminCategoryTreeResponseDto,
   AdminConfigSchemaResponseDto,
   AdminConfigValuesResponseDto,
+  AdminDashboardDto,
   AdminLegalEntityTaxRegimeDto,
   AdminLoginRequestDto,
   AdminOrderDetailDto,
   AdminOrderListResponseDto,
+  AdminOrderViewCountsDto,
   AdminOssStatusResponseDto,
   AdminProductDetailDto,
   AdminProductListResponseDto,
   AdminProductMediaListResponseDto,
   AdminProductPriceDto,
   AdminProductPromotionDto,
+  AdminProductViewCountsDto,
   AdminScopesResponseDto,
   AdminTaxClassesResponseDto,
   AdminTaxRuleDto,
@@ -63,8 +66,11 @@ import type {
   CreateAdminProductRequestDto,
   CreateAdminTaxRuleRequestDto,
   CreatePaymentAttemptRequestDto,
+  ExportAdminOrdersCsvParams,
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
+  GetAdminOrderViewCountsParams,
+  GetAdminProductViewCountsParams,
   GetCartParams,
   GetStorefrontBootstrapParams,
   HealthResponse,
@@ -83,6 +89,8 @@ import type {
   ReorderAdminProductMediaRequestDto,
   ResolveRouteResponseDto,
   ResolveStorefrontPathParams,
+  ScheduleTaxRateChangeRequestDto,
+  ScheduledTaxRateChangeResponseDto,
   SearchStorefrontProductsParams,
   SelectCartShippingRequestDto,
   SetStoreRootCategoryRequestDto,
@@ -1119,6 +1127,41 @@ paths, and generates automatic 301 redirects for the category and all descendant
   }
 
 /**
+ * @summary Fetch the task-oriented Admin dashboard ("À traiter", 7-day KPIs, recent orders, EU OSS,
+low stock, incomplete products, and live service health).
+ */
+ getAdminDashboard<TData = AdminDashboardDto>( options?: HttpClientBodyOptions): Observable<TData>;
+ getAdminDashboard<TData = AdminDashboardDto>( options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getAdminDashboard<TData = AdminDashboardDto>( options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getAdminDashboard<TData = AdminDashboardDto>(
+     options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/dashboard`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/dashboard`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/dashboard`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
  * @summary Prospectively update a legal entity's Art. 293 B CGI VAT franchise status.
  */
  updateAdminLegalEntityTaxRegime<TData = AdminLegalEntityTaxRegimeDto>(id: string,
@@ -1160,7 +1203,7 @@ paths, and generates automatic 301 redirects for the category and all descendant
   }
 
 /**
- * @summary List orders across the 3 orthogonal lifecycle axes (`order_status`, `payment_status`, `fulfillment_status`).
+ * @summary List orders across the 3 orthogonal lifecycle axes, named views, search (`q`), and date range.
  */
  listAdminOrders<TData = AdminOrderListResponseDto>(params?: ListAdminOrdersParams, options?: HttpClientBodyOptions): Observable<TData>;
  listAdminOrders<TData = AdminOrderListResponseDto>(params?: ListAdminOrdersParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
@@ -1189,6 +1232,82 @@ paths, and generates automatic 301 redirects for the category and all descendant
 
     return this.http.get<TData>(
       `/api/admin/v1/orders`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary Stream matching orders as a UTF-8 BOM `;`-delimited CSV protected against formula injection.
+ */
+ exportAdminOrdersCsv(params?: ExportAdminOrdersCsvParams, options?: HttpClientBodyOptions): Observable<string>;
+ exportAdminOrdersCsv(params?: ExportAdminOrdersCsvParams, options?: HttpClientEventOptions): Observable<HttpEvent<string>>;
+ exportAdminOrdersCsv(params?: ExportAdminOrdersCsvParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<string>>;
+  exportAdminOrdersCsv(
+    params?: ExportAdminOrdersCsvParams, options?: HttpClientObserveOptions): Observable<string | HttpEvent<string> | AngularHttpResponse<string>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get(
+      `/api/admin/v1/orders/export.csv`,{
+        responseType: 'text',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    ) as Observable<HttpEvent<string>>;
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get(
+      `/api/admin/v1/orders/export.csv`,{
+        responseType: 'text',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    ) as Observable<AngularHttpResponse<string>>;
+    }
+
+    return this.http.get(
+      `/api/admin/v1/orders/export.csv`,{
+        responseType: 'text',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    ) as Observable<string>;
+  }
+
+/**
+ * @summary Return per-view order counts (`all`, `needs_action`, `awaiting_payment`, `to_ship`, `on_hold`,
+`canceled`) sharing the exact same SQL predicate as the dashboard and order list.
+ */
+ getAdminOrderViewCounts<TData = AdminOrderViewCountsDto>(params?: GetAdminOrderViewCountsParams, options?: HttpClientBodyOptions): Observable<TData>;
+ getAdminOrderViewCounts<TData = AdminOrderViewCountsDto>(params?: GetAdminOrderViewCountsParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getAdminOrderViewCounts<TData = AdminOrderViewCountsDto>(params?: GetAdminOrderViewCountsParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getAdminOrderViewCounts<TData = AdminOrderViewCountsDto>(
+    params?: GetAdminOrderViewCountsParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/orders/view-counts`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/orders/view-counts`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/orders/view-counts`,{
     ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
         params: filteredParams,}
@@ -1558,7 +1677,8 @@ paths, and generates automatic 301 redirects for the category and all descendant
   }
 
 /**
- * @summary List products with optional search (`q`), `status`, and `category_id` filters.
+ * @summary List products with optional search (`q`), `status`, `category_id`, `stock_state`, `on_sale`,
+`needs_completion`, and named `view` filters.
  */
  listAdminProducts<TData = AdminProductListResponseDto>(params?: ListAdminProductsParams, options?: HttpClientBodyOptions): Observable<TData>;
  listAdminProducts<TData = AdminProductListResponseDto>(params?: ListAdminProductsParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
@@ -1627,6 +1747,43 @@ paths, and generates automatic 301 redirects for the category and all descendant
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
       }
+    );
+  }
+
+/**
+ * @summary Return per-view product counts (`all`, `active`, `draft`, `archived`, `needs_completion`)
+matching the shared completeness and filter CTE.
+ */
+ getAdminProductViewCounts<TData = AdminProductViewCountsDto>(params?: GetAdminProductViewCountsParams, options?: HttpClientBodyOptions): Observable<TData>;
+ getAdminProductViewCounts<TData = AdminProductViewCountsDto>(params?: GetAdminProductViewCountsParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getAdminProductViewCounts<TData = AdminProductViewCountsDto>(params?: GetAdminProductViewCountsParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getAdminProductViewCounts<TData = AdminProductViewCountsDto>(
+    params?: GetAdminProductViewCountsParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/products/view-counts`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/products/view-counts`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/products/view-counts`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
     );
   }
 
@@ -2372,6 +2529,49 @@ if(uploadAdminProductMediaFormDto.role !== undefined && uploadAdminProductMediaF
   }
 
 /**
+ * @summary Atomically schedule a future VAT rate change on an existing tax rule: closes the current rule
+at `effective_from` 00:00 `Europe/Paris` (`jiff`, DST-safe) and inserts the successor rule in
+one PostgreSQL transaction (`WITHOUT OVERLAPS` enforced).
+ */
+ scheduleAdminTaxRateChange<TData = ScheduledTaxRateChangeResponseDto>(id: string,
+    scheduleTaxRateChangeRequestDto: ScheduleTaxRateChangeRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ scheduleAdminTaxRateChange<TData = ScheduledTaxRateChangeResponseDto>(id: string,
+    scheduleTaxRateChangeRequestDto: ScheduleTaxRateChangeRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ scheduleAdminTaxRateChange<TData = ScheduledTaxRateChangeResponseDto>(id: string,
+    scheduleTaxRateChangeRequestDto: ScheduleTaxRateChangeRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  scheduleAdminTaxRateChange<TData = ScheduledTaxRateChangeResponseDto>(
+    id: string,
+    scheduleTaxRateChangeRequestDto: ScheduleTaxRateChangeRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/tax-rules/${id}/schedule-rate-change`,
+      scheduleTaxRateChangeRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/tax-rules/${id}/schedule-rate-change`,
+      scheduleTaxRateChangeRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/tax-rules/${id}/schedule-rate-change`,
+      scheduleTaxRateChangeRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
  * @summary Return the EU OSS €10,000 intra-EU B2C distance-sales status and 80%/100% alerts per legal entity.
  */
  getAdminOssStatus<TData = AdminOssStatusResponseDto>( options?: HttpClientBodyOptions): Observable<TData>;
@@ -2910,8 +3110,11 @@ export type MoveAdminCategoryClientResult = NonNullable<AdminCategoryDetailDto>
 export type GetAdminConfigSchemaClientResult = NonNullable<AdminConfigSchemaResponseDto>
 export type GetAdminConfigValuesClientResult = NonNullable<AdminConfigValuesResponseDto>
 export type UpdateAdminConfigValuesClientResult = NonNullable<AdminConfigValuesResponseDto>
+export type GetAdminDashboardClientResult = NonNullable<AdminDashboardDto>
 export type UpdateAdminLegalEntityTaxRegimeClientResult = NonNullable<AdminLegalEntityTaxRegimeDto>
 export type ListAdminOrdersClientResult = NonNullable<AdminOrderListResponseDto>
+export type ExportAdminOrdersCsvClientResult = NonNullable<string>
+export type GetAdminOrderViewCountsClientResult = NonNullable<AdminOrderViewCountsDto>
 export type GetAdminOrderClientResult = NonNullable<AdminOrderDetailDto>
 export type CancelAdminOrderClientResult = NonNullable<AdminOrderDetailDto>
 export type AddAdminOrderCommentClientResult = NonNullable<AdminOrderDetailDto>
@@ -2923,6 +3126,7 @@ export type UnholdAdminOrderClientResult = NonNullable<AdminOrderDetailDto>
 export type MarkAdminPaymentRefundSucceededClientResult = NonNullable<AdminOrderDetailDto>
 export type ListAdminProductsClientResult = NonNullable<AdminProductListResponseDto>
 export type CreateAdminProductClientResult = NonNullable<AdminProductDetailDto>
+export type GetAdminProductViewCountsClientResult = NonNullable<AdminProductViewCountsDto>
 export type GetAdminProductClientResult = NonNullable<AdminProductDetailDto>
 export type DeleteAdminDraftProductClientResult = NonNullable<void>
 export type UpdateAdminProductClientResult = NonNullable<AdminProductDetailDto>
@@ -2942,6 +3146,7 @@ export type ListAdminTaxRulesClientResult = NonNullable<AdminTaxRulesResponseDto
 export type CreateAdminTaxRuleClientResult = NonNullable<AdminTaxRuleDto>
 export type DeleteAdminTaxRuleClientResult = NonNullable<void>
 export type UpdateAdminTaxRuleClientResult = NonNullable<AdminTaxRuleDto>
+export type ScheduleAdminTaxRateChangeClientResult = NonNullable<ScheduledTaxRateChangeResponseDto>
 export type GetAdminOssStatusClientResult = NonNullable<AdminOssStatusResponseDto>
 export type GetStorefrontBootstrapClientResult = NonNullable<StorefrontBootstrapDto>
 export type GetCartClientResult = NonNullable<CartResponseDto>

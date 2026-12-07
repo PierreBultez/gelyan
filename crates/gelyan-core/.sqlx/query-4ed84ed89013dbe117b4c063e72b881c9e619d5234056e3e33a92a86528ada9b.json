@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT ch.default_tax_included, cur.minor_units, le.timezone\n        FROM channels ch\n        JOIN currencies cur ON cur.code = $2\n        JOIN legal_entities le ON le.id = ch.legal_entity_id\n        WHERE ch.id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "default_tax_included",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "channels",
+            "name": "default_tax_included"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "minor_units",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "currencies",
+            "name": "minor_units"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "timezone",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_entities",
+            "name": "timezone"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bpchar"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "4ed84ed89013dbe117b4c063e72b881c9e619d5234056e3e33a92a86528ada9b"
+}

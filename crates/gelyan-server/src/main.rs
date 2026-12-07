@@ -13,7 +13,7 @@ use gelyan_api::{
 use gelyan_core::{
     AsyncWorker, ConfigService, JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY,
     JOB_TYPE_STRIPE_EXECUTE_REFUND, JOB_TYPE_STRIPE_EXPIRE_SESSION, LocalMediaStorage, MasterKey,
-    WorkerConfig,
+    WorkerConfig, WorkerHeartbeat,
 };
 use gelyan_ext::{GelyanBuilder, GelyanModule};
 use gelyan_payment_bank_transfer::{BankTransferConfig, BankTransferProvider};
@@ -338,6 +338,7 @@ async fn serve() -> Result<(), GelyanError> {
             .build()?,
     );
 
+    let worker_heartbeat = WorkerHeartbeat::new();
     let state = AppState::new(
         pool.clone(),
         registry.clone(),
@@ -349,7 +350,8 @@ async fn serve() -> Result<(), GelyanError> {
             cookie_secure,
             ..AppStateConfig::default()
         },
-    );
+    )
+    .with_worker_heartbeat(worker_heartbeat.clone());
 
     let stripe_webhook_ext = StripeWebhookExtension::new(stripe.clone());
     let extensions: [&dyn ApiModuleExtension; 1] = [&stripe_webhook_ext];
@@ -412,6 +414,7 @@ async fn serve() -> Result<(), GelyanError> {
             ..WorkerConfig::default()
         };
         let worker = AsyncWorker::new(pool.clone(), worker_cfg, &registry)
+            .with_heartbeat(worker_heartbeat)
             .with_handler(
                 JOB_TYPE_STRIPE_EXECUTE_REFUND,
                 Arc::new(StripeExecuteRefundHandler::new(
@@ -558,5 +561,48 @@ mod tests {
 
         let explicit_true = |k: &str| (k == "GELYAN_COOKIE_SECURE").then(|| "true".to_owned());
         assert!(resolve_cookie_secure(true, explicit_true));
+    }
+
+    #[test]
+    fn every_first_party_config_section_ships_fr_fr_labels_and_category() {
+        let mut schemas = gelyan_core::core_config_sections();
+        schemas.extend(BankTransferProvider::demo().config_sections());
+        schemas.extend(
+            StripePaymentProvider::new(StripeConfig::disabled(true))
+                .expect("stripe")
+                .config_sections(),
+        );
+        schemas.extend(StandardShippingCarrier::with_defaults().config_sections());
+        schemas.extend(
+            MeilisearchEngine::new(MeilisearchConfig {
+                base_url: "http://127.0.0.1:7700".to_owned(),
+                api_key: None,
+            })
+            .config_sections(),
+        );
+
+        assert!(
+            schemas.len() >= 6,
+            "expected at least 6 first-party sections, got {}",
+            schemas.len()
+        );
+        for section in &schemas {
+            section.validate().unwrap_or_else(|e| {
+                panic!(
+                    "invalid section {}.{}: {e}",
+                    section.module_id, section.section_id
+                )
+            });
+            section
+                .assert_has_locale("fr-FR")
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_ne!(
+                section.category,
+                gelyan_types::ConfigSectionCategory::Extensions,
+                "first-party section '{}.{}' must declare an explicit non-extensions category",
+                section.module_id,
+                section.section_id
+            );
+        }
     }
 }

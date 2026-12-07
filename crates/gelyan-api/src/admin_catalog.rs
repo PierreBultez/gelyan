@@ -20,16 +20,17 @@ use gelyan_core::{
     CreateProductPromotionInput, MAX_MEDIA_UPLOAD_BYTES, MoveCategoryInput, ProductChannelInput,
     ProductInventoryInput, ProductTranslationInput, UpdateAdminProductInput,
     UpdateAttributeDefinitionInput, UpdateAttributeOptionInput, UpdateAttributeSetInput,
-    UpdateCategoryInput, archive_admin_product, can_write_catalog_schema, create_admin_product,
-    create_attribute_definition, create_attribute_option, create_attribute_set, create_category,
-    create_product_price, create_product_promotion, delete_attribute_definition,
-    delete_attribute_option, delete_attribute_set, delete_category, delete_draft_product,
-    delete_product_media, delete_product_price, delete_product_promotion, get_admin_product,
-    get_attribute_definition, get_attribute_set, get_category_tree, list_admin_products,
-    list_attribute_definitions, list_attribute_sets, list_tax_classes, move_category,
-    reorder_product_media, set_store_root_category, update_admin_product,
-    update_attribute_definition, update_attribute_option, update_attribute_set, update_category,
-    update_product_media, upload_product_media,
+    UpdateCategoryInput, archive_admin_product, can_write_catalog_schema,
+    count_admin_product_views, create_admin_product, create_attribute_definition,
+    create_attribute_option, create_attribute_set, create_category, create_product_price,
+    create_product_promotion, delete_attribute_definition, delete_attribute_option,
+    delete_attribute_set, delete_category, delete_draft_product, delete_product_media,
+    delete_product_price, delete_product_promotion, get_admin_product, get_attribute_definition,
+    get_attribute_set, get_category_tree, list_admin_products, list_attribute_definitions,
+    list_attribute_sets, list_tax_classes, move_category, reorder_product_media,
+    set_store_root_category, update_admin_product, update_attribute_definition,
+    update_attribute_option, update_attribute_set, update_category, update_product_media,
+    upload_product_media,
 };
 use gelyan_types::{GelyanError, ProblemDetails};
 use rust_decimal::Decimal;
@@ -44,6 +45,7 @@ use crate::catalog_dto::{
     AdminAttributeSetDto, AdminAttributeSetListResponseDto, AdminCategoryDetailDto,
     AdminCategoryTreeResponseDto, AdminProductDetailDto, AdminProductListResponseDto,
     AdminProductMediaListResponseDto, AdminProductPriceDto, AdminProductPromotionDto,
+    AdminProductStockStateDto, AdminProductViewCountsDto, AdminProductViewDto,
     AdminTaxClassesResponseDto, CreateAdminAttributeOptionRequestDto,
     CreateAdminAttributeRequestDto, CreateAdminAttributeSetRequestDto,
     CreateAdminCategoryRequestDto, CreateAdminProductPriceRequestDto,
@@ -930,11 +932,28 @@ pub struct ListAdminProductsQuery {
     pub q: Option<String>,
     pub status: Option<String>,
     pub category_id: Option<Uuid>,
+    /// Stock availability filter (`in`, `low`, `out`).
+    pub stock_state: Option<AdminProductStockStateDto>,
+    /// Filter products that currently have an active promotion (`true` or `false`).
+    pub on_sale: Option<bool>,
+    /// Filter products that have at least one completeness issue (`true` or `false`).
+    pub needs_completion: Option<bool>,
+    /// Named view tab (`all`, `active`, `draft`, `archived`, `needs_completion`).
+    pub view: Option<AdminProductViewDto>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
 }
 
-/// List products with optional search (`q`), `status`, and `category_id` filters.
+#[derive(Debug, Deserialize, IntoParams)]
+pub struct AdminProductViewCountsQuery {
+    pub q: Option<String>,
+    pub category_id: Option<Uuid>,
+    pub stock_state: Option<AdminProductStockStateDto>,
+    pub on_sale: Option<bool>,
+}
+
+/// List products with optional search (`q`), `status`, `category_id`, `stock_state`, `on_sale`,
+/// `needs_completion`, and named `view` filters.
 #[utoipa::path(
     get,
     path = "/api/admin/v1/products",
@@ -955,6 +974,10 @@ pub async fn list_products(
         q: query.q,
         status: query.status,
         category_id: query.category_id,
+        stock_state: query.stock_state.map(Into::into),
+        on_sale: query.on_sale,
+        needs_completion: query.needs_completion,
+        view: query.view.map(Into::into),
         limit: query.limit.unwrap_or(50),
         offset: query.offset.unwrap_or(0),
     };
@@ -965,6 +988,37 @@ pub async fn list_products(
         items: items.into_iter().map(Into::into).collect(),
         total,
     }))
+}
+
+/// Return per-view product counts (`all`, `active`, `draft`, `archived`, `needs_completion`)
+/// matching the shared completeness and filter CTE.
+#[utoipa::path(
+    get,
+    path = "/api/admin/v1/products/view-counts",
+    operation_id = "getAdminProductViewCounts",
+    tag = "admin",
+    params(AdminProductViewCountsQuery),
+    responses(
+        (status = 200, description = "Per-view product counts", body = AdminProductViewCountsDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn get_product_view_counts(
+    State(state): State<AppState>,
+    _auth: AuthenticatedAdmin,
+    Query(query): Query<AdminProductViewCountsQuery>,
+) -> Result<Json<AdminProductViewCountsDto>, ApiError> {
+    let filter = AdminProductListFilter {
+        q: query.q,
+        category_id: query.category_id,
+        stock_state: query.stock_state.map(Into::into),
+        on_sale: query.on_sale,
+        ..AdminProductListFilter::default()
+    };
+    let counts = count_admin_product_views(&state.db, &filter)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance("/api/admin/v1/products/view-counts"))?;
+    Ok(Json(counts.into()))
 }
 
 /// Fetch full Admin product detail (attributes, translations, categories, stock, prices,

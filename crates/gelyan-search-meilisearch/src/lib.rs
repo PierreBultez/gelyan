@@ -8,6 +8,7 @@
 //!
 //! Strictly Community Edition (MIT) — never calls Enterprise-only endpoints (sharding, etc.).
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -15,7 +16,8 @@ use gelyan_ext::{
     GelyanModule, SearchDocument, SearchEngine, SearchIndexSettings, SearchQuery, SearchResults,
 };
 use gelyan_types::{
-    ConfigFieldSchema, ConfigFieldType, ConfigSectionSchema, GelyanError, ScopeLevel,
+    ConfigFieldSchema, ConfigFieldType, ConfigI18nText, ConfigSectionCategory, ConfigSectionSchema,
+    GelyanError, ScopeLevel,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -217,6 +219,9 @@ impl GelyanModule for MeilisearchEngine {
     }
 
     fn config_sections(&self) -> Vec<ConfigSectionSchema> {
+        let fr = |label: &str, desc: Option<&str>| {
+            BTreeMap::from([("fr-FR".to_owned(), ConfigI18nText::new(label, desc))])
+        };
         vec![ConfigSectionSchema {
             module_id: self.id().to_owned(),
             section_id: "connection".to_owned(),
@@ -225,6 +230,12 @@ impl GelyanModule for MeilisearchEngine {
                 "Connection settings for native Meilisearch Community Edition (MIT).".to_owned(),
             ),
             scope_level: ScopeLevel::Global,
+            category: ConfigSectionCategory::Search,
+            order: 10,
+            i18n: fr(
+                "Moteur de recherche Meilisearch",
+                Some("Paramètres de connexion à votre instance Meilisearch Community Edition."),
+            ),
             fields: vec![
                 ConfigFieldSchema {
                     path: "base_url".to_owned(),
@@ -236,6 +247,12 @@ impl GelyanModule for MeilisearchEngine {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr(
+                        "Adresse du serveur",
+                        Some("Adresse HTTP locale ou interne du service Meilisearch."),
+                    ),
                 },
                 ConfigFieldSchema {
                     path: "api_key".to_owned(),
@@ -247,6 +264,12 @@ impl GelyanModule for MeilisearchEngine {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr(
+                        "Clé d'API",
+                        Some("Clé secrète Meilisearch (chiffrée au repos, facultative en local)."),
+                    ),
                 },
             ],
         }]
@@ -429,6 +452,10 @@ impl SearchEngine for MeilisearchEngine {
             hits: decoded.hits,
             estimated_total_hits: decoded.estimated_total_hits,
         })
+    }
+
+    async fn is_healthy(&self) -> bool {
+        MeilisearchEngine::is_healthy(self).await
     }
 }
 

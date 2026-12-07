@@ -15,6 +15,8 @@ export interface AdminTaxClassDto {
   exemption_reason_code?: string | null;
   id: string;
   name: string;
+  /** Number of non-archived products currently assigned to this tax class. */
+  product_count: number;
   /** @nullable */
   vat_category_code?: string | null;
 }

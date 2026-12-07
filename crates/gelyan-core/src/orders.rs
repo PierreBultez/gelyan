@@ -12,13 +12,14 @@ use gelyan_ext::{
     PaymentProvider, ShippingCarrier,
 };
 use gelyan_types::{
-    Address, CurrencyCode, FulfillmentStatus, GelyanError, Money, OrderPaymentStatus, OrderStatus,
-    PaymentStatus, calendar_year_in_timezone, format_rate, round_currency,
+    Address, CurrencyCode, FulfillmentStatus, GelyanError, Money, OrderNextAction,
+    OrderPaymentStatus, OrderStatus, PaymentStatus, calendar_year_in_timezone, format_rate,
+    round_currency,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgPool, Postgres, QueryBuilder, Row, Transaction};
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
@@ -273,7 +274,7 @@ pub enum ExpireOrderOutcome {
     AlreadyHandled,
 }
 
-/// Compact Admin order list row surfacing the 3 orthogonal lifecycle axes.
+/// Compact Admin order list row surfacing the 3 orthogonal lifecycle axes and server-computed `next_action`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminOrderSummary {
     pub id: Uuid,
@@ -282,9 +283,12 @@ pub struct AdminOrderSummary {
     pub customer_first_name: String,
     pub customer_last_name: String,
     pub buyer_company_name: Option<String>,
+    pub buyer_siren: Option<String>,
+    pub payment_method_title: Option<String>,
     pub order_status: OrderStatus,
     pub payment_status: PaymentStatus,
     pub fulfillment_status: FulfillmentStatus,
+    pub next_action: OrderNextAction,
     pub grand_total: Money,
     pub grand_total_display: String,
     pub total_paid: Money,
@@ -344,6 +348,7 @@ pub struct AdminOrderStatusHistoryView {
     pub fulfillment_status: FulfillmentStatus,
     pub comment: Option<String>,
     pub created_by_admin_id: Option<Uuid>,
+    pub actor_display: String,
     pub created_at: OffsetDateTime,
 }
 
@@ -387,6 +392,7 @@ pub struct RecordLateWireRefundInput {
 pub struct AdminOrderDetail {
     pub id: Uuid,
     pub order_number: String,
+    pub store_name: String,
     pub is_guest_order: bool,
     pub customer_email: String,
     pub customer_first_name: String,
@@ -397,6 +403,7 @@ pub struct AdminOrderDetail {
     pub order_status: OrderStatus,
     pub payment_status: PaymentStatus,
     pub fulfillment_status: FulfillmentStatus,
+    pub next_action: OrderNextAction,
     pub expires_at: Option<OffsetDateTime>,
     pub terms_accepted_at: OffsetDateTime,
     pub terms_version: String,
@@ -2746,123 +2753,480 @@ async fn finalize_canceled_order_tx(
     Ok(())
 }
 
-/// Filter parameters for `GET /api/admin/v1/orders`.
+/// Single authoritative SQL expression computing `next_action` for an `orders o` row
+/// (`docs/design/gelyan-admin/README.md §5.2`, precedence order preserved).
+///
+/// Shared across the Admin dashboard, order list, view counts, CSV export, and order detail.
+pub const ORDER_NEXT_ACTION_SQL: &str = r#"
+CASE
+    WHEN EXISTS (
+        SELECT 1
+        FROM payment_refunds pr_na
+        JOIN order_payments op_na ON op_na.id = pr_na.order_payment_id
+        WHERE op_na.order_id = o.id
+          AND pr_na.status <> 'succeeded'
+    ) THEN 'review_refund'
+    WHEN o.order_status <> 'canceled'
+      AND o.payment_status = 'pending'
+      AND EXISTS (
+          SELECT 1
+          FROM order_payments op_bt
+          WHERE op_bt.order_id = o.id
+            AND op_bt.status = 'pending'
+            AND op_bt.provider_code = 'bank_transfer'
+      ) THEN 'confirm_bank_transfer'
+    WHEN o.order_status = 'on_hold' THEN 'resume_on_hold'
+    WHEN o.order_status NOT IN ('canceled', 'on_hold', 'completed')
+      AND o.payment_status = 'paid'
+      AND o.fulfillment_status = 'unfulfilled' THEN 'prepare_shipment'
+    WHEN o.order_status = 'confirmed'
+      AND o.payment_status IN ('paid', 'partially_refunded', 'refunded')
+      AND o.fulfillment_status IN ('shipped', 'delivered', 'returned') THEN 'complete'
+    ELSE 'none'
+END
+"#;
+
+/// Single shared SQL predicate matching `OrderNextAction::needs_action()` (`docs/design/gelyan-admin/README.md §5.2`).
+pub const ORDER_NEEDS_ACTION_PREDICATE_SQL: &str = "next_action IN ('review_refund', 'confirm_bank_transfer', 'resume_on_hold', 'prepare_shipment')";
+
+/// Maximum accepted length (in Unicode scalar values) of free-text order search `q`.
+pub const MAX_ADMIN_ORDER_SEARCH_LEN: usize = 100;
+
+/// Escape PostgreSQL `ILIKE` wildcard characters (`\`, `%`, `_`) using backslash as `ESCAPE '\'`.
+#[must_use]
+pub fn escape_ilike_pattern(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Guard a single CSV cell against spreadsheet formula injection (`=`, `+`, `-`, `@`, `\t`, `\r`)
+/// and RFC 4180 quote escaping for `;`-delimited exports.
+#[must_use]
+pub fn sanitize_csv_cell(raw: &str) -> String {
+    let guarded = if raw.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{raw}")
+    } else {
+        raw.to_owned()
+    };
+    if guarded.contains([';', '"', '\n', '\r']) {
+        format!("\"{}\"", guarded.replace('"', "\"\""))
+    } else {
+        guarded
+    }
+}
+
+/// Format a `;`-separated CSV row terminated with `\r\n`, sanitizing every cell.
+#[must_use]
+pub fn format_csv_row(cells: &[&str]) -> String {
+    let mut out = String::new();
+    for (idx, cell) in cells.iter().enumerate() {
+        if idx > 0 {
+            out.push(';');
+        }
+        out.push_str(&sanitize_csv_cell(cell));
+    }
+    out.push_str("\r\n");
+    out
+}
+
+/// Named Admin order list view tab (`docs/design/gelyan-admin/README.md §6.2 & §10.3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdminOrderView {
+    #[default]
+    All,
+    NeedsAction,
+    AwaitingPayment,
+    ToShip,
+    OnHold,
+    Canceled,
+}
+
+impl AdminOrderView {
+    const fn sql_predicate(self) -> Option<&'static str> {
+        match self {
+            Self::All => None,
+            Self::NeedsAction => Some(ORDER_NEEDS_ACTION_PREDICATE_SQL),
+            Self::AwaitingPayment => Some(
+                "order_status <> 'canceled' AND payment_status IN ('unpaid', 'pending', 'failed')",
+            ),
+            Self::ToShip => Some(
+                "order_status NOT IN ('canceled', 'on_hold', 'completed') AND payment_status = 'paid' AND fulfillment_status IN ('unfulfilled', 'partially_shipped')",
+            ),
+            Self::OnHold => Some("order_status = 'on_hold'"),
+            Self::Canceled => Some("order_status = 'canceled'"),
+        }
+    }
+}
+
+/// Sort order for Admin order list and CSV export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdminOrderSort {
+    Newest,
+    Oldest,
+    TotalDesc,
+    TotalAsc,
+}
+
+/// Per-view order counts returned by `GET /api/admin/v1/orders/view-counts`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AdminOrderViewCounts {
+    pub all: i64,
+    pub needs_action: i64,
+    pub awaiting_payment: i64,
+    pub to_ship: i64,
+    pub on_hold: i64,
+    pub canceled: i64,
+}
+
+/// Filter parameters for `GET /api/admin/v1/orders`, `/orders/view-counts`, and `/orders/export.csv`.
 #[derive(Debug, Clone, Default)]
 pub struct AdminOrderListFilter {
     pub order_status: Option<OrderStatus>,
     pub payment_status: Option<PaymentStatus>,
     pub fulfillment_status: Option<FulfillmentStatus>,
+    /// Trimmed free-text query (order number prefix, email, customer name, company, SIREN; max 100 chars).
+    pub q: Option<String>,
+    /// Inclusive lower bound on `orders.created_at`.
+    pub created_from: Option<OffsetDateTime>,
+    /// Exclusive upper bound on `orders.created_at` (half-open `[created_from, created_to)`).
+    pub created_to: Option<OffsetDateTime>,
+    /// Named view tab (`all | needs_action | awaiting_payment | to_ship | on_hold | canceled`).
+    pub view: Option<AdminOrderView>,
+    /// Explicit sort order (defaults to `Oldest` for `needs_action`, `Newest` otherwise).
+    pub sort: Option<AdminOrderSort>,
+    /// Optional explicit list of order UUIDs (used by bulk CSV export).
+    pub ids: Option<Vec<Uuid>>,
     pub limit: i64,
     pub offset: i64,
 }
 
-/// List orders for the Admin back-office across all 3 orthogonal axes.
+fn validate_order_filter(filter: &AdminOrderListFilter) -> Result<Option<String>, GelyanError> {
+    let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let cleaned_q = filter
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if let Some(ref q) = cleaned_q
+        && q.chars().count() > MAX_ADMIN_ORDER_SEARCH_LEN
+    {
+        fields.insert(
+            "q".to_owned(),
+            vec![format!(
+                "must be at most {MAX_ADMIN_ORDER_SEARCH_LEN} characters"
+            )],
+        );
+    }
+    if let (Some(from), Some(to)) = (filter.created_from, filter.created_to)
+        && to <= from
+    {
+        fields.insert(
+            "created_to".to_owned(),
+            vec!["must be strictly after created_from".to_owned()],
+        );
+    }
+    if !fields.is_empty() {
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "invalid order list filter parameters".to_owned(),
+            fields,
+        });
+    }
+    Ok(cleaned_q)
+}
+
+/// Push the single shared `WITH scoped_orders AS (...)` CTE computing `next_action`, payment method
+/// title, anomaly flag, and base filter predicates (`q`, dates, orthogonal axes, optional `ids`).
+fn push_orders_base_cte(
+    qb: &mut QueryBuilder<Postgres>,
+    filter: &AdminOrderListFilter,
+    cleaned_q: Option<&str>,
+) {
+    qb.push(
+        r#"
+        WITH scoped_orders AS (
+            SELECT
+                o.id,
+                o.order_number,
+                o.customer_email,
+                o.customer_first_name,
+                o.customer_last_name,
+                o.buyer_company_name,
+                o.buyer_siren,
+                o.order_status,
+                o.payment_status,
+                o.fulfillment_status,
+                o.currency_code,
+                cur.minor_units,
+                s.locale AS store_locale,
+                o.grand_total,
+                o.total_paid,
+                lp.method_title AS payment_method_title,
+                EXISTS(
+                    SELECT 1
+                    FROM payment_refunds pr
+                    JOIN order_payments op ON op.id = pr.order_payment_id
+                    WHERE op.order_id = o.id
+                ) AS has_payment_anomaly,
+                "#,
+    );
+    qb.push(ORDER_NEXT_ACTION_SQL);
+    qb.push(
+        r#" AS next_action,
+                o.expires_at,
+                o.created_at
+            FROM orders o
+            JOIN currencies cur ON cur.code = o.currency_code
+            JOIN stores s ON s.id = o.store_id
+            LEFT JOIN LATERAL (
+                SELECT op.method_title
+                FROM order_payments op
+                WHERE op.order_id = o.id
+                ORDER BY op.attempt_number DESC
+                LIMIT 1
+            ) lp ON TRUE
+            WHERE TRUE
+        "#,
+    );
+
+    if let Some(os) = filter.order_status {
+        qb.push(" AND o.order_status = ");
+        qb.push_bind(os.as_str());
+    }
+    if let Some(ps) = filter.payment_status {
+        qb.push(" AND o.payment_status = ");
+        qb.push_bind(ps.as_str());
+    }
+    if let Some(fs) = filter.fulfillment_status {
+        qb.push(" AND o.fulfillment_status = ");
+        qb.push_bind(fs.as_str());
+    }
+    if let Some(from) = filter.created_from {
+        qb.push(" AND o.created_at >= ");
+        qb.push_bind(from);
+    }
+    if let Some(to) = filter.created_to {
+        qb.push(" AND o.created_at < ");
+        qb.push_bind(to);
+    }
+    if let Some(ref ids) = filter.ids
+        && !ids.is_empty()
+    {
+        qb.push(" AND o.id = ANY(");
+        qb.push_bind(ids.clone());
+        qb.push(")");
+    }
+    if let Some(q) = cleaned_q {
+        let escaped = escape_ilike_pattern(q);
+        let prefix = format!("{escaped}%");
+        let substr = format!("%{escaped}%");
+        qb.push(" AND (o.order_number ILIKE ");
+        qb.push_bind(prefix);
+        qb.push(r#" ESCAPE '\' OR o.customer_email ILIKE "#);
+        qb.push_bind(substr.clone());
+        qb.push(r#" ESCAPE '\' OR o.customer_last_name ILIKE "#);
+        qb.push_bind(substr.clone());
+        qb.push(r#" ESCAPE '\' OR (o.customer_first_name || ' ' || o.customer_last_name) ILIKE "#);
+        qb.push_bind(substr.clone());
+        qb.push(r#" ESCAPE '\' OR COALESCE(o.buyer_company_name, '') ILIKE "#);
+        qb.push_bind(substr.clone());
+        qb.push(r#" ESCAPE '\' OR COALESCE(o.buyer_siren, '') ILIKE "#);
+        qb.push_bind(substr);
+        qb.push(r#" ESCAPE '\')"#);
+    }
+
+    qb.push(") ");
+}
+
+fn push_order_sort(
+    qb: &mut QueryBuilder<Postgres>,
+    view: AdminOrderView,
+    sort: Option<AdminOrderSort>,
+) {
+    let effective = sort.unwrap_or(match view {
+        AdminOrderView::NeedsAction => AdminOrderSort::Oldest,
+        _ => AdminOrderSort::Newest,
+    });
+    match effective {
+        AdminOrderSort::Newest => qb.push(" ORDER BY created_at DESC, id DESC "),
+        AdminOrderSort::Oldest => qb.push(" ORDER BY created_at ASC, id ASC "),
+        AdminOrderSort::TotalDesc => {
+            qb.push(" ORDER BY grand_total DESC, created_at DESC, id DESC ")
+        }
+        AdminOrderSort::TotalAsc => qb.push(" ORDER BY grand_total ASC, created_at DESC, id DESC "),
+    };
+}
+
+fn map_summary_row(row: &sqlx::postgres::PgRow) -> Result<AdminOrderSummary, GelyanError> {
+    let currency_str: String = row.try_get("currency_code").map_err(db_err)?;
+    let currency = parse_currency(&currency_str)?;
+    let minor_units_i16: i16 = row.try_get("minor_units").map_err(db_err)?;
+    let minor_units = minor_units_i16 as u32;
+    let store_locale: String = row.try_get("store_locale").map_err(db_err)?;
+    let grand_total_dec: Decimal = row.try_get("grand_total").map_err(db_err)?;
+    let total_paid_dec: Decimal = row.try_get("total_paid").map_err(db_err)?;
+    let grand_total = Money::rounded(grand_total_dec, currency, minor_units);
+    let grand_total_display =
+        grand_total.display_for_locale_with_minor_units(&store_locale, minor_units);
+    let total_paid = Money::rounded(total_paid_dec, currency, minor_units);
+    let total_paid_display =
+        total_paid.display_for_locale_with_minor_units(&store_locale, minor_units);
+
+    let os_raw: String = row.try_get("order_status").map_err(db_err)?;
+    let ps_raw: String = row.try_get("payment_status").map_err(db_err)?;
+    let fs_raw: String = row.try_get("fulfillment_status").map_err(db_err)?;
+    let na_raw: String = row.try_get("next_action").map_err(db_err)?;
+
+    Ok(AdminOrderSummary {
+        id: row.try_get("id").map_err(db_err)?,
+        order_number: row.try_get("order_number").map_err(db_err)?,
+        customer_email: row.try_get("customer_email").map_err(db_err)?,
+        customer_first_name: row.try_get("customer_first_name").map_err(db_err)?,
+        customer_last_name: row.try_get("customer_last_name").map_err(db_err)?,
+        buyer_company_name: row.try_get("buyer_company_name").map_err(db_err)?,
+        buyer_siren: row.try_get("buyer_siren").map_err(db_err)?,
+        payment_method_title: row.try_get("payment_method_title").map_err(db_err)?,
+        order_status: parse_order_status(&os_raw)?,
+        payment_status: parse_payment_status(&ps_raw)?,
+        fulfillment_status: parse_fulfillment_status(&fs_raw)?,
+        next_action: parse_next_action(&na_raw)?,
+        grand_total,
+        grand_total_display,
+        total_paid,
+        total_paid_display,
+        has_payment_anomaly: row.try_get("has_payment_anomaly").map_err(db_err)?,
+        expires_at: row.try_get("expires_at").map_err(db_err)?,
+        created_at: row.try_get("created_at").map_err(db_err)?,
+    })
+}
+
+/// List orders for the Admin back-office across views, search (`q`), date range, and 3 orthogonal axes.
 pub async fn list_admin_orders(
     pool: &PgPool,
     filter: &AdminOrderListFilter,
 ) -> Result<(Vec<AdminOrderSummary>, i64), GelyanError> {
+    let cleaned_q = validate_order_filter(filter)?;
     let limit = if filter.limit <= 0 {
         50
     } else {
         filter.limit.min(200)
     };
     let offset = filter.offset.max(0);
-    let os_str = filter.order_status.map(OrderStatus::as_str);
-    let ps_str = filter.payment_status.map(PaymentStatus::as_str);
-    let fs_str = filter.fulfillment_status.map(FulfillmentStatus::as_str);
+    let view = filter.view.unwrap_or(AdminOrderView::All);
 
-    let total: i64 = sqlx::query_scalar!(
-        r#"
-        SELECT COUNT(*) AS "total!"
-        FROM orders
-        WHERE ($1::text IS NULL OR order_status = $1)
-          AND ($2::text IS NULL OR payment_status = $2)
-          AND ($3::text IS NULL OR fulfillment_status = $3)
-        "#,
-        os_str,
-        ps_str,
-        fs_str,
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(db_err)?;
+    let mut count_qb: QueryBuilder<Postgres> = QueryBuilder::new("");
+    push_orders_base_cte(&mut count_qb, filter, cleaned_q.as_deref());
+    count_qb.push("SELECT COUNT(*)::bigint FROM scoped_orders");
+    if let Some(pred) = view.sql_predicate() {
+        count_qb.push(" WHERE ");
+        count_qb.push(pred);
+    }
+    let total: i64 = count_qb
+        .build_query_scalar()
+        .fetch_one(pool)
+        .await
+        .map_err(db_err)?;
 
-    let rows = sqlx::query!(
-        r#"
-        SELECT
-            o.id,
-            o.order_number,
-            o.customer_email,
-            o.customer_first_name,
-            o.customer_last_name,
-            o.buyer_company_name,
-            o.order_status,
-            o.payment_status,
-            o.fulfillment_status,
-            o.currency_code,
-            cur.minor_units,
-            s.locale AS store_locale,
-            o.grand_total,
-            o.total_paid,
-            EXISTS(
-                SELECT 1
-                FROM payment_refunds pr
-                JOIN order_payments op ON op.id = pr.order_payment_id
-                WHERE op.order_id = o.id
-            ) AS "has_payment_anomaly!",
-            o.expires_at,
-            o.created_at
-        FROM orders o
-        JOIN currencies cur ON cur.code = o.currency_code
-        JOIN stores s ON s.id = o.store_id
-        WHERE ($1::text IS NULL OR o.order_status = $1)
-          AND ($2::text IS NULL OR o.payment_status = $2)
-          AND ($3::text IS NULL OR o.fulfillment_status = $3)
-        ORDER BY o.created_at DESC, o.id DESC
-        LIMIT $4 OFFSET $5
-        "#,
-        os_str,
-        ps_str,
-        fs_str,
-        limit,
-        offset,
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(db_err)?;
+    let mut list_qb: QueryBuilder<Postgres> = QueryBuilder::new("");
+    push_orders_base_cte(&mut list_qb, filter, cleaned_q.as_deref());
+    list_qb.push("SELECT * FROM scoped_orders");
+    if let Some(pred) = view.sql_predicate() {
+        list_qb.push(" WHERE ");
+        list_qb.push(pred);
+    }
+    push_order_sort(&mut list_qb, view, filter.sort);
+    list_qb.push(" LIMIT ");
+    list_qb.push_bind(limit);
+    list_qb.push(" OFFSET ");
+    list_qb.push_bind(offset);
 
+    let rows = list_qb.build().fetch_all(pool).await.map_err(db_err)?;
     let mut orders = Vec::with_capacity(rows.len());
-    for row in rows {
-        let currency = parse_currency(&row.currency_code)?;
-        let minor_units = row.minor_units as u32;
-        let grand_total = Money::rounded(row.grand_total, currency, minor_units);
-        let grand_total_display =
-            grand_total.display_for_locale_with_minor_units(&row.store_locale, minor_units);
-        let total_paid = Money::rounded(row.total_paid, currency, minor_units);
-        let total_paid_display =
-            total_paid.display_for_locale_with_minor_units(&row.store_locale, minor_units);
-
-        orders.push(AdminOrderSummary {
-            id: row.id,
-            order_number: row.order_number,
-            customer_email: row.customer_email,
-            customer_first_name: row.customer_first_name,
-            customer_last_name: row.customer_last_name,
-            buyer_company_name: row.buyer_company_name,
-            order_status: parse_order_status(&row.order_status)?,
-            payment_status: parse_payment_status(&row.payment_status)?,
-            fulfillment_status: parse_fulfillment_status(&row.fulfillment_status)?,
-            grand_total,
-            grand_total_display,
-            total_paid,
-            total_paid_display,
-            has_payment_anomaly: row.has_payment_anomaly,
-            expires_at: row.expires_at,
-            created_at: row.created_at,
-        });
+    for row in &rows {
+        orders.push(map_summary_row(row)?);
     }
 
     Ok((orders, total))
+}
+
+/// Compute per-view counts (`all`, `needs_action`, `awaiting_payment`, `to_ship`, `on_hold`,
+/// `canceled`) using the exact same shared `next_action` & `needs_action` predicate.
+pub async fn count_admin_order_views(
+    pool: &PgPool,
+    filter: &AdminOrderListFilter,
+) -> Result<AdminOrderViewCounts, GelyanError> {
+    let cleaned_q = validate_order_filter(filter)?;
+    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new("");
+    push_orders_base_cte(&mut qb, filter, cleaned_q.as_deref());
+    qb.push(
+        r#"
+        SELECT
+            COUNT(*)::bigint AS all_count,
+            COUNT(*) FILTER (WHERE "#,
+    );
+    qb.push(ORDER_NEEDS_ACTION_PREDICATE_SQL);
+    qb.push(
+        r#")::bigint AS needs_action_count,
+            COUNT(*) FILTER (WHERE order_status <> 'canceled' AND payment_status IN ('unpaid', 'pending', 'failed'))::bigint AS awaiting_payment_count,
+            COUNT(*) FILTER (WHERE order_status NOT IN ('canceled', 'on_hold', 'completed') AND payment_status = 'paid' AND fulfillment_status IN ('unfulfilled', 'partially_shipped'))::bigint AS to_ship_count,
+            COUNT(*) FILTER (WHERE order_status = 'on_hold')::bigint AS on_hold_count,
+            COUNT(*) FILTER (WHERE order_status = 'canceled')::bigint AS canceled_count
+        FROM scoped_orders
+        "#,
+    );
+
+    let row = qb.build().fetch_one(pool).await.map_err(db_err)?;
+    Ok(AdminOrderViewCounts {
+        all: row.try_get("all_count").map_err(db_err)?,
+        needs_action: row.try_get("needs_action_count").map_err(db_err)?,
+        awaiting_payment: row.try_get("awaiting_payment_count").map_err(db_err)?,
+        to_ship: row.try_get("to_ship_count").map_err(db_err)?,
+        on_hold: row.try_get("on_hold_count").map_err(db_err)?,
+        canceled: row.try_get("canceled_count").map_err(db_err)?,
+    })
+}
+
+/// Fetch one page of orders matching `filter` for streamed CSV export (reusing the exact same
+/// shared `next_action`, search, view, and sort logic).
+pub async fn fetch_admin_orders_export_batch(
+    pool: &PgPool,
+    filter: &AdminOrderListFilter,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<AdminOrderSummary>, GelyanError> {
+    let cleaned_q = validate_order_filter(filter)?;
+    let view = filter.view.unwrap_or(AdminOrderView::All);
+    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new("");
+    push_orders_base_cte(&mut qb, filter, cleaned_q.as_deref());
+    qb.push("SELECT * FROM scoped_orders");
+    if let Some(pred) = view.sql_predicate() {
+        qb.push(" WHERE ");
+        qb.push(pred);
+    }
+    push_order_sort(&mut qb, view, filter.sort);
+    qb.push(" LIMIT ");
+    qb.push_bind(limit.clamp(1, 500));
+    qb.push(" OFFSET ");
+    qb.push_bind(offset.max(0));
+
+    let rows = qb.build().fetch_all(pool).await.map_err(db_err)?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in &rows {
+        out.push(map_summary_row(row)?);
+    }
+    Ok(out)
 }
 
 /// Fetch full Admin order detail (header, items, payment attempts, status history, snapshots).
@@ -2891,6 +3255,7 @@ pub async fn get_admin_order_detail(
             o.retention_until,
             o.currency_code,
             cur.minor_units,
+            s.name AS store_name,
             s.locale AS store_locale,
             o.billing_address_snapshot,
             o.shipping_address_snapshot,
@@ -3069,14 +3434,28 @@ pub async fn get_admin_order_detail(
     }
     let has_payment_anomaly = !refunds.is_empty();
 
+    let mut na_qb: QueryBuilder<Postgres> = QueryBuilder::new("SELECT ");
+    na_qb.push(ORDER_NEXT_ACTION_SQL);
+    na_qb.push(" FROM orders o WHERE o.id = ");
+    na_qb.push_bind(order_id);
+    let next_action_raw: String = na_qb
+        .build_query_scalar()
+        .fetch_one(pool)
+        .await
+        .map_err(db_err)?;
+    let next_action = parse_next_action(&next_action_raw)?;
+
     let history_rows = sqlx::query!(
         r#"
         SELECT
-            id, order_status, payment_status, fulfillment_status,
-            comment, created_by_admin_id, created_at
-        FROM order_status_history
-        WHERE order_id = $1
-        ORDER BY created_at ASC, id ASC
+            h.id, h.order_status, h.payment_status, h.fulfillment_status,
+            h.comment, h.created_by_admin_id, h.created_at,
+            au.first_name AS "admin_first_name?",
+            au.last_name AS "admin_last_name?"
+        FROM order_status_history h
+        LEFT JOIN admin_users au ON au.id = h.created_by_admin_id
+        WHERE h.order_id = $1
+        ORDER BY h.created_at ASC, h.id ASC
         "#,
         order_id,
     )
@@ -3086,6 +3465,23 @@ pub async fn get_admin_order_detail(
 
     let mut history = Vec::with_capacity(history_rows.len());
     for h in history_rows {
+        let actor_display = if h.created_by_admin_id.is_some() {
+            let full = format!(
+                "{} {}",
+                h.admin_first_name.as_deref().unwrap_or("").trim(),
+                h.admin_last_name.as_deref().unwrap_or("").trim()
+            );
+            let trimmed = full.trim();
+            if trimmed.is_empty() {
+                "Administrateur".to_owned()
+            } else {
+                trimmed.to_owned()
+            }
+        } else if h.comment.as_deref() == Some("Order placed") {
+            "Boutique".to_owned()
+        } else {
+            "Système".to_owned()
+        };
         history.push(AdminOrderStatusHistoryView {
             id: h.id,
             order_status: parse_order_status(&h.order_status)?,
@@ -3093,6 +3489,7 @@ pub async fn get_admin_order_detail(
             fulfillment_status: parse_fulfillment_status(&h.fulfillment_status)?,
             comment: h.comment,
             created_by_admin_id: h.created_by_admin_id,
+            actor_display,
             created_at: h.created_at,
         });
     }
@@ -3120,6 +3517,7 @@ pub async fn get_admin_order_detail(
     Ok(AdminOrderDetail {
         id: row.id,
         order_number: row.order_number,
+        store_name: row.store_name,
         is_guest_order: row.is_guest_order,
         customer_email: row.customer_email,
         customer_first_name: row.customer_first_name,
@@ -3130,6 +3528,7 @@ pub async fn get_admin_order_detail(
         order_status: parse_order_status(&row.order_status)?,
         payment_status: parse_payment_status(&row.payment_status)?,
         fulfillment_status: parse_fulfillment_status(&row.fulfillment_status)?,
+        next_action,
         expires_at: row.expires_at,
         terms_accepted_at: row.terms_accepted_at,
         terms_version: row.terms_version,
@@ -3189,6 +3588,10 @@ fn parse_payment_status(raw: &str) -> Result<PaymentStatus, GelyanError> {
 
 fn parse_fulfillment_status(raw: &str) -> Result<FulfillmentStatus, GelyanError> {
     FulfillmentStatus::from_str(raw).map_err(|msg| GelyanError::Internal { message: msg })
+}
+
+fn parse_next_action(raw: &str) -> Result<OrderNextAction, GelyanError> {
+    OrderNextAction::from_str(raw).map_err(|msg| GelyanError::Internal { message: msg })
 }
 
 fn db_err(err: sqlx::Error) -> GelyanError {

@@ -2,6 +2,16 @@ import { InjectionToken, type Type } from '@angular/core';
 import type { Route } from '@angular/router';
 
 /**
+ * Sidebar navigation group for an Admin extension route (`docs/design/gelyan-admin/README.md §4.1`).
+ *
+ * Entries omitting `group` default to `'extensions'` (`DEFAULT_ADMIN_NAV_GROUP`).
+ */
+export type AdminNavGroup = 'sales' | 'catalog' | 'customers' | 'settings' | 'extensions';
+
+/** Default navigation group applied when an [`AdminNavRouteExtension`] omits `group`. */
+export const DEFAULT_ADMIN_NAV_GROUP: AdminNavGroup = 'extensions';
+
+/**
  * Custom navigation entry + Angular route contributed by a compiled Admin extension module.
  */
 export interface AdminNavRouteExtension {
@@ -11,6 +21,16 @@ export interface AdminNavRouteExtension {
   readonly label: string;
   /** Relative router link path (e.g. `'/loyalty'` or `'loyalty'`). */
   readonly path: string;
+  /**
+   * Optional sidebar navigation group (`'sales' | 'catalog' | 'customers' | 'settings' | 'extensions'`).
+   * Defaults to `'extensions'` when omitted so existing extensions remain 100% compatible.
+   */
+  readonly group?: AdminNavGroup;
+  /**
+   * Optional icon identifier rendered beside the navigation label in the Admin sidebar
+   * (matched against the Admin inline SVG icon registry; falls back to the extension puzzle icon).
+   */
+  readonly icon?: string;
   /** Optional sort priority (lower numbers appear first). */
   readonly order?: number;
   /** Standalone Angular Route definition registered under the authenticated Admin shell. */

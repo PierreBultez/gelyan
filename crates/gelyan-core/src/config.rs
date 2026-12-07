@@ -232,14 +232,16 @@ pub struct ConfigValueUpdate {
     pub inherit: bool,
 }
 
-/// Channel descriptor returned by `GET /api/admin/v1/scopes`.
+/// Store descriptor returned by `GET /api/admin/v1/scopes`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminScopeStore {
     pub id: Uuid,
     pub channel_id: Uuid,
+    pub root_category_id: Option<Uuid>,
     pub code: String,
     pub name: String,
     pub locale: String,
+    pub base_url: String,
     pub is_default: bool,
     pub is_active: bool,
 }
@@ -271,7 +273,7 @@ pub async fn list_admin_scopes(pool: &PgPool) -> Result<Vec<AdminScopeChannel>, 
 
     let store_rows = sqlx::query!(
         r#"
-        SELECT id, channel_id, code, name, locale, is_default, is_active
+        SELECT id, channel_id, root_category_id, code, name, locale, base_url, is_default, is_active
         FROM stores
         ORDER BY is_default DESC, code ASC
         "#
@@ -288,9 +290,11 @@ pub async fn list_admin_scopes(pool: &PgPool) -> Result<Vec<AdminScopeChannel>, 
             .push(AdminScopeStore {
                 id: s.id,
                 channel_id: s.channel_id,
+                root_category_id: s.root_category_id,
                 code: s.code,
                 name: s.name,
                 locale: s.locale,
+                base_url: s.base_url,
                 is_default: s.is_default,
                 is_active: s.is_active,
             });

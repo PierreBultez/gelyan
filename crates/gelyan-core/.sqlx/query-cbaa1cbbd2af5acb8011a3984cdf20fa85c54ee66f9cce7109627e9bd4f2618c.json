@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, code, name, class_type, vat_category_code, exemption_mention, exemption_reason_code\n        FROM tax_classes\n        WHERE ($1::text IS NULL OR class_type = $1)\n        ORDER BY class_type ASC, code ASC\n        ",
+  "query": "\n        SELECT\n            tc.id,\n            tc.code,\n            tc.name,\n            tc.class_type,\n            tc.vat_category_code,\n            tc.exemption_mention,\n            tc.exemption_reason_code,\n            (\n                SELECT COUNT(*)::bigint\n                FROM products p\n                WHERE p.tax_class_id = tc.id\n                  AND p.status <> 'archived'\n            ) AS \"product_count!\"\n        FROM tax_classes tc\n        WHERE ($1::text IS NULL OR tc.class_type = $1)\n        ORDER BY tc.class_type ASC, tc.code ASC\n        ",
   "describe": {
     "columns": [
       {
@@ -79,6 +79,12 @@
             "name": "exemption_reason_code"
           }
         }
+      },
+      {
+        "ordinal": 7,
+        "name": "product_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -93,8 +99,9 @@
       false,
       true,
       true,
-      true
+      true,
+      null
     ]
   },
-  "hash": "d88b330c3739bcf564a99243760f4d844d2960e99c4ef28f6b8946e449fa2ee5"
+  "hash": "cbaa1cbbd2af5acb8011a3984cdf20fa85c54ee66f9cce7109627e9bd4f2618c"
 }

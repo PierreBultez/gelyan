@@ -26,7 +26,7 @@ use axum::http::{HeaderName, Request};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::{delete, get, patch, post, put};
-use gelyan_core::{ConfigService, DEFAULT_ADMIN_SESSION_TTL_HOURS, MasterKey};
+use gelyan_core::{ConfigService, DEFAULT_ADMIN_SESSION_TTL_HOURS, MasterKey, WorkerHeartbeat};
 use gelyan_ext::{GelyanBuilder, GelyanRegistry, PaymentProvider};
 use sqlx::PgPool;
 use tower_http::request_id::{
@@ -59,6 +59,7 @@ pub struct AppState {
     pub api_limiter: Arc<IpRateLimiter>,
     pub cookie_secure: bool,
     pub session_ttl_hours: i64,
+    pub worker_heartbeat: WorkerHeartbeat,
 }
 
 impl std::fmt::Debug for AppState {
@@ -130,7 +131,15 @@ impl AppState {
             )),
             cookie_secure: cfg.cookie_secure,
             session_ttl_hours: cfg.session_ttl_hours,
+            worker_heartbeat: WorkerHeartbeat::new(),
         }
+    }
+
+    /// Attach a shared [`WorkerHeartbeat`] updated by `AsyncWorker` for dashboard liveness.
+    #[must_use]
+    pub fn with_worker_heartbeat(mut self, heartbeat: WorkerHeartbeat) -> Self {
+        self.worker_heartbeat = heartbeat;
+        self
     }
 
     /// Convenience constructor for tests registering a single [`PaymentProvider`].
@@ -254,6 +263,7 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
         .merge(login_route)
         .route("/auth/logout", post(admin::post_logout))
         .route("/auth/me", get(admin::get_me))
+        .route("/dashboard", get(admin::get_dashboard))
         .route("/scopes", get(admin::list_scopes))
         .route("/config/schema", get(admin::get_config_schema))
         .route(
@@ -261,6 +271,8 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
             get(admin::get_config_values).put(admin::put_config_values),
         )
         .route("/orders", get(admin::list_orders))
+        .route("/orders/view-counts", get(admin::get_order_view_counts))
+        .route("/orders/export.csv", get(admin::export_orders_csv))
         .route("/orders/{id}", get(admin::get_order))
         .route(
             "/orders/{id}/confirm-bank-transfer",
@@ -290,6 +302,10 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
         .route(
             "/tax-rules/{id}",
             patch(admin::patch_tax_rule).delete(admin::delete_tax_rule_handler),
+        )
+        .route(
+            "/tax-rules/{id}/schedule-rate-change",
+            post(admin::post_schedule_tax_rate_change),
         )
         .route("/tax/oss-status", get(admin::get_oss_status))
         .route(
@@ -347,6 +363,10 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
         .route(
             "/products",
             get(admin_catalog::list_products).post(admin_catalog::post_product),
+        )
+        .route(
+            "/products/view-counts",
+            get(admin_catalog::get_product_view_counts),
         )
         .route(
             "/products/{id}",

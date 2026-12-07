@@ -10,6 +10,8 @@ import type { OrderStatus } from './orderStatus';
 import type { PaymentStatus } from './paymentStatus';
 
 export interface AdminOrderStatusHistoryDto {
+  /** Human-readable actor name (`"Camille Dupont"`, `"Boutique"`, or `"Système"`). */
+  actor_display: string;
   /** @nullable */
   comment?: string | null;
   created_at: string;

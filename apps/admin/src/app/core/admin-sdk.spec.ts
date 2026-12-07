@@ -3,7 +3,13 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { Component, input } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { provideAdminExtension } from '@gelyan/admin-sdk';
+import {
+  ADMIN_NAV_ROUTES,
+  type AdminNavRouteExtension,
+  DEFAULT_ADMIN_NAV_GROUP,
+  flattenAdminExtensions,
+  provideAdminExtension,
+} from '@gelyan/admin-sdk';
 import type { AdminOrderDetailDto } from '@gelyan/sdk-angular';
 
 import { AppComponent } from '../app.component';
@@ -43,6 +49,15 @@ describe('@gelyan/admin-sdk Standalone DI extension tokens', () => {
               path: '/loyalty',
               order: 10,
               route: { path: 'loyalty', component: TestExtensionPageComponent },
+            },
+            {
+              id: 'crm_ext',
+              label: 'CRM VIP',
+              path: '/crm-vip',
+              group: 'customers',
+              icon: 'users',
+              order: 20,
+              route: { path: 'crm-vip', component: TestExtensionPageComponent },
             },
           ],
           tableExtraColumns: [
@@ -96,6 +111,18 @@ describe('@gelyan/admin-sdk Standalone DI extension tokens', () => {
     await appFixture.whenStable();
     appFixture.detectChanges();
     expect((appFixture.nativeElement as HTMLElement).textContent).toContain('Fidélité');
+    expect((appFixture.nativeElement as HTMLElement).textContent).toContain('CRM VIP');
+
+    // Verify optional group & icon metadata on ADMIN_NAV_ROUTES (legacy entries default to 'extensions')
+    const rawNavGroups = TestBed.inject(ADMIN_NAV_ROUTES, null, {
+      optional: true,
+    }) as unknown as readonly (readonly AdminNavRouteExtension[])[] | null;
+    const navRoutes = flattenAdminExtensions(rawNavGroups);
+    expect(navRoutes).toHaveLength(2);
+    expect(navRoutes[0]?.group ?? DEFAULT_ADMIN_NAV_GROUP).toBe('extensions');
+    expect(navRoutes[0]?.icon).toBeUndefined();
+    expect(navRoutes[1]?.group).toBe('customers');
+    expect(navRoutes[1]?.icon).toBe('users');
 
     // 2. Verify TABLE_EXTRA_COLUMNS on OrdersListPageComponent
     const ordersFixture = TestBed.createComponent(OrdersListPageComponent);
