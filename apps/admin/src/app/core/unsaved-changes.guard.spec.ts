@@ -1,0 +1,49 @@
+import { TestBed } from '@angular/core/testing';
+import type { ActivatedRouteSnapshot, RouterStateSnapshot } from '@angular/router';
+
+import { ConfirmActionService } from './confirm-action.service';
+import { type HasUnsavedChanges, unsavedChangesGuard } from './unsaved-changes.guard';
+
+describe('unsavedChangesGuard (README §2.5)', () => {
+  let confirm: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    confirm = vi.fn();
+    TestBed.configureTestingModule({
+      providers: [{ provide: ConfirmActionService, useValue: { confirm } }],
+    });
+  });
+
+  function run(count: number): Promise<unknown> {
+    const component: HasUnsavedChanges = { unsavedChangesCount: () => count };
+    return TestBed.runInInjectionContext(
+      () =>
+        unsavedChangesGuard(
+          component,
+          {} as ActivatedRouteSnapshot,
+          {} as RouterStateSnapshot,
+          {} as RouterStateSnapshot,
+        ) as Promise<unknown>,
+    );
+  }
+
+  it('lets the navigation through without asking when nothing is pending', async () => {
+    await expect(run(0)).resolves.toBe(true);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it('asks with the verbatim copy and follows the answer', async () => {
+    confirm.mockResolvedValueOnce(false);
+    await expect(run(3)).resolves.toBe(false);
+    expect(confirm).toHaveBeenCalledWith({
+      title: 'Quitter sans enregistrer ?',
+      message: 'Vos 3 modifications seront perdues.',
+      confirmLabel: 'Quitter sans enregistrer',
+      cancelLabel: 'Rester sur la page',
+      destructive: true,
+    });
+    confirm.mockResolvedValueOnce(true);
+    await expect(run(1)).resolves.toBe(true);
+    expect(confirm.mock.calls[1][0].message).toBe('Votre modification sera perdue.');
+  });
+});

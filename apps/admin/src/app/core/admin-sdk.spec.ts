@@ -104,7 +104,7 @@ describe('@gelyan/admin-sdk Standalone DI extension tokens', () => {
   });
 
   it('renders ADMIN_NAV_ROUTES in AppComponent, TABLE_EXTRA_COLUMNS in OrdersList, and ORDER_DETAIL_TABS in OrderDetail', async () => {
-    // 1. Authenticate AdminAuthService so AppComponent shows nav bar
+    // 1. Authenticate AdminAuthService so AppComponent renders the shell sidebar
     const auth = TestBed.inject(AdminAuthService);
     const loginPromise = auth.login('admin@gelyan.test', 'StrongPassword!2026');
     httpMock.expectOne('/api/admin/v1/auth/login').flush({
@@ -124,6 +124,10 @@ describe('@gelyan/admin-sdk Standalone DI extension tokens', () => {
     const appFixture = TestBed.createComponent(AppComponent);
     appFixture.detectChanges();
     httpMock.expectOne('/api/admin/v1/scopes').flush({ channels: [] });
+    // The shell's « Commandes » counter (README §4.1).
+    httpMock
+      .expectOne((req) => req.url === '/api/admin/v1/orders/view-counts')
+      .flush({ all: 1, needs_action: 1, awaiting_payment: 1, to_ship: 0, on_hold: 0, canceled: 0 });
     await appFixture.whenStable();
     appFixture.detectChanges();
     expect((appFixture.nativeElement as HTMLElement).textContent).toContain('Fidélité');
@@ -136,11 +140,14 @@ describe('@gelyan/admin-sdk Standalone DI extension tokens', () => {
     const navRoutes = flattenAdminExtensions(rawNavGroups);
     expect(navRoutes).toHaveLength(2);
     expect(navRoutes[0]?.group).toBeUndefined();
-    const links = (appFixture.nativeElement as HTMLElement).querySelectorAll('[data-nav-group]');
-    expect(Array.from(links, (link) => link.getAttribute('data-nav-group'))).toEqual([
-      DEFAULT_ADMIN_NAV_GROUP,
-      'customers',
-    ]);
+    // The shell renders each extension inside its group: `group` omitted -> DEFAULT_ADMIN_NAV_GROUP.
+    const host = appFixture.nativeElement as HTMLElement;
+    const groupOf = (label: string) =>
+      Array.from(host.querySelectorAll('[data-nav-group]')).find((group) =>
+        group.textContent?.includes(label),
+      )?.getAttribute('data-nav-group');
+    expect(groupOf(navRoutes[0]!.label)).toBe(DEFAULT_ADMIN_NAV_GROUP);
+    expect(groupOf(navRoutes[1]!.label)).toBe('customers');
     expect(navRoutes[0]?.icon).toBeUndefined();
     expect(navRoutes[1]?.group).toBe('customers');
     expect(navRoutes[1]?.icon).toBe('users');

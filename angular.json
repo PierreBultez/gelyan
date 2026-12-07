@@ -89,7 +89,6 @@
             "browser": "apps/admin/src/main.ts",
             "tsConfig": "apps/admin/tsconfig.app.json",
             "styles": [
-              "@angular/material/prebuilt-themes/azure-blue.css",
               "apps/admin/src/styles.css"
             ]
           },

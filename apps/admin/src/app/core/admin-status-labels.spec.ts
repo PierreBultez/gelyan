@@ -1,0 +1,69 @@
+import {
+  AdminProductStockStateDto,
+  FulfillmentStatus,
+  OrderNextAction,
+  OrderStatus,
+  PaymentStatus,
+} from '@gelyan/sdk-angular';
+
+import {
+  BANK_TRANSFER_PENDING_LABEL,
+  FULFILLMENT_STATUS_LABELS,
+  NEXT_ACTION_LABELS,
+  ORDER_STATUS_LABELS,
+  PAYMENT_STATUS_LABELS,
+  PRODUCT_STATUS_LABELS,
+  PRODUCT_VISIBILITY_LABELS,
+  STOCK_STATE_LABELS,
+  fulfillmentStatusLabel,
+  orderStatusLabel,
+  paymentStatusLabel,
+  productStatusLabel,
+} from './admin-status-labels';
+
+/** Exhaustive against the generated SDK enums: a new API code fails this test until it is labelled. */
+describe('admin-status-labels (README §5.1)', () => {
+  const cases: [string, Record<string, string>, Record<string, unknown>][] = [
+    ['OrderStatus', OrderStatus, ORDER_STATUS_LABELS],
+    ['PaymentStatus', PaymentStatus, PAYMENT_STATUS_LABELS],
+    ['FulfillmentStatus', FulfillmentStatus, FULFILLMENT_STATUS_LABELS],
+    ['OrderNextAction', OrderNextAction, NEXT_ACTION_LABELS],
+    ['AdminProductStockStateDto', AdminProductStockStateDto, STOCK_STATE_LABELS],
+  ];
+
+  for (const [name, sdkEnum, labels] of cases) {
+    it(`labels every ${name} code and nothing else`, () => {
+      expect(Object.keys(labels).sort()).toEqual(Object.values(sdkEnum).sort());
+    });
+  }
+
+  it('uses the verbatim French labels and badge families of the handoff', () => {
+    expect(ORDER_STATUS_LABELS.on_hold).toEqual({ label: 'Suspendue', family: 'warn' });
+    expect(ORDER_STATUS_LABELS.completed).toEqual({ label: 'Terminée', family: 'done' });
+    expect(PAYMENT_STATUS_LABELS.failed).toEqual({ label: 'Échec du paiement', family: 'danger' });
+    expect(FULFILLMENT_STATUS_LABELS.returned).toEqual({ label: 'Retournée', family: 'warn' });
+    expect(NEXT_ACTION_LABELS.confirm_bank_transfer?.label).toBe('Confirmer le virement');
+    expect(NEXT_ACTION_LABELS.none).toBeNull();
+    expect(PRODUCT_STATUS_LABELS.active.label).toBe('En ligne');
+    expect(PRODUCT_VISIBILITY_LABELS.not_visible).toBe('Nulle part (lien direct)');
+  });
+
+  it('never leaks a raw code, even for an unknown value', () => {
+    for (const label of [
+      ...Object.values(ORDER_STATUS_LABELS),
+      ...Object.values(PAYMENT_STATUS_LABELS),
+      ...Object.values(FULFILLMENT_STATUS_LABELS),
+    ]) {
+      expect(label.label).not.toMatch(/_/);
+    }
+    expect(orderStatusLabel('brand_new_status').label).toBe('Statut inconnu');
+    expect(fulfillmentStatusLabel('toString').label).toBe('Statut inconnu');
+    expect(productStatusLabel('archived').label).toBe('Archivé');
+  });
+
+  it('says « Virement attendu » when the open attempt is a bank transfer', () => {
+    expect(paymentStatusLabel('pending', 'bank_transfer')).toBe(BANK_TRANSFER_PENDING_LABEL);
+    expect(paymentStatusLabel('pending', 'stripe').label).toBe('Paiement attendu');
+    expect(paymentStatusLabel('paid', 'bank_transfer').label).toBe('Payée');
+  });
+});

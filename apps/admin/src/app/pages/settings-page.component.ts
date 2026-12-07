@@ -1,5 +1,5 @@
 import { HttpErrorResponse } from '@angular/common/http';
-import { Component, computed, effect, inject, signal } from '@angular/core';
+import { Component, computed, effect, inject, input, signal } from '@angular/core';
 import {
   applyEach,
   disabled,
@@ -28,6 +28,7 @@ import { firstValueFrom } from 'rxjs';
 
 import { AdminAuthService } from '../core/admin-auth.service';
 import { AdminScopeService } from '../core/admin-scope.service';
+import type { HasUnsavedChanges } from '../core/unsaved-changes.guard';
 
 export interface DeclarativeFieldModel {
   key: string;
@@ -62,6 +63,16 @@ interface RenderedSectionGroup {
   readonly editableAtCurrentScope: boolean;
   readonly fieldIndexes: readonly number[];
 }
+
+/** Page titles per `ConfigSectionSchema.category` (README §4.1 « Configuration » group). */
+const CATEGORY_TITLES: Readonly<Record<string, string>> = {
+  store: 'Boutiques & canaux',
+  payments: 'Paiements',
+  shipping: 'Livraison',
+  tax: 'Réglages de fiscalité',
+  search: 'Recherche',
+  extensions: 'Extensions',
+};
 
 const DECIMAL_PATTERN = /^-?\d+(?:\.\d+)?$/;
 const INTEGER_PATTERN = /^-?\d+$/;
@@ -99,14 +110,27 @@ function serializeNonSecretToText(fieldType: ConfigFieldType, value: unknown): s
     <section aria-labelledby="settings-heading" class="space-y-6">
       <div class="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 id="settings-heading" class="text-2xl font-bold text-slate-950">
-            Paramètres déclaratifs des modules
-          </h1>
-          <p class="mt-1 text-sm text-slate-600">
-            Formulaires générés automatiquement depuis les schémas Rust (héritage Boutique → Canal
-            → Global → Défaut). Scope actif :
-            <strong class="text-slate-900">{{ scopeService.selectedScope().label }}</strong>
+          @if (category() === 'tax') {
+            <h2 id="settings-heading" class="text-lg font-semibold tracking-tight">{{ title() }}</h2>
+          } @else {
+            <h1 id="settings-heading" class="text-lg font-semibold tracking-tight">{{ title() }}</h1>
+          }
+          <p class="mt-1 text-text-muted">
+            Un champ non personnalisé reprend la valeur de « Tous les canaux ».
           </p>
+          <label class="mt-3 flex flex-wrap items-center gap-2" for="settings-scope">
+            <span class="font-medium">Réglages pour :</span>
+            <select
+              id="settings-scope"
+              class="rounded-md border border-control bg-surface px-3 py-1.5"
+              [value]="scopeService.selectedScope().key"
+              (change)="onScopeChange($event)"
+            >
+              @for (opt of scopeService.options(); track opt.key) {
+                <option [value]="opt.key">{{ opt.label }}</option>
+              }
+            </select>
+          </label>
         </div>
 
         <button mat-stroked-button type="button" (click)="reloadAll()" [disabled]="saving()">
@@ -385,7 +409,10 @@ function serializeNonSecretToText(fieldType: ConfigFieldType, value: unknown): s
     </section>
   `,
 })
-export class SettingsPageComponent {
+export class SettingsPageComponent implements HasUnsavedChanges {
+  /** Restricts the page to one `ConfigSectionSchema.category` (route data, README §4.1). */
+  readonly category = input<string | undefined>(undefined);
+
   private readonly api = inject(GelyanAPIService);
   protected readonly auth = inject(AdminAuthService);
   protected readonly scopeService = inject(AdminScopeService);
@@ -515,7 +542,10 @@ export class SettingsPageComponent {
     const indexByKey = new Map<string, number>();
     entries.forEach((e, i) => indexByKey.set(e.key, i));
 
-    return sections.map((section) => {
+    const category = this.category();
+    return sections
+      .filter((section) => !category || section.category === category)
+      .map((section) => {
       const fieldIndexes: number[] = [];
       for (const field of section.fields) {
         const idx = indexByKey.get(`${section.module_id}::${field.path}`);
@@ -530,6 +560,31 @@ export class SettingsPageComponent {
       };
     });
   });
+
+  protected readonly title = computed(
+    () => CATEGORY_TITLES[this.category() ?? ''] ?? 'Paramètres des modules',
+  );
+
+  /** Edits not saved yet (README §2.5): drives the `CanDeactivate` guard. */
+  private readonly unsavedCount = computed(
+    () =>
+      this.settingsModel().entries.filter(
+        (entry) =>
+          entry.scopeEditable &&
+          (entry.inherit !== entry.initialInherit ||
+            (entry.isSecret
+              ? entry.textValue.length > 0
+              : !entry.inherit && this.payloadFingerprint(entry) !== entry.initialPayload)),
+      ).length,
+  );
+
+  unsavedChangesCount(): number {
+    return this.unsavedCount();
+  }
+
+  protected onScopeChange(event: Event): void {
+    this.scopeService.selectScopeKey((event.target as HTMLSelectElement).value);
+  }
 
   protected readonly hasEditableSections = computed(() =>
     this.sectionGroups().some((g) => g.editableAtCurrentScope),

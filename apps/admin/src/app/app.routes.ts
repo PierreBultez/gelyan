@@ -1,13 +1,22 @@
 import { type Routes } from '@angular/router';
 
 import { adminAuthGuard, adminGuestGuard } from './core/admin-auth.guard';
+import { unsavedChangesGuard } from './core/unsaved-changes.guard';
+
+/** One `/settings/<category>` page per `ConfigSectionSchema.category` (README §4.1). */
+const SETTINGS_CATEGORIES = ['stores', 'payments', 'shipping', 'search', 'extensions'] as const;
+const CATEGORY_BY_SEGMENT: Readonly<
+  Record<(typeof SETTINGS_CATEGORIES)[number], { category: string; title: string }>
+> = {
+  stores: { category: 'store', title: 'Boutiques & canaux' },
+  payments: { category: 'payments', title: 'Paiements' },
+  shipping: { category: 'shipping', title: 'Livraison' },
+  search: { category: 'search', title: 'Recherche' },
+  extensions: { category: 'extensions', title: 'Extensions' },
+};
 
 export const routes: Routes = [
-  {
-    path: '',
-    pathMatch: 'full',
-    redirectTo: 'orders',
-  },
+  { path: '', pathMatch: 'full', redirectTo: 'dashboard' },
   {
     path: 'login',
     canActivate: [adminGuestGuard],
@@ -15,60 +24,80 @@ export const routes: Routes = [
       import('./pages/login-page.component').then((m) => m.LoginPageComponent),
   },
   {
+    path: 'dashboard',
+    title: 'Tableau de bord · Gelyan Admin',
+    canActivate: [adminAuthGuard],
+    loadComponent: () =>
+      import('./pages/dashboard-page.component').then((m) => m.DashboardPageComponent),
+  },
+  {
     path: 'orders',
+    title: 'Commandes · Gelyan Admin',
     canActivate: [adminAuthGuard],
     loadComponent: () =>
       import('./pages/orders-list-page.component').then((m) => m.OrdersListPageComponent),
   },
   {
     path: 'orders/:id',
+    title: 'Commande · Gelyan Admin',
     canActivate: [adminAuthGuard],
     loadComponent: () =>
       import('./pages/order-detail-page.component').then((m) => m.OrderDetailPageComponent),
   },
   {
     path: 'products',
+    title: 'Produits · Gelyan Admin',
     canActivate: [adminAuthGuard],
     loadComponent: () =>
       import('./pages/products-list-page.component').then((m) => m.ProductsListPageComponent),
   },
   {
     path: 'products/new',
+    title: 'Nouveau produit · Gelyan Admin',
     canActivate: [adminAuthGuard],
     loadComponent: () =>
       import('./pages/product-edit-page.component').then((m) => m.ProductEditPageComponent),
   },
   {
     path: 'products/:id',
+    title: 'Produit · Gelyan Admin',
     canActivate: [adminAuthGuard],
     loadComponent: () =>
       import('./pages/product-edit-page.component').then((m) => m.ProductEditPageComponent),
   },
   {
     path: 'categories',
+    title: 'Catégories · Gelyan Admin',
     canActivate: [adminAuthGuard],
     loadComponent: () =>
       import('./pages/categories-page.component').then((m) => m.CategoriesPageComponent),
   },
   {
     path: 'attributes',
+    title: 'Attributs · Gelyan Admin',
     canActivate: [adminAuthGuard],
     loadComponent: () =>
       import('./pages/attributes-page.component').then((m) => m.AttributesPageComponent),
   },
   {
-    path: 'taxes',
+    path: 'settings/tax',
+    title: 'Fiscalité (TVA) · Gelyan Admin',
     canActivate: [adminAuthGuard],
-    loadComponent: () => import('./pages/taxes-page.component').then((m) => m.TaxesPageComponent),
+    canDeactivate: [unsavedChangesGuard],
+    loadComponent: () =>
+      import('./pages/tax-settings-page.component').then((m) => m.TaxSettingsPageComponent),
   },
-  {
-    path: 'settings',
+  ...SETTINGS_CATEGORIES.map((segment) => ({
+    path: `settings/${segment}`,
+    title: `${CATEGORY_BY_SEGMENT[segment].title} · Gelyan Admin`,
     canActivate: [adminAuthGuard],
+    canDeactivate: [unsavedChangesGuard],
+    data: { category: CATEGORY_BY_SEGMENT[segment].category },
     loadComponent: () =>
       import('./pages/settings-page.component').then((m) => m.SettingsPageComponent),
-  },
-  {
-    path: '**',
-    redirectTo: 'orders',
-  },
+  })),
+  // Old bookmarks keep working (README §4.1).
+  { path: 'taxes', pathMatch: 'full', redirectTo: 'settings/tax' },
+  { path: 'settings', pathMatch: 'full', redirectTo: 'settings/payments' },
+  { path: '**', redirectTo: 'dashboard' },
 ];

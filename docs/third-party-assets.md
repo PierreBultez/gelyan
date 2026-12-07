@@ -26,6 +26,14 @@ This file records the **non-code assets** shipped with Gelyan, which those tools
   features (`tnum` kept for tabular prices) are those of `docs/design/kopang/README.md §3`.
 - Total payload ≈ 64 KB; only Inter is preloaded (`apps/storefront-angular/src/index.html`).
 
+## Fonts — Gelyan Admin
+
+| Font | Use | Licence | Shipped file |
+| :--- | :--- | :--- | :--- |
+| **Inter** (same 4.001 Latin subset as the storefront, weights 400–600) | Every Admin text (`docs/design/gelyan-admin/README.md §3`) | SIL Open Font License 1.1 (`OFL-1.1`) | `apps/admin/src/styles/fonts/inter-latin-wght-400-600.woff2` (byte-identical copy of the storefront file) + `fonts/Inter/OFL.txt`, loaded through a relative `url()` in `gelyan-admin-theme.css` so the Angular CLI hashes it under any base href |
+
+Same rules as the storefront: self-hosted only, never Google Fonts, never `@fontsource/*`.
+
 ## Brand marks & icons
 
 | Asset | Origin | Licence |
@@ -33,6 +41,7 @@ This file records the **non-code assets** shipped with Gelyan, which those tools
 | Kopang wordmarks (`kopang-wordmark*.svg`), favicon (`favicon.svg`, `.ico`, PNG icons, `apple-touch-icon.png`) | Owner's design canvas *Kopang — Design System Granite* (outlined Space Grotesk 700), exported from `docs/design/kopang/` | Project licence (MIT OR Apache-2.0); « Kopang » is a fictional demo brand (INPI / EUIPO clearance pending before any public release) |
 | Stroke icon set (`apps/storefront-angular/src/app/ui/icon.component.ts`) | Drawn in the design canvas for Gelyan | Project licence |
 | Static maintenance page (`apps/storefront-angular/public/503.html`) | Generated from the canvas « Page 503 » mockup | Project licence |
+| Gelyan Admin icon set (`apps/admin/src/app/ui/admin-icon.component.ts`) | Stroke paths of the Admin mockups, which follow the [Lucide](https://lucide.dev) geometry | `ISC` (Lucide) — notice shipped in `apps/admin/src/app/ui/LUCIDE-LICENSE.txt` |
 | Gelyan Admin mockups (`docs/design/gelyan-admin/mockups/`) | Static exports of the owner's design canvas *Gelyan Admin — refonte UX* (2026-12-07); stroke icons follow the [Lucide](https://lucide.dev) geometry | Project licence; Lucide-derived icon paths are `ISC` — keep the Lucide copyright notice if production code reuses them |
 
 Product photos are not shipped: the demo catalog uses the Design System placeholder (concrete + 24 px grid).

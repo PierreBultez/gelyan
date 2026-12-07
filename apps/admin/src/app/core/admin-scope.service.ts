@@ -28,10 +28,18 @@ export class AdminScopeService {
   private readonly _channels = signal<readonly AdminScopeChannelDto[]>([]);
   private readonly _loaded = signal(false);
   private readonly _selectedKey = signal<string>('global');
+  /** Working store chosen in the sidebar switcher (README §4.2), independent of the settings scope. */
+  private readonly _workingStoreId = signal<string | null>(null);
 
   readonly channels = this._channels.asReadonly();
   readonly loaded = this._loaded.asReadonly();
   readonly allStores = computed(() => this._channels().flatMap((c) => c.stores));
+  /** Store used by catalog screens: the sidebar choice, else the default store. */
+  readonly workingStore = computed(() => {
+    const stores = this.allStores();
+    const id = this._workingStoreId();
+    return stores.find((s) => s.id === id) ?? stores.find((s) => s.is_default) ?? stores[0] ?? null;
+  });
   readonly activeStore = computed(() => {
     const scope = this.selectedScope();
     const stores = this.allStores();
@@ -44,7 +52,7 @@ export class AdminScopeService {
         return ch.stores.find((s) => s.is_default) ?? ch.stores[0] ?? null;
       }
     }
-    return stores.find((s) => s.is_default) ?? stores[0] ?? null;
+    return this.workingStore();
   });
   readonly activeChannel = computed(() => {
     const scope = this.selectedScope();
@@ -109,9 +117,14 @@ export class AdminScopeService {
     this._selectedKey.set(key);
   }
 
+  selectWorkingStore(storeId: string): void {
+    this._workingStoreId.set(storeId);
+  }
+
   reset(): void {
     this._channels.set([]);
     this._loaded.set(false);
     this._selectedKey.set('global');
+    this._workingStoreId.set(null);
   }
 }

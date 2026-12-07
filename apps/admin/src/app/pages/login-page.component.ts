@@ -122,7 +122,7 @@ export class LoginPageComponent {
       const { email: adminEmail, password } = this.loginModel();
       await this.auth.login(adminEmail.trim(), password);
       await this.scopes.loadScopes(true);
-      await this.router.navigate(['/orders']);
+      await this.router.navigate(['/dashboard']);
     } catch (err) {
       if (err instanceof HttpErrorResponse) {
         if (err.status === 429) {

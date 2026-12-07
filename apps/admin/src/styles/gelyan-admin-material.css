@@ -1,0 +1,230 @@
+/*
+ * Gelyan Admin — Angular Material v22 (MIT) theme, pure CSS (no Sass, no prebuilt theme).
+ *
+ * Material 3 components read the `--mat-sys-*` system variables (and their own `--mat-<component>-*`
+ * tokens) at runtime, so mapping them onto `gelyan-admin-theme.css` tokens is the whole theme.
+ * `gelyan-admin-theme.css` already maps the core colour roles, corners and font families; this file
+ * completes the system set (typescale, elevation, state layers, remaining roles) and holds the
+ * component overrides (README §7). Never introduce a colour that is not a theme token.
+ */
+html {
+  /* Remaining colour roles */
+  --mat-sys-primary-fixed: var(--color-info-surface);
+  --mat-sys-primary-fixed-dim: var(--color-info-border);
+  --mat-sys-on-primary-fixed: var(--color-info-ink);
+  --mat-sys-on-primary-fixed-variant: var(--color-info-ink);
+  --mat-sys-inverse-primary: var(--color-navy-900);
+  --mat-sys-secondary: var(--color-text-muted);
+  --mat-sys-on-secondary: var(--color-on-primary);
+  --mat-sys-secondary-fixed: var(--color-chiffon-500);
+  --mat-sys-secondary-fixed-dim: var(--color-todo-border);
+  --mat-sys-on-secondary-fixed: var(--color-navy-500);
+  --mat-sys-on-secondary-fixed-variant: var(--color-navy-500);
+  --mat-sys-tertiary: var(--color-link);
+  --mat-sys-on-tertiary: var(--color-on-primary);
+  --mat-sys-tertiary-container: var(--color-info-surface);
+  --mat-sys-on-tertiary-container: var(--color-info-ink);
+  --mat-sys-tertiary-fixed: var(--color-info-surface);
+  --mat-sys-tertiary-fixed-dim: var(--color-info-border);
+  --mat-sys-on-tertiary-fixed: var(--color-info-ink);
+  --mat-sys-on-tertiary-fixed-variant: var(--color-info-ink);
+  --mat-sys-error-container: var(--color-danger-surface);
+  --mat-sys-on-error-container: var(--color-danger-ink);
+  --mat-sys-background: var(--color-bg);
+  --mat-sys-on-background: var(--color-text);
+  --mat-sys-surface-bright: var(--color-surface);
+  --mat-sys-surface-dim: var(--color-surface-2);
+  --mat-sys-surface-tint: transparent;
+  --mat-sys-surface-variant: var(--color-surface-2);
+  --mat-sys-surface-container-lowest: var(--color-surface);
+  --mat-sys-scrim: var(--color-navy-100);
+  --mat-sys-shadow: var(--color-navy-100);
+  --mat-sys-neutral10: var(--color-text);
+  --mat-sys-neutral-variant20: var(--color-text);
+
+  /* Elevation: flat surfaces; only floating layers (menu, dialog, drawer) cast a shadow. */
+  --mat-sys-level0: none;
+  --mat-sys-level1: none;
+  --mat-sys-level2: var(--shadow-menu);
+  --mat-sys-level3: var(--shadow-menu);
+  --mat-sys-level4: var(--shadow-dialog);
+  --mat-sys-level5: var(--shadow-dialog);
+
+  /* Shape (8 px fields/buttons, 12 px cards/dialogs, full badges) */
+  --mat-sys-corner-none: 0;
+  --mat-sys-corner-extra-small-top: var(--radius-sm) var(--radius-sm) 0 0;
+  --mat-sys-corner-large-top: var(--radius-lg) var(--radius-lg) 0 0;
+  --mat-sys-corner-large-start: var(--radius-lg) 0 0 var(--radius-lg);
+  --mat-sys-corner-large-end: 0 var(--radius-lg) var(--radius-lg) 0;
+  --mat-sys-corner-extra-large-top: var(--radius-lg) var(--radius-lg) 0 0;
+
+  /* State layers */
+  --mat-sys-hover-state-layer-opacity: 0.08;
+  --mat-sys-focus-state-layer-opacity: 0.12;
+  --mat-sys-pressed-state-layer-opacity: 0.12;
+  --mat-sys-dragged-state-layer-opacity: 0.16;
+
+  /* Typescale (README §3): 12/16 meta, 13/18 labels, 14/20 body, 16/24 titles, 24/32 page title. */
+  --mat-sys-body-large: 400 0.875rem / 1.25rem var(--font-sans);
+  --mat-sys-body-large-line-height: 1.25rem;
+  --mat-sys-body-large-size: 0.875rem;
+  --mat-sys-body-large-tracking: 0;
+  --mat-sys-body-large-weight: 400;
+  --mat-sys-body-medium: 400 0.875rem / 1.25rem var(--font-sans);
+  --mat-sys-body-medium-line-height: 1.25rem;
+  --mat-sys-body-medium-size: 0.875rem;
+  --mat-sys-body-medium-tracking: 0;
+  --mat-sys-body-medium-weight: 400;
+  --mat-sys-body-small: 400 0.75rem / 1rem var(--font-sans);
+  --mat-sys-body-small-line-height: 1rem;
+  --mat-sys-body-small-size: 0.75rem;
+  --mat-sys-body-small-tracking: 0;
+  --mat-sys-body-small-weight: 400;
+  --mat-sys-label-large: 500 0.875rem / 1.25rem var(--font-sans);
+  --mat-sys-label-large-line-height: 1.25rem;
+  --mat-sys-label-large-size: 0.875rem;
+  --mat-sys-label-large-tracking: 0;
+  --mat-sys-label-large-weight: 500;
+  --mat-sys-label-large-weight-prominent: 600;
+  --mat-sys-label-medium: 500 0.8125rem / 1.125rem var(--font-sans);
+  --mat-sys-label-medium-line-height: 1.125rem;
+  --mat-sys-label-medium-size: 0.8125rem;
+  --mat-sys-label-medium-tracking: 0;
+  --mat-sys-label-medium-weight: 500;
+  --mat-sys-label-medium-weight-prominent: 600;
+  --mat-sys-label-small: 500 0.75rem / 1rem var(--font-sans);
+  --mat-sys-label-small-line-height: 1rem;
+  --mat-sys-label-small-size: 0.75rem;
+  --mat-sys-label-small-tracking: 0;
+  --mat-sys-label-small-weight: 500;
+  --mat-sys-label-small-weight-prominent: 600;
+  --mat-sys-title-large: 600 1rem / 1.5rem var(--font-sans);
+  --mat-sys-title-large-line-height: 1.5rem;
+  --mat-sys-title-large-size: 1rem;
+  --mat-sys-title-large-tracking: 0;
+  --mat-sys-title-large-weight: 600;
+  --mat-sys-title-medium: 600 1rem / 1.5rem var(--font-sans);
+  --mat-sys-title-medium-line-height: 1.5rem;
+  --mat-sys-title-medium-size: 1rem;
+  --mat-sys-title-medium-tracking: 0;
+  --mat-sys-title-medium-weight: 600;
+  --mat-sys-title-small: 600 0.875rem / 1.25rem var(--font-sans);
+  --mat-sys-title-small-line-height: 1.25rem;
+  --mat-sys-title-small-size: 0.875rem;
+  --mat-sys-title-small-tracking: 0;
+  --mat-sys-title-small-weight: 600;
+  --mat-sys-headline-large: 600 1.75rem / 2.25rem var(--font-sans);
+  --mat-sys-headline-large-line-height: 2.25rem;
+  --mat-sys-headline-large-size: 1.75rem;
+  --mat-sys-headline-large-tracking: -0.015em;
+  --mat-sys-headline-large-weight: 600;
+  --mat-sys-headline-medium: 600 1.5rem / 2rem var(--font-sans);
+  --mat-sys-headline-medium-line-height: 2rem;
+  --mat-sys-headline-medium-size: 1.5rem;
+  --mat-sys-headline-medium-tracking: -0.015em;
+  --mat-sys-headline-medium-weight: 600;
+  --mat-sys-headline-small: 600 1.25rem / 1.75rem var(--font-sans);
+  --mat-sys-headline-small-line-height: 1.75rem;
+  --mat-sys-headline-small-size: 1.25rem;
+  --mat-sys-headline-small-tracking: -0.015em;
+  --mat-sys-headline-small-weight: 600;
+  --mat-sys-display-large: 600 1.75rem / 2.25rem var(--font-sans);
+  --mat-sys-display-large-line-height: 2.25rem;
+  --mat-sys-display-large-size: 1.75rem;
+  --mat-sys-display-large-tracking: -0.015em;
+  --mat-sys-display-large-weight: 600;
+  --mat-sys-display-medium: 600 1.75rem / 2.25rem var(--font-sans);
+  --mat-sys-display-medium-line-height: 2.25rem;
+  --mat-sys-display-medium-size: 1.75rem;
+  --mat-sys-display-medium-tracking: -0.015em;
+  --mat-sys-display-medium-weight: 600;
+  --mat-sys-display-small: 600 1.5rem / 2rem var(--font-sans);
+  --mat-sys-display-small-line-height: 2rem;
+  --mat-sys-display-small-size: 1.5rem;
+  --mat-sys-display-small-tracking: -0.015em;
+  --mat-sys-display-small-weight: 600;
+
+  /* ------------------------- Component tokens ------------------------- */
+  /* Buttons (README §7): filled = primary navy, outlined = control border, 8 px corners, 36 px. */
+  --mat-button-filled-container-shape: var(--radius-md);
+  --mat-button-outlined-container-shape: var(--radius-md);
+  --mat-button-text-container-shape: var(--radius-md);
+  --mat-button-protected-container-shape: var(--radius-md);
+  --mat-button-filled-container-height: 36px;
+  --mat-button-outlined-container-height: 36px;
+  --mat-button-text-container-height: 36px;
+  --mat-button-outlined-outline-color: var(--color-control);
+  --mat-button-outlined-label-text-color: var(--color-text);
+  --mat-button-text-label-text-color: var(--color-link);
+  --mat-button-filled-label-text-weight: 500;
+  --mat-button-outlined-label-text-weight: 500;
+  --mat-button-text-label-text-weight: 500;
+
+  /* Fields: outline appearance, control border (non-text 3:1), link-coloured focus. */
+  --mat-form-field-outlined-outline-color: var(--color-control);
+  --mat-form-field-outlined-hover-outline-color: var(--color-text);
+  --mat-form-field-outlined-focus-outline-color: var(--color-focus);
+  --mat-form-field-outlined-container-shape: var(--radius-md);
+  --mat-form-field-container-height: 40px;
+  --mat-form-field-container-vertical-padding: 8px;
+  --mat-form-field-outlined-input-text-color: var(--color-text);
+  --mat-form-field-outlined-label-text-color: var(--color-text-muted);
+  --mat-select-panel-background-color: var(--color-surface);
+  --mat-select-container-elevation-shadow: var(--shadow-menu);
+  --mat-option-selected-state-label-text-color: var(--color-navy-500);
+  --mat-option-selected-state-layer-color: var(--color-chiffon-500);
+  --mat-option-label-text-color: var(--color-text);
+
+  /* Menus, dialogs, sidenav, snackbar */
+  --mat-menu-container-color: var(--color-surface);
+  --mat-menu-container-shape: var(--radius-md);
+  --mat-menu-container-elevation-shadow: var(--shadow-menu);
+  --mat-dialog-container-color: var(--color-surface);
+  --mat-dialog-container-shape: var(--radius-lg);
+  --mat-dialog-container-elevation-shadow: var(--shadow-dialog);
+  --mat-dialog-subhead-color: var(--color-text);
+  --mat-dialog-supporting-text-color: var(--color-text);
+  --mat-sidenav-container-background-color: var(--color-bg);
+  --mat-sidenav-content-background-color: var(--color-bg);
+  --mat-sidenav-container-shape: 0;
+  --mat-sidenav-container-width: var(--sidebar-width);
+  --mat-sidenav-container-elevation-shadow: var(--shadow-drawer);
+  --mat-sidenav-scrim-color: rgb(5 24 42 / 0.4);
+  --mat-snack-bar-container-color: var(--color-navy-500);
+  --mat-snack-bar-supporting-text-color: var(--color-text-inverse);
+  --mat-snack-bar-button-color: var(--color-accent);
+  --mat-snack-bar-container-shape: var(--radius-md);
+  --mat-card-outlined-container-shape: var(--radius-lg);
+  --mat-card-outlined-outline-color: var(--color-line);
+  --mat-card-outlined-container-color: var(--color-surface);
+  --mat-divider-color: var(--color-line);
+}
+
+/* The navigation rail is a navy surface: its own text roles (README §3, white 11.45:1). */
+.mat-drawer.admin-sidebar {
+  background: var(--color-sidebar);
+  color: var(--color-text-inverse);
+  border-inline-end: 0;
+}
+
+/* Danger buttons: filled with the danger role (README §7 `.g-btn--danger`). */
+.mat-mdc-unelevated-button.admin-btn--danger:not(:disabled) {
+  --mat-button-filled-container-color: var(--color-danger);
+  --mat-button-filled-label-text-color: #ffffff;
+}
+
+/* Accent button (save bar): gold with navy ink 10.75:1. */
+.mat-mdc-unelevated-button.admin-btn--accent:not(:disabled) {
+  --mat-button-filled-container-color: var(--color-accent);
+  --mat-button-filled-label-text-color: var(--color-on-accent);
+}
+
+/* Touch targets: 44 px below 1024 px (README §2.8). */
+@media (max-width: 63.999rem) {
+  html {
+    --mat-button-filled-container-height: 44px;
+    --mat-button-outlined-container-height: 44px;
+    --mat-button-text-container-height: 44px;
+    --target-min: 2.75rem;
+  }
+}
