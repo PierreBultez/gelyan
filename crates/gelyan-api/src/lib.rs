@@ -60,6 +60,7 @@ pub struct AppState {
     pub cookie_secure: bool,
     pub session_ttl_hours: i64,
     pub worker_heartbeat: WorkerHeartbeat,
+    pub(crate) csv_exports: Arc<tokio::sync::Semaphore>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -131,7 +132,8 @@ impl AppState {
             )),
             cookie_secure: cfg.cookie_secure,
             session_ttl_hours: cfg.session_ttl_hours,
-            worker_heartbeat: WorkerHeartbeat::new(),
+            worker_heartbeat: WorkerHeartbeat::configured(false, Duration::ZERO),
+            csv_exports: Arc::new(tokio::sync::Semaphore::new(2)),
         }
     }
 
@@ -412,6 +414,7 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
                 .delete(admin_catalog::delete_product_media_handler),
         )
         .route_layer(middleware::from_fn(security::require_admin_csrf_header))
+        .route_layer(middleware::from_fn(security::disable_admin_cache))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             security::rate_limit_api,

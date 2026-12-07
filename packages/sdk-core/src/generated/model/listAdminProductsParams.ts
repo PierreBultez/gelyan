@@ -9,28 +9,17 @@ import type { AdminProductStockStateDto } from './adminProductStockStateDto';
 import type { AdminProductViewDto } from './adminProductViewDto';
 
 export type ListAdminProductsParams = {
-  /** @nullable */
-  q?: string | null;
-  /** @nullable */
-  status?: string | null;
-  /** @nullable */
-  category_id?: string | null;
+  q?: string;
+  status?: string;
+  category_id?: string;
   /** Stock availability filter (`in`, `low`, `out`). */
-  stock_state?: AdminProductStockStateDto | null;
-  /**
-   * Filter products that currently have an active promotion (`true` or `false`).
-   * @nullable
-   */
-  on_sale?: boolean | null;
-  /**
-   * Filter products that have at least one completeness issue (`true` or `false`).
-   * @nullable
-   */
-  needs_completion?: boolean | null;
+  stock_state?: AdminProductStockStateDto;
+  /** Filter products that currently have an active promotion (`true` or `false`). */
+  on_sale?: boolean;
+  /** Filter products that have at least one completeness issue (`true` or `false`). */
+  needs_completion?: boolean;
   /** Named view tab (`all`, `active`, `draft`, `archived`, `needs_completion`). */
-  view?: AdminProductViewDto | null;
-  /** @nullable */
-  limit?: number | null;
-  /** @nullable */
-  offset?: number | null;
+  view?: AdminProductViewDto;
+  limit?: number;
+  offset?: number;
 };

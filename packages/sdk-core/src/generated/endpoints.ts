@@ -1399,10 +1399,15 @@ export type getAdminConfigSchemaResponse401 = {
   status: 401
 }
 
+export type getAdminConfigSchemaResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type getAdminConfigSchemaResponseSuccess = (getAdminConfigSchemaResponse200) & {
   headers: Headers;
 };
-export type getAdminConfigSchemaResponseError = (getAdminConfigSchemaResponse401) & {
+export type getAdminConfigSchemaResponseError = (getAdminConfigSchemaResponse401 | getAdminConfigSchemaResponse429) & {
   headers: Headers;
 };
 
@@ -1417,7 +1422,7 @@ export const getGetAdminConfigSchemaUrl = () => {
 }
 
 /**
- * @summary Return all registered declarative `ConfigSectionSchema` definitions across Rust modules.
+ * @summary Return all registered declarative `ConfigSectionSchemaWithMetadata` definitions across Rust modules.
  */
 export const getAdminConfigSchema = async ( options?: RequestInit): Promise<getAdminConfigSchemaResponse> => {
 
@@ -1582,10 +1587,15 @@ export type getAdminDashboardResponse401 = {
   status: 401
 }
 
+export type getAdminDashboardResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type getAdminDashboardResponseSuccess = (getAdminDashboardResponse200) & {
   headers: Headers;
 };
-export type getAdminDashboardResponseError = (getAdminDashboardResponse401) & {
+export type getAdminDashboardResponseError = (getAdminDashboardResponse401 | getAdminDashboardResponse429) & {
   headers: Headers;
 };
 
@@ -1694,6 +1704,11 @@ export type listAdminOrdersResponse200 = {
   status: 200
 }
 
+export type listAdminOrdersResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type listAdminOrdersResponse401 = {
   data: ProblemDetails
   status: 401
@@ -1704,10 +1719,15 @@ export type listAdminOrdersResponse422 = {
   status: 422
 }
 
+export type listAdminOrdersResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type listAdminOrdersResponseSuccess = (listAdminOrdersResponse200) & {
   headers: Headers;
 };
-export type listAdminOrdersResponseError = (listAdminOrdersResponse401 | listAdminOrdersResponse422) & {
+export type listAdminOrdersResponseError = (listAdminOrdersResponse400 | listAdminOrdersResponse401 | listAdminOrdersResponse422 | listAdminOrdersResponse429) & {
   headers: Headers;
 };
 
@@ -1752,8 +1772,13 @@ export const listAdminOrders = async (params?: ListAdminOrdersParams, options?: 
 
 
 export type exportAdminOrdersCsvResponse200 = {
-  data: string
+  data: Blob
   status: 200
+}
+
+export type exportAdminOrdersCsvResponse400 = {
+  data: ProblemDetails
+  status: 400
 }
 
 export type exportAdminOrdersCsvResponse401 = {
@@ -1766,14 +1791,22 @@ export type exportAdminOrdersCsvResponse422 = {
   status: 422
 }
 
+export type exportAdminOrdersCsvResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type exportAdminOrdersCsvResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
 export type exportAdminOrdersCsvResponseSuccess = (exportAdminOrdersCsvResponse200) & {
   headers: Headers;
 };
-export type exportAdminOrdersCsvResponseError = (exportAdminOrdersCsvResponse401 | exportAdminOrdersCsvResponse422) & {
+export type exportAdminOrdersCsvResponseError = (exportAdminOrdersCsvResponse400 | exportAdminOrdersCsvResponse401 | exportAdminOrdersCsvResponse422 | exportAdminOrdersCsvResponse429 | exportAdminOrdersCsvResponse503) & {
   headers: Headers;
 };
-
-export type exportAdminOrdersCsvResponse = (exportAdminOrdersCsvResponseSuccess | exportAdminOrdersCsvResponseError)
 
 export const getExportAdminOrdersCsvUrl = (params?: ExportAdminOrdersCsvParams,) => {
   const normalizedParams = new URLSearchParams();
@@ -1793,7 +1826,7 @@ export const getExportAdminOrdersCsvUrl = (params?: ExportAdminOrdersCsvParams,)
 /**
  * @summary Stream matching orders as a UTF-8 BOM `;`-delimited CSV protected against formula injection.
  */
-export const exportAdminOrdersCsv = async (params?: ExportAdminOrdersCsvParams, options?: RequestInit): Promise<exportAdminOrdersCsvResponse> => {
+export const exportAdminOrdersCsv = async (params?: ExportAdminOrdersCsvParams, options?: RequestInit): Promise<exportAdminOrdersCsvResponseSuccess> => {
 
   const res = await fetch(getExportAdminOrdersCsvUrl(params),
   {
@@ -1804,11 +1837,21 @@ export const exportAdminOrdersCsv = async (params?: ExportAdminOrdersCsvParams, 
   }
 )
 
-  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
-  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+  if (!res.ok) {
+    const errorBody = [204, 205, 304].includes(res.status) ? null : await res.text();
 
-  const data: exportAdminOrdersCsvResponse['data'] = body ? (contentType.includes('json') ? JSON.parse(body) : body) : body !== null && contentType && !contentType.includes('json') ? body : {}
-  return { data, status: res.status, headers: res.headers } as exportAdminOrdersCsvResponse
+    const err: globalThis.Error & {info?: exportAdminOrdersCsvResponseError['data'], status?: number} = new globalThis.Error();
+    err.status = res.status;
+    try {
+      err.info = errorBody ? JSON.parse(errorBody) : {};
+    } catch (cause) {
+      Object.defineProperty(err, 'cause', { value: cause, configurable: true, writable: true });
+    }
+    throw err;
+  }
+  const body = [204, 205, 304].includes(res.status) ? null : await res.blob();
+  const data: exportAdminOrdersCsvResponseSuccess['data'] = body as exportAdminOrdersCsvResponseSuccess['data']
+  return { data, status: res.status, headers: res.headers } as exportAdminOrdersCsvResponseSuccess
 }
 
 
@@ -1816,6 +1859,11 @@ export const exportAdminOrdersCsv = async (params?: ExportAdminOrdersCsvParams, 
 export type getAdminOrderViewCountsResponse200 = {
   data: AdminOrderViewCountsDto
   status: 200
+}
+
+export type getAdminOrderViewCountsResponse400 = {
+  data: ProblemDetails
+  status: 400
 }
 
 export type getAdminOrderViewCountsResponse401 = {
@@ -1828,10 +1876,15 @@ export type getAdminOrderViewCountsResponse422 = {
   status: 422
 }
 
+export type getAdminOrderViewCountsResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type getAdminOrderViewCountsResponseSuccess = (getAdminOrderViewCountsResponse200) & {
   headers: Headers;
 };
-export type getAdminOrderViewCountsResponseError = (getAdminOrderViewCountsResponse401 | getAdminOrderViewCountsResponse422) & {
+export type getAdminOrderViewCountsResponseError = (getAdminOrderViewCountsResponse400 | getAdminOrderViewCountsResponse401 | getAdminOrderViewCountsResponse422 | getAdminOrderViewCountsResponse429) & {
   headers: Headers;
 };
 
@@ -1881,6 +1934,11 @@ export type getAdminOrderResponse200 = {
   status: 200
 }
 
+export type getAdminOrderResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type getAdminOrderResponse401 = {
   data: ProblemDetails
   status: 401
@@ -1891,10 +1949,15 @@ export type getAdminOrderResponse404 = {
   status: 404
 }
 
+export type getAdminOrderResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type getAdminOrderResponseSuccess = (getAdminOrderResponse200) & {
   headers: Headers;
 };
-export type getAdminOrderResponseError = (getAdminOrderResponse401 | getAdminOrderResponse404) & {
+export type getAdminOrderResponseError = (getAdminOrderResponse400 | getAdminOrderResponse401 | getAdminOrderResponse404 | getAdminOrderResponse429) & {
   headers: Headers;
 };
 
@@ -2474,15 +2537,25 @@ export type listAdminProductsResponse200 = {
   status: 200
 }
 
+export type listAdminProductsResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type listAdminProductsResponse401 = {
   data: ProblemDetails
   status: 401
 }
 
+export type listAdminProductsResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type listAdminProductsResponseSuccess = (listAdminProductsResponse200) & {
   headers: Headers;
 };
-export type listAdminProductsResponseError = (listAdminProductsResponse401) & {
+export type listAdminProductsResponseError = (listAdminProductsResponse400 | listAdminProductsResponse401 | listAdminProductsResponse429) & {
   headers: Headers;
 };
 
@@ -2592,15 +2665,25 @@ export type getAdminProductViewCountsResponse200 = {
   status: 200
 }
 
+export type getAdminProductViewCountsResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type getAdminProductViewCountsResponse401 = {
   data: ProblemDetails
   status: 401
 }
 
+export type getAdminProductViewCountsResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type getAdminProductViewCountsResponseSuccess = (getAdminProductViewCountsResponse200) & {
   headers: Headers;
 };
-export type getAdminProductViewCountsResponseError = (getAdminProductViewCountsResponse401) & {
+export type getAdminProductViewCountsResponseError = (getAdminProductViewCountsResponse400 | getAdminProductViewCountsResponse401 | getAdminProductViewCountsResponse429) & {
   headers: Headers;
 };
 
@@ -2650,6 +2733,11 @@ export type getAdminProductResponse200 = {
   status: 200
 }
 
+export type getAdminProductResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type getAdminProductResponse401 = {
   data: ProblemDetails
   status: 401
@@ -2660,10 +2748,15 @@ export type getAdminProductResponse404 = {
   status: 404
 }
 
+export type getAdminProductResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type getAdminProductResponseSuccess = (getAdminProductResponse200) & {
   headers: Headers;
 };
-export type getAdminProductResponseError = (getAdminProductResponse401 | getAdminProductResponse404) & {
+export type getAdminProductResponseError = (getAdminProductResponse400 | getAdminProductResponse401 | getAdminProductResponse404 | getAdminProductResponse429) & {
   headers: Headers;
 };
 
@@ -3397,10 +3490,15 @@ export type listAdminScopesResponse401 = {
   status: 401
 }
 
+export type listAdminScopesResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type listAdminScopesResponseSuccess = (listAdminScopesResponse200) & {
   headers: Headers;
 };
-export type listAdminScopesResponseError = (listAdminScopesResponse401) & {
+export type listAdminScopesResponseError = (listAdminScopesResponse401 | listAdminScopesResponse429) & {
   headers: Headers;
 };
 
@@ -3813,6 +3911,11 @@ export type scheduleAdminTaxRateChangeResponse201 = {
   status: 201
 }
 
+export type scheduleAdminTaxRateChangeResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type scheduleAdminTaxRateChangeResponse401 = {
   data: ProblemDetails
   status: 401
@@ -3833,15 +3936,25 @@ export type scheduleAdminTaxRateChangeResponse409 = {
   status: 409
 }
 
+export type scheduleAdminTaxRateChangeResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
 export type scheduleAdminTaxRateChangeResponse422 = {
   data: ProblemDetails
   status: 422
 }
 
+export type scheduleAdminTaxRateChangeResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type scheduleAdminTaxRateChangeResponseSuccess = (scheduleAdminTaxRateChangeResponse201) & {
   headers: Headers;
 };
-export type scheduleAdminTaxRateChangeResponseError = (scheduleAdminTaxRateChangeResponse401 | scheduleAdminTaxRateChangeResponse403 | scheduleAdminTaxRateChangeResponse404 | scheduleAdminTaxRateChangeResponse409 | scheduleAdminTaxRateChangeResponse422) & {
+export type scheduleAdminTaxRateChangeResponseError = (scheduleAdminTaxRateChangeResponse400 | scheduleAdminTaxRateChangeResponse401 | scheduleAdminTaxRateChangeResponse403 | scheduleAdminTaxRateChangeResponse404 | scheduleAdminTaxRateChangeResponse409 | scheduleAdminTaxRateChangeResponse415 | scheduleAdminTaxRateChangeResponse422 | scheduleAdminTaxRateChangeResponse429) & {
   headers: Headers;
 };
 

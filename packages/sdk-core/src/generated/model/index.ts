@@ -26,6 +26,7 @@ export * from './adminCategoryTreeResponseDto';
 export * from './adminConfigSchemaResponseDto';
 export * from './adminConfigValuesResponseDto';
 export * from './adminDashboardActivity7dDto';
+export * from './adminDashboardCurrencyActivityDto';
 export * from './adminDashboardDto';
 export * from './adminDashboardIncompleteProductDto';
 export * from './adminDashboardLowStockItemDto';

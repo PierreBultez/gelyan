@@ -14,16 +14,16 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gelyan_core::{
-    AdminOrderListFilter, CONFIG_WRITE_ROLES, ConfigValueUpdate, ConfirmBankTransferInput,
-    CreateTaxRuleInput, DashboardContext, PAYMENT_WRITE_ROLES, RecordLateWireRefundInput,
-    ScheduleTaxRateChangeInput, TaxRuleListFilter, TransitionOrderAxesInput, UpdateTaxRuleInput,
-    add_order_comment, authenticate_admin, can_write_config, can_write_payments, cancel_order,
-    complete_admin_payment_refund, confirm_bank_transfer, count_admin_order_views, create_tax_rule,
-    delete_tax_rule, fetch_admin_orders_export_batch, format_csv_row, get_admin_dashboard,
-    get_admin_order_detail, hold_order, list_admin_orders, list_admin_scopes, list_oss_status,
-    list_tax_rules, record_late_bank_transfer_refund, revoke_admin_session,
-    schedule_tax_rate_change, transition_order_axes, unhold_order, update_legal_entity_tax_regime,
-    update_tax_rule,
+    AdminOrderExport, AdminOrderListFilter, CONFIG_WRITE_ROLES, ConfigValueUpdate,
+    ConfirmBankTransferInput, CreateTaxRuleInput, DashboardContext, PAYMENT_WRITE_ROLES,
+    RecordLateWireRefundInput, ScheduleTaxRateChangeInput, TaxRuleListFilter,
+    TransitionOrderAxesInput, UpdateTaxRuleInput, add_order_comment, authenticate_admin,
+    can_write_config, can_write_payments, cancel_order, complete_admin_payment_refund,
+    confirm_bank_transfer, count_admin_order_views, create_tax_rule, delete_tax_rule,
+    format_csv_row, get_admin_dashboard, get_admin_order_detail, hold_order, list_admin_orders,
+    list_admin_scopes, list_oss_status, list_tax_rules, record_late_bank_transfer_refund,
+    revoke_admin_session, schedule_tax_rate_change, transition_order_axes, unhold_order,
+    update_legal_entity_tax_regime, update_tax_rule,
 };
 use gelyan_types::{
     FulfillmentStatus, GelyanError, OrderStatus, PaymentStatus, ProblemDetails, Scope, ScopeLevel,
@@ -32,7 +32,7 @@ use rust_decimal::Decimal;
 use serde::Deserialize;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use tokio_stream::wrappers::ReceiverStream;
+use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 use utoipa::IntoParams;
 use uuid::Uuid;
 
@@ -48,6 +48,7 @@ use crate::dto::{
     TransitionOrderAxesRequestDto, UpdateAdminConfigValuesRequestDto, UpdateAdminTaxRuleRequestDto,
     UpdateLegalEntityTaxRegimeRequestDto, format_rfc3339,
 };
+use crate::error::{AdminJson, AdminPath, AdminQuery};
 use crate::security::{
     AuthenticatedAdmin, OptionalPeerAddr, build_clear_session_cookie, build_session_set_cookie,
     client_ip_from_request,
@@ -184,7 +185,7 @@ pub async fn list_scopes(
     }))
 }
 
-/// Return all registered declarative `ConfigSectionSchema` definitions across Rust modules.
+/// Return all registered declarative `ConfigSectionSchemaWithMetadata` definitions across Rust modules.
 #[utoipa::path(
     get,
     path = "/api/admin/v1/config/schema",
@@ -200,7 +201,7 @@ pub async fn get_config_schema(
     _auth: AuthenticatedAdmin,
 ) -> Json<AdminConfigSchemaResponseDto> {
     Json(AdminConfigSchemaResponseDto {
-        sections: state.config_service.schemas().to_vec(),
+        sections: state.config_service.schemas_with_metadata().to_vec(),
     })
 }
 
@@ -390,7 +391,7 @@ pub async fn get_dashboard(
     let ctx = DashboardContext {
         demo_mode: state.demo_mode,
         search_engine: state.registry.search_engine(),
-        config_service: Some(state.config_service.as_ref()),
+        stripe_provider: state.registry.payment_provider("stripe"),
         worker_heartbeat: Some(&state.worker_heartbeat),
     };
     let dashboard = get_admin_dashboard(&state.db, &ctx)
@@ -405,15 +406,19 @@ pub async fn get_dashboard(
 // ============================================================================
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ListAdminOrdersQuery {
     pub order_status: Option<OrderStatus>,
     pub payment_status: Option<PaymentStatus>,
     pub fulfillment_status: Option<FulfillmentStatus>,
     /// Free-text search across order number prefix, customer email, last name, company, and SIREN (max 100 chars).
+    #[param(max_length = 100, example = "Atelier Nord")]
     pub q: Option<String>,
-    /// Inclusive lower bound on `created_at` (RFC 3339 UTC timestamp).
+    /// Inclusive RFC 3339 lower bound on `created_at`.
+    #[param(format = DateTime, example = "2026-12-01T00:00:00+01:00")]
     pub created_from: Option<String>,
-    /// Exclusive upper bound on `created_at` (RFC 3339 UTC timestamp, half-open).
+    /// Exclusive RFC 3339 upper bound, strictly after `created_from`.
+    #[param(format = DateTime, example = "2026-12-08T00:00:00+01:00")]
     pub created_to: Option<String>,
     /// Named Admin view tab (`all`, `needs_action`, `awaiting_payment`, `to_ship`, `on_hold`, `canceled`).
     pub view: Option<AdminOrderViewDto>,
@@ -424,28 +429,36 @@ pub struct ListAdminOrdersQuery {
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct AdminOrderViewCountsQuery {
     pub order_status: Option<OrderStatus>,
     pub payment_status: Option<PaymentStatus>,
     pub fulfillment_status: Option<FulfillmentStatus>,
     /// Free-text search across order number prefix, customer email, last name, company, and SIREN (max 100 chars).
+    #[param(max_length = 100, example = "Atelier Nord")]
     pub q: Option<String>,
-    /// Inclusive lower bound on `created_at` (RFC 3339 UTC timestamp).
+    /// Inclusive RFC 3339 lower bound on `created_at`.
+    #[param(format = DateTime, example = "2026-12-01T00:00:00+01:00")]
     pub created_from: Option<String>,
-    /// Exclusive upper bound on `created_at` (RFC 3339 UTC timestamp, half-open).
+    /// Exclusive RFC 3339 upper bound, strictly after `created_from`.
+    #[param(format = DateTime, example = "2026-12-08T00:00:00+01:00")]
     pub created_to: Option<String>,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ExportAdminOrdersCsvQuery {
     pub order_status: Option<OrderStatus>,
     pub payment_status: Option<PaymentStatus>,
     pub fulfillment_status: Option<FulfillmentStatus>,
     /// Free-text search across order number prefix, customer email, last name, company, and SIREN (max 100 chars).
+    #[param(max_length = 100, example = "Atelier Nord")]
     pub q: Option<String>,
-    /// Inclusive lower bound on `created_at` (RFC 3339 UTC timestamp).
+    /// Inclusive RFC 3339 lower bound on `created_at`.
+    #[param(format = DateTime, example = "2026-12-01T00:00:00+01:00")]
     pub created_from: Option<String>,
-    /// Exclusive upper bound on `created_at` (RFC 3339 UTC timestamp, half-open).
+    /// Exclusive RFC 3339 upper bound, strictly after `created_from`.
+    #[param(format = DateTime, example = "2026-12-08T00:00:00+01:00")]
     pub created_to: Option<String>,
     /// Named Admin view tab (`all`, `needs_action`, `awaiting_payment`, `to_ship`, `on_hold`, `canceled`).
     pub view: Option<AdminOrderViewDto>,
@@ -466,34 +479,35 @@ fn parse_optional_rfc3339(
     }
 }
 
+const EXPORT_ID_LIMIT: usize = 200;
+
 fn parse_optional_uuid_csv(
     raw: Option<&str>,
-    field: &str,
     instance: &str,
 ) -> Result<Option<Vec<Uuid>>, ApiError> {
-    let Some(cleaned) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(None);
+    let Some(raw) = raw else { return Ok(None) };
+    let invalid = |message: &str| {
+        ApiError::from(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "invalid order selection".to_owned(),
+            fields: BTreeMap::from([("ids".to_owned(), vec![message.to_owned()])]),
+        })
+        .with_instance(instance)
     };
-    let mut ids = Vec::new();
-    for token in cleaned.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-        let id = Uuid::parse_str(token).map_err(|_| {
-            let mut fields = BTreeMap::new();
-            fields.insert(
-                field.to_owned(),
-                vec![format!("'{token}' is not a valid UUID")],
-            );
-            ApiError::from(GelyanError::Validation {
-                code: "validation_failed".to_owned(),
-                message: format!("invalid UUID in {field}"),
-                fields,
-            })
-            .with_instance(instance)
-        })?;
-        ids.push(id);
+    if raw.trim().is_empty() {
+        return Ok(Some(Vec::new()));
     }
-    if ids.is_empty() {
-        return Ok(None);
+    let tokens = raw.split(',').map(str::trim);
+    if tokens.clone().count() > EXPORT_ID_LIMIT {
+        return Err(invalid("select at most 200 order UUIDs"));
     }
+    let mut ids = tokens
+        .map(|token| {
+            Uuid::parse_str(token).map_err(|_| invalid("expected comma-separated order UUIDs"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    ids.sort_unstable();
+    ids.dedup();
     Ok(Some(ids))
 }
 
@@ -513,7 +527,7 @@ fn parse_optional_uuid_csv(
 pub async fn list_orders(
     State(state): State<AppState>,
     _auth: AuthenticatedAdmin,
-    Query(query): Query<ListAdminOrdersQuery>,
+    AdminQuery(query): AdminQuery<ListAdminOrdersQuery>,
 ) -> Result<Json<AdminOrderListResponseDto>, ApiError> {
     let instance = "/api/admin/v1/orders";
     let filter = AdminOrderListFilter {
@@ -530,6 +544,7 @@ pub async fn list_orders(
         view: query.view.map(Into::into),
         sort: query.sort.map(Into::into),
         ids: None,
+        exclude_drafts: false,
         limit: query.limit.unwrap_or(50),
         offset: query.offset.unwrap_or(0),
     };
@@ -561,7 +576,7 @@ pub async fn list_orders(
 pub async fn get_order_view_counts(
     State(state): State<AppState>,
     _auth: AuthenticatedAdmin,
-    Query(query): Query<AdminOrderViewCountsQuery>,
+    AdminQuery(query): AdminQuery<AdminOrderViewCountsQuery>,
 ) -> Result<Json<AdminOrderViewCountsDto>, ApiError> {
     let instance = "/api/admin/v1/orders/view-counts";
     let filter = AdminOrderListFilter {
@@ -593,17 +608,17 @@ pub async fn get_order_view_counts(
     tag = "admin",
     params(ExportAdminOrdersCsvQuery),
     responses(
-        (status = 200, description = "Streamed UTF-8 BOM CSV export of matching orders", content_type = "text/csv; charset=utf-8", body = String),
+        (status = 200, description = "Streamed UTF-8 BOM CSV export of matching orders", content_type = "text/csv", body = String),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Invalid filter parameters", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
 pub async fn export_orders_csv(
     State(state): State<AppState>,
-    _auth: AuthenticatedAdmin,
-    Query(query): Query<ExportAdminOrdersCsvQuery>,
+    auth: AuthenticatedAdmin,
+    AdminQuery(query): AdminQuery<ExportAdminOrdersCsvQuery>,
 ) -> Result<Response, ApiError> {
-    const EXPORT_BATCH_SIZE: i64 = 500;
+    const EXPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
     let instance = "/api/admin/v1/orders/export.csv";
 
     let filter = AdminOrderListFilter {
@@ -619,95 +634,92 @@ pub async fn export_orders_csv(
         created_to: parse_optional_rfc3339(query.created_to.as_deref(), "created_to", instance)?,
         view: query.view.map(Into::into),
         sort: query.sort.map(Into::into),
-        ids: parse_optional_uuid_csv(query.ids.as_deref(), "ids", instance)?,
-        limit: EXPORT_BATCH_SIZE,
-        offset: 0,
+        ids: parse_optional_uuid_csv(query.ids.as_deref(), instance)?,
+        ..AdminOrderListFilter::default()
     };
 
-    // Validate filters eagerly before sending HTTP 200 headers so invalid `q` or date ranges
-    // return a proper RFC 9457 422 Problem Details response instead of a truncated CSV stream.
-    let first_batch = fetch_admin_orders_export_batch(&state.db, &filter, EXPORT_BATCH_SIZE, 0)
+    let permit = state.csv_exports.clone().try_acquire_owned().map_err(|_| {
+        ApiError::from(GelyanError::TooManyRequests {
+            code: "export_busy".to_owned(),
+            message: "too many concurrent order exports".to_owned(),
+            retry_after_secs: Some(5),
+        })
+        .with_instance(instance)
+    })?;
+    let deadline = tokio::time::Instant::now() + EXPORT_TIMEOUT;
+    let export = tokio::time::timeout_at(deadline, AdminOrderExport::prepare(&state.db, &filter))
         .await
+        .map_err(|_| {
+            ApiError::from(GelyanError::ServiceUnavailable {
+                message: "order export preflight timed out".to_owned(),
+            })
+            .with_instance(instance)
+        })?
         .map_err(|err| ApiError::from(err).with_instance(instance))?;
+    tracing::info!(
+        target: "gelyan::audit",
+        admin_id = %auth.session.admin.id,
+        "admin started an order export"
+    );
 
-    let pool = state.db.clone();
-    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, std::io::Error>>(16);
-
+    let (tx, rx) = tokio::sync::mpsc::channel(16);
     tokio::spawn(async move {
-        let mut header_bytes = Vec::with_capacity(256);
-        header_bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
-        header_bytes.extend_from_slice(
-            format_csv_row(&[
-                "Numéro",
-                "Date",
-                "Client",
-                "E-mail",
-                "Société",
-                "SIREN",
-                "Statut commande",
-                "Statut paiement",
-                "Moyen de paiement",
-                "Statut expédition",
-                "Prochaine action",
-                "Total TTC",
-                "Encaissé",
-            ])
-            .as_bytes(),
-        );
-        if tx.send(Ok(header_bytes)).await.is_err() {
-            return;
-        }
-
-        let mut offset = 0_i64;
-        let mut batch = first_batch;
-        loop {
-            if batch.is_empty() {
-                break;
-            }
-            let batch_len = i64::try_from(batch.len()).unwrap_or(EXPORT_BATCH_SIZE);
-            let mut chunk = String::with_capacity(batch.len() * 160);
-            for order in &batch {
-                let customer = format!(
-                    "{} {}",
-                    order.customer_first_name.trim(),
-                    order.customer_last_name.trim()
-                );
-                let created_at = format_rfc3339(order.created_at);
-                chunk.push_str(&format_csv_row(&[
-                    &order.order_number,
-                    &created_at,
-                    customer.trim(),
-                    &order.customer_email,
-                    order.buyer_company_name.as_deref().unwrap_or(""),
-                    order.buyer_siren.as_deref().unwrap_or(""),
-                    order.order_status.as_str(),
-                    order.payment_status.as_str(),
-                    order.payment_method_title.as_deref().unwrap_or(""),
-                    order.fulfillment_status.as_str(),
-                    order.next_action.as_str(),
-                    &order.grand_total_display,
-                    &order.total_paid_display,
-                ]));
-            }
-            if tx.send(Ok(chunk.into_bytes())).await.is_err() {
-                return;
-            }
-            if batch_len < EXPORT_BATCH_SIZE {
-                break;
-            }
-            offset += batch_len;
-            match fetch_admin_orders_export_batch(&pool, &filter, EXPORT_BATCH_SIZE, offset).await {
-                Ok(next) => batch = next,
-                Err(err) => {
-                    tracing::error!(error = %err, "failed streaming orders CSV batch");
-                    let _ = tx.send(Err(std::io::Error::other(err.to_string()))).await;
-                    return;
-                }
-            }
-        }
+        let result = tokio::time::timeout_at(deadline, export.stream(&tx)).await;
+        drop(permit);
+        let err = match result {
+            Ok(Ok(())) => return,
+            Ok(Err(err)) => err,
+            Err(_) => GelyanError::ServiceUnavailable {
+                message: "order export exceeded its time budget".to_owned(),
+            },
+        };
+        tracing::warn!(error = %err, "order CSV stream interrupted");
+        let _ = tx.send(Err(err)).await;
     });
 
-    let body = Body::from_stream(ReceiverStream::new(rx));
+    let header = format!(
+        "\u{feff}{}",
+        format_csv_row(&[
+            "Numéro",
+            "Date",
+            "Client",
+            "E-mail",
+            "Société",
+            "SIREN",
+            "Statut commande",
+            "Statut paiement",
+            "Moyen de paiement",
+            "Statut expédition",
+            "Prochaine action",
+            "Total TTC",
+            "Encaissé",
+        ])
+    );
+    let rows = ReceiverStream::new(rx).map(|result| -> Result<String, std::io::Error> {
+        let order = result.map_err(|_| std::io::Error::other("order CSV stream interrupted"))?;
+        let customer = format!(
+            "{} {}",
+            order.customer_first_name.trim(),
+            order.customer_last_name.trim()
+        );
+        let created_at = format_rfc3339(order.created_at);
+        Ok(format_csv_row(&[
+            &order.order_number,
+            &created_at,
+            customer.trim(),
+            &order.customer_email,
+            order.buyer_company_name.as_deref().unwrap_or(""),
+            order.buyer_siren.as_deref().unwrap_or(""),
+            order.order_status.as_str(),
+            order.payment_status.as_str(),
+            order.payment_method_title.as_deref().unwrap_or(""),
+            order.fulfillment_status.as_str(),
+            order.next_action.as_str(),
+            &order.grand_total_display,
+            &order.total_paid_display,
+        ]))
+    });
+    let body = Body::from_stream(tokio_stream::once(Ok(header)).chain(rows));
     let response = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/csv; charset=utf-8")
@@ -744,7 +756,7 @@ pub async fn export_orders_csv(
 pub async fn get_order(
     State(state): State<AppState>,
     _auth: AuthenticatedAdmin,
-    Path(id): Path<Uuid>,
+    AdminPath(id): AdminPath<Uuid>,
 ) -> Result<Json<AdminOrderDetailDto>, ApiError> {
     let detail = get_admin_order_detail(&state.db, id)
         .await
@@ -1414,8 +1426,8 @@ pub async fn delete_tax_rule_handler(
 pub async fn post_schedule_tax_rate_change(
     State(state): State<AppState>,
     auth: AuthenticatedAdmin,
-    Path(id): Path<Uuid>,
-    Json(body): Json<ScheduleTaxRateChangeRequestDto>,
+    AdminPath(id): AdminPath<Uuid>,
+    AdminJson(body): AdminJson<ScheduleTaxRateChangeRequestDto>,
 ) -> Result<(StatusCode, Json<ScheduledTaxRateChangeResponseDto>), ApiError> {
     let instance = format!("/api/admin/v1/tax-rules/{id}/schedule-rate-change");
     require_config_write_role(&auth, &instance)?;

@@ -72,9 +72,6 @@ impl GelyanModule for StoreScopedSampleModule {
             label: "Sample Store Settings".to_owned(),
             description: None,
             scope_level: ScopeLevel::Store,
-            category: Default::default(),
-            order: 0,
-            i18n: std::collections::BTreeMap::new(),
             fields: vec![
                 ConfigFieldSchema {
                     path: "banner_text".to_owned(),
@@ -86,9 +83,6 @@ impl GelyanModule for StoreScopedSampleModule {
                     options: Vec::new(),
                     min: None,
                     max: None,
-                    advanced: false,
-                    unit: None,
-                    i18n: std::collections::BTreeMap::new(),
                 },
                 ConfigFieldSchema {
                     path: "api_secret".to_owned(),
@@ -100,9 +94,6 @@ impl GelyanModule for StoreScopedSampleModule {
                     options: Vec::new(),
                     min: None,
                     max: None,
-                    advanced: false,
-                    unit: None,
-                    i18n: std::collections::BTreeMap::new(),
                 },
             ],
         }]

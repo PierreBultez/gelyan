@@ -1,8 +1,8 @@
 use gelyan_types::{
-    Address, ConfigFieldSchema, ConfigFieldType, ConfigI18nText, ConfigSectionCategory,
-    ConfigSectionSchema, ConfigSelectOption, CurrencyCode, FulfillmentStatus, GelyanError, Money,
-    OrderNextAction, OrderPaymentStatus, OrderStatus, PaymentStatus, ProblemDetails, Scope,
-    ScopeLevel, VatCategoryCode,
+    Address, ConfigFieldSchemaWithMetadata, ConfigFieldType, ConfigI18nText, ConfigSectionCategory,
+    ConfigSectionSchemaWithMetadata, ConfigSelectOptionWithMetadata, CurrencyCode,
+    FulfillmentStatus, GelyanError, Money, OrderNextAction, OrderPaymentStatus, OrderStatus,
+    PaymentStatus, ProblemDetails, Scope, ScopeLevel, VatCategoryCode,
 };
 use utoipa::OpenApi;
 
@@ -33,34 +33,157 @@ use crate::catalog_dto::{
 use crate::dto::{
     AddCartItemRequestDto, AddOrderCommentRequestDto, AdminAuthResponseDto,
     AdminConfigSchemaResponseDto, AdminConfigValuesResponseDto, AdminDashboardActivity7dDto,
-    AdminDashboardDto, AdminDashboardIncompleteProductDto, AdminDashboardLowStockItemDto,
-    AdminDashboardSearchServiceDto, AdminDashboardServicesDto, AdminDashboardTodoItemDto,
-    AdminDashboardWorkerServiceDto, AdminLegalEntityTaxRegimeDto, AdminLoginRequestDto,
-    AdminOrderDetailDto, AdminOrderItemDto, AdminOrderListResponseDto, AdminOrderPaymentDto,
-    AdminOrderSortDto, AdminOrderStatusHistoryDto, AdminOrderSummaryDto, AdminOrderViewCountsDto,
-    AdminOrderViewDto, AdminOssLegalEntityStatusDto, AdminOssStatusResponseDto,
-    AdminPaymentRefundDto, AdminScopeChannelDto, AdminScopeStoreDto, AdminScopesResponseDto,
-    AdminTaxRuleDto, AdminTaxRulesResponseDto, AdminUserDto, BankTransferInstructionsDto,
-    CancelOrderRequestDto, CartDto, CartItemDto, CartResponseDto, CartShippingRatesResponseDto,
-    ConfigValueSourceDto, ConfigValueUpdateDto, ConfirmBankTransferRequestDto,
-    CreateAdminTaxRuleRequestDto, CreatePaymentAttemptRequestDto, HoldOrderRequestDto,
-    MarkPaymentRefundSucceededRequestDto, OssAlertLevelDto, PaymentAttemptResponseDto,
-    PlaceOrderRequestDto, PlaceOrderResponseDto, RecordLateWireRefundRequestDto,
-    ResolveRouteResponseDto, ResolvedConfigEntryDto, ScheduleTaxRateChangeRequestDto,
-    ScheduledTaxRateChangeResponseDto, SearchServiceStatusDto, SelectCartShippingRequestDto,
-    ShippingRateOptionDto, StorefrontBootstrapDto, StorefrontCountryDto,
-    StorefrontProductDetailDto, StorefrontProductSummaryDto, StorefrontTierPriceDto,
-    StripeServiceModeDto, TaxBreakdownEntryDto, TransitionOrderAxesRequestDto,
-    UpdateAdminConfigValuesRequestDto, UpdateAdminTaxRuleRequestDto,
+    AdminDashboardCurrencyActivityDto, AdminDashboardDto, AdminDashboardIncompleteProductDto,
+    AdminDashboardLowStockItemDto, AdminDashboardSearchServiceDto, AdminDashboardServicesDto,
+    AdminDashboardTodoItemDto, AdminDashboardWorkerServiceDto, AdminLegalEntityTaxRegimeDto,
+    AdminLoginRequestDto, AdminOrderDetailDto, AdminOrderItemDto, AdminOrderListResponseDto,
+    AdminOrderPaymentDto, AdminOrderSortDto, AdminOrderStatusHistoryDto, AdminOrderSummaryDto,
+    AdminOrderViewCountsDto, AdminOrderViewDto, AdminOssLegalEntityStatusDto,
+    AdminOssStatusResponseDto, AdminPaymentRefundDto, AdminScopeChannelDto, AdminScopeStoreDto,
+    AdminScopesResponseDto, AdminTaxRuleDto, AdminTaxRulesResponseDto, AdminUserDto,
+    BankTransferInstructionsDto, CancelOrderRequestDto, CartDto, CartItemDto, CartResponseDto,
+    CartShippingRatesResponseDto, ConfigValueSourceDto, ConfigValueUpdateDto,
+    ConfirmBankTransferRequestDto, CreateAdminTaxRuleRequestDto, CreatePaymentAttemptRequestDto,
+    HoldOrderRequestDto, MarkPaymentRefundSucceededRequestDto, OssAlertLevelDto,
+    PaymentAttemptResponseDto, PlaceOrderRequestDto, PlaceOrderResponseDto,
+    RecordLateWireRefundRequestDto, ResolveRouteResponseDto, ResolvedConfigEntryDto,
+    ScheduleTaxRateChangeRequestDto, ScheduledTaxRateChangeResponseDto, SearchServiceStatusDto,
+    SelectCartShippingRequestDto, ShippingRateOptionDto, StorefrontBootstrapDto,
+    StorefrontCountryDto, StorefrontProductDetailDto, StorefrontProductSummaryDto,
+    StorefrontTierPriceDto, StripeServiceModeDto, TaxBreakdownEntryDto,
+    TransitionOrderAxesRequestDto, UpdateAdminConfigValuesRequestDto, UpdateAdminTaxRuleRequestDto,
     UpdateCartDestinationRequestDto, UpdateCartItemRequestDto,
     UpdateLegalEntityTaxRegimeRequestDto, WorkerServiceStatusDto,
 };
 use crate::health::{self, HealthResponse};
 use crate::storefront;
 
+struct AdminHttpContract;
+
+impl utoipa::Modify for AdminHttpContract {
+    fn modify(&self, document: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::{
+            Content, Ref, RefOr,
+            header::HeaderBuilder,
+            path::{ParameterBuilder, ParameterIn},
+            response::ResponseBuilder,
+            schema::{KnownFormat, ObjectBuilder, SchemaFormat, Type},
+            security::{ApiKey, ApiKeyValue, SecurityRequirement, SecurityScheme},
+        };
+
+        document
+            .components
+            .get_or_insert_with(Default::default)
+            .add_security_scheme(
+                "adminSession",
+                SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new(
+                    crate::security::ADMIN_SESSION_COOKIE,
+                ))),
+            );
+
+        let problem = |description: &str| {
+            ResponseBuilder::new().description(description).content(
+                "application/problem+json",
+                Content::new(Some(Ref::from_schema_name("ProblemDetails"))),
+            )
+        };
+        let header = |description: &str, value_type: Type| {
+            HeaderBuilder::new()
+                .description(Some(description))
+                .schema(Some(ObjectBuilder::new().schema_type(value_type)))
+                .build()
+        };
+
+        for (path, item) in &mut document.paths.paths {
+            let operation = match path.as_str() {
+                "/api/admin/v1/dashboard"
+                | "/api/admin/v1/orders"
+                | "/api/admin/v1/orders/{id}"
+                | "/api/admin/v1/orders/view-counts"
+                | "/api/admin/v1/orders/export.csv"
+                | "/api/admin/v1/products"
+                | "/api/admin/v1/products/{id}"
+                | "/api/admin/v1/products/view-counts"
+                | "/api/admin/v1/scopes"
+                | "/api/admin/v1/config/schema" => item.get.as_mut(),
+                "/api/admin/v1/tax-rules/{id}/schedule-rate-change" => item.post.as_mut(),
+                _ => None,
+            };
+            let Some(operation) = operation else { continue };
+            operation.security = Some(vec![SecurityRequirement::new(
+                "adminSession",
+                [] as [&str; 0],
+            )]);
+            let responses = &mut operation.responses.responses;
+            responses.insert(
+                "429".to_owned(),
+                problem("Request rate or export concurrency limit exceeded")
+                    .header("Retry-After", header("Seconds until retry", Type::Integer))
+                    .build()
+                    .into(),
+            );
+            if !matches!(
+                path.as_str(),
+                "/api/admin/v1/dashboard" | "/api/admin/v1/scopes" | "/api/admin/v1/config/schema"
+            ) {
+                responses.insert(
+                    "400".to_owned(),
+                    problem("Malformed path, query, or JSON input")
+                        .build()
+                        .into(),
+                );
+            }
+            if path.ends_with("schedule-rate-change") {
+                operation.parameters.get_or_insert_with(Vec::new).push(
+                    ParameterBuilder::new()
+                        .name("X-Gelyan-Client")
+                        .parameter_in(ParameterIn::Header)
+                        .required(utoipa::openapi::Required::True)
+                        .schema(Some(ObjectBuilder::new().schema_type(Type::String)))
+                        .description(Some("Client identifier required for Admin mutations"))
+                        .build()
+                        .into(),
+                );
+                responses.insert(
+                    "415".to_owned(),
+                    problem("Expected application/json").build().into(),
+                );
+            }
+            if path.ends_with("export.csv") {
+                responses.insert(
+                    "503".to_owned(),
+                    problem("Order export timed out before streaming")
+                        .build()
+                        .into(),
+                );
+                if let Some(RefOr::T(response)) = responses.get_mut("200") {
+                    if let Some(RefOr::T(content)) = response.content.get_mut("text/csv") {
+                        content.schema = Some(
+                            ObjectBuilder::new()
+                                .schema_type(Type::String)
+                                .format(Some(SchemaFormat::KnownFormat(KnownFormat::Binary)))
+                                .into(),
+                        );
+                    }
+
+                    response.headers.insert(
+                        "Content-Disposition".to_owned(),
+                        header("Attachment filename", Type::String).into(),
+                    );
+                    response.headers.insert(
+                        "Cache-Control".to_owned(),
+                        header("no-store", Type::String).into(),
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Gelyan OpenAPI 3.1 specification generated at compile time via `utoipa` 6.
 #[derive(OpenApi)]
 #[openapi(
+    modifiers(&AdminHttpContract),
     info(
         title = "Gelyan API",
         description = "Gelyan open-source e-commerce engine REST API (Storefront, Search, Admin Auth, Multi-Scope Config, Hybrid Catalog, Categories, Omnibus Pricing, Media, and Orders).",
@@ -160,10 +283,10 @@ use crate::storefront;
             ScopeLevel,
             ConfigSectionCategory,
             ConfigI18nText,
-            ConfigSectionSchema,
-            ConfigFieldSchema,
+            ConfigSectionSchemaWithMetadata,
+            ConfigFieldSchemaWithMetadata,
             ConfigFieldType,
-            ConfigSelectOption,
+            ConfigSelectOptionWithMetadata,
             OmnibusReferenceDto,
             UnitPriceDisplayDto,
             ProductMediaDto,
@@ -233,6 +356,7 @@ use crate::storefront;
             AdminLegalEntityTaxRegimeDto,
             AdminDashboardTodoItemDto,
             AdminDashboardActivity7dDto,
+            AdminDashboardCurrencyActivityDto,
             AdminDashboardLowStockItemDto,
             AdminDashboardIncompleteProductDto,
             SearchServiceStatusDto,

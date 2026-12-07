@@ -18,8 +18,9 @@ use gelyan_core::{
 };
 use gelyan_ext::BankTransferInstructions;
 use gelyan_types::{
-    Address, ConfigFieldType, ConfigSectionSchema, CurrencyCode, FulfillmentStatus, Money,
-    OrderNextAction, OrderPaymentStatus, OrderStatus, PaymentStatus, ScopeLevel, VatCategoryCode,
+    Address, ConfigFieldType, ConfigSectionSchemaWithMetadata, CurrencyCode, FulfillmentStatus,
+    Money, OrderNextAction, OrderPaymentStatus, OrderStatus, PaymentStatus, ScopeLevel,
+    VatCategoryCode,
 };
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -990,6 +991,8 @@ pub struct AdminOrderItemDto {
     #[schema(example = "79,90\u{202F}€")]
     pub unit_price_incl_tax_display: String,
     pub tax_rate_percent: String,
+    #[schema(example = "5,5\u{202F}%")]
+    pub rate_display: String,
     pub row_discount_amount: Money,
     pub row_tax_amount: Money,
     pub row_total_excl_tax: Money,
@@ -1015,6 +1018,7 @@ impl From<AdminOrderItemView> for AdminOrderItemDto {
             unit_price_incl_tax: v.unit_price_incl_tax,
             unit_price_incl_tax_display: v.unit_price_incl_tax_display,
             tax_rate_percent: v.tax_rate_percent,
+            rate_display: v.rate_display,
             row_discount_amount: v.row_discount_amount,
             row_tax_amount: v.row_tax_amount,
             row_total_excl_tax: v.row_total_excl_tax,
@@ -1204,6 +1208,8 @@ pub struct AdminOrderDetailDto {
     pub total_paid: Money,
     #[schema(example = "79,90\u{202F}€")]
     pub total_paid_display: String,
+    #[schema(example = "79,90\u{202F}€")]
+    pub amount_due_display: String,
     pub total_refunded: Money,
     #[schema(example = "79,90\u{202F}€")]
     pub total_refunded_display: String,
@@ -1270,6 +1276,7 @@ impl From<AdminOrderDetail> for AdminOrderDetailDto {
             grand_total_display: v.grand_total_display,
             total_paid: v.total_paid,
             total_paid_display: v.total_paid_display,
+            amount_due_display: v.amount_due_display,
             total_refunded: v.total_refunded,
             total_refunded_display: v.total_refunded_display,
             has_payment_anomaly: v.has_payment_anomaly,
@@ -1458,7 +1465,7 @@ pub struct AdminScopesResponseDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AdminConfigSchemaResponseDto {
-    pub sections: Vec<ConfigSectionSchema>,
+    pub sections: Vec<ConfigSectionSchemaWithMetadata>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -1780,7 +1787,7 @@ pub struct ScheduleTaxRateChangeRequestDto {
     #[schema(example = "7.0000")]
     pub new_rate: String,
     /// Local calendar date (`YYYY-MM-DD`) in `Europe/Paris` when the new rate takes effect at `00:00:00`.
-    #[schema(example = "2027-01-01")]
+    #[schema(format = Date, example = "2028-01-01")]
     pub effective_from: String,
 }
 
@@ -1835,15 +1842,26 @@ impl From<AdminDashboardTodoItem> for AdminDashboardTodoItemDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct AdminDashboardActivity7dDto {
+pub struct AdminDashboardCurrencyActivityDto {
+    pub currency_code: CurrencyCode,
     #[schema(example = "1\u{202F}420,50\u{202F}€")]
     pub revenue_display: String,
-    #[schema(example = 14)]
-    pub orders_count: i64,
     #[schema(example = "101,46\u{202F}€")]
     pub average_basket_display: String,
-    #[schema(example = "2,1")]
+    pub orders_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminDashboardActivity7dDto {
+    /// Orders settled within the last 168 hours, net of recorded refunds.
+    pub by_currency: Vec<AdminDashboardCurrencyActivityDto>,
+    #[schema(example = 14)]
+    pub orders_count: i64,
+    #[schema(example = "2.1")]
     pub items_per_order: String,
+    #[schema(example = "2,1")]
+    pub items_per_order_display: String,
+    /// Currently outstanding, including orders created before the window.
     #[schema(example = 2)]
     pub pending_bank_transfers: i64,
     #[schema(example = 1)]
@@ -1853,10 +1871,19 @@ pub struct AdminDashboardActivity7dDto {
 impl From<AdminDashboardActivity7d> for AdminDashboardActivity7dDto {
     fn from(v: AdminDashboardActivity7d) -> Self {
         Self {
-            revenue_display: v.revenue_display,
+            by_currency: v
+                .by_currency
+                .into_iter()
+                .map(|row| AdminDashboardCurrencyActivityDto {
+                    currency_code: row.currency_code,
+                    revenue_display: row.revenue_display,
+                    average_basket_display: row.average_basket_display,
+                    orders_count: row.orders_count,
+                })
+                .collect(),
             orders_count: v.orders_count,
-            average_basket_display: v.average_basket_display,
             items_per_order: v.items_per_order,
+            items_per_order_display: v.items_per_order_display,
             pending_bank_transfers: v.pending_bank_transfers,
             open_stripe_sessions: v.open_stripe_sessions,
         }
@@ -1953,6 +1980,8 @@ impl From<AdminDashboardSearchService> for AdminDashboardSearchServiceDto {
 pub enum WorkerServiceStatusDto {
     Ok,
     Stalled,
+    Starting,
+    Disabled,
 }
 
 impl From<WorkerServiceStatus> for WorkerServiceStatusDto {
@@ -1960,6 +1989,8 @@ impl From<WorkerServiceStatus> for WorkerServiceStatusDto {
         match v {
             WorkerServiceStatus::Ok => Self::Ok,
             WorkerServiceStatus::Stalled => Self::Stalled,
+            WorkerServiceStatus::Starting => Self::Starting,
+            WorkerServiceStatus::Disabled => Self::Disabled,
         }
     }
 }
@@ -1987,6 +2018,8 @@ pub enum StripeServiceModeDto {
     Disabled,
     Test,
     Live,
+    Mixed,
+    Unavailable,
 }
 
 impl From<StripeServiceMode> for StripeServiceModeDto {
@@ -1995,6 +2028,8 @@ impl From<StripeServiceMode> for StripeServiceModeDto {
             StripeServiceMode::Disabled => Self::Disabled,
             StripeServiceMode::Test => Self::Test,
             StripeServiceMode::Live => Self::Live,
+            StripeServiceMode::Mixed => Self::Mixed,
+            StripeServiceMode::Unavailable => Self::Unavailable,
         }
     }
 }

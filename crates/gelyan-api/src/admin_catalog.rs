@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
+use crate::error::{AdminPath, AdminQuery};
 use axum::Json;
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::StatusCode;
@@ -928,6 +929,7 @@ pub async fn put_store_root_category(
 // ============================================================================
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ListAdminProductsQuery {
     pub q: Option<String>,
     pub status: Option<String>,
@@ -945,8 +947,11 @@ pub struct ListAdminProductsQuery {
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct AdminProductViewCountsQuery {
     pub q: Option<String>,
+    pub status: Option<String>,
+    pub needs_completion: Option<bool>,
     pub category_id: Option<Uuid>,
     pub stock_state: Option<AdminProductStockStateDto>,
     pub on_sale: Option<bool>,
@@ -968,7 +973,7 @@ pub struct AdminProductViewCountsQuery {
 pub async fn list_products(
     State(state): State<AppState>,
     _auth: AuthenticatedAdmin,
-    Query(query): Query<ListAdminProductsQuery>,
+    AdminQuery(query): AdminQuery<ListAdminProductsQuery>,
 ) -> Result<Json<AdminProductListResponseDto>, ApiError> {
     let filter = AdminProductListFilter {
         q: query.q,
@@ -1006,10 +1011,12 @@ pub async fn list_products(
 pub async fn get_product_view_counts(
     State(state): State<AppState>,
     _auth: AuthenticatedAdmin,
-    Query(query): Query<AdminProductViewCountsQuery>,
+    AdminQuery(query): AdminQuery<AdminProductViewCountsQuery>,
 ) -> Result<Json<AdminProductViewCountsDto>, ApiError> {
     let filter = AdminProductListFilter {
         q: query.q,
+        status: query.status,
+        needs_completion: query.needs_completion,
         category_id: query.category_id,
         stock_state: query.stock_state.map(Into::into),
         on_sale: query.on_sale,
@@ -1038,7 +1045,7 @@ pub async fn get_product_view_counts(
 pub async fn get_product(
     State(state): State<AppState>,
     _auth: AuthenticatedAdmin,
-    Path(id): Path<Uuid>,
+    AdminPath(id): AdminPath<Uuid>,
 ) -> Result<Json<AdminProductDetailDto>, ApiError> {
     let detail = get_admin_product(&state.db, id)
         .await

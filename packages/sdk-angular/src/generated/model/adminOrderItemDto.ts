@@ -18,6 +18,7 @@ export interface AdminOrderItemDto {
   qty_ordered: string;
   qty_refunded: string;
   qty_shipped: string;
+  rate_display: string;
   row_discount_amount: Money;
   row_tax_amount: Money;
   row_total_excl_tax: Money;

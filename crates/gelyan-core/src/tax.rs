@@ -8,10 +8,11 @@
 use std::collections::{BTreeMap, HashMap};
 
 use gelyan_types::{
-    ConfigFieldSchema, ConfigFieldType, ConfigI18nText, ConfigSectionCategory, ConfigSectionSchema,
-    ConfigSelectOption, CurrencyCode, DEFAULT_DISPLAY_LOCALE, GelyanError, Money, ScopeLevel,
-    VatCategoryCode, calendar_year_bounds_utc, calendar_year_in_timezone, floor_minor_units,
-    format_rate, format_rate_display_for_locale, parse_local_date_midnight_utc, round_currency,
+    ConfigFieldSchemaWithMetadata, ConfigFieldType, ConfigI18nText, ConfigSectionCategory,
+    ConfigSectionSchemaWithMetadata, ConfigSelectOptionWithMetadata, CurrencyCode,
+    DEFAULT_DISPLAY_LOCALE, GelyanError, Money, ScopeLevel, VatCategoryCode,
+    calendar_year_bounds_utc, calendar_year_in_timezone, floor_minor_units, format_rate,
+    format_rate_display_for_locale, parse_local_date_midnight_utc, round_currency,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -846,11 +847,16 @@ pub fn calculate_cart_totals(
 /// Scoped strictly to `ScopeLevel::Global` (`m16`) so OSS registration is consistent across every
 /// channel operated by the legal entity under EU VAT Directive Art. 59c.
 #[must_use]
-pub fn core_oss_config_section() -> ConfigSectionSchema {
+pub fn core_oss_config_section() -> gelyan_types::ConfigSectionSchema {
+    core_oss_config_section_with_metadata().into()
+}
+
+#[must_use]
+pub fn core_oss_config_section_with_metadata() -> ConfigSectionSchemaWithMetadata {
     let fr = |label: &str, desc: Option<&str>| {
         BTreeMap::from([("fr-FR".to_owned(), ConfigI18nText::new(label, desc))])
     };
-    ConfigSectionSchema {
+    ConfigSectionSchemaWithMetadata {
         module_id: CORE_MODULE_ID.to_owned(),
         section_id: "oss".to_owned(),
         label: "EU VAT One-Stop Shop (OSS)".to_owned(),
@@ -864,7 +870,7 @@ pub fn core_oss_config_section() -> ConfigSectionSchema {
             "Guichet unique TVA (OSS UE)",
             Some("Option volontaire au guichet unique, valable pour toutes vos boutiques."),
         ),
-        fields: vec![ConfigFieldSchema {
+        fields: vec![ConfigFieldSchemaWithMetadata {
             path: CONFIG_TAX_OSS_OPTED_IN.to_owned(),
             label: "Apply destination-country VAT from the first euro (voluntary OSS)".to_owned(),
             description: Some(
@@ -889,11 +895,16 @@ pub fn core_oss_config_section() -> ConfigSectionSchema {
 
 /// Declarative Channel configuration schema for EN 16931 cross-border pricing policy (`module_id = "core"`).
 #[must_use]
-pub fn core_tax_config_section() -> ConfigSectionSchema {
+pub fn core_tax_config_section() -> gelyan_types::ConfigSectionSchema {
+    core_tax_config_section_with_metadata().into()
+}
+
+#[must_use]
+pub fn core_tax_config_section_with_metadata() -> ConfigSectionSchemaWithMetadata {
     let fr = |label: &str, desc: Option<&str>| {
         BTreeMap::from([("fr-FR".to_owned(), ConfigI18nText::new(label, desc))])
     };
-    ConfigSectionSchema {
+    ConfigSectionSchemaWithMetadata {
         module_id: CORE_MODULE_ID.to_owned(),
         section_id: "tax".to_owned(),
         label: "EU Cross-Border Pricing Policy".to_owned(),
@@ -908,7 +919,7 @@ pub fn core_tax_config_section() -> ConfigSectionSchema {
             "Prix affichés aux clients des autres pays de l'UE",
             Some("Politique tarifaire intracommunautaire appliquée par canal."),
         ),
-        fields: vec![ConfigFieldSchema {
+        fields: vec![ConfigFieldSchemaWithMetadata {
             path: CONFIG_TAX_EU_CROSS_BORDER_POLICY.to_owned(),
             label: "EU cross-border pricing policy (TTC catalog)".to_owned(),
             description: Some(
@@ -919,7 +930,7 @@ pub fn core_tax_config_section() -> ConfigSectionSchema {
             required: true,
             default_value: Some(json!("fixed_gross")),
             options: vec![
-                ConfigSelectOption {
+                ConfigSelectOptionWithMetadata {
                     value: "fixed_gross".to_owned(),
                     label: "Same TTC price everywhere".to_owned(),
                     i18n: fr(
@@ -927,7 +938,7 @@ pub fn core_tax_config_section() -> ConfigSectionSchema {
                         Some("Vous absorbez l'écart de taux entre pays de l'UE."),
                     ),
                 },
-                ConfigSelectOption {
+                ConfigSelectOptionWithMetadata {
                     value: "fixed_net".to_owned(),
                     label: "Same HT price, destination-country VAT".to_owned(),
                     i18n: fr(
@@ -950,8 +961,19 @@ pub fn core_tax_config_section() -> ConfigSectionSchema {
 
 /// All built-in core configuration sections registered alongside module schemas.
 #[must_use]
-pub fn core_config_sections() -> Vec<ConfigSectionSchema> {
-    vec![core_oss_config_section(), core_tax_config_section()]
+pub fn core_config_sections() -> Vec<gelyan_types::ConfigSectionSchema> {
+    core_config_sections_with_metadata()
+        .into_iter()
+        .map(Into::into)
+        .collect()
+}
+
+#[must_use]
+pub fn core_config_sections_with_metadata() -> Vec<ConfigSectionSchemaWithMetadata> {
+    vec![
+        core_oss_config_section_with_metadata(),
+        core_tax_config_section_with_metadata(),
+    ]
 }
 
 /// Effective channel/store VAT settings resolved from `config_values`.
@@ -2096,7 +2118,8 @@ pub async fn schedule_tax_rate_change(
             }
         })?;
 
-    if input.new_rate < Decimal::ZERO || input.new_rate >= Decimal::from(100) {
+    let new_rate = round_currency(input.new_rate, 4);
+    if input.new_rate < Decimal::ZERO || new_rate >= Decimal::from(100) {
         return Err(GelyanError::Validation {
             code: "validation_failed".to_owned(),
             message: "tax rule validation failed".to_owned(),
@@ -2106,25 +2129,7 @@ pub async fn schedule_tax_rate_change(
             )]),
         });
     }
-    let new_rate = round_currency(input.new_rate, 4);
-
     let mut tx = pool.begin().await.map_err(tax_db_err)?;
-
-    let tx_now: OffsetDateTime = sqlx::query_scalar!(r#"SELECT now() AS "now!""#)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(tax_db_err)?;
-
-    if switch_at <= tx_now {
-        return Err(GelyanError::Validation {
-            code: "effective_from_in_past".to_owned(),
-            message: "effective_from must be a future date in Europe/Paris".to_owned(),
-            fields: BTreeMap::from([(
-                "effective_from".to_owned(),
-                vec!["must be strictly in the future (Europe/Paris midnight)".to_owned()],
-            )]),
-        });
-    }
 
     let current = sqlx::query!(
         r#"
@@ -2137,7 +2142,8 @@ pub async fn schedule_tax_rate_change(
             tr.priority,
             lower(tr.valid_period) AS "valid_from!",
             CASE WHEN upper_inf(tr.valid_period) THEN NULL ELSE upper(tr.valid_period) END AS "valid_to?",
-            ptc.name AS product_tax_class_name,
+            tr.name,
+            tr.rate,
             ptc.vat_category_code
         FROM tax_rules tr
         JOIN tax_classes ptc ON ptc.id = tr.product_tax_class_id
@@ -2152,6 +2158,22 @@ pub async fn schedule_tax_rate_change(
     .ok_or_else(|| GelyanError::NotFound {
         resource: format!("tax_rule {id}"),
     })?;
+
+    let tx_now: OffsetDateTime = sqlx::query_scalar!(r#"SELECT clock_timestamp() AS "now!""#)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(tax_db_err)?;
+
+    if switch_at <= tx_now {
+        return Err(GelyanError::Validation {
+            code: "effective_from_in_past".to_owned(),
+            message: "effective_from must be a future date in Europe/Paris".to_owned(),
+            fields: BTreeMap::from([(
+                "effective_from".to_owned(),
+                vec!["must be strictly in the future (Europe/Paris midnight)".to_owned()],
+            )]),
+        });
+    }
 
     let category = current.vat_category_code.as_deref().map(str::trim);
     if (new_rate > Decimal::ZERO && matches!(category, Some("E" | "Z")))
@@ -2183,14 +2205,20 @@ pub async fn schedule_tax_rate_change(
         });
     }
 
-    if let Some(existing_end) = current.valid_to
-        && switch_at >= existing_end
-    {
+    if current.valid_to.is_some() {
         return Err(GelyanError::Conflict {
             code: "tax_rule_overlap".to_owned(),
-            message:
-                "effective_from falls on or after an already-scheduled end date for this tax rule"
-                    .to_owned(),
+            message: "this tax rule already has a scheduled end date".to_owned(),
+        });
+    }
+    if new_rate == current.rate {
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "the successor must change the VAT rate".to_owned(),
+            fields: BTreeMap::from([(
+                "new_rate".to_owned(),
+                vec!["must differ from the current rate".to_owned()],
+            )]),
         });
     }
 
@@ -2210,12 +2238,6 @@ pub async fn schedule_tax_rate_change(
 
     // 2. Insert the successor rule `[switch_at, NULL)` in the same transaction;
     //    PostgreSQL 18 `WITHOUT OVERLAPS` rejects any overlap with a previously scheduled successor.
-    let rate_disp = format_rate_display_for_locale(new_rate, DEFAULT_DISPLAY_LOCALE);
-    let new_name = format!(
-        "{} {} ({rate_disp})",
-        current.country_code.trim(),
-        current.product_tax_class_name
-    );
     let new_id: Uuid = sqlx::query_scalar!(
         r#"
         INSERT INTO tax_rules (
@@ -2241,7 +2263,7 @@ pub async fn schedule_tax_rate_change(
         current.region_code.as_str(),
         current.postcode_pattern.as_str(),
         new_rate,
-        new_name,
+        current.name,
         current.priority,
         switch_at,
     )

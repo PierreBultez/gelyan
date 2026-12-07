@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT id\n        FROM order_payments\n        WHERE order_id = $1\n          AND provider_code = 'bank_transfer'\n          AND status = 'pending'\n          AND attempt_number = (SELECT MAX(last.attempt_number) FROM order_payments last WHERE last.order_id = $1)\n        FOR UPDATE\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "order_payments",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7d1dcbd15ee6b430e835657ad14c93be31c3da3ced755daf2d9c9ee8d3ca3276"
+}

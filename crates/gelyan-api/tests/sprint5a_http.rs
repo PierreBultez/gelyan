@@ -45,6 +45,17 @@ async fn login_cookie(app: &axum::Router, email: &str, password: &str) -> String
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn sprint5a_http_dashboard_orders_csv_products_tax_and_schema(pool: PgPool) {
+    let options = (*pool.connect_options()).clone();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE gelyan_app").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect_with(options)
+        .await
+        .expect("runtime role pool");
     let demo = install_demo_data(&pool).await.expect("install demo");
 
     create_admin_user(
@@ -151,6 +162,37 @@ async fn sprint5a_http_dashboard_orders_csv_products_tax_and_schema(pool: PgPool
         login_cookie(&app, "admin-s5@gelyan.local", "SuperSecretPassword!2026").await;
     let ops_cookie = login_cookie(&app, "ops-s5@gelyan.local", "OperatorPassword!2026").await;
 
+    for path in [
+        "/api/admin/v1/dashboard",
+        "/api/admin/v1/orders/view-counts",
+        "/api/admin/v1/orders/export.csv",
+        "/api/admin/v1/products/view-counts",
+    ] {
+        let response = app
+            .clone()
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+    }
+
+    let invalid_view = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/admin/v1/orders?view=unknown")
+                .header(header::COOKIE, &ops_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(invalid_view.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        invalid_view.headers()[header::CONTENT_TYPE],
+        "application/problem+json"
+    );
+
     // 1. GET /api/admin/v1/dashboard
     let dash_resp = app
         .clone()
@@ -165,10 +207,13 @@ async fn sprint5a_http_dashboard_orders_csv_products_tax_and_schema(pool: PgPool
         .await
         .unwrap();
     assert_eq!(dash_resp.status(), StatusCode::OK);
+    assert_eq!(dash_resp.headers()[header::CACHE_CONTROL], "no-store");
     let dash: Value =
         serde_json::from_slice(&to_bytes(dash_resp.into_body(), usize::MAX).await.unwrap())
             .unwrap();
     assert_eq!(dash["demo_mode"], true);
+    assert_eq!(dash["activity_7d"]["by_currency"], json!([]));
+    assert_eq!(dash["activity_7d"]["orders_count"], 0);
     assert_eq!(dash["todo_total"], 1);
     assert_eq!(dash["todo"][0]["next_action"], "confirm_bank_transfer");
     assert_eq!(dash["todo"][0]["order_number"], placed.order_number);
@@ -233,6 +278,22 @@ async fn sprint5a_http_dashboard_orders_csv_products_tax_and_schema(pool: PgPool
     );
     assert!(csv_text.contains(&placed.order_number));
     assert!(csv_text.contains(&placed.grand_total_display));
+
+    let empty_csv = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/admin/v1/orders/export.csv?ids=")
+                .header(header::COOKIE, &ops_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let empty_bytes = to_bytes(empty_csv.into_body(), usize::MAX).await.unwrap();
+    let empty_text = std::str::from_utf8(&empty_bytes).unwrap();
+    assert_eq!(empty_text.lines().count(), 1);
+    assert!(!empty_text.contains(&placed.order_number));
 
     // Invalid q (>100 chars) on CSV returns 422 before streaming
     let bad_csv = app
@@ -356,13 +417,36 @@ async fn sprint5a_http_dashboard_orders_csv_products_tax_and_schema(pool: PgPool
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(CSRF_CLIENT_HEADER, "gelyan-admin-test")
                 .body(Body::from(
-                    json!({ "new_rate": "7.0000", "effective_from": "2028-01-01" }).to_string(),
+                    json!({ "new_rate": "7.0000", "effective_from": format!("{}-01-01", time::OffsetDateTime::now_utc().year() + 2) }).to_string(),
                 ))
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(ops_sched.status(), StatusCode::FORBIDDEN);
+
+    let date = format!("{}-01-01", time::OffsetDateTime::now_utc().year() + 2);
+    let no_csrf = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!(
+                    "/api/admin/v1/tax-rules/{rule_id}/schedule-rate-change"
+                ))
+                .header(header::COOKIE, &admin_cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "new_rate": "7", "effective_from": date }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(no_csrf.status(), StatusCode::FORBIDDEN);
+    let problem: Value =
+        serde_json::from_slice(&to_bytes(no_csrf.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(problem["type"], "urn:gelyan:error:csrf_header_missing");
 
     // Super admin succeeds -> 201 Created
     let ok_sched = app
@@ -377,7 +461,7 @@ async fn sprint5a_http_dashboard_orders_csv_products_tax_and_schema(pool: PgPool
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(CSRF_CLIENT_HEADER, "gelyan-admin-test")
                 .body(Body::from(
-                    json!({ "new_rate": "7.0000", "effective_from": "2028-01-01" }).to_string(),
+                    json!({ "new_rate": "7.0000", "effective_from": format!("{}-01-01", time::OffsetDateTime::now_utc().year() + 2) }).to_string(),
                 ))
                 .unwrap(),
         )

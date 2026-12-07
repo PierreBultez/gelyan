@@ -340,12 +340,12 @@ export function listAdminOrdersResource(params?: Signal<ListAdminOrdersParams | 
  * @remarks httpResource is available in Angular 19.2 and later.
  */
 export function exportAdminOrdersCsvResource(params: Signal<ExportAdminOrdersCsvParams | undefined> | undefined,
-  options: OrvalHttpResourceOptions<string, string> & { defaultValue: NoInfer<string> }): HttpResourceRef<string>;
+  options: OrvalHttpResourceOptions<Blob, Blob> & { defaultValue: NoInfer<Blob> }): HttpResourceRef<Blob>;
 export function exportAdminOrdersCsvResource(params?: Signal<ExportAdminOrdersCsvParams | undefined>,
-  options?: OrvalHttpResourceOptions<string, string>): HttpResourceRef<string | undefined>;
+  options?: OrvalHttpResourceOptions<Blob, Blob>): HttpResourceRef<Blob | undefined>;
 export function exportAdminOrdersCsvResource(params?: Signal<ExportAdminOrdersCsvParams | undefined>,
-  options?: OrvalHttpResourceOptions<string, string>): HttpResourceRef<string | undefined> {
-  return httpResource.text<string>(() => {
+  options?: OrvalHttpResourceOptions<Blob, Blob>): HttpResourceRef<Blob | undefined> {
+  return httpResource.blob<Blob>(() => {
     if (params && params() === undefined) return undefined;
     const request = ({
       url: `/api/admin/v1/orders/export.csv`,
@@ -596,7 +596,7 @@ export type GetAdminConfigSchemaResourceResult = NonNullable<AdminConfigSchemaRe
 export type GetAdminConfigValuesResourceResult = NonNullable<AdminConfigValuesResponseDto>
 export type GetAdminDashboardResourceResult = NonNullable<AdminDashboardDto>
 export type ListAdminOrdersResourceResult = NonNullable<AdminOrderListResponseDto>
-export type ExportAdminOrdersCsvResourceResult = NonNullable<string>
+export type ExportAdminOrdersCsvResourceResult = NonNullable<Blob>
 export type GetAdminOrderViewCountsResourceResult = NonNullable<AdminOrderViewCountsDto>
 export type GetAdminOrderResourceResult = NonNullable<AdminOrderDetailDto>
 export type ListAdminProductsResourceResult = NonNullable<AdminProductListResponseDto>

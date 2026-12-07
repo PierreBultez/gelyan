@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            h.id, h.order_status, h.payment_status, h.fulfillment_status,\n            h.comment, h.created_by_admin_id, h.created_at,\n            au.first_name AS \"admin_first_name?\",\n            au.last_name AS \"admin_last_name?\"\n        FROM order_status_history h\n        LEFT JOIN admin_users au ON au.id = h.created_by_admin_id\n        WHERE h.order_id = $1\n        ORDER BY h.created_at ASC, h.id ASC\n        ",
+  "query": "\n        SELECT\n            h.id, h.order_status, h.payment_status, h.fulfillment_status,\n            h.comment, h.created_by_admin_id, h.created_at, h.actor_origin, h.actor_name\n        FROM order_status_history h\n        WHERE h.order_id = $1\n        ORDER BY h.created_at ASC, h.id ASC\n        ",
   "describe": {
     "columns": [
       {
@@ -82,23 +82,23 @@
       },
       {
         "ordinal": 7,
-        "name": "admin_first_name?",
+        "name": "actor_origin",
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "admin_users",
-            "name": "first_name"
+            "table": "order_status_history",
+            "name": "actor_origin"
           }
         }
       },
       {
         "ordinal": 8,
-        "name": "admin_last_name?",
+        "name": "actor_name",
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "admin_users",
-            "name": "last_name"
+            "table": "order_status_history",
+            "name": "actor_name"
           }
         }
       }
@@ -117,8 +117,8 @@
       true,
       false,
       false,
-      false
+      true
     ]
   },
-  "hash": "1408c21a3c2cf437ebc38b4296ade495cce3921eefed5c765076e707b790e55f"
+  "hash": "9aabfd3b9a275317693b9b6bd091a2b65d07cbf92f72df008960c911e64d82d1"
 }

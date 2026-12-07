@@ -12,7 +12,7 @@ async fn migrations_create_dedicated_core_table_and_exclude_future_sprint_tables
             .await
             .expect("should query _sqlx_migrations_core");
     // Sprint 0/1, Sprint 2, Sprint 3, Sprint 4 + P0 review Lot A (worker lease index) & Lot B (security hardening).
-    assert_eq!(applied, 6);
+    assert_eq!(applied, gelyan_core::MIGRATOR.iter().count() as i64);
     let lease_index: bool = sqlx::query_scalar(
         "SELECT to_regclass('public.idx_async_jobs_processing_lease') IS NOT NULL",
     )
@@ -62,7 +62,7 @@ async fn migrations_create_dedicated_core_table_and_exclude_future_sprint_tables
             .expect("to_regclass query failed");
         assert!(
             !exists,
-            "P1 table `{table}` must NOT exist in Sprint 0-4 migrations"
+            "P1 table `{table}` must NOT exist in P0 migrations"
         );
     }
 }
@@ -168,7 +168,7 @@ async fn gelyan_app_role_has_least_privilege_and_can_read_migrations_table(pool:
         .fetch_one(&mut *tx)
         .await
         .expect("gelyan_app must be allowed to SELECT from _sqlx_migrations_core");
-    assert_eq!(migration_count, 6);
+    assert_eq!(migration_count, gelyan_core::MIGRATOR.iter().count() as i64);
 
     // 2. gelyan_app CAN insert into append-only price_history...
     let history_id: Uuid = sqlx::query_scalar(

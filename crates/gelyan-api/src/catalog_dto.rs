@@ -786,8 +786,9 @@ pub struct AdminProductPriceDto {
     pub price: Money,
     #[schema(example = "74,90\u{202F}€")]
     pub price_display: String,
-    /// Server-formatted percentage discount compared to the channel's active base price (`min_qty = 1`)
-    /// when `min_qty > 1` (e.g. `"-6,3\u{202F}%"`).
+    /// Server-formatted discount from the matching base price (`min_qty = 1`) when `min_qty > 1`
+    /// (e.g. `"-6,3\u{202F}%"`). Active tiers use the current base price. Planned and historical
+    /// tiers use the base price at their start date.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "-6,3\u{202F}%")]
     pub discount_display: Option<String>,
@@ -907,6 +908,8 @@ pub struct AdminProductActivePromotionDto {
     #[schema(example = "79,90\u{202F}€")]
     pub reference_price_display: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub compliance_warning: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(format = DateTime)]
     pub ends_at: Option<String>,
 }
@@ -916,6 +919,7 @@ impl From<AdminProductActivePromotion> for AdminProductActivePromotionDto {
         Self {
             price_display: v.price_display,
             reference_price_display: v.reference_price_display,
+            compliance_warning: v.compliance_warning,
             ends_at: v.ends_at.map(format_rfc3339),
         }
     }
@@ -1012,6 +1016,9 @@ pub struct AdminProductSummaryDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "EUR")]
     pub currency_code: Option<String>,
+    /// Whether the stored catalog price includes VAT.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price_tax_included: Option<bool>,
     pub is_on_sale: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_promotion: Option<AdminProductActivePromotionDto>,
@@ -1045,6 +1052,7 @@ impl From<AdminProductSummary> for AdminProductSummaryDto {
             primary_category_name: v.primary_category_name,
             price_display: v.price_display,
             currency_code: v.currency_code,
+            price_tax_included: v.price_tax_included,
             is_on_sale: v.is_on_sale,
             active_promotion: v.active_promotion.map(Into::into),
             unit_price_display: v.unit_price_display,

@@ -443,7 +443,25 @@ pub fn evaluate_omnibus_timeline_for_locale(
         candidates.push(prior_hist.amount);
     }
 
-    let ref_amount_raw = candidates.into_iter().min().unwrap_or(current_base_raw);
+    let Some(ref_amount_raw) = candidates.into_iter().min() else {
+        let current_price = Money::new(current_promo, currency);
+        return Ok(Some(OmnibusReferenceView {
+            is_on_sale: true,
+            current_price_display: current_price
+                .display_for_locale_with_minor_units(locale, minor_units),
+            current_price,
+            reference_price: None,
+            reference_price_display: None,
+            promo_chain_start: Some(chain_start),
+            window_start: Some(window_start),
+            show_discount_badge: false,
+            discount_percent: None,
+            compliance_warning: Some(
+                "Prix de référence indisponible : aucun prix antérieur applicable sur la période."
+                    .to_owned(),
+            ),
+        }));
+    };
     let ref_rounded = round_currency(ref_amount_raw, minor_units);
     let ref_money = Money::new(ref_rounded, currency);
     let curr_money = Money::new(current_promo, currency);
@@ -759,6 +777,102 @@ pub fn compute_floor_discount_percent(ref_price: Decimal, current_price: Decimal
         return None;
     }
     u32::try_from(floored.mantissa()).ok().filter(|&v| v > 0)
+}
+
+/// Load pricing inputs for all promoted rows on an Admin page in one query.
+pub(crate) async fn compute_admin_omnibus_batch(
+    tx: &mut Transaction<'_, Postgres>,
+    product_ids: &[Uuid],
+) -> Result<BTreeMap<Uuid, OmnibusReferenceView>, GelyanError> {
+    if product_ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let rows = sqlx::query!(
+        r#"
+        WITH scopes AS MATERIALIZED (
+            SELECT * FROM admin_catalog_public_price WHERE product_id = ANY($1)
+        ),
+        timeline AS (
+            SELECT s.product_id, 'base' AS kind, lower(p.valid_period) AS starts_at,
+                   upper(p.valid_period) AS ends_at, p.price AS amount
+            FROM scopes s JOIN product_prices p ON p.product_id = s.product_id
+                AND p.channel_id = s.channel_id AND p.currency_code = s.currency_code
+                AND p.tax_included = s.tax_included AND p.customer_group_id IS NULL
+                AND p.min_qty = 1 AND lower(p.valid_period) <= now()
+            UNION ALL
+            SELECT s.product_id, 'promo', lower(p.valid_period), upper(p.valid_period), p.promotional_price
+            FROM scopes s JOIN product_promotions p ON p.product_id = s.product_id
+                AND p.channel_id = s.channel_id AND p.currency_code = s.currency_code
+                AND p.tax_included = s.tax_included AND p.customer_group_id IS NULL
+                AND lower(p.valid_period) <= now()
+            UNION ALL
+            SELECT s.product_id, 'history', p.recorded_at, NULL, p.effective_price
+            FROM scopes s JOIN price_history p ON p.product_id = s.product_id
+                AND p.channel_id = s.channel_id AND p.currency_code = s.currency_code
+                AND p.tax_included = s.tax_included AND p.recorded_at <= now()
+        )
+        SELECT t.product_id AS "product_id!", t.kind AS "kind!", t.starts_at AS "starts_at!",
+               t.ends_at, t.amount AS "amount!: Decimal", s.currency_code AS "currency_code!",
+               s.minor_units AS "minor_units!", s.timezone AS "timezone!", now() AS "eval_at!"
+        FROM timeline t JOIN scopes s ON s.product_id = t.product_id
+        "#,
+        product_ids
+    ).fetch_all(&mut **tx).await.map_err(db_err)?;
+
+    struct Timeline {
+        currency: CurrencyCode,
+        minor: u32,
+        timezone: String,
+        at: OffsetDateTime,
+        base: Vec<PriceInterval>,
+        promos: Vec<PriceInterval>,
+        history: Vec<PriceHistoryPoint>,
+    }
+    let mut timelines = BTreeMap::new();
+    for row in rows {
+        let timeline = match timelines.entry(row.product_id) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => entry.insert(Timeline {
+                currency: parse_currency(&row.currency_code)?,
+                minor: row.minor_units as u32,
+                timezone: row.timezone,
+                at: row.eval_at,
+                base: Vec::new(),
+                promos: Vec::new(),
+                history: Vec::new(),
+            }),
+        };
+        let interval = PriceInterval {
+            start: row.starts_at,
+            end: row.ends_at,
+            amount: row.amount,
+        };
+        match row.kind.as_str() {
+            "base" => timeline.base.push(interval),
+            "promo" => timeline.promos.push(interval),
+            _ => timeline.history.push(PriceHistoryPoint {
+                recorded_at: row.starts_at,
+                amount: row.amount,
+            }),
+        }
+    }
+
+    let mut references = BTreeMap::new();
+    for (product_id, t) in timelines {
+        if let Some(view) = evaluate_omnibus_timeline_for_locale(
+            &t.base,
+            &t.promos,
+            &t.history,
+            t.currency,
+            t.minor,
+            &t.timezone,
+            t.at,
+            DEFAULT_DISPLAY_LOCALE,
+        )? {
+            references.insert(product_id, view);
+        }
+    }
+    Ok(references)
 }
 
 /// Compute the live Omnibus 30-day reference price directly from PostgreSQL
@@ -1107,6 +1221,19 @@ async fn schedule_search_boundary_jobs_tx(
 // Admin CRUD for `product_prices` & `product_promotions`
 // ============================================================================
 
+/// Use today's base for an active tier and its start date for scheduled or historical tiers.
+fn tier_reference_at(
+    now: OffsetDateTime,
+    start: OffsetDateTime,
+    end: Option<OffsetDateTime>,
+) -> OffsetDateTime {
+    if start <= now && end.is_none_or(|end| now < end) {
+        now
+    } else {
+        start
+    }
+}
+
 /// List all base/tier prices for a product.
 pub async fn list_product_prices(
     pool: &PgPool,
@@ -1139,33 +1266,20 @@ pub async fn list_product_prices(
     .map_err(db_err)?;
 
     let now = OffsetDateTime::now_utc();
-    // Resolve active `min_qty = 1` base price per (channel_id, customer_group_id, currency_code, tax_included)
-    // to compute server-side `discount_display` on quantity tier rows (`min_qty > 1`).
-    let mut base_prices: BTreeMap<(Uuid, Option<Uuid>, String, bool), Decimal> = BTreeMap::new();
-    for r in &rows {
-        if r.min_qty == Decimal::ONE {
-            let is_active = r.valid_from <= now && r.valid_to.is_none_or(|end| now < end);
-            let key = (
-                r.channel_id,
-                r.customer_group_id,
-                r.currency_code.trim().to_owned(),
-                r.tax_included,
-            );
-            if is_active {
-                base_prices.entry(key).or_insert(r.price);
-            }
-        }
-    }
-    for r in &rows {
-        if r.min_qty == Decimal::ONE {
-            let key = (
-                r.channel_id,
-                r.customer_group_id,
-                r.currency_code.trim().to_owned(),
-                r.tax_included,
-            );
-            base_prices.entry(key).or_insert(r.price);
-        }
+    type PriceScope = (Uuid, Option<Uuid>, String, bool);
+    let mut base_prices: BTreeMap<PriceScope, Vec<PriceInterval>> = BTreeMap::new();
+    for row in rows.iter().filter(|row| row.min_qty == Decimal::ONE) {
+        let key = (
+            row.channel_id,
+            row.customer_group_id,
+            row.currency_code.trim().to_owned(),
+            row.tax_included,
+        );
+        base_prices.entry(key).or_default().push(PriceInterval {
+            start: row.valid_from,
+            end: row.valid_to,
+            amount: row.price,
+        });
     }
 
     rows.into_iter()
@@ -1181,13 +1295,17 @@ pub async fn list_product_prices(
                     r.currency_code.trim().to_owned(),
                     r.tax_included,
                 );
-                base_prices.get(&key).and_then(|&base| {
-                    format_discount_percent_display_for_locale(
-                        round_currency(base, minor),
-                        rounded,
-                        DEFAULT_DISPLAY_LOCALE,
-                    )
-                })
+                let at = tier_reference_at(now, r.valid_from, r.valid_to);
+                base_prices
+                    .get(&key)
+                    .and_then(|prices| prices.iter().find(|price| price.covers(at)))
+                    .and_then(|base| {
+                        format_discount_percent_display_for_locale(
+                            round_currency(base.amount, minor),
+                            rounded,
+                            DEFAULT_DISPLAY_LOCALE,
+                        )
+                    })
             } else {
                 None
             };
@@ -1377,7 +1495,8 @@ pub async fn create_product_price(
               AND currency_code = $4
               AND tax_included = $5
               AND min_qty = 1
-            ORDER BY (valid_period @> now()) DESC, lower(valid_period) DESC
+              AND valid_period @> $6::timestamptz
+            ORDER BY lower(valid_period) DESC
             LIMIT 1
             "#,
             product_id,
@@ -1385,6 +1504,7 @@ pub async fn create_product_price(
             input.customer_group_id,
             input.currency_code.as_str(),
             input.tax_included,
+            tier_reference_at(tx_now, inserted.valid_from, inserted.valid_to),
         )
         .fetch_optional(&mut *tx)
         .await

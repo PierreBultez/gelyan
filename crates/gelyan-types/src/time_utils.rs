@@ -112,10 +112,20 @@ pub fn parse_local_date_midnight_utc(
 ) -> Result<OffsetDateTime, TimeError> {
     let tz = TimeZone::get(iana_timezone)
         .map_err(|_| TimeError::InvalidTimezone(iana_timezone.to_owned()))?;
-    let trimmed = iso_date.trim();
-    let date: Date = trimmed
+    if iso_date.len() != 10
+        || !iso_date
+            .bytes()
+            .enumerate()
+            .all(|(index, byte)| match index {
+                4 | 7 => byte == b'-',
+                _ => byte.is_ascii_digit(),
+            })
+    {
+        return Err(TimeError::OutOfRange("expected YYYY-MM-DD".to_owned()));
+    }
+    let date: Date = iso_date
         .parse()
-        .map_err(|err| TimeError::OutOfRange(format!("invalid ISO date '{trimmed}': {err}")))?;
+        .map_err(|err| TimeError::OutOfRange(format!("invalid ISO date: {err}")))?;
     let local_midnight = date.at(0, 0, 0, 0);
     let ts = tz
         .to_ambiguous_timestamp(local_midnight)

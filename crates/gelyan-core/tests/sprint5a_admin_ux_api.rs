@@ -107,6 +107,119 @@ async fn create_test_admin(pool: &PgPool) -> Uuid {
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn dashboard_search_uses_due_jobs_and_real_completion_times(pool: PgPool) {
+    let app = connect_as_gelyan_app(&pool).await;
+    install_demo_data(&app).await.unwrap();
+    sqlx::query(
+        "INSERT INTO async_jobs (job_type, payload, run_at) SELECT 'search.upsert_product', '{}', now() + interval '1 day' FROM generate_series(1, 21)",
+    ).execute(&app).await.unwrap();
+    let done_at = OffsetDateTime::now_utc() - Duration::minutes(1);
+    sqlx::query(
+        "INSERT INTO async_jobs (job_type, payload, status, created_at, completed_at) VALUES ('search.upsert_product', '{}', 'completed', now() - interval '1 day', $1)",
+    ).bind(done_at).execute(&app).await.unwrap();
+    let ctx = DashboardContext {
+        demo_mode: true,
+        search_engine: Some(std::sync::Arc::new(gelyan_ext::NoopSearchEngine)),
+        stripe_provider: None,
+        worker_heartbeat: None,
+    };
+    let dash = get_admin_dashboard(&app, &ctx).await.unwrap();
+    assert_eq!(dash.services.search.status, SearchServiceStatus::Ok);
+    assert_eq!(dash.services.search.pending_jobs, 0);
+    assert_eq!(
+        dash.services
+            .search
+            .last_synced_at
+            .unwrap()
+            .unix_timestamp(),
+        done_at.unix_timestamp()
+    );
+    assert_eq!(dash.services.worker.status, WorkerServiceStatus::Disabled);
+
+    sqlx::query("INSERT INTO async_jobs (job_type, payload, status) VALUES ('search.upsert_product', '{}', 'dead')")
+        .execute(&app).await.unwrap();
+    assert_eq!(
+        get_admin_dashboard(&app, &ctx)
+            .await
+            .unwrap()
+            .services
+            .search
+            .status,
+        SearchServiceStatus::Lagging
+    );
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn dashboard_counts_only_recent_settled_receipts_by_currency(pool: PgPool) {
+    let app = connect_as_gelyan_app(&pool).await;
+    let demo = install_demo_data(&app).await.expect("demo fixtures");
+    let mut placed = Vec::new();
+    for suffix in ["pending", "eur", "usd", "old"] {
+        placed.push(
+            place_bank_order_custom(
+                &app,
+                demo.demo_product_id,
+                &format!("{suffix}@example.test"),
+                "Camille",
+                "Martin",
+                None,
+                None,
+                1,
+            )
+            .await,
+        );
+    }
+    for (index, order) in placed.iter().enumerate().skip(1) {
+        let date = OffsetDateTime::now_utc() - Duration::days(if index == 3 { 8 } else { 1 });
+        confirm_bank_transfer(
+            &app,
+            order.order_id,
+            &ConfirmBankTransferInput {
+                received_amount: order.grand_total,
+                bank_reference: None,
+                received_at: Some(date),
+                comment: None,
+                admin_id: None,
+            },
+        )
+        .await
+        .expect("confirm");
+    }
+    // Fixtures for an imported second-currency receipt and a partial refund on the EUR receipt.
+    sqlx::query("UPDATE orders SET currency_code = 'USD', total_paid = 50 WHERE id = $1")
+        .bind(placed[2].order_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE orders SET total_paid = 80, total_refunded = 10, payment_status = 'partially_refunded' WHERE id = $1")
+        .bind(placed[1].order_id).execute(&pool).await.unwrap();
+    let dashboard = get_admin_dashboard(
+        &app,
+        &DashboardContext {
+            demo_mode: true,
+            search_engine: None,
+            stripe_provider: None,
+            worker_heartbeat: None,
+        },
+    )
+    .await
+    .expect("dashboard");
+    let activity = dashboard.activity_7d;
+    assert_eq!(activity.orders_count, 2);
+    assert_eq!(activity.pending_bank_transfers, 1);
+    assert_eq!(activity.items_per_order, "1");
+    assert_eq!(activity.by_currency.len(), 2);
+    assert_eq!(activity.by_currency[0].currency_code, CurrencyCode::EUR);
+    assert_eq!(activity.by_currency[0].revenue_display, "70,00\u{202F}€");
+    assert_eq!(activity.by_currency[1].currency_code, CurrencyCode::USD);
+    assert_eq!(activity.by_currency[1].orders_count, 1);
+    assert_eq!(
+        activity.by_currency[1].revenue_display,
+        activity.by_currency[1].average_basket_display
+    );
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn next_action_priority_dashboard_and_view_counts_stay_strictly_consistent(pool: PgPool) {
     let app = connect_as_gelyan_app(&pool).await;
     let demo = install_demo_data(&app).await.expect("install demo");
@@ -218,7 +331,7 @@ async fn next_action_priority_dashboard_and_view_counts_stay_strictly_consistent
     .await
     .expect("record late wire");
 
-    // Order 5: paid & shipped -> complete (NOT needs_action)
+    // Order 5: paid & delivered -> complete (NOT needs_action)
     let o_complete = place_bank_order_custom(
         &app,
         demo.demo_product_id,
@@ -244,6 +357,18 @@ async fn next_action_priority_dashboard_and_view_counts_stay_strictly_consistent
     .await
     .expect("confirm complete wire");
     sqlx::query("UPDATE orders SET fulfillment_status = 'shipped' WHERE id = $1")
+        .bind(o_complete.order_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        get_admin_order_detail(&app, o_complete.order_id)
+            .await
+            .unwrap()
+            .next_action,
+        OrderNextAction::None
+    );
+    sqlx::query("UPDATE orders SET fulfillment_status = 'delivered' WHERE id = $1")
         .bind(o_complete.order_id)
         .execute(&pool)
         .await
@@ -372,7 +497,7 @@ async fn next_action_priority_dashboard_and_view_counts_stay_strictly_consistent
         &DashboardContext {
             demo_mode: true,
             search_engine: None,
-            config_service: None,
+            stripe_provider: None,
             worker_heartbeat: Some(&hb),
         },
     )
@@ -394,7 +519,7 @@ async fn next_action_priority_dashboard_and_view_counts_stay_strictly_consistent
     assert_eq!(dash.services.search.status, SearchServiceStatus::Down);
     assert_eq!(dash.services.stripe_mode, StripeServiceMode::Disabled);
     assert_eq!(dash.activity_7d.pending_bank_transfers, 1);
-    assert_eq!(dash.activity_7d.orders_count, 4); // 4 non-canceled, non-draft orders
+    assert_eq!(dash.activity_7d.orders_count, 3); // Only settled orders enter activity.
 
     // Verify `actor_display` on order history (`Boutique`, `Camille Dupont`, `Système`)
     add_order_comment(&app, o_ship.order_id, "Note interne", Some(admin_id))
@@ -403,6 +528,11 @@ async fn next_action_priority_dashboard_and_view_counts_stay_strictly_consistent
     add_order_comment(&app, o_ship.order_id, "Note système", None)
         .await
         .expect("add system note");
+    sqlx::query("UPDATE admin_users SET first_name = 'Renamed' WHERE id = $1")
+        .bind(admin_id)
+        .execute(&pool)
+        .await
+        .unwrap();
     let detail = get_admin_order_detail(&app, o_ship.order_id)
         .await
         .expect("detail");
@@ -683,6 +813,46 @@ async fn products_completeness_stock_filters_lowest_30d_and_tier_discount(pool: 
             .contains(&ProductCompletenessIssue::MissingCategory)
     );
 
+    create_product_promotion(
+        &app,
+        draft.id,
+        &CreateProductPromotionInput {
+            channel_id,
+            customer_group_id: None,
+            currency_code: CurrencyCode::EUR,
+            tax_included: true,
+            promotional_price: Decimal::from(70),
+            valid_from: now - Duration::hours(5),
+            valid_to: Some(now - Duration::hours(2)),
+        },
+    )
+    .await
+    .expect("expired flash sale");
+    let other_channel: Uuid = sqlx::query_scalar(
+        "INSERT INTO channels (legal_entity_id, code, name, base_currency, default_country) SELECT legal_entity_id, 'usd', 'Other channel', 'USD', default_country FROM channels WHERE id = $1 RETURNING id",
+    ).bind(channel_id).fetch_one(&app).await.expect("second channel");
+    sqlx::query("INSERT INTO product_channels (product_id, channel_id) VALUES ($1, $2)")
+        .bind(draft.id)
+        .bind(other_channel)
+        .execute(&app)
+        .await
+        .unwrap();
+    create_product_promotion(
+        &app,
+        draft.id,
+        &CreateProductPromotionInput {
+            channel_id: other_channel,
+            customer_group_id: None,
+            currency_code: CurrencyCode::USD,
+            tax_included: true,
+            promotional_price: Decimal::from(25),
+            valid_from: now - Duration::hours(1),
+            valid_to: Some(now + Duration::days(3)),
+        },
+    )
+    .await
+    .expect("another channel's promotion");
+
     // Add an active promotion at 80,00 € and check on_sale filter & active_promotion summary
     create_product_promotion(
         &app,
@@ -720,6 +890,24 @@ async fn products_completeness_stock_filters_lowest_30d_and_tier_discount(pool: 
             .as_ref()
             .map(|p| p.price_display.as_str()),
         Some("80,00\u{202F}€")
+    );
+
+    let promo = low_rows[0].active_promotion.as_ref().unwrap();
+    assert!(promo.reference_price_display.is_none());
+    assert!(promo.compliance_warning.is_some());
+    let detail = get_admin_product(&app, draft.id).await.unwrap();
+    assert_eq!(
+        detail.lowest_price_30d_display.as_deref(),
+        Some("70,00\u{202F}€")
+    );
+    assert_eq!(
+        detail
+            .prices
+            .iter()
+            .find(|price| price.id == tier.id)
+            .unwrap()
+            .discount_display,
+        tier.discount_display
     );
 
     let (incomplete_rows, incomplete_total) = list_admin_products(
@@ -766,6 +954,27 @@ async fn schedule_tax_rate_change_is_atomic_dst_safe_and_guards_overlaps(pool: P
         .expect("FR 5.5% rule");
     assert_eq!(reduced.rate_display, "5,5\u{202F}%");
 
+    let future_year = OffsetDateTime::now_utc().year() + 2;
+    for (rate, date) in [
+        ("99.99996", format!("{future_year}-01-01")),
+        ("-1", format!("{future_year}-01-01")),
+        ("5.5", format!("{future_year}-01-01")),
+        ("7", format!("{future_year}-01-01T10:00:00+01:00")),
+        ("7", format!("{future_year}0101")),
+    ] {
+        let error = schedule_tax_rate_change(
+            &app,
+            reduced.id,
+            &ScheduleTaxRateChangeInput {
+                new_rate: Decimal::from_str(rate).unwrap(),
+                effective_from: date,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, GelyanError::Validation { .. }));
+    }
+
     // 1. Reject past date with 422
     let past_err = schedule_tax_rate_change(
         &app,
@@ -785,7 +994,7 @@ async fn schedule_tax_rate_change_is_atomic_dst_safe_and_guards_overlaps(pool: P
         reduced.id,
         &ScheduleTaxRateChangeInput {
             new_rate: Decimal::from_str("7.0").unwrap(),
-            effective_from: "2028-01-01".to_owned(),
+            effective_from: format!("{future_year}-01-01"),
         },
     )
     .await
@@ -794,7 +1003,7 @@ async fn schedule_tax_rate_change_is_atomic_dst_safe_and_guards_overlaps(pool: P
         scheduled.closed_rule.valid_to,
         Some(scheduled.scheduled_rule.valid_from)
     );
-    assert_eq!(scheduled.scheduled_rule.valid_from.year(), 2027);
+    assert_eq!(scheduled.scheduled_rule.valid_from.year(), future_year - 1);
     assert_eq!(scheduled.scheduled_rule.valid_from.hour(), 23);
     assert_eq!(scheduled.scheduled_rule.rate_display, "7\u{202F}%");
     assert!(scheduled.scheduled_rule.valid_to.is_none());
@@ -805,7 +1014,7 @@ async fn schedule_tax_rate_change_is_atomic_dst_safe_and_guards_overlaps(pool: P
         reduced.id,
         &ScheduleTaxRateChangeInput {
             new_rate: Decimal::from(8),
-            effective_from: "2028-06-01".to_owned(),
+            effective_from: format!("{future_year}-06-01"),
         },
     )
     .await
@@ -817,16 +1026,20 @@ async fn schedule_tax_rate_change_is_atomic_dst_safe_and_guards_overlaps(pool: P
 
     // 4. Schedule summer CEST switchover on the newly created successor rule
     // (2028-07-01 00:00 Europe/Paris == 2028-06-30T22:00:00Z — DST offset UTC+2!)
-    let summer = schedule_tax_rate_change(
-        &app,
-        scheduled.scheduled_rule.id,
-        &ScheduleTaxRateChangeInput {
-            new_rate: Decimal::from_str("6.5").unwrap(),
-            effective_from: "2028-07-01".to_owned(),
-        },
-    )
-    .await
-    .expect("schedule summer DST switchover");
+    let summer_input = ScheduleTaxRateChangeInput {
+        new_rate: Decimal::from_str("6.5").unwrap(),
+        effective_from: format!("{future_year}-07-01"),
+    };
+    let (a, b) = tokio::join!(
+        schedule_tax_rate_change(&app, scheduled.scheduled_rule.id, &summer_input),
+        schedule_tax_rate_change(&app, scheduled.scheduled_rule.id, &summer_input),
+    );
+    let (summer, rejected) = match (a, b) {
+        (Ok(summer), Err(error)) | (Err(error), Ok(summer)) => (summer, error),
+        result => panic!("expected exactly one concurrent schedule to succeed: {result:?}"),
+    };
+    assert!(matches!(rejected, GelyanError::Conflict { code, .. } if code == "tax_rule_overlap"));
+    assert_eq!(summer.scheduled_rule.name, reduced.name);
     assert_eq!(summer.scheduled_rule.valid_from.month(), time::Month::June);
     assert_eq!(summer.scheduled_rule.valid_from.day(), 30);
     assert_eq!(summer.scheduled_rule.valid_from.hour(), 22);

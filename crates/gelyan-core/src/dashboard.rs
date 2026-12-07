@@ -2,29 +2,30 @@
 //!
 //! Strictly reuses the shared `needs_action` order predicate from [`crate::orders`], the product
 //! completeness query from [`crate::products`], and the EU OSS status query from [`crate::tax`],
-//! ensuring 100 % numeric consistency between the dashboard, the sidebar badge, and the list views.
+//! so the dashboard, sidebar and list use the same eligibility rules.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use gelyan_ext::{ConfigResolver, SearchEngine};
+pub use gelyan_ext::PaymentServiceMode as StripeServiceMode;
+use gelyan_ext::{PaymentProvider, SearchEngine};
 use gelyan_types::{
-    CurrencyCode, DEFAULT_DISPLAY_LOCALE, GelyanError, Money, OrderNextAction, Scope,
-    round_currency,
+    CurrencyCode, DEFAULT_DISPLAY_LOCALE, GelyanError, Money, OrderNextAction, round_currency,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, QueryBuilder, Transaction};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::attributes::JOB_TYPE_SEARCH_SYNC_SETTINGS;
 use crate::catalog::parse_currency;
-use crate::config::ConfigService;
-use crate::orders::{AdminOrderListFilter, AdminOrderSummary, AdminOrderView, list_admin_orders};
-use crate::pricing::{JOB_TYPE_SEARCH_DELETE_PRODUCT, JOB_TYPE_SEARCH_UPSERT_PRODUCT};
-use crate::products::{
-    AdminProductListFilter, AdminProductView, ProductCompletenessIssue, list_admin_products,
+use crate::orders::{
+    AdminOrderListFilter, AdminOrderSummary, AdminOrderView, LATEST_ORDER_PAYMENT_LATERAL_SQL,
+    begin_admin_read, read_admin_order_page,
 };
+use crate::pricing::{JOB_TYPE_SEARCH_DELETE_PRODUCT, JOB_TYPE_SEARCH_UPSERT_PRODUCT};
+use crate::products::{ProductCompletenessIssue, load_dashboard_catalog};
 use crate::tax::{OssLegalEntityStatusView, list_oss_status};
 use crate::worker::WorkerHeartbeat;
 
@@ -51,13 +52,23 @@ pub struct AdminDashboardTodoItem {
     pub detail: String,
 }
 
-/// Rolling 7-day store activity KPIs (all money formatted server-side as `*_display`).
+/// Collected, net-of-refunds sales for one currency.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminDashboardCurrencyActivity {
+    pub currency_code: CurrencyCode,
+    pub revenue_display: String,
+    pub average_basket_display: String,
+    pub orders_count: i64,
+}
+
+/// Activity of orders first settled in the rolling 168-hour window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminDashboardActivity7d {
-    pub revenue_display: String,
+    pub by_currency: Vec<AdminDashboardCurrencyActivity>,
     pub orders_count: i64,
-    pub average_basket_display: String,
     pub items_per_order: String,
+    pub items_per_order_display: String,
+    /// Current outstanding payments, irrespective of creation date.
     pub pending_bank_transfers: i64,
     pub open_stripe_sessions: i64,
 }
@@ -72,7 +83,7 @@ pub struct AdminDashboardLowStockItem {
     pub low_stock_threshold: Option<String>,
 }
 
-/// Incomplete draft or active product surfaced in "Catalogue à surveiller".
+/// Incomplete draft product surfaced in "Catalogue à surveiller".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminDashboardIncompleteProduct {
     pub product_id: Uuid,
@@ -104,6 +115,8 @@ pub struct AdminDashboardSearchService {
 pub enum WorkerServiceStatus {
     Ok,
     Stalled,
+    Starting,
+    Disabled,
 }
 
 /// Async worker status block on the dashboard.
@@ -111,15 +124,6 @@ pub enum WorkerServiceStatus {
 pub struct AdminDashboardWorkerService {
     pub status: WorkerServiceStatus,
     pub last_heartbeat_at: Option<OffsetDateTime>,
-}
-
-/// Effective Stripe payment mode surfaced on the dashboard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StripeServiceMode {
-    Disabled,
-    Test,
-    Live,
 }
 
 /// Combined service health snapshot for the dashboard side column.
@@ -149,7 +153,7 @@ pub struct AdminDashboardView {
 pub struct DashboardContext<'a> {
     pub demo_mode: bool,
     pub search_engine: Option<Arc<dyn SearchEngine>>,
-    pub config_service: Option<&'a ConfigService>,
+    pub stripe_provider: Option<Arc<dyn PaymentProvider>>,
     pub worker_heartbeat: Option<&'a WorkerHeartbeat>,
 }
 
@@ -158,67 +162,45 @@ pub async fn get_admin_dashboard(
     pool: &PgPool,
     ctx: &DashboardContext<'_>,
 ) -> Result<AdminDashboardView, GelyanError> {
-    // 1. "À traiter" queue (max 8 rows + exact total via the shared `needs_action` predicate).
-    let (todo_orders, todo_total) = list_admin_orders(
-        pool,
+    let mut tx = begin_admin_read(pool).await?;
+    let now: OffsetDateTime = sqlx::query_scalar("SELECT now()")
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    let (todo_orders, todo_total) = read_admin_order_page(
+        &mut tx,
         &AdminOrderListFilter {
             view: Some(AdminOrderView::NeedsAction),
             limit: DASHBOARD_TODO_LIMIT,
-            offset: 0,
-            ..AdminOrderListFilter::default()
+            ..Default::default()
         },
+        true,
     )
     .await?;
-
+    let mut refund_amounts = load_todo_refund_amounts(&mut tx, &todo_orders).await?;
     let todo = todo_orders
         .into_iter()
-        .map(order_summary_to_todo_item)
-        .collect();
-
-    // 2. Rolling 7-day activity KPIs + open pending payments split.
-    let activity_7d = load_activity_7d(pool).await?;
-
-    // 3. Five most recent orders (reusing the standard list query).
-    let (recent_orders, _) = list_admin_orders(
-        pool,
-        &AdminOrderListFilter {
-            view: Some(AdminOrderView::All),
-            limit: DASHBOARD_RECENT_ORDERS_LIMIT,
-            offset: 0,
-            ..AdminOrderListFilter::default()
-        },
-    )
-    .await?;
-
-    // 4. EU OSS threshold tracking per legal entity.
-    let oss = list_oss_status(pool).await?;
-
-    // 5. Low-stock / out-of-stock tracked non-archived products (max 5).
-    let low_stock = load_low_stock_products(pool, DASHBOARD_CATALOG_WATCH_LIMIT).await?;
-
-    // 6. Incomplete products (max 5, reusing the shared `needs_completion` query).
-    let (incomplete_rows, _) = list_admin_products(
-        pool,
-        &AdminProductListFilter {
-            view: Some(AdminProductView::NeedsCompletion),
-            limit: DASHBOARD_CATALOG_WATCH_LIMIT,
-            offset: 0,
-            ..AdminProductListFilter::default()
-        },
-    )
-    .await?;
-    let incomplete_products = incomplete_rows
-        .into_iter()
-        .map(|row| AdminDashboardIncompleteProduct {
-            product_id: row.id,
-            sku: row.sku,
-            name: row.name,
-            completeness_issues: row.completeness_issues,
+        .map(|order| {
+            let refunds = refund_amounts.remove(&order.id).unwrap_or_default();
+            order_summary_to_todo_item(order, &refunds)
         })
         .collect();
+    let activity_7d = load_activity_7d(&mut tx, now).await?;
+    let (recent_orders, _) = read_admin_order_page(
+        &mut tx,
+        &AdminOrderListFilter {
+            limit: DASHBOARD_RECENT_ORDERS_LIMIT,
+            exclude_drafts: true,
+            ..Default::default()
+        },
+        false,
+    )
+    .await?;
+    let (low_stock, incomplete_products) =
+        load_dashboard_catalog(&mut tx, DASHBOARD_CATALOG_WATCH_LIMIT).await?;
+    tx.commit().await.map_err(db_err)?;
 
-    // 7. Live service health (Meilisearch CE, async worker, Stripe mode, last webhook).
-    let services = load_services_status(pool, ctx).await?;
+    let (oss, services) = tokio::try_join!(list_oss_status(pool), load_services_status(pool, ctx))?;
 
     Ok(AdminDashboardView {
         demo_mode: ctx.demo_mode,
@@ -233,9 +215,16 @@ pub async fn get_admin_dashboard(
     })
 }
 
-fn order_summary_to_todo_item(order: AdminOrderSummary) -> AdminDashboardTodoItem {
+fn order_summary_to_todo_item(
+    order: AdminOrderSummary,
+    refunds: &[String],
+) -> AdminDashboardTodoItem {
     let customer_display = format_customer_display(&order);
-    let amount_display = order.grand_total_display.clone();
+    let amount_display = if order.next_action == OrderNextAction::ReviewRefund {
+        refunds.join(" + ")
+    } else {
+        order.grand_total_display.clone()
+    };
     let deadline_at = match order.next_action {
         OrderNextAction::ConfirmBankTransfer => order.expires_at,
         _ => None,
@@ -290,145 +279,135 @@ fn format_customer_display(order: &AdminOrderSummary) -> String {
     }
 }
 
-async fn load_activity_7d(pool: &PgPool) -> Result<AdminDashboardActivity7d, GelyanError> {
-    let since = OffsetDateTime::now_utc() - Duration::days(7);
-
-    let row = sqlx::query!(
+async fn load_todo_refund_amounts(
+    tx: &mut Transaction<'_, Postgres>,
+    orders: &[AdminOrderSummary],
+) -> Result<BTreeMap<Uuid, Vec<String>>, GelyanError> {
+    let ids: Vec<_> = orders
+        .iter()
+        .filter(|o| o.next_action == OrderNextAction::ReviewRefund)
+        .map(|o| o.id)
+        .collect();
+    let mut formatted: BTreeMap<Uuid, Vec<String>> = BTreeMap::new();
+    if ids.is_empty() {
+        return Ok(formatted);
+    }
+    let rows = sqlx::query!(
         r#"
-        SELECT
-            COUNT(*)::BIGINT AS "orders_count!",
-            COALESCE(SUM(o.grand_total), 0)::NUMERIC(19, 4) AS "revenue!: Decimal",
-            COALESCE(
-                (SELECT SUM(oi.qty_ordered)
-                 FROM order_items oi
-                 JOIN orders o2 ON o2.id = oi.order_id
-                 WHERE o2.created_at >= $1
-                   AND o2.order_status NOT IN ('draft', 'canceled')),
-                0
-            )::NUMERIC(19, 4) AS "total_items!: Decimal",
-            COALESCE(
-                (SELECT o3.currency_code
-                 FROM orders o3
-                 WHERE o3.created_at >= $1
-                   AND o3.order_status NOT IN ('draft', 'canceled')
-                 ORDER BY o3.created_at DESC
-                 LIMIT 1),
-                'EUR'
-            ) AS "currency_code!"
-        FROM orders o
-        WHERE o.created_at >= $1
-          AND o.order_status NOT IN ('draft', 'canceled')
+        SELECT op.order_id, pr.currency_code, cur.minor_units, SUM(pr.amount) AS "amount!: Decimal"
+        FROM payment_refunds pr
+        JOIN order_payments op ON op.id = pr.order_payment_id
+        JOIN currencies cur ON cur.code = pr.currency_code
+        WHERE op.order_id = ANY($1) AND pr.status IN ('pending', 'failed')
+        GROUP BY op.order_id, pr.currency_code, cur.minor_units
+        ORDER BY op.order_id, pr.currency_code
         "#,
-        since
+        &ids[..]
     )
-    .fetch_one(pool)
+    .fetch_all(&mut **tx)
     .await
     .map_err(db_err)?;
+    for row in rows {
+        let currency = parse_currency(&row.currency_code)?;
+        let minor = u32::from(row.minor_units.unsigned_abs());
+        let money = Money::rounded(row.amount, currency, minor);
+        formatted
+            .entry(row.order_id)
+            .or_default()
+            .push(money.display_for_locale_with_minor_units(DEFAULT_DISPLAY_LOCALE, minor));
+    }
+    Ok(formatted)
+}
 
-    let pending_counts = sqlx::query!(
+async fn load_activity_7d(
+    tx: &mut Transaction<'_, Postgres>,
+    now: OffsetDateTime,
+) -> Result<AdminDashboardActivity7d, GelyanError> {
+    let since = now - Duration::days(7);
+    let rows = sqlx::query!(
         r#"
-        SELECT
-            COUNT(*) FILTER (
-                WHERE o.payment_status = 'pending'
-                  AND o.order_status NOT IN ('canceled', 'completed')
-                  AND latest_pay.provider_code = 'bank_transfer'
-            )::BIGINT AS "pending_bank_transfers!",
-            COUNT(*) FILTER (
-                WHERE o.payment_status = 'pending'
-                  AND o.order_status NOT IN ('canceled', 'completed')
-                  AND latest_pay.provider_code = 'stripe'
-            )::BIGINT AS "open_stripe_sessions!"
-        FROM orders o
-        LEFT JOIN LATERAL (
-            SELECT op.provider_code
-            FROM order_payments op
-            WHERE op.order_id = o.id
-              AND op.status IN ('pending', 'authorized')
-            ORDER BY op.attempt_number DESC, op.created_at DESC
-            LIMIT 1
-        ) latest_pay ON TRUE
-        WHERE o.payment_status = 'pending'
-          AND o.order_status NOT IN ('canceled', 'completed')
-        "#
+        WITH scoped_orders AS MATERIALIZED (
+            SELECT o.id, o.currency_code, GREATEST(o.total_paid - o.total_refunded, 0) AS collected
+            FROM orders o
+            WHERE o.order_status NOT IN ('draft', 'canceled') AND o.total_paid > 0
+              AND o.payment_settled_at >= $1 AND o.payment_settled_at < $2
+        ),
+        item_totals AS (
+            SELECT o.currency_code, SUM(i.qty_ordered - i.qty_canceled) AS total
+            FROM scoped_orders o JOIN order_items i ON i.order_id = o.id
+            GROUP BY o.currency_code
+        )
+        SELECT o.currency_code, c.minor_units, COUNT(*) AS "orders_count!",
+               SUM(o.collected) AS "revenue!: Decimal",
+               COALESCE(it.total, 0) AS "total_items!: Decimal"
+        FROM scoped_orders o JOIN currencies c ON c.code = o.currency_code
+        LEFT JOIN item_totals it ON it.currency_code = o.currency_code
+        GROUP BY o.currency_code, c.minor_units, it.total
+        ORDER BY o.currency_code
+        "#,
+        since,
+        now
     )
-    .fetch_one(pool)
+    .fetch_all(&mut **tx)
     .await
     .map_err(db_err)?;
 
-    let currency = parse_currency(&row.currency_code).unwrap_or(CurrencyCode::EUR);
-    let revenue = Money::rounded(row.revenue, currency, currency.default_minor_units());
-    let average_basket = if row.orders_count > 0 {
-        Money::rounded(
-            row.revenue / Decimal::from(row.orders_count),
-            currency,
-            currency.default_minor_units(),
-        )
-    } else {
-        Money::rounded(Decimal::ZERO, currency, currency.default_minor_units())
-    };
-    let items_per_order = if row.orders_count > 0 {
-        let ratio = round_currency(row.total_items / Decimal::from(row.orders_count), 1);
-        ratio.normalize().to_string().replace('.', ",")
+    let mut pending = QueryBuilder::new(
+        r#"SELECT COUNT(*) FILTER (
+                  WHERE o.payment_status = 'pending' AND lp.provider_code = 'bank_transfer'
+              ) AS bank_transfers,
+              COUNT(*) FILTER (
+                  WHERE lp.provider_code = 'stripe'
+                    AND o.payment_status IN ('pending', 'failed')
+                    AND lp.provider_transaction_id IS NOT NULL
+                    AND lp.metadata->'session_expired' IS DISTINCT FROM 'true'::jsonb
+                    AND CASE WHEN jsonb_typeof(lp.metadata->'expires_at') = 'number'
+                             THEN (lp.metadata->>'expires_at')::numeric > EXTRACT(EPOCH FROM now())
+                             ELSE FALSE END
+              ) AS stripe_sessions FROM orders o "#,
+    );
+    pending.push(LATEST_ORDER_PAYMENT_LATERAL_SQL);
+    pending.push(" WHERE o.order_status IN ('pending', 'on_hold') AND lp.status = 'pending'");
+    let (pending_bank_transfers, open_stripe_sessions): (i64, i64) = pending
+        .build_query_as()
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db_err)?;
+
+    let mut by_currency = Vec::with_capacity(rows.len());
+    let mut orders_count = 0;
+    let mut total_items = Decimal::ZERO;
+    for row in rows {
+        let currency_code = parse_currency(&row.currency_code)?;
+        let minor = u32::from(row.minor_units.unsigned_abs());
+        let display = |amount| {
+            Money::rounded(amount, currency_code, minor)
+                .display_for_locale_with_minor_units(DEFAULT_DISPLAY_LOCALE, minor)
+        };
+        by_currency.push(AdminDashboardCurrencyActivity {
+            currency_code,
+            revenue_display: display(row.revenue),
+            average_basket_display: display(row.revenue / Decimal::from(row.orders_count)),
+            orders_count: row.orders_count,
+        });
+        orders_count += row.orders_count;
+        total_items += row.total_items;
+    }
+    let items_per_order = if orders_count > 0 {
+        round_currency(total_items / Decimal::from(orders_count), 1)
+            .normalize()
+            .to_string()
     } else {
         "0".to_owned()
     };
-
     Ok(AdminDashboardActivity7d {
-        revenue_display: revenue.display_for_locale(DEFAULT_DISPLAY_LOCALE),
-        orders_count: row.orders_count,
-        average_basket_display: average_basket.display_for_locale(DEFAULT_DISPLAY_LOCALE),
+        by_currency,
+        orders_count,
+        items_per_order_display: items_per_order.replace('.', ","),
         items_per_order,
-        pending_bank_transfers: pending_counts.pending_bank_transfers,
-        open_stripe_sessions: pending_counts.open_stripe_sessions,
+        pending_bank_transfers,
+        open_stripe_sessions,
     })
-}
-
-async fn load_low_stock_products(
-    pool: &PgPool,
-    limit: i64,
-) -> Result<Vec<AdminDashboardLowStockItem>, GelyanError> {
-    let rows = sqlx::query!(
-        r#"
-        SELECT
-            p.id,
-            p.sku,
-            COALESCE(
-                (SELECT pt.name
-                 FROM product_translations pt
-                 JOIN stores s ON s.id = pt.store_id
-                 WHERE pt.product_id = p.id
-                 ORDER BY (s.code = 'fr') DESC, s.code ASC
-                 LIMIT 1),
-                p.sku
-            ) AS "name!",
-            (inv.quantity - inv.reserved_qty) AS "available_qty!: Decimal",
-            inv.low_stock_threshold AS "low_stock_threshold: Decimal"
-        FROM products p
-        JOIN inventory_items inv
-          ON inv.product_id = p.id
-         AND inv.source_code = 'default'
-        WHERE p.status <> 'archived'
-          AND inv.manage_stock = TRUE
-          AND (inv.quantity - inv.reserved_qty) <= COALESCE(inv.low_stock_threshold, 0)
-        ORDER BY (inv.quantity - inv.reserved_qty) ASC, p.sku ASC
-        LIMIT $1
-        "#,
-        limit
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(db_err)?;
-
-    Ok(rows
-        .into_iter()
-        .map(|row| AdminDashboardLowStockItem {
-            product_id: row.id,
-            sku: row.sku,
-            name: row.name,
-            available_qty: row.available_qty.normalize().to_string(),
-            low_stock_threshold: row.low_stock_threshold.map(|d| d.normalize().to_string()),
-        })
-        .collect())
 }
 
 async fn load_services_status(
@@ -444,8 +423,10 @@ async fn load_services_status(
     let search_row = sqlx::query!(
         r#"
         SELECT
-            MAX(COALESCE(locked_at, created_at)) FILTER (WHERE status = 'completed') AS "last_synced_at: OffsetDateTime",
-            COUNT(*) FILTER (WHERE status IN ('pending', 'processing'))::BIGINT AS "pending_jobs!"
+            MAX(completed_at) FILTER (WHERE status = 'completed') AS "last_synced_at: OffsetDateTime",
+            COUNT(*) FILTER (WHERE status = 'processing' OR (status = 'pending' AND run_at <= now())) AS "pending_jobs!",
+            COUNT(*) FILTER (WHERE status IN ('failed', 'dead')) AS "failed_jobs!",
+            MIN(run_at) FILTER (WHERE status = 'processing' OR (status = 'pending' AND run_at <= now())) AS "oldest_due_at: OffsetDateTime"
         FROM async_jobs
         WHERE job_type = ANY($1)
         "#,
@@ -455,11 +436,21 @@ async fn load_services_status(
     .await
     .map_err(db_err)?;
 
+    let now = OffsetDateTime::now_utc();
     let search_status = match &ctx.search_engine {
         Some(engine) => {
-            if !engine.is_healthy().await {
+            let healthy =
+                tokio::time::timeout(std::time::Duration::from_secs(2), engine.is_healthy())
+                    .await
+                    .unwrap_or(false);
+            if !healthy {
                 SearchServiceStatus::Down
-            } else if search_row.pending_jobs >= SEARCH_LAGGING_PENDING_THRESHOLD {
+            } else if search_row.pending_jobs >= SEARCH_LAGGING_PENDING_THRESHOLD
+                || search_row.failed_jobs > 0
+                || search_row
+                    .oldest_due_at
+                    .is_some_and(|at| now - at >= Duration::minutes(2))
+            {
                 SearchServiceStatus::Lagging
             } else {
                 SearchServiceStatus::Ok
@@ -469,21 +460,20 @@ async fn load_services_status(
     };
 
     let last_heartbeat_at = ctx.worker_heartbeat.and_then(WorkerHeartbeat::last_at);
-    let worker_status = match last_heartbeat_at {
-        Some(ts)
-            if (OffsetDateTime::now_utc() - ts) <= Duration::seconds(WORKER_STALLED_AFTER_SECS) =>
-        {
-            WorkerServiceStatus::Ok
-        }
-        _ => WorkerServiceStatus::Stalled,
+    let worker_status = match ctx.worker_heartbeat {
+        Some(hb) if hb.enabled() && hb.healthy_at(now) => WorkerServiceStatus::Ok,
+        Some(hb) if hb.enabled() && hb.starting_at(now) => WorkerServiceStatus::Starting,
+        Some(hb) if hb.enabled() => WorkerServiceStatus::Stalled,
+        _ => WorkerServiceStatus::Disabled,
     };
 
-    let stripe_mode = resolve_stripe_service_mode(ctx.demo_mode, ctx.config_service).await;
+    let stripe_mode = load_stripe_service_mode(pool, ctx.stripe_provider.as_deref()).await?;
 
     let last_webhook_at: Option<OffsetDateTime> = sqlx::query_scalar!(
         r#"
         SELECT MAX(COALESCE(processed_at, created_at)) AS "last_webhook_at: OffsetDateTime"
         FROM webhook_events
+        WHERE provider_code = 'stripe'
         "#
     )
     .fetch_one(pool)
@@ -505,58 +495,32 @@ async fn load_services_status(
     })
 }
 
-async fn resolve_stripe_service_mode(
-    demo_mode: bool,
-    config_service: Option<&ConfigService>,
-) -> StripeServiceMode {
-    let Some(cfg) = config_service else {
-        return StripeServiceMode::Disabled;
+async fn load_stripe_service_mode(
+    pool: &PgPool,
+    provider: Option<&dyn PaymentProvider>,
+) -> Result<StripeServiceMode, GelyanError> {
+    let Some(provider) = provider else {
+        return Ok(StripeServiceMode::Disabled);
     };
-    let Ok(entries) = cfg.get_resolved_values(Scope::Global).await else {
-        return StripeServiceMode::Disabled;
-    };
-
-    let stripe_entries: Vec<_> = entries
-        .into_iter()
-        .filter(|e| e.module_id == "gelyan-payment-stripe")
-        .collect();
-    if stripe_entries.is_empty() {
-        return StripeServiceMode::Disabled;
+    let stores: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT s.channel_id, s.id FROM stores s JOIN channels c ON c.id = s.channel_id WHERE s.is_active AND c.is_active",
+    ).fetch_all(pool).await.map_err(db_err)?;
+    if stores.is_empty() {
+        return Ok(provider.service_mode(None, None).await);
     }
-
-    let enabled = stripe_entries
-        .iter()
-        .find(|e| e.path == "enabled")
-        .and_then(|e| e.value.as_ref())
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    if !enabled {
-        return StripeServiceMode::Disabled;
+    let mut mode = StripeServiceMode::Disabled;
+    for (channel, store) in stores {
+        let current = provider.service_mode(Some(channel), Some(store)).await;
+        mode = match (mode, current) {
+            (StripeServiceMode::Unavailable, _) | (_, StripeServiceMode::Unavailable) => {
+                StripeServiceMode::Unavailable
+            }
+            (StripeServiceMode::Disabled, mode) | (mode, StripeServiceMode::Disabled) => mode,
+            (left, right) if left == right => left,
+            _ => StripeServiceMode::Mixed,
+        };
     }
-    if demo_mode {
-        return StripeServiceMode::Test;
-    }
-
-    let publishable_key = stripe_entries
-        .iter()
-        .find(|e| e.path == "publishable_key")
-        .and_then(|e| e.value.as_ref())
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .trim();
-    if publishable_key.starts_with("pk_live_") {
-        return StripeServiceMode::Live;
-    }
-
-    if let Ok(Some(secret_key)) = cfg
-        .get_secret(Scope::Global, "gelyan-payment-stripe", "secret_key")
-        .await
-        && secret_key.trim().starts_with("sk_live_")
-    {
-        return StripeServiceMode::Live;
-    }
-
-    StripeServiceMode::Test
+    Ok(mode)
 }
 
 fn db_err(err: sqlx::Error) -> GelyanError {

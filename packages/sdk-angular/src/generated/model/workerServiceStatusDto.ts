@@ -12,4 +12,6 @@ export type WorkerServiceStatusDto = typeof WorkerServiceStatusDto[keyof typeof 
 export const WorkerServiceStatusDto = {
   ok: 'ok',
   stalled: 'stalled',
+  starting: 'starting',
+  disabled: 'disabled',
 } as const;

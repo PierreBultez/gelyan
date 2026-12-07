@@ -16,8 +16,8 @@ use gelyan_ext::{
     GelyanModule, SearchDocument, SearchEngine, SearchIndexSettings, SearchQuery, SearchResults,
 };
 use gelyan_types::{
-    ConfigFieldSchema, ConfigFieldType, ConfigI18nText, ConfigSectionCategory, ConfigSectionSchema,
-    GelyanError, ScopeLevel,
+    ConfigFieldSchemaWithMetadata, ConfigFieldType, ConfigI18nText, ConfigSectionCategory,
+    ConfigSectionSchemaWithMetadata, GelyanError, ScopeLevel,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -218,11 +218,18 @@ impl GelyanModule for MeilisearchEngine {
         env!("CARGO_PKG_VERSION")
     }
 
-    fn config_sections(&self) -> Vec<ConfigSectionSchema> {
+    fn config_sections(&self) -> Vec<gelyan_types::ConfigSectionSchema> {
+        self.config_sections_with_metadata()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    fn config_sections_with_metadata(&self) -> Vec<ConfigSectionSchemaWithMetadata> {
         let fr = |label: &str, desc: Option<&str>| {
             BTreeMap::from([("fr-FR".to_owned(), ConfigI18nText::new(label, desc))])
         };
-        vec![ConfigSectionSchema {
+        vec![ConfigSectionSchemaWithMetadata {
             module_id: self.id().to_owned(),
             section_id: "connection".to_owned(),
             label: "Meilisearch Connection".to_owned(),
@@ -237,7 +244,7 @@ impl GelyanModule for MeilisearchEngine {
                 Some("Paramètres de connexion à votre instance Meilisearch Community Edition."),
             ),
             fields: vec![
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: "base_url".to_owned(),
                     label: "Base URL".to_owned(),
                     description: Some("Local or internal Meilisearch HTTP endpoint.".to_owned()),
@@ -254,7 +261,7 @@ impl GelyanModule for MeilisearchEngine {
                         Some("Adresse HTTP locale ou interne du service Meilisearch."),
                     ),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: "api_key".to_owned(),
                     label: "API Key".to_owned(),
                     description: Some("Optional Meilisearch master/admin key.".to_owned()),

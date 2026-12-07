@@ -91,17 +91,16 @@ pub use media::{
     validate_storage_key,
 };
 pub use orders::{
-    AdminOrderDetail, AdminOrderItemView, AdminOrderListFilter, AdminOrderPaymentView,
-    AdminOrderSort, AdminOrderStatusHistoryView, AdminOrderSummary, AdminOrderView,
-    AdminOrderViewCounts, AdminPaymentRefundView, ConfirmBankTransferInput, ExpireOrderOutcome,
-    ORDER_NEEDS_ACTION_PREDICATE_SQL, ORDER_NEXT_ACTION_SQL, OrderAxes, PaymentSettlementEvent,
-    PlaceOrderInput, PlaceOrderOutput, RecordLateWireRefundInput, TransitionOrderAxesInput,
-    add_order_comment, cancel_order, complete_admin_payment_refund, confirm_bank_transfer,
-    count_admin_order_views, escape_ilike_pattern, expire_unpaid_order,
-    fetch_admin_orders_export_batch, format_csv_row, format_sequence_number,
-    get_admin_order_detail, hold_order, list_admin_orders, place_order, place_order_with_hooks,
-    place_order_with_phase2_clock, place_order_with_services, record_late_bank_transfer_refund,
-    sanitize_csv_cell, transition_order_axes, unhold_order,
+    AdminOrderDetail, AdminOrderExport, AdminOrderItemView, AdminOrderListFilter,
+    AdminOrderPaymentView, AdminOrderSort, AdminOrderStatusHistoryView, AdminOrderSummary,
+    AdminOrderView, AdminOrderViewCounts, AdminPaymentRefundView, ConfirmBankTransferInput,
+    ExpireOrderOutcome, ORDER_NEEDS_ACTION_PREDICATE_SQL, ORDER_NEXT_ACTION_SQL, OrderAxes,
+    PaymentSettlementEvent, PlaceOrderInput, PlaceOrderOutput, RecordLateWireRefundInput,
+    TransitionOrderAxesInput, add_order_comment, cancel_order, complete_admin_payment_refund,
+    confirm_bank_transfer, count_admin_order_views, escape_ilike_pattern, expire_unpaid_order,
+    format_csv_row, format_sequence_number, get_admin_order_detail, hold_order, list_admin_orders,
+    place_order, place_order_with_hooks, place_order_with_phase2_clock, place_order_with_services,
+    record_late_bank_transfer_refund, sanitize_csv_cell, transition_order_axes, unhold_order,
 };
 pub use payments::{
     CreatePaymentAttemptInput, IN_FLIGHT_ATTEMPT_STALE_AFTER_SECS,
@@ -149,10 +148,11 @@ pub use tax::{
     OssAlertLevel, OssLegalEntityStatusView, OssTotals, ResolvedTaxRate,
     ScheduleTaxRateChangeInput, ScheduledTaxRateChangeView, SellerTaxProfile, TaxBreakdownEntry,
     TaxRuleListFilter, TaxRuleView, UpdateTaxRuleInput, VatTerritory, allocate_largest_remainder,
-    calculate_cart_totals, compute_oss_totals_tx, core_config_sections, core_oss_config_section,
-    core_tax_config_section, create_tax_rule, delete_tax_rule, list_oss_status, list_tax_rules,
-    postcode_matches_pattern, resolve_tax_rate_with_short_circuits, resolve_vat_territory,
-    schedule_tax_rate_change, update_legal_entity_tax_regime, update_tax_rule,
+    calculate_cart_totals, compute_oss_totals_tx, core_config_sections,
+    core_config_sections_with_metadata, core_oss_config_section, core_tax_config_section,
+    create_tax_rule, delete_tax_rule, list_oss_status, list_tax_rules, postcode_matches_pattern,
+    resolve_tax_rate_with_short_circuits, resolve_vat_territory, schedule_tax_rate_change,
+    update_legal_entity_tax_regime, update_tax_rule,
 };
 pub use worker::{
     AsyncJobHandler, AsyncWorker, ClaimedAsyncJob, ExpireSweepReport, HousekeepingReport,

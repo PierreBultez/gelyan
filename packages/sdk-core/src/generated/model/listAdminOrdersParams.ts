@@ -12,30 +12,22 @@ import type { OrderStatus } from './orderStatus';
 import type { PaymentStatus } from './paymentStatus';
 
 export type ListAdminOrdersParams = {
-  order_status?: OrderStatus | null;
-  payment_status?: PaymentStatus | null;
-  fulfillment_status?: FulfillmentStatus | null;
+  order_status?: OrderStatus;
+  payment_status?: PaymentStatus;
+  fulfillment_status?: FulfillmentStatus;
   /**
    * Free-text search across order number prefix, customer email, last name, company, and SIREN (max 100 chars).
-   * @nullable
+   * @maxLength 100
    */
-  q?: string | null;
-  /**
-   * Inclusive lower bound on `created_at` (RFC 3339 UTC timestamp).
-   * @nullable
-   */
-  created_from?: string | null;
-  /**
-   * Exclusive upper bound on `created_at` (RFC 3339 UTC timestamp, half-open).
-   * @nullable
-   */
-  created_to?: string | null;
+  q?: string;
+  /** Inclusive RFC 3339 lower bound on `created_at`. */
+  created_from?: string;
+  /** Exclusive RFC 3339 upper bound, strictly after `created_from`. */
+  created_to?: string;
   /** Named Admin view tab (`all`, `needs_action`, `awaiting_payment`, `to_ship`, `on_hold`, `canceled`). */
-  view?: AdminOrderViewDto | null;
+  view?: AdminOrderViewDto;
   /** Explicit sort order (`newest`, `oldest`, `total_desc`, `total_asc`). */
-  sort?: AdminOrderSortDto | null;
-  /** @nullable */
-  limit?: number | null;
-  /** @nullable */
-  offset?: number | null;
+  sort?: AdminOrderSortDto;
+  limit?: number;
+  offset?: number;
 };

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT MAX(COALESCE(processed_at, created_at)) AS \"last_webhook_at: OffsetDateTime\"\n        FROM webhook_events\n        ",
+  "query": "\n        SELECT MAX(COALESCE(processed_at, created_at)) AS \"last_webhook_at: OffsetDateTime\"\n        FROM webhook_events\n        WHERE provider_code = 'stripe'\n        ",
   "describe": {
     "columns": [
       {
@@ -17,5 +17,5 @@
       null
     ]
   },
-  "hash": "a428964ced43b2503cc7d098fd2cf4dfb181f9161e1fa9de717780641066d648"
+  "hash": "3a54c11a888b8adbfdaa616f434e4da53b3c188d9953279180986adaefaa5f48"
 }

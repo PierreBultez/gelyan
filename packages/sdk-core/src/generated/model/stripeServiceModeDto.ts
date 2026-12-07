@@ -13,4 +13,6 @@ export const StripeServiceModeDto = {
   disabled: 'disabled',
   test: 'test',
   live: 'live',
+  mixed: 'mixed',
+  unavailable: 'unavailable',
 } as const;

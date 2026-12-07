@@ -25,6 +25,11 @@ export interface AdminProductSummaryDto {
   name: string;
   /** @nullable */
   price_display?: string | null;
+  /**
+     * Whether the stored catalog price includes VAT.
+     * @nullable
+     */
+  price_tax_included?: boolean | null;
   /** @nullable */
   primary_category_name?: string | null;
   product_type: string;

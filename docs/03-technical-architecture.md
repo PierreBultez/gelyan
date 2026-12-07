@@ -108,7 +108,7 @@ e2e/                                       # Playwright + @axe-core/playwright s
 - **`crates/gelyan-api`** defines a thin optional trait **`ApiModuleExtension`** for modules that need to mount custom Axum sub-routers (such as `/api/webhooks/v1/stripe`). Domain crates that do not expose custom HTTP routes never depend on Axum.
 
 ### 4.2. Declarative Settings vs Compiled Admin UI Extensions
-1. **Zero-Friction Declarative Settings (P0 — Zero Frontend Rebuild)**: Every Rust module declares a `ConfigSectionSchema` (`Text`, `Textarea`, `Secret`, `Integer`, `Decimal`, `Boolean`, `Select`, `MultiSelect`, `JsonTable`, scope level `Global | Channel | Store`, `category`, `order`, `advanced`, `unit`, and localized `i18n` labels/descriptions with mandatory `fr-FR` on all first-party modules). `apps/admin` fetches `GET /api/admin/v1/config/schema` and dynamically renders native Angular v22 Signal Forms grouped by topic — **backend module authors write zero Angular code and never rebuild the Admin UI for settings**.
+1. **Zero-Friction Declarative Settings (P0 — Zero Frontend Rebuild)**: Every Rust module declares a `ConfigSectionSchema` (`Text`, `Textarea`, `Secret`, `Integer`, `Decimal`, `Boolean`, `Select`, `MultiSelect`, `JsonTable`, scope level `Global | Channel | Store`, `category`, `order`, `advanced`, `unit`, and localized `i18n` labels/descriptions with mandatory `fr-FR` on all first-party modules). Rust extensions can keep the original `config_sections()` contract or opt in to `config_sections_with_metadata()`. `apps/admin` fetches `GET /api/admin/v1/config/schema` and dynamically renders native Angular v22 Signal Forms. Grouped settings rendering lands in Sprint 5b — **backend module authors write zero Angular code and never rebuild the Admin UI for settings**.
 2. **Custom Admin Screens & Columns (`@gelyan/admin-sdk`)**: For modules that require custom back-office pages, order/product tabs, or extra table columns backed by `extension_data`, Gelyan publishes an Angular library package (**`packages/admin-sdk` → `@gelyan/admin-sdk`**) exporting typed Standalone DI multi-providers (`ADMIN_NAV_ROUTES` with optional `group` & `icon`, `ORDER_DETAIL_TABS`, `PRODUCT_DETAIL_TABS`, `TABLE_EXTRA_COLUMNS`, `ADMIN_WIDGETS`). Adding compiled Admin UI slots requires rebuilding the merchant's Admin bundle (clearly distinguished from zero-rebuild declarative config).
 
 ---
@@ -157,6 +157,18 @@ Gelyan models order lifecycle with **three orthogonal axes** instead of conflati
      RETURNING id;
      ```
      Stock (`reserved_qty`) is released **in ascending `product_id` order and ONLY if `RETURNING id` yields 1 row**, mathematically preventing double stock release on concurrent cancel + expiration.
+
+### Admin Read Models
+
+- The order queue, order list totals and CSV use the same action predicate. Coupled reads use
+  a read-only repeatable-read snapshot. CSV downloads read one ordered result, with a preflight
+  row limit, request budget, attachment headers and a binary SDK response.
+- The dashboard measures settled receipts net of recorded refunds within the capture cohort.
+  Amounts and baskets are grouped by currency. Current payment backlog counts use the latest
+  attempt. Service status uses effective provider configuration and successful worker polls.
+- Admin responses use `Cache-Control: no-store`. Order exports use the Admin order read
+  permission and record the actor in the audit log. When the separate restricted legal archive
+  lands in P1, the common order scope and detail lookup must also enforce its access grants.
 
 ### 5.3. Immutable Accounting Documents, Triggers & Two-Tier GDPR Retention
 - **Two-Tier GDPR Erasure & Export**:

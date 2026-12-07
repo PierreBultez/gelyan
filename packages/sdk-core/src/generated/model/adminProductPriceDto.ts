@@ -14,8 +14,9 @@ export interface AdminProductPriceDto {
   /** @nullable */
   customer_group_id?: string | null;
   /**
-     * Server-formatted percentage discount compared to the channel's active base price (`min_qty = 1`)
-     * when `min_qty > 1` (e.g. `"-6,3\u{202F}%"`).
+     * Server-formatted discount from the matching base price (`min_qty = 1`) when `min_qty > 1`
+     * (e.g. `"-6,3\u{202F}%"`). Active tiers use the current base price. Planned and historical
+     * tiers use the base price at their start date.
      * @nullable
      */
   discount_display?: string | null;

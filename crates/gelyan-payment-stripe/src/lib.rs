@@ -34,8 +34,8 @@ use gelyan_ext::{
     PaymentInitiationContext, PaymentInitiationResult, PaymentProvider,
 };
 use gelyan_types::{
-    ConfigFieldSchema, ConfigFieldType, ConfigI18nText, ConfigSectionCategory, ConfigSectionSchema,
-    GelyanError, ProblemDetails, Scope, ScopeLevel,
+    ConfigFieldSchemaWithMetadata, ConfigFieldType, ConfigI18nText, ConfigSectionCategory,
+    ConfigSectionSchemaWithMetadata, GelyanError, ProblemDetails, Scope, ScopeLevel,
 };
 use hmac::{Hmac, KeyInit, Mac};
 use reqwest::Client;
@@ -626,11 +626,18 @@ impl GelyanModule for StripePaymentProvider {
         env!("CARGO_PKG_VERSION")
     }
 
-    fn config_sections(&self) -> Vec<ConfigSectionSchema> {
+    fn config_sections(&self) -> Vec<gelyan_types::ConfigSectionSchema> {
+        self.config_sections_with_metadata()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    fn config_sections_with_metadata(&self) -> Vec<ConfigSectionSchemaWithMetadata> {
         let fr = |label: &str, desc: Option<&str>| {
             BTreeMap::from([("fr-FR".to_owned(), ConfigI18nText::new(label, desc))])
         };
-        vec![ConfigSectionSchema {
+        vec![ConfigSectionSchemaWithMetadata {
             module_id: MODULE_ID.to_owned(),
             section_id: "settings".to_owned(),
             label: "Stripe Checkout (EMI — see French fiscal notice)".to_owned(),
@@ -640,10 +647,10 @@ impl GelyanModule for StripePaymentProvider {
             order: 20,
             i18n: fr(
                 "Carte bancaire via Stripe",
-                Some("Paiement sur la page sécurisée de Stripe, confirmé automatiquement."),
+                Some("Logiciel de caisse : à vérifier avec votre expert-comptable. Stripe est un établissement de monnaie électronique, pas un établissement de crédit. Les encaissements Stripe ne vous dispensent donc pas automatiquement de l’obligation de logiciel de caisse certifié (BOI-TVA-DECLA-30-10-30)."),
             ),
             fields: vec![
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: "enabled".to_owned(),
                     label: "Enable Stripe Checkout".to_owned(),
                     description: Some(BOFIP_EMI_NOTICE.to_owned()),
@@ -660,7 +667,7 @@ impl GelyanModule for StripePaymentProvider {
                         Some("Proposer le paiement par carte bancaire via Stripe pour ce canal."),
                     ),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: "title".to_owned(),
                     label: "Storefront payment method label".to_owned(),
                     description: Some("Customer-facing payment method title.".to_owned()),
@@ -677,7 +684,7 @@ impl GelyanModule for StripePaymentProvider {
                         Some("Intitulé présenté lors du choix du moyen de paiement."),
                     ),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: "publishable_key".to_owned(),
                     label: "Publishable key (pk_test_... / pk_live_...)".to_owned(),
                     description: Some(
@@ -697,7 +704,7 @@ impl GelyanModule for StripePaymentProvider {
                         Some("Clé publique Stripe (pk_test_… ou pk_live_…). Les clés « live » sont refusées en mode démo."),
                     ),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: "secret_key".to_owned(),
                     label: "Secret API key (encrypted at rest)".to_owned(),
                     description: Some(
@@ -717,7 +724,7 @@ impl GelyanModule for StripePaymentProvider {
                         Some("Chiffrée au repos. Les clés « live » sont refusées en mode démo."),
                     ),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: "webhook_secret".to_owned(),
                     label: "Webhook signing secret (whsec_..., encrypted at rest)".to_owned(),
                     description: Some(
@@ -737,7 +744,7 @@ impl GelyanModule for StripePaymentProvider {
                         Some("Permet de vérifier la signature des notifications envoyées par Stripe (whsec_…)."),
                     ),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: "session_expiry_minutes".to_owned(),
                     label: "Checkout Session expiry (minutes, 31–420)".to_owned(),
                     description: Some(
@@ -757,7 +764,7 @@ impl GelyanModule for StripePaymentProvider {
                         Some("Durée de validité de la page Stripe (entre 31 et 420 minutes)."),
                     ),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: "order_expiry_buffer_minutes".to_owned(),
                     label: "Order expiry buffer after session expiry (minutes, 3–60)".to_owned(),
                     description: Some(
@@ -776,7 +783,7 @@ impl GelyanModule for StripePaymentProvider {
                         Some("Délai de sécurité entre la fin de la page de paiement et l'expiration de la commande (3 à 60 minutes)."),
                     ),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: "max_reservation_minutes".to_owned(),
                     label: "Maximum total stock reservation window (minutes)".to_owned(),
                     description: Some(
@@ -833,6 +840,34 @@ impl PaymentProvider for StripePaymentProvider {
             .resolve_effective_config(Some(channel_id), Some(store_id))
             .await?;
         Ok(cfg.enabled)
+    }
+
+    async fn service_mode(
+        &self,
+        channel_id: Option<Uuid>,
+        store_id: Option<Uuid>,
+    ) -> gelyan_ext::PaymentServiceMode {
+        use gelyan_ext::PaymentServiceMode;
+
+        let Ok(cfg) = self.resolve_effective_config(channel_id, store_id).await else {
+            return PaymentServiceMode::Unavailable;
+        };
+        if !cfg.enabled {
+            return PaymentServiceMode::Disabled;
+        }
+        let secret = cfg.secret_key.trim();
+        let public = cfg.publishable_key.trim();
+        if (secret.starts_with("sk_live_") || secret.starts_with("rk_live_"))
+            && (public.is_empty() || public.starts_with("pk_live_"))
+        {
+            PaymentServiceMode::Live
+        } else if (secret.starts_with("sk_test_") || secret.starts_with("rk_test_"))
+            && (public.is_empty() || public.starts_with("pk_test_"))
+        {
+            PaymentServiceMode::Test
+        } else {
+            PaymentServiceMode::Unavailable
+        }
     }
 
     async fn resolve_title(&self, channel_id: Uuid, store_id: Uuid) -> Result<String, GelyanError> {
@@ -1838,12 +1873,16 @@ mod tests {
     #[test]
     fn bofip_emi_notice_never_claims_cash_register_exemption() {
         let provider = StripePaymentProvider::new(StripeConfig::disabled(true)).unwrap();
-        let sections = provider.config_sections();
+        let sections = provider.config_sections_with_metadata();
         assert_eq!(sections.len(), 1);
         let desc = sections[0].description.as_deref().unwrap_or("");
         assert!(desc.contains("BOI-TVA-DECLA-30-10-30-20260325"));
         assert!(desc.contains("Electronic Money Institution"));
         assert!(desc.contains("do NOT automatically qualify"));
+        let localized = sections[0].i18n["fr-FR"].description.as_deref().unwrap();
+        assert!(localized.contains("BOI-TVA-DECLA-30-10-30"));
+        assert!(localized.contains("établissement de monnaie électronique"));
+        assert!(localized.contains("ne vous dispensent donc pas automatiquement"));
     }
 
     #[test]

@@ -11,6 +11,14 @@ export default defineConfig({
       client: 'fetch',
       mode: 'split',
       clean: true,
+      override: {
+        operations: {
+          exportAdminOrdersCsv: {
+            // Keep the downloadable response binary and decode JSON Problem Details on failures.
+            fetch: { forceSuccessResponse: true },
+          },
+        },
+      },
     },
   },
   sdkAngular: {

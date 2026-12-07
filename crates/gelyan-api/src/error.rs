@@ -85,6 +85,99 @@ pub async fn not_found_fallback(uri: Uri) -> ApiError {
     .with_instance(uri.path().to_owned())
 }
 
+/// Admin inputs report Axum extraction failures in the same format as domain validation errors.
+pub struct AdminQuery<T>(pub T);
+pub struct AdminPath<T>(pub T);
+pub struct AdminJson<T>(pub T);
+
+fn admin_input_error(status: StatusCode, instance: &str, code: &str, detail: &str) -> ApiError {
+    ApiError::from_problem(
+        ProblemDetails::new(
+            code,
+            status.canonical_reason().unwrap_or("Invalid request"),
+            status.as_u16(),
+        )
+        .with_detail(detail),
+    )
+    .with_instance(instance)
+}
+
+impl<T, S> axum::extract::FromRequestParts<S> for AdminQuery<T>
+where
+    T: serde::de::DeserializeOwned + Send,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        axum::extract::Query::from_request_parts(parts, state)
+            .await
+            .map(|axum::extract::Query(value)| Self(value))
+            .map_err(|err| {
+                admin_input_error(
+                    err.status(),
+                    parts.uri.path(),
+                    "invalid_query",
+                    "invalid query parameters",
+                )
+            })
+    }
+}
+
+impl<T, S> axum::extract::FromRequestParts<S> for AdminPath<T>
+where
+    T: serde::de::DeserializeOwned + Send,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        axum::extract::Path::from_request_parts(parts, state)
+            .await
+            .map(|axum::extract::Path(value)| Self(value))
+            .map_err(|err| {
+                admin_input_error(
+                    err.status(),
+                    parts.uri.path(),
+                    "invalid_path",
+                    "invalid path parameters",
+                )
+            })
+    }
+}
+
+impl<T, S> axum::extract::FromRequest<S> for AdminJson<T>
+where
+    T: serde::de::DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(
+        request: axum::extract::Request,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        let path = request.uri().path().to_owned();
+        axum::Json::from_request(request, state)
+            .await
+            .map(|axum::Json(value)| Self(value))
+            .map_err(|err| {
+                admin_input_error(
+                    err.status(),
+                    &path,
+                    "invalid_body",
+                    "expected a JSON body matching the request schema",
+                )
+            })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use axum::body::to_bytes;

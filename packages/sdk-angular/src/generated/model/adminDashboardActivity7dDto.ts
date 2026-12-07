@@ -5,12 +5,15 @@
  * Gelyan open-source e-commerce engine REST API (Storefront, Search, Admin Auth, Multi-Scope Config, Hybrid Catalog, Categories, Omnibus Pricing, Media, and Orders).
  * OpenAPI spec version: 0.1.0
  */
+import type { AdminDashboardCurrencyActivityDto } from './adminDashboardCurrencyActivityDto';
 
 export interface AdminDashboardActivity7dDto {
-  average_basket_display: string;
+  /** Orders settled within the last 168 hours, net of recorded refunds. */
+  by_currency: AdminDashboardCurrencyActivityDto[];
   items_per_order: string;
+  items_per_order_display: string;
   open_stripe_sessions: number;
   orders_count: number;
+  /** Currently outstanding, including orders created before the window. */
   pending_bank_transfers: number;
-  revenue_display: string;
 }

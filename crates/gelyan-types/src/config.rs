@@ -50,9 +50,6 @@ pub struct ConfigI18nText {
 pub struct ConfigSelectOption {
     pub value: String,
     pub label: String,
-    /// Optional localized labels keyed by BCP 47 locale (e.g. `"fr-FR"`).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub i18n: BTreeMap<String, ConfigI18nText>,
 }
 
 /// Declarative definition of a single configuration setting field.
@@ -82,6 +79,164 @@ pub struct ConfigFieldSchema {
     /// Optional inclusive maximum for `Integer` fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<i64>,
+}
+
+/// Declarative configuration section exposed by a Rust module via `gelyan-ext`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ConfigSectionSchema {
+    /// Stable module identifier (e.g. `bank_transfer`, `stripe`, `shipping_standard`).
+    pub module_id: String,
+    /// Section identifier within the module.
+    pub section_id: String,
+    /// Human-readable section title.
+    pub label: String,
+    /// Optional section description.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Minimum/target scope level at which the section can be configured.
+    pub scope_level: ScopeLevel,
+    /// Ordered list of declarative configuration fields.
+    pub fields: Vec<ConfigFieldSchema>,
+}
+
+impl From<ConfigSelectOption> for ConfigSelectOptionWithMetadata {
+    fn from(value: ConfigSelectOption) -> Self {
+        Self {
+            value: value.value,
+            label: value.label,
+            i18n: Default::default(),
+        }
+    }
+}
+
+impl From<ConfigSelectOptionWithMetadata> for ConfigSelectOption {
+    fn from(value: ConfigSelectOptionWithMetadata) -> Self {
+        Self {
+            value: value.value,
+            label: value.label,
+        }
+    }
+}
+
+impl From<ConfigFieldSchema> for ConfigFieldSchemaWithMetadata {
+    fn from(value: ConfigFieldSchema) -> Self {
+        Self {
+            path: value.path,
+            label: value.label,
+            description: value.description,
+            field_type: value.field_type,
+            required: value.required,
+            default_value: value.default_value,
+            options: value.options.into_iter().map(Into::into).collect(),
+            min: value.min,
+            max: value.max,
+            advanced: Default::default(),
+            unit: Default::default(),
+            i18n: Default::default(),
+        }
+    }
+}
+
+impl From<ConfigFieldSchemaWithMetadata> for ConfigFieldSchema {
+    fn from(value: ConfigFieldSchemaWithMetadata) -> Self {
+        Self {
+            path: value.path,
+            label: value.label,
+            description: value.description,
+            field_type: value.field_type,
+            required: value.required,
+            default_value: value.default_value,
+            options: value.options.into_iter().map(Into::into).collect(),
+            min: value.min,
+            max: value.max,
+        }
+    }
+}
+
+impl From<ConfigSectionSchema> for ConfigSectionSchemaWithMetadata {
+    fn from(value: ConfigSectionSchema) -> Self {
+        Self {
+            module_id: value.module_id,
+            section_id: value.section_id,
+            label: value.label,
+            description: value.description,
+            scope_level: value.scope_level,
+            fields: value.fields.into_iter().map(Into::into).collect(),
+            category: Default::default(),
+            order: Default::default(),
+            i18n: Default::default(),
+        }
+    }
+}
+
+impl From<ConfigSectionSchemaWithMetadata> for ConfigSectionSchema {
+    fn from(value: ConfigSectionSchemaWithMetadata) -> Self {
+        Self {
+            module_id: value.module_id,
+            section_id: value.section_id,
+            label: value.label,
+            description: value.description,
+            scope_level: value.scope_level,
+            fields: value.fields.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl ConfigSectionSchema {
+    pub fn validate(&self) -> Result<(), GelyanError> {
+        ConfigSectionSchemaWithMetadata::from(self.clone()).validate()
+    }
+}
+
+impl ConfigFieldSchema {
+    pub fn validate(&self) -> Result<(), GelyanError> {
+        ConfigFieldSchemaWithMetadata::from(self.clone()).validate()
+    }
+
+    pub fn validate_value(&self, value: &serde_json::Value) -> Result<(), GelyanError> {
+        ConfigFieldSchemaWithMetadata::from(self.clone()).validate_value(value)
+    }
+}
+
+/// Option entry for `Select` or `MultiSelect` declarative configuration fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[schema(as = ConfigSelectOption)]
+pub struct ConfigSelectOptionWithMetadata {
+    pub value: String,
+    pub label: String,
+    /// Optional localized labels keyed by BCP 47 locale (e.g. `"fr-FR"`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub i18n: BTreeMap<String, ConfigI18nText>,
+}
+
+/// Declarative definition of a single configuration setting field.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[schema(as = ConfigFieldSchema)]
+pub struct ConfigFieldSchemaWithMetadata {
+    /// Dot-separated setting path within the module (e.g. `instructions` or `sandbox_mode`).
+    pub path: String,
+    /// Human-readable label shown in the Admin settings form.
+    pub label: String,
+    /// Optional help text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Widget and validation type.
+    pub field_type: ConfigFieldType,
+    /// Whether the setting is mandatory when the module is enabled.
+    #[serde(default)]
+    pub required: bool,
+    /// Optional default value (never populated for `Secret` fields).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_value: Option<serde_json::Value>,
+    /// Allowed options for `Select` / `MultiSelect` fields.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<ConfigSelectOptionWithMetadata>,
+    /// Optional inclusive minimum for `Integer` fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<i64>,
+    /// Optional inclusive maximum for `Integer` fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<i64>,
     /// When `true`, rendered inside a collapsed "Réglages avancés" group in Admin.
     #[serde(default)]
     pub advanced: bool,
@@ -95,7 +250,8 @@ pub struct ConfigFieldSchema {
 
 /// Declarative configuration section exposed by a Rust module via `gelyan-ext`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
-pub struct ConfigSectionSchema {
+#[schema(as = ConfigSectionSchema)]
+pub struct ConfigSectionSchemaWithMetadata {
     /// Stable module identifier (e.g. `bank_transfer`, `stripe`, `shipping_standard`).
     pub module_id: String,
     /// Section identifier within the module.
@@ -117,10 +273,10 @@ pub struct ConfigSectionSchema {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub i18n: BTreeMap<String, ConfigI18nText>,
     /// Ordered list of declarative configuration fields.
-    pub fields: Vec<ConfigFieldSchema>,
+    pub fields: Vec<ConfigFieldSchemaWithMetadata>,
 }
 
-impl ConfigFieldSchema {
+impl ConfigFieldSchemaWithMetadata {
     /// Validate invariants of a declarative configuration field definition.
     ///
     /// Enforces:
@@ -298,7 +454,7 @@ impl ConfigI18nText {
     }
 }
 
-impl ConfigSectionSchema {
+impl ConfigSectionSchemaWithMetadata {
     /// Validate all fields in this configuration section (and reject duplicate paths within the section).
     pub fn validate(&self) -> Result<(), GelyanError> {
         let mut seen = std::collections::BTreeSet::new();
@@ -323,30 +479,37 @@ impl ConfigSectionSchema {
         Ok(())
     }
 
-    /// Assert that the section, every field, and every select option provide a non-empty localized
-    /// label for `locale` (used to enforce mandatory `fr-FR` labels on all first-party modules).
+    /// Require localized labels on the section, every field and every option.
+    /// A base description also needs a localized description.
     pub fn assert_has_locale(&self, locale: &str) -> Result<(), String> {
-        let has_non_empty = |map: &BTreeMap<String, ConfigI18nText>| {
-            map.get(locale).is_some_and(|t| !t.label.trim().is_empty())
+        let has_translation = |map: &BTreeMap<String, ConfigI18nText>, needs_description: bool| {
+            map.get(locale).is_some_and(|text| {
+                !text.label.trim().is_empty()
+                    && (!needs_description
+                        || text
+                            .description
+                            .as_deref()
+                            .is_some_and(|d| !d.trim().is_empty()))
+            })
         };
-        if !has_non_empty(&self.i18n) {
+        let section = format!("{}.{}", self.module_id, self.section_id);
+        if !has_translation(&self.i18n, self.description.is_some()) {
             return Err(format!(
-                "config section '{}.{}' is missing non-empty i18n['{locale}'].label",
-                self.module_id, self.section_id
+                "config section '{section}' lacks a complete '{locale}' translation"
             ));
         }
         for field in &self.fields {
-            if !has_non_empty(&field.i18n) {
+            if !has_translation(&field.i18n, field.description.is_some()) {
                 return Err(format!(
-                    "config field '{}.{}.{}' is missing non-empty i18n['{locale}'].label",
-                    self.module_id, self.section_id, field.path
+                    "config field '{section}.{}' lacks a complete '{locale}' translation",
+                    field.path
                 ));
             }
-            for opt in &field.options {
-                if !has_non_empty(&opt.i18n) {
+            for option in &field.options {
+                if !has_translation(&option.i18n, false) {
                     return Err(format!(
-                        "config select option '{}.{}.{}:{}' is missing non-empty i18n['{locale}'].label",
-                        self.module_id, self.section_id, field.path, opt.value
+                        "config option '{section}.{}:{}' lacks a '{locale}' label",
+                        field.path, option.value
                     ));
                 }
             }
@@ -359,8 +522,8 @@ impl ConfigSectionSchema {
 mod tests {
     use super::*;
 
-    fn decimal_field(default_value: Option<serde_json::Value>) -> ConfigFieldSchema {
-        ConfigFieldSchema {
+    fn decimal_field(default_value: Option<serde_json::Value>) -> ConfigFieldSchemaWithMetadata {
+        ConfigFieldSchemaWithMetadata {
             path: "free_shipping_threshold".to_owned(),
             label: "Free Shipping Threshold".to_owned(),
             description: None,
@@ -403,7 +566,7 @@ mod tests {
 
     #[test]
     fn secret_field_rejects_default_value() {
-        let field = ConfigFieldSchema {
+        let field = ConfigFieldSchemaWithMetadata {
             path: "api_key".to_owned(),
             label: "API Key".to_owned(),
             description: None,
@@ -422,7 +585,7 @@ mod tests {
 
     #[test]
     fn integer_field_enforces_min_max_bounds() {
-        let field = ConfigFieldSchema {
+        let field = ConfigFieldSchemaWithMetadata {
             path: "expiration_days".to_owned(),
             label: "Expiration Days".to_owned(),
             description: None,
@@ -458,7 +621,7 @@ mod tests {
                 "options": [{ "value": "a", "label": "Option A" }]
             }]
         });
-        let section: ConfigSectionSchema = serde_json::from_value(legacy).unwrap();
+        let section: ConfigSectionSchemaWithMetadata = serde_json::from_value(legacy).unwrap();
         assert_eq!(section.category, ConfigSectionCategory::Extensions);
         assert_eq!(section.order, 0);
         assert!(section.i18n.is_empty());

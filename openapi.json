@@ -1300,7 +1300,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Return all registered declarative `ConfigSectionSchema` definitions across Rust modules.",
+        "summary": "Return all registered declarative `ConfigSectionSchemaWithMetadata` definitions across Rust modules.",
         "operationId": "getAdminConfigSchema",
         "responses": {
           "200": {
@@ -1322,8 +1322,31 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Request rate or export concurrency limit exceeded",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
           }
-        }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
       }
     },
     "/api/admin/v1/config/values": {
@@ -1505,8 +1528,31 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Request rate or export concurrency limit exceeded",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
           }
-        }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
       }
     },
     "/api/admin/v1/legal-entities/{id}/tax-regime": {
@@ -1605,14 +1651,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "oneOf": [
-                {
-                  "$ref": "#/components/schemas/OrderStatus"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/components/schemas/OrderStatus"
             }
           },
           {
@@ -1620,14 +1659,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "oneOf": [
-                {
-                  "$ref": "#/components/schemas/PaymentStatus"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/components/schemas/PaymentStatus"
             }
           },
           {
@@ -1635,14 +1667,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "oneOf": [
-                {
-                  "$ref": "#/components/schemas/FulfillmentStatus"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/components/schemas/FulfillmentStatus"
             }
           },
           {
@@ -1651,35 +1676,32 @@
             "description": "Free-text search across order number prefix, customer email, last name, company, and SIREN (max 100 chars).",
             "required": false,
             "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
+              "type": "string",
+              "maxLength": 100
+            },
+            "example": "Atelier Nord"
           },
           {
             "name": "created_from",
             "in": "query",
-            "description": "Inclusive lower bound on `created_at` (RFC 3339 UTC timestamp).",
+            "description": "Inclusive RFC 3339 lower bound on `created_at`.",
             "required": false,
             "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
+              "type": "string",
+              "format": "date-time"
+            },
+            "example": "2026-12-01T00:00:00+01:00"
           },
           {
             "name": "created_to",
             "in": "query",
-            "description": "Exclusive upper bound on `created_at` (RFC 3339 UTC timestamp, half-open).",
+            "description": "Exclusive RFC 3339 upper bound, strictly after `created_from`.",
             "required": false,
             "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
+              "type": "string",
+              "format": "date-time"
+            },
+            "example": "2026-12-08T00:00:00+01:00"
           },
           {
             "name": "view",
@@ -1687,14 +1709,7 @@
             "description": "Named Admin view tab (`all`, `needs_action`, `awaiting_payment`, `to_ship`, `on_hold`, `canceled`).",
             "required": false,
             "schema": {
-              "oneOf": [
-                {
-                  "$ref": "#/components/schemas/AdminOrderViewDto"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/components/schemas/AdminOrderViewDto"
             }
           },
           {
@@ -1703,14 +1718,7 @@
             "description": "Explicit sort order (`newest`, `oldest`, `total_desc`, `total_asc`).",
             "required": false,
             "schema": {
-              "oneOf": [
-                {
-                  "$ref": "#/components/schemas/AdminOrderSortDto"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/components/schemas/AdminOrderSortDto"
             }
           },
           {
@@ -1718,10 +1726,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": [
-                "integer",
-                "null"
-              ],
+              "type": "integer",
               "format": "int64"
             }
           },
@@ -1730,10 +1735,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": [
-                "integer",
-                "null"
-              ],
+              "type": "integer",
               "format": "int64"
             }
           }
@@ -1749,6 +1751,16 @@
               }
             }
           },
+          "400": {
+            "description": "Malformed path, query, or JSON input",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Authentication required",
             "content": {
@@ -1768,8 +1780,31 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Request rate or export concurrency limit exceeded",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
           }
-        }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
       }
     },
     "/api/admin/v1/orders/export.csv": {
@@ -1785,14 +1820,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "oneOf": [
-                {
-                  "$ref": "#/components/schemas/OrderStatus"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/components/schemas/OrderStatus"
             }
           },
           {
@@ -1800,14 +1828,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "oneOf": [
-                {
-                  "$ref": "#/components/schemas/PaymentStatus"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/components/schemas/PaymentStatus"
             }
           },
           {
@@ -1815,14 +1836,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "oneOf": [
-                {
-                  "$ref": "#/components/schemas/FulfillmentStatus"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/components/schemas/FulfillmentStatus"
             }
           },
           {
@@ -1831,35 +1845,32 @@
             "description": "Free-text search across order number prefix, customer email, last name, company, and SIREN (max 100 chars).",
             "required": false,
             "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
+              "type": "string",
+              "maxLength": 100
+            },
+            "example": "Atelier Nord"
           },
           {
             "name": "created_from",
             "in": "query",
-            "description": "Inclusive lower bound on `created_at` (RFC 3339 UTC timestamp).",
+            "description": "Inclusive RFC 3339 lower bound on `created_at`.",
             "required": false,
             "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
+              "type": "string",
+              "format": "date-time"
+            },
+            "example": "2026-12-01T00:00:00+01:00"
           },
           {
             "name": "created_to",
             "in": "query",
-            "description": "Exclusive upper bound on `created_at` (RFC 3339 UTC timestamp, half-open).",
+            "description": "Exclusive RFC 3339 upper bound, strictly after `created_from`.",
             "required": false,
             "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
+              "type": "string",
+              "format": "date-time"
+            },
+            "example": "2026-12-08T00:00:00+01:00"
           },
           {
             "name": "view",
@@ -1867,14 +1878,7 @@
             "description": "Named Admin view tab (`all`, `needs_action`, `awaiting_payment`, `to_ship`, `on_hold`, `canceled`).",
             "required": false,
             "schema": {
-              "oneOf": [
-                {
-                  "$ref": "#/components/schemas/AdminOrderViewDto"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/components/schemas/AdminOrderViewDto"
             }
           },
           {
@@ -1883,14 +1887,7 @@
             "description": "Explicit sort order (`newest`, `oldest`, `total_desc`, `total_asc`).",
             "required": false,
             "schema": {
-              "oneOf": [
-                {
-                  "$ref": "#/components/schemas/AdminOrderSortDto"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/components/schemas/AdminOrderSortDto"
             }
           },
           {
@@ -1899,20 +1896,42 @@
             "description": "Optional comma-separated list of order UUIDs to export (used by bulk table selection).",
             "required": false,
             "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             }
           }
         ],
         "responses": {
           "200": {
             "description": "Streamed UTF-8 BOM CSV export of matching orders",
-            "content": {
-              "text/csv; charset=utf-8": {
+            "headers": {
+              "Cache-Control": {
                 "schema": {
                   "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Attachment filename"
+              }
+            },
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed path, query, or JSON input",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -1936,8 +1955,41 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Request rate or export concurrency limit exceeded",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Order export timed out before streaming",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
           }
-        }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
       }
     },
     "/api/admin/v1/orders/view-counts": {
@@ -1953,14 +2005,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "oneOf": [
-                {
-                  "$ref": "#/components/schemas/OrderStatus"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/components/schemas/OrderStatus"
             }
           },
           {
@@ -1968,14 +2013,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "oneOf": [
-                {
-                  "$ref": "#/components/schemas/PaymentStatus"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/components/schemas/PaymentStatus"
             }
           },
           {
@@ -1983,14 +2021,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "oneOf": [
-                {
-                  "$ref": "#/components/schemas/FulfillmentStatus"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/components/schemas/FulfillmentStatus"
             }
           },
           {
@@ -1999,35 +2030,32 @@
             "description": "Free-text search across order number prefix, customer email, last name, company, and SIREN (max 100 chars).",
             "required": false,
             "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
+              "type": "string",
+              "maxLength": 100
+            },
+            "example": "Atelier Nord"
           },
           {
             "name": "created_from",
             "in": "query",
-            "description": "Inclusive lower bound on `created_at` (RFC 3339 UTC timestamp).",
+            "description": "Inclusive RFC 3339 lower bound on `created_at`.",
             "required": false,
             "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
+              "type": "string",
+              "format": "date-time"
+            },
+            "example": "2026-12-01T00:00:00+01:00"
           },
           {
             "name": "created_to",
             "in": "query",
-            "description": "Exclusive upper bound on `created_at` (RFC 3339 UTC timestamp, half-open).",
+            "description": "Exclusive RFC 3339 upper bound, strictly after `created_from`.",
             "required": false,
             "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
+              "type": "string",
+              "format": "date-time"
+            },
+            "example": "2026-12-08T00:00:00+01:00"
           }
         ],
         "responses": {
@@ -2037,6 +2065,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AdminOrderViewCountsDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed path, query, or JSON input",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -2060,8 +2098,31 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Request rate or export concurrency limit exceeded",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
           }
-        }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
       }
     },
     "/api/admin/v1/orders/{id}": {
@@ -2094,6 +2155,16 @@
               }
             }
           },
+          "400": {
+            "description": "Malformed path, query, or JSON input",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Authentication required",
             "content": {
@@ -2113,8 +2184,31 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Request rate or export concurrency limit exceeded",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
           }
-        }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
       }
     },
     "/api/admin/v1/orders/{id}/cancel": {
@@ -2814,10 +2908,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             }
           },
           {
@@ -2825,10 +2916,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             }
           },
           {
@@ -2836,10 +2924,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": [
-                "string",
-                "null"
-              ],
+              "type": "string",
               "format": "uuid"
             }
           },
@@ -2849,14 +2934,7 @@
             "description": "Stock availability filter (`in`, `low`, `out`).",
             "required": false,
             "schema": {
-              "oneOf": [
-                {
-                  "$ref": "#/components/schemas/AdminProductStockStateDto"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/components/schemas/AdminProductStockStateDto"
             }
           },
           {
@@ -2865,10 +2943,7 @@
             "description": "Filter products that currently have an active promotion (`true` or `false`).",
             "required": false,
             "schema": {
-              "type": [
-                "boolean",
-                "null"
-              ]
+              "type": "boolean"
             }
           },
           {
@@ -2877,10 +2952,7 @@
             "description": "Filter products that have at least one completeness issue (`true` or `false`).",
             "required": false,
             "schema": {
-              "type": [
-                "boolean",
-                "null"
-              ]
+              "type": "boolean"
             }
           },
           {
@@ -2889,14 +2961,7 @@
             "description": "Named view tab (`all`, `active`, `draft`, `archived`, `needs_completion`).",
             "required": false,
             "schema": {
-              "oneOf": [
-                {
-                  "$ref": "#/components/schemas/AdminProductViewDto"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/components/schemas/AdminProductViewDto"
             }
           },
           {
@@ -2904,10 +2969,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": [
-                "integer",
-                "null"
-              ],
+              "type": "integer",
               "format": "int64"
             }
           },
@@ -2916,10 +2978,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": [
-                "integer",
-                "null"
-              ],
+              "type": "integer",
               "format": "int64"
             }
           }
@@ -2935,6 +2994,16 @@
               }
             }
           },
+          "400": {
+            "description": "Malformed path, query, or JSON input",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Authentication required",
             "content": {
@@ -2944,8 +3013,31 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Request rate or export concurrency limit exceeded",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
           }
-        }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
       },
       "post": {
         "tags": [
@@ -3020,10 +3112,23 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "needs_completion",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           },
           {
@@ -3031,10 +3136,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": [
-                "string",
-                "null"
-              ],
+              "type": "string",
               "format": "uuid"
             }
           },
@@ -3043,14 +3145,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "oneOf": [
-                {
-                  "$ref": "#/components/schemas/AdminProductStockStateDto"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/components/schemas/AdminProductStockStateDto"
             }
           },
           {
@@ -3058,10 +3153,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": [
-                "boolean",
-                "null"
-              ]
+              "type": "boolean"
             }
           }
         ],
@@ -3076,6 +3168,16 @@
               }
             }
           },
+          "400": {
+            "description": "Malformed path, query, or JSON input",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Authentication required",
             "content": {
@@ -3085,8 +3187,31 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Request rate or export concurrency limit exceeded",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
           }
-        }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
       }
     },
     "/api/admin/v1/products/{id}": {
@@ -3119,6 +3244,16 @@
               }
             }
           },
+          "400": {
+            "description": "Malformed path, query, or JSON input",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Authentication required",
             "content": {
@@ -3138,8 +3273,31 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Request rate or export concurrency limit exceeded",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
           }
-        }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
       },
       "delete": {
         "tags": [
@@ -3928,8 +4086,31 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Request rate or export concurrency limit exceeded",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
           }
-        }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
       }
     },
     "/api/admin/v1/stores/{store_id}/root-category": {
@@ -4355,6 +4536,15 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "X-Gelyan-Client",
+            "in": "header",
+            "description": "Client identifier required for Admin mutations",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -4374,6 +4564,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ScheduledTaxRateChangeResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed path, query, or JSON input",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -4418,6 +4618,16 @@
               }
             }
           },
+          "415": {
+            "description": "Expected application/json",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Invalid rate or past/invalid effective_from date",
             "content": {
@@ -4427,8 +4637,31 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Request rate or export concurrency limit exceeded",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
           }
-        }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
       }
     },
     "/api/admin/v1/tax/oss-status": {
@@ -5735,19 +5968,26 @@
       "AdminDashboardActivity7dDto": {
         "type": "object",
         "required": [
-          "revenue_display",
+          "by_currency",
           "orders_count",
-          "average_basket_display",
           "items_per_order",
+          "items_per_order_display",
           "pending_bank_transfers",
           "open_stripe_sessions"
         ],
         "properties": {
-          "average_basket_display": {
-            "type": "string",
-            "example": "101,46 €"
+          "by_currency": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminDashboardCurrencyActivityDto"
+            },
+            "description": "Orders settled within the last 168 hours, net of recorded refunds."
           },
           "items_per_order": {
+            "type": "string",
+            "example": "2.1"
+          },
+          "items_per_order_display": {
             "type": "string",
             "example": "2,1"
           },
@@ -5764,7 +6004,30 @@
           "pending_bank_transfers": {
             "type": "integer",
             "format": "int64",
+            "description": "Currently outstanding, including orders created before the window.",
             "example": 2
+          }
+        }
+      },
+      "AdminDashboardCurrencyActivityDto": {
+        "type": "object",
+        "required": [
+          "currency_code",
+          "revenue_display",
+          "average_basket_display",
+          "orders_count"
+        ],
+        "properties": {
+          "average_basket_display": {
+            "type": "string",
+            "example": "101,46 €"
+          },
+          "currency_code": {
+            "$ref": "#/components/schemas/CurrencyCode"
+          },
+          "orders_count": {
+            "type": "integer",
+            "format": "int64"
           },
           "revenue_display": {
             "type": "string",
@@ -6094,6 +6357,7 @@
           "grand_total_display",
           "total_paid",
           "total_paid_display",
+          "amount_due_display",
           "total_refunded",
           "total_refunded_display",
           "has_payment_anomaly",
@@ -6105,6 +6369,10 @@
           "updated_at"
         ],
         "properties": {
+          "amount_due_display": {
+            "type": "string",
+            "example": "79,90 €"
+          },
           "billing_address_snapshot": {
             "type": "object"
           },
@@ -6335,6 +6603,7 @@
           "unit_price_incl_tax",
           "unit_price_incl_tax_display",
           "tax_rate_percent",
+          "rate_display",
           "row_discount_amount",
           "row_tax_amount",
           "row_total_excl_tax",
@@ -6373,6 +6642,10 @@
           },
           "qty_shipped": {
             "type": "string"
+          },
+          "rate_display": {
+            "type": "string",
+            "example": "5,5 %"
           },
           "row_discount_amount": {
             "$ref": "#/components/schemas/Money"
@@ -6930,6 +7203,12 @@
           "price_display"
         ],
         "properties": {
+          "compliance_warning": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "ends_at": {
             "type": [
               "string",
@@ -7324,7 +7603,7 @@
               "string",
               "null"
             ],
-            "description": "Server-formatted percentage discount compared to the channel's active base price (`min_qty = 1`)\nwhen `min_qty > 1` (e.g. `\"-6,3\\u{202F}%\"`).",
+            "description": "Server-formatted discount from the matching base price (`min_qty = 1`) when `min_qty > 1`\n(e.g. `\"-6,3\\u{202F}%\"`). Active tiers use the current base price. Planned and historical\ntiers use the base price at their start date.",
             "example": "-6,3 %"
           },
           "id": {
@@ -7509,6 +7788,13 @@
               "null"
             ],
             "example": "79,90 €"
+          },
+          "price_tax_included": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the stored catalog price includes VAT."
           },
           "primary_category_name": {
             "type": [
@@ -9842,8 +10128,9 @@
         "properties": {
           "effective_from": {
             "type": "string",
+            "format": "date",
             "description": "Local calendar date (`YYYY-MM-DD`) in `Europe/Paris` when the new rate takes effect at `00:00:00`.",
-            "example": "2027-01-01"
+            "example": "2028-01-01"
           },
           "new_rate": {
             "type": "string",
@@ -10657,7 +10944,9 @@
         "enum": [
           "disabled",
           "test",
-          "live"
+          "live",
+          "mixed",
+          "unavailable"
         ]
       },
       "TaxBreakdownEntryDto": {
@@ -11253,8 +11542,17 @@
         "type": "string",
         "enum": [
           "ok",
-          "stalled"
+          "stalled",
+          "starting",
+          "disabled"
         ]
+      }
+    },
+    "securitySchemes": {
+      "adminSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "gelyan_admin_session"
       }
     }
   },

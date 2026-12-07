@@ -8,8 +8,9 @@ pub mod scope;
 pub mod time_utils;
 
 pub use config::{
-    ConfigFieldSchema, ConfigFieldType, ConfigI18nText, ConfigSectionCategory, ConfigSectionSchema,
-    ConfigSelectOption,
+    ConfigFieldSchema, ConfigFieldSchemaWithMetadata, ConfigFieldType, ConfigI18nText,
+    ConfigSectionCategory, ConfigSectionSchema, ConfigSectionSchemaWithMetadata,
+    ConfigSelectOption, ConfigSelectOptionWithMetadata,
 };
 pub use error::{GelyanError, ProblemDetails};
 pub use money::{

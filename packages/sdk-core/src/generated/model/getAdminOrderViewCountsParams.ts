@@ -10,22 +10,16 @@ import type { OrderStatus } from './orderStatus';
 import type { PaymentStatus } from './paymentStatus';
 
 export type GetAdminOrderViewCountsParams = {
-  order_status?: OrderStatus | null;
-  payment_status?: PaymentStatus | null;
-  fulfillment_status?: FulfillmentStatus | null;
+  order_status?: OrderStatus;
+  payment_status?: PaymentStatus;
+  fulfillment_status?: FulfillmentStatus;
   /**
    * Free-text search across order number prefix, customer email, last name, company, and SIREN (max 100 chars).
-   * @nullable
+   * @maxLength 100
    */
-  q?: string | null;
-  /**
-   * Inclusive lower bound on `created_at` (RFC 3339 UTC timestamp).
-   * @nullable
-   */
-  created_from?: string | null;
-  /**
-   * Exclusive upper bound on `created_at` (RFC 3339 UTC timestamp, half-open).
-   * @nullable
-   */
-  created_to?: string | null;
+  q?: string;
+  /** Inclusive RFC 3339 lower bound on `created_at`. */
+  created_from?: string;
+  /** Exclusive RFC 3339 upper bound, strictly after `created_from`. */
+  created_to?: string;
 };

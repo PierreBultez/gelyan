@@ -8,6 +8,8 @@
 
 export interface AdminProductActivePromotionDto {
   /** @nullable */
+  compliance_warning?: string | null;
+  /** @nullable */
   ends_at?: string | null;
   price_display: string;
   /** @nullable */

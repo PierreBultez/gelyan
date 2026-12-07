@@ -22,6 +22,7 @@ import type { PaymentStatus } from './paymentStatus';
 import type { TaxBreakdownEntryDto } from './taxBreakdownEntryDto';
 
 export interface AdminOrderDetailDto {
+  amount_due_display: string;
   billing_address_snapshot: AdminOrderDetailDtoBillingAddressSnapshot;
   /** @nullable */
   buyer_company_name?: string | null;

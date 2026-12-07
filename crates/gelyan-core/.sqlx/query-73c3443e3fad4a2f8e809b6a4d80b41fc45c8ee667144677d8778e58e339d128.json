@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            pt.store_id,\n            s.code AS store_code,\n            pt.name,\n            pt.slug,\n            pt.short_description,\n            pt.description,\n            pt.meta_title,\n            pt.meta_description,\n            pt.attributes_i18n\n        FROM product_translations pt\n        JOIN stores s ON s.id = pt.store_id\n        WHERE pt.product_id = $1\n        ORDER BY s.is_default DESC, s.created_at ASC\n        ",
+  "query": "\n        SELECT\n            pt.store_id,\n            s.code AS store_code,\n            pt.name,\n            pt.slug,\n            pt.short_description,\n            pt.description,\n            pt.meta_title,\n            pt.meta_description,\n            pt.attributes_i18n\n        FROM product_translations pt\n        JOIN stores s ON s.id = pt.store_id\n        WHERE pt.product_id = $1\n        ORDER BY s.is_active DESC, s.is_default DESC, s.created_at ASC, s.id ASC\n        ",
   "describe": {
     "columns": [
       {
@@ -120,5 +120,5 @@
       false
     ]
   },
-  "hash": "2153e79feaafd5ce7e95aa7966244c6f638afec848b44b91236758ccb23c6754"
+  "hash": "73c3443e3fad4a2f8e809b6a4d80b41fc45c8ee667144677d8778e58e339d128"
 }

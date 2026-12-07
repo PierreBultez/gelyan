@@ -935,6 +935,7 @@ CREATE TABLE orders (
     fulfillment_status        TEXT NOT NULL DEFAULT 'unfulfilled'
                               CHECK (fulfillment_status IN ('unfulfilled', 'partially_shipped', 'shipped', 'delivered', 'returned')),
     expires_at                TIMESTAMPTZ NULL, -- Automatic expiration of unpaid pending orders
+    payment_settled_at        TIMESTAMPTZ NULL, -- Sprint 5: bank value date / first Stripe settlement
 
     -- Legal acceptance, frozen contract snapshot & SQL-computed statutory retention
     terms_accepted_at         TIMESTAMPTZ NOT NULL,
@@ -1206,6 +1207,8 @@ CREATE TABLE order_status_history (
                          CHECK (fulfillment_status IN ('unfulfilled', 'partially_shipped', 'shipped', 'delivered', 'returned')),
     comment              TEXT NULL,
     comment_redacted_at  TIMESTAMPTZ NULL,
+    actor_origin         TEXT NOT NULL DEFAULT 'system' CHECK (actor_origin IN ('admin', 'storefront', 'system')),
+    actor_name           TEXT NULL, -- Admin audit name stamped on insert, independent of the live account
     is_customer_notified BOOLEAN NOT NULL DEFAULT FALSE,
     created_by_admin_id  UUID NULL REFERENCES admin_users(id) ON DELETE SET NULL, -- FK added in Sprint 2
     created_at           TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -1741,6 +1744,7 @@ CREATE TABLE async_jobs (
     max_attempts INT NOT NULL DEFAULT 5,
     run_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     locked_at    TIMESTAMPTZ NULL,
+    completed_at TIMESTAMPTZ NULL, -- Actual successful completion, independent of the worker lease
     last_error   TEXT NULL,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -1763,6 +1767,12 @@ CREATE TABLE webhook_events (
 ```
 
 ---
+
+Sprint 5 defines `admin_product_health` and `admin_catalog_public_price` as security-invoker
+views for `gelyan_app`. They share catalog completeness and stock classification across Admin
+surfaces and resolve a valid public price and promotion in one channel, currency and tax basis.
+The cash-receipts dashboard uses the partial `idx_orders_paid_at` index on `payment_settled_at`.
+Order history backfills known portal/admin origins when the legacy row contains evidence.
 
 ## 8. Sprint-by-Sprint Migration Plan
 

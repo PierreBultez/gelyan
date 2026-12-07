@@ -119,7 +119,12 @@ describe('@gelyan/admin-sdk Standalone DI extension tokens', () => {
     }) as unknown as readonly (readonly AdminNavRouteExtension[])[] | null;
     const navRoutes = flattenAdminExtensions(rawNavGroups);
     expect(navRoutes).toHaveLength(2);
-    expect(navRoutes[0]?.group ?? DEFAULT_ADMIN_NAV_GROUP).toBe('extensions');
+    expect(navRoutes[0]?.group).toBeUndefined();
+    const links = (appFixture.nativeElement as HTMLElement).querySelectorAll('[data-nav-group]');
+    expect(Array.from(links, (link) => link.getAttribute('data-nav-group'))).toEqual([
+      DEFAULT_ADMIN_NAV_GROUP,
+      'customers',
+    ]);
     expect(navRoutes[0]?.icon).toBeUndefined();
     expect(navRoutes[1]?.group).toBe('customers');
     expect(navRoutes[1]?.icon).toBe('users');

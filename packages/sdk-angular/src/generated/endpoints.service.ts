@@ -1019,7 +1019,7 @@ paths, and generates automatic 301 redirects for the category and all descendant
   }
 
 /**
- * @summary Return all registered declarative `ConfigSectionSchema` definitions across Rust modules.
+ * @summary Return all registered declarative `ConfigSectionSchemaWithMetadata` definitions across Rust modules.
  */
  getAdminConfigSchema<TData = AdminConfigSchemaResponseDto>( options?: HttpClientBodyOptions): Observable<TData>;
  getAdminConfigSchema<TData = AdminConfigSchemaResponseDto>( options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
@@ -1241,40 +1241,40 @@ low stock, incomplete products, and live service health).
 /**
  * @summary Stream matching orders as a UTF-8 BOM `;`-delimited CSV protected against formula injection.
  */
- exportAdminOrdersCsv(params?: ExportAdminOrdersCsvParams, options?: HttpClientBodyOptions): Observable<string>;
- exportAdminOrdersCsv(params?: ExportAdminOrdersCsvParams, options?: HttpClientEventOptions): Observable<HttpEvent<string>>;
- exportAdminOrdersCsv(params?: ExportAdminOrdersCsvParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<string>>;
+ exportAdminOrdersCsv(params?: ExportAdminOrdersCsvParams, options?: HttpClientBodyOptions): Observable<Blob>;
+ exportAdminOrdersCsv(params?: ExportAdminOrdersCsvParams, options?: HttpClientEventOptions): Observable<HttpEvent<Blob>>;
+ exportAdminOrdersCsv(params?: ExportAdminOrdersCsvParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<Blob>>;
   exportAdminOrdersCsv(
-    params?: ExportAdminOrdersCsvParams, options?: HttpClientObserveOptions): Observable<string | HttpEvent<string> | AngularHttpResponse<string>> {
+    params?: ExportAdminOrdersCsvParams, options?: HttpClientObserveOptions): Observable<Blob | HttpEvent<Blob> | AngularHttpResponse<Blob>> {
     const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
 
     if (options?.observe === 'events') {
       return this.http.get(
       `/api/admin/v1/orders/export.csv`,{
-        responseType: 'text',
+        responseType: 'blob',
     ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'events',
         params: filteredParams,}
-    ) as Observable<HttpEvent<string>>;
+    ) as Observable<HttpEvent<Blob>>;
     }
 
     if (options?.observe === 'response') {
       return this.http.get(
       `/api/admin/v1/orders/export.csv`,{
-        responseType: 'text',
+        responseType: 'blob',
     ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'response',
         params: filteredParams,}
-    ) as Observable<AngularHttpResponse<string>>;
+    ) as Observable<AngularHttpResponse<Blob>>;
     }
 
     return this.http.get(
       `/api/admin/v1/orders/export.csv`,{
-        responseType: 'text',
+        responseType: 'blob',
     ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
         params: filteredParams,}
-    ) as Observable<string>;
+    ) as Observable<Blob>;
   }
 
 /**
@@ -3113,7 +3113,7 @@ export type UpdateAdminConfigValuesClientResult = NonNullable<AdminConfigValuesR
 export type GetAdminDashboardClientResult = NonNullable<AdminDashboardDto>
 export type UpdateAdminLegalEntityTaxRegimeClientResult = NonNullable<AdminLegalEntityTaxRegimeDto>
 export type ListAdminOrdersClientResult = NonNullable<AdminOrderListResponseDto>
-export type ExportAdminOrdersCsvClientResult = NonNullable<string>
+export type ExportAdminOrdersCsvClientResult = NonNullable<Blob>
 export type GetAdminOrderViewCountsClientResult = NonNullable<AdminOrderViewCountsDto>
 export type GetAdminOrderClientResult = NonNullable<AdminOrderDetailDto>
 export type CancelAdminOrderClientResult = NonNullable<AdminOrderDetailDto>

@@ -8,7 +8,7 @@ Typed Angular Standalone DI extension slots for the Gelyan Admin back-office (`a
 
 | Token | Provider helper | Purpose |
 | :--- | :--- | :--- |
-| `ADMIN_NAV_ROUTES` | `provideAdminNavRoutes(...)` | Register custom sidebar navigation entries and standalone Angular routes. |
+| `ADMIN_NAV_ROUTES` | `provideAdminNavRoutes(...)` | Register navigation entries and standalone Angular routes. Sidebar grouping is rendered by the Sprint 5b shell. |
 | `ORDER_DETAIL_TABS` | `provideOrderDetailTabs(...)` | Register custom standalone panels on the Order Detail page. |
 | `PRODUCT_DETAIL_TABS` | `provideProductDetailTabs(...)` | Register custom standalone panels on the Product Detail page. |
 | `TABLE_EXTRA_COLUMNS` | `provideTableExtraColumns(...)` | Append read-only columns to Admin tables (`'orders'`, `'products'`, `'customers'`). |
@@ -30,7 +30,10 @@ export const loyaltyExtension = provideAdminExtension({
       group: 'customers', // 'sales' | 'catalog' | 'customers' | 'settings' | 'extensions' (default: 'extensions')
       icon: 'award',      // optional inline SVG icon name
       order: 20,
-      route: { path: 'loyalty', loadComponent: () => import('./loyalty-page.component') },
+      route: {
+        path: 'loyalty',
+        loadComponent: () => import('./loyalty-page.component').then((m) => m.LoyaltyPageComponent),
+      },
     },
   ],
 });
