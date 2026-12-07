@@ -11,8 +11,33 @@ use gelyan_types::ProblemDetails;
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
 use serde_json::json;
 use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
 use tower::ServiceExt;
 use uuid::Uuid;
+
+/// Build a pool where EVERY connection runs `SET ROLE gelyan_app`, so the catalog services and
+/// routers under test run with the real least-privilege production grants (`docs/04-data-model.md`).
+/// The migrator pool handed to `#[sqlx::test]` is kept only for explicitly privileged fixtures.
+async fn connect_as_gelyan_app(migrator_pool: &PgPool) -> PgPool {
+    let connect_options = (*migrator_pool.connect_options()).clone();
+    let pool = PgPoolOptions::new()
+        .max_connections(16)
+        .after_connect(|conn, _meta| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE gelyan_app").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect_with(connect_options)
+        .await
+        .expect("failed to build gelyan_app pool");
+    let role: String = sqlx::query_scalar("SELECT current_user::text")
+        .fetch_one(&pool)
+        .await
+        .expect("current_user");
+    assert_eq!(role, "gelyan_app", "runtime pool must run as gelyan_app");
+    pool
+}
 
 fn synthetic_png() -> Vec<u8> {
     let mut img = RgbImage::new(120, 80);
@@ -55,7 +80,8 @@ async fn login_cookie(app: &axum::Router, email: &str, password: &str) -> String
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn sprint3_http_operator_option_a_catalog_crud_media_and_search(pool: PgPool) {
+async fn sprint3_http_operator_option_a_catalog_crud_media_and_search(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let seed = seed_baseline(&pool).await.expect("seed");
     let tax_class_id: Uuid =
         sqlx::query_scalar("SELECT id FROM tax_classes WHERE code = 'product_standard'")

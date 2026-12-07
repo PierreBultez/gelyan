@@ -10,7 +10,32 @@ use gelyan_core::seed_baseline;
 use rust_decimal::Decimal;
 use serde_json::json;
 use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
+
+/// Build a pool where EVERY connection runs `SET ROLE gelyan_app`, so the catalog services and
+/// routers under test run with the real least-privilege production grants (`docs/04-data-model.md`).
+/// The migrator pool handed to `#[sqlx::test]` is kept only for explicitly privileged fixtures.
+async fn connect_as_gelyan_app(migrator_pool: &PgPool) -> PgPool {
+    let connect_options = (*migrator_pool.connect_options()).clone();
+    let pool = PgPoolOptions::new()
+        .max_connections(16)
+        .after_connect(|conn, _meta| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE gelyan_app").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect_with(connect_options)
+        .await
+        .expect("failed to build gelyan_app pool");
+    let role: String = sqlx::query_scalar("SELECT current_user::text")
+        .fetch_one(&pool)
+        .await
+        .expect("current_user");
+    assert_eq!(role, "gelyan_app", "runtime pool must run as gelyan_app");
+    pool
+}
 
 #[derive(sqlx::FromRow)]
 struct TaxClassRow {
@@ -22,7 +47,8 @@ struct TaxClassRow {
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn seed_populates_en16931_tax_class_categories_and_exemptions(pool: PgPool) {
+async fn seed_populates_en16931_tax_class_categories_and_exemptions(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     seed_baseline(&pool).await.expect("seed must succeed");
 
     let rows: Vec<TaxClassRow> = sqlx::query_as(

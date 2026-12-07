@@ -30,8 +30,33 @@ use gelyan_types::{CurrencyCode, GelyanError};
 use rust_decimal::Decimal;
 use serde_json::json;
 use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
+
+/// Build a pool where EVERY connection runs `SET ROLE gelyan_app`, so the catalog services and
+/// routers under test run with the real least-privilege production grants (`docs/04-data-model.md`).
+/// The migrator pool handed to `#[sqlx::test]` is kept only for explicitly privileged fixtures.
+async fn connect_as_gelyan_app(migrator_pool: &PgPool) -> PgPool {
+    let connect_options = (*migrator_pool.connect_options()).clone();
+    let pool = PgPoolOptions::new()
+        .max_connections(16)
+        .after_connect(|conn, _meta| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE gelyan_app").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect_with(connect_options)
+        .await
+        .expect("failed to build gelyan_app pool");
+    let role: String = sqlx::query_scalar("SELECT current_user::text")
+        .fetch_one(&pool)
+        .await
+        .expect("current_user");
+    assert_eq!(role, "gelyan_app", "runtime pool must run as gelyan_app");
+    pool
+}
 
 fn eur() -> CurrencyCode {
     CurrencyCode::parse("EUR").expect("EUR")
@@ -183,8 +208,9 @@ fn assert_conflict(err: &GelyanError, expected_code: &str) {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn backdated_periods_on_published_products_are_rejected_and_omnibus_stays_truthful(
-    pool: PgPool,
+    migrator_pool: PgPool,
 ) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let seed = seed_baseline(&pool).await.expect("seed");
     let now = OffsetDateTime::now_utc();
 
@@ -305,7 +331,8 @@ async fn backdated_periods_on_published_products_are_rejected_and_omnibus_stays_
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn invalid_initial_price_is_a_validation_error_not_a_500(pool: PgPool) {
+async fn invalid_initial_price_is_a_validation_error_not_a_500(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let seed = seed_baseline(&pool).await.expect("seed");
     let tc = tax_class(&pool).await;
     let now = OffsetDateTime::now_utc();
@@ -348,7 +375,8 @@ async fn invalid_initial_price_is_a_validation_error_not_a_500(pool: PgPool) {
 /// `inventory_items`. With `FOR UPDATE` on `products` those two orders deadlock; with
 /// `FOR NO KEY UPDATE` the checkout's KEY SHARE is compatible and both commit.
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn admin_stock_update_does_not_deadlock_with_checkout_fk_lock(pool: PgPool) {
+async fn admin_stock_update_does_not_deadlock_with_checkout_fk_lock(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let seed = seed_baseline(&pool).await.expect("seed");
     let product_id = create_simple(&pool, &seed, "SKU-LOCKS", "active").await;
 
@@ -476,7 +504,8 @@ fn delete_job(product_id: Uuid) -> ClaimedAsyncJob {
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn stale_search_delete_job_never_drops_an_indexable_product(pool: PgPool) {
+async fn stale_search_delete_job_never_drops_an_indexable_product(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let seed = seed_baseline(&pool).await.expect("seed");
     let product_id = create_simple(&pool, &seed, "SKU-REACTIVATED", "active").await;
     create_product_price(
@@ -512,7 +541,8 @@ async fn stale_search_delete_job_never_drops_an_indexable_product(pool: PgPool) 
 // ============================================================================
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn category_move_rejects_unknown_parent_and_parent_outside_store_tree(pool: PgPool) {
+async fn category_move_rejects_unknown_parent_and_parent_outside_store_tree(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let seed = seed_baseline(&pool).await.expect("seed");
     let cat = |name: &str, slug: &str, parent: Option<Uuid>| CreateCategoryInput {
         store_id: seed.store_id,
@@ -583,7 +613,8 @@ async fn category_move_rejects_unknown_parent_and_parent_outside_store_tree(pool
 // ============================================================================
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn attributes_still_used_by_products_cannot_be_removed(pool: PgPool) {
+async fn attributes_still_used_by_products_cannot_be_removed(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let seed = seed_baseline(&pool).await.expect("seed");
 
     let def = |code: &str, data_type: &str| CreateAttributeDefinitionInput {
@@ -696,7 +727,8 @@ async fn attributes_still_used_by_products_cannot_be_removed(pool: PgPool) {
 // ============================================================================
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn gpsr_parties_require_an_electronic_address(pool: PgPool) {
+async fn gpsr_parties_require_an_electronic_address(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let seed = seed_baseline(&pool).await.expect("seed");
     let tc = tax_class(&pool).await;
 
@@ -763,7 +795,8 @@ async fn gpsr_parties_require_an_electronic_address(pool: PgPool) {
 // ============================================================================
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn category_page_lists_products_by_merchandising_position(pool: PgPool) {
+async fn category_page_lists_products_by_merchandising_position(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let seed = seed_baseline(&pool).await.expect("seed");
     let cat = create_category(
         &pool,
@@ -825,7 +858,8 @@ async fn category_page_lists_products_by_merchandising_position(pool: PgPool) {
 // ============================================================================
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn redirects_expose_their_target_entity_type(pool: PgPool) {
+async fn redirects_expose_their_target_entity_type(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let seed = seed_baseline(&pool).await.expect("seed");
     let category = create_category(
         &pool,
@@ -873,7 +907,8 @@ async fn redirects_expose_their_target_entity_type(pool: PgPool) {
 // ============================================================================
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn running_base_price_of_a_live_product_cannot_be_ended_only_replaced(pool: PgPool) {
+async fn running_base_price_of_a_live_product_cannot_be_ended_only_replaced(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let seed = seed_baseline(&pool).await.expect("seed");
     let product_id = create_simple(&pool, &seed, "SKU-BASE-RUNNING", "active").await;
     let running = create_product_price(
@@ -935,7 +970,8 @@ async fn running_base_price_of_a_live_product_cannot_be_ended_only_replaced(pool
 // ============================================================================
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn tier_prices_shown_on_the_product_page_match_what_the_cart_charges(pool: PgPool) {
+async fn tier_prices_shown_on_the_product_page_match_what_the_cart_charges(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let seed = seed_baseline(&pool).await.expect("seed");
     let product_id = create_simple(&pool, &seed, "SKU-TIERS", "active").await;
     let now = OffsetDateTime::now_utc();

@@ -4192,3 +4192,433 @@ mod tests {
         }
     }
 }
+
+/// Property-based fuzzing of the orthogonal 3-axis model (`OrderAxes`) against the
+/// cross-axis invariants of `docs/specs/checkout-and-payment-state-machine.md` §1.2–§1.3.
+///
+/// Two families of properties:
+/// - **Arbitrary states**: every `(OrderStatus, PaymentStatus, FulfillmentStatus)` triple, valid or
+///   not, must satisfy invariants 1–5 on the pure predicates.
+/// - **Random walks**: from any spec-consistent state, 1–25 random business operations driven by
+///   a small reference model of the service workflows (payment events, refunds, hold/unhold,
+///   cancel, shipments, complete) must never reach an unreachable or contradictory state.
+#[cfg(test)]
+mod order_axes_proptest {
+    use gelyan_types::{FulfillmentStatus, OrderStatus, PaymentStatus};
+    use proptest::prelude::*;
+    use proptest::sample::select;
+
+    use super::OrderAxes;
+
+    const ORDER_STATUSES: [OrderStatus; 6] = [
+        OrderStatus::Draft,
+        OrderStatus::Pending,
+        OrderStatus::Confirmed,
+        OrderStatus::OnHold,
+        OrderStatus::Completed,
+        OrderStatus::Canceled,
+    ];
+    const PAYMENT_STATUSES: [PaymentStatus; 7] = [
+        PaymentStatus::Unpaid,
+        PaymentStatus::Pending,
+        PaymentStatus::Authorized,
+        PaymentStatus::Paid,
+        PaymentStatus::PartiallyRefunded,
+        PaymentStatus::Refunded,
+        PaymentStatus::Failed,
+    ];
+    const FULFILLMENT_STATUSES: [FulfillmentStatus; 5] = [
+        FulfillmentStatus::Unfulfilled,
+        FulfillmentStatus::PartiallyShipped,
+        FulfillmentStatus::Shipped,
+        FulfillmentStatus::Delivered,
+        FulfillmentStatus::Returned,
+    ];
+
+    fn any_axes() -> impl Strategy<Value = OrderAxes> {
+        (
+            select(ORDER_STATUSES.to_vec()),
+            select(PAYMENT_STATUSES.to_vec()),
+            select(FULFILLMENT_STATUSES.to_vec()),
+        )
+            .prop_map(
+                |(order_status, payment_status, fulfillment_status)| OrderAxes {
+                    order_status,
+                    payment_status,
+                    fulfillment_status,
+                },
+            )
+    }
+
+    fn consistent_axes() -> impl Strategy<Value = OrderAxes> {
+        any_axes().prop_filter("spec-consistent starting state", |a| is_consistent(*a))
+    }
+
+    /// `authorized | paid | partially_refunded | refunded` (§1.3 invariants 1 and 5).
+    const fn is_settled_or_authorized(p: PaymentStatus) -> bool {
+        matches!(
+            p,
+            PaymentStatus::Authorized
+                | PaymentStatus::Paid
+                | PaymentStatus::PartiallyRefunded
+                | PaymentStatus::Refunded
+        )
+    }
+
+    /// `unpaid | pending | failed`: no payment obligation satisfied yet.
+    const fn is_unsettled(p: PaymentStatus) -> bool {
+        matches!(
+            p,
+            PaymentStatus::Unpaid | PaymentStatus::Pending | PaymentStatus::Failed
+        )
+    }
+
+    /// Strict logistics order of §1.2 (`returned` may follow `shipped` for a refused parcel).
+    const fn fulfillment_rank(f: FulfillmentStatus) -> u8 {
+        match f {
+            FulfillmentStatus::Unfulfilled => 0,
+            FulfillmentStatus::PartiallyShipped => 1,
+            FulfillmentStatus::Shipped => 2,
+            FulfillmentStatus::Delivered => 3,
+            FulfillmentStatus::Returned => 4,
+        }
+    }
+
+    /// States reachable under §1.1–§1.3 (the "valid" universe of the random walk).
+    fn is_consistent(a: OrderAxes) -> bool {
+        let unfulfilled = a.fulfillment_status == FulfillmentStatus::Unfulfilled;
+        match a.order_status {
+            OrderStatus::Draft => a.payment_status == PaymentStatus::Unpaid && unfulfilled,
+            OrderStatus::Pending | OrderStatus::Canceled => {
+                is_unsettled(a.payment_status) && unfulfilled
+            }
+            OrderStatus::Confirmed => is_settled_or_authorized(a.payment_status),
+            OrderStatus::OnHold => is_settled_or_authorized(a.payment_status) || unfulfilled,
+            OrderStatus::Completed => {
+                matches!(
+                    a.payment_status,
+                    PaymentStatus::Paid
+                        | PaymentStatus::PartiallyRefunded
+                        | PaymentStatus::Refunded
+                ) && matches!(
+                    a.fulfillment_status,
+                    FulfillmentStatus::Delivered | FulfillmentStatus::Returned
+                )
+            }
+        }
+    }
+
+    /// `payment_status` transition matrix of §1.2.
+    const fn payment_transition_allowed(from: PaymentStatus, to: PaymentStatus) -> bool {
+        use PaymentStatus as P;
+        matches!(
+            (from, to),
+            (P::Unpaid, P::Pending | P::Authorized | P::Paid | P::Failed)
+                | (P::Pending, P::Authorized | P::Paid | P::Failed)
+                | (P::Authorized, P::Paid | P::Failed)
+                | (P::Paid, P::PartiallyRefunded | P::Refunded)
+                | (P::PartiallyRefunded, P::PartiallyRefunded | P::Refunded)
+                | (P::Failed, P::Pending | P::Authorized | P::Paid)
+        )
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Op {
+        /// A payment attempt opens / is retried (`unpaid|failed -> pending`).
+        OpenPaymentAttempt,
+        /// PSP authorization (`-> authorized`).
+        Authorize,
+        /// Capture / bank transfer receipt (`-> paid`).
+        Settle,
+        /// Declined attempt (`-> failed`), only before the order is confirmed.
+        Fail,
+        PartialRefund,
+        FullRefund,
+        Hold,
+        Unhold,
+        Cancel,
+        Fulfill(FulfillmentStatus),
+        Complete,
+    }
+
+    fn any_op() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            Just(Op::OpenPaymentAttempt),
+            Just(Op::Authorize),
+            Just(Op::Settle),
+            Just(Op::Fail),
+            Just(Op::PartialRefund),
+            Just(Op::FullRefund),
+            Just(Op::Hold),
+            Just(Op::Unhold),
+            Just(Op::Cancel),
+            select(FULFILLMENT_STATUSES.to_vec()).prop_map(Op::Fulfill),
+            Just(Op::Complete),
+        ]
+    }
+
+    /// Reference model of the service workflows built on the `OrderAxes` predicates. Returns
+    /// `None` when the operation is rejected (state unchanged).
+    fn apply_op(a: OrderAxes, op: Op) -> Option<OrderAxes> {
+        let open_for_payment = matches!(a.order_status, OrderStatus::Pending | OrderStatus::OnHold);
+        let payment_event = |to: PaymentStatus| -> Option<OrderAxes> {
+            if !open_for_payment || !payment_transition_allowed(a.payment_status, to) {
+                return None;
+            }
+            let mut next = a;
+            next.payment_status = to;
+            // §1.1: a pending order becomes `confirmed` once paid/authorized; an `on_hold` order
+            // keeps its hold and is restored to `confirmed` by unhold (invariant 5).
+            if a.order_status == OrderStatus::Pending && is_settled_or_authorized(to) {
+                next.order_status = OrderStatus::Confirmed;
+            }
+            Some(next)
+        };
+        let refund = |to: PaymentStatus| -> Option<OrderAxes> {
+            let refundable = matches!(
+                a.order_status,
+                OrderStatus::Confirmed | OrderStatus::OnHold | OrderStatus::Completed
+            );
+            if !refundable || !payment_transition_allowed(a.payment_status, to) {
+                return None;
+            }
+            Some(OrderAxes {
+                payment_status: to,
+                ..a
+            })
+        };
+        match op {
+            Op::OpenPaymentAttempt => payment_event(PaymentStatus::Pending),
+            Op::Authorize => payment_event(PaymentStatus::Authorized),
+            Op::Settle => payment_event(PaymentStatus::Paid),
+            Op::Fail => {
+                if is_settled_or_authorized(a.payment_status) {
+                    return None;
+                }
+                payment_event(PaymentStatus::Failed)
+            }
+            Op::PartialRefund => refund(PaymentStatus::PartiallyRefunded),
+            Op::FullRefund => refund(PaymentStatus::Refunded),
+            Op::Hold => a
+                .apply_admin_transition(Some(OrderStatus::OnHold), None)
+                .ok(),
+            Op::Unhold => {
+                let target = a.unhold_target_status()?;
+                a.apply_admin_transition(Some(target), None).ok()
+            }
+            Op::Cancel => a.can_cancel_pre_invoice().then_some(OrderAxes {
+                order_status: OrderStatus::Canceled,
+                ..a
+            }),
+            Op::Fulfill(target) => {
+                if target == a.fulfillment_status {
+                    return None;
+                }
+                a.apply_admin_transition(None, Some(target)).ok()
+            }
+            Op::Complete => a
+                .apply_admin_transition(Some(OrderStatus::Completed), None)
+                .ok(),
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4_096))]
+
+        /// Invariant 1 (§1.3): no shipment and no fulfillment move while the order is
+        /// `draft | pending | canceled` or the payment is `unpaid | pending | failed`.
+        #[test]
+        fn prop_invariant_1_no_unpaid_or_unconfirmed_fulfillment(a in any_axes()) {
+            if matches!(
+                a.order_status,
+                OrderStatus::Draft | OrderStatus::Pending | OrderStatus::Canceled
+            ) || is_unsettled(a.payment_status)
+            {
+                prop_assert!(!a.can_create_shipment(), "{a:?}");
+                for target in FULFILLMENT_STATUSES {
+                    prop_assert!(!a.can_transition_fulfillment(target), "{a:?} -> {target:?}");
+                }
+            }
+        }
+
+        /// Invariant 2 (§1.3): pre-invoice cancellation is closed once the payment is
+        /// authorized/settled/refunded, once fulfillment started, or for
+        /// `confirmed | completed | canceled` orders.
+        #[test]
+        fn prop_invariant_2_pre_invoice_cancellation_boundary(a in any_axes()) {
+            if is_settled_or_authorized(a.payment_status)
+                || a.fulfillment_status != FulfillmentStatus::Unfulfilled
+                || matches!(
+                    a.order_status,
+                    OrderStatus::Confirmed | OrderStatus::Completed | OrderStatus::Canceled
+                )
+            {
+                prop_assert!(!a.can_cancel_pre_invoice(), "{a:?}");
+            }
+        }
+
+        /// Invariant 3 (§1.2): fulfillment is strictly monotonic (no self-loop, no regression,
+        /// no cycle) and every allowed move implies `can_create_shipment()`.
+        #[test]
+        fn prop_invariant_3_fulfillment_is_strictly_monotonic(
+            a in any_axes(),
+            target in select(FULFILLMENT_STATUSES.to_vec()),
+        ) {
+            if a.can_transition_fulfillment(target) {
+                prop_assert_ne!(target, a.fulfillment_status);
+                prop_assert!(
+                    fulfillment_rank(target) > fulfillment_rank(a.fulfillment_status),
+                    "{a:?} -> {target:?} regresses"
+                );
+                prop_assert!(a.can_create_shipment(), "{a:?} -> {target:?}");
+                let edge_in_spec = matches!(
+                    (a.fulfillment_status, target),
+                    (
+                        FulfillmentStatus::Unfulfilled,
+                        FulfillmentStatus::PartiallyShipped | FulfillmentStatus::Shipped
+                    ) | (FulfillmentStatus::PartiallyShipped, FulfillmentStatus::Shipped)
+                        | (
+                            FulfillmentStatus::Shipped,
+                            FulfillmentStatus::Delivered | FulfillmentStatus::Returned
+                        )
+                        | (FulfillmentStatus::Delivered, FulfillmentStatus::Returned)
+                );
+                prop_assert!(edge_in_spec, "{a:?} -> {target:?} is not in the §1.2 matrix");
+            }
+            // No cycle: following allowed moves always terminates within 4 steps.
+            let mut cur = a;
+            for _ in 0..FULFILLMENT_STATUSES.len() {
+                let Some(next) = FULFILLMENT_STATUSES
+                    .into_iter()
+                    .find(|t| cur.can_transition_fulfillment(*t))
+                else {
+                    break;
+                };
+                cur.fulfillment_status = next;
+            }
+            prop_assert!(
+                FULFILLMENT_STATUSES.iter().all(|t| !cur.can_transition_fulfillment(*t)),
+                "fulfillment chain from {a:?} did not terminate"
+            );
+        }
+
+        /// Invariant 4 (§1.3): `completed` only from `confirmed` with a settled payment and
+        /// delivered/returned goods — never from `pending | canceled | on_hold`, never unpaid.
+        #[test]
+        fn prop_invariant_4_completion_gate(a in any_axes()) {
+            if a.can_complete() {
+                prop_assert_eq!(a.order_status, OrderStatus::Confirmed);
+                prop_assert!(matches!(
+                    a.payment_status,
+                    PaymentStatus::Paid | PaymentStatus::PartiallyRefunded | PaymentStatus::Refunded
+                ));
+                prop_assert!(matches!(
+                    a.fulfillment_status,
+                    FulfillmentStatus::Delivered | FulfillmentStatus::Returned
+                ));
+            }
+            if matches!(
+                a.order_status,
+                OrderStatus::Pending | OrderStatus::Canceled | OrderStatus::OnHold
+            ) || is_unsettled(a.payment_status)
+            {
+                prop_assert!(!a.can_complete(), "{a:?}");
+            }
+        }
+
+        /// Invariant 5 (§1.3): hold only from `pending | confirmed`; deterministic unhold target;
+        /// and `hold` then `unhold` is an exact involution on every consistent holdable state.
+        #[test]
+        fn prop_invariant_5_hold_unhold_determinism_and_involution(a in any_axes()) {
+            prop_assert_eq!(
+                a.can_hold(),
+                matches!(a.order_status, OrderStatus::Pending | OrderStatus::Confirmed)
+            );
+            let expected_unhold = match a.order_status {
+                OrderStatus::OnHold if is_settled_or_authorized(a.payment_status) => {
+                    Some(OrderStatus::Confirmed)
+                }
+                OrderStatus::OnHold => Some(OrderStatus::Pending),
+                _ => None,
+            };
+            prop_assert_eq!(a.unhold_target_status(), expected_unhold);
+
+            if a.can_hold() && is_consistent(a) {
+                let held = a
+                    .apply_admin_transition(Some(OrderStatus::OnHold), None)
+                    .map_err(|e| TestCaseError::fail(format!("hold {a:?}: {e}")))?;
+                prop_assert_eq!(held.order_status, OrderStatus::OnHold);
+                prop_assert_eq!(held.payment_status, a.payment_status);
+                prop_assert_eq!(held.fulfillment_status, a.fulfillment_status);
+                let target = held
+                    .unhold_target_status()
+                    .ok_or_else(|| TestCaseError::fail("on_hold must have an unhold target"))?;
+                let restored = held
+                    .apply_admin_transition(Some(target), None)
+                    .map_err(|e| TestCaseError::fail(format!("unhold {held:?}: {e}")))?;
+                prop_assert_eq!(restored, a);
+            }
+        }
+
+        /// `apply_admin_transition` never touches `payment_status`, never cancels or drafts, and
+        /// only ever lands in states allowed by the pure predicates.
+        #[test]
+        fn prop_admin_transition_respects_predicates(
+            a in any_axes(),
+            target_os in proptest::option::of(select(ORDER_STATUSES.to_vec())),
+            target_fs in proptest::option::of(select(FULFILLMENT_STATUSES.to_vec())),
+        ) {
+            if let Ok(next) = a.apply_admin_transition(target_os, target_fs) {
+                prop_assert_eq!(next.payment_status, a.payment_status);
+                if next.fulfillment_status != a.fulfillment_status {
+                    prop_assert!(a.can_transition_fulfillment(next.fulfillment_status));
+                }
+                if next.order_status != a.order_status {
+                    prop_assert!(!matches!(
+                        next.order_status,
+                        OrderStatus::Canceled | OrderStatus::Draft
+                    ));
+                }
+            }
+        }
+
+        /// Random state-machine walk: from any consistent state, 1–25 operations never reach an
+        /// unreachable or contradictory state (e.g. `canceled` + `shipped`, `pending` +
+        /// `delivered`), terminal states stay terminal and fulfillment never regresses.
+        #[test]
+        fn prop_random_walk_never_reaches_contradictory_states(
+            start in consistent_axes(),
+            ops in proptest::collection::vec(any_op(), 1..=25),
+        ) {
+            let mut cur = start;
+            for op in ops {
+                let prev = cur;
+                if let Some(next) = apply_op(cur, op) {
+                    cur = next;
+                }
+                prop_assert!(is_consistent(cur), "{prev:?} --{op:?}--> {cur:?} is inconsistent");
+                if matches!(
+                    cur.order_status,
+                    OrderStatus::Draft | OrderStatus::Pending | OrderStatus::Canceled
+                ) {
+                    prop_assert_eq!(cur.fulfillment_status, FulfillmentStatus::Unfulfilled);
+                }
+                if is_unsettled(cur.payment_status) {
+                    prop_assert_eq!(cur.fulfillment_status, FulfillmentStatus::Unfulfilled);
+                }
+                for terminal in [OrderStatus::Canceled, OrderStatus::Completed] {
+                    if prev.order_status == terminal {
+                        prop_assert_eq!(cur.order_status, terminal, "{:?} --{:?}--> {:?}", prev, op, cur);
+                    }
+                }
+                if prev.payment_status == PaymentStatus::Refunded {
+                    prop_assert_eq!(cur.payment_status, PaymentStatus::Refunded);
+                }
+                prop_assert!(
+                    fulfillment_rank(cur.fulfillment_status) >= fulfillment_rank(prev.fulfillment_status),
+                    "{prev:?} --{op:?}--> {cur:?} regressed fulfillment"
+                );
+            }
+        }
+    }
+}

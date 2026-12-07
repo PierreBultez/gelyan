@@ -1,13 +1,22 @@
 //! Live integration test against native **Meilisearch Community Edition** (MIT).
 //!
-//! Skips cleanly with an explanatory message when Meilisearch is not running (e.g. CI without
-//! a Meilisearch daemon), while verifying real French typo-tolerant search (`chaussure` / `chausure`,
-//! `ete` -> `Été`, SKU lookup, `price_minor` integer + `price_display` string) when available.
+//! Verifies real French typo-tolerant search (`chaussure` / `chausure`, `ete` -> `Été`, SKU
+//! lookup, `price_minor` integer + `price_display` string) against a running daemon.
+//!
+//! - **CI** (`CI=true` or `CI=1`): the test is blocking. An unreachable daemon or a rejected
+//!   index configuration is a hard failure, never a silent green.
+//! - **Local** (no `CI`): the test skips with an explicit message when no daemon answers, so
+//!   `cargo test` keeps working for contributors who have not started Meilisearch CE.
 
 use gelyan_ext::{SearchDocument, SearchEngine, SearchIndexSettings, SearchQuery};
 use gelyan_search_meilisearch::{MeilisearchConfig, MeilisearchEngine};
 use serde_json::json;
 use uuid::Uuid;
+
+/// `true` when running under a CI runner (GitHub Actions sets `CI=true`).
+fn running_in_ci() -> bool {
+    std::env::var("CI").is_ok_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
+}
 
 #[tokio::test]
 async fn meilisearch_ce_live_indexing_and_french_typo_tolerant_search() {
@@ -20,11 +29,17 @@ async fn meilisearch_ce_live_indexing_and_french_typo_tolerant_search() {
 
     let engine = MeilisearchEngine::new(MeilisearchConfig {
         base_url: base_url.clone(),
-        api_key,
+        api_key: api_key.clone(),
     })
     .with_wait_for_tasks(true);
 
+    let in_ci = running_in_ci();
+
     if !engine.is_healthy().await {
+        assert!(
+            !in_ci,
+            "CI=true: no reachable Meilisearch CE daemon at {base_url}; the CI workflow must start Meilisearch before `cargo test` (set MEILISEARCH_URL / MEILISEARCH_API_KEY)"
+        );
         eprintln!(
             "SKIPPING live Meilisearch CE integration test: no reachable Meilisearch daemon at {base_url} (start Meilisearch CE locally or set MEILISEARCH_URL / MEILISEARCH_API_KEY)"
         );
@@ -52,6 +67,10 @@ async fn meilisearch_ce_live_indexing_and_french_typo_tolerant_search() {
     };
 
     if let Err(err) = engine.configure_index(&store_code, &settings).await {
+        assert!(
+            !in_ci,
+            "CI=true: Meilisearch CE at {base_url} rejected auth/config ({err}); check MEILISEARCH_API_KEY"
+        );
         eprintln!(
             "SKIPPING live Meilisearch CE test: Meilisearch at {base_url} rejected auth/config ({err}); set MEILISEARCH_API_KEY if a master key is enabled"
         );
@@ -151,9 +170,46 @@ async fn meilisearch_ce_live_indexing_and_french_typo_tolerant_search() {
     assert_eq!(sku_res.hits[0].product_id, book_id);
     assert_eq!(sku_res.hits[0].sku, "KPG-BOOK-003");
 
-    // Cleanup ephemeral index documents
+    // Cleanup: clear the documents through the engine API, then drop the whole ephemeral index
+    // so repeated runs never leave `gelyan_products_test_*` indexes behind.
     engine
         .clear_index(&store_code)
         .await
         .expect("clear ephemeral test index");
+    drop_ephemeral_index(&base_url, api_key.as_deref(), &store_code).await;
+}
+
+/// Delete the ephemeral index (`DELETE /indexes/{uid}`) and wait until Meilisearch reports it gone.
+async fn drop_ephemeral_index(base_url: &str, api_key: Option<&str>, store_code: &str) {
+    let http = reqwest::Client::new();
+    let url = format!(
+        "{}/indexes/{}",
+        base_url.trim_end_matches('/'),
+        MeilisearchEngine::index_name(store_code)
+    );
+    let with_auth = |req: reqwest::RequestBuilder| match api_key {
+        Some(key) => req.bearer_auth(key),
+        None => req,
+    };
+    let resp = with_auth(http.delete(&url))
+        .send()
+        .await
+        .expect("delete ephemeral index");
+    assert!(
+        resp.status().is_success(),
+        "DELETE {url} returned HTTP {}",
+        resp.status()
+    );
+    for _ in 0..50 {
+        let status = with_auth(http.get(&url))
+            .send()
+            .await
+            .expect("get ephemeral index")
+            .status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("ephemeral index {url} still exists 5 s after DELETE");
 }

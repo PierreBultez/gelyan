@@ -218,3 +218,31 @@ focus ring of the search field, which axe cannot check).
 Running the built SSR server on its own (`node dist/storefront-angular/server/server.mjs`) needs
 `GELYAN_API_INTERNAL_URL` pointing at your API (default `http://127.0.0.1:8080`, which may be another
 service on your machine; `npm run dev` passes `http://127.0.0.1:8090`).
+
+### 6a. Test conventions enforced by the gate
+
+- **Least privilege in `#[sqlx::test]`**: `#[sqlx::test]` hands each test a pool owned by
+  `gelyan_migrator`. Every suite that exercises `gelyan-core` services or `gelyan-api` routers builds
+  a second pool with `connect_as_gelyan_app(&migrator_pool)` (`SET ROLE gelyan_app` on every
+  connection, asserted through `current_user`) and runs the code under test on it, so a missing
+  grant fails exactly like in production. The migrator pool is kept only for schema assertions and
+  explicitly privileged fixtures.
+- **Live Meilisearch CE test** (`crates/gelyan-search-meilisearch/tests/meilisearch_ce_live.rs`):
+  it reads `MEILISEARCH_URL` (default `http://127.0.0.1:7700`) and `MEILISEARCH_API_KEY`, indexes
+  two documents in an ephemeral `gelyan_products_test_*` index, checks French typo/accent/SKU search,
+  then deletes the index. Locally, it prints `SKIPPING …` and passes when no daemon answers. When
+  `CI=true` (or `CI=1`) it **fails** if the daemon is unreachable or rejects the configuration. The
+  GitHub Actions workflow therefore installs Meilisearch CE v1.59.0 (SHA-256 checked) and starts an
+  ephemeral daemon on `127.0.0.1:7700` (throwaway data dir, per-run master key) before
+  `cargo test --workspace`, then stops it before Playwright. To run it locally against a running
+  daemon:
+
+  ```bash
+  CI=true MEILISEARCH_URL=http://127.0.0.1:7700 \
+    MEILISEARCH_API_KEY=gelyan_dev_meilisearch_master_key_32chars \
+    cargo test -p gelyan-search-meilisearch --test meilisearch_ce_live
+  ```
+- **Pinned GitHub Actions**: every `uses:` in `.github/workflows/` references a full 40-character
+  commit SHA followed by a `# vX.Y.Z` comment. When bumping an action, resolve the SHA with
+  `git ls-remote --tags https://github.com/<owner>/<repo>.git` (use the peeled `^{}` line for
+  annotated tags), never a mutable tag.

@@ -20,8 +20,33 @@ use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
 use rust_decimal::Decimal;
 use serde_json::json;
 use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
+
+/// Build a pool where EVERY connection runs `SET ROLE gelyan_app`, so the catalog services and
+/// routers under test run with the real least-privilege production grants (`docs/04-data-model.md`).
+/// The migrator pool handed to `#[sqlx::test]` is kept only for explicitly privileged fixtures.
+async fn connect_as_gelyan_app(migrator_pool: &PgPool) -> PgPool {
+    let connect_options = (*migrator_pool.connect_options()).clone();
+    let pool = PgPoolOptions::new()
+        .max_connections(16)
+        .after_connect(|conn, _meta| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE gelyan_app").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect_with(connect_options)
+        .await
+        .expect("failed to build gelyan_app pool");
+    let role: String = sqlx::query_scalar("SELECT current_user::text")
+        .fetch_one(&pool)
+        .await
+        .expect("current_user");
+    assert_eq!(role, "gelyan_app", "runtime pool must run as gelyan_app");
+    pool
+}
 
 fn eur() -> CurrencyCode {
     CurrencyCode::parse("EUR").expect("EUR")
@@ -168,7 +193,10 @@ async fn pending_search_jobs(pool: &PgPool, product_id: Uuid) -> Vec<(String, Of
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn deleting_started_periods_on_published_products_preserves_omnibus_evidence(pool: PgPool) {
+async fn deleting_started_periods_on_published_products_preserves_omnibus_evidence(
+    migrator_pool: PgPool,
+) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let seed = seed_baseline(&pool).await.expect("seed");
     // Built as a draft (past periods are only allowed before publication), then published 90 days ago.
     let product_id = create_product(&pool, &seed, "SKU-EVIDENCE", "draft", vec![]).await;
@@ -299,7 +327,8 @@ async fn deleting_started_periods_on_published_products_preserves_omnibus_eviden
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn scheduled_periods_enqueue_delayed_search_jobs_at_each_boundary(pool: PgPool) {
+async fn scheduled_periods_enqueue_delayed_search_jobs_at_each_boundary(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let seed = seed_baseline(&pool).await.expect("seed");
     let product_id = create_product(&pool, &seed, "SKU-BOUNDARY", "draft", vec![]).await;
     let now = OffsetDateTime::now_utc();
@@ -338,7 +367,8 @@ async fn scheduled_periods_enqueue_delayed_search_jobs_at_each_boundary(pool: Pg
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn fake_promotion_records_effective_base_price_in_history(pool: PgPool) {
+async fn fake_promotion_records_effective_base_price_in_history(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let seed = seed_baseline(&pool).await.expect("seed");
     let product_id = create_product(&pool, &seed, "SKU-HISTORY", "draft", vec![]).await;
     let now = OffsetDateTime::now_utc();
@@ -376,7 +406,8 @@ async fn fake_promotion_records_effective_base_price_in_history(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn deleting_a_category_reindexes_linked_active_products(pool: PgPool) {
+async fn deleting_a_category_reindexes_linked_active_products(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let seed = seed_baseline(&pool).await.expect("seed");
     let cat = create_category(
         &pool,
@@ -414,7 +445,8 @@ async fn deleting_a_category_reindexes_linked_active_products(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn category_aliases_stay_inside_their_store_tree(pool: PgPool) {
+async fn category_aliases_stay_inside_their_store_tree(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let seed = seed_baseline(&pool).await.expect("seed");
 
     let store_b: Uuid = sqlx::query_scalar(
@@ -521,7 +553,8 @@ async fn category_aliases_stay_inside_their_store_tree(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn deleting_a_draft_product_removes_its_media_blobs(pool: PgPool) {
+async fn deleting_a_draft_product_removes_its_media_blobs(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let seed = seed_baseline(&pool).await.expect("seed");
     let product_id = create_product(&pool, &seed, "SKU-DRAFTMEDIA", "draft", vec![]).await;
     let media_dir = std::env::temp_dir().join(format!("gelyan-review-media-{}", Uuid::now_v7()));

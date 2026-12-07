@@ -21,10 +21,35 @@ use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
 use rust_decimal::Decimal;
 use serde_json::json;
 use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 use tower::ServiceExt;
 use uuid::Uuid;
+
+/// Build a pool where EVERY connection runs `SET ROLE gelyan_app`, so the catalog services and
+/// routers under test run with the real least-privilege production grants (`docs/04-data-model.md`).
+/// The migrator pool handed to `#[sqlx::test]` is kept only for explicitly privileged fixtures.
+async fn connect_as_gelyan_app(migrator_pool: &PgPool) -> PgPool {
+    let connect_options = (*migrator_pool.connect_options()).clone();
+    let pool = PgPoolOptions::new()
+        .max_connections(16)
+        .after_connect(|conn, _meta| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE gelyan_app").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect_with(connect_options)
+        .await
+        .expect("failed to build gelyan_app pool");
+    let role: String = sqlx::query_scalar("SELECT current_user::text")
+        .fetch_one(&pool)
+        .await
+        .expect("current_user");
+    assert_eq!(role, "gelyan_app", "runtime pool must run as gelyan_app");
+    pool
+}
 
 struct TestApp {
     app: axum::Router,
@@ -219,7 +244,10 @@ async fn json_body(resp: axum::response::Response) -> serde_json::Value {
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn photos_above_axum_default_2mb_limit_upload_and_oversized_files_get_422(pool: PgPool) {
+async fn photos_above_axum_default_2mb_limit_upload_and_oversized_files_get_422(
+    migrator_pool: PgPool,
+) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let t = setup(&pool).await;
     let product_id = active_product(&pool, &t.seed, "SKU-BIG-PHOTO", "grosse-photo").await;
 
@@ -263,7 +291,8 @@ async fn post_json(t: &TestApp, uri: &str, body: serde_json::Value) -> axum::res
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn published_product_rejects_backdated_periods_over_http(pool: PgPool) {
+async fn published_product_rejects_backdated_periods_over_http(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let t = setup(&pool).await;
     let product_id = active_product(&pool, &t.seed, "SKU-HTTP-BACKDATE", "antidate").await;
     let two_days_ago = (OffsetDateTime::now_utc() - Duration::days(2))
@@ -319,7 +348,8 @@ async fn published_product_rejects_backdated_periods_over_http(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn resolve_redirect_exposes_target_type(pool: PgPool) {
+async fn resolve_redirect_exposes_target_type(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let t = setup(&pool).await;
     let product_id = active_product(&pool, &t.seed, "SKU-HTTP-RENAME", "ancien-nom").await;
 
