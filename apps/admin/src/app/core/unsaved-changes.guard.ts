@@ -9,23 +9,16 @@ export interface HasUnsavedChanges {
   unsavedChangesCount(): number;
 }
 
-/**
- * `CanDeactivate` guard: leaving a page with unsaved edits asks for confirmation with the
- * verbatim copy of README §8 (« Quitter sans enregistrer ? Vos {n} modifications seront perdues. »).
- */
-export const unsavedChangesGuard: CanDeactivateFn<HasUnsavedChanges> = async (component) => {
-  const count = component?.unsavedChangesCount?.() ?? 0;
-  if (count === 0) {
-    return true;
-  }
-  return inject(ConfirmActionService).confirm({
+export function confirmUnsavedChanges(confirm: ConfirmActionService, count: number): Promise<boolean> {
+  if (count === 0) return Promise.resolve(true);
+  return confirm.confirm({
     title: 'Quitter sans enregistrer ?',
-    message:
-      count === 1
-        ? 'Votre modification sera perdue.'
-        : `Vos ${count} modifications seront perdues.`,
+    message: count === 1 ? 'Votre modification sera perdue.' : `Vos ${count} modifications seront perdues.`,
     confirmLabel: 'Quitter sans enregistrer',
     cancelLabel: 'Rester sur la page',
     destructive: true,
   });
-};
+}
+
+export const unsavedChangesGuard: CanDeactivateFn<HasUnsavedChanges> = (component) =>
+  confirmUnsavedChanges(inject(ConfirmActionService), component?.unsavedChangesCount?.() ?? 0);

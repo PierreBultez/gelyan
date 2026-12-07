@@ -5,6 +5,7 @@ import {
   provideAppInitializer,
   provideBrowserGlobalErrorListeners,
 } from '@angular/core';
+import { MatDatepickerIntl } from '@angular/material/datepicker';
 import { provideRouter, Router, withComponentInputBinding } from '@angular/router';
 import {
   ADMIN_NAV_ROUTES,
@@ -14,11 +15,13 @@ import {
 
 import { routes } from './app.routes';
 import { adminAuthGuard } from './core/admin-auth.guard';
+import { AdminDatepickerIntl } from './core/admin-datepicker-intl';
 import { adminHttpInterceptor } from './core/admin-http.interceptor';
 
 export const appConfig: ApplicationConfig = {
   providers: [
     provideBrowserGlobalErrorListeners(),
+    { provide: MatDatepickerIntl, useClass: AdminDatepickerIntl },
     provideRouter(routes, withComponentInputBinding()),
     provideHttpClient(withFetch(), withInterceptors([adminHttpInterceptor])),
     provideAppInitializer(() => {

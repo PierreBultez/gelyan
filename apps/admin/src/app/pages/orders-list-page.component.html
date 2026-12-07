@@ -130,15 +130,13 @@
                   matStartDate
                   readonly
                   aria-label="Date de début"
-                  [value]="start()"
-                  (dateChange)="start.set($event.value)"
+                  [formField]="startField"
                 />
                 <input
                   matEndDate
                   readonly
                   aria-label="Date de fin"
-                  [value]="end()"
-                  (dateChange)="end.set($event.value)"
+                  [formField]="endField"
                 />
               </mat-date-range-input>
               <mat-datepicker-toggle matIconSuffix [for]="picker" />

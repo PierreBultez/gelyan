@@ -1,5 +1,5 @@
 import { Component, computed, inject, signal } from '@angular/core';
-import { FormField, form, pattern, required } from '@angular/forms/signals';
+import { FormField, form, pattern, required, validate } from '@angular/forms/signals';
 import { MatButtonModule } from '@angular/material/button';
 import { MAT_DATE_LOCALE, provideNativeDateAdapter } from '@angular/material/core';
 import { MatDatepickerModule } from '@angular/material/datepicker';
@@ -9,7 +9,8 @@ import { MatInputModule } from '@angular/material/input';
 import { GelyanAPIService } from '@gelyan/sdk-angular';
 import { firstValueFrom } from 'rxjs';
 
-import { parisDayKey, parisMidnight } from '../../core/admin-dates';
+import { normalizeAdminDecimal } from '../../core/admin-decimal';
+import { calendarDate, calendarKey, parisDayKey, parisMidnight, shiftCalendarDay } from '../../core/admin-dates';
 import { AdminAlertComponent } from '../../ui/admin-alert.component';
 
 export type PriceChange = 'price' | 'promotion' | 'tier';
@@ -26,11 +27,6 @@ const TITLES: Record<PriceChange, string> = {
   promotion: 'Programmer une promotion',
   tier: 'Ajouter un palier',
 };
-
-function calendarKey(date: Date): string {
-  const pad = (part: number) => String(part).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
 
 @Component({
   selector: 'gelyan-product-price-dialog',
@@ -61,7 +57,7 @@ function calendarKey(date: Date): string {
         } @else {
           <mat-form-field appearance="outline">
             <mat-label>À partir du</mat-label>
-            <input matInput readonly [matDatepicker]="startPicker" [min]="tomorrow" [value]="start()" (dateChange)="start.set($event.value)" />
+            <input matInput readonly [matDatepicker]="startPicker" [min]="tomorrow" [formField]="startField" />
             <mat-datepicker-toggle matIconSuffix [for]="startPicker" aria-label="Choisir la date de début" />
             <mat-datepicker #startPicker />
             <mat-hint>Sans date, le prix s'applique immédiatement.</mat-hint>
@@ -69,7 +65,7 @@ function calendarKey(date: Date): string {
           @if (data.kind === 'promotion') {
             <mat-form-field appearance="outline">
               <mat-label>Jusqu'au</mat-label>
-              <input matInput readonly [matDatepicker]="endPicker" [min]="start() ?? tomorrow" [value]="end()" (dateChange)="end.set($event.value)" />
+              <input matInput readonly [matDatepicker]="endPicker" [min]="start() ?? tomorrow" [formField]="endField" />
               <mat-datepicker-toggle matIconSuffix [for]="endPicker" aria-label="Choisir la date de fin" />
               <mat-datepicker #endPicker />
               <mat-hint>Sans date, la promotion se poursuit jusqu'à son arrêt.</mat-hint>
@@ -97,9 +93,11 @@ export class ProductPriceDialogComponent {
   protected readonly title = TITLES[this.data.kind];
   protected readonly start = signal<Date | null>(null);
   protected readonly end = signal<Date | null>(null);
+  protected readonly startField = form(this.start);
+  protected readonly endField = form(this.end);
   protected readonly saving = signal(false);
   protected readonly error = signal('');
-  protected readonly tomorrow = this.nextParisDay();
+  protected readonly tomorrow = calendarDate(shiftCalendarDay(parisDayKey(new Date()), 1));
   protected readonly invalidDates = computed(() => {
     const start = this.start();
     const end = this.end();
@@ -108,23 +106,21 @@ export class ProductPriceDialogComponent {
   private readonly model = signal({ amount: '', quantity: '2' });
   protected readonly fields = form(this.model, (path) => {
     required(path.amount);
-    pattern(path.amount, /^\d+(?:[.,]\d{1,4})?$/);
+    validate(path.amount, ({ value }) => normalizeAdminDecimal(value(), { maxFractionDigits: 4 }) === null
+      ? { kind: 'decimal', message: 'Saisissez un montant valide.' } : null);
     pattern(path.quantity, /^(?:[2-9]|[1-9]\d+)$/);
   });
-
-  private nextParisDay(): Date {
-    const [year, month, day] = parisDayKey(new Date()).split('-').map(Number);
-    return new Date(year, month - 1, day + 1);
-  }
 
   protected async save(event: Event): Promise<void> {
     event.preventDefault();
     if (this.saving() || this.fields().invalid() || this.invalidDates()) return;
+    const { amount, quantity } = this.model();
+    const normalizedAmount = normalizeAdminDecimal(amount, { maxFractionDigits: 4 });
+    if (normalizedAmount === null) return;
     this.saving.set(true);
     this.ref.disableClose = true;
     this.error.set('');
     const { kind, productId, channelId, currency } = this.data;
-    const { amount, quantity } = this.model();
     const start = this.start();
     const end = this.end();
     const period = {
@@ -137,13 +133,13 @@ export class ProductPriceDialogComponent {
       if (kind === 'promotion') {
         await firstValueFrom(this.api.createAdminProductPromotion(productId, {
           ...period,
-          promotional_price: amount.replace(',', '.'),
+          promotional_price: normalizedAmount,
           valid_to: end ? parisMidnight(calendarKey(end)) : null,
         }));
       } else {
         await firstValueFrom(this.api.createAdminProductPrice(productId, {
           ...period,
-          price: amount.replace(',', '.'),
+          price: normalizedAmount,
           min_qty: kind === 'tier' ? quantity : '1',
           close_overlapping_open: true,
         }));

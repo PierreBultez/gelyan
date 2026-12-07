@@ -1,7 +1,7 @@
 import { InteractivityChecker } from '@angular/cdk/a11y';
 import { CdkDrag, CdkDragHandle, CdkDropList, type CdkDragDrop, moveItemInArray } from '@angular/cdk/drag-drop';
 import { Component, computed, DOCUMENT, inject, signal, viewChild, type ElementRef } from '@angular/core';
-import { FormField, form, disabled, pattern, required } from '@angular/forms/signals';
+import { FormField, applyEach, form, disabled, pattern, required } from '@angular/forms/signals';
 import { MatButtonModule } from '@angular/material/button';
 import { MatCheckboxModule } from '@angular/material/checkbox';
 import { MatFormFieldModule } from '@angular/material/form-field';
@@ -25,13 +25,13 @@ import { AdminIconComponent } from '../ui/admin-icon.component';
 
 type ToggleField = 'is_filterable' | 'is_searchable';
 type EditorKind = 'attribute' | 'set';
-type OptionDraft = { code: string; label: string; swatch: string; type: string };
+type OptionDraft = { code: string; label: string; swatch: string; color: boolean };
 
 const EMPTY_ATTRIBUTE = {
   label: '', code: '', dataType: 'select', filterable: true, searchable: true, required: false, translatable: false,
 };
 const EMPTY_SET = { name: '', code: '' };
-const EMPTY_OPTION = { code: '', label: '', swatch: '', type: 'text' };
+const EMPTY_OPTION = { code: '', label: '', swatch: '', color: false };
 
 function catalogCode(label: string): string {
   const cleaned = label.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase()
@@ -76,8 +76,14 @@ export class AttributesPageComponent {
   protected readonly error = signal('');
   protected readonly editorError = signal('');
   protected readonly announcement = signal('');
-  protected readonly options = signal<readonly OptionDraft[]>([]);
-  protected readonly members = signal(new Set<string>());
+  protected readonly options = signal<OptionDraft[]>([]);
+  protected readonly optionsForm = form(this.options, (path) => applyEach(path, (option) => {
+    disabled(option, () => !this.canEditSchema() || this.busy());
+  }));
+  protected readonly members = signal<{ id: string; chosen: boolean }[]>([]);
+  protected readonly membersForm = form(this.members, (path) => applyEach(path, (member) => {
+    disabled(member.chosen, () => !this.canEditSchema() || this.busy());
+  }));
   private readonly toggles = signal(new Map<string, boolean>());
   private readonly versions = new Map<string, number>();
   private readonly editorHeading = viewChild<ElementRef<HTMLElement>>('editorHeading');
@@ -94,6 +100,8 @@ export class AttributesPageComponent {
     disabled(path.code, () => !!this.selectedAttribute() || !this.canEditSchema());
     disabled(path.dataType, () => !!this.selectedAttribute() || !this.canEditSchema());
     disabled(path.label, () => !this.canEditSchema());
+    for (const setting of [path.filterable, path.searchable, path.required]) disabled(setting, () => !this.canEditSchema());
+    disabled(path.translatable, () => !this.canEditSchema() || !!this.selectedAttribute());
   });
   protected readonly setForm = form(this.setModel, (path) => {
     required(path.name);
@@ -136,7 +144,7 @@ export class AttributesPageComponent {
     } : EMPTY_ATTRIBUTE);
     this.options.set((attribute?.options ?? []).map((option) => ({
       code: option.code, label: this.label(option.label_i18n, option.code),
-      swatch: option.swatch_value ?? '', type: option.swatch_type,
+      swatch: option.swatch_value ?? '#000000', color: option.swatch_type === 'color',
     })));
     this.optionForm().reset(EMPTY_OPTION);
     this.editorKind.set('attribute');
@@ -150,7 +158,9 @@ export class AttributesPageComponent {
     this.codeEdited = false;
     this.selectedSet.set(set);
     this.setForm().reset(set ? { name: set.name, code: set.code } : EMPTY_SET);
-    this.members.set(new Set(set?.items.map(({ attribute_id }) => attribute_id)));
+    const selected = new Set(set?.items.map(({ attribute_id }) => attribute_id));
+    const ids = [...new Set([...selected, ...this.attributes().map((attribute) => attribute.id)])];
+    this.membersForm().reset(ids.map((id) => ({ id, chosen: selected.has(id) })));
     this.editorKind.set('set');
     this.focusEditor();
   }
@@ -257,18 +267,8 @@ export class AttributesPageComponent {
     return option.swatch_type === 'color' && /^#[\da-f]{6}$/i.test(option.swatch_value ?? '') ? option.swatch_value ?? null : null;
   }
 
-  protected setSwitch(key: 'filterable' | 'searchable' | 'required' | 'translatable', value: boolean): void {
-    if (this.canEditSchema()) this.attrForm[key]().value.set(value);
-  }
-
-  protected setMember(id: string, checked: boolean): void {
-    if (!this.canEditSchema()) return;
-    this.members.update((current) => {
-      const next = new Set(current);
-      if (checked) next.add(id);
-      else next.delete(id);
-      return next;
-    });
+  protected memberIndex(id: string): number {
+    return this.members().findIndex((member) => member.id === id);
   }
 
   protected addOption(): void {
@@ -287,11 +287,6 @@ export class AttributesPageComponent {
     this.announcement.set(`Valeur « ${label} » ajoutée.`);
   }
 
-  protected updateOption(index: number, patch: Partial<OptionDraft>): void {
-    if (!this.canEditSchema()) return;
-    this.options.update((list) => list.map((option, i) => i === index ? { ...option, ...patch } : option));
-  }
-
   protected async removeOption(index: number): Promise<void> {
     if (!this.canEditSchema()) return;
     const option = this.options()[index];
@@ -305,7 +300,7 @@ export class AttributesPageComponent {
     this.announcement.set(`Valeur « ${option.label} » retirée.`);
   }
 
-  protected dropOption(event: CdkDragDrop<readonly OptionDraft[]>): void {
+  protected dropOption(event: CdkDragDrop<OptionDraft[]>): void {
     this.reorderOptions(event.previousIndex, event.currentIndex);
   }
 
@@ -359,16 +354,17 @@ export class AttributesPageComponent {
     for (const [index, option] of this.options().entries()) {
       const current = existing.get(option.code);
       const label = option.label.trim();
-      const swatch = option.swatch || null;
+      const swatch = option.color ? option.swatch || '#000000' : null;
+      const type = option.color ? 'color' : 'text';
       const sortOrder = index * 10;
       const payload = {
         label_i18n: { ...current?.label_i18n, fr: label, 'fr-FR': label },
-        sort_order: sortOrder, swatch_type: option.type, swatch_value: swatch,
+        sort_order: sortOrder, swatch_type: type, swatch_value: swatch,
       };
       if (!current) {
         await firstValueFrom(this.api.createAdminAttributeOption(attribute.id, { ...payload, code: option.code }));
       } else if (label !== this.label(current.label_i18n, current.code) || current.sort_order !== sortOrder
-        || current.swatch_type !== option.type || (current.swatch_value ?? null) !== swatch) {
+        || current.swatch_type !== type || (current.swatch_value ?? null) !== swatch) {
         await firstValueFrom(this.api.updateAdminAttributeOption(attribute.id, current.id, { ...payload, clear_swatch_value: !swatch }));
       }
       existing.delete(option.code);
@@ -385,7 +381,7 @@ export class AttributesPageComponent {
     if (!draft.name.trim()) return;
     const original = this.selectedSet();
     const existing = new Map(original?.items.map((item) => [item.attribute_id, item]));
-    const items: AdminAttributeSetItemInputDto[] = [...this.members()].map((attribute_id, index) => {
+    const items: AdminAttributeSetItemInputDto[] = this.members().filter((member) => member.chosen).map(({ id: attribute_id }, index) => {
       const former = existing.get(attribute_id);
       return { attribute_id, group_name: former?.group_name ?? 'general', sort_order: former?.sort_order ?? index * 10 };
     });

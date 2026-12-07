@@ -52,21 +52,21 @@
         <p class="text-sm font-semibold">Image {{ idx + 1 }} · {{ mediaRoleLabel(item.role) }}</p>
         <span cdkDragHandle aria-hidden="true" class="cursor-grab px-2 text-text-muted">⋮⋮</span>
       </div>
-      <img [src]="item.url" [alt]="mediaAltFr(item.alt_i18n)" width="320" height="160" class="my-2 h-32 w-full rounded bg-surface-2 object-contain" />
+      <div class="relative my-2 h-32 w-full overflow-hidden rounded bg-surface-2"><img [ngSrc]="item.url" fill [alt]="mediaAltFr(item.alt_i18n)" class="object-contain" /></div>
       <mat-form-field appearance="outline" class="w-full">
         <mat-label>Texte alternatif de l'image {{ idx + 1 }}</mat-label>
-        <input matInput #alt required [value]="mediaAltFr(item.alt_i18n)" />
+        <input matInput [formField]="mediaFields[idx].alt" />
       </mat-form-field>
       <mat-form-field appearance="outline" class="w-full">
         <mat-label>Rôle de l'image {{ idx + 1 }}</mat-label>
-        <select matNativeControl #role [value]="item.role">
+        <select matNativeControl [formField]="mediaFields[idx].role">
           @for (option of mediaRoles; track option) { <option [value]="option">{{ mediaRoleLabel(option) }}</option> }
         </select>
       </mat-form-field>
       <div class="flex flex-wrap gap-1">
         <button matButton type="button" [disabled]="busy() || idx === 0" [attr.aria-label]="'Monter image ' + (idx + 1)" (click)="reorder(idx, idx - 1)">Monter</button>
         <button matButton type="button" [disabled]="busy() || idx === mediaItems().length - 1" [attr.aria-label]="'Descendre image ' + (idx + 1)" (click)="reorder(idx, idx + 1)">Descendre</button>
-        <button matButton type="button" [disabled]="busy()" (click)="saveMedia(item, alt.value, role.value)">Enregistrer l'image</button>
+        <button matButton type="button" [disabled]="busy()" (click)="saveMedia(item, idx)">Enregistrer l'image</button>
         <button matButton type="button" class="text-danger-ink!" [disabled]="busy()" (click)="deleteMedia(item.id)">Supprimer</button>
       </div>
     </li>

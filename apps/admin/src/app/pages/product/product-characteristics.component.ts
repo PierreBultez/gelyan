@@ -1,56 +1,52 @@
-import { Component, input, model } from '@angular/core';
+import { Component, computed, input, linkedSignal } from '@angular/core';
+import { FormField, form, min, max, validate, applyEach } from '@angular/forms/signals';
 import { MatCheckboxModule } from '@angular/material/checkbox';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
 import { type AdminAttributeDefinitionDto } from '@gelyan/sdk-angular';
-
 import { frenchCatalogLabel } from '../../core/admin-status-labels';
 
 @Component({
   selector: 'gelyan-product-characteristics',
-  imports: [MatCheckboxModule, MatFormFieldModule, MatInputModule],
+  imports: [FormField, MatCheckboxModule, MatFormFieldModule, MatInputModule],
   template: `
     <div class="grid gap-3">
-      @for (attr of definitions(); track attr.id) {
+      @for (attr of definitions(); track attr.id; let index = $index) {
         @let label = frenchLabel(attr.label_i18n, attr.code);
-        @let value = attributeValue(attr);
+        @let field = fields[index];
         <div class="min-w-0">
           @if (attr.is_translatable) { <p class="mb-1 text-xs text-text-muted">Traduisible</p> }
           @switch (attr.data_type) {
             @case ('multiselect') {
               <fieldset class="rounded border border-line p-2">
                 <legend class="px-1 font-medium">{{ label }}{{ attr.is_required ? ' *' : '' }}</legend>
-                @for (option of attr.options; track option.id) {
-                  <mat-checkbox [checked]="selected(value, option.code)" (change)="toggleOption(attr, option.code, $event.checked)">{{ frenchLabel(option.label_i18n, option.code) }}</mat-checkbox>
+                @for (option of attr.options; track option.id; let position = $index) {
+                  <mat-checkbox [formField]="field.options[position].chosen">{{ frenchLabel(option.label_i18n, option.code) }}</mat-checkbox>
                 }
               </fieldset>
             }
             @case ('boolean') {
-              <mat-checkbox [checked]="value === true" (change)="setValue(attr, $event.checked)">{{ label }}{{ attr.is_required ? ' *' : '' }}</mat-checkbox>
+              <mat-checkbox [formField]="field.checked">{{ label }}{{ attr.is_required ? ' *' : '' }}</mat-checkbox>
             }
             @default {
               <mat-form-field appearance="outline" class="w-full">
                 <mat-label>{{ label }}{{ attr.is_required ? ' *' : '' }}</mat-label>
                 @switch (attr.data_type) {
                   @case ('select') {
-                    <select matNativeControl [value]="value ?? ''" (change)="setValue(attr, $any($event.target).value)">
+                    <select matNativeControl [formField]="field.text">
                       <option value="">Choisissez une valeur</option>
                       @for (option of attr.options; track option.id) {
                         <option [value]="option.code">{{ frenchLabel(option.label_i18n, option.code) }}</option>
                       }
                     </select>
                   }
-                  @case ('textarea') {
-                    <textarea matInput rows="3" [value]="value ?? ''" (input)="setValue(attr, $any($event.target).value)"></textarea>
-                  }
-                  @case ('integer') {
-                    <input matInput type="number" step="1" [value]="value ?? ''" (input)="setInteger(attr, $any($event.target).value)" />
-                  }
-                  @default {
-                    <input matInput [type]="attr.data_type === 'date' ? 'date' : 'text'" [value]="value ?? ''" (input)="setValue(attr, $any($event.target).value)" />
-                  }
+                  @case ('textarea') { <textarea matInput rows="3" [formField]="field.text"></textarea> }
+                  @case ('integer') { <input matInput type="number" step="1" [formField]="field.integer" /> }
+                  @case ('date') { <input matInput type="date" [formField]="field.text" /> }
+                  @default { <input matInput [formField]="field.text" /> }
                 }
               </mat-form-field>
+              @if (field.integer().invalid()) { <p role="alert" class="text-sm text-danger-ink">Saisissez un nombre entier valide.</p> }
             }
           }
         </div>
@@ -60,37 +56,42 @@ import { frenchCatalogLabel } from '../../core/admin-status-labels';
 })
 export class ProductCharacteristicsComponent {
   readonly definitions = input.required<readonly AdminAttributeDefinitionDto[]>();
-  readonly global = model.required<Record<string, unknown>>();
-  readonly translated = model.required<Record<string, unknown>>();
+  readonly global = input.required<Record<string, unknown>>();
+  readonly translated = input.required<Record<string, unknown>>();
   protected readonly frenchLabel = frenchCatalogLabel;
 
-  protected attributeValue(attr: AdminAttributeDefinitionDto): unknown {
-    return (attr.is_translatable ? this.translated() : this.global())[attr.code];
-  }
+  private readonly initial = computed(() => this.definitions().map((attr) => {
+    const value = (attr.is_translatable ? this.translated() : this.global())[attr.code];
+    return {
+      code: attr.code, type: attr.data_type, translatable: attr.is_translatable,
+      text: typeof value === 'string' ? value : '',
+      checked: value === true,
+      integer: typeof value === 'number' ? value : null,
+      options: attr.options.map(({ code }) => ({ code, chosen: Array.isArray(value) && value.includes(code) })),
+    };
+  }));
+  private readonly draft = linkedSignal(this.initial);
+  protected readonly fields = form(this.draft, (path) => applyEach(path, (field) => {
+    min(field.integer, Number.MIN_SAFE_INTEGER);
+    max(field.integer, Number.MAX_SAFE_INTEGER);
+    validate(field.integer, ({ value }) => value() !== null && !Number.isSafeInteger(value())
+      ? { kind: 'integer', message: 'Saisissez un nombre entier valide.' } : null);
+  }));
 
-  protected selected(value: unknown, code: string): boolean {
-    return Array.isArray(value) && value.includes(code);
-  }
+  invalid(): boolean { return this.fields().invalid(); }
 
-  protected setValue(attr: AdminAttributeDefinitionDto, value: unknown): void {
-    const target = attr.is_translatable ? this.translated : this.global;
-    target.update((attributes) => {
-      const next = { ...attributes };
-      if (value === '' || value === null) delete next[attr.code];
-      else next[attr.code] = value;
-      return next;
+  readonly values = computed(() => {
+    const global = { ...this.global() };
+    const translated = { ...this.translated() };
+    const initial = this.initial();
+    this.draft().forEach((row, index) => {
+      if (row === initial[index] || this.fields[index].integer().invalid()) return;
+      const value = row.type === 'boolean' ? row.checked : row.type === 'integer' ? row.integer
+        : row.type === 'multiselect' ? row.options.filter((option) => option.chosen).map((option) => option.code) : row.text;
+      const target = row.translatable ? translated : global;
+      if (value === '' || value === null || (Array.isArray(value) && !value.length)) delete target[row.code];
+      else target[row.code] = value;
     });
-  }
-
-  protected setInteger(attr: AdminAttributeDefinitionDto, raw: string): void {
-    if (!raw) this.setValue(attr, null);
-    else if (Number.isSafeInteger(Number(raw))) this.setValue(attr, Number(raw));
-  }
-
-  protected toggleOption(attr: AdminAttributeDefinitionDto, code: string, checked: boolean): void {
-    const value = this.attributeValue(attr);
-    const existing = Array.isArray(value) ? value : [];
-    const next = checked ? [...existing, code] : existing.filter((item) => item !== code);
-    this.setValue(attr, next.length ? next : null);
-  }
+    return { global, translated };
+  });
 }

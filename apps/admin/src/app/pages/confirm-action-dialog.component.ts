@@ -1,3 +1,4 @@
+import { FormField, form } from '@angular/forms/signals';
 import { Component, computed, inject, signal } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
 import {
@@ -27,7 +28,7 @@ export interface ConfirmActionDialogResult {
 /** Generic confirmation dialog for irreversible financial / fiscal Admin actions. */
 @Component({
   selector: 'gelyan-confirm-action-dialog',
-  imports: [MatButtonModule, MatDialogActions, MatDialogContent, MatDialogTitle],
+  imports: [FormField, MatButtonModule, MatDialogActions, MatDialogContent, MatDialogTitle],
   template: `
     <h2 mat-dialog-title>{{ data.title }}</h2>
     <mat-dialog-content class="space-y-3 pt-2">
@@ -40,8 +41,7 @@ export interface ConfirmActionDialogResult {
           <input
             id="confirmActionInput"
             type="text"
-            [value]="value()"
-            (input)="onInput($event)"
+            [formField]="textField"
             [attr.aria-required]="data.inputRequired ? 'true' : null"
             class="mt-1 w-full rounded-md border border-control px-3 py-2 text-sm"
           />
@@ -73,9 +73,7 @@ export class ConfirmActionDialogComponent {
     () => !this.data.inputRequired || this.value().trim().length > 0,
   );
 
-  protected onInput(event: Event): void {
-    this.value.set((event.target as HTMLInputElement).value);
-  }
+  protected readonly textField = form(this.value);
 
   protected close(confirmed: boolean): void {
     this.dialogRef.close({ confirmed, value: this.value().trim() });

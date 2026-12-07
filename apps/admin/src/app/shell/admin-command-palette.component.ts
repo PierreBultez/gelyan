@@ -1,3 +1,4 @@
+import { FormField, form } from '@angular/forms/signals';
 import { Component, computed, inject, signal } from '@angular/core';
 import { MatDialogContent, MatDialogRef } from '@angular/material/dialog';
 import { Router } from '@angular/router';
@@ -28,7 +29,7 @@ const DEBOUNCE_MS = 200;
  */
 @Component({
   selector: 'gelyan-admin-command-palette',
-  imports: [MatDialogContent, AdminIconComponent],
+  imports: [FormField,MatDialogContent, AdminIconComponent],
   template: `
     <mat-dialog-content class="p-0!">
       <div class="flex items-center gap-2 border-b border-line px-4">
@@ -44,7 +45,7 @@ const DEBOUNCE_MS = 200;
           [attr.aria-activedescendant]="activeId()"
           placeholder="Numéro de commande, client, produit, SKU…"
           class="h-12 w-full bg-transparent text-md outline-none"
-          [value]="query()"
+          [formField]="queryField"
           (input)="onInput(searchInput.value)"
           (keydown)="onKeydown($event)"
         />
@@ -84,6 +85,7 @@ export class AdminCommandPaletteComponent {
   private readonly dialogRef = inject(MatDialogRef<AdminCommandPaletteComponent>);
 
   protected readonly query = signal('');
+  protected readonly queryField = form(this.query);
   protected readonly results = signal<readonly PaletteResult[]>([]);
   protected readonly activeIndex = signal(0);
   protected readonly loading = signal(false);
@@ -113,7 +115,6 @@ export class AdminCommandPaletteComponent {
   }
 
   protected onInput(value: string): void {
-    this.query.set(value);
     if (this.timer) {
       clearTimeout(this.timer);
     }

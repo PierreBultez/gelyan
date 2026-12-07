@@ -100,8 +100,8 @@
           <mat-label>Description pour les moteurs de recherche</mat-label>
           <textarea matInput rows="2" [formField]="fields.metaDescription"></textarea>
         </mat-form-field>
-        <mat-slide-toggle [checked]="draft().isActive" (change)="changeSwitch('isActive', $event.checked)">Catégorie active</mat-slide-toggle>
-        <mat-slide-toggle [checked]="draft().includeInMenu" (change)="changeSwitch('includeInMenu', $event.checked)">Afficher dans le menu de la boutique</mat-slide-toggle>
+        <mat-slide-toggle [formField]="fields.isActive">Catégorie active</mat-slide-toggle>
+        <mat-slide-toggle [formField]="fields.includeInMenu">Afficher dans le menu de la boutique</mat-slide-toggle>
         @if (!creating() && selectedCategory(); as category) {
           <div class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded bg-surface-2 px-3 py-2">
             <span>{{ category.product_count }} {{ category.product_count === 1 ? 'produit' : 'produits' }}</span>

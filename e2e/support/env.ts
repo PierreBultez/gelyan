@@ -1,5 +1,6 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import AxeBuilder from '@axe-core/playwright';
-import { type APIRequestContext, type Locator, type Page, expect, request } from '@playwright/test';
+import { type APIRequestContext, type APIResponse, type Locator, type Page, expect, request } from '@playwright/test';
 
 /**
  * The E2E stack runs `scripts/dev.sh --fresh`, which DROPS its database: only a disposable `*_e2e`
@@ -40,10 +41,31 @@ export const VIEWPORTS = [
 
 const ADMIN_HEADERS = { 'X-Gelyan-Client': 'e2e' };
 
+/** Honor the shared native server's IP quota when a preceding spec used the window. */
+async function respectApiRateLimit(send: () => Promise<APIResponse>): Promise<APIResponse> {
+  const response = await send();
+  if (response.status() !== 429) return response;
+  const seconds = Number(response.headers()['retry-after']);
+  if (!Number.isInteger(seconds) || seconds < 1 || seconds > 60) return response;
+  await response.dispose();
+  // Retry-After is rounded down by the server, so allow the remainder of that second.
+  await delay((seconds + 1) * 1000);
+  return send();
+}
+
+/** Keep Admin browser reads on the same retry schedule as the API client. */
+export async function respectAdminReadRateLimit(page: Page): Promise<void> {
+  await page.route('**/api/admin/v1/**', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const response = await respectApiRateLimit(() => route.fetch());
+    await route.fulfill({ response });
+  });
+}
+
 /** Authenticated Admin API client (session cookie + anti-CSRF header). */
 export async function adminApi(): Promise<APIRequestContext> {
   const ctx = await request.newContext({ baseURL: E2E.apiUrl, extraHTTPHeaders: ADMIN_HEADERS });
-  const login = await ctx.post('/api/admin/v1/auth/login', { data: E2E.owner });
+  const login = await respectApiRateLimit(() => ctx.post('/api/admin/v1/auth/login', { data: E2E.owner }));
   expect(login.status(), 'owner login').toBe(200);
   return ctx;
 }

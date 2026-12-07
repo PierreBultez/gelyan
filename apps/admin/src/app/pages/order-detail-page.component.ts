@@ -12,7 +12,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
-import { FormField, FormRoot, form, maxLength, required } from '@angular/forms/signals';
+import { FormField, FormRoot, form, maxLength, required, validate } from '@angular/forms/signals';
 import { MatButtonModule } from '@angular/material/button';
 import { MatDialog, MatDialogModule } from '@angular/material/dialog';
 import { MatDividerModule } from '@angular/material/divider';
@@ -37,6 +37,7 @@ import {
 } from '@gelyan/sdk-angular';
 import { firstValueFrom } from 'rxjs';
 
+import { normalizeAdminDecimal } from '../core/admin-decimal';
 import { AdminAuthService } from '../core/admin-auth.service';
 import { formatAdminDate, formatAdminDateTime } from '../core/admin-dates';
 import { AdminOrderUpdatesService } from '../core/admin-order-updates.service';
@@ -72,6 +73,12 @@ import {
   type ConfirmCancelDialogResult,
 } from './confirm-cancel-dialog.component';
 import { OrderContractDialogComponent } from './order-contract-dialog.component';
+
+function decimalInputError(value: string) {
+  return value && normalizeAdminDecimal(value) === null
+    ? { kind: 'decimal', message: 'Saisissez un montant valide.' }
+    : null;
+}
 
 const EMPTY_WIRE = { receivedAmount: '', bankReference: '', comment: '' };
 const QUANTITY = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 4 });
@@ -232,7 +239,10 @@ export class OrderDetailPageComponent {
   protected readonly actionError = signal<string | null>(null);
 
   private readonly wireModel = signal({ ...EMPTY_WIRE });
-  protected readonly wireForm = form(this.wireModel, (path) => required(path.receivedAmount), {
+  protected readonly wireForm = form(this.wireModel, (path) => {
+    required(path.receivedAmount);
+    validate(path.receivedAmount, ({ value }) => decimalInputError(value()));
+  }, {
     submission: { action: () => this.confirmWire() },
   });
   private readonly commentModel = signal({ comment: '' });
@@ -249,6 +259,7 @@ export class OrderDetailPageComponent {
     this.lateWireModel,
     (path) => {
       required(path.receivedAmount);
+      validate(path.receivedAmount, ({ value }) => decimalInputError(value()));
       required(path.bankReference);
     },
     { submission: { action: () => this.submitLateWireRefund() } },
@@ -484,7 +495,8 @@ export class OrderDetailPageComponent {
     if (!order || order.order_status !== 'canceled' || !this.auth.canWritePayments()) return;
     const values = this.lateWireModel();
     const bankReference = values.bankReference.trim();
-    if (!bankReference) return;
+    const amount = normalizeAdminDecimal(values.receivedAmount);
+    if (!bankReference || amount === null) return;
     const confirmed = await this.confirmAction({
       title: `Enregistrer le virement reçu pour ${order.order_number} ?`,
       message: `Un remboursement à effectuer sera ajouté pour le virement de référence ${bankReference}. La commande reste annulée.`,
@@ -499,7 +511,7 @@ export class OrderDetailPageComponent {
           firstValueFrom(
             this.api.recordAdminLateWireRefund(order.id, {
               received_amount: {
-                amount: this.normalizeAmount(values.receivedAmount),
+                amount,
                 currency: order.currency_code,
               },
               bank_reference: bankReference,
@@ -519,6 +531,8 @@ export class OrderDetailPageComponent {
     const order = this.order();
     if (!order || !this.auth.canWritePayments() || !this.canConfirmWire(order)) return;
     const values = this.wireModel();
+    const amount = normalizeAdminDecimal(values.receivedAmount);
+    if (amount === null) return;
     if (
       (await this.runAction(
         order.id,
@@ -526,7 +540,7 @@ export class OrderDetailPageComponent {
           firstValueFrom(
             this.api.confirmAdminBankTransfer(order.id, {
               received_amount: {
-                amount: this.normalizeAmount(values.receivedAmount),
+                amount,
                 currency: order.currency_code,
               },
               bank_reference: values.bankReference.trim() || undefined,
@@ -566,10 +580,6 @@ export class OrderDetailPageComponent {
       'Commande annulée et stock réservé libéré.',
       'Impossible d’annuler cette commande.',
     );
-  }
-
-  private normalizeAmount(raw: string): string {
-    return raw.trim().replace(/\s/g, '').replace(',', '.');
   }
 
   private async runAction(

@@ -1,6 +1,9 @@
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect as baseExpect, test, type APIRequestContext, type Page } from '@playwright/test';
 
-import { adminApi, E2E, expectNoAxeViolations, VIEWPORTS } from '../support/env';
+import { adminApi, E2E, expectNoAxeViolations, respectAdminReadRateLimit, VIEWPORTS } from '../support/env';
+
+test.describe.configure({ timeout: 120_000 });
+const expect = baseExpect.configure({ timeout: 65_000 });
 
 let signedIn: Awaited<ReturnType<APIRequestContext['storageState']>>;
 let product: { id: string; name: string };
@@ -19,8 +22,9 @@ test.beforeAll(async () => {
   }
 });
 
-test.beforeEach(async ({ context }) => {
+test.beforeEach(async ({ context, page }) => {
   await context.addCookies(signedIn.cookies);
+  await respectAdminReadRateLimit(page);
 });
 
 async function navigateFromSidebar(page: Page, name: string): Promise<void> {

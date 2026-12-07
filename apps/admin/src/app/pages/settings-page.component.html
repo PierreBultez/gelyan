@@ -1,0 +1,106 @@
+<div class="space-y-5">
+  <gelyan-settings-header [title]="page().title" [description]="page().description" />
+  @if (!canWrite()) {
+    <gelyan-admin-alert family="info" title="Lecture seule" data-testid="settings-read-only">Votre rôle vous permet de consulter la configuration.</gelyan-admin-alert>
+  }
+  @if (category() !== 'store') {
+    <gelyan-settings-scope [changes]="changeCount()" [saving]="saving()" (scopeChanged)="discard()" />
+  }
+  @if (message()) { <gelyan-admin-alert family="done">{{ message() }}</gelyan-admin-alert> }
+  @if (error()) { <gelyan-admin-alert family="danger">{{ error() }}</gelyan-admin-alert> }
+
+  @if (category() === 'search') { <gelyan-settings-service-status service="search" /> }
+  @if (category() === 'store') {
+    @for (channel of scope.channels(); track channel.id) {
+      <section class="space-y-4 rounded-lg border border-line bg-surface p-4 sm:p-5" [attr.aria-labelledby]="'channel-' + channel.id">
+        <div>
+          <h2 class="text-lg font-semibold" [id]="'channel-' + channel.id">{{ channel.name }}</h2>
+          <p class="text-sm text-text-muted">Canal · {{ channel.code }} · {{ channel.base_currency }} · Pays par défaut : {{ channel.default_country }}</p>
+        </div>
+        @for (store of channel.stores; track store.id) {
+          <div class="min-w-0 space-y-3 rounded-lg border border-line p-4">
+            <h3 class="font-semibold">{{ store.name }}</h3>
+            <dl class="flex flex-wrap gap-x-6 gap-y-2 text-sm">
+              <div><dt class="text-text-muted">Code de la boutique</dt><dd>{{ store.code }}</dd></div>
+              <div><dt class="text-text-muted">Langue</dt><dd>{{ store.locale }}</dd></div>
+              <div class="min-w-0"><dt class="text-text-muted">Adresse publique</dt><dd><a [href]="store.base_url" class="break-all text-link underline">{{ store.base_url }}</a></dd></div>
+            </dl>
+            <gelyan-store-root-settings [store]="store" />
+          </div>
+        } @empty { <p class="text-text-muted">Aucune boutique dans ce canal.</p> }
+      </section>
+    } @empty {
+      <p role="status" class="text-text-muted">{{ scope.loaded() ? 'Aucun canal configuré.' : 'Les canaux sont indisponibles pour le moment.' }}</p>
+    }
+  }
+
+  @if (schema.error() || values.error()) {
+    <gelyan-admin-alert family="danger">Impossible de charger les réglages.</gelyan-admin-alert>
+    <button matButton="outlined" type="button" (click)="schema.reload(); values.reload()">Réessayer</button>
+  } @else if (schema.isLoading() || values.isLoading()) {
+    <p role="status" class="text-text-muted">Chargement des réglages…</p>
+  } @else {
+    @for (module of modules(); track module.section.module_id) {
+      @let copy = frenchCopy(module.section);
+      <section class="space-y-5 rounded-lg border border-line bg-surface p-4 sm:p-5" [attr.aria-labelledby]="'module-' + module.section.module_id">
+        <header class="flex flex-wrap items-start justify-between gap-4">
+          <div class="flex min-w-0 items-start gap-3 sm:flex-1">
+            <gelyan-admin-icon [name]="page().icon" class="rounded-lg bg-surface-2 p-2 text-primary" />
+            <div class="min-w-0">
+              <h2 class="text-lg font-semibold" [id]="'module-' + module.section.module_id">{{ copy.label }}</h2>
+              @if (copy.description) { <p class="text-sm text-text-muted">{{ copy.description }}</p> }
+            </div>
+          </div>
+          @if (module.enabled !== undefined) {
+            <gelyan-settings-field class="sm:max-w-52" [field]="fields.entries[module.enabled]" [initial]="initial()[module.enabled]" [header]="true"
+              [canEdit]="canWrite() && !saving() && initial()[module.enabled].editable" [serverError]="fieldError(module.enabled)" />
+          }
+        </header>
+        @if (category() === 'payments' && module.section.module_id === 'gelyan-payment-stripe') {
+          <gelyan-settings-service-status service="stripe" />
+        }
+        <div class="grid gap-x-6 gap-y-4 md:grid-cols-2">
+          @for (index of module.standard; track initial()[index].schema.path) {
+            <ng-container [ngTemplateOutlet]="settingField" [ngTemplateOutletContext]="{ $implicit: index }" />
+          }
+        </div>
+        @if (module.advanced.length) {
+          <details class="rounded-lg border border-line" [open]="advancedInvalid(module.advanced)">
+            <summary class="cursor-pointer px-4 py-3 font-semibold">Réglages avancés</summary>
+            <div class="grid gap-x-6 gap-y-4 p-4 md:grid-cols-2">
+              @for (index of module.advanced; track initial()[index].schema.path) {
+                <ng-container [ngTemplateOutlet]="settingField" [ngTemplateOutletContext]="{ $implicit: index }" />
+              }
+            </div>
+          </details>
+        }
+        @if (selected().scopeType !== 'global' && (module.standard.length || module.advanced.length || module.enabled !== undefined)) {
+          <p class="text-sm text-text-muted">Portée maximale de ces réglages · {{ scopeNames[module.section.scope_level] }}</p>
+        }
+      </section>
+    } @empty {
+      @if (category() !== 'store' && category() !== 'extensions') { <p class="text-text-muted">Aucun module à configurer.</p> }
+    }
+    @if (category() === 'extensions') {
+      @if (extensionRoutes.length) {
+        <section class="rounded-lg border border-line bg-surface p-4">
+          <h2 class="text-lg font-semibold">Pages des extensions</h2>
+          <ul class="mt-2 space-y-2">
+            @for (extension of extensionRoutes; track extension.id) {
+              <li><a class="text-link underline" [routerLink]="extensionPath(extension.path)">{{ extension.label }}</a></li>
+            }
+          </ul>
+        </section>
+      } @else if (!modules().length) {
+        <p class="rounded-lg border border-line bg-surface p-4 text-text-muted">Aucune extension tiers installée</p>
+      }
+    }
+  }
+  <gelyan-admin-save-bar [count]="changeCount()" [sections]="selected().label" [saving]="saving()"
+    [disabledReason]="invalidReason()" (discard)="discard()" (save)="save()" />
+</div>
+
+<ng-template #settingField let-index>
+  <gelyan-settings-field [field]="fields.entries[index]" [initial]="initial()[index]"
+    [canEdit]="canWrite() && !saving() && initial()[index].editable" [serverError]="fieldError(index)" />
+</ng-template>

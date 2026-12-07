@@ -11,8 +11,8 @@ use gelyan_core::{
     CreateProductPromotionInput, LocalMediaStorage, ProductChannelInput, ProductTranslationInput,
     UpdateCategoryInput, create_admin_product, create_category, create_product_price,
     create_product_promotion, delete_category, delete_draft_product, delete_product_price,
-    delete_product_promotion, seed_baseline, set_store_root_category, update_category,
-    upload_product_media,
+    delete_product_promotion, get_category_tree, get_full_category_tree, seed_baseline,
+    set_store_root_category, update_category, upload_product_media,
 };
 use gelyan_ext::MediaStorage;
 use gelyan_types::{CurrencyCode, GelyanError};
@@ -444,6 +444,26 @@ async fn category_aliases_stay_inside_their_store_tree(pool: PgPool) {
     set_store_root_category(&pool, store_b, root_b.id)
         .await
         .expect("assign root B");
+
+    let store_tree = get_category_tree(&pool, store_b).await.expect("store tree");
+    assert_eq!(store_tree.roots.len(), 1);
+    assert_eq!(store_tree.roots[0].id, root_b.id);
+    let full_tree = get_full_category_tree(&pool, store_b)
+        .await
+        .expect("full category tree for choosing a new store root");
+    assert_eq!(full_tree.root_category_id, Some(root_b.id));
+    assert!(
+        full_tree
+            .roots
+            .iter()
+            .any(|root| root.id == seed.root_category_id)
+    );
+    assert!(
+        full_tree
+            .roots
+            .iter()
+            .any(|root| root.id == root_b.id && root.is_store_root)
+    );
 
     // Category in store A's tree, then translated for store B as well.
     let cat = create_category(

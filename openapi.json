@@ -1049,6 +1049,18 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "include_all",
+            "in": "query",
+            "description": "Include every branch when choosing a store root. Defaults to the current store subtree.",
+            "required": false,
+            "schema": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
           }
         ],
         "responses": {

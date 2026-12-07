@@ -28,9 +28,9 @@ use gelyan_core::{
     create_product_promotion, delete_attribute_definition, delete_attribute_option,
     delete_attribute_set, delete_category, delete_draft_product, delete_product_media,
     delete_product_price, delete_product_promotion, get_admin_product_for_store,
-    get_attribute_definition, get_attribute_set, get_category_tree, list_admin_products,
-    list_attribute_definitions, list_attribute_sets, list_tax_classes, move_category,
-    reorder_product_media, set_store_root_category, update_admin_product,
+    get_attribute_definition, get_attribute_set, get_category_tree, get_full_category_tree,
+    list_admin_products, list_attribute_definitions, list_attribute_sets, list_tax_classes,
+    move_category, reorder_product_media, set_store_root_category, update_admin_product,
     update_attribute_definition, update_attribute_option, update_attribute_set, update_category,
     update_product_media, upload_product_media,
 };
@@ -705,6 +705,8 @@ pub async fn delete_attribute_set_handler(
 pub struct CategoryTreeQuery {
     /// Target store UUID.
     pub store_id: Uuid,
+    /// Include every branch when choosing a store root. Defaults to the current store subtree.
+    pub include_all: Option<bool>,
 }
 
 /// Fetch the hierarchical `ltree` category tree for a store.
@@ -725,9 +727,12 @@ pub async fn get_category_tree_handler(
     _auth: AuthenticatedAdmin,
     Query(query): Query<CategoryTreeQuery>,
 ) -> Result<Json<AdminCategoryTreeResponseDto>, ApiError> {
-    let tree = get_category_tree(&state.db, query.store_id)
-        .await
-        .map_err(|err| ApiError::from(err).with_instance("/api/admin/v1/categories/tree"))?;
+    let tree = if query.include_all.unwrap_or(false) {
+        get_full_category_tree(&state.db, query.store_id).await
+    } else {
+        get_category_tree(&state.db, query.store_id).await
+    }
+    .map_err(|err| ApiError::from(err).with_instance("/api/admin/v1/categories/tree"))?;
     Ok(Json(tree.into()))
 }
 

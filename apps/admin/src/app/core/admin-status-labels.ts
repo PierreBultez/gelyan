@@ -4,6 +4,7 @@ import type {
   OrderNextAction,
   OrderPaymentStatus,
   OrderStatus,
+  OssAlertLevelDto,
   PaymentStatus,
   ProductCompletenessIssueDto,
   SearchServiceStatusDto,
@@ -95,6 +96,18 @@ export const COMPLETENESS_LABELS: Readonly<Record<ProductCompletenessIssueDto, s
   missing_category: 'Catégorie manquante',
   missing_required_attribute: 'Caractéristique obligatoire manquante',
 };
+
+export const OSS_ALERT_LABELS: Readonly<Record<OssAlertLevelDto, AdminStatusLabel>> = {
+  none: { label: 'Sous le seuil', family: 'neutral' },
+  warning80: { label: 'Seuil bientôt atteint', family: 'warn' },
+  exceeded100: { label: 'Seuil dépassé', family: 'danger' },
+};
+
+export function customerTaxClassLabel(code: string, name: string): string {
+  if (code === 'customer_retail') return 'Particuliers';
+  if (code === 'customer_b2b') return 'Professionnels';
+  return name;
+}
 
 export const SEARCH_SERVICE_LABELS: Readonly<Record<SearchServiceStatusDto, AdminStatusLabel>> = {
   ok: { label: 'Opérationnelle', family: 'done' },

@@ -1,0 +1,95 @@
+<h2 mat-dialog-title>{{ title }}</h2>
+<form [formRoot]="fields">
+  <mat-dialog-content class="grid gap-3">
+    @if (error()) { <gelyan-admin-alert family="danger">{{ error() }}</gelyan-admin-alert> }
+    @if (data.kind === 'schedule') {
+      <p class="text-text-muted">{{ countryName(data.country) }}</p>
+      <mat-form-field appearance="outline">
+        <mat-label>Taux concerné</mat-label>
+        <select matNativeControl #product [formField]="fields.product" (change)="selectRule(product.value)">
+          @for (rule of productOptions; track rule.product_tax_class_id) {
+            <option [value]="rule.product_tax_class_id">{{ productLabel(rule.product_tax_class_code, rule.product_tax_class_name) }}</option>
+          }
+        </select>
+      </mat-form-field>
+      <mat-form-field appearance="outline">
+        <mat-label>Clients</mat-label>
+        <select matNativeControl #customer [formField]="fields.customer" (change)="selectRule(product.value, customer.value)">
+          @for (rule of customerOptions(); track rule.customer_tax_class_id) {
+            <option [value]="rule.customer_tax_class_id">{{ customerLabel(rule.customer_tax_class_code, rule.customer_tax_class_name) }}</option>
+          }
+        </select>
+      </mat-form-field>
+      @if (zoneOptions().length > 1 || selectedRule()?.region_code || selectedRule()?.postcode_pattern) {
+        <mat-form-field appearance="outline">
+          <mat-label>Zone d’application</mat-label>
+          <select matNativeControl [formField]="fields.rule">
+            @for (rule of zoneOptions(); track rule.id) { <option [value]="rule.id">{{ zone(rule) }} · {{ rule.rate_display }}</option> }
+          </select>
+        </mat-form-field>
+      }
+    } @else {
+      @if (data.kind === 'create') {
+        <mat-form-field appearance="outline">
+          <mat-label>Code du pays</mat-label>
+          <input matInput placeholder="Ex. DE" [formField]="fields.country" />
+        </mat-form-field>
+        @if (fields.country().touched() && fields.country().invalid()) {
+          <p role="alert" class="text-sm text-danger-ink">{{ fields.country().errors()[0]?.message }}</p>
+        }
+        <mat-form-field appearance="outline">
+          <mat-label>Classe de taxe du produit</mat-label>
+          <select matNativeControl [formField]="fields.product">
+            @for (item of products; track item.id) { <option [value]="item.id">{{ productLabel(item.code, item.name) }}</option> }
+          </select>
+        </mat-form-field>
+        <mat-form-field appearance="outline">
+          <mat-label>Clients</mat-label>
+          <select matNativeControl [formField]="fields.customer">
+            @for (item of customers; track item.id) { <option [value]="item.id">{{ customerLabel(item.code, item.name) }}</option> }
+          </select>
+        </mat-form-field>
+      } @else {
+        <p>{{ countryName(data.rule.country_code) }} · Application le {{ formatDate(data.rule.valid_from) }}</p>
+      }
+      <mat-form-field appearance="outline">
+        <mat-label>Nom de la règle</mat-label>
+        <input matInput [formField]="fields.name" />
+      </mat-form-field>
+      @if (data.kind === 'create') {
+        <details>
+          <summary class="mb-3 cursor-pointer font-semibold">Limiter la règle à une zone</summary>
+          <mat-form-field appearance="outline" class="w-full">
+            <mat-label>Code de région</mat-label>
+            <input matInput [formField]="fields.region" />
+          </mat-form-field>
+          <mat-form-field appearance="outline" class="w-full">
+            <mat-label>Code postal ou préfixe</mat-label>
+            <input matInput [formField]="fields.postcode" />
+          </mat-form-field>
+        </details>
+      }
+    }
+    <mat-form-field appearance="outline">
+      <mat-label>{{ data.kind === 'create' ? 'Taux' : 'Nouveau taux' }}</mat-label>
+      <input matInput inputmode="decimal" [formField]="fields.rate" />
+      <span matTextSuffix>%</span>
+    </mat-form-field>
+    @if (fields.rate().touched() && fields.rate().invalid()) {
+      <p role="alert" class="text-sm text-danger-ink">{{ fields.rate().errors()[0]?.message }}</p>
+    }
+    @if (data.kind !== 'edit') {
+      <mat-form-field appearance="outline">
+        <mat-label>À partir du</mat-label>
+        <input matInput readonly [matDatepicker]="picker" [min]="data.kind === 'schedule' ? tomorrow : today" [formField]="fields.date" />
+        <mat-datepicker-toggle matIconSuffix [for]="picker" />
+        <mat-datepicker #picker />
+      </mat-form-field>
+    }
+    @if (preview()) { <gelyan-admin-alert family="info">{{ preview() }}</gelyan-admin-alert> }
+  </mat-dialog-content>
+  <mat-dialog-actions align="end">
+    <button matButton type="button" mat-dialog-close [disabled]="saving()">Annuler</button>
+    <button matButton="filled" type="submit" [disabled]="fields().invalid() || saving()">{{ data.kind === 'schedule' ? 'Programmer' : 'Enregistrer' }}</button>
+  </mat-dialog-actions>
+</form>

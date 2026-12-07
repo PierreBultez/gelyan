@@ -239,3 +239,10 @@ html {
 gelyan-admin-orders-list .mat-column-grand_total .mat-sort-header-container {
   justify-content: flex-end;
 }
+
+/* Keep the empty OSS track visible on the muted fiscal card. */
+.admin-oss-progress {
+  --mat-progress-bar-track-color: var(--color-control);
+  --mat-progress-bar-track-height: 6px;
+  --mat-progress-bar-active-indicator-height: 6px;
+}

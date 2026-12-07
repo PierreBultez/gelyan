@@ -1,0 +1,155 @@
+<div class="space-y-5">
+  <gelyan-settings-header title="Fiscalité (TVA)" description="Tout changement s'applique aux nouvelles commandes ; les commandes passées gardent la TVA calculée au moment de l'achat." />
+  @if (!canWrite()) {
+    <gelyan-admin-alert family="info" title="Lecture seule" data-testid="settings-read-only">Votre rôle vous permet de consulter la fiscalité.</gelyan-admin-alert>
+  }
+  @if (message()) { <gelyan-admin-alert family="done">{{ message() }}</gelyan-admin-alert> }
+  @if (failure()) { <gelyan-admin-alert family="danger">{{ failure() }}</gelyan-admin-alert> }
+  @if (oss.error()) {
+    <gelyan-admin-alert family="danger">Impossible de charger le régime de TVA et le suivi OSS.</gelyan-admin-alert>
+    <button matButton="outlined" type="button" (click)="oss.reload()">Réessayer</button>
+  } @else if (oss.isLoading() && !entities().length) {
+    <p role="status" class="text-text-muted">Chargement du régime de TVA et du suivi OSS…</p>
+  } @else {
+    <section class="space-y-4 rounded-lg border border-line bg-surface p-4 sm:p-5" aria-labelledby="regime-heading">
+      <h2 id="regime-heading" class="text-lg font-semibold">Régime de TVA</h2>
+      @for (entity of entities(); track entity.legal_entity_id; let index = $index) {
+        <div class="space-y-2">
+          <h3 [id]="'regime-' + entity.legal_entity_id" class="font-semibold">{{ entity.legal_entity_name }}</h3>
+          <mat-radio-group [attr.aria-labelledby]="'regime-' + entity.legal_entity_id" [formField]="regimeFields[index]"
+            (change)="changeRegime(entity, $event.value, index)" class="grid gap-3 md:grid-cols-2">
+            <mat-radio-button [value]="false" class="rounded-lg border border-control bg-surface-2 p-2" [class.border-primary]="!entity.is_vat_exempt">
+              <span class="font-semibold">Assujetti à la TVA</span>
+              <span class="block text-sm text-text-muted">La TVA est facturée selon les taux applicables.</span>
+            </mat-radio-button>
+            <mat-radio-button [value]="true" class="rounded-lg border border-control bg-surface-2 p-2" [class.border-primary]="entity.is_vat_exempt">
+              <span class="font-semibold">Franchise en base de TVA</span>
+              <span class="block text-sm text-text-muted">Aucune TVA facturée. La mention « TVA non applicable, art. 293 B du CGI » est ajoutée automatiquement.</span>
+            </mat-radio-button>
+          </mat-radio-group>
+        </div>
+      } @empty { <p class="text-text-muted">Aucune entité juridique configurée.</p> }
+    </section>
+  }
+
+  <section class="space-y-4 rounded-lg border border-line bg-surface p-4 sm:p-5" aria-labelledby="oss-heading">
+    <h2 id="oss-heading" class="text-lg font-semibold">Ventes à des particuliers dans d'autres pays de l'UE (OSS)</h2>
+    @for (entity of entities(); track entity.legal_entity_id) {
+      @let alert = alertLabels[entity.alert_level];
+      <div class="space-y-2 rounded-lg border border-line bg-surface-2 p-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <h3 class="font-semibold">{{ entity.legal_entity_name }}</h3>
+          <gelyan-admin-status-badge [family]="entity.oss_active ? 'info' : 'neutral'" [label]="entity.is_vat_exempt ? 'Franchise de TVA' : entity.oss_active ? 'TVA du pays du client' : 'TVA du pays de départ'" />
+          <gelyan-admin-status-badge [family]="alert.family" [label]="alert.label" />
+        </div>
+        <p><strong>{{ entity.current_year_total_display }} HT</strong> sur {{ entity.threshold_display }} HT · {{ entity.qualifying_orders_current_year }} {{ entity.qualifying_orders_current_year === 1 ? 'commande comptabilisée' : 'commandes comptabilisées' }} en {{ entity.current_year }}</p>
+        <mat-progress-bar class="admin-oss-progress" mode="determinate" [value]="percent(entity)" [attr.aria-label]="progressLabel(entity)" />
+        <p class="text-sm text-text-muted">{{ entity.previous_year }} · {{ entity.previous_year_total_display }} HT</p>
+      </div>
+    }
+    <p class="text-sm text-text-muted">Le suivi prend en compte les ventes à des particuliers dans d’autres pays de l’Union européenne. Au-delà du seuil, la TVA du pays du client s’applique.</p>
+    @if (global.error() || channel.error()) {
+      <gelyan-admin-alert family="danger">Impossible de charger les réglages fiscaux.</gelyan-admin-alert>
+      <button matButton="outlined" type="button" (click)="global.reload(); channel.reload()">Réessayer</button>
+    } @else if (configLoaded()) {
+      <div class="border-t border-line pt-4">
+        <mat-slide-toggle [formField]="optInField">Appliquer dès le premier euro la TVA du pays du client</mat-slide-toggle>
+        <p class="mt-1 text-sm text-text-muted">Ce réglage global s’applique à tous les canaux.</p>
+      </div>
+    }
+    <gelyan-settings-scope [channelsOnly]="true" [changes]="changeCount()" [saving]="saving()" (scopeChanged)="discard()" />
+    @if (configLoaded()) {
+      <fieldset class="min-w-0">
+        <legend id="policy-heading" class="font-semibold">Prix affichés aux clients des autres pays de l'UE</legend>
+        <mat-radio-group aria-labelledby="policy-heading" [formField]="policyField" class="mt-1 grid gap-1">
+          <mat-radio-button value="fixed_gross">Même prix TTC partout</mat-radio-button>
+          <mat-radio-button value="fixed_net">Même prix HT, TVA du pays du client</mat-radio-button>
+        </mat-radio-group>
+      </fieldset>
+    } @else if (global.isLoading() || channel.isLoading()) {
+      <p role="status" class="text-sm text-text-muted">Chargement des réglages fiscaux…</p>
+    }
+  </section>
+
+  <section class="space-y-4 rounded-lg border border-line bg-surface p-4 sm:p-5" aria-labelledby="rates-heading">
+    <header class="flex flex-wrap items-start justify-between gap-3">
+      <h2 id="rates-heading" class="text-lg font-semibold">Taux par pays</h2>
+      @if (canWrite() && classes.hasValue() && rules.hasValue()) {
+        <button matButton="outlined" type="button" (click)="openRule('create-country')">+ Ajouter un pays</button>
+      }
+    </header>
+    @if (rules.error() || classes.error()) {
+      <gelyan-admin-alert family="danger">Impossible de charger les taux et les classes de TVA.</gelyan-admin-alert>
+      <button matButton="outlined" type="button" (click)="rules.reload(); classes.reload()">Réessayer</button>
+    } @else if (!rules.hasValue() || !classes.hasValue()) {
+      <p role="status" class="text-text-muted">Chargement des taux de TVA…</p>
+    } @else if (countries().length) {
+      <mat-chip-listbox #countryChips aria-label="Pays configurés" [value]="country()" (change)="changeCountry($event.value, countryChips)">
+        @for (code of countries(); track code) { <mat-chip-option [value]="code">{{ countryName(code) }}</mat-chip-option> }
+      </mat-chip-listbox>
+      <div tabindex="0" role="region" [attr.aria-label]="'Taux en vigueur · ' + countryName(country())" class="overflow-x-auto rounded-lg border border-line">
+        <table class="w-full text-left text-sm">
+          <thead class="bg-surface-2">
+            <tr>
+              <th scope="col" class="px-3 py-2">Classe de taxe</th>
+              @for (customer of customers(); track customer.id) { <th scope="col" class="px-3 py-2">{{ customerLabel(customer.code, customer.name) }}</th> }
+              <th scope="col" class="px-3 py-2">Produits</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of matrix(); track row.id) {
+              <tr class="border-t border-line">
+                <th scope="row" class="px-3 py-2 font-semibold">{{ row.label }}</th>
+                @for (cell of row.cells; track $index) {
+                  <td class="min-w-28 px-3 py-2">
+                    @for (rule of cell; track rule.id) {
+                      <div class="py-0.5">
+                        <strong>{{ rule.rate_display }}</strong>
+                        @if (zone(rule)) { <span class="ml-1 text-text-muted">· {{ zone(rule) }}</span> }
+                        <p class="text-xs text-text-muted">En vigueur depuis le {{ date(rule.valid_from) }}</p>
+                      </div>
+                    } @empty { <span class="text-text-muted">Aucun taux</span> }
+                  </td>
+                }
+                <td class="px-3 py-2">{{ row.products }} {{ row.products === 1 ? 'produit' : 'produits' }}</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        @if (canWrite()) {
+          <button matButton="outlined" type="button" (click)="openRule('create-rule')">Ajouter une règle</button>
+          <button matButton="filled" type="button" [disabled]="!active().length" (click)="openRule('schedule')">Programmer un changement de taux</button>
+        }
+      </div>
+      <div class="border-t border-line pt-4">
+        <h3 class="font-semibold">Changements programmés</h3>
+        <ul class="mt-1 space-y-2">
+          @for (rule of scheduled(); track rule.id) {
+            <li class="flex flex-wrap items-center justify-between gap-2">
+              <span>{{ rule.name }} · {{ customerLabel(rule.customer_tax_class_code, rule.customer_tax_class_name) }} · {{ rule.rate_display }} · À partir du {{ dateTime(rule.valid_from) }}</span>
+              @if (canWrite()) {
+                <div class="flex flex-wrap gap-1">
+                  <button matButton type="button" [attr.aria-label]="'Modifier « ' + rule.name + ' »'" (click)="openRule('edit', rule)">Modifier</button>
+                  @if (canDelete(rule)) {
+                    <button matButton type="button" [disabled]="busy()" [attr.aria-label]="'Supprimer « ' + rule.name + ' »'" (click)="deleteRule(rule)">Supprimer</button>
+                  }
+                </div>
+              }
+            </li>
+          } @empty { <li class="text-sm text-text-muted">Aucun changement programmé</li> }
+        </ul>
+      </div>
+      <details class="rounded-lg border border-line p-3">
+        <summary class="cursor-pointer font-semibold">Voir l'historique des taux</summary>
+        <ul class="mt-2 space-y-2 text-sm">
+          @for (rule of history(); track rule.id) {
+            <li>{{ rule.name }} · {{ customerLabel(rule.customer_tax_class_code, rule.customer_tax_class_name) }} · {{ rule.rate_display }} · Du {{ date(rule.valid_from) }} au {{ dateTime(rule.valid_to) }}</li>
+          } @empty { <li class="text-text-muted">Aucun taux clôturé pour ce pays.</li> }
+        </ul>
+      </details>
+    } @else { <p class="text-text-muted">Aucun pays configuré.</p> }
+  </section>
+  <gelyan-admin-save-bar [count]="changeCount()" [sections]="saveScope()" [saving]="saving()" (discard)="discard()" (save)="saveSettings()" />
+</div>

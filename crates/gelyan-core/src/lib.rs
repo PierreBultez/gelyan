@@ -66,7 +66,8 @@ pub use catalog::{
 pub use categories::{
     CategoryDetailView, CategoryTreeNode, CategoryTreeResponse, CreateCategoryInput,
     MoveCategoryInput, UpdateCategoryInput, create_category, delete_category, get_category_tree,
-    move_category, parse_ltree_label_uuid, set_store_root_category, update_category,
+    get_full_category_tree, move_category, parse_ltree_label_uuid, set_store_root_category,
+    update_category,
 };
 pub use config::{
     AdminScopeChannel, AdminScopeStore, ConfigService, ConfigValueSource, ConfigValueUpdate,
