@@ -19,6 +19,7 @@ import type {
   AdminOrderListResponseDto,
   AdminOrderViewCountsDto,
   AdminOssStatusResponseDto,
+  AdminPaymentAlertListDto,
   AdminProductDetailDto,
   AdminProductListResponseDto,
   AdminProductViewCountsDto,
@@ -36,6 +37,7 @@ import type {
   GetStorefrontBootstrapParams,
   HealthResponse,
   ListAdminOrdersParams,
+  ListAdminPaymentAlertsParams,
   ListAdminProductsParams,
   ListAdminTaxClassesParams,
   ListAdminTaxRulesParams,
@@ -389,6 +391,25 @@ export function getAdminOrderResource(id: Signal<string | undefined>,
 /**
  * @remarks httpResource is available in Angular 19.2 and later.
  */
+export function listAdminPaymentAlertsResource(params: Signal<ListAdminPaymentAlertsParams | undefined> | undefined,
+  options: OrvalHttpResourceOptions<AdminPaymentAlertListDto, unknown> & { defaultValue: NoInfer<AdminPaymentAlertListDto> }): HttpResourceRef<AdminPaymentAlertListDto>;
+export function listAdminPaymentAlertsResource(params?: Signal<ListAdminPaymentAlertsParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminPaymentAlertListDto, unknown>): HttpResourceRef<AdminPaymentAlertListDto | undefined>;
+export function listAdminPaymentAlertsResource(params?: Signal<ListAdminPaymentAlertsParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminPaymentAlertListDto, unknown>): HttpResourceRef<AdminPaymentAlertListDto | undefined> {
+  return httpResource<AdminPaymentAlertListDto>(() => {
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/payment-alerts`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
 export function listAdminProductsResource(params: Signal<ListAdminProductsParams | undefined> | undefined,
   options: OrvalHttpResourceOptions<AdminProductListResponseDto, unknown> & { defaultValue: NoInfer<AdminProductListResponseDto> }): HttpResourceRef<AdminProductListResponseDto>;
 export function listAdminProductsResource(params?: Signal<ListAdminProductsParams | undefined>,
@@ -599,6 +620,7 @@ export type ListAdminOrdersResourceResult = NonNullable<AdminOrderListResponseDt
 export type ExportAdminOrdersCsvResourceResult = NonNullable<Blob>
 export type GetAdminOrderViewCountsResourceResult = NonNullable<AdminOrderViewCountsDto>
 export type GetAdminOrderResourceResult = NonNullable<AdminOrderDetailDto>
+export type ListAdminPaymentAlertsResourceResult = NonNullable<AdminPaymentAlertListDto>
 export type ListAdminProductsResourceResult = NonNullable<AdminProductListResponseDto>
 export type GetAdminProductViewCountsResourceResult = NonNullable<AdminProductViewCountsDto>
 export type GetAdminProductResourceResult = NonNullable<AdminProductDetailDto>

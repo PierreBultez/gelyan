@@ -165,11 +165,23 @@ async fn failing_order_does_not_block_expiration_sweep(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE order_items SET qty_ordered = 1000 WHERE order_id = $1")
-        .bind(order_ids[0])
-        .execute(&pool)
+    // `qty_ordered` is frozen by `trg_order_items_immutability` (Lot D, M9): the owner briefly
+    // lifts the guard to fabricate a corrupted line that the sweep must survive.
+    let mut fixture = pool.begin().await.unwrap();
+    sqlx::query("ALTER TABLE order_items DISABLE TRIGGER trg_order_items_immutability")
+        .execute(&mut *fixture)
         .await
         .unwrap();
+    sqlx::query("UPDATE order_items SET qty_ordered = 1000 WHERE order_id = $1")
+        .bind(order_ids[0])
+        .execute(&mut *fixture)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE order_items ENABLE TRIGGER trg_order_items_immutability")
+        .execute(&mut *fixture)
+        .await
+        .unwrap();
+    fixture.commit().await.unwrap();
 
     let sweep = sweep_expired_unpaid_orders(&app_pool, 100).await.unwrap();
     assert_eq!(sweep.failed, 1, "the poisoned order fails");

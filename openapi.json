@@ -2822,6 +2822,144 @@
         }
       }
     },
+    "/api/admin/v1/payment-alerts": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List payment anomaly alerts (late webhooks, overpayments, currency mismatches, untracked or\npermanently failed refunds), newest first, with the install-wide count of open alerts.",
+        "operationId": "listAdminPaymentAlerts",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "description": "`open` (default) lists unacknowledged alerts; `all` includes acknowledged ones.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PaymentAlertStatusFilterDto"
+            }
+          },
+          {
+            "name": "order_id",
+            "in": "query",
+            "description": "Restrict to the alerts of one order.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size, 1–100 (default 20).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 100,
+              "minimum": 1
+            },
+            "example": 20
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Payment anomaly alerts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminPaymentAlertListDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid query parameters",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/payment-alerts/{id}/acknowledge": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Acknowledge a payment anomaly alert (idempotent: a second call returns the first acknowledgement).",
+        "operationId": "acknowledgeAdminPaymentAlert",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Payment alert UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Alert acknowledged",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminPaymentAlertDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing X-Gelyan-Client anti-CSRF header",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Payment alert not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/v1/payment-refunds/{id}/mark-succeeded": {
       "post": {
         "tags": [
@@ -2884,6 +3022,16 @@
           },
           "404": {
             "description": "Payment refund not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`refund_in_progress_at_provider`: a PSP (Stripe) refund still pending is being executed by the worker and cannot be settled by hand",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6046,6 +6194,8 @@
           "oss",
           "low_stock",
           "incomplete_products",
+          "payment_alerts",
+          "payment_alerts_open",
           "services"
         ],
         "properties": {
@@ -6072,6 +6222,19 @@
             "items": {
               "$ref": "#/components/schemas/AdminOssLegalEntityStatusDto"
             }
+          },
+          "payment_alerts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminPaymentAlertDto"
+            },
+            "description": "Newest unacknowledged payment anomaly alerts (at most 5)."
+          },
+          "payment_alerts_open": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Install-wide count of unacknowledged payment anomaly alerts.",
+            "example": 1
           },
           "recent_orders": {
             "type": "array",
@@ -7089,6 +7252,92 @@
           }
         }
       },
+      "AdminPaymentAlertDto": {
+        "type": "object",
+        "description": "Persisted payment anomaly alert, acknowledgeable from the Admin.",
+        "required": [
+          "id",
+          "reason",
+          "created_at"
+        ],
+        "properties": {
+          "acknowledged_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "acknowledged_by_display": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "Claire Moreau"
+          },
+          "amount_display": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Amount of the linked refund, formatted for the order's store locale.",
+            "example": "95,80 €"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "order_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "order_number": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "ORD-2026-000042"
+          },
+          "payment_refund_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/PaymentAlertReasonDto"
+          }
+        }
+      },
+      "AdminPaymentAlertListDto": {
+        "type": "object",
+        "description": "Page of payment anomaly alerts plus the install-wide open count.",
+        "required": [
+          "items",
+          "open_total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminPaymentAlertDto"
+            }
+          },
+          "open_total": {
+            "type": "integer",
+            "format": "int64",
+            "example": 1
+          }
+        }
+      },
       "AdminPaymentRefundDto": {
         "type": "object",
         "required": [
@@ -7099,6 +7348,7 @@
           "amount",
           "amount_display",
           "status",
+          "can_mark_succeeded",
           "metadata",
           "created_at",
           "updated_at"
@@ -7110,6 +7360,10 @@
           "amount_display": {
             "type": "string",
             "example": "79,90 €"
+          },
+          "can_mark_succeeded": {
+            "type": "boolean",
+            "description": "Whether `POST /payment-refunds/{id}/mark-succeeded` is allowed: bank-transfer refunds that\nare not yet settled, and PSP refunds the worker marked `failed`. A PSP refund still\n`pending` is being executed by the worker and returns `409 refund_in_progress_at_provider`."
           },
           "created_at": {
             "type": "string",
@@ -9645,6 +9899,27 @@
           "none",
           "warning80",
           "exceeded100"
+        ]
+      },
+      "PaymentAlertReasonDto": {
+        "type": "string",
+        "description": "Why a payment anomaly alert was raised (`docs/specs/checkout-and-payment-state-machine.md §6.6`).",
+        "enum": [
+          "late_webhook_after_expiry",
+          "overpayment",
+          "currency_mismatch",
+          "unsupported_settled_currency",
+          "untracked_provider_refund",
+          "refund_failed",
+          "other"
+        ]
+      },
+      "PaymentAlertStatusFilterDto": {
+        "type": "string",
+        "description": "Which payment anomaly alerts to list.",
+        "enum": [
+          "open",
+          "all"
         ]
       },
       "PaymentAttemptResponseDto": {

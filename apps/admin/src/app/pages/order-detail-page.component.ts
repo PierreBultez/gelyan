@@ -25,6 +25,7 @@ import {
 import { firstValueFrom } from 'rxjs';
 
 import { AdminAuthService } from '../core/admin-auth.service';
+import { PaymentAlertsPanelComponent } from '../core/payment-alerts-panel.component';
 import {
   ConfirmActionDialogComponent,
   type ConfirmActionDialogData,
@@ -58,6 +59,7 @@ interface LateWireRefundModel {
     FormRoot,
     FormField,
     JsonPipe,
+    PaymentAlertsPanelComponent,
     MatButtonModule,
     MatCardModule,
     MatChipsModule,
@@ -80,6 +82,7 @@ interface LateWireRefundModel {
       </p>
     } @else if (orderResource.value(); as order) {
       <section aria-labelledby="order-detail-heading" class="space-y-6">
+        <gelyan-admin-payment-alerts-panel [orderId]="order.id" />
         <div class="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 id="order-detail-heading" class="font-mono text-2xl font-bold text-slate-950">
@@ -284,7 +287,7 @@ interface LateWireRefundModel {
                               }
                             </div>
                           </div>
-                          @if (rf.status !== 'succeeded' && auth.canWritePayments()) {
+                          @if (rf.can_mark_succeeded && auth.canWritePayments()) {
                             <button
                               mat-stroked-button
                               type="button"
@@ -293,6 +296,10 @@ interface LateWireRefundModel {
                             >
                               Marquer remboursé
                             </button>
+                          } @else if (!rf.can_mark_succeeded && rf.status === 'pending') {
+                            <span class="text-slate-600" data-testid="refund-in-progress-note">
+                              Remboursement en cours chez le prestataire de paiement
+                            </span>
                           }
                         </div>
                       }

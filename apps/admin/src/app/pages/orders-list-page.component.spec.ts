@@ -1,9 +1,17 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { Component, input } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 
 import { OrdersListPageComponent } from './orders-list-page.component';
+import { PaymentAlertsPanelComponent } from '../core/payment-alerts-panel.component';
+
+/** The payment alerts panel has its own spec; pages render it as an inert stub here. */
+@Component({ selector: 'gelyan-admin-payment-alerts-panel', template: '' })
+class PaymentAlertsPanelStubComponent {
+  readonly orderId = input<string | undefined>(undefined);
+}
 
 describe('OrdersListPageComponent', () => {
   let httpMock: HttpTestingController;
@@ -12,7 +20,12 @@ describe('OrdersListPageComponent', () => {
     await TestBed.configureTestingModule({
       imports: [OrdersListPageComponent],
       providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
-    }).compileComponents();
+    })
+      .overrideComponent(OrdersListPageComponent, {
+        remove: { imports: [PaymentAlertsPanelComponent] },
+        add: { imports: [PaymentAlertsPanelStubComponent] },
+      })
+      .compileComponents();
     httpMock = TestBed.inject(HttpTestingController);
   });
 

@@ -13,13 +13,13 @@ use gelyan_api::{
 use gelyan_core::{
     AsyncWorker, ConfigService, JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY,
     JOB_TYPE_STRIPE_EXECUTE_REFUND, JOB_TYPE_STRIPE_EXPIRE_SESSION, LocalMediaStorage, MasterKey,
-    WorkerConfig, WorkerHeartbeat,
+    PaymentAnomalyAlertHandler, WorkerConfig, WorkerHeartbeat,
 };
 use gelyan_ext::GelyanBuilder;
 use gelyan_payment_bank_transfer::{BANK_TRANSFER_CODE, BankTransferConfig, BankTransferProvider};
 use gelyan_payment_stripe::{
-    AdminPaymentAnomalyAlertHandler, StripeConfig, StripeExecuteRefundHandler,
-    StripeExpireSessionHandler, StripePaymentProvider, StripeWebhookExtension,
+    StripeConfig, StripeExecuteRefundHandler, StripeExpireSessionHandler, StripePaymentProvider,
+    StripeWebhookExtension,
 };
 use gelyan_search_meilisearch::{MeilisearchConfig, MeilisearchEngine};
 use gelyan_shipping_standard::StandardShippingCarrier;
@@ -461,11 +461,11 @@ async fn serve() -> Result<(), GelyanError> {
             )
             .with_handler(
                 JOB_TYPE_STRIPE_EXPIRE_SESSION,
-                Arc::new(StripeExpireSessionHandler::new(pool, stripe)),
+                Arc::new(StripeExpireSessionHandler::new(pool.clone(), stripe)),
             )
             .with_handler(
                 JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY,
-                Arc::new(AdminPaymentAnomalyAlertHandler),
+                Arc::new(PaymentAnomalyAlertHandler::new(pool)),
             );
         let worker_task = worker.run(shutdown_rx);
         tokio::try_join!(http_srv, worker_task)?;

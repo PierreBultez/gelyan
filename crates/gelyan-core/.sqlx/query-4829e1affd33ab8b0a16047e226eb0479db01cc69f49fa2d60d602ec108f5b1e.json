@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH failed AS (\n            UPDATE payment_refunds\n            SET status = 'failed',\n                metadata = metadata || $2,\n                updated_at = now()\n            WHERE id = $1\n              AND status = 'pending'\n            RETURNING id, order_payment_id, provider_code, amount, currency_code\n        )\n        INSERT INTO async_jobs (queue, job_type, payload, max_attempts)\n        SELECT\n            'default',\n            $3,\n            jsonb_build_object(\n                'reason', 'refund_failed',\n                'order_id', op.order_id,\n                'payment_refund_id', f.id,\n                'provider_code', f.provider_code,\n                'amount', f.amount::text,\n                'currency', f.currency_code,\n                'last_error', $4::text\n            ),\n            3\n        FROM failed f\n        JOIN order_payments op ON op.id = f.order_payment_id\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4829e1affd33ab8b0a16047e226eb0479db01cc69f49fa2d60d602ec108f5b1e"
+}

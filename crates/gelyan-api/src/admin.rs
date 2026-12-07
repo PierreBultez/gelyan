@@ -16,14 +16,14 @@ use axum::response::{IntoResponse, Response};
 use gelyan_core::{
     AdminOrderExport, AdminOrderListFilter, CONFIG_WRITE_ROLES, ConfigValueUpdate,
     ConfirmBankTransferInput, CreateTaxRuleInput, DashboardContext, PAYMENT_WRITE_ROLES,
-    RecordLateWireRefundInput, ScheduleTaxRateChangeInput, TaxRuleListFilter,
-    TransitionOrderAxesInput, UpdateTaxRuleInput, add_order_comment, authenticate_admin,
-    can_write_config, can_write_payments, cancel_order, complete_admin_payment_refund,
-    confirm_bank_transfer, count_admin_order_views, create_tax_rule, delete_tax_rule,
-    format_csv_row, get_admin_dashboard, get_admin_order_detail, hold_order, list_admin_orders,
-    list_admin_scopes, list_oss_status, list_tax_rules, record_late_bank_transfer_refund,
-    revoke_admin_session, schedule_tax_rate_change, transition_order_axes, unhold_order,
-    update_legal_entity_tax_regime, update_tax_rule,
+    PaymentAlertListFilter, RecordLateWireRefundInput, ScheduleTaxRateChangeInput,
+    TaxRuleListFilter, TransitionOrderAxesInput, UpdateTaxRuleInput, acknowledge_payment_alert,
+    add_order_comment, authenticate_admin, can_write_config, can_write_payments, cancel_order,
+    complete_admin_payment_refund, confirm_bank_transfer, count_admin_order_views, create_tax_rule,
+    delete_tax_rule, format_csv_row, get_admin_dashboard, get_admin_order_detail, hold_order,
+    list_admin_orders, list_admin_scopes, list_oss_status, list_payment_alerts, list_tax_rules,
+    record_late_bank_transfer_refund, revoke_admin_session, schedule_tax_rate_change,
+    transition_order_axes, unhold_order, update_legal_entity_tax_regime, update_tax_rule,
 };
 use gelyan_types::{
     FulfillmentStatus, GelyanError, OrderStatus, PaymentStatus, ProblemDetails, Scope, ScopeLevel,
@@ -40,12 +40,13 @@ use crate::dto::{
     AddOrderCommentRequestDto, AdminAuthResponseDto, AdminConfigSchemaResponseDto,
     AdminConfigValuesResponseDto, AdminDashboardDto, AdminLegalEntityTaxRegimeDto,
     AdminLoginRequestDto, AdminOrderDetailDto, AdminOrderListResponseDto, AdminOrderSortDto,
-    AdminOrderViewCountsDto, AdminOrderViewDto, AdminOssStatusResponseDto, AdminScopesResponseDto,
-    AdminTaxRuleDto, AdminTaxRulesResponseDto, CancelOrderRequestDto,
-    ConfirmBankTransferRequestDto, CreateAdminTaxRuleRequestDto, HoldOrderRequestDto,
-    MarkPaymentRefundSucceededRequestDto, RecordLateWireRefundRequestDto,
-    ScheduleTaxRateChangeRequestDto, ScheduledTaxRateChangeResponseDto,
-    TransitionOrderAxesRequestDto, UpdateAdminConfigValuesRequestDto, UpdateAdminTaxRuleRequestDto,
+    AdminOrderViewCountsDto, AdminOrderViewDto, AdminOssStatusResponseDto, AdminPaymentAlertDto,
+    AdminPaymentAlertListDto, AdminScopesResponseDto, AdminTaxRuleDto, AdminTaxRulesResponseDto,
+    CancelOrderRequestDto, ConfirmBankTransferRequestDto, CreateAdminTaxRuleRequestDto,
+    HoldOrderRequestDto, MarkPaymentRefundSucceededRequestDto, PaymentAlertStatusFilterDto,
+    RecordLateWireRefundRequestDto, ScheduleTaxRateChangeRequestDto,
+    ScheduledTaxRateChangeResponseDto, TransitionOrderAxesRequestDto,
+    UpdateAdminConfigValuesRequestDto, UpdateAdminTaxRuleRequestDto,
     UpdateLegalEntityTaxRegimeRequestDto, format_rfc3339,
 };
 use crate::error::{AdminJson, AdminPath, AdminQuery};
@@ -1086,6 +1087,7 @@ pub async fn post_late_wire_refund(
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "Missing X-Gelyan-Client anti-CSRF header, or role not allowed to settle payment refunds", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Payment refund not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "`refund_in_progress_at_provider`: a PSP (Stripe) refund still pending is being executed by the worker and cannot be settled by hand", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
 pub async fn post_mark_payment_refund_succeeded(
@@ -1115,6 +1117,87 @@ pub async fn post_mark_payment_refund_succeeded(
             .with_instance(format!("/api/admin/v1/payment-refunds/{id}/mark-succeeded"))
     })?;
     Ok(Json(detail.into()))
+}
+
+// ============================================================================
+// Review Lot D (`m11`) — Persisted payment anomaly alerts
+// ============================================================================
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ListPaymentAlertsQuery {
+    /// `open` (default) lists unacknowledged alerts; `all` includes acknowledged ones.
+    pub status: Option<PaymentAlertStatusFilterDto>,
+    /// Restrict to the alerts of one order.
+    pub order_id: Option<Uuid>,
+    /// Page size, 1–100 (default 20).
+    #[param(minimum = 1, maximum = 100, example = 20)]
+    pub limit: Option<i64>,
+}
+
+/// List payment anomaly alerts (late webhooks, overpayments, currency mismatches, untracked or
+/// permanently failed refunds), newest first, with the install-wide count of open alerts.
+#[utoipa::path(
+    get,
+    path = "/api/admin/v1/payment-alerts",
+    operation_id = "listAdminPaymentAlerts",
+    tag = "admin",
+    params(ListPaymentAlertsQuery),
+    responses(
+        (status = 200, description = "Payment anomaly alerts", body = AdminPaymentAlertListDto),
+        (status = 400, description = "Invalid query parameters", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn list_payment_alerts_handler(
+    State(state): State<AppState>,
+    _auth: AuthenticatedAdmin,
+    AdminQuery(query): AdminQuery<ListPaymentAlertsQuery>,
+) -> Result<Json<AdminPaymentAlertListDto>, ApiError> {
+    let page = list_payment_alerts(
+        &state.db,
+        &PaymentAlertListFilter {
+            status: query.status.unwrap_or_default().into(),
+            order_id: query.order_id,
+            limit: query.limit.unwrap_or(20),
+        },
+    )
+    .await
+    .map_err(|err| ApiError::from(err).with_instance("/api/admin/v1/payment-alerts"))?;
+    Ok(Json(AdminPaymentAlertListDto {
+        items: page.items.into_iter().map(Into::into).collect(),
+        open_total: page.open_total,
+    }))
+}
+
+/// Acknowledge a payment anomaly alert (idempotent: a second call returns the first acknowledgement).
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/payment-alerts/{id}/acknowledge",
+    operation_id = "acknowledgeAdminPaymentAlert",
+    tag = "admin",
+    params(
+        ("id" = Uuid, Path, description = "Payment alert UUID")
+    ),
+    responses(
+        (status = 200, description = "Alert acknowledged", body = AdminPaymentAlertDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Missing X-Gelyan-Client anti-CSRF header", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Payment alert not found", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn post_acknowledge_payment_alert(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    AdminPath(id): AdminPath<Uuid>,
+) -> Result<Json<AdminPaymentAlertDto>, ApiError> {
+    let alert = acknowledge_payment_alert(&state.db, id, Some(auth.session.admin.id))
+        .await
+        .map_err(|err| {
+            ApiError::from(err)
+                .with_instance(format!("/api/admin/v1/payment-alerts/{id}/acknowledge"))
+        })?;
+    Ok(Json(alert.into()))
 }
 
 // ============================================================================

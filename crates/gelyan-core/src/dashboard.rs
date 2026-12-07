@@ -24,6 +24,9 @@ use crate::orders::{
     AdminOrderListFilter, AdminOrderSummary, AdminOrderView, LATEST_ORDER_PAYMENT_LATERAL_SQL,
     begin_admin_read, read_admin_order_page,
 };
+use crate::payment_alerts::{
+    AdminPaymentAlertView, PaymentAlertListFilter, PaymentAlertStatusFilter, list_payment_alerts,
+};
 use crate::pricing::{JOB_TYPE_SEARCH_DELETE_PRODUCT, JOB_TYPE_SEARCH_UPSERT_PRODUCT};
 use crate::products::{ProductCompletenessIssue, load_dashboard_catalog};
 use crate::tax::{OssLegalEntityStatusView, list_oss_status};
@@ -37,6 +40,9 @@ pub const DASHBOARD_RECENT_ORDERS_LIMIT: i64 = 5;
 pub const DASHBOARD_CATALOG_WATCH_LIMIT: i64 = 5;
 /// Age threshold above which a worker heartbeat is reported as `stalled`.
 pub const WORKER_STALLED_AFTER_SECS: i64 = 90;
+/// Maximum number of open payment anomaly alerts surfaced on the dashboard.
+pub const DASHBOARD_PAYMENT_ALERTS_LIMIT: i64 = 5;
+
 /// Pending search job count above which search is reported as `lagging` instead of `ok`.
 pub const SEARCH_LAGGING_PENDING_THRESHOLD: i64 = 20;
 
@@ -146,6 +152,10 @@ pub struct AdminDashboardView {
     pub oss: Vec<OssLegalEntityStatusView>,
     pub low_stock: Vec<AdminDashboardLowStockItem>,
     pub incomplete_products: Vec<AdminDashboardIncompleteProduct>,
+    /// Newest unacknowledged payment anomaly alerts (review Lot D, `m11`).
+    pub payment_alerts: Vec<AdminPaymentAlertView>,
+    /// Install-wide count of unacknowledged payment anomaly alerts.
+    pub payment_alerts_open: i64,
     pub services: AdminDashboardServices,
 }
 
@@ -200,7 +210,18 @@ pub async fn get_admin_dashboard(
         load_dashboard_catalog(&mut tx, DASHBOARD_CATALOG_WATCH_LIMIT).await?;
     tx.commit().await.map_err(db_err)?;
 
-    let (oss, services) = tokio::try_join!(list_oss_status(pool), load_services_status(pool, ctx))?;
+    let (oss, services, alerts) = tokio::try_join!(
+        list_oss_status(pool),
+        load_services_status(pool, ctx),
+        list_payment_alerts(
+            pool,
+            &PaymentAlertListFilter {
+                status: PaymentAlertStatusFilter::Open,
+                order_id: None,
+                limit: DASHBOARD_PAYMENT_ALERTS_LIMIT,
+            },
+        ),
+    )?;
 
     Ok(AdminDashboardView {
         demo_mode: ctx.demo_mode,
@@ -211,6 +232,8 @@ pub async fn get_admin_dashboard(
         oss,
         low_stock,
         incomplete_products,
+        payment_alerts: alerts.items,
+        payment_alerts_open: alerts.open_total,
         services,
     })
 }

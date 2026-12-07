@@ -13,8 +13,8 @@ use gelyan_ext::{
 };
 use gelyan_types::{
     Address, CurrencyCode, FulfillmentStatus, GelyanError, Money, OrderNextAction,
-    OrderPaymentStatus, OrderStatus, PaymentStatus, calendar_year_in_timezone, format_rate,
-    round_currency,
+    OrderPaymentStatus, OrderStatus, PaymentStatus, calendar_year_in_timezone, fits_minor_units,
+    format_rate, round_currency,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -363,9 +363,29 @@ pub struct AdminPaymentRefundView {
     pub amount: Money,
     pub amount_display: String,
     pub status: String,
+    /// Whether an Admin may settle this refund by hand (`mark-succeeded`), see
+    /// [`refund_can_be_settled_manually`].
+    pub can_mark_succeeded: bool,
     pub metadata: serde_json::Value,
     pub created_at: OffsetDateTime,
     pub updated_at: OffsetDateTime,
+}
+
+/// Whether an Admin may mark a `payment_refunds` row `succeeded` by hand (review Lot D, `m3`).
+///
+/// Bank-transfer refunds are always paid back manually by the merchant, so `pending` and `failed`
+/// rows qualify. A PSP refund (Stripe) that is still `pending` is being executed by the worker with
+/// its own idempotency key: settling it by hand could pay the customer twice. Only a `failed` PSP
+/// refund (worker gave up) can be closed manually, after the merchant refunded outside Gelyan.
+///
+/// Mirrored by the SQL predicate in [`complete_admin_payment_refund`].
+#[must_use]
+pub fn refund_can_be_settled_manually(provider_code: &str, status: &str) -> bool {
+    match status {
+        "pending" => provider_code == "bank_transfer",
+        "failed" => true,
+        _ => false,
+    }
 }
 
 /// Input payload for Admin orthogonal 3-axis order transition (`POST /api/admin/v1/orders/{id}/transition`).
@@ -1639,6 +1659,23 @@ pub async fn confirm_bank_transfer(
         .fetch_one(&mut *tx)
         .await
         .map_err(db_err)?;
+    // Lot D `m5`: the value date of a wire cannot be in the future (it drives the dashboard's
+    // collected revenue window and the OSS settlement date).
+    if let Some(received_at) = input.received_at
+        && received_at > confirmed_at
+    {
+        tx.rollback().await.map_err(db_err)?;
+        let mut fields = BTreeMap::new();
+        fields.insert(
+            "received_at".to_owned(),
+            vec!["must not be in the future".to_owned()],
+        );
+        return Err(GelyanError::Validation {
+            code: "received_at_in_future".to_owned(),
+            message: "the bank transfer value date cannot be in the future".to_owned(),
+            fields,
+        });
+    }
     let settled_at = input.received_at.unwrap_or(confirmed_at);
     let confirmed_at_str = confirmed_at
         .format(&Rfc3339)
@@ -2265,13 +2302,19 @@ pub async fn record_late_bank_transfer_refund(
 
     let order_currency = parse_currency(&order.currency_code)?;
     let minor_units = order.minor_units as u32;
-    let amount = round_currency(input.received_amount.amount, minor_units);
-    if input.received_amount.currency != order_currency || amount <= Decimal::ZERO {
+    // Lot D `m4`: never round operator input silently (12.345 must not become 12.35).
+    let amount = input.received_amount.amount;
+    if input.received_amount.currency != order_currency
+        || amount <= Decimal::ZERO
+        || !fits_minor_units(amount, minor_units)
+    {
         tx.rollback().await.map_err(db_err)?;
         let mut fields = BTreeMap::new();
         fields.insert(
             "received_amount".to_owned(),
-            vec![format!("must be a positive amount in {order_currency}")],
+            vec![format!(
+                "must be a positive amount in {order_currency} with at most {minor_units} decimal places"
+            )],
         );
         return Err(GelyanError::Validation {
             code: "validation_failed".to_owned(),
@@ -2405,6 +2448,8 @@ pub async fn complete_admin_payment_refund(
 
     // `M12`: single atomic TX with a conditional transition (`pending`/`failed` -> `succeeded`)
     // so concurrent double-clicks emit exactly ONE settlement event and ONE audit entry.
+    // Lot D `m3`: a PSP refund still `pending` belongs to the worker (see
+    // `refund_can_be_settled_manually`, mirrored by the `provider_code`/`status` predicate below).
     let mut tx = pool.begin().await.map_err(db_err)?;
     let transitioned = sqlx::query!(
         r#"
@@ -2417,7 +2462,7 @@ pub async fn complete_admin_payment_refund(
         JOIN orders o ON o.id = op.order_id,
         currencies cur
         WHERE pr.id = $1
-          AND pr.status IN ('pending', 'failed')
+          AND (pr.status = 'failed' OR (pr.status = 'pending' AND pr.provider_code = 'bank_transfer'))
           AND pr.order_payment_id = op.id
           AND cur.code = pr.currency_code
         RETURNING
@@ -2443,7 +2488,7 @@ pub async fn complete_admin_payment_refund(
         tx.rollback().await.map_err(db_err)?;
         let existing = sqlx::query!(
             r#"
-            SELECT pr.status, op.order_id
+            SELECT pr.status, pr.provider_code, op.order_id
             FROM payment_refunds pr
             JOIN order_payments op ON op.id = pr.order_payment_id
             WHERE pr.id = $1
@@ -2456,6 +2501,15 @@ pub async fn complete_admin_payment_refund(
         .ok_or_else(|| GelyanError::NotFound {
             resource: format!("payment_refund {payment_refund_id}"),
         })?;
+        if existing.status == "pending" {
+            return Err(GelyanError::Conflict {
+                code: "refund_in_progress_at_provider".to_owned(),
+                message: format!(
+                    "payment refund {payment_refund_id} is being executed by {} and cannot be settled by hand; wait for its outcome",
+                    existing.provider_code
+                ),
+            });
+        }
         // Idempotent replay: an already-succeeded refund simply returns the current detail.
         return get_admin_order_detail(pool, existing.order_id).await;
     };
@@ -3545,6 +3599,7 @@ pub async fn get_admin_order_detail(
         let rf_minor = rf.minor_units as u32;
         let rf_money = Money::rounded(rf.amount, rf_cur, rf_minor);
         let rf_display = rf_money.display_for_locale_with_minor_units(&row.store_locale, rf_minor);
+        let can_mark_succeeded = refund_can_be_settled_manually(&rf.provider_code, &rf.status);
         refunds.push(AdminPaymentRefundView {
             id: rf.id,
             order_payment_id: rf.order_payment_id,
@@ -3554,6 +3609,7 @@ pub async fn get_admin_order_detail(
             currency_code: rf_cur,
             amount: rf_money,
             amount_display: rf_display,
+            can_mark_succeeded,
             status: rf.status,
             metadata: rf.metadata,
             created_at: rf.created_at,

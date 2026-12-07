@@ -1,6 +1,6 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
-import { signal } from '@angular/core';
+import { signal, Component, input } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { MatDialog } from '@angular/material/dialog';
 import { provideRouter } from '@angular/router';
@@ -9,6 +9,13 @@ import { vi } from 'vitest';
 
 import { AdminAuthService } from '../core/admin-auth.service';
 import { OrderDetailPageComponent } from './order-detail-page.component';
+import { PaymentAlertsPanelComponent } from '../core/payment-alerts-panel.component';
+
+/** The payment alerts panel has its own spec; pages render it as an inert stub here. */
+@Component({ selector: 'gelyan-admin-payment-alerts-panel', template: '' })
+class PaymentAlertsPanelStubComponent {
+  readonly orderId = input<string | undefined>(undefined);
+}
 
 function fakeAuth(role: string) {
   const privileged = role === 'super_admin' || role === 'admin';
@@ -108,6 +115,10 @@ describe('OrderDetailPageComponent', () => {
       ],
     })
       .overrideProvider(MatDialog, { useValue: { open: dialogOpenSpy } })
+      .overrideComponent(OrderDetailPageComponent, {
+        remove: { imports: [PaymentAlertsPanelComponent] },
+        add: { imports: [PaymentAlertsPanelStubComponent] },
+      })
       .compileComponents();
     httpMock = TestBed.inject(HttpTestingController);
   }
@@ -213,14 +224,28 @@ describe('OrderDetailPageComponent', () => {
         {
           id: 'refund-1',
           order_payment_id: 'pay-1',
+          provider_code: 'bank_transfer',
+          currency_code: 'EUR',
+          amount: { amount: '89.90', currency: 'EUR' },
+          amount_display: '89,90\u202F€',
+          status: 'pending',
+          can_mark_succeeded: true,
+          metadata: { reason: 'late_wire_after_expiry' },
+          created_at: '2026-06-01T10:05:00Z',
+          updated_at: '2026-06-01T10:05:00Z',
+        },
+        {
+          id: 'refund-2',
+          order_payment_id: 'pay-2',
           provider_code: 'stripe',
           currency_code: 'EUR',
           amount: { amount: '89.90', currency: 'EUR' },
           amount_display: '89,90\u202F€',
           status: 'pending',
+          can_mark_succeeded: false,
           metadata: { reason: 'overpayment' },
-          created_at: '2026-06-01T10:05:00Z',
-          updated_at: '2026-06-01T10:05:00Z',
+          created_at: '2026-06-01T10:06:00Z',
+          updated_at: '2026-06-01T10:06:00Z',
         },
       ],
     });
@@ -269,11 +294,18 @@ describe('OrderDetailPageComponent', () => {
     expect(note?.textContent).toContain('expéditions (P1.2)');
     httpMock.expectNone('/api/admin/v1/orders/order-paid/transition');
 
-    // 3. Mark pending refund succeeded
-    const refundBtn = Array.from(
+    // 3. Mark pending refund succeeded: only the bank-transfer refund offers the button (Lot D,
+    //    `m3`); the Stripe refund still `pending` belongs to the worker and shows a note instead.
+    const refundButtons = Array.from(
       fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
-    ).find((b) => b.textContent?.includes('Marquer remboursé'));
-    expect(refundBtn).toBeDefined();
+    ).filter((b) => b.textContent?.includes('Marquer remboursé'));
+    expect(refundButtons).toHaveLength(1);
+    const refundBtn = refundButtons[0];
+    const inProgress = fixture.nativeElement.querySelectorAll(
+      '[data-testid="refund-in-progress-note"]',
+    ) as NodeListOf<HTMLElement>;
+    expect(inProgress).toHaveLength(1);
+    expect(inProgress[0].textContent).toContain('Remboursement en cours chez le prestataire');
 
     // Dismissed confirmation -> zero POST /mark-succeeded.
     refundBtn?.click();
@@ -315,6 +347,7 @@ describe('OrderDetailPageComponent', () => {
             amount: { amount: '89.90', currency: 'EUR' },
             amount_display: '89,90\u202F€',
             status: 'pending',
+            can_mark_succeeded: true,
             metadata: { reason: 'late_wire_after_expiry' },
             created_at: '2026-06-01T10:05:00Z',
             updated_at: '2026-06-01T10:05:00Z',
@@ -327,6 +360,8 @@ describe('OrderDetailPageComponent', () => {
 
     const text = fixture.nativeElement.textContent as string;
     expect(text).not.toContain('Marquer remboursé');
+    // A bank-transfer refund is settled by the merchant, never "in progress at the provider".
+    expect(text).not.toContain('Remboursement en cours chez le prestataire');
     expect(text).not.toContain('Virement tardif après annulation');
   });
 

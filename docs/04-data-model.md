@@ -1143,9 +1143,14 @@ CREATE TABLE order_payments (
 );
 
 CREATE INDEX idx_order_payments_currency ON order_payments (currency_code);
+-- [P0 review (Lot D) m4] PSP transaction ids (Stripe sessions) are globally unique; a bank
+-- reference is only unique within its order (one wire reference may legitimately appear on two orders).
 CREATE UNIQUE INDEX idx_order_payments_provider_tx
     ON order_payments (provider_code, provider_transaction_id)
-    WHERE provider_transaction_id IS NOT NULL;
+    WHERE provider_transaction_id IS NOT NULL AND provider_code <> 'bank_transfer';
+CREATE UNIQUE INDEX idx_order_payments_bank_reference_per_order
+    ON order_payments (order_id, provider_transaction_id)
+    WHERE provider_transaction_id IS NOT NULL AND provider_code = 'bank_transfer';
 CREATE UNIQUE INDEX idx_order_payments_single_pending
     ON order_payments (order_id)
     WHERE status = 'pending';
@@ -1194,6 +1199,45 @@ CREATE INDEX idx_payment_refunds_currency ON payment_refunds (currency_code);
 CREATE UNIQUE INDEX idx_payment_refunds_provider_id
     ON payment_refunds (provider_code, provider_refund_id)
     WHERE provider_refund_id IS NOT NULL;
+
+-- [P0 review (Lot D)] Financial immutability (migration 8). Enforced for EVERY role, owner included:
+--   * orders: CHECK (0 <= total_paid <= grand_total) and CHECK (0 <= total_refunded <= total_paid);
+--     `trg_orders_financial_immutability` freezes order_number, scope ids, currencies/rate, terms,
+--     every total and `tax_breakdown_snapshot`; total_paid / total_refunded only grow;
+--     payment_settled_at is set once.
+--   * order_items: `trg_order_items_immutability` freezes identity, qty_ordered and every amount;
+--     product_id may only become NULL (catalog deletion); attributes_snapshot may only be scrubbed to '{}'.
+--   * order_payments: CHECK amounts >= 0 and amount_refunded <= amount_captured;
+--     `trg_order_payments_immutability` freezes order_id / attempt_number / provider_code /
+--     method_title / created_at, a recorded provider_transaction_id, and a settled capture
+--     (captured -> partially_refunded -> refunded only; nothing returns to 'pending').
+--   * payment_refunds (m2): `trg_payment_refunds_transitions` allows only pending -> succeeded | failed
+--     and failed -> succeeded (manual settlement); a recorded provider_refund_id is immutable.
+-- gelyan_app loses UPDATE / DELETE / TRUNCATE on orders, order_items and order_payments and keeps
+-- column-scoped UPDATE on lifecycle columns only (axes, expiry, settlement, retention, GDPR
+-- anonymization set; qty_* and scrubbing; PSP reference, amounts, status, metadata).
+
+-- [P0 review (Lot D) m11] Persisted payment anomaly alerts: one row per
+-- `admin.alert_payment_anomaly` job (late webhook, overpayment, currency mismatch, untracked or
+-- permanently failed refund), acknowledged from the Admin. Append-only except the first acknowledgement.
+CREATE TABLE payment_alerts (
+    id                       UUID PRIMARY KEY DEFAULT uuidv7(),
+    source_job_id            UUID NOT NULL UNIQUE,   -- async_jobs.id (no FK: completed jobs are purged)
+    order_id                 UUID NULL REFERENCES orders(id) ON DELETE RESTRICT,
+    payment_refund_id        UUID NULL REFERENCES payment_refunds(id) ON DELETE RESTRICT,
+    reason                   TEXT NOT NULL CHECK (reason ~ '^[a-z][a-z0-9_]{0,63}$'),
+    details                  JSONB NOT NULL DEFAULT '{}'::jsonb,  -- job payload (PSP ids, amounts; no PII)
+    created_at               TIMESTAMPTZ NOT NULL DEFAULT now(),
+    acknowledged_at          TIMESTAMPTZ NULL,
+    acknowledged_by_admin_id UUID NULL REFERENCES admin_users(id) ON DELETE SET NULL,
+    CHECK (acknowledged_by_admin_id IS NULL OR acknowledged_at IS NOT NULL)
+);
+
+CREATE INDEX idx_payment_alerts_open ON payment_alerts (created_at DESC) WHERE acknowledged_at IS NULL;
+CREATE INDEX idx_payment_alerts_order ON payment_alerts (order_id);
+CREATE INDEX idx_payment_alerts_refund ON payment_alerts (payment_refund_id);
+CREATE INDEX idx_payment_alerts_admin ON payment_alerts (acknowledged_by_admin_id);
+-- gelyan_app: SELECT, INSERT, UPDATE (acknowledged_at, acknowledged_by_admin_id) only.
 
 -- [S0] Order Status History (append-only for gelyan_app; controlled GDPR comment redaction via SECURITY DEFINER function)
 CREATE TABLE order_status_history (
@@ -1784,4 +1828,5 @@ Order history backfills known portal/admin origins when the legacy row contains 
 | **Sprint 4** | `webhook_events`, **`payment_refunds`** *(nullable `credit_memo_id` without FK yet)* + `ALTER TABLE tax_classes` (`vat_category_code`, `exemption_mention`, `exemption_reason_code`) | Stripe Checkout Sessions, idempotent webhooks, late-webhook / overpayment refund ledger, and EN 16931 category / exemption-reason support for the VAT engine (`docs/specs/vat-and-rounding.md` §2.3.1). |
 | **P0 review (Lot A)** | Index `idx_async_jobs_processing_lease` on `async_jobs` (no new table) | Serves the stale-`processing` reclaim branch of the `SKIP LOCKED` worker, whose completion and failure writes are now fenced by the `locked_at` lease token. |
 | **P0 review (Lot B)** | `admin_login_lockouts` + `REVOKE EXECUTE ON FUNCTION purge_expired_webhook_events(INTEGER) FROM PUBLIC` | Scopes automatic brute-force login lockouts to `(admin_user_id, client_ip)` CIDR (`/32` IPv4, `/64` IPv6) to prevent targeted account DoS, and restricts the `SECURITY DEFINER` webhook purge helper exclusively to `gelyan_app`. |
+| **P0 review (Lot D)** | `payment_alerts` + settlement CHECKs and immutability triggers on `orders`, `order_items`, `order_payments`; one-way `payment_refunds` transitions; per-order bank reference index; column-scoped `gelyan_app` UPDATE grants (no DELETE) on the three order tables | Makes recorded amounts, captures and refunds tamper-proof at the database level (L123-22 retention), allows one bank reference on several orders, and persists payment anomaly alerts the Admin acknowledges. |
 | **P1 (after specs)** | `product_variant_axes`, `customer_addresses`, `shipments`, `shipment_items`, `shipment_tracks`, `invoices`, `invoice_items`, `credit_memos`, `credit_memo_items` (+ FK `payment_refunds.credit_memo_id`), `withdrawal_requests`, `sales_rules`, `sales_rule_coupons`, `sales_rule_usages`, `cms_pages`, `cms_page_translations`, `admin_audit_logs` | Every P1 table is introduced **only after** its dedicated Clean Room spec in `docs/specs/` is approved. |

@@ -311,6 +311,7 @@ RETURNING id;
 3. **Mandatory Admin Confirmation (`POST /api/admin/v1/orders/{id}/confirm-bank-transfer`)**:
    - **Separation of duties (`S2`)**: restricted in P0 to `PAYMENT_WRITE_ROLES` (`super_admin`, `admin`), consistent with `late-wire-refund` and `mark-succeeded`; `operator` receives `403 urn:gelyan:error:insufficient_role` (a dedicated `finance` role lands with full multi-role RBAC in P2).
    - Payload: `received_amount: Money`, `bank_reference: Option<String>`, `received_at: Option<OffsetDateTime>`, `comment: Option<String>`.
+   - `received_at` is the bank value date. It MUST NOT be later than the database clock `now()` of the confirmation transaction (`422 urn:gelyan:error:received_at_in_future`, review Lot D `m5`): it becomes `orders.payment_settled_at`, which drives collected revenue and is immutable once set.
    - Runs in a short SQL transaction locking `orders` `FOR UPDATE`:
      - Verify `orders.order_status IN ('pending', 'on_hold')` AND `orders.payment_status == 'pending'`.
      - Verify `received_amount.currency == orders.currency_code` AND `received_amount.amount == orders.grand_total` (exact match; partial/overpaid wire mismatches return `422` for manual reconciliation rather than silent capture).
@@ -323,6 +324,8 @@ RETURNING id;
    - Because `order_status = 'canceled'` is **strictly terminal** (Section 1.3 Invariant 3 — stock has already been released and may have been sold to another customer), calling `POST /api/admin/v1/orders/{id}/confirm-bank-transfer` on an already-`canceled` order MUST **fail closed with `409 Conflict` (`urn:gelyan:error:order_already_canceled`)**. Gelyan MUST NEVER silently reactivate a canceled order or re-reserve stock.
    - **Normative Admin Recovery Paths**:
      - **Default Path — Auditable Manual Refund**: Admin records the late wire via an explicit Admin action (inserting an `order_payments` record with `status = 'captured'` + a matching `payment_refunds` row with `provider_code = 'bank_transfer'`, `credit_memo_id = NULL`, `status = 'pending'`, `metadata = { "reason": "late_bank_transfer_after_expiry", "bank_reference": "..." }` + an `order_status_history` audit comment), executes the return wire via their bank portal, and marks the `payment_refunds` row `'succeeded'`.
+     - **Late-wire input rules (review Lot D `m4`)**: `received_amount` is never rounded — an amount with more decimals than the currency's minor units (e.g. `12.345 EUR`) returns `422`. A `bank_reference` is unique **per order** (`idx_order_payments_bank_reference_per_order`), so a reference already used on another order is accepted, while recording the same reference twice on one order returns `409 urn:gelyan:error:late_wire_already_recorded`. PSP transaction ids (Stripe sessions) remain globally unique.
+     - **Manual settlement (`POST /api/admin/v1/payment-refunds/{id}/mark-succeeded`, review Lot D `m3`)**: allowed for a `bank_transfer` refund in `pending` or `failed`, and for a PSP (Stripe) refund only once it is `failed` (the worker gave up and the merchant refunded outside Gelyan). A PSP refund still `pending` is being executed by the worker under `Idempotency-Key: refund:{id}`; settling it by hand could pay the customer twice, so the API returns `409 urn:gelyan:error:refund_in_progress_at_provider`. The Admin reads the server flag `can_mark_succeeded` and never re-derives this rule.
      - **Alternative Path — Fresh Order**: If the shopper still wishes to purchase and stock is available, a **new** order is created (by the shopper, or via P2 Admin Order Creation) and confirmed against the received funds — leaving the expired order permanently `canceled` with an intact audit trail.
 
 ---
@@ -463,12 +466,13 @@ An incoming successful Stripe capture triggers the **Anomaly Refund Guard** when
    - Append an `order_status_history` warning comment documenting the anomaly and automatic refund initiation.
    - Enqueue two `async_jobs`:
      1. `stripe.execute_refund` (`{ payment_refund_id, payment_intent_id, amount_minor, currency }`)
-     2. `admin.alert_payment_anomaly` (notifying merchant Ops/Admin).
+     2. `admin.alert_payment_anomaly` (notifying merchant Ops/Admin). Since review Lot D (`m11`) the worker persists each job as one `payment_alerts` row (idempotent on the job id, `reason` = `late_webhook_after_expiry` | `overpayment` | `currency_mismatch` | `unsupported_settled_currency` | `untracked_provider_refund` | `refund_failed`). Open alerts appear on the Admin orders list, on the order page and in `GET /api/admin/v1/dashboard` (`payment_alerts`, `payment_alerts_open`) until a merchant acknowledges them (`POST /api/admin/v1/payment-alerts/{id}/acknowledge`). E-mail notification arrives with the P1 `EmailTransport`.
    - Mark `webhook_events.processed_at = now()` and `COMMIT`.
 2. **Async Refund Execution (Outside SQL TX, via `SKIP LOCKED` Worker)**:
    - Call `POST https://api.stripe.com/v1/refunds` with `Idempotency-Key: refund:{payment_refund_id}`, `payment_intent = {payment_intent_id}`, `amount = {amount_minor}`.
    - On success: update `payment_refunds SET provider_refund_id = $1, status = 'succeeded', updated_at = now()`.
-   - On permanent failure (after max backoff attempts): mark `payment_refunds.status = 'failed'`, dead-letter job, and escalate Admin alert.
+   - On permanent failure (after max backoff attempts, or an immediate `failed` / `canceled` Stripe refund status): mark `payment_refunds.status = 'failed'`, dead-letter job, and escalate Admin alert — the same statement that marks the refund `failed` enqueues an `admin.alert_payment_anomaly` job with `reason = 'refund_failed'` (exactly once per refund).
+   - **Database guards (review Lot D `m2`, `M9`)**: `payment_refunds.status` only moves `pending → succeeded | failed` and `failed → succeeded`; a recorded `provider_refund_id` is immutable. A settled `order_payments` capture is frozen and never returns to `pending`; `orders` totals satisfy `0 <= total_paid <= grand_total` and `0 <= total_refunded <= total_paid` (see `docs/04-data-model.md`).
 
 ---
 
