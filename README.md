@@ -19,7 +19,7 @@
 
 ---
 
-Demo mode enforces a synthetic bank-transfer IBAN for environment and stored settings. The Admin dashboard groups settled receipts by currency. The [Admin Sales walkthrough](docs/manual-testing/sprint-5b-lot-d.md) covers the order queue, filtered CSV exports, and payment workflows. The [Admin Catalog walkthrough](docs/manual-testing/sprint-5b-lot-e.md) covers filtered product views, the sectioned editor, category moves, and attributes.
+Demo mode enforces a synthetic bank-transfer IBAN for environment and stored settings. The Admin dashboard groups settled receipts by currency. The [Admin Sales walkthrough](docs/manual-testing/sprint-5b-lot-d.md) covers the order queue, filtered CSV exports, and payment workflows. The [Admin Catalog walkthrough](docs/manual-testing/sprint-5b-lot-e.md) covers filtered product views, the sectioned editor, category moves, and attributes. The [Admin Settings and Tax walkthrough](docs/manual-testing/sprint-5b-lot-f.md) covers VAT scheduling, scoped configuration, and the shipping rate editor.
 
 ## Tech Stack
 

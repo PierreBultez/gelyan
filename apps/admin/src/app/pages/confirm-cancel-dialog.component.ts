@@ -1,3 +1,4 @@
+import { FormField, form } from '@angular/forms/signals';
 import { Component, inject, signal } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
 import {
@@ -19,7 +20,7 @@ export interface ConfirmCancelDialogResult {
 
 @Component({
   selector: 'gelyan-confirm-cancel-dialog',
-  imports: [MatButtonModule, MatDialogActions, MatDialogContent, MatDialogTitle],
+  imports: [FormField, MatButtonModule, MatDialogActions, MatDialogContent, MatDialogTitle],
   template: `
     <h2 mat-dialog-title>Annuler la commande {{ data.orderNumber }} ?</h2>
     <mat-dialog-content class="space-y-3 pt-2">
@@ -33,8 +34,7 @@ export interface ConfirmCancelDialogResult {
         <input
           id="cancelReason"
           type="text"
-          [value]="reason()"
-          (input)="onReasonInput($event)"
+          [formField]="textField"
           placeholder="ex. Demande client / virement non reçu"
           class="mt-1 w-full rounded-md border border-control px-3 py-2 text-sm"
         />
@@ -56,9 +56,7 @@ export class ConfirmCancelDialogComponent {
 
   protected readonly reason = signal('');
 
-  protected onReasonInput(event: Event): void {
-    this.reason.set((event.target as HTMLInputElement).value);
-  }
+  protected readonly textField = form(this.reason);
 
   protected close(confirmed: boolean): void {
     this.dialogRef.close({

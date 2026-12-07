@@ -19,7 +19,7 @@
 
 ---
 
-Le mode démo impose un IBAN de virement fictif dans les variables d’environnement et les paramètres enregistrés. Le tableau de bord Admin regroupe les encaissements par devise. Le [parcours de test des ventes](docs/manual-testing/sprint-5b-lot-d.md) couvre les commandes à traiter, les exports CSV filtrés et les opérations de paiement. Le [parcours de test du catalogue](docs/manual-testing/sprint-5b-lot-e.md) couvre les vues filtrées, la fiche produit par sections, les déplacements de catégories et les attributs.
+Le mode démo impose un IBAN de virement fictif dans les variables d’environnement et les paramètres enregistrés. Le tableau de bord Admin regroupe les encaissements par devise. Le [parcours de test des ventes](docs/manual-testing/sprint-5b-lot-d.md) couvre les commandes à traiter, les exports CSV filtrés et les opérations de paiement. Le [parcours de test du catalogue](docs/manual-testing/sprint-5b-lot-e.md) couvre les vues filtrées, la fiche produit par sections, les déplacements de catégories et les attributs. Le [parcours de test de la configuration et de la fiscalité](docs/manual-testing/sprint-5b-lot-f.md) couvre la programmation des taux de TVA, les réglages par portée et la grille des tarifs de livraison.
 
 ## Stack technique
 

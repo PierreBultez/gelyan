@@ -58,6 +58,17 @@ export function shiftCalendarDay(day: string, days: number): string {
   return date.toISOString().slice(0, 10);
 }
 
+/** Convert a date picker's local calendar representation without shifting its selected day. */
+export function calendarKey(date: Date): string {
+  const pad = (part: number) => String(part).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+export function calendarDate(day: string): Date {
+  const [year, month, date] = day.split('-').map(Number);
+  return new Date(year, month - 1, date);
+}
+
 /** Paris midnight as a UTC API bound. Paris's DST transitions occur after midnight. */
 export function parisMidnight(day: string): string {
   const nominal = new Date(`${day}T00:00:00Z`);

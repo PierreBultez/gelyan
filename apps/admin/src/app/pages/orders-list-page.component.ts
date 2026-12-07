@@ -257,6 +257,8 @@ export class OrdersListPageComponent {
     const bound = this.filters().created_to;
     return bound ? pickerDate(parisDayKey(new Date(Date.parse(bound) - 1))) : null;
   });
+  protected readonly startField = form(this.start);
+  protected readonly endField = form(this.end);
   protected readonly validRange = computed(() => {
     const start = this.start();
     const end = this.end();

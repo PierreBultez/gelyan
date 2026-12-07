@@ -42,10 +42,10 @@
                 @for (option of typeOptions; track option[0]) { <option [value]="option[0]">{{ option[1] }}</option> }
               </select>
             </mat-form-field>
-            <mat-slide-toggle [disabled]="!canEditSchema()" [checked]="attrModel().filterable" (change)="setSwitch('filterable', $event.checked)">Filtre en boutique</mat-slide-toggle>
-            <mat-slide-toggle [disabled]="!canEditSchema()" [checked]="attrModel().searchable" (change)="setSwitch('searchable', $event.checked)">Recherche</mat-slide-toggle>
-            <mat-slide-toggle [disabled]="!canEditSchema()" [checked]="attrModel().required" (change)="setSwitch('required', $event.checked)">Obligatoire pour publier</mat-slide-toggle>
-            <mat-slide-toggle [disabled]="!canEditSchema() || !!selectedAttribute()" [checked]="attrModel().translatable" (change)="setSwitch('translatable', $event.checked)">Traduisible</mat-slide-toggle>
+            <mat-slide-toggle [formField]="attrForm.filterable">Filtre en boutique</mat-slide-toggle>
+            <mat-slide-toggle [formField]="attrForm.searchable">Recherche</mat-slide-toggle>
+            <mat-slide-toggle [formField]="attrForm.required">Obligatoire pour publier</mat-slide-toggle>
+            <mat-slide-toggle [formField]="attrForm.translatable">Traduisible</mat-slide-toggle>
 
             @if (supportsOptions()) {
               <h3 class="font-semibold">Valeurs</h3>
@@ -58,18 +58,18 @@
                     </div>
                     <mat-form-field appearance="outline" class="w-full">
                       <mat-label>Libellé de la valeur {{ index + 1 }}</mat-label>
-                      <input matInput [value]="option.label" [readonly]="!canEditSchema()" (input)="updateOption(index, { label: $any($event.target).value })" />
+                      <input matInput [formField]="optionsForm[index].label" />
                     </mat-form-field>
                     @if (canEditSchema()) {
                       <label class="flex flex-wrap items-center gap-2 text-sm">
-                        <input type="checkbox" [checked]="option.type === 'color'" (change)="updateOption(index, { type: $any($event.target).checked ? 'color' : 'text', swatch: $any($event.target).checked ? '#000000' : '' })" />
+                        <input type="checkbox" [formField]="optionsForm[index].color" />
                         Pastille couleur
                       </label>
                     }
-                    @if (option.type === 'color') {
+                    @if (option.color) {
                       <label class="mb-2 flex items-center gap-2 text-sm">
                         Couleur de « {{ option.label }} »
-                        <input type="color" [value]="option.swatch" [disabled]="!canEditSchema()" (input)="updateOption(index, { swatch: $any($event.target).value })" />
+                        <input type="color" [formField]="optionsForm[index].swatch" />
                       </label>
                     }
                     @if (canEditSchema()) {
@@ -109,7 +109,10 @@
             <fieldset>
               <legend class="mb-2 font-semibold">Attributs du jeu</legend>
               @for (attribute of attributes(); track attribute.id) {
-                <mat-checkbox class="block" [checked]="members().has(attribute.id)" [disabled]="!canEditSchema()" (change)="setMember(attribute.id, $event.checked)">{{ label(attribute.label_i18n, attribute.code) }}</mat-checkbox>
+                @let index = memberIndex(attribute.id);
+                @if (index >= 0) {
+                  <mat-checkbox class="block" [formField]="membersForm[index].chosen">{{ label(attribute.label_i18n, attribute.code) }}</mat-checkbox>
+                }
               }
             </fieldset>
             @if (canEditSchema()) {

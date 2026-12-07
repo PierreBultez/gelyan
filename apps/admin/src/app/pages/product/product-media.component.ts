@@ -1,7 +1,8 @@
+import { NgOptimizedImage } from '@angular/common';
 import { CdkDrag, CdkDragHandle, CdkDropList, type CdkDragDrop, moveItemInArray } from '@angular/cdk/drag-drop';
 import { HttpErrorResponse, type HttpEvent, HttpEventType } from '@angular/common/http';
 import { Component, DestroyRef, inject, input, linkedSignal, output, signal } from '@angular/core';
-import { FormField, form, required } from '@angular/forms/signals';
+import { applyEach, FormField, form, required } from '@angular/forms/signals';
 import { MatButtonModule } from '@angular/material/button';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
@@ -33,7 +34,7 @@ interface MediaUploadTask {
 
 @Component({
   selector: 'gelyan-product-media',
-  imports: [AdminAlertComponent, CdkDrag, CdkDragHandle, CdkDropList, FormField, MatButtonModule, MatFormFieldModule, MatInputModule],
+  imports: [NgOptimizedImage, AdminAlertComponent, CdkDrag, CdkDragHandle, CdkDropList, FormField, MatButtonModule, MatFormFieldModule, MatInputModule],
   templateUrl: './product-media.component.html',
 })
 export class ProductMediaComponent {
@@ -52,6 +53,18 @@ export class ProductMediaComponent {
   protected readonly uploadAnnouncement = signal('');
   private readonly uploadModel = signal({ alt: '', role: 'gallery' });
   protected readonly uploadFields = form(this.uploadModel, (path) => required(path.alt));
+  private readonly mediaDraft = linkedSignal<readonly ProductMediaDto[], { id: string; alt: string; role: string }[]>({
+    source: this.mediaItems,
+    computation: (items, previous) => items.map((item) => {
+      const existing = previous?.source.find((row) => row.id === item.id);
+      if (existing === item) {
+        const draft = previous?.value.find((row) => row.id === item.id);
+        if (draft) return draft;
+      }
+      return { id: item.id, alt: this.mediaAltFr(item.alt_i18n), role: item.role };
+    }),
+  });
+  protected readonly mediaFields = form(this.mediaDraft, (path) => applyEach(path, (field) => required(field.alt)));
   private uploadSeq = 0;
 
   constructor() {
@@ -227,8 +240,9 @@ export class ProductMediaComponent {
     }
   }
 
-  protected async saveMedia(item: ProductMediaDto, alt: string, role: string): Promise<void> {
+  protected async saveMedia(item: ProductMediaDto, index: number): Promise<void> {
     if (this.busy()) return;
+    const { alt, role } = this.mediaDraft()[index];
     if (!alt.trim()) {
       this.errorMessage.set("Renseignez le texte alternatif de cette image.");
       return;

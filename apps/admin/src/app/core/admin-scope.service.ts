@@ -14,11 +14,11 @@ export interface SelectedAdminScope {
   readonly label: string;
 }
 
-const GLOBAL_SCOPE: SelectedAdminScope = {
+export const GLOBAL_SCOPE: SelectedAdminScope = {
   key: 'global',
   scopeType: 'global',
   scopeId: null,
-  label: 'Global (tous canaux & boutiques)',
+  label: 'Tous les canaux (global)',
 };
 
 @Service()

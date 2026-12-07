@@ -1,387 +1,270 @@
+import { Clipboard } from '@angular/cdk/clipboard';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
-import { signal } from '@angular/core';
-import { TestBed } from '@angular/core/testing';
+import { Component, signal } from '@angular/core';
+import { type ComponentFixture, TestBed } from '@angular/core/testing';
+import { MAT_DIALOG_DEFAULT_OPTIONS, MatDialogConfig } from '@angular/material/dialog';
+import { MatSnackBar } from '@angular/material/snack-bar';
 import { provideRouter } from '@angular/router';
-
+import { ADMIN_NAV_ROUTES, ADMIN_WIDGETS } from '@gelyan/admin-sdk';
 import { AdminAuthService } from '../core/admin-auth.service';
 import { AdminScopeService } from '../core/admin-scope.service';
+import { ConfirmActionService } from '../core/confirm-action.service';
 import { SettingsPageComponent } from './settings-page.component';
 
-const MOCK_SCHEMA = {
+@Component({ template: 'Widget de configuration' })
+class SettingsTestWidget {}
+
+const scopeFixture = {
+  channels: [{ id: 'fr', code: 'fr', base_currency: 'EUR', default_country: 'FR', name: 'France', stores: [
+    { id: 'shop', channel_id: 'fr', code: 'shop', name: 'Boutique France', locale: 'fr-FR', base_url: 'https://store.example.test', root_category_id: 'original' },
+  ] }],
+};
+const schema = {
   sections: [
-    {
-      module_id: 'bank_transfer',
-      section_id: 'settings',
-      label: 'Bank Transfer',
-      description: 'Offline SEPA/wire bank transfer.',
-      scope_level: 'channel',
-      fields: [
-        {
-          path: 'enabled',
-          label: 'Enabled',
-          field_type: 'boolean',
-          required: false,
-          default_value: true,
-        },
-        {
-          path: 'expiration_days',
-          label: 'Expiration Window (Days)',
-          field_type: 'integer',
-          required: true,
-          default_value: 7,
-          min: 1,
-          max: 30,
-        },
-      ],
-    },
-    {
-      module_id: 'search_meilisearch',
-      section_id: 'connection',
-      label: 'Meilisearch Connection',
-      description: 'Native Meilisearch Community Edition.',
-      scope_level: 'global',
-      fields: [
-        {
-          path: 'base_url',
-          label: 'Base URL',
-          field_type: 'text',
-          required: true,
-          default_value: 'http://127.0.0.1:7700',
-        },
-        {
-          path: 'api_key',
-          label: 'API Key',
-          field_type: 'secret',
-          required: false,
-        },
-      ],
-    },
+    { module_id: 'gelyan-payment-stripe', section_id: 'main', category: 'payments', order: 20, scope_level: 'store', label: 'Card payments',
+      i18n: { 'fr-FR': { label: 'Carte bancaire via Stripe' } },
+      fields: [{ path: 'api_key', field_type: 'secret', label: 'API Key', i18n: { 'fr-FR': { label: 'Clé API' } }, advanced: true }] },
+    { module_id: 'bank', section_id: 'main', category: 'payments', order: 10, scope_level: 'channel', label: 'Wire',
+      i18n: { 'fr-FR': { label: 'Virement bancaire', description: 'Un moyen de paiement différé.' } }, fields: [
+        { path: 'enabled', field_type: 'boolean', label: 'Enabled', default_value: true, i18n: { 'fr-FR': { label: 'Virement bancaire' } } },
+        { path: 'expiry', field_type: 'integer', label: 'Days', unit: 'jours', min: 1, max: 30, default_value: 7, i18n: { 'fr-FR': { label: 'Délai', description: 'Délai d’expiration.' } } },
+        { path: 'option', field_type: 'select', label: 'Choice', default_value: 'first', i18n: { 'fr-FR': { label: 'Choix' } }, options: [
+          { value: 'first', label: 'First', i18n: { 'fr-FR': { label: 'Premier' } } },
+        ] },
+        { path: 'weight', field_type: 'integer', label: 'Weight', min: 1, max: 50, default_value: 7, advanced: true, i18n: { 'fr-FR': { label: 'Poids' } } },
+      ] },
+    { module_id: 'shipping_standard', section_id: 'main', category: 'shipping', scope_level: 'channel', label: 'Livraison standard', fields: [
+      { path: 'table_rates.rows', field_type: 'json_table', label: 'Grille tarifaire UE', default_value: [
+        { country_code: 'DE', method_code: 'europe', title: 'Europe', price: '9.90', estimated_days_min: 2 },
+      ] },
+    ] },
+    { module_id: 'search', section_id: 'main', category: 'search', scope_level: 'global', label: 'Meilisearch', fields: [] },
   ],
 };
+const configuredSecret = { module_id: 'gelyan-payment-stripe', path: 'api_key', source: 'global', secret_configured: true, value: 'do-not-display' };
+const dashboard = { services: { stripe_mode: 'test', last_webhook_at: '2026-03-10T09:00:00Z',
+  search: { status: 'lagging', pending_jobs: 4, last_synced_at: '2026-03-10T09:00:00Z' } } };
 
-describe('SettingsPageComponent (Declarative Signal Forms renderer)', () => {
-  let httpMock: HttpTestingController;
-  let scopeService: AdminScopeService;
-  const adminSignal = signal<{ role_code: string } | null>({ role_code: 'super_admin' });
+function click(root: ParentNode, name: string): void {
+  const button = Array.from(root.querySelectorAll<HTMLButtonElement>('button')).find((candidate) => candidate.textContent?.trim() === name);
+  expect(button, name).toBeDefined();
+  button!.click();
+}
 
-  beforeEach(async () => {
-    adminSignal.set({ role_code: 'super_admin' });
-    await TestBed.configureTestingModule({
-      imports: [SettingsPageComponent],
-      providers: [
-        provideRouter([]),
-        provideHttpClient(),
-        provideHttpClientTesting(),
-        { provide: AdminAuthService, useValue: { admin: adminSignal } },
-      ],
-    }).compileComponents();
+function fill(root: ParentNode, selector: string, value: string): void {
+  const control = root.querySelector<HTMLInputElement>(selector)!;
+  expect(control, selector).toBeTruthy();
+  control.value = value;
+  control.dispatchEvent(new Event('input'));
+}
 
-    httpMock = TestBed.inject(HttpTestingController);
-    scopeService = TestBed.inject(AdminScopeService);
+async function render(fixture: ComponentFixture<unknown>): Promise<void> {
+  fixture.detectChanges();
+  await fixture.whenStable();
+  fixture.detectChanges();
+}
+
+describe('Configuration by topic', () => {
+  let http: HttpTestingController;
+  const canWriteConfig = signal(true);
+  const confirm = vi.fn();
+  const copy = vi.fn(() => true);
+  const routes: { id: string; path: string; label: string; route: object }[] = [];
+
+  beforeEach(() => {
+    canWriteConfig.set(true);
+    routes.length = 0;
+    confirm.mockReset();
+    copy.mockClear();
+    TestBed.configureTestingModule({ providers: [
+      provideHttpClient(), provideHttpClientTesting(), provideRouter([]),
+      { provide: AdminAuthService, useValue: { canWriteConfig } },
+      { provide: ConfirmActionService, useValue: { confirm } },
+      { provide: Clipboard, useValue: { copy } },
+      { provide: MAT_DIALOG_DEFAULT_OPTIONS, useValue: { ...new MatDialogConfig(), enterAnimationDuration: 0, exitAnimationDuration: 0 } },
+      { provide: ADMIN_NAV_ROUTES, multi: true, useValue: routes },
+      { provide: ADMIN_WIDGETS, multi: true, useValue: [{ id: 'settings', title: 'Mon widget', slot: 'settings_header', component: SettingsTestWidget }] },
+    ] });
+    http = TestBed.inject(HttpTestingController);
   });
+  afterEach(() => http.verify());
 
-  afterEach(() => {
-    httpMock.verify();
-  });
+  async function loadScopes(): Promise<void> {
+    const loading = TestBed.inject(AdminScopeService).loadScopes();
+    http.expectOne('/api/admin/v1/scopes').flush(scopeFixture);
+    await loading;
+  }
 
-  it('renders declarative module schemas, masks secrets, and submits PUT /config/values', async () => {
+  async function start(category: string, values: unknown[] = [], sections = schema.sections) {
     const fixture = TestBed.createComponent(SettingsPageComponent);
+    fixture.componentRef.setInput('category', category);
     fixture.detectChanges();
-
-    httpMock.expectOne('/api/admin/v1/config/schema').flush(MOCK_SCHEMA);
-    httpMock.expectOne('/api/admin/v1/config/values?scope_type=global').flush({
-      scope_type: 'global',
-      values: [
-        {
-          module_id: 'bank_transfer',
-          path: 'enabled',
-          field_type: 'boolean',
-          value: true,
-          is_secret: false,
-          secret_configured: false,
-          source: 'default',
-          is_inherited: true,
-        },
-        {
-          module_id: 'bank_transfer',
-          path: 'expiration_days',
-          field_type: 'integer',
-          value: 7,
-          is_secret: false,
-          secret_configured: false,
-          source: 'default',
-          is_inherited: true,
-        },
-        {
-          module_id: 'search_meilisearch',
-          path: 'base_url',
-          field_type: 'text',
-          value: 'http://127.0.0.1:7700',
-          is_secret: false,
-          secret_configured: false,
-          source: 'global',
-          is_inherited: false,
-        },
-        {
-          module_id: 'search_meilisearch',
-          path: 'api_key',
-          field_type: 'secret',
-          is_secret: true,
-          secret_configured: true,
-          source: 'global',
-          is_inherited: false,
-        },
-      ],
-    });
-
-    await fixture.whenStable();
-    fixture.detectChanges();
-
-    const el = fixture.nativeElement as HTMLElement;
-    expect(el.textContent).toContain('Bank Transfer');
-    expect(el.textContent).toContain('Meilisearch Connection');
-
-    const secretBadge = el.querySelector('[data-testid="secret-badge-search_meilisearch-api_key"]');
-    expect(secretBadge?.textContent?.trim()).toBe('Secret configuré');
-
-    const secretInput = el.querySelector(
-      '#cfg-search_meilisearch\\:\\:api_key',
-    ) as HTMLInputElement | null;
-    expect(secretInput).not.toBeNull();
-    expect(secretInput?.type).toBe('password');
-    expect(secretInput?.value).toBe('');
-
-    // Change expiration_days to 14 while leaving api_key empty (should preserve existing secret)
-    const expInput = el.querySelector(
-      '#cfg-bank_transfer\\:\\:expiration_days',
-    ) as HTMLInputElement;
-    expInput.value = '14';
-    expInput.dispatchEvent(new Event('input'));
-    fixture.detectChanges();
-
-    const formEl = el.querySelector('form') as HTMLFormElement;
-    formEl.dispatchEvent(new Event('submit'));
-    fixture.detectChanges();
-
-    const putReq = httpMock.expectOne('/api/admin/v1/config/values');
-    expect(putReq.request.method).toBe('PUT');
-    expect(putReq.request.body.scope_type).toBe('global');
-
-    const updates = putReq.request.body.updates as Array<{
-      module_id: string;
-      path: string;
-      value?: unknown;
-    }>;
-    const expUpdate = updates.find(
-      (u) => u.module_id === 'bank_transfer' && u.path === 'expiration_days',
-    );
-    expect(expUpdate?.value).toBe(14);
-
-    // Untouched fields (defaults or global values) MUST NOT be persisted on save.
-    expect(updates).toHaveLength(1);
-
-    // Unchanged empty secret MUST NOT be sent in updates payload!
-    const secretUpdate = updates.find(
-      (u) => u.module_id === 'search_meilisearch' && u.path === 'api_key',
-    );
-    expect(secretUpdate).toBeUndefined();
-
-    putReq.flush({ scope_type: 'global', values: [] });
+    http.expectOne('/api/admin/v1/config/schema').flush({ sections });
+    http.expectOne('/api/admin/v1/config/values?scope_type=global').flush({ scope_type: 'global', values });
     await Promise.resolve();
     fixture.detectChanges();
-    // Flush reload triggered after save
-    httpMock.expectOne('/api/admin/v1/config/values?scope_type=global').flush({
-      scope_type: 'global',
-      values: [],
-    });
+    if (category === 'search' || (category === 'payments' && sections.some((section) => section.module_id === 'gelyan-payment-stripe'))) {
+      http.expectOne('/api/admin/v1/dashboard').flush(dashboard);
+    }
+    await render(fixture);
+    return { fixture, root: fixture.nativeElement as HTMLElement };
+  }
 
-    await fixture.whenStable();
-    fixture.detectChanges();
-    expect(el.textContent).toContain('Paramètres enregistrés');
-  });
-
-  it('reloads config values on scope switch and marks global-only sections read-only on channel scope', async () => {
-    const channelId = '0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8b02';
-    const loadPromise = scopeService.loadScopes();
-    httpMock.expectOne('/api/admin/v1/scopes').flush({
-      channels: [
-        {
-          id: channelId,
-          code: 'default',
-          name: 'Canal France',
-          base_currency: 'EUR',
-          default_country: 'FR',
-          is_active: true,
-          stores: [],
-        },
-      ],
-    });
-    await loadPromise;
-
-    scopeService.selectScopeKey(`channel:${channelId}`);
-
-    const fixture = TestBed.createComponent(SettingsPageComponent);
-    fixture.detectChanges();
-
-    httpMock.expectOne('/api/admin/v1/config/schema').flush(MOCK_SCHEMA);
-    httpMock
-      .expectOne(`/api/admin/v1/config/values?scope_type=channel&scope_id=${channelId}`)
-      .flush({
-        scope_type: 'channel',
-        scope_id: channelId,
-        values: [
-          {
-            module_id: 'bank_transfer',
-            path: 'expiration_days',
-            field_type: 'integer',
-            value: 7,
-            is_secret: false,
-            secret_configured: false,
-            source: 'global',
-            is_inherited: true,
-          },
-          {
-            module_id: 'search_meilisearch',
-            path: 'base_url',
-            field_type: 'text',
-            value: 'http://127.0.0.1:7700',
-            is_secret: false,
-            secret_configured: false,
-            source: 'global',
-            is_inherited: true,
-          },
-        ],
-      });
-
-    await fixture.whenStable();
-    fixture.detectChanges();
-
-    const el = fixture.nativeElement as HTMLElement;
-    expect(el.textContent).toContain('Lecture seule sur le scope channel');
-    const sourceBadge = el.querySelector('[data-testid="source-bank_transfer-expiration_days"]');
-    expect(sourceBadge?.textContent?.trim()).toBe('Hérité de Global');
-  });
-  it('renders configuration read-only for the operator role', async () => {
-    adminSignal.set({ role_code: 'operator' });
-    const fixture = TestBed.createComponent(SettingsPageComponent);
-    fixture.detectChanges();
-
-    httpMock.expectOne('/api/admin/v1/config/schema').flush(MOCK_SCHEMA);
-    httpMock
-      .expectOne('/api/admin/v1/config/values?scope_type=global')
-      .flush({ scope_type: 'global', values: [] });
-    await fixture.whenStable();
-    fixture.detectChanges();
-
-    const el: HTMLElement = fixture.nativeElement;
-    expect(el.querySelector('[data-testid="settings-read-only"]')).not.toBeNull();
-    const submit = el.querySelector<HTMLButtonElement>('button[type="submit"]');
-    expect(submit?.disabled).toBe(true);
-    const expInput = el.querySelector<HTMLInputElement>('#cfg-bank_transfer\\:\\:expiration_days');
-    expect(expInput?.disabled).toBe(true);
-    const enabledInput = el.querySelector<HTMLInputElement>('#cfg-bank_transfer\\:\\:enabled');
-    expect(enabledInput?.disabled).toBe(true);
-  });
-
-  it('does not call the API when nothing changed', async () => {
-    const fixture = TestBed.createComponent(SettingsPageComponent);
-    fixture.detectChanges();
-
-    httpMock.expectOne('/api/admin/v1/config/schema').flush(MOCK_SCHEMA);
-    httpMock
-      .expectOne('/api/admin/v1/config/values?scope_type=global')
-      .flush({ scope_type: 'global', values: [] });
-    await fixture.whenStable();
-    fixture.detectChanges();
-
-    const el: HTMLElement = fixture.nativeElement;
-    (el.querySelector('form') as HTMLFormElement).dispatchEvent(new Event('submit'));
-    await fixture.whenStable();
-    fixture.detectChanges();
-
-    httpMock.expectNone('/api/admin/v1/config/values');
-    expect(el.textContent).toContain('Aucune modification à enregistrer');
-  });
-
-  it('on a channel scope only sends the overridden field, never resets for inherited ones', async () => {
-    const channelId = '0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8b02';
-    const loadPromise = scopeService.loadScopes();
-    httpMock.expectOne('/api/admin/v1/scopes').flush({
-      channels: [
-        {
-          id: channelId,
-          code: 'default',
-          name: 'Canal France',
-          base_currency: 'EUR',
-          default_country: 'FR',
-          is_active: true,
-          stores: [],
-        },
-      ],
-    });
-    await loadPromise;
-    scopeService.selectScopeKey(`channel:${channelId}`);
-
-    const fixture = TestBed.createComponent(SettingsPageComponent);
-    fixture.detectChanges();
-    httpMock.expectOne('/api/admin/v1/config/schema').flush(MOCK_SCHEMA);
-    httpMock
-      .expectOne(`/api/admin/v1/config/values?scope_type=channel&scope_id=${channelId}`)
-      .flush({
-        scope_type: 'channel',
-        scope_id: channelId,
-        values: [
-          {
-            module_id: 'bank_transfer',
-            path: 'enabled',
-            field_type: 'boolean',
-            value: true,
-            is_secret: false,
-            secret_configured: false,
-            source: 'global',
-            is_inherited: true,
-          },
-          {
-            module_id: 'bank_transfer',
-            path: 'expiration_days',
-            field_type: 'integer',
-            value: 7,
-            is_secret: false,
-            secret_configured: false,
-            source: 'global',
-            is_inherited: true,
-          },
-        ],
-      });
-    await fixture.whenStable();
-    fixture.detectChanges();
-
-    const el: HTMLElement = fixture.nativeElement;
-    const inherit = el.querySelector<HTMLInputElement>(
-      '[data-testid="inherit-bank_transfer-expiration_days"]',
-    ) as HTMLInputElement;
-    inherit.click();
-    fixture.detectChanges();
-    const expInput = el.querySelector(
-      '#cfg-bank_transfer\\:\\:expiration_days',
-    ) as HTMLInputElement;
-    expInput.value = '10';
-    expInput.dispatchEvent(new Event('input'));
-    fixture.detectChanges();
-
-    (el.querySelector('form') as HTMLFormElement).dispatchEvent(new Event('submit'));
-    fixture.detectChanges();
-
-    const putReq = httpMock.expectOne('/api/admin/v1/config/values');
-    expect(putReq.request.body.updates).toEqual([
-      { module_id: 'bank_transfer', path: 'expiration_days', value: 10, inherit: false },
+  it('sorts the localized payment modules, shows the Stripe notice and copies the real webhook URL', async () => {
+    const snack = vi.spyOn(TestBed.inject(MatSnackBar), 'open');
+    const { fixture, root } = await start('payments', [configuredSecret]);
+    expect([...root.querySelectorAll('h2')].map((heading) => heading.textContent?.trim())).toEqual([
+      'Mon widget', 'Virement bancaire', 'Carte bancaire via Stripe',
     ]);
-    putReq.flush({ scope_type: 'channel', values: [] });
+    expect(root.textContent).toContain('Widget de configuration');
+    expect(root.textContent).toContain('Premier');
+    expect(root.textContent).toContain('jours (1 à 30)');
+    expect(root.textContent).toContain('Stripe est un établissement de monnaie électronique, pas un établissement de crédit. Les encaissements Stripe ne vous dispensent donc pas automatiquement de l\'obligation de logiciel de caisse certifié (BOI-TVA-DECLA-30-10-30).');
+    expect(root.textContent).toContain('Mode test');
+    expect(root.textContent).toContain('Configuré (••••••••)');
+    expect(root.textContent).not.toContain('do-not-display');
+    expect(root.textContent).not.toContain('Meilisearch');
+    expect(root.querySelector<HTMLDetailsElement>('details')?.open).toBe(false);
+    click(root, 'Copier');
+    expect(copy).toHaveBeenCalledWith(`${document.location.origin}/api/webhooks/v1/stripe`);
+    expect(snack).toHaveBeenCalledWith('URL du webhook copiée.', 'Fermer', { duration: 4500 });
+    root.querySelector('summary')?.click();
+    fill(root, '#cfg-bank-weight', '100');
+    await render(fixture);
+    expect(root.textContent).toContain('Corrigez les champs signalés');
+  });
+
+  it('stages a password from a masked dialog and sends only the changed value', async () => {
+    const { fixture, root } = await start('payments', [configuredSecret]);
+    click(root, 'Remplacer');
+    await render(fixture);
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const password = dialog.querySelector<HTMLInputElement>('input')!;
+    expect(password.type).toBe('password');
+    expect(password.value).toBe('');
+    fill(dialog, 'input', 'new-test-secret');
+    await render(fixture);
+    click(dialog, 'Appliquer');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await render(fixture);
+    expect(root.textContent).not.toContain('new-test-secret');
+    expect(fixture.componentInstance.unsavedChangesCount()).toBe(1);
+    click(root, 'Enregistrer');
+    const put = http.expectOne({ method: 'PUT', url: '/api/admin/v1/config/values' });
+    expect(put.request.body.updates).toEqual([{ module_id: 'gelyan-payment-stripe', path: 'api_key', value: 'new-test-secret', inherit: false }]);
+    put.flush({ scope_type: 'global', values: [configuredSecret] });
+    await render(fixture);
+    expect(fixture.componentInstance.unsavedChangesCount()).toBe(0);
+  });
+
+  it('keeps unsaved edits after a declined scope change and restores a channel override', async () => {
+    await loadScopes();
+    const { fixture, root } = await start('payments', [], schema.sections.filter((section) => section.module_id === 'bank'));
+    const select = root.querySelector<HTMLSelectElement>('#settings-scope')!;
+    const choose = async () => {
+      select.value = 'channel:fr';
+      select.dispatchEvent(new Event('change'));
+      await render(fixture);
+    };
+    fill(root, '#cfg-bank-expiry', '8');
+    await render(fixture);
+    expect(root.textContent).toContain('1 modification non enregistrée');
+    confirm.mockResolvedValueOnce(false);
+    await choose();
+    expect(select.value).toBe('global');
+    expect(root.querySelector<HTMLInputElement>('#cfg-bank-expiry')?.value).toBe('8');
+    confirm.mockResolvedValueOnce(true);
+    select.value = 'channel:fr';
+    select.dispatchEvent(new Event('change'));
     await Promise.resolve();
     fixture.detectChanges();
-    httpMock
-      .expectOne(`/api/admin/v1/config/values?scope_type=channel&scope_id=${channelId}`)
-      .flush({ scope_type: 'channel', scope_id: channelId, values: [] });
+    http.expectOne('/api/admin/v1/config/values?scope_type=channel&scope_id=fr').flush({ scope_type: 'channel', scope_id: 'fr', values: [
+      { module_id: 'bank', path: 'expiry', value: 12, source: 'channel' }, { module_id: 'bank', path: 'option', value: 'first', source: 'global' },
+    ] });
+    fixture.detectChanges();
+    await render(fixture);
+    expect(root.textContent).toContain('Hérité · Global');
+    root.querySelector<HTMLButtonElement>('[aria-label="Rétablir « Délai »"]')?.click();
+    await render(fixture);
+    click(root, 'Enregistrer');
+    const request = http.expectOne({ method: 'PUT', url: '/api/admin/v1/config/values' });
+    expect(request.request.body).toEqual({ scope_type: 'channel', scope_id: 'fr', updates: [{ module_id: 'bank', path: 'expiry', inherit: true }] });
+    request.flush({ scope_type: 'channel', scope_id: 'fr', values: [{ module_id: 'bank', path: 'expiry', value: 7, source: 'global' }] });
+    await render(fixture);
+    expect(root.querySelector<HTMLInputElement>('#cfg-bank-expiry')?.value).toBe('7');
+  });
+
+  it('edits shipping rates, retains unedited metadata, and serializes comma decimals as strings', async () => {
+    const { fixture, root } = await start('shipping');
+    click(root, '+ Ajouter un tarif');
+    await render(fixture);
+    expect(root.querySelector('[aria-label="Prix, tarif 2"]')).not.toBeNull();
+    root.querySelector<HTMLButtonElement>('[aria-label="Supprimer le tarif 2"]')?.click();
+    await render(fixture);
+    expect(root.querySelector('[aria-label="Prix, tarif 2"]')).toBeNull();
+    fill(root, '[aria-label="Prix, tarif 1"]', '12,30');
+    await render(fixture);
+    click(root, 'Enregistrer');
+    const request = http.expectOne({ method: 'PUT', url: '/api/admin/v1/config/values' });
+    expect(request.request.body.updates[0].value[0]).toMatchObject({ price: '12.30', estimated_days_min: 2 });
+    request.flush({ scope_type: 'global', values: [] });
+  });
+
+  it('shows search index health and the extensions empty state', async () => {
+    const search = await start('search');
+    expect(search.root.textContent).toContain('État de l’indexation');
+    expect(search.root.textContent).toContain('En retard');
+    expect(search.root.textContent).toContain('10 mars 2026');
+    expect(search.root.textContent).toMatch(/Tâches en attente\s*4/);
+    search.fixture.destroy();
+    const extensions = await start('extensions');
+    expect(extensions.root.textContent).toContain('Aucune extension tiers installée');
+  });
+
+  it('links the public storefront and saves its root category independently', async () => {
+    await loadScopes();
+    const fixture = TestBed.createComponent(SettingsPageComponent);
+    fixture.componentRef.setInput('category', 'store');
+    fixture.detectChanges();
+    http.expectOne('/api/admin/v1/config/schema').flush(schema);
+    http.expectOne('/api/admin/v1/config/values?scope_type=global').flush({ scope_type: 'global', values: [] });
+    http.expectOne('/api/admin/v1/categories/tree?store_id=shop&include_all=true').flush({ roots: [{ id: 'next', name: 'Nouvelle racine', children: [] }] });
+    await render(fixture);
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('a[href="https://store.example.test"]')).not.toBeNull();
+    expect(root.textContent).toContain('EUR');
+    const select = root.querySelector<HTMLSelectElement>('select')!;
+    select.value = 'next';
+    select.dispatchEvent(new Event('input'));
+    await render(fixture);
+    expect(fixture.componentInstance.unsavedChangesCount()).toBe(1);
+    confirm.mockResolvedValueOnce(true);
+    click(root, 'Enregistrer la racine');
+    await Promise.resolve();
+    const request = http.expectOne({ method: 'PUT', url: '/api/admin/v1/stores/shop/root-category' });
+    expect(request.request.body).toEqual({ root_category_id: 'next' });
+    request.flush({});
+    await Promise.resolve();
+    const updated = structuredClone(scopeFixture);
+    updated.channels[0].stores[0].root_category_id = 'next';
+    http.expectOne('/api/admin/v1/scopes').flush(updated);
+    await render(fixture);
+    expect(fixture.componentInstance.unsavedChangesCount()).toBe(0);
+  });
+
+  it('lists registered extension routes', async () => {
+    routes.push({ id: 'loyalty', path: '/loyalty', label: 'Fidélité', route: {} });
+    const { root } = await start('extensions');
+    expect(root.querySelector('a[href="/loyalty"]')?.textContent?.trim()).toBe('Fidélité');
+  });
+
+  it('keeps all controls read-only for an operator', async () => {
+    canWriteConfig.set(false);
+    const { root } = await start('payments', [configuredSecret]);
+    expect(root.querySelector('[data-testid="settings-read-only"]')).toBeTruthy();
+    expect(root.querySelector<HTMLInputElement>('#cfg-bank-expiry')?.disabled).toBe(true);
+    expect(root.querySelector('button[role="switch"]')?.hasAttribute('disabled')).toBe(true);
+    expect(root.querySelector('[aria-label="Remplacer « Clé API »"]')).toBeNull();
   });
 });

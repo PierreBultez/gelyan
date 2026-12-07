@@ -5,7 +5,7 @@
 <header class="mb-5 flex flex-wrap items-start justify-between gap-3">
   <div class="flex min-w-0 items-center gap-3">
     @if (thumbnail(); as media) {
-      <img [src]="media.url" width="56" height="56" alt="" class="size-14 shrink-0 rounded object-cover" />
+      <span class="relative size-14 shrink-0 overflow-hidden rounded"><img [ngSrc]="media.url" fill disableOptimizedSrcset alt="" class="object-cover" /></span>
     } @else {
       <span class="grid size-14 shrink-0 place-items-center rounded bg-surface-2 text-text-muted"><gelyan-admin-icon name="products" [size]="24" /></span>
     }
@@ -71,11 +71,11 @@
             @for (item of visibilityOptions; track item[0]) { <option [value]="item[0]">{{ item[1] }}</option> }
           </select>
         </mat-form-field>
-        @if (scopeService.channels().length) {
+        @if (channelOptions().length) {
           <fieldset>
             <legend class="text-sm font-semibold">Canaux de vente</legend>
-            @for (channel of scopeService.channels(); track channel.id) {
-              <mat-checkbox class="block" [checked]="selectedChannelIds().has(channel.id)" (change)="toggleChannel(channel.id, $event.checked)">{{ channel.name }}</mat-checkbox>
+            @for (channel of channelOptions(); track channel.id) {
+              <mat-checkbox class="block" [formField]="channelFields[channel.index].selected">{{ channel.name }}</mat-checkbox>
             }
           </fieldset>
         }
@@ -215,15 +215,15 @@
           </mat-form-field>
         </div>
         <div class="grid gap-3">
-          <mat-slide-toggle [checked]="model().manageStock" (change)="setSwitch('manageStock', $event.checked)">Suivre le stock</mat-slide-toggle>
-          <mat-slide-toggle [checked]="model().allowBackorder" (change)="setSwitch('allowBackorder', $event.checked)">Accepter les commandes en rupture (précommande)</mat-slide-toggle>
+          <mat-slide-toggle [formField]="fields.manageStock">Suivre le stock</mat-slide-toggle>
+          <mat-slide-toggle [formField]="fields.allowBackorder">Accepter les commandes en rupture (précommande)</mat-slide-toggle>
         </div>
       </section>
 
       <section #productSection id="characteristics" class="editor-card" aria-labelledby="attributes-title">
         <h2 id="attributes-title">Caractéristiques</h2>
         @if (sectionWarnings().has('characteristics')) { <p class="mb-3 text-sm text-warn-ink">{{ completenessLabels.missing_required_attribute }}</p> }
-        <gelyan-product-characteristics [definitions]="activeSetAttributes()" [(global)]="globalAttributes" [(translated)]="i18nAttributes" />
+        <gelyan-product-characteristics [definitions]="activeSetAttributes()" [global]="globalAttributes()" [translated]="i18nAttributes()" />
       </section>
 
       <section #productSection id="compliance" class="editor-card" aria-labelledby="compliance-title">
@@ -241,7 +241,7 @@
         <mat-form-field appearance="outline"><mat-label>Consignes de sécurité</mat-label><textarea matInput rows="3" [formField]="fields.gpsrWarningFr"></textarea></mat-form-field>
         <h3 class="mt-3 font-semibold">Droit de rétractation</h3>
         <p class="mb-3 text-sm text-text-muted">Par défaut, le client dispose de 14 jours. N'excluez un produit que dans les cas prévus à l'article L221-28.</p>
-        <mat-slide-toggle [checked]="model().isWithdrawalExcluded" (change)="setSwitch('isWithdrawalExcluded', $event.checked)">Exclure ce produit du droit de rétractation</mat-slide-toggle>
+        <mat-slide-toggle [formField]="fields.isWithdrawalExcluded">Exclure ce produit du droit de rétractation</mat-slide-toggle>
         @if (model().isWithdrawalExcluded) {
           <mat-form-field appearance="outline" class="mt-3">
             <mat-label>Motif légal</mat-label>

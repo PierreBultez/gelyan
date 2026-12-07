@@ -3,6 +3,7 @@ import {
   FulfillmentStatus,
   OrderNextAction,
   OrderStatus,
+  OssAlertLevelDto,
   PaymentStatus,
 } from '@gelyan/sdk-angular';
 
@@ -11,6 +12,7 @@ import {
   FULFILLMENT_STATUS_LABELS,
   NEXT_ACTION_LABELS,
   ORDER_STATUS_LABELS,
+  OSS_ALERT_LABELS,
   PAYMENT_STATUS_LABELS,
   PRODUCT_STATUS_LABELS,
   PRODUCT_VISIBILITY_LABELS,
@@ -25,6 +27,7 @@ import {
 describe('admin-status-labels (README §5.1)', () => {
   const cases: [string, Record<string, string>, Record<string, unknown>][] = [
     ['OrderStatus', OrderStatus, ORDER_STATUS_LABELS],
+    ['OssAlertLevelDto', OssAlertLevelDto, OSS_ALERT_LABELS],
     ['PaymentStatus', PaymentStatus, PAYMENT_STATUS_LABELS],
     ['FulfillmentStatus', FulfillmentStatus, FULFILLMENT_STATUS_LABELS],
     ['OrderNextAction', OrderNextAction, NEXT_ACTION_LABELS],

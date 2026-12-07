@@ -1,3 +1,4 @@
+import { NgOptimizedImage } from '@angular/common';
 import { SelectionModel } from '@angular/cdk/collections';
 import { Component, computed, effect, inject, linkedSignal, signal, untracked } from '@angular/core';
 import { takeUntilDestroyed, toObservable, toSignal } from '@angular/core/rxjs-interop';
@@ -67,7 +68,7 @@ function categoryOptions(nodes: readonly AdminCategoryTreeNodeDto[], path = ''):
 
 @Component({
   selector: 'gelyan-admin-products-list',
-  imports: [
+  imports: [NgOptimizedImage,
     AdminAlertComponent, AdminIconComponent, AdminStatusBadgeComponent, FormField, MatButtonModule,
     MatCheckboxModule, MatChipsModule, MatDividerModule, MatFormFieldModule, MatInputModule,
     MatMenuModule, MatPaginatorModule, MatTableModule, MatTabsModule, RouterLink,

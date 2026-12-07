@@ -225,10 +225,6 @@ export class CategoriesPageComponent {
     return (Object.keys(draft) as (keyof typeof draft)[]).filter((key) => draft[key] !== baseline[key]).length;
   }
 
-  protected changeSwitch(key: 'isActive' | 'includeInMenu', value: boolean): void {
-    this.draft.update((draft) => ({ ...draft, [key]: value }));
-  }
-
   protected async chooseCategory(node: AdminCategoryTreeNodeDto): Promise<void> {
     if (!this.busy() && (this.creating() || this.selectedCategoryId() !== node.id) && await this.canDiscard()) {
       this.selectCategory(node);

@@ -1,10 +1,10 @@
-import { Component, computed, inject, linkedSignal, signal } from '@angular/core';
+import { Component, computed, inject, input, linkedSignal, signal } from '@angular/core';
 import { disabled, FormField, form, required } from '@angular/forms/signals';
 import { MatButtonModule } from '@angular/material/button';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
 import { MatSnackBar } from '@angular/material/snack-bar';
-import { type AdminCategoryTreeNodeDto, GelyanAPIService, getAdminCategoryTreeResource } from '@gelyan/sdk-angular';
+import { type AdminCategoryTreeNodeDto, type AdminScopeStoreDto, GelyanAPIService, getAdminCategoryTreeResource } from '@gelyan/sdk-angular';
 import { firstValueFrom } from 'rxjs';
 
 import { AdminAuthService } from '../core/admin-auth.service';
@@ -24,8 +24,8 @@ function categoryChoices(nodes: readonly AdminCategoryTreeNodeDto[], prefix = ''
   imports: [AdminAlertComponent, FormField, MatButtonModule, MatFormFieldModule, MatInputModule],
   template: `
     @if (store(); as current) {
-      <section class="rounded-lg border border-line bg-surface p-4" aria-labelledby="root-category-heading">
-        <h2 id="root-category-heading" class="text-md font-semibold">Catégorie racine</h2>
+      <section class="rounded-lg border border-line bg-surface p-4" [attr.aria-labelledby]="'root-category-' + current.id">
+        <h4 [id]="'root-category-' + current.id" class="font-semibold">Catégorie racine</h4>
         <p class="mb-3 text-sm text-text-muted">{{ current.name }} · Point de départ de l’arborescence de la boutique.</p>
         @if (error() || tree.error()) {
           <gelyan-admin-alert family="danger" class="mb-3">{{ error() || 'Impossible de charger les catégories.' }}</gelyan-admin-alert>
@@ -54,11 +54,12 @@ export class StoreRootSettingsComponent {
   private readonly api = inject(GelyanAPIService);
   private readonly confirm = inject(ConfirmActionService);
   private readonly snack = inject(MatSnackBar);
-  protected readonly canEdit = inject(AdminAuthService).canWriteCatalogSchema;
-  protected readonly store = this.scope.activeStore;
+  protected readonly canEdit = inject(AdminAuthService).canWriteConfig;
+  readonly store = input.required<AdminScopeStoreDto>();
   protected readonly saving = signal(false);
   protected readonly error = signal('');
-  protected readonly model = linkedSignal(() => ({ id: this.store()?.root_category_id ?? '' }));
+  private readonly rootId = computed(() => this.store().root_category_id ?? '');
+  protected readonly model = linkedSignal(() => ({ id: this.rootId() }));
   protected readonly fields = form(this.model, (path) => {
     required(path.id);
     disabled(path.id, () => !this.canEdit() || this.saving());
@@ -66,9 +67,13 @@ export class StoreRootSettingsComponent {
   private readonly storeId = computed(() => this.store()?.id);
   protected readonly tree = getAdminCategoryTreeResource(computed(() => {
     const storeId = this.storeId();
-    return storeId ? { store_id: storeId } : undefined;
+    return storeId ? { store_id: storeId, include_all: true } : undefined;
   }));
   protected readonly choices = computed(() => categoryChoices(this.tree.hasValue() ? this.tree.value().roots : []));
+
+  unsavedChanges(): boolean {
+    return this.canEdit() && !!this.model().id && this.model().id !== this.store().root_category_id;
+  }
 
   protected async save(event: Event): Promise<void> {
     event.preventDefault();
@@ -85,7 +90,6 @@ export class StoreRootSettingsComponent {
     try {
       await firstValueFrom(this.api.setAdminStoreRootCategory(store.id, { root_category_id: option.id }));
       await this.scope.loadScopes(true);
-      this.tree.reload();
       this.snack.open('Catégorie racine enregistrée.', undefined, { duration: 4500 });
     } catch {
       this.error.set("Impossible d’enregistrer la catégorie racine.");

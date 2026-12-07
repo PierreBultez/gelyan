@@ -9,4 +9,9 @@
 export type GetAdminCategoryTreeParams = {
   /** Target store UUID. */
   store_id: string;
+  /**
+   * Include every branch when choosing a store root. Defaults to the current store subtree.
+   * @nullable
+   */
+  include_all?: boolean | null;
 };

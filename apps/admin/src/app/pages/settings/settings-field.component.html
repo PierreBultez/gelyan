@@ -1,0 +1,80 @@
+@let schema = entry().schema;
+@let label = copy().label;
+@let id = 'cfg-' + entry().moduleId + '-' + schema.path;
+<div class="space-y-2">
+  @if (schema.field_type === 'boolean') {
+    <mat-slide-toggle [formField]="field().checked" [aria-label]="header() ? 'Activé · ' + label : label">
+      {{ header() ? 'Activé' : label }}
+    </mat-slide-toggle>
+  }
+  <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-text-muted" [attr.data-testid]="'source-' + entry().moduleId + '-' + schema.path">
+    @if (entry().reset) {
+      <span>Rétablissement à enregistrer</span>
+      <button matButton type="button" [disabled]="!canEdit()" (click)="restore()" [attr.aria-label]="'Annuler le rétablissement de « ' + label + ' »'">Annuler</button>
+    } @else if (entry().inherited && !edited()) {
+      <span class="rounded-full bg-surface-2 px-2 py-1">Hérité · {{ source() }}</span>
+    } @else {
+      <span>Personnalisé</span>
+      @if (canEdit()) {
+        <button matButton type="button" (click)="restore()" [attr.aria-label]="'Rétablir « ' + label + ' »'">rétablir</button>
+      }
+    }
+  </div>
+  @switch (schema.field_type) {
+    @case ('boolean') {}
+    @case ('secret') {
+      <p class="font-medium">{{ label }}</p>
+      <div class="flex flex-wrap items-center gap-2">
+        <span [attr.data-testid]="'secret-badge-' + entry().moduleId + '-' + schema.path">
+          {{ entry().text ? 'Remplacement à enregistrer' : entry().secretConfigured ? 'Configuré (••••••••)' : 'Non configuré' }}
+        </span>
+        @if (canEdit() && !entry().reset) {
+          <button matButton="outlined" type="button" (click)="replaceSecret()" [attr.aria-label]="(entry().secretConfigured ? 'Remplacer' : 'Définir') + ' « ' + label + ' »'">
+            {{ entry().secretConfigured ? 'Remplacer' : 'Définir' }}
+          </button>
+        }
+      </div>
+    }
+    @case ('multi_select') {
+      <fieldset class="min-w-0 rounded border border-line px-2">
+        <legend class="px-1 font-medium">{{ label }}</legend>
+        @for (option of schema.options ?? []; track option.value; let index = $index) {
+          @let optionCopy = frenchCopy(option);
+          <mat-checkbox [formField]="field().options[index].selected">
+            {{ optionCopy.label }}
+            @if (optionCopy.description) { <span class="block text-xs text-text-muted">{{ optionCopy.description }}</span> }
+          </mat-checkbox>
+        }
+      </fieldset>
+    }
+    @default {
+      @if (shipping()) {
+        <p class="font-medium">{{ label }}</p>
+        <gelyan-settings-shipping-table [rows]="field().rows" [editable]="canEdit() && !entry().reset" />
+      } @else {
+        <mat-form-field appearance="outline" class="w-full">
+          <mat-label>{{ label }}</mat-label>
+          @switch (schema.field_type) {
+            @case ('select') {
+              <select matNativeControl [id]="id" [formField]="field().text">
+                <option value="">Sélectionnez une valeur</option>
+                @for (option of schema.options ?? []; track option.value) {
+                  <option [value]="option.value">{{ frenchCopy(option).label }}</option>
+                }
+              </select>
+            }
+            @case ('textarea') { <textarea matInput rows="3" [id]="id" [formField]="field().text"></textarea> }
+            @case ('json_table') { <textarea matInput rows="4" [id]="id" [formField]="field().text"></textarea> }
+            @default {
+              <input matInput [id]="id" [inputMode]="schema.field_type === 'decimal' ? 'decimal' : schema.field_type === 'integer' ? 'numeric' : 'text'" [formField]="field().text" />
+              @if (unit()) { <span matTextSuffix class="whitespace-nowrap text-xs">{{ unit() }}</span> }
+            }
+          }
+        </mat-form-field>
+      }
+    }
+  }
+  @if (copy().description) { <p class="text-sm text-text-muted">{{ copy().description }}</p> }
+  @if (schema.field_type === 'select' && optionDescription()) { <p class="text-sm text-text-muted">{{ optionDescription() }}</p> }
+  @if (error()) { <p role="alert" class="text-sm text-danger-ink">{{ error() }}</p> }
+</div>

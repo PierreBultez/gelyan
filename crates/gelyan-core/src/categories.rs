@@ -108,6 +108,22 @@ pub async fn get_category_tree(
     pool: &PgPool,
     store_id: Uuid,
 ) -> Result<CategoryTreeResponse, GelyanError> {
+    load_category_tree(pool, store_id, false).await
+}
+
+/// Fetch all category branches with the target store's translations and current root marker.
+pub async fn get_full_category_tree(
+    pool: &PgPool,
+    store_id: Uuid,
+) -> Result<CategoryTreeResponse, GelyanError> {
+    load_category_tree(pool, store_id, true).await
+}
+
+async fn load_category_tree(
+    pool: &PgPool,
+    store_id: Uuid,
+    include_all: bool,
+) -> Result<CategoryTreeResponse, GelyanError> {
     let store = sqlx::query!(
         "SELECT id, root_category_id FROM stores WHERE id = $1",
         store_id,
@@ -199,7 +215,7 @@ pub async fn get_category_tree(
         Some(node)
     }
 
-    let roots = if let Some(root_id) = store.root_category_id {
+    let roots = if let Some(root_id) = store.root_category_id.filter(|_| !include_all) {
         build_subtree(root_id, &mut nodes_by_id, &children_map)
             .into_iter()
             .collect()
@@ -778,7 +794,7 @@ pub async fn delete_category(pool: &PgPool, category_id: Uuid) -> Result<(), Gel
     Ok(())
 }
 
-/// Assign `stores.root_category_id` to an existing top-level category (admin/super_admin only).
+/// Assign `stores.root_category_id` to an existing category (admin/super_admin only).
 pub async fn set_store_root_category(
     pool: &PgPool,
     store_id: Uuid,

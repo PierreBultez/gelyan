@@ -1,6 +1,6 @@
-import { NgComponentOutlet } from '@angular/common';
-import { Component, computed, DOCUMENT, effect, inject, input, signal, untracked, viewChildren, type ElementRef } from '@angular/core';
-import { FormField, form, disabled, email, maxLength, pattern, required } from '@angular/forms/signals';
+import { NgComponentOutlet, NgOptimizedImage } from '@angular/common';
+import { Component, computed, DOCUMENT, effect, inject, input, signal, untracked, viewChild, viewChildren, type ElementRef } from '@angular/core';
+import { applyEach, FormField, form, disabled, email, maxLength, pattern, required, validate } from '@angular/forms/signals';
 import { MatButtonModule } from '@angular/material/button';
 import { MatCheckboxModule } from '@angular/material/checkbox';
 import { MatChipsModule } from '@angular/material/chips';
@@ -18,6 +18,7 @@ import {
 } from '@gelyan/sdk-angular';
 import { firstValueFrom } from 'rxjs';
 
+import { normalizeAdminDecimal } from '../core/admin-decimal';
 import { adminProblemCode } from '../core/admin-error';
 import { AdminScopeService } from '../core/admin-scope.service';
 import { COMPLETENESS_LABELS, frenchCatalogLabel, PRODUCT_STATUS_LABELS, PRODUCT_VISIBILITY_LABELS, productStatusLabel, productTaxClassLabel } from '../core/admin-status-labels';
@@ -29,6 +30,10 @@ import { AdminStatusBadgeComponent } from '../ui/admin-status-badge.component';
 import { ProductCharacteristicsComponent } from './product/product-characteristics.component';
 import { ProductMediaComponent } from './product/product-media.component';
 import { ProductPricingComponent, priceIsRunning } from './product/product-pricing.component';
+
+function decimalValue(raw: string): string | null {
+  return normalizeAdminDecimal(raw, { maxFractionDigits: 4 });
+}
 
 const EMPTY_PRODUCT = {
   sku: '',
@@ -138,7 +143,7 @@ function stableJson(obj: unknown): string {
   imports: [
     AdminAlertComponent, AdminIconComponent, AdminSaveBarComponent, AdminStatusBadgeComponent,
     FormField, MatButtonModule, MatCheckboxModule, MatChipsModule, MatFormFieldModule, MatInputModule,
-    MatMenuModule, MatSlideToggleModule, NgComponentOutlet, ProductCharacteristicsComponent,
+    MatMenuModule, MatSlideToggleModule, NgComponentOutlet, NgOptimizedImage, ProductCharacteristicsComponent,
     ProductMediaComponent, ProductPricingComponent, RouterLink,
   ],
   templateUrl: './product-edit-page.component.html',
@@ -167,7 +172,15 @@ export class ProductEditPageComponent {
   protected readonly globalAttributes = signal<Record<string, unknown>>({});
   protected readonly i18nAttributes = signal<Record<string, unknown>>({});
   protected readonly selectedCategoryIds = signal<ReadonlySet<string>>(new Set());
-  protected readonly selectedChannelIds = signal<ReadonlySet<string>>(new Set());
+  private readonly channelDraft = signal<{ id: string; selected: boolean }[]>([]);
+  protected readonly channelFields = form(this.channelDraft, (path) => applyEach(path, (field) => {
+    disabled(field.selected, () => this.busy());
+  }));
+  protected readonly channelOptions = computed(() => this.scopeService.channels().flatMap((channel) => {
+    const index = this.channelDraft().findIndex((option) => option.id === channel.id);
+    return index < 0 ? [] : [{ ...channel, index }];
+  }));
+  private readonly selectedChannelIds = computed(() => new Set(this.channelDraft().filter((option) => option.selected).map((option) => option.id)));
   protected readonly model = signal(EMPTY_PRODUCT);
   private readonly baseline = signal(EMPTY_PRODUCT);
   private readonly snapshot = signal<ProductFormSnapshot | null>(null);
@@ -205,10 +218,10 @@ export class ProductEditPageComponent {
     required(path.withdrawalExclusionReason, { when: () => this.model().isWithdrawalExcluded });
     disabled(path.withdrawalExclusionReason, () => !this.model().isWithdrawalExcluded);
     pattern(path.weightGrams, /^\d+$/);
-    pattern(path.inventoryQty, /^\d+(?:[.,]\d{1,4})?$/);
-    pattern(path.lowStockThreshold, /^\d+(?:[.,]\d{1,4})?$/);
-    pattern(path.unitQuantity, /^\d+(?:[.,]\d{1,4})?$/);
-    pattern(path.initialPrice, /^\d+(?:[.,]\d{1,4})?$/);
+    for (const field of [path.inventoryQty, path.lowStockThreshold, path.unitQuantity, path.initialPrice]) {
+      validate(field, ({ value }) => value().trim() && decimalValue(value()) === null
+        ? { kind: 'decimal', message: 'Saisissez un nombre décimal valide.' } : null);
+    }
   });
 
   protected readonly sections = SECTIONS;
@@ -219,6 +232,10 @@ export class ProductEditPageComponent {
   protected readonly visibilityOptions = Object.entries(PRODUCT_VISIBILITY_LABELS);
   protected readonly completenessLabels = COMPLETENESS_LABELS;
   protected readonly activeSection = signal<string>('general');
+  private readonly characteristicFields = viewChild(ProductCharacteristicsComponent);
+  private readonly attributeValues = computed(() => this.characteristicFields()?.values() ?? {
+    global: this.globalAttributes(), translated: this.i18nAttributes(),
+  });
   private readonly sectionElements = viewChildren<ElementRef<HTMLElement>>('productSection');
   protected readonly sectionWarnings = computed(() => new Set<string>((this.product()?.completeness_issues ?? []).map((issue) => COMPLETENESS_SECTIONS[issue])));
   protected readonly extensionPanels = flattenAdminExtensions(
@@ -258,13 +275,14 @@ export class ProductEditPageComponent {
     const values = this.model();
     if (!values.name.trim()) return 'Renseignez le nom du produit.';
     if (!values.slug.trim()) return "Renseignez l'adresse de page.";
-    if (!!values.unitMeasure !== !!values.unitQuantity.trim() || (values.unitQuantity && !Number(values.unitQuantity.replace(',', '.')))) {
+    if (this.characteristicFields()?.invalid()) return 'Vérifiez les caractéristiques saisies.';
+    if (!!values.unitMeasure !== !!values.unitQuantity.trim() || (values.unitQuantity.trim() && !/[1-9]/.test(decimalValue(values.unitQuantity) ?? ''))) {
       return 'Choisissez une unité et renseignez une contenance supérieure à zéro.';
     }
     if (publishing) {
       const missing = this.activeSetAttributes().find((attribute) => {
         if (!attribute.is_required) return false;
-        const state = attribute.is_translatable ? this.i18nAttributes() : this.globalAttributes();
+        const state = attribute.is_translatable ? this.attributeValues().translated : this.attributeValues().global;
         const value = state[attribute.code];
         return value == null || (typeof value === 'string' && !value.trim()) || (Array.isArray(value) && !value.length);
       });
@@ -320,11 +338,6 @@ export class ProductEditPageComponent {
     this.document.getElementById(id)?.scrollIntoView?.({ block: 'start' });
   }
 
-  protected setSwitch(key: 'manageStock' | 'allowBackorder' | 'isWithdrawalExcluded', value: boolean): void {
-    this.fields[key]().value.set(value);
-    if (key === 'isWithdrawalExcluded' && !value) this.fields.withdrawalExclusionReason().value.set('');
-  }
-
   protected discard(): void {
     const detail = this.product();
     if (detail) this.hydrateFromProduct(detail);
@@ -333,7 +346,7 @@ export class ProductEditPageComponent {
       this.globalAttributes.set({});
       this.i18nAttributes.set({});
       const channel = this.channel();
-      this.selectedChannelIds.set(new Set(channel ? [channel.id] : []));
+      this.setChannels(channel ? [channel.id] : []);
       this.selectedCategoryIds.set(new Set());
     }
   }
@@ -399,7 +412,7 @@ export class ProductEditPageComponent {
         this.product.set(null);
         this.baseline.set({ ...EMPTY_PRODUCT, taxClassId: taxes.items[0]?.id ?? '', attributeSetId: sets.items[0]?.id ?? '' });
         this.discard();
-        this.snapshot.set(this.currentSnapshot());
+        this.snapshot.set(this.currentSnapshot(true));
       }
     } catch {
       if (seq === this.loadSequence) this.errorMessage.set('Impossible de charger la fiche produit.');
@@ -408,12 +421,12 @@ export class ProductEditPageComponent {
     }
   }
 
-  private currentSnapshot(): ProductFormSnapshot {
+  private currentSnapshot(useSavedAttributes = false): ProductFormSnapshot {
     const values = this.model();
     return {
       ...values,
-      attributesJson: stableJson(this.globalAttributes()),
-      attributesI18nJson: stableJson(this.i18nAttributes()),
+      attributesJson: stableJson(useSavedAttributes ? this.globalAttributes() : this.attributeValues().global),
+      attributesI18nJson: stableJson(useSavedAttributes ? this.i18nAttributes() : this.attributeValues().translated),
       categoryIdsJson: stableJson(Array.from(this.selectedCategoryIds())),
       channelIdsJson: stableJson(Array.from(this.selectedChannelIds())),
     };
@@ -461,16 +474,14 @@ export class ProductEditPageComponent {
     });
     this.selectedCategoryIds.set(new Set(detail.categories.map((c) => c.category_id)));
     // The API lists EVERY channel with its `is_enabled` flag: only enabled ones are checked.
-    this.selectedChannelIds.set(
-      new Set(detail.channels.filter((c) => c.is_enabled).map((c) => c.channel_id)),
-    );
+    this.setChannels(detail.channels.filter((channel) => channel.is_enabled).map((channel) => channel.channel_id));
 
     this.fields.inventoryQty().value.set(detail.inventory.quantity);
     this.fields.manageStock().value.set(detail.inventory.manage_stock);
     this.fields.allowBackorder().value.set(detail.inventory.allow_backorder);
     this.fields.lowStockThreshold().value.set(detail.inventory.low_stock_threshold ?? '');
 
-    this.snapshot.set(this.currentSnapshot());
+    this.snapshot.set(this.currentSnapshot(true));
     this.baseline.set(this.model());
   }
 
@@ -498,11 +509,9 @@ export class ProductEditPageComponent {
     }));
   }
 
-  protected toggleChannel(chId: string, checked: boolean): void {
-    const next = new Set(this.selectedChannelIds());
-    if (checked) next.add(chId);
-    else next.delete(chId);
-    this.selectedChannelIds.set(next);
+  private setChannels(selected: readonly string[]): void {
+    const ids = new Set([...this.scopeService.channels().map((channel) => channel.id), ...selected]);
+    this.channelFields().reset([...ids].map((id) => ({ id, selected: selected.includes(id) })));
   }
 
   private buildGpsrObject(
@@ -550,7 +559,7 @@ export class ProductEditPageComponent {
               ? Number.parseInt(this.model().weightGrams, 10)
               : null,
             unit_measure: this.model().unitMeasure || null,
-            unit_quantity: this.model().unitQuantity.trim().replace(',', '.') || null,
+            unit_quantity: decimalValue(this.model().unitQuantity) || null,
             is_withdrawal_excluded: this.model().isWithdrawalExcluded,
             withdrawal_exclusion_reason: this.model().isWithdrawalExcluded
               ? this.model().withdrawalExclusionReason.trim() || null
@@ -560,7 +569,7 @@ export class ProductEditPageComponent {
             gpsr_safety_warnings_i18n: this.model().gpsrWarningFr.trim()
               ? { fr: this.model().gpsrWarningFr.trim() }
               : null,
-            attributes: this.globalAttributes(),
+            attributes: this.attributeValues().global,
             channels: this.channelAssignments(),
             category_ids: Array.from(this.selectedCategoryIds()),
             translations: [
@@ -572,21 +581,21 @@ export class ProductEditPageComponent {
                 description: this.model().description.trim() || null,
                 meta_title: this.model().metaTitle.trim() || null,
                 meta_description: this.model().metaDescription.trim() || null,
-                attributes_i18n: this.i18nAttributes(),
+                attributes_i18n: this.attributeValues().translated,
               },
             ],
             inventory: {
-              quantity: this.model().inventoryQty.trim().replace(',', '.') || '0',
+              quantity: decimalValue(this.model().inventoryQty) || '0',
               manage_stock: this.model().manageStock,
               allow_backorder: this.model().allowBackorder,
-              low_stock_threshold: this.model().lowStockThreshold.trim().replace(',', '.') || null,
+              low_stock_threshold: decimalValue(this.model().lowStockThreshold) || null,
             },
             initial_price:
-              this.model().initialPrice.trim().replace(',', '.') && channel
+              decimalValue(this.model().initialPrice) && channel
                 ? {
                     channel_id: channel.id,
                     currency_code: channel.base_currency,
-                    price: this.model().initialPrice.trim().replace(',', '.'),
+                    price: decimalValue(this.model().initialPrice) ?? '',
                     min_qty: '1',
                     tax_included: true,
                     close_overlapping_open: true,
@@ -595,7 +604,7 @@ export class ProductEditPageComponent {
           }),
         );
         this.baseline.set(this.model());
-        this.snapshot.set(this.currentSnapshot());
+        this.snapshot.set(this.currentSnapshot(true));
         await this.router.navigate(['/products', created.id], { fragment: media ? 'media' : undefined });
         return;
       }
@@ -617,11 +626,11 @@ export class ProductEditPageComponent {
         else patch.weight_grams = Number.parseInt(cur.weightGrams, 10);
       }
       if (cur.unitMeasure !== snap.unitMeasure || cur.unitQuantity !== snap.unitQuantity) {
-        if (!cur.unitMeasure && !cur.unitQuantity.trim().replace(',', '.')) {
+        if (!cur.unitMeasure && !decimalValue(cur.unitQuantity)) {
           patch.clear_unit_pricing = true;
         } else {
           patch.unit_measure = cur.unitMeasure || null;
-          patch.unit_quantity = cur.unitQuantity.trim().replace(',', '.') || null;
+          patch.unit_quantity = decimalValue(cur.unitQuantity) || null;
         }
       }
       if (cur.isWithdrawalExcluded !== snap.isWithdrawalExcluded) {
@@ -657,7 +666,7 @@ export class ProductEditPageComponent {
         else patch.gpsr_safety_warnings_i18n = { fr: cur.gpsrWarningFr.trim() };
       }
       if (cur.attributesJson !== snap.attributesJson) {
-        patch.attributes = this.globalAttributes();
+        patch.attributes = this.attributeValues().global;
       }
       if (
         cur.name !== snap.name ||
@@ -677,7 +686,7 @@ export class ProductEditPageComponent {
             description: cur.description.trim() || null,
             meta_title: cur.metaTitle.trim() || null,
             meta_description: cur.metaDescription.trim() || null,
-            attributes_i18n: this.i18nAttributes(),
+            attributes_i18n: this.attributeValues().translated,
           },
         ];
       }
@@ -694,10 +703,10 @@ export class ProductEditPageComponent {
         cur.lowStockThreshold !== snap.lowStockThreshold
       ) {
         patch.inventory = {
-          quantity: cur.inventoryQty.trim().replace(',', '.') || '0',
+          quantity: decimalValue(cur.inventoryQty) || '0',
           manage_stock: cur.manageStock,
           allow_backorder: cur.allowBackorder,
-          low_stock_threshold: cur.lowStockThreshold.trim().replace(',', '.') || null,
+          low_stock_threshold: decimalValue(cur.lowStockThreshold) || null,
         };
       }
 
@@ -755,7 +764,7 @@ export class ProductEditPageComponent {
     try {
       await firstValueFrom(this.api.deleteAdminDraftProduct(prod.id));
       this.baseline.set(this.model());
-      this.snapshot.set(this.currentSnapshot());
+      this.snapshot.set(this.currentSnapshot(true));
       await this.router.navigate(['/products']);
     } catch (err) {
       this.errorMessage.set(productSaveError(err));
