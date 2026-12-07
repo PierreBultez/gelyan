@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE carts\n        SET status = 'converted',\n            customer_email = NULL,\n            billing_address = NULL,\n            shipping_address = NULL,\n            pickup_point_snapshot = NULL,\n            extension_data = '{}'::jsonb,\n            updated_at = now()\n        WHERE id = $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "26bfb1fa7b15aa3f175304bfe3a95b2697635303e2900b3c9c9f149ac8bfcc92"
+}

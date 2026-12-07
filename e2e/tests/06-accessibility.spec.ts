@@ -5,8 +5,9 @@ import { VIEWPORTS, addToCart, dismissCookieNotice, expectNoAxeViolations, choos
 /**
  * axe-core WCAG 2.1 AA at 375 and 1280 px on every storefront page of the Sprint 4 scope, their error
  * and open states (checkout errors, search suggestions, mobile menu), the « en préparation » and
- * « Aucune commande récente » pages. The Stripe retry screen and the Stripe return are checked in
- * 03-checkout-stripe, the 503 page in 05-maintenance-503.
+ * « Aucune commande récente » pages and the Art. D221-5 `/retractation` notice. The Stripe retry
+ * screen and the Stripe return are checked in 03-checkout-stripe, the 503 page in
+ * 05-maintenance-503.
  */
 for (const viewport of VIEWPORTS) {
   test.describe(`axe WCAG 2.1 AA — ${viewport.name}`, () => {
@@ -25,6 +26,7 @@ for (const viewport of VIEWPORTS) {
         '/p/lessive-delicate-bio-500ml',
         '/page-inexistante',
         '/legal/cgv',
+        '/retractation',
         '/order-confirmation',
       ]) {
         await page.goto(path);

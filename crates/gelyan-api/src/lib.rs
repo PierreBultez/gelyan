@@ -51,6 +51,9 @@ pub struct AppState {
     /// Published CGV version shoppers accept at checkout (`GELYAN_TERMS_VERSION`); `None` = none
     /// published, so the storefront takes no order (`/bootstrap` exposes it).
     pub terms_version: Option<String>,
+    /// External online withdrawal page (`GELYAN_WITHDRAWAL_URL`, Art. D221-5 du Code de la
+    /// consommation) validated at startup; `None` = the storefront keeps its `/retractation` page.
+    pub withdrawal_url: Option<String>,
     pub version: &'static str,
     pub registry: Arc<GelyanRegistry>,
     pub config_service: Arc<ConfigService>,
@@ -81,6 +84,8 @@ pub struct AppStateConfig {
     pub demo_mode: bool,
     /// See [`AppState::terms_version`].
     pub terms_version: Option<String>,
+    /// See [`AppState::withdrawal_url`].
+    pub withdrawal_url: Option<String>,
     pub trusted_proxies: TrustedProxies,
     pub cookie_secure: bool,
     pub session_ttl_hours: i64,
@@ -93,6 +98,7 @@ impl Default for AppStateConfig {
         Self {
             demo_mode: false,
             terms_version: None,
+            withdrawal_url: None,
             trusted_proxies: TrustedProxies::default(),
             cookie_secure: true,
             session_ttl_hours: DEFAULT_ADMIN_SESSION_TTL_HOURS,
@@ -116,6 +122,10 @@ impl AppState {
             demo_mode: cfg.demo_mode,
             terms_version: cfg
                 .terms_version
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty()),
+            withdrawal_url: cfg
+                .withdrawal_url
                 .map(|v| v.trim().to_owned())
                 .filter(|v| !v.is_empty()),
             version: env!("CARGO_PKG_VERSION"),

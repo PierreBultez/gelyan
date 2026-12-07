@@ -1348,25 +1348,34 @@ async fn place_order_inner(
     .await
     .map_err(db_err)?;
 
-    // (f) UPDATE carts SET status = 'converted'
+    // (f) UPDATE carts SET status = 'converted' — GDPR Tier 1 (review M6): `orders` is the single
+    // legal source of truth, so the cart keeps NO personal data once converted
+    // (`chk_carts_converted_no_pii`). `guest_token_hash` stays until `purge_housekeeping` deletes
+    // the cart, so a replayed checkout still gets `409 cart_already_converted`.
     sqlx::query!(
         r#"
         UPDATE carts
         SET status = 'converted',
-            customer_email = $2,
-            billing_address = $3,
-            shipping_address = $4,
+            customer_email = NULL,
+            billing_address = NULL,
+            shipping_address = NULL,
+            pickup_point_snapshot = NULL,
+            extension_data = '{}'::jsonb,
             updated_at = now()
         WHERE id = $1
         "#,
         cart_id,
-        input.customer_email.trim(),
-        billing_snapshot,
-        shipping_snapshot,
     )
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
+
+    // The lines are frozen in `order_items.attributes_snapshot`; `cart_items.custom_options` may
+    // carry a personalisation (engraved name...), so the cart copy goes now.
+    sqlx::query!("DELETE FROM cart_items WHERE cart_id = $1", cart_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
 
     // (g) INSERT INTO async_jobs (transactional outbox)
     let outbox_payload = json!({

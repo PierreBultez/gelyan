@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM carts\n        WHERE (status IN ('converted', 'abandoned')\n               AND updated_at < now() - ($1::bigint * interval '1 second'))\n           OR (status = 'active'\n               AND expires_at < now() - ($1::bigint * interval '1 second'))\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "db4a50095727a45c40e9e4869249a7a6eb046924eda105cd6fe2d3d257239d29"
+}

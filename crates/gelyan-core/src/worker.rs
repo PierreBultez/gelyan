@@ -403,11 +403,23 @@ pub struct HousekeepingReport {
     pub purged_sessions: u64,
     pub purged_webhook_events: u64,
     pub purged_login_lockouts: u64,
+    pub purged_carts: u64,
 }
 
 /// Purge `completed` jobs, expired/revoked `sessions`, aged `webhook_events` (90-day GDPR
-/// retention via `SECURITY DEFINER` `purge_expired_webhook_events`), and stale expired
-/// `admin_login_lockouts`, while keeping `dead` jobs for operator inspection.
+/// retention via `SECURITY DEFINER` `purge_expired_webhook_events`), stale expired
+/// `admin_login_lockouts` and aged carts, while keeping `dead` jobs for operator inspection.
+///
+/// Carts (GDPR Tier 1, review M6) share the same `retention` window (7 days by default):
+/// - `converted` / `abandoned` carts once `updated_at` (conversion time) is older than it — until
+///   then the kept `guest_token_hash` turns a replayed checkout into `409 cart_already_converted`
+///   (afterwards the token is simply unknown: `404`);
+/// - `active` carts once `expires_at` is older than it — an expired cart is already unusable
+///   (checkout answers `409 cart_expired`, cart reads start a fresh cart), the grace window only
+///   keeps that answer stable for a week.
+///
+/// `cart_items` follow through `ON DELETE CASCADE`; `orders.cart_id` is detached through
+/// `ON DELETE SET NULL` (the order keeps its own frozen snapshot).
 pub async fn purge_housekeeping(
     pool: &PgPool,
     retention: StdDuration,
@@ -460,11 +472,27 @@ pub async fn purge_housekeeping(
     .map_err(db_err)?
     .rows_affected();
 
+    let purged_carts = sqlx::query!(
+        r#"
+        DELETE FROM carts
+        WHERE (status IN ('converted', 'abandoned')
+               AND updated_at < now() - ($1::bigint * interval '1 second'))
+           OR (status = 'active'
+               AND expires_at < now() - ($1::bigint * interval '1 second'))
+        "#,
+        retention_secs,
+    )
+    .execute(pool)
+    .await
+    .map_err(db_err)?
+    .rows_affected();
+
     Ok(HousekeepingReport {
         purged_jobs,
         purged_sessions,
         purged_webhook_events: u64::try_from(purged_webhook_events_i64).unwrap_or(0),
         purged_login_lockouts,
+        purged_carts,
     })
 }
 
@@ -776,7 +804,7 @@ impl AsyncWorker {
             if ticks.is_multiple_of(ticks_per_hour) {
                 match purge_housekeeping(&self.pool, self.config.housekeeping_retention).await {
                     Ok(report) => {
-                        tracing::info!(?report, "async_jobs / sessions housekeeping done")
+                        tracing::info!(?report, "async_jobs / sessions / carts housekeeping done")
                     }
                     Err(err) => tracing::error!(error = %err, "housekeeping failed"),
                 }

@@ -874,6 +874,18 @@ CREATE INDEX idx_carts_currency ON carts (currency_code);
 CREATE INDEX idx_carts_customer ON carts (customer_id); -- Full non-partial FK index
 CREATE INDEX idx_carts_customer_active ON carts (customer_id) WHERE status = 'active';
 
+-- [P0 review (Lot E) M6] GDPR Tier 1: a converted cart keeps no personal data (`orders` is the single
+-- legal copy). `PlaceOrder` scrubs the PII columns + `extension_data` and deletes the `cart_items`;
+-- `purge_housekeeping` deletes converted/abandoned carts (by `updated_at`) and active carts (by
+-- `expires_at`) older than the housekeeping window (7 days), detaching `orders.cart_id`.
+ALTER TABLE carts ADD CONSTRAINT chk_carts_converted_no_pii CHECK (
+    status <> 'converted'
+    OR (customer_email IS NULL AND billing_address IS NULL
+        AND shipping_address IS NULL AND pickup_point_snapshot IS NULL)
+);
+CREATE INDEX idx_carts_closed_updated ON carts (updated_at) WHERE status IN ('converted', 'abandoned');
+CREATE INDEX idx_carts_active_expires ON carts (expires_at) WHERE status = 'active';
+
 -- [S0] Cart Items (SHA-256 hash avoids PostgreSQL's 2.7 KB B-Tree index limit on large custom_options!)
 CREATE TABLE cart_items (
     id                  UUID PRIMARY KEY DEFAULT uuidv7(),
@@ -1832,4 +1844,5 @@ Order history backfills known portal/admin origins when the legacy row contains 
 | **P0 review (Lot B)** | `admin_login_lockouts` + `REVOKE EXECUTE ON FUNCTION purge_expired_webhook_events(INTEGER) FROM PUBLIC` | Scopes automatic brute-force login lockouts to `(admin_user_id, client_ip)` CIDR (`/32` IPv4, `/64` IPv6) to prevent targeted account DoS, and restricts the `SECURITY DEFINER` webhook purge helper exclusively to `gelyan_app`. |
 | **P0 review (Lot D)** | `payment_alerts` + settlement CHECKs and immutability triggers on `orders`, `order_items`, `order_payments`; one-way `payment_refunds` transitions; per-order bank reference index; column-scoped `gelyan_app` UPDATE grants (no DELETE) on the three order tables | Makes recorded amounts, captures and refunds tamper-proof at the database level (L123-22 retention), allows one bank reference on several orders, and persists payment anomaly alerts the Admin acknowledges. |
 | **P0 review (Lot C)** | `orders.vat_destination_country` (+ one-time backfill with the corrected territory rules, frozen by `trg_orders_financial_immutability`), OSS partial index now covering `on_hold`, `sequences.fiscal_year` renamed `calendar_year` | The EU OSS counter reads the destination computed once at checkout (no SQL copy of the territory rules) and counts paid orders put on hold; the sequence column says what it really is. |
+| **P0 review (Lot E)** | One-time scrub of converted carts (PII columns, `extension_data`, `cart_items`), `chk_carts_converted_no_pii`, partial indexes `idx_carts_closed_updated` / `idx_carts_active_expires` (no new table) | GDPR Tier 1: a converted cart is never a second copy of the order's personal data, and `purge_housekeeping` deletes aged converted / abandoned / long-expired carts under `gelyan_app` (`orders.cart_id` set to NULL without tripping the order guards). |
 | **P1 (after specs)** | `product_variant_axes`, `customer_addresses`, `shipments`, `shipment_items`, `shipment_tracks`, `invoices`, `invoice_items`, `credit_memos`, `credit_memo_items` (+ FK `payment_refunds.credit_memo_id`), `withdrawal_requests`, `sales_rules`, `sales_rule_coupons`, `sales_rule_usages`, `cms_pages`, `cms_page_translations`, `admin_audit_logs` | Every P1 table is introduced **only after** its dedicated Clean Room spec in `docs/specs/` is approved. |
