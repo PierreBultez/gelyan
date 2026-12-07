@@ -1,57 +1,112 @@
+import { NgComponentOutlet } from '@angular/common';
 import { Component, computed, inject } from '@angular/core';
+import { MatButtonModule } from '@angular/material/button';
+import { MatProgressBarModule } from '@angular/material/progress-bar';
 import { RouterLink } from '@angular/router';
-import { getAdminDashboardResource } from '@gelyan/sdk-angular';
+import {
+  ADMIN_WIDGETS,
+  type AdminWidgetExtension,
+  flattenAdminExtensions,
+} from '@gelyan/admin-sdk';
+import { type AdminOssLegalEntityStatusDto, getAdminDashboardResource } from '@gelyan/sdk-angular';
 
 import { AdminAuthService } from '../core/admin-auth.service';
-import { formatAdminDate } from '../core/admin-dates';
+import { formatAdminDate, formatAdminRelative } from '../core/admin-dates';
+import {
+  COMPLETENESS_LABELS,
+  fulfillmentStatusLabel,
+  NEXT_ACTION_LABELS,
+  paymentStatusLabel,
+  SEARCH_SERVICE_LABELS,
+  STOCK_STATE_LABELS,
+  STRIPE_MODE_LABELS,
+  WORKER_SERVICE_LABELS,
+} from '../core/admin-status-labels';
 import { PaymentAlertsPanelComponent } from '../core/payment-alerts-panel.component';
 import { AdminAlertComponent } from '../ui/admin-alert.component';
+import { AdminIconComponent } from '../ui/admin-icon.component';
+import { AdminStatusBadgeComponent } from '../ui/admin-status-badge.component';
 
-/**
- * Default page (`/dashboard`, README §4.1). Sprint 5b Lot C ships the landing frame (demo banner,
- * greeting, « À traiter » count, payment alerts); Lot D builds the full dashboard of README §6.1.
- */
 @Component({
   selector: 'gelyan-admin-dashboard-page',
-  imports: [RouterLink, AdminAlertComponent, PaymentAlertsPanelComponent],
-  template: `
-    <section aria-labelledby="dashboard-heading" class="space-y-6">
-      @if (dashboard.value(); as dash) {
-        @if (dash.demo_mode) {
-          <gelyan-admin-alert family="info" title="Mode démo actif">
-            Si Stripe est activé, il fonctionne en mode test. L'IBAN affiché aux clients est fictif.
-            Aucune somme réelle n'est encaissée.
-          </gelyan-admin-alert>
-        }
-      }
-      <div>
-        <h1 id="dashboard-heading" class="text-lg font-semibold tracking-tight">
-          Bonjour {{ firstName() }}
-        </h1>
-        <p class="mt-1 text-text-muted">{{ today }} · {{ toDoSentence() }}</p>
-      </div>
-      <gelyan-admin-payment-alerts-panel />
-      <p>
-        <a class="font-medium text-link underline" [routerLink]="['/orders']">Voir les commandes</a>
-      </p>
-    </section>
-  `,
+  imports: [
+    RouterLink,
+    NgComponentOutlet,
+    MatButtonModule,
+    MatProgressBarModule,
+    AdminAlertComponent,
+    AdminIconComponent,
+    AdminStatusBadgeComponent,
+    PaymentAlertsPanelComponent,
+  ],
+  templateUrl: './dashboard-page.component.html',
 })
 export class DashboardPageComponent {
   private readonly auth = inject(AdminAuthService);
-  protected readonly dashboard = getAdminDashboardResource();
+  private readonly dashboard = getAdminDashboardResource();
+  protected readonly data = computed(() =>
+    this.dashboard.hasValue() ? this.dashboard.value() : null,
+  );
+  protected readonly failed = this.dashboard.error;
   protected readonly today = formatAdminDate(new Date());
   protected readonly firstName = computed(() => this.auth.admin()?.first_name ?? '');
-  protected readonly toDoSentence = computed(() => {
-    const total = this.dashboard.value()?.todo_total;
-    if (total === undefined) {
-      return 'Chargement…';
-    }
-    if (total === 0) {
-      return 'Rien à traiter.';
-    }
+  protected readonly relative = formatAdminRelative;
+  protected readonly actions = NEXT_ACTION_LABELS;
+  protected readonly paymentLabel = paymentStatusLabel;
+  protected readonly fulfillmentLabel = fulfillmentStatusLabel;
+  protected readonly searchLabels = SEARCH_SERVICE_LABELS;
+  protected readonly workerLabels = WORKER_SERVICE_LABELS;
+  protected readonly stripeLabels = STRIPE_MODE_LABELS;
+  protected readonly widgets = flattenAdminExtensions(
+    inject(ADMIN_WIDGETS, { optional: true }) as
+      readonly (readonly AdminWidgetExtension[])[] | null,
+  ).filter((widget) => widget.slot === 'dashboard');
+
+  protected readonly todoSentence = computed(() => {
+    const total = this.data()?.todo_total;
+    if (total === undefined) return '';
+    if (total === 0) return 'Rien à traiter.';
     return total === 1
       ? '1 action attend une décision de votre part.'
       : `${total} actions attendent une décision de votre part.`;
   });
+
+  protected readonly products = computed(() => {
+    const data = this.data();
+    if (!data) return [];
+    const products = new Map(
+      data.low_stock.map((item) => [
+        item.product_id,
+        {
+          id: item.product_id,
+          name: item.name,
+          label: STOCK_STATE_LABELS[Number(item.available_qty) <= 0 ? 'out' : 'low'],
+          detail: `${item.available_qty} en stock`,
+        },
+      ]),
+    );
+    for (const item of data.incomplete_products) {
+      if (!products.has(item.product_id)) {
+        products.set(item.product_id, {
+          id: item.product_id,
+          name: item.name,
+          label: { label: 'Brouillon incomplet', family: 'warn' },
+          detail: item.completeness_issues.map((issue) => COMPLETENESS_LABELS[issue]).join(' · '),
+        });
+      }
+    }
+    return [...products.values()].slice(0, 5);
+  });
+
+  protected ossPercent(status: AdminOssLegalEntityStatusDto): number {
+    return Number(status.percent_of_threshold);
+  }
+
+  protected ossBarValue(percent: number): number {
+    return Math.max(0, Math.min(100, percent));
+  }
+
+  protected reload(): void {
+    this.dashboard.reload();
+  }
 }

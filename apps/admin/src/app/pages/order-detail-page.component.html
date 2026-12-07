@@ -1,0 +1,705 @@
+<nav
+  aria-label="Fil d'Ariane"
+  class="mb-4 flex flex-wrap items-baseline gap-2 text-sm text-text-muted"
+>
+  <a routerLink="/dashboard" class="text-link underline">Ventes</a><span aria-hidden="true">/</span>
+  <a routerLink="/orders" [queryParams]="listQuery()" class="text-link underline">Commandes</a>
+  @if (order(); as order) {
+    <span aria-hidden="true">/</span
+    ><span class="font-mono" aria-current="page">{{ order.order_number }}</span>
+  }
+</nav>
+@if (orderResource.error()) {
+  <gelyan-admin-alert family="danger">Impossible de charger cette commande.</gelyan-admin-alert>
+} @else if (order(); as order) {
+  <div class="space-y-5">
+    <header class="flex flex-wrap items-start justify-between gap-4">
+      @let state = orderLabel(order.order_status);
+      @let payment = paymentLabel(order.payment_status, latestPayment()?.provider_code);
+      @let shipment = fulfillmentLabel(order.fulfillment_status);
+      <div class="min-w-0 space-y-2">
+        <h1 class="font-mono text-xl font-semibold">{{ order.order_number }}</h1>
+        <ul class="flex flex-wrap gap-2" aria-label="États de la commande">
+          <li>
+            <span class="sr-only">Commande : </span
+            ><gelyan-admin-status-badge [label]="state.label" [family]="state.family" />
+          </li>
+          <li>
+            <span class="sr-only">Paiement : </span
+            ><gelyan-admin-status-badge [label]="payment.label" [family]="payment.family" />
+          </li>
+          <li>
+            <span class="sr-only">Expédition : </span
+            ><gelyan-admin-status-badge [label]="shipment.label" [family]="shipment.family" />
+          </li>
+        </ul>
+        <p class="text-sm text-text-muted">
+          Passée {{ dateTime(order.created_at) }} · {{ order.store_name }}
+          @if (latestPayment(); as method) {
+            · {{ method.method_title }}
+          }
+        </p>
+      </div>
+      @let neighbors = navigation();
+      <div class="flex min-w-0 flex-wrap items-center gap-2">
+        <a
+          matIconButton
+          role="link"
+          [routerLink]="neighbors.previous && ['/orders', neighbors.previous.id]"
+          [queryParams]="neighbors.previous?.query"
+          [disabled]="!neighbors.previous || busy()"
+          aria-label="Commande précédente"
+          >←</a
+        >
+        <a
+          matIconButton
+          role="link"
+          [routerLink]="neighbors.next && ['/orders', neighbors.next.id]"
+          [queryParams]="neighbors.next?.query"
+          [disabled]="!neighbors.next || busy()"
+          aria-label="Commande suivante"
+          >→</a
+        >
+        @let secondaryResume = canUnhold(order) && order.next_action !== 'resume_on_hold';
+        @let secondaryComplete = canComplete(order) && order.next_action !== 'complete';
+        @if (canHold(order) || canCancelPreInvoice(order) || secondaryResume || secondaryComplete) {
+          <button
+            id="order-more-actions"
+            matButton="outlined"
+            type="button"
+            [matMenuTriggerFor]="actions"
+            [disabled]="busy()"
+          >
+            Autres actions <span aria-hidden="true">▾</span>
+          </button>
+          <mat-menu #actions="matMenu">
+            @if (canHold(order)) {
+              <button mat-menu-item type="button" (click)="holdOrder(order)">
+                Suspendre la commande…
+              </button>
+            }
+            @if (secondaryResume) {
+              <button mat-menu-item type="button" (click)="unholdOrder(order.id)">
+                Lever la suspension
+              </button>
+            }
+            @if (secondaryComplete) {
+              <button mat-menu-item type="button" (click)="completeOrder(order.id)">
+                Clôturer la commande
+              </button>
+            }
+            @if (canCancelPreInvoice(order)) {
+              @if (canHold(order) || secondaryResume || secondaryComplete) {
+                <mat-divider />
+              }
+              <button
+                mat-menu-item
+                type="button"
+                class="order-danger"
+                (click)="requestCancelOrder(order)"
+              >
+                Annuler la commande…
+              </button>
+            }
+          </mat-menu>
+        }
+        @switch (order.next_action) {
+          @case ('confirm_bank_transfer') {
+            @if (auth.canWritePayments()) {
+              <button matButton="filled" type="button" (click)="focusPayment()">
+                Confirmer la réception du virement
+              </button>
+            }
+          }
+          @case ('resume_on_hold') {
+            @if (canUnhold(order)) {
+              <button
+                matButton="filled"
+                type="button"
+                [disabled]="busy()"
+                (click)="unholdOrder(order.id)"
+              >
+                Lever la suspension
+              </button>
+            }
+          }
+          @case ('complete') {
+            @if (canComplete(order)) {
+              <button
+                matButton="filled"
+                type="button"
+                [disabled]="busy()"
+                (click)="completeOrder(order.id)"
+              >
+                Clôturer la commande
+              </button>
+            }
+          }
+          @case ('review_refund') {
+            @if (auth.canWritePayments() && firstRefund(); as refund) {
+              <button
+                matButton="filled"
+                type="button"
+                [disabled]="busy()"
+                (click)="focusRefund(refund.id)"
+              >
+                Marquer remboursé
+              </button>
+            }
+          }
+        }
+      </div>
+    </header>
+    @if (order.next_action === 'confirm_bank_transfer') {
+      <gelyan-admin-alert family="todo" title="Prochaine étape : vérifier votre relevé bancaire">
+        Dès que {{ order.grand_total_display }} sont reçus avec la référence
+        {{ order.order_number }}, confirmez la réception.
+        @if (order.expires_at) {
+          Sans virement, la commande expire le {{ dateTime(order.expires_at) }} et les
+          {{ reservedUnits() }} unités réservées retournent en stock.
+        }
+      </gelyan-admin-alert>
+    }
+    <gelyan-admin-payment-alerts-panel [orderId]="order.id" />
+    @if (order.has_payment_anomaly) {
+      <gelyan-admin-alert family="warn" title="Anomalie de paiement">
+        Consultez les remboursements associés à la commande dans le panneau Paiement.
+      </gelyan-admin-alert>
+    }
+    @if (actionMessage(); as message) {
+      <gelyan-admin-alert family="done">{{ message }}</gelyan-admin-alert>
+    }
+    @if (actionError(); as error) {
+      <gelyan-admin-alert family="danger">{{ error }}</gelyan-admin-alert>
+    }
+
+    <div class="grid gap-5 xl:grid-cols-[minmax(0,1fr)_17rem]">
+      <div class="min-w-0 space-y-5">
+        <section
+          class="rounded-lg border border-line bg-surface"
+          aria-labelledby="order-items-heading"
+        >
+          <h2 id="order-items-heading" class="px-4 py-3 font-semibold">Articles</h2>
+          <div
+            class="overflow-x-auto"
+            tabindex="0"
+            role="region"
+            aria-labelledby="order-items-heading"
+          >
+            <table class="order-table w-full text-left text-sm" aria-label="Articles commandés">
+              <thead class="bg-surface-2">
+                <tr>
+                  <th scope="col">Produit</th>
+                  <th scope="col" class="text-right">Prix unitaire TTC</th>
+                  <th scope="col" class="text-right">Quantité</th>
+                  <th scope="col" class="text-right">TVA</th>
+                  <th scope="col" class="text-right">Total TTC</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-line">
+                @for (item of order.items; track item.id) {
+                  <tr>
+                    <td>
+                      <div class="flex min-w-32 items-start gap-2">
+                        <span
+                          class="grid size-9 shrink-0 place-items-center rounded-md bg-neutral-surface text-neutral-ink"
+                          ><gelyan-admin-icon name="products"
+                        /></span>
+                        <div>
+                          @if (item.product_id) {
+                            <a
+                              class="font-semibold text-link underline"
+                              [routerLink]="['/products', item.product_id]"
+                              >{{ item.product_name }}</a
+                            >
+                          } @else {
+                            <span class="font-semibold">{{ item.product_name }}</span>
+                          }
+                          <div class="font-mono text-xs text-text-muted">{{ item.sku }}</div>
+                        </div>
+                      </div>
+                    </td>
+                    <td class="text-right whitespace-nowrap tabular-nums">
+                      {{ item.unit_price_incl_tax_display }}
+                    </td>
+                    <td class="text-right tabular-nums">
+                      {{ item.qty_ordered }}
+                      @if (isCanceledQuantity(item.qty_canceled)) {
+                        <div class="text-xs text-danger">Annulées : {{ item.qty_canceled }}</div>
+                      }
+                    </td>
+                    <td class="text-right whitespace-nowrap tabular-nums">
+                      {{ item.rate_display }}
+                    </td>
+                    <td class="text-right font-semibold whitespace-nowrap tabular-nums">
+                      {{ item.row_total_incl_tax_display }}
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+          <div class="flex flex-wrap items-start gap-4 border-t border-line p-4 text-sm">
+            @if (order.tax_breakdown_snapshot.length) {
+              <details class="min-w-0 flex-1 basis-52">
+                <summary class="cursor-pointer font-semibold">Détail de la TVA par taux</summary>
+                <div
+                  class="mt-2 overflow-x-auto"
+                  tabindex="0"
+                  role="region"
+                  aria-label="Ventilation de la TVA"
+                >
+                  <table class="order-table w-full text-left text-sm">
+                    <thead class="bg-surface-2">
+                      <tr>
+                        <th scope="col">Taux</th>
+                        <th scope="col" class="text-right">Base HT</th>
+                        <th scope="col" class="text-right">TVA</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-line">
+                      @for (entry of order.tax_breakdown_snapshot; track $index) {
+                        <tr>
+                          <td>
+                            {{ entry.rate_display }}
+                            @if (entry.exemption_mention) {
+                              <p class="text-xs text-text-muted">{{ entry.exemption_mention }}</p>
+                            }
+                          </td>
+                          <td class="text-right whitespace-nowrap tabular-nums">
+                            {{ entry.taxable_amount_display }}
+                          </td>
+                          <td class="text-right whitespace-nowrap tabular-nums">
+                            {{ entry.vat_amount_display }}
+                          </td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
+                </div>
+              </details>
+            }
+            <dl class="order-totals ml-auto w-full max-w-76 space-y-1 tabular-nums">
+              <div>
+                <dt>Sous-total articles</dt>
+                <dd class="whitespace-nowrap">{{ order.subtotal_incl_tax_display }}</dd>
+              </div>
+              <div>
+                <dt>
+                  Livraison
+                  @if (order.shipping_description) {
+                    · {{ order.shipping_description }}
+                  }
+                </dt>
+                <dd class="whitespace-nowrap">{{ order.shipping_incl_tax_display }}</dd>
+              </div>
+              <div class="mt-2 border-t border-line pt-2 text-base font-semibold">
+                <dt>Total TTC</dt>
+                <dd class="whitespace-nowrap">{{ order.grand_total_display }}</dd>
+              </div>
+              <div class="text-text-muted">
+                <dt>dont TVA</dt>
+                <dd class="whitespace-nowrap">{{ order.tax_amount_display }}</dd>
+              </div>
+              <div>
+                <dt>Encaissé</dt>
+                <dd class="whitespace-nowrap">{{ order.total_paid_display }}</dd>
+              </div>
+              <div class="font-semibold">
+                <dt>Reste dû</dt>
+                <dd class="whitespace-nowrap">{{ order.amount_due_display }}</dd>
+              </div>
+            </dl>
+          </div>
+        </section>
+
+        <section
+          id="payment-panel"
+          #paymentPanel
+          tabindex="-1"
+          class="rounded-lg border bg-surface"
+          [class.border-todo-border]="order.next_action === 'confirm_bank_transfer'"
+          [class.border-line]="order.next_action !== 'confirm_bank_transfer'"
+          aria-labelledby="order-payment-heading"
+        >
+          <h2 id="order-payment-heading" class="px-4 py-3 font-semibold">Paiement</h2>
+          @if (order.payments.length) {
+            <div
+              class="overflow-x-auto"
+              tabindex="0"
+              role="region"
+              aria-label="Tentatives de paiement"
+            >
+              <table
+                class="order-table w-full text-left text-sm"
+                aria-label="Tentatives de paiement"
+              >
+                <thead class="bg-surface-2">
+                  <tr>
+                    <th scope="col">N°</th>
+                    <th scope="col">Moyen de paiement</th>
+                    <th scope="col">Référence</th>
+                    <th scope="col" class="text-right">Encaissé</th>
+                    <th scope="col">État</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-line">
+                  @for (attempt of order.payments; track attempt.id) {
+                    @let status = attemptLabels[attempt.status];
+                    <tr>
+                      <td class="tabular-nums">{{ attempt.attempt_number }}</td>
+                      <td>{{ attempt.method_title }}</td>
+                      <td class="max-w-40 font-mono text-xs wrap-anywhere">
+                        {{ attempt.provider_transaction_id || '—' }}
+                      </td>
+                      <td class="text-right whitespace-nowrap tabular-nums">
+                        {{ attempt.amount_captured_display }}
+                      </td>
+                      <td>
+                        <gelyan-admin-status-badge
+                          [label]="status.label"
+                          [family]="status.family"
+                        />
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          } @else {
+            <p class="px-4 pb-4 text-sm text-text-muted">Aucune tentative de paiement.</p>
+          }
+          @if (canConfirmWire(order)) {
+            @if (auth.canWritePayments()) {
+              <div class="m-4 space-y-3 rounded-md border border-todo-border bg-chiffon-800 p-4">
+                <h3 class="font-semibold">Confirmer la réception du virement</h3>
+                <form [formRoot]="wireForm" class="grid gap-3 sm:grid-cols-2">
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic" class="min-w-0">
+                    <mat-label>Montant reçu</mat-label>
+                    <input
+                      matInput
+                      #wireAmount
+                      id="wireAmount"
+                      type="text"
+                      inputmode="decimal"
+                      [formField]="wireForm.receivedAmount"
+                    />
+                    <span matTextSuffix>{{ order.currency_code }}</span>
+                    <mat-hint
+                      >Saisissez le montant lu sur votre relevé. Il doit correspondre au centime
+                      près.</mat-hint
+                    >
+                  </mat-form-field>
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic" class="min-w-0">
+                    <mat-label>Référence bancaire</mat-label>
+                    <input matInput id="wireRef" type="text" [formField]="wireForm.bankReference" />
+                  </mat-form-field>
+                  <mat-form-field
+                    appearance="outline"
+                    subscriptSizing="dynamic"
+                    class="min-w-0 sm:col-span-2"
+                  >
+                    <mat-label>Note interne</mat-label>
+                    <textarea
+                      matInput
+                      id="wireComment"
+                      rows="2"
+                      [formField]="wireForm.comment"
+                    ></textarea>
+                  </mat-form-field>
+                  <div class="sm:col-span-2">
+                    <button
+                      matButton="filled"
+                      type="submit"
+                      [disabled]="busy() || wireForm().invalid()"
+                    >
+                      Confirmer le virement
+                    </button>
+                  </div>
+                </form>
+              </div>
+            } @else {
+              <p class="p-4 text-sm text-text-muted" data-testid="wire-confirm-role-note">
+                La confirmation d’un virement est réservée aux administrateurs autorisés.
+              </p>
+            }
+          }
+          @if (order.refunds.length) {
+            <div class="space-y-3 border-t border-line p-4">
+              <h3 class="font-semibold">Remboursements et anomalies</h3>
+              <ul class="space-y-2">
+                @for (refund of order.refunds; track refund.id) {
+                  @let status = refundLabel(refund.status);
+                  <li
+                    class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-surface-2 p-3"
+                  >
+                    <div class="min-w-0 space-y-1 text-sm wrap-anywhere">
+                      <div class="flex flex-wrap items-center gap-2">
+                        <strong class="tabular-nums">{{ refund.amount_display }}</strong> ·
+                        {{ refundMethod(refund, order) }}
+                        <gelyan-admin-status-badge
+                          [label]="status.label"
+                          [family]="status.family"
+                        />
+                      </div>
+                      <p class="text-text-muted">
+                        {{ refundReason(refund) }}
+                        @if (refund.provider_refund_id) {
+                          · Réf. <span class="font-mono">{{ refund.provider_refund_id }}</span>
+                        }
+                      </p>
+                    </div>
+                    @if (refund.can_mark_succeeded && auth.canWritePayments()) {
+                      <button
+                        matButton="outlined"
+                        type="button"
+                        [id]="'refund-' + refund.id"
+                        [disabled]="busy()"
+                        (click)="markRefundSucceeded(order, refund)"
+                      >
+                        Marquer remboursé
+                      </button>
+                    } @else if (!refund.can_mark_succeeded && refund.status === 'pending') {
+                      <p class="text-sm text-text-muted" data-testid="refund-in-progress-note">
+                        Remboursement en cours chez le prestataire de paiement.
+                      </p>
+                    }
+                  </li>
+                }
+              </ul>
+            </div>
+          }
+          @if (order.order_status === 'canceled' && auth.canWritePayments()) {
+            <div class="space-y-3 border-t border-line p-4">
+              <h3 class="font-semibold">Virement reçu après annulation</h3>
+              <p class="text-sm text-text-muted">
+                Enregistrez le virement pour ajouter un remboursement à effectuer. La commande reste
+                annulée.
+              </p>
+              <form [formRoot]="lateWireForm" class="grid gap-3 sm:grid-cols-2">
+                <mat-form-field appearance="outline" subscriptSizing="dynamic" class="min-w-0">
+                  <mat-label>Montant reçu</mat-label>
+                  <input
+                    matInput
+                    id="lateWireAmount"
+                    type="text"
+                    inputmode="decimal"
+                    [formField]="lateWireForm.receivedAmount"
+                  />
+                  <span matTextSuffix>{{ order.currency_code }}</span>
+                </mat-form-field>
+                <mat-form-field appearance="outline" subscriptSizing="dynamic" class="min-w-0">
+                  <mat-label>Référence bancaire</mat-label>
+                  <input
+                    matInput
+                    id="lateWireRef"
+                    type="text"
+                    [formField]="lateWireForm.bankReference"
+                  />
+                </mat-form-field>
+                <mat-form-field
+                  appearance="outline"
+                  subscriptSizing="dynamic"
+                  class="min-w-0 sm:col-span-2"
+                >
+                  <mat-label>Note interne</mat-label>
+                  <input
+                    matInput
+                    id="lateWireComment"
+                    type="text"
+                    [formField]="lateWireForm.comment"
+                  />
+                </mat-form-field>
+                <div class="sm:col-span-2">
+                  <button
+                    matButton="outlined"
+                    type="submit"
+                    [disabled]="busy() || lateWireForm().invalid()"
+                  >
+                    Enregistrer le virement
+                  </button>
+                </div>
+              </form>
+            </div>
+          }
+        </section>
+
+        <section
+          class="space-y-4 rounded-lg border border-line bg-surface p-4"
+          aria-labelledby="order-history-heading"
+        >
+          <h2 id="order-history-heading" class="font-semibold">Historique et notes</h2>
+          <form [formRoot]="commentForm" class="flex flex-wrap items-start gap-3">
+            <mat-form-field
+              appearance="outline"
+              subscriptSizing="dynamic"
+              class="min-w-0 flex-1 basis-48"
+            >
+              <mat-label>Note interne</mat-label>
+              <textarea
+                matInput
+                id="auditComment"
+                rows="2"
+                placeholder="Ajouter une note interne… (les clients ne la voient jamais)"
+                [formField]="commentForm.comment"
+              ></textarea>
+            </mat-form-field>
+            <button
+              matButton="outlined"
+              type="submit"
+              [disabled]="busy() || commentForm().invalid()"
+            >
+              Publier
+            </button>
+          </form>
+          @if (timeline().length) {
+            <ol class="ml-1 space-y-3 border-l border-line pl-4">
+              @for (entry of timeline(); track entry.id) {
+                <li class="relative space-y-1">
+                  <span
+                    class="absolute top-2 -left-5 size-2 rounded-full bg-primary"
+                    aria-hidden="true"
+                  ></span>
+                  <div class="flex flex-wrap items-baseline justify-between gap-x-2">
+                    <p class="font-semibold">{{ entry.label }}</p>
+                    <p class="text-sm text-text-muted">
+                      {{ entry.actor_display }} ·
+                      <time [attr.datetime]="entry.created_at">{{
+                        dateTime(entry.created_at)
+                      }}</time>
+                    </p>
+                  </div>
+                  @if (entry.note) {
+                    <p
+                      class="rounded-md bg-chiffon-800 p-3 text-sm whitespace-pre-wrap wrap-anywhere"
+                    >
+                      {{ entry.note }}
+                    </p>
+                  }
+                </li>
+              }
+            </ol>
+          } @else {
+            <p class="text-sm text-text-muted">Aucun événement enregistré.</p>
+          }
+        </section>
+      </div>
+
+      <aside class="min-w-0 space-y-5" aria-label="Informations de la commande">
+        <section class="space-y-2 rounded-lg border border-line bg-surface p-4 wrap-anywhere">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="font-semibold">Client</h2>
+            @if (order.is_guest_order) {
+              <gelyan-admin-status-badge label="Sans compte" />
+            }
+          </div>
+          <p>{{ order.customer_first_name }} {{ order.customer_last_name }}</p>
+          @if (order.customer_email) {
+            <div class="flex flex-wrap items-center gap-x-1">
+              <a
+                class="min-w-0 text-sm text-link underline"
+                [href]="'mailto:' + order.customer_email"
+                >{{ order.customer_email }}</a
+              >
+              <button
+                matButton
+                type="button"
+                aria-label="Copier l’adresse e-mail du client"
+                (click)="copyEmail(order.customer_email)"
+              >
+                Copier
+              </button>
+            </div>
+          }
+          @if (phone()) {
+            <a class="block text-sm text-link underline" [href]="'tel:' + phone()">{{ phone() }}</a>
+          }
+          @if (order.buyer_company_name || order.buyer_siren || order.buyer_vat_number) {
+            <div class="border-t border-line pt-2 text-sm">
+              <p class="font-semibold">{{ order.buyer_company_name }}</p>
+              @if (order.buyer_siren) {
+                <p>SIREN {{ order.buyer_siren }}</p>
+              }
+              @if (order.buyer_vat_number) {
+                <p>N° TVA {{ order.buyer_vat_number }}</p>
+              }
+            </div>
+          }
+        </section>
+        <section class="space-y-2 rounded-lg border border-line bg-surface p-4 wrap-anywhere">
+          <h2 class="font-semibold">Adresses</h2>
+          @if (shippingAddress().length) {
+            <h3 class="text-sm font-semibold">Adresse de livraison</h3>
+            <address class="text-sm not-italic">
+              @for (line of shippingAddress(); track $index) {
+                <div>{{ line }}</div>
+              }
+            </address>
+          }
+          <h3 class="text-sm font-semibold">Adresse de facturation</h3>
+          @if (sameAddress()) {
+            <p class="text-sm text-text-muted">Identique à la livraison</p>
+          } @else {
+            <address class="text-sm not-italic">
+              @for (line of billingAddress(); track $index) {
+                <div>{{ line }}</div>
+              }
+            </address>
+          }
+        </section>
+        <section class="space-y-2 rounded-lg border border-line bg-surface p-4">
+          <h2 class="font-semibold">Livraison</h2>
+          <p class="text-sm">
+            {{ order.shipping_description || 'Mode de livraison non renseigné' }}
+          </p>
+          <gelyan-admin-status-badge [label]="shipment.label" [family]="shipment.family" />
+          @if (awaitsShipments(order)) {
+            <p class="text-sm text-text-muted" data-testid="shipments-pending-note">
+              La préparation des expéditions sera disponible dans une prochaine version.
+            </p>
+          }
+        </section>
+        <section class="space-y-2 rounded-lg border border-line bg-surface p-4">
+          <h2 class="font-semibold">Informations légales</h2>
+          <dl class="space-y-2 text-sm">
+            <div>
+              <dt class="font-semibold">Conditions générales de vente</dt>
+              <dd>
+                {{ order.terms_version }} · acceptées le {{ dateTime(order.terms_accepted_at) }}
+              </dd>
+            </div>
+            <div>
+              <dt class="font-semibold">Conservation légale</dt>
+              <dd>Jusqu'au {{ date(order.retention_until) }}</dd>
+            </div>
+            <div>
+              <dt class="font-semibold">Délai de rétractation</dt>
+              <dd>14 jours, sous réserve des exceptions applicables.</dd>
+            </div>
+          </dl>
+          <button
+            type="button"
+            class="cursor-pointer text-left text-sm text-link underline"
+            (click)="openContract(order)"
+          >
+            Voir l'instantané contractuel
+          </button>
+        </section>
+        @for (widget of widgets; track widget.id) {
+          <section class="space-y-2 rounded-lg border border-line bg-surface p-4">
+            <h2 class="font-semibold">{{ widget.title }}</h2>
+            <ng-container *ngComponentOutlet="widget.component" />
+          </section>
+        }
+        @for (tab of detailTabs; track tab.id) {
+          <section class="space-y-2 rounded-lg border border-line bg-surface p-4">
+            <h2 class="font-semibold">{{ tab.label }}</h2>
+            <ng-container *ngComponentOutlet="tab.component; inputs: { order }" />
+          </section>
+        }
+      </aside>
+    </div>
+  </div>
+} @else {
+  <p role="status" class="text-text-muted">Chargement de la commande…</p>
+}

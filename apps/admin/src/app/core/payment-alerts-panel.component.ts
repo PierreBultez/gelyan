@@ -1,7 +1,8 @@
-import { Component, computed, inject, input, signal } from '@angular/core';
+import { Component, computed, inject, input, output, signal } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
 import { RouterLink } from '@angular/router';
 import {
+  type AdminDashboardDto,
   type AdminPaymentAlertDto,
   GelyanAPIService,
   type ListAdminPaymentAlertsParams,
@@ -10,6 +11,8 @@ import {
 } from '@gelyan/sdk-angular';
 import { firstValueFrom } from 'rxjs';
 
+import { AdminAlertComponent } from '../ui/admin-alert.component';
+import { formatAdminDateTime } from './admin-dates';
 import { formatAdminApiError } from './admin-error';
 
 /** French labels for `PaymentAlertReasonDto` (never show raw API codes in the Admin). */
@@ -23,44 +26,30 @@ export const PAYMENT_ALERT_REASON_LABELS: Record<PaymentAlertReasonDto, string> 
   other: 'Anomalie de paiement',
 };
 
-const DATE_TIME = new Intl.DateTimeFormat('fr-FR', {
-  dateStyle: 'short',
-  timeStyle: 'short',
-  timeZone: 'Europe/Paris',
-});
-
 /**
  * Open payment anomaly alerts (review Lot D, `m11`), install-wide or for one order.
  * Renders nothing while no alert is open.
  */
 @Component({
   selector: 'gelyan-admin-payment-alerts-panel',
-  imports: [MatButtonModule, RouterLink],
+  imports: [MatButtonModule, RouterLink, AdminAlertComponent],
   template: `
     @if (alerts().length > 0) {
-      <section
-        class="space-y-2 rounded border border-red-300 bg-red-50 p-4 text-sm"
-        role="alert"
-        aria-labelledby="payment-alerts-heading"
-        data-testid="payment-alerts-panel"
-      >
-        <h2 id="payment-alerts-heading" class="font-semibold text-red-900">
-          {{ heading() }}
-        </h2>
-        <ul class="space-y-2">
+      <gelyan-admin-alert family="danger" [title]="heading()" data-testid="payment-alerts-panel">
+        <ul class="mt-2 space-y-2">
           @for (alert of alerts(); track alert.id) {
             <li
-              class="flex flex-wrap items-center justify-between gap-2 rounded border border-red-200 bg-white p-3"
+              class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-danger-border bg-surface p-3 text-text"
             >
               <div class="space-y-0.5">
-                <div class="font-medium text-slate-900">
+                <div class="font-medium">
                   {{ reasonLabel(alert) }}
                 </div>
-                <div class="text-xs text-slate-600">
+                <div class="text-xs text-text-muted">
                   {{ formatDate(alert.created_at) }}
                   @if (alert.order_number && !orderId()) {
                     · Commande
-                    <a class="underline" [routerLink]="['/orders', alert.order_id]">{{
+                    <a class="text-link underline" [routerLink]="['/orders', alert.order_id]">{{
                       alert.order_number
                     }}</a>
                   }
@@ -81,28 +70,39 @@ const DATE_TIME = new Intl.DateTimeFormat('fr-FR', {
           }
         </ul>
         @if (error(); as message) {
-          <p class="text-xs text-red-800">{{ message }}</p>
+          <p class="text-xs text-danger-ink">{{ message }}</p>
         }
-      </section>
+      </gelyan-admin-alert>
     }
   `,
 })
 export class PaymentAlertsPanelComponent {
   /** When set, only the alerts of this order are listed. */
   readonly orderId = input<string | undefined>(undefined);
+  readonly dashboard = input<Pick<AdminDashboardDto, 'payment_alerts' | 'payment_alerts_open'>>();
+  readonly acknowledged = output<void>();
 
   private readonly api = inject(GelyanAPIService);
-  private readonly params = computed<ListAdminPaymentAlertsParams>(() => ({
-    status: 'open',
-    order_id: this.orderId(),
-    limit: 20,
-  }));
+  private readonly params = computed<ListAdminPaymentAlertsParams | undefined>(() =>
+    this.dashboard()
+      ? undefined
+      : {
+          status: 'open',
+          order_id: this.orderId(),
+          limit: 20,
+        },
+  );
   protected readonly alertsResource = listAdminPaymentAlertsResource(this.params);
-  protected readonly alerts = computed(() => this.alertsResource.value()?.items ?? []);
+  private readonly response = computed(() =>
+    this.alertsResource.hasValue() ? this.alertsResource.value() : null,
+  );
+  protected readonly alerts = computed(
+    () => this.dashboard()?.payment_alerts ?? this.response()?.items ?? [],
+  );
   protected readonly heading = computed(() => {
     const total = this.orderId()
       ? this.alerts().length
-      : (this.alertsResource.value()?.open_total ?? 0);
+      : (this.dashboard()?.payment_alerts_open ?? this.response()?.open_total ?? 0);
     return total > 1 ? `${total} alertes de paiement à traiter` : '1 alerte de paiement à traiter';
   });
   protected readonly busy = signal(false);
@@ -112,9 +112,7 @@ export class PaymentAlertsPanelComponent {
     return PAYMENT_ALERT_REASON_LABELS[alert.reason] ?? PAYMENT_ALERT_REASON_LABELS.other;
   }
 
-  protected formatDate(iso: string): string {
-    return DATE_TIME.format(new Date(iso));
-  }
+  protected readonly formatDate = formatAdminDateTime;
 
   protected async acknowledge(alert: AdminPaymentAlertDto): Promise<void> {
     this.busy.set(true);
@@ -122,6 +120,7 @@ export class PaymentAlertsPanelComponent {
     try {
       await firstValueFrom(this.api.acknowledgeAdminPaymentAlert(alert.id));
       this.alertsResource.reload();
+      this.acknowledged.emit();
     } catch (err) {
       this.error.set(formatAdminApiError(err, 'Impossible de marquer cette alerte comme traitée.'));
     } finally {

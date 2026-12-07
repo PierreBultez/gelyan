@@ -17,6 +17,7 @@ import { getAdminOrderViewCountsResource } from '@gelyan/sdk-angular';
 import { filter, map } from 'rxjs';
 
 import { AdminAuthService } from '../core/admin-auth.service';
+import { AdminOrderUpdatesService } from '../core/admin-order-updates.service';
 import { AdminScopeService } from '../core/admin-scope.service';
 import { AdminIconComponent, type AdminIconName } from '../ui/admin-icon.component';
 import { AdminCommandPaletteComponent } from './admin-command-palette.component';
@@ -301,8 +302,14 @@ export class AdminShellComponent {
     }
   });
 
-  private readonly viewCounts = getAdminOrderViewCountsResource();
-  protected readonly ordersToDo = computed(() => this.viewCounts.value()?.needs_action ?? 0);
+  private readonly orderUpdates = inject(AdminOrderUpdatesService);
+  private readonly viewCounts = getAdminOrderViewCountsResource(computed(() => {
+    this.orderUpdates.revision();
+    return {};
+  }));
+  protected readonly ordersToDo = computed(() =>
+    this.viewCounts.hasValue() ? this.viewCounts.value().needs_action : 0,
+  );
 
   constructor() {
     effect(() => {

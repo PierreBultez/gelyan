@@ -31,10 +31,10 @@ export interface ConfirmActionDialogResult {
   template: `
     <h2 mat-dialog-title>{{ data.title }}</h2>
     <mat-dialog-content class="space-y-3 pt-2">
-      <p class="text-sm text-slate-700">{{ data.message }}</p>
+      <p class="text-sm text-text">{{ data.message }}</p>
       @if (data.inputLabel) {
         <div>
-          <label for="confirmActionInput" class="block text-xs font-medium text-slate-700">
+          <label for="confirmActionInput" class="block text-xs font-medium">
             {{ data.inputLabel }}{{ data.inputRequired ? ' *' : '' }}
           </label>
           <input
@@ -43,7 +43,7 @@ export interface ConfirmActionDialogResult {
             [value]="value()"
             (input)="onInput($event)"
             [attr.aria-required]="data.inputRequired ? 'true' : null"
-            class="mt-1 w-full rounded border border-slate-300 px-3 py-2 text-sm text-slate-900"
+            class="mt-1 w-full rounded-md border border-control px-3 py-2 text-sm"
           />
         </div>
       }
@@ -51,8 +51,8 @@ export interface ConfirmActionDialogResult {
     <mat-dialog-actions align="end">
       <button mat-button type="button" (click)="close(false)">Annuler</button>
       <button
-        mat-flat-button
-        [color]="data.destructive ? 'warn' : 'primary'"
+        matButton="filled"
+        [class.admin-destructive-button]="data.destructive"
         type="button"
         [disabled]="!canConfirm()"
         (click)="close(true)"

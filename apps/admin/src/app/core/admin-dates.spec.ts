@@ -3,6 +3,8 @@ import {
   formatAdminDateTime,
   formatAdminElapsed,
   formatAdminRelative,
+  parisMidnight,
+  shiftCalendarDay,
 } from './admin-dates';
 
 describe('admin-dates (fr-FR, Europe/Paris)', () => {
@@ -27,6 +29,13 @@ describe('admin-dates (fr-FR, Europe/Paris)', () => {
   it('handles the DST change (last Sunday of March)', () => {
     const afterDst = new Date('2026-03-30T08:00:00Z'); // Monday 10:00 CEST
     expect(formatAdminRelative('2026-03-29T00:30:00Z', afterDst)).toBe('Hier, 01:30');
+  });
+
+  it('uses Paris midnight bounds for both daylight-saving transitions', () => {
+    expect(parisMidnight('2026-03-29')).toBe('2026-03-28T23:00:00.000Z');
+    expect(parisMidnight(shiftCalendarDay('2026-03-29', 1))).toBe('2026-03-29T22:00:00.000Z');
+    expect(parisMidnight('2026-10-25')).toBe('2026-10-24T22:00:00.000Z');
+    expect(parisMidnight(shiftCalendarDay('2026-10-25', 1))).toBe('2026-10-25T23:00:00.000Z');
   });
 
   it('formats the auto-refresh stamp', () => {

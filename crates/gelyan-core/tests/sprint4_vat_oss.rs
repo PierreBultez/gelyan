@@ -19,7 +19,7 @@ use gelyan_core::{
     update_legal_entity_tax_regime, update_tax_rule,
 };
 use gelyan_payment_bank_transfer::BankTransferProvider;
-use gelyan_types::{Address, GelyanError, Scope, VatCategoryCode};
+use gelyan_types::{Address, CurrencyCode, GelyanError, Money, Scope, VatCategoryCode};
 use rust_decimal::Decimal;
 use serde_json::json;
 use sqlx::PgPool;
@@ -748,6 +748,27 @@ async fn art_293_b_exemption_prospective_toggle_and_multi_rate_breakdown_snapsho
         .await
         .expect("normal detail");
     assert_eq!(detail_normal.tax_breakdown_snapshot.len(), 2);
+    for (entry, original) in detail_normal
+        .tax_breakdown_snapshot
+        .iter()
+        .zip(&c2.cart.tax_breakdown)
+    {
+        assert_eq!(&entry.snapshot, original);
+        assert_eq!(
+            entry.taxable_amount_display,
+            Money::new(dec(&original.taxable_amount), CurrencyCode::EUR)
+                .display_for_locale_with_minor_units("fr-FR", 2)
+        );
+        assert_eq!(
+            entry.vat_amount_display,
+            Money::new(dec(&original.vat_amount), CurrencyCode::EUR)
+                .display_for_locale_with_minor_units("fr-FR", 2)
+        );
+    }
+    assert_eq!(
+        detail_normal.tax_breakdown_snapshot[1].rate_display,
+        "5,5\u{202F}%"
+    );
 
     // 2. Enable Art. 293 B CGI franchise on the legal entity (rejecting blank mention first!)
     let bad_293b =
@@ -820,11 +841,14 @@ async fn art_293_b_exemption_prospective_toggle_and_multi_rate_breakdown_snapsho
         .expect("exempt order detail");
     assert_eq!(detail_exempt.tax_amount.amount, dec("0.00"));
     assert_eq!(
-        detail_exempt.tax_breakdown_snapshot[0].vat_category_code,
+        detail_exempt.tax_breakdown_snapshot[0]
+            .snapshot
+            .vat_category_code,
         VatCategoryCode::E
     );
     assert_eq!(
         detail_exempt.tax_breakdown_snapshot[0]
+            .snapshot
             .exemption_mention
             .as_deref(),
         Some(mention)

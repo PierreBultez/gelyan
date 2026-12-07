@@ -10,6 +10,12 @@ const TIME = new Intl.DateTimeFormat('fr-FR', {
   hour: '2-digit',
   minute: '2-digit',
 });
+const TIME_WITH_SECONDS = new Intl.DateTimeFormat('fr-FR', {
+  timeZone: ADMIN_TIME_ZONE,
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+});
 const DATE = new Intl.DateTimeFormat('fr-FR', {
   timeZone: ADMIN_TIME_ZONE,
   day: 'numeric',
@@ -30,6 +36,10 @@ const DAY_KEY = new Intl.DateTimeFormat('en-CA', {
   month: '2-digit',
   day: '2-digit',
 });
+const PARIS_OFFSET = new Intl.DateTimeFormat('en', {
+  timeZone: ADMIN_TIME_ZONE,
+  timeZoneName: 'longOffset',
+});
 
 function toDate(value: string | Date): Date | null {
   const date = value instanceof Date ? value : new Date(value);
@@ -37,14 +47,23 @@ function toDate(value: string | Date): Date | null {
 }
 
 /** Calendar day in Paris as a sortable `YYYY-MM-DD` key (DST-safe, independent of the browser zone). */
-function parisDayKey(date: Date): string {
+export function parisDayKey(date: Date): string {
   return DAY_KEY.format(date);
 }
 
-function previousParisDayKey(date: Date): string {
-  // Noon in Paris of the given day minus 24 h is always the previous Paris calendar day.
-  const [y, m, d] = parisDayKey(date).split('-').map(Number);
-  return parisDayKey(new Date(Date.UTC(y, m - 1, d, 12) - 24 * 3600 * 1000));
+/** Add calendar days without carrying a time of day across a DST transition. */
+export function shiftCalendarDay(day: string, days: number): string {
+  const date = new Date(`${day}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+/** Paris midnight as a UTC API bound. Paris's DST transitions occur after midnight. */
+export function parisMidnight(day: string): string {
+  const nominal = new Date(`${day}T00:00:00Z`);
+  const offset = PARIS_OFFSET.formatToParts(nominal)
+    .find((part) => part.type === 'timeZoneName')?.value.slice(3) || '+00:00';
+  return new Date(`${day}T00:00:00${offset}`).toISOString();
 }
 
 /** « 7 décembre 2026 ». Empty string for missing or invalid input. */
@@ -57,6 +76,10 @@ export function formatAdminDate(value: string | Date | null | undefined): string
 export function formatAdminDateTime(value: string | Date | null | undefined): string {
   const date = value ? toDate(value) : null;
   return date ? DATE_TIME.format(date) : '';
+}
+
+export function formatAdminRefreshTime(date: Date): string {
+  return TIME_WITH_SECONDS.format(date);
 }
 
 /**
@@ -75,7 +98,7 @@ export function formatAdminRelative(
   if (day === parisDayKey(now)) {
     return `Aujourd'hui, ${TIME.format(date)}`;
   }
-  if (day === previousParisDayKey(now)) {
+  if (day === shiftCalendarDay(parisDayKey(now), -1)) {
     return `Hier, ${TIME.format(date)}`;
   }
   return formatAdminDateTime(date);

@@ -7,6 +7,7 @@ import { provideRouter, Router } from '@angular/router';
 import { ADMIN_NAV_ROUTES, type AdminNavRouteExtension } from '@gelyan/admin-sdk';
 
 import { AdminAuthService } from '../core/admin-auth.service';
+import { AdminOrderUpdatesService } from '../core/admin-order-updates.service';
 import { AdminCommandPaletteComponent } from './admin-command-palette.component';
 import { AdminShellComponent, buildShellNav } from './admin-shell.component';
 
@@ -134,6 +135,19 @@ describe('AdminShellComponent (README §4)', () => {
     fixture.detectChanges();
     const current = fixture.nativeElement.querySelector('[aria-current="page"]') as HTMLElement;
     expect(current.textContent).toContain('Commandes');
+  });
+
+  it('updates the order badge after a sales mutation without navigating', async () => {
+    const fixture = await render([STORE('fr', 'Boutique France', true)]);
+    TestBed.inject(AdminOrderUpdatesService).notify();
+    fixture.detectChanges();
+    httpMock.expectOne('/api/admin/v1/orders/view-counts').flush({
+      all: 5, needs_action: 2, awaiting_payment: 1, to_ship: 1, on_hold: 0, canceled: 1,
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    expect(host.querySelector('[aria-label="2 à traiter"]')?.textContent?.trim()).toBe('2');
   });
 
   it('shows a read-only store with a single store and a menu with several', async () => {

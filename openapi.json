@@ -6720,7 +6720,7 @@
           "tax_breakdown_snapshot": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/TaxBreakdownEntryDto"
+              "$ref": "#/components/schemas/AdminOrderTaxBreakdownEntryDto"
             }
           },
           "terms_accepted_at": {
@@ -7082,6 +7082,61 @@
           "total_paid_display": {
             "type": "string",
             "example": "79,90 €"
+          }
+        }
+      },
+      "AdminOrderTaxBreakdownEntryDto": {
+        "type": "object",
+        "required": [
+          "vat_category_code",
+          "rate",
+          "rate_display",
+          "name",
+          "taxable_amount",
+          "taxable_amount_display",
+          "vat_amount",
+          "vat_amount_display",
+          "gross_total"
+        ],
+        "properties": {
+          "exemption_mention": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exemption_reason_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gross_total": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "rate": {
+            "type": "string"
+          },
+          "rate_display": {
+            "type": "string"
+          },
+          "taxable_amount": {
+            "type": "string"
+          },
+          "taxable_amount_display": {
+            "type": "string"
+          },
+          "vat_amount": {
+            "type": "string"
+          },
+          "vat_amount_display": {
+            "type": "string"
+          },
+          "vat_category_code": {
+            "$ref": "#/components/schemas/VatCategoryCode"
           }
         }
       },

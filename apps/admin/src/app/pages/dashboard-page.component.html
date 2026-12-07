@@ -1,0 +1,342 @@
+<nav aria-label="Fil d'Ariane" class="mb-4 text-sm text-text-muted">Tableau de bord</nav>
+<div class="space-y-5">
+  @if (data()?.demo_mode) {
+    <gelyan-admin-alert family="info" title="Mode démo actif">
+      Si Stripe est activé, il fonctionne en mode test. L'IBAN affiché aux clients est fictif.
+      Aucune somme réelle n'est encaissée.
+    </gelyan-admin-alert>
+  }
+  <header>
+    <h1 class="text-xl font-semibold">Bonjour {{ firstName() }}</h1>
+    <p class="mt-1 text-text-muted">
+      {{ today }}
+      @if (todoSentence()) {
+        · {{ todoSentence() }}
+      }
+    </p>
+  </header>
+  @if (data(); as dash) {
+    <div class="grid gap-5 xl:grid-cols-[minmax(0,1fr)_17rem]">
+      <div class="min-w-0 space-y-5">
+        @if (dash.payment_alerts_open > 0) {
+          <gelyan-admin-payment-alerts-panel [dashboard]="dash" (acknowledged)="reload()" />
+        }
+        <section class="rounded-lg border border-line bg-surface" aria-labelledby="dashboard-todo">
+          <h2 class="border-b border-line px-4 py-3 font-semibold" id="dashboard-todo">
+            À traiter
+          </h2>
+          @if (dash.todo.length) {
+            <ul class="divide-y divide-line">
+              @for (item of dash.todo.slice(0, 8); track item.order_id) {
+                @let action = actions[item.next_action];
+                <li class="flex flex-wrap items-center gap-3 p-4">
+                  <span
+                    class="grid size-9 shrink-0 place-items-center rounded-md"
+                    [class.bg-todo-surface]="action?.family === 'todo'"
+                    [class.text-todo-ink]="action?.family === 'todo'"
+                    [class.bg-danger-surface]="action?.family === 'danger'"
+                    [class.text-danger-ink]="action?.family === 'danger'"
+                    [class.bg-warn-surface]="action?.family === 'warn'"
+                    [class.text-warn-ink]="action?.family === 'warn'"
+                    [class.bg-info-surface]="action?.family === 'info'"
+                    [class.text-info-ink]="action?.family === 'info'"
+                  >
+                    <gelyan-admin-icon
+                      [name]="
+                        item.next_action === 'confirm_bank_transfer'
+                          ? 'payments'
+                          : item.next_action === 'prepare_shipment'
+                            ? 'shipping'
+                            : 'alert'
+                      "
+                    />
+                  </span>
+                  <div class="min-w-0 flex-1 basis-44 wrap-anywhere">
+                    <div class="flex flex-wrap items-baseline gap-x-2">
+                      <strong>{{ action?.label }}</strong>
+                      <a
+                        class="font-mono text-link underline"
+                        [routerLink]="['/orders', item.order_id]"
+                        >{{ item.order_number }}</a
+                      >
+                      <span>{{ item.customer_display }}</span>
+                    </div>
+                    <p class="text-sm text-text-muted">
+                      {{ item.detail }}
+                      @if (item.deadline_at) {
+                        · Échéance {{ relative(item.deadline_at) }}
+                      }
+                    </p>
+                  </div>
+                  <a
+                    [matButton]="
+                      item.next_action === 'confirm_bank_transfer' ? 'filled' : 'outlined'
+                    "
+                    [routerLink]="['/orders', item.order_id]"
+                    [fragment]="
+                      item.next_action === 'confirm_bank_transfer' ? 'payment-panel' : undefined
+                    "
+                  >
+                    {{
+                      item.next_action === 'confirm_bank_transfer'
+                        ? 'Confirmer la réception'
+                        : item.next_action === 'review_refund'
+                          ? 'Vérifier'
+                          : 'Ouvrir'
+                    }}
+                    <span class="sr-only"> · {{ item.order_number }}</span>
+                  </a>
+                </li>
+              }
+            </ul>
+          } @else {
+            <p class="p-4 text-text-muted">
+              Rien à traiter. Les nouvelles commandes apparaîtront ici.
+            </p>
+          }
+          <div class="border-t border-line px-4 py-3">
+            <a
+              class="text-link underline"
+              routerLink="/orders"
+              [queryParams]="{ view: 'needs_action' }"
+            >
+              Toutes les commandes à traiter
+              @if (dash.todo_total > 8) {
+                ({{ dash.todo_total }})
+              }
+            </a>
+          </div>
+        </section>
+
+        @let activity = dash.activity_7d;
+        <section aria-labelledby="dashboard-activity" class="space-y-3">
+          <h2 id="dashboard-activity" class="font-semibold">Activité des 7 derniers jours</h2>
+          <div class="grid gap-3 sm:grid-cols-3">
+            <div class="rounded-lg border border-line bg-surface p-4">
+              <h3 class="text-sm text-text-muted">Chiffre d'affaires TTC</h3>
+              @for (currency of activity.by_currency; track currency.currency_code) {
+                <p class="text-lg font-semibold tabular-nums">{{ currency.revenue_display }}</p>
+                @if (activity.by_currency.length > 1) {
+                  <p class="text-sm text-text-muted">
+                    {{ currency.orders_count }}
+                    {{ currency.orders_count === 1 ? 'commande' : 'commandes' }} ·
+                    {{ currency.currency_code }}
+                  </p>
+                }
+              } @empty {
+                <p class="text-lg" aria-label="Aucune commande encaissée">—</p>
+              }
+              <p class="text-sm text-text-muted">
+                {{ activity.orders_count }}
+                {{ activity.orders_count === 1 ? 'commande' : 'commandes' }}
+              </p>
+            </div>
+            <div class="rounded-lg border border-line bg-surface p-4">
+              <h3 class="text-sm text-text-muted">Panier moyen</h3>
+              @for (currency of activity.by_currency; track currency.currency_code) {
+                <p class="text-lg font-semibold tabular-nums">
+                  {{ currency.average_basket_display }}
+                </p>
+              } @empty {
+                <p class="text-lg" aria-label="Aucune commande encaissée">—</p>
+              }
+              <p class="text-sm text-text-muted">
+                {{ activity.items_per_order_display }} articles par commande
+              </p>
+            </div>
+            <div class="rounded-lg border border-line bg-surface p-4">
+              <h3 class="text-sm text-text-muted">Paiements en attente</h3>
+              <p class="text-lg font-semibold tabular-nums">
+                {{ activity.pending_bank_transfers + activity.open_stripe_sessions }}
+              </p>
+              <p class="text-sm text-text-muted">
+                {{ activity.pending_bank_transfers }}
+                {{ activity.pending_bank_transfers === 1 ? 'virement' : 'virements' }} ·
+                {{ activity.open_stripe_sessions }}
+                {{
+                  activity.open_stripe_sessions === 1
+                    ? 'session Stripe ouverte'
+                    : 'sessions Stripe ouvertes'
+                }}
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section
+          class="rounded-lg border border-line bg-surface"
+          aria-labelledby="dashboard-recent"
+        >
+          <h2 id="dashboard-recent" class="px-4 py-3 font-semibold">Dernières commandes</h2>
+          @if (dash.recent_orders.length) {
+            <div
+              class="overflow-x-auto"
+              tabindex="0"
+              role="region"
+              aria-labelledby="dashboard-recent"
+            >
+              <table class="w-full text-left text-sm">
+                <thead class="bg-surface-2">
+                  <tr>
+                    <th scope="col" class="px-4 py-2">Commande</th>
+                    <th scope="col" class="p-2">Client</th>
+                    <th scope="col" class="p-2">Paiement</th>
+                    <th scope="col" class="p-2">Expédition</th>
+                    <th scope="col" class="px-4 py-2 text-right">Total TTC</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-line">
+                  @for (order of dash.recent_orders.slice(0, 5); track order.id) {
+                    @let payment =
+                      paymentLabel(
+                        order.payment_status,
+                        order.next_action === 'confirm_bank_transfer' ? 'bank_transfer' : null
+                      );
+                    @let fulfillment = fulfillmentLabel(order.fulfillment_status);
+                    <tr>
+                      <td class="px-4 py-2">
+                        <a
+                          class="font-mono whitespace-nowrap text-link underline"
+                          [routerLink]="['/orders', order.id]"
+                          >{{ order.order_number }}</a
+                        >
+                        <div class="text-text-muted">{{ relative(order.created_at) }}</div>
+                      </td>
+                      <td class="p-2">
+                        {{ order.customer_first_name }} {{ order.customer_last_name }}
+                        @if (order.buyer_company_name) {
+                          <div class="text-text-muted">{{ order.buyer_company_name }}</div>
+                        }
+                      </td>
+                      <td class="p-2">
+                        <gelyan-admin-status-badge
+                          [label]="payment.label"
+                          [family]="payment.family"
+                        />
+                      </td>
+                      <td class="p-2">
+                        <gelyan-admin-status-badge
+                          [label]="fulfillment.label"
+                          [family]="fulfillment.family"
+                        />
+                      </td>
+                      <td class="px-4 py-2 text-right font-semibold whitespace-nowrap tabular-nums">
+                        {{ order.grand_total_display }}
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          } @else {
+            <p class="px-4 pb-4 text-text-muted">Aucune commande récente.</p>
+          }
+        </section>
+      </div>
+
+      <aside class="min-w-0 space-y-5" aria-label="Indicateurs boutique">
+        @for (oss of dash.oss; track oss.legal_entity_id) {
+          @let percent = ossPercent(oss);
+          <section class="space-y-3 rounded-lg border border-line bg-surface p-4">
+            <h2 class="font-semibold">Seuil OSS UE {{ oss.current_year }}</h2>
+            @if (dash.oss.length > 1) {
+              <p class="text-sm text-text-muted">{{ oss.legal_entity_name }}</p>
+            }
+            <p class="font-semibold tabular-nums">
+              {{ oss.current_year_total_display }}
+              <span class="font-normal text-text-muted">/ {{ oss.threshold_display }} HT</span>
+            </p>
+            <mat-progress-bar
+              mode="determinate"
+              [value]="ossBarValue(percent)"
+              [attr.aria-label]="'Seuil OSS atteint à ' + percent + ' %'"
+            />
+            <gelyan-admin-status-badge
+              [label]="
+                oss.oss_active
+                  ? 'OSS actif'
+                  : oss.is_vat_exempt
+                    ? 'Franchise en base'
+                    : 'TVA française'
+              "
+              [family]="oss.oss_active ? 'info' : 'neutral'"
+            />
+            <a class="block text-sm text-link underline" routerLink="/settings/tax"
+              >Voir la fiscalité</a
+            >
+          </section>
+        }
+        <section class="rounded-lg border border-line bg-surface p-4">
+          <h2 class="font-semibold">Catalogue à surveiller</h2>
+          <ul class="mt-2 divide-y divide-line">
+            @for (product of products(); track product.id) {
+              <li class="space-y-1 py-2 wrap-anywhere">
+                <a class="text-link underline" [routerLink]="['/products', product.id]">{{
+                  product.name
+                }}</a>
+                <div>
+                  <gelyan-admin-status-badge
+                    [label]="product.label.label"
+                    [family]="product.label.family"
+                  />
+                </div>
+                @if (product.detail) {
+                  <p class="text-sm text-text-muted">{{ product.detail }}</p>
+                }
+              </li>
+            } @empty {
+              <li class="py-2 text-sm text-text-muted">Aucun produit à surveiller.</li>
+            }
+          </ul>
+        </section>
+        <section class="rounded-lg border border-line bg-surface p-4">
+          <h2 class="font-semibold">État des services</h2>
+          <dl class="mt-2 space-y-3 text-sm">
+            @let search = searchLabels[dash.services.search.status];
+            @let worker = workerLabels[dash.services.worker.status];
+            @let stripe = stripeLabels[dash.services.stripe_mode];
+            <div>
+              <dt class="font-semibold">Recherche</dt>
+              <dd><gelyan-admin-status-badge [label]="search.label" [family]="search.family" /></dd>
+              @if (dash.services.search.last_synced_at) {
+                <dd class="text-text-muted">
+                  Dernière synchro · {{ relative(dash.services.search.last_synced_at) }}
+                </dd>
+              }
+            </div>
+            <div>
+              <dt class="font-semibold">Tâches de fond</dt>
+              <dd><gelyan-admin-status-badge [label]="worker.label" [family]="worker.family" /></dd>
+              @if (dash.services.worker.last_heartbeat_at) {
+                <dd class="text-text-muted">
+                  Dernier battement · {{ relative(dash.services.worker.last_heartbeat_at) }}
+                </dd>
+              }
+            </div>
+            <div>
+              <dt class="font-semibold">Stripe</dt>
+              <dd><gelyan-admin-status-badge [label]="stripe.label" [family]="stripe.family" /></dd>
+              @if (dash.services.last_webhook_at) {
+                <dd class="text-text-muted">
+                  Dernier événement · {{ relative(dash.services.last_webhook_at) }}
+                </dd>
+              }
+            </div>
+          </dl>
+        </section>
+        @for (widget of widgets; track widget.id) {
+          <section class="rounded-lg border border-line bg-surface p-4">
+            <h2 class="mb-2 font-semibold">{{ widget.title }}</h2>
+            <ng-container *ngComponentOutlet="widget.component" />
+          </section>
+        }
+      </aside>
+    </div>
+  } @else if (failed()) {
+    <gelyan-admin-alert family="danger"
+      >Impossible de charger le tableau de bord.</gelyan-admin-alert
+    >
+  } @else {
+    <p role="status" class="text-text-muted">Chargement du tableau de bord…</p>
+  }
+</div>

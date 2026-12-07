@@ -1,6 +1,14 @@
-import { expect, test } from '@playwright/test';
+import { expect, type Page, test } from '@playwright/test';
 
-import { E2E, addToCart, dismissCookieNotice, choose, fillCheckoutForm } from '../support/env';
+import {
+  E2E,
+  VIEWPORTS,
+  addToCart,
+  dismissCookieNotice,
+  choose,
+  expectNoAxeViolations,
+  fillCheckoutForm,
+} from '../support/env';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -34,22 +42,82 @@ test('Checkout: shipping is mandatory, then a bank transfer order is placed', as
   orderNumber = (await page.getByTestId('order-number').textContent())!.trim();
   await expect(page.getByTestId('reference')).toHaveText(orderNumber);
   await expect(page.getByTestId('bank-transfer')).toContainText('Payer par virement bancaire');
-  await expect(page.getByText(`Indiquez la référence ${orderNumber} dans le libellé du virement.`)).toBeVisible();
+  await expect(
+    page.getByText(`Indiquez la référence ${orderNumber} dans le libellé du virement.`),
+  ).toBeVisible();
 });
 
-test('Admin: the order is visible with its 3 orthogonal axes (pending / pending / unfulfilled)', async ({ page }) => {
+test('Admin: the order is visible with its 3 orthogonal axes (pending / pending / unfulfilled)', async ({
+  page,
+}) => {
   expect(orderNumber).not.toBe('');
+  await signIn(page);
+  await page.goto(`${E2E.apiUrl}/admin/orders`);
+  const row = page.getByRole('row', { name: new RegExp(orderNumber) });
+  await expect(row).toBeVisible();
+  await row.getByRole('link', { name: orderNumber }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toContainText(orderNumber);
+  const statuses = page.getByRole('list', { name: 'États de la commande' });
+  await expect(statuses.getByText('En attente', { exact: true })).toBeVisible();
+  await expect(statuses.getByText('Virement attendu', { exact: true })).toBeVisible();
+  await expect(statuses.getByText('Non expédiée', { exact: true })).toBeVisible();
+});
+
+async function signIn(page: Page): Promise<void> {
   await page.goto(`${E2E.apiUrl}/admin/`);
   await page.locator('#admin-email').fill(E2E.owner.email);
   await page.locator('#admin-password').fill(E2E.owner.password);
   await page.getByRole('button', { name: 'Se connecter' }).click();
   await expect(page).not.toHaveURL(/login/);
-  await page.goto(`${E2E.apiUrl}/admin/orders`);
-  const row = page.getByRole('row', { name: new RegExp(orderNumber) });
-  await expect(row).toBeVisible();
-  await row.getByRole('link').first().click();
-  await expect(page.getByRole('heading', { level: 1 })).toContainText(orderNumber);
-  await expect(page.getByText('Commande : pending')).toBeVisible();
-  await expect(page.getByText('Paiement : pending')).toBeVisible();
-  await expect(page.getByText('Expédition : unfulfilled')).toBeVisible();
-});
+}
+
+async function expectPageReflow(page: Page): Promise<void> {
+  const horizontalOverflow = await page
+    .locator('mat-sidenav-content')
+    .evaluate((element) => element.scrollWidth > element.clientWidth);
+  expect(horizontalOverflow).toBe(false);
+}
+
+for (const viewport of VIEWPORTS) {
+  test(`Admin Sales passes axe WCAG 2.1 AA at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await signIn(page);
+    await expect(page.getByRole('heading', { name: 'Dernières commandes' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /Seuil OSS UE/ })).toBeVisible();
+    await expectNoAxeViolations(page, 'Admin Dashboard');
+    await expectPageReflow(page);
+
+    const main = page.getByRole('main');
+    await main
+      .getByRole('link', { name: /Confirmer la réception.*ORD/ })
+      .first()
+      .click();
+    await expect(page).toHaveURL(/#payment-panel$/);
+    await expect(page.locator('#wireAmount')).toBeFocused();
+    await main.getByText('Détail de la TVA par taux', { exact: true }).click();
+    await expect(main.getByRole('columnheader', { name: 'Base HT' })).toBeVisible();
+    await expectNoAxeViolations(page, 'Admin Order Detail');
+    await expectPageReflow(page);
+
+    await main.getByRole('button', { name: "Voir l'instantané contractuel" }).click();
+    const dialog = page.getByRole('dialog', { name: 'Instantané contractuel' });
+    await expect(dialog.locator('dl')).toContainText('Total TTC');
+    await expect(dialog.locator('pre')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(main.getByRole('button', { name: "Voir l'instantané contractuel" })).toBeFocused();
+
+    await main.getByRole('link', { name: 'Commandes', exact: true }).click();
+    const row = main.getByRole('row', { name: new RegExp(orderNumber) });
+    await expect(row).toBeVisible();
+    await main.getByRole('searchbox').fill('virement-e2e@example.test');
+    await expect(page).toHaveURL(/q=virement-e2e/);
+    await expect(row).toBeVisible();
+    await expectNoAxeViolations(page, 'Admin Orders List');
+    await expectPageReflow(page);
+
+    await main.getByRole('button', { name: 'Effacer les filtres' }).click();
+    await expect(main.getByRole('searchbox')).toHaveValue('');
+    await expect(page).not.toHaveURL(/q=/);
+  });
+}

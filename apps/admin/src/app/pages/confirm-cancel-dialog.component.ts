@@ -23,12 +23,11 @@ export interface ConfirmCancelDialogResult {
   template: `
     <h2 mat-dialog-title>Annuler la commande {{ data.orderNumber }} ?</h2>
     <mat-dialog-content class="space-y-3 pt-2">
-      <p class="text-sm text-slate-700">
-        Cette action est irréversible : la commande passe définitivement en statut
-        <strong>canceled</strong> et le stock réservé est immédiatement libéré.
+      <p class="text-sm text-text">
+        Possible tant qu'aucune facture n'est émise. Le stock réservé est libéré.
       </p>
       <div>
-        <label for="cancelReason" class="block text-xs font-medium text-slate-700">
+        <label for="cancelReason" class="block text-xs font-medium">
           Motif d'annulation (optionnel)
         </label>
         <input
@@ -37,13 +36,13 @@ export interface ConfirmCancelDialogResult {
           [value]="reason()"
           (input)="onReasonInput($event)"
           placeholder="ex. Demande client / virement non reçu"
-          class="mt-1 w-full rounded border border-slate-300 px-3 py-2 text-sm text-slate-900"
+          class="mt-1 w-full rounded-md border border-control px-3 py-2 text-sm"
         />
       </div>
     </mat-dialog-content>
     <mat-dialog-actions align="end">
       <button mat-button type="button" (click)="close(false)">Conserver</button>
-      <button mat-flat-button color="warn" type="button" (click)="close(true)">
+      <button matButton="filled" class="admin-destructive-button" type="button" (click)="close(true)">
         Confirmer l'annulation
       </button>
     </mat-dialog-actions>

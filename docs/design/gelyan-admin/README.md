@@ -333,6 +333,7 @@ All money stays `Money` + `*_display` strings computed in `gelyan-types`; every 
 6. **Products list** — query gains `stock_state` (`in|low|out`), `on_sale`, `needs_completion`, `view`; rows gain `thumbnail_url`, `primary_category_name`, `available_qty`, `low_stock_threshold`, `is_low_stock`, `price_tax_included`, `active_promotion` (`price_display`, optional `reference_price_display`, optional `compliance_warning`, `ends_at`), `unit_price_display`, `completeness_issues[]` (`missing_image|missing_gpsr_manufacturer|missing_category|missing_required_attribute`). New `GET /api/admin/v1/products/view-counts`. Product detail gains `lowest_price_30d_display` and tier `discount_display`.
 7. **Order history** — `AdminOrderStatusHistoryDto` gains `actor_display` (admin full name, « Système » for worker/expiry, « Boutique » for storefront events).
 8. **Stores** — reuse `GET /api/admin/v1/scopes` (add `base_url` to `AdminScopeStoreDto`); root category stays on `PUT /stores/{store_id}/root-category`.
+9. **Order detail VAT** — Admin `tax_breakdown_snapshot` entries include `rate_display`, `taxable_amount_display`, and `vat_amount_display`, using the order store's locale and currency precision. The persisted fiscal snapshot and the Storefront cart response retain their canonical values.
 
 Sprint 5 adds no SQL tables. Its migration persists the payment settlement date, actor provenance, and outbox completion time. Shared read views define catalog price scope, stock state, and completeness.
 
