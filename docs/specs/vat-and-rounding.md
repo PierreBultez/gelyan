@@ -431,7 +431,7 @@ Under **EU Directive 2019/2161 (Omnibus)** and **French Art. L112-1-1 Code de la
 
 - Inputs: `(product_id, channel_id, currency_code, legal_entity_timezone, eval_ts)`.
 - Consumer public scope: `customer_group_id IS NULL` (`group_scope_key = '00000000-0000-0000-0000-000000000000'`), `min_qty = 1`.
-- All prices MUST be compared on the same `tax_included` basis (normalized to TTC for B2C storefronts).
+- All prices MUST be compared on the same `tax_included` basis: the channel's `default_tax_included` (TTC for B2C storefronts). Rows recorded on the **opposite** basis (`product_prices`, `product_promotions`, `price_history` — e.g. after a channel switched HT ↔ TTC) are **converted, never dropped** (P0 review Lot H, `m18`): TTC → HT is `amount × 100 / (100 + rate)`, HT → TTC is `amount × (100 + rate) / 100`, rounded once with `round_currency` (`MidpointAwayFromZero`) to the currency minor units. `rate` is the product's VAT rate for a retail consumer in the channel's default country, resolved by the VAT engine (`0` under the Art. 293 B franchise); a missing tax rule fails closed.
 - Active base price at timestamp $t$: $P_{\text{base}}(t)$ from `product_prices` where `valid_period @> t`.
 - Active promotional price at timestamp $t$: $P_{\text{promo}}(t)$ from `product_promotions` where `valid_period @> t` (optional).
 - Effective price at timestamp $t$:

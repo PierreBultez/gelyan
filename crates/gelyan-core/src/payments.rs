@@ -314,10 +314,23 @@ pub async fn create_order_payment_attempt_with_clock(
             )]),
         });
     }
+    // `m10`: only hosted-session providers (declared through the `PaymentProvider` capability,
+    // never by hard-coded provider code) can re-open a payment session.
+    if !payment_provider.supports_hosted_session_retry() {
+        return Err(GelyanError::Validation {
+            code: "payment_provider_not_retryable".to_owned(),
+            message: format!(
+                "payment provider '{}' has no hosted payment session to retry",
+                payment_provider.code()
+            ),
+            fields: BTreeMap::from([(
+                "payment_provider_code".to_owned(),
+                vec!["this payment method does not support payment retries".to_owned()],
+            )]),
+        });
+    }
 
     let token_hash = hash_opaque_token(input.tracking_token.trim());
-    let now_ts = now_override.unwrap_or_else(OffsetDateTime::now_utc);
-    let stale_cutoff = now_ts - Duration::seconds(stale_after_secs.max(1));
 
     enum StepAOutcome {
         ReplayStale {
@@ -369,7 +382,8 @@ pub async fn create_order_payment_attempt_with_clock(
                 o.grand_total,
                 cur.minor_units,
                 s.locale AS store_locale,
-                s.base_url AS store_base_url
+                s.base_url AS store_base_url,
+                now() AS "db_now!"
             FROM orders o
             JOIN currencies cur ON cur.code = o.currency_code
             JOIN stores s ON s.id = o.store_id
@@ -384,6 +398,12 @@ pub async fn create_order_payment_attempt_with_clock(
         .ok_or_else(|| GelyanError::NotFound {
             resource: format!("order {}", input.order_id),
         })?;
+
+        // `m12`: every time comparison uses the PostgreSQL clock (`now()` of this transaction),
+        // the same clock that stamps `order_payments.updated_at` and `orders.expires_at`, so an
+        // application-server clock drift can never skew the stale-attempt or expiry windows.
+        let now_ts = now_override.unwrap_or(order.db_now);
+        let stale_cutoff = now_ts - Duration::seconds(stale_after_secs.max(1));
 
         if order.tracking_token_hash.as_deref() != Some(token_hash.as_slice()) {
             tx.rollback().await.map_err(db_err)?;
@@ -714,8 +734,9 @@ pub async fn create_order_payment_attempt_with_clock(
 
     // If Step A claimed a stale in-flight slot, replay that SAME attempt directly at Step D!
     if let Some((stale_payment_id, stale_attempt)) = replay_slot {
+        let now_p2 = database_clock(pool, now_override).await?;
         let (session_exp, order_exp) =
-            align_session_expiry_outside_tx(pool, input.order_id, policy, now_ts).await?;
+            align_session_expiry_outside_tx(pool, input.order_id, policy, now_p2).await?;
         let init_ctx = PaymentInitiationContext {
             order_id: input.order_id,
             order_number: meta.order_number.clone(),
@@ -785,13 +806,19 @@ pub async fn create_order_payment_attempt_with_clock(
     // ========================================================================
     // Step C — Short SQL TX 2 (Atomic Slot Allocation guarded by partial UNIQUE)
     // ========================================================================
+    let now_p2 = database_clock(pool, now_override).await?;
     let (session_exp, order_exp) =
-        align_session_expiry_outside_tx(pool, input.order_id, policy, now_ts).await?;
+        align_session_expiry_outside_tx(pool, input.order_id, policy, now_p2).await?;
 
     let (new_payment_id, next_attempt) = {
         let mut tx = pool.begin().await.map_err(db_err)?;
         let locked = sqlx::query!(
-            "SELECT order_status, payment_status, expires_at FROM orders WHERE id = $1 FOR UPDATE",
+            r#"
+            SELECT order_status, payment_status, expires_at, now() AS "db_now!"
+            FROM orders
+            WHERE id = $1
+            FOR UPDATE
+            "#,
             input.order_id,
         )
         .fetch_optional(&mut *tx)
@@ -801,7 +828,8 @@ pub async fn create_order_payment_attempt_with_clock(
             resource: format!("order {}", input.order_id),
         })?;
 
-        if locked.order_status != "pending" || locked.expires_at.is_none_or(|exp| now_ts >= exp) {
+        let now_c = now_override.unwrap_or(locked.db_now);
+        if locked.order_status != "pending" || locked.expires_at.is_none_or(|exp| now_c >= exp) {
             tx.rollback().await.map_err(db_err)?;
             return Err(GelyanError::Conflict {
                 code: "order_not_retryable".to_owned(),
@@ -945,6 +973,23 @@ pub async fn create_order_payment_attempt_with_clock(
         session_expires_at: session_exp,
         order_expires_at: order_exp,
     })
+}
+
+/// Current PostgreSQL clock (`SELECT now()`), or the deterministic test override (`m12`).
+///
+/// Payment-window arithmetic done in Rust (session / order expiry alignment) must use the SAME
+/// clock as the `now()` stamps written by SQL, never the application server's wall clock.
+async fn database_clock(
+    pool: &PgPool,
+    now_override: Option<OffsetDateTime>,
+) -> Result<OffsetDateTime, GelyanError> {
+    if let Some(now) = now_override {
+        return Ok(now);
+    }
+    sqlx::query_scalar!(r#"SELECT now() AS "now!""#)
+        .fetch_one(pool)
+        .await
+        .map_err(db_err)
 }
 
 async fn cleanup_orphan_session_after_tx3_miss(
@@ -1344,7 +1389,8 @@ pub async fn process_stripe_webhook_event_in_tx(
                         pr.order_payment_id,
                         pr.amount,
                         pr.currency_code,
-                        cur.minor_units
+                        cur.minor_units,
+                        now() AS "settled_at!"
                     "#,
                     provider_refund_id.as_str(),
                     target_status,
@@ -1363,7 +1409,7 @@ pub async fn process_stripe_webhook_event_in_tx(
                             payment_refund_id: Some(r.payment_refund_id),
                             event_kind: "refund_succeeded",
                             amount: Money::rounded(r.amount, currency, r.minor_units as u32),
-                            settled_at: OffsetDateTime::now_utc(),
+                            settled_at: r.settled_at,
                         });
                     }
                 } else {
@@ -1706,7 +1752,7 @@ async fn reconcile_stripe_capture_tx(
         };
         let new_total_paid = order.total_paid + incoming_amount;
 
-        sqlx::query!(
+        let payment_settled_at = sqlx::query_scalar!(
             r#"
             UPDATE orders
             SET order_status = $2,
@@ -1716,12 +1762,13 @@ async fn reconcile_stripe_capture_tx(
                 expires_at = NULL,
                 updated_at = now()
             WHERE id = $1
+            RETURNING payment_settled_at AS "payment_settled_at!"
             "#,
             order_id,
             new_order_status,
             new_total_paid,
         )
-        .execute(&mut **tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(db_err)?;
 
@@ -1820,7 +1867,7 @@ async fn reconcile_stripe_capture_tx(
             payment_refund_id: None,
             event_kind: "stripe_captured",
             amount: Money::rounded(incoming_amount, order_currency, order_minor_units),
-            settled_at: OffsetDateTime::now_utc(),
+            settled_at: payment_settled_at,
         });
 
         return Ok(WebhookProcessOutcome::Captured { order_id });
@@ -2147,7 +2194,8 @@ pub async fn mark_payment_refund_succeeded(
             pr.order_payment_id,
             pr.amount,
             pr.currency_code,
-            cur.minor_units
+            cur.minor_units,
+            now() AS "settled_at!"
         "#,
         payment_refund_id,
         provider_refund_id,
@@ -2165,7 +2213,7 @@ pub async fn mark_payment_refund_succeeded(
             payment_refund_id: Some(payment_refund_id),
             event_kind: "refund_succeeded",
             amount: Money::rounded(r.amount, currency, r.minor_units as u32),
-            settled_at: OffsetDateTime::now_utc(),
+            settled_at: r.settled_at,
         });
     }
     Ok(())

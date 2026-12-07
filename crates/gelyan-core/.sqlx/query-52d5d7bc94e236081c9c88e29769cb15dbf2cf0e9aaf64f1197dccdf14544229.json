@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO cart_items (cart_id, product_id, qty, custom_options, custom_options_hash)\n        VALUES ($1, $2, $3, $4, $5)\n        ON CONFLICT (cart_id, product_id, custom_options_hash)\n        DO UPDATE SET\n            qty = cart_items.qty + EXCLUDED.qty,\n            updated_at = now()\n        -- `m6`: the MERGED line quantity can never exceed `MAX_CART_ITEM_QTY`. The guard is part\n        -- of the atomic upsert itself, so it holds even under concurrent double-clicks.\n        WHERE cart_items.qty + EXCLUDED.qty <= $6\n        RETURNING id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "cart_items",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Numeric",
+        "Jsonb",
+        "Bytea",
+        "Numeric"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "52d5d7bc94e236081c9c88e29769cb15dbf2cf0e9aaf64f1197dccdf14544229"
+}

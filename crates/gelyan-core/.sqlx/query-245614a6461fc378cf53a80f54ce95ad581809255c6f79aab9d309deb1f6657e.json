@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            id, sku, attribute_set_id, tax_class_id, status, visibility,\n            weight_grams, unit_measure, unit_quantity,\n            is_withdrawal_excluded, withdrawal_exclusion_reason,\n            gpsr_manufacturer, gpsr_eu_responsible, gpsr_safety_warnings_i18n,\n            attributes\n        FROM products\n        WHERE id = $1\n        -- NO KEY UPDATE (not UPDATE): never conflicts with the `FOR KEY SHARE` lock that\n        -- PlaceOrder's `order_items` / `inventory_reservations` FKs take on `products` AFTER\n        -- locking `inventory_items` — a plain `FOR UPDATE` here deadlocks with checkout.\n        FOR NO KEY UPDATE\n        ",
+  "query": "\n        SELECT\n            id, sku, product_type, attribute_set_id, tax_class_id, status, visibility,\n            weight_grams, unit_measure, unit_quantity,\n            is_withdrawal_excluded, withdrawal_exclusion_reason,\n            gpsr_manufacturer, gpsr_eu_responsible, gpsr_safety_warnings_i18n,\n            attributes\n        FROM products\n        WHERE id = $1\n        -- NO KEY UPDATE (not UPDATE): never conflicts with the `FOR KEY SHARE` lock that\n        -- PlaceOrder's `order_items` / `inventory_reservations` FKs take on `products` AFTER\n        -- locking `inventory_items` — a plain `FOR UPDATE` here deadlocks with checkout.\n        FOR NO KEY UPDATE\n        ",
   "describe": {
     "columns": [
       {
@@ -27,6 +27,17 @@
       },
       {
         "ordinal": 2,
+        "name": "product_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "product_type"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
         "name": "attribute_set_id",
         "type_info": "Uuid",
         "origin": {
@@ -37,7 +48,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "tax_class_id",
         "type_info": "Uuid",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "status",
         "type_info": "Text",
         "origin": {
@@ -59,7 +70,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "visibility",
         "type_info": "Text",
         "origin": {
@@ -70,7 +81,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "weight_grams",
         "type_info": "Int4",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "unit_measure",
         "type_info": "Text",
         "origin": {
@@ -92,7 +103,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "unit_quantity",
         "type_info": "Numeric",
         "origin": {
@@ -103,7 +114,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "is_withdrawal_excluded",
         "type_info": "Bool",
         "origin": {
@@ -114,7 +125,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "withdrawal_exclusion_reason",
         "type_info": "Text",
         "origin": {
@@ -125,7 +136,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "gpsr_manufacturer",
         "type_info": "Jsonb",
         "origin": {
@@ -136,7 +147,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 13,
         "name": "gpsr_eu_responsible",
         "type_info": "Jsonb",
         "origin": {
@@ -147,7 +158,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "gpsr_safety_warnings_i18n",
         "type_info": "Jsonb",
         "origin": {
@@ -158,7 +169,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "attributes",
         "type_info": "Jsonb",
         "origin": {
@@ -181,6 +192,7 @@
       false,
       false,
       false,
+      false,
       true,
       true,
       true,
@@ -192,5 +204,5 @@
       false
     ]
   },
-  "hash": "dd458170b05c663974392e8ba2395e900582702d376ab01651ca13da9d069372"
+  "hash": "245614a6461fc378cf53a80f54ce95ad581809255c6f79aab9d309deb1f6657e"
 }

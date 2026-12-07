@@ -17,6 +17,10 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::catalog::parse_currency;
+use crate::tax::{
+    EuCrossBorderPricingPolicy, SellerTaxProfile, lookup_tax_rule_tx,
+    resolve_tax_rate_with_short_circuits, resolve_vat_territory,
+};
 
 /// Async job type enqueued when a product's price or promotion changes so search index stays fresh.
 pub const JOB_TYPE_SEARCH_UPSERT_PRODUCT: &str = "search.upsert_product";
@@ -641,25 +645,8 @@ pub async fn compute_lowest_price_30d_display(
     .await
     .map_err(db_err)?;
 
-    let base_intervals: Vec<PriceInterval> = price_rows
-        .into_iter()
-        .filter(|r| r.tax_included == target_tax_included)
-        .map(|r| PriceInterval {
-            start: r.valid_from,
-            end: r.valid_to,
-            amount: r.price,
-        })
-        .collect();
-
-    let Some(current_base) = base_intervals
-        .iter()
-        .filter(|b| b.covers(eval_ts))
-        .map(|b| b.amount)
-        .min()
-    else {
-        return Ok(None);
-    };
-
+    // `m18`: rows recorded on the opposite tax basis are CONVERTED into the channel's basis
+    // (never silently dropped, which would hide a lower 30-day price after an HT/TTC switch).
     let promo_rows = sqlx::query!(
         r#"
         SELECT
@@ -684,16 +671,6 @@ pub async fn compute_lowest_price_30d_display(
     .await
     .map_err(db_err)?;
 
-    let promo_intervals: Vec<PriceInterval> = promo_rows
-        .into_iter()
-        .filter(|r| r.tax_included == target_tax_included)
-        .map(|r| PriceInterval {
-            start: r.valid_from,
-            end: r.valid_to,
-            amount: r.promotional_price,
-        })
-        .collect();
-
     let history_rows = sqlx::query!(
         r#"
         SELECT effective_price, tax_included, recorded_at
@@ -713,12 +690,54 @@ pub async fn compute_lowest_price_30d_display(
     .await
     .map_err(db_err)?;
 
+    let needs_conversion = price_rows
+        .iter()
+        .map(|r| r.tax_included)
+        .chain(promo_rows.iter().map(|r| r.tax_included))
+        .chain(history_rows.iter().map(|r| r.tax_included))
+        .any(|inc| inc != target_tax_included);
+    let basis = TaxBasisNormalizer::resolve(
+        pool,
+        product_id,
+        channel_id,
+        target_tax_included,
+        minor_units,
+        needs_conversion,
+    )
+    .await?;
+
+    let base_intervals: Vec<PriceInterval> = price_rows
+        .into_iter()
+        .map(|r| PriceInterval {
+            start: r.valid_from,
+            end: r.valid_to,
+            amount: basis.normalize(r.price, r.tax_included),
+        })
+        .collect();
+
+    let Some(current_base) = base_intervals
+        .iter()
+        .filter(|b| b.covers(eval_ts))
+        .map(|b| b.amount)
+        .min()
+    else {
+        return Ok(None);
+    };
+
+    let promo_intervals: Vec<PriceInterval> = promo_rows
+        .into_iter()
+        .map(|r| PriceInterval {
+            start: r.valid_from,
+            end: r.valid_to,
+            amount: basis.normalize(r.promotional_price, r.tax_included),
+        })
+        .collect();
+
     let history_points: Vec<PriceHistoryPoint> = history_rows
         .into_iter()
-        .filter(|r| r.tax_included == target_tax_included)
         .map(|r| PriceHistoryPoint {
             recorded_at: r.recorded_at,
-            amount: r.effective_price,
+            amount: basis.normalize(r.effective_price, r.tax_included),
         })
         .collect();
 
@@ -739,6 +758,130 @@ pub async fn compute_lowest_price_30d_display(
     Ok(Some(
         lowest.display_for_locale_with_minor_units(locale, minor_units),
     ))
+}
+
+/// Convert an amount recorded on the OPPOSITE tax basis into the `to_tax_included` basis (`m18`):
+/// TTC → HT is `amount × 100 / (100 + rate)`, HT → TTC is `amount × (100 + rate) / 100`, both
+/// rounded once with [`round_currency`] (`MidpointAwayFromZero`) to the currency minor units.
+#[must_use]
+pub fn convert_tax_basis(
+    amount: Decimal,
+    to_tax_included: bool,
+    vat_rate_percent: Decimal,
+    minor_units: u32,
+) -> Decimal {
+    let hundred = Decimal::ONE_HUNDRED;
+    let factor = hundred + vat_rate_percent;
+    if factor <= Decimal::ZERO {
+        return round_currency(amount, minor_units);
+    }
+    let converted = if to_tax_included {
+        amount * factor / hundred
+    } else {
+        amount * hundred / factor
+    };
+    round_currency(converted, minor_units)
+}
+
+/// Product VAT rate (percentage points) at the channel's default country for a retail consumer,
+/// resolved through the VAT engine (`tax.rs`), so the Art. 293 B franchise yields `0` (`m18`).
+pub(crate) async fn resolve_channel_default_vat_rate_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    product_id: Uuid,
+    channel_id: Uuid,
+) -> Result<Decimal, GelyanError> {
+    let row = sqlx::query!(
+        r#"
+        SELECT
+            p.tax_class_id,
+            ch.default_country,
+            le.is_vat_exempt,
+            le.vat_exemption_mention,
+            c.is_eu_vat_territory
+        FROM products p
+        CROSS JOIN channels ch
+        JOIN legal_entities le ON le.id = ch.legal_entity_id
+        JOIN countries c ON c.code = ch.default_country
+        WHERE p.id = $1 AND ch.id = $2
+        "#,
+        product_id,
+        channel_id,
+    )
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| GelyanError::NotFound {
+        resource: format!("product {product_id} on channel {channel_id}"),
+    })?;
+
+    let country = row.default_country.trim().to_ascii_uppercase();
+    let seller = SellerTaxProfile {
+        origin_country: country.clone(),
+        origin_is_eu_vat_territory: row.is_eu_vat_territory,
+        is_vat_exempt: row.is_vat_exempt,
+        vat_exemption_mention: row.vat_exemption_mention,
+        cross_border_policy: EuCrossBorderPricingPolicy::default(),
+    };
+    let territory = resolve_vat_territory(&country, "", true, row.is_eu_vat_territory);
+    let rule = if row.is_vat_exempt {
+        None
+    } else {
+        lookup_tax_rule_tx(
+            tx,
+            row.tax_class_id,
+            RETAIL_CUSTOMER_TAX_CLASS,
+            &country,
+            "",
+            "",
+        )
+        .await?
+    };
+    Ok(resolve_tax_rate_with_short_circuits(&seller, &territory, false, rule)?.rate)
+}
+
+/// Customer tax class of the anonymous public (Omnibus) consumer scope.
+const RETAIL_CUSTOMER_TAX_CLASS: &str = "customer_retail";
+
+/// Normalizes Omnibus inputs onto the channel's `default_tax_included` basis (`m18`).
+struct TaxBasisNormalizer {
+    target_tax_included: bool,
+    minor_units: u32,
+    /// `None` when every row already uses the target basis (no VAT lookup needed).
+    vat_rate_percent: Option<Decimal>,
+}
+
+impl TaxBasisNormalizer {
+    async fn resolve(
+        pool: &PgPool,
+        product_id: Uuid,
+        channel_id: Uuid,
+        target_tax_included: bool,
+        minor_units: u32,
+        needs_conversion: bool,
+    ) -> Result<Self, GelyanError> {
+        let vat_rate_percent = if needs_conversion {
+            let mut tx = pool.begin().await.map_err(db_err)?;
+            let rate = resolve_channel_default_vat_rate_tx(&mut tx, product_id, channel_id).await?;
+            tx.rollback().await.map_err(db_err)?;
+            Some(rate)
+        } else {
+            None
+        };
+        Ok(Self {
+            target_tax_included,
+            minor_units,
+            vat_rate_percent,
+        })
+    }
+
+    fn normalize(&self, amount: Decimal, row_tax_included: bool) -> Decimal {
+        match self.vat_rate_percent {
+            Some(rate) if row_tax_included != self.target_tax_included => {
+                convert_tax_basis(amount, self.target_tax_included, rate, self.minor_units)
+            }
+            _ => amount,
+        }
+    }
 }
 
 /// Pure deterministic Omnibus 30-day evaluation using the default display locale (`fr-FR`).
@@ -794,30 +937,36 @@ pub(crate) async fn compute_admin_omnibus_batch(
         ),
         timeline AS (
             SELECT s.product_id, 'base' AS kind, lower(p.valid_period) AS starts_at,
-                   upper(p.valid_period) AS ends_at, p.price AS amount
+                   upper(p.valid_period) AS ends_at, p.price AS amount, p.tax_included
             FROM scopes s JOIN product_prices p ON p.product_id = s.product_id
                 AND p.channel_id = s.channel_id AND p.currency_code = s.currency_code
-                AND p.tax_included = s.tax_included AND p.customer_group_id IS NULL
+                AND p.customer_group_id IS NULL
                 AND p.min_qty = 1 AND lower(p.valid_period) <= now()
             UNION ALL
-            SELECT s.product_id, 'promo', lower(p.valid_period), upper(p.valid_period), p.promotional_price
+            SELECT s.product_id, 'promo', lower(p.valid_period), upper(p.valid_period),
+                   p.promotional_price, p.tax_included
             FROM scopes s JOIN product_promotions p ON p.product_id = s.product_id
                 AND p.channel_id = s.channel_id AND p.currency_code = s.currency_code
-                AND p.tax_included = s.tax_included AND p.customer_group_id IS NULL
+                AND p.customer_group_id IS NULL
                 AND lower(p.valid_period) <= now()
             UNION ALL
-            SELECT s.product_id, 'history', p.recorded_at, NULL, p.effective_price
+            SELECT s.product_id, 'history', p.recorded_at, NULL, p.effective_price, p.tax_included
             FROM scopes s JOIN price_history p ON p.product_id = s.product_id
                 AND p.channel_id = s.channel_id AND p.currency_code = s.currency_code
-                AND p.tax_included = s.tax_included AND p.recorded_at <= now()
+                AND p.recorded_at <= now()
         )
         SELECT t.product_id AS "product_id!", t.kind AS "kind!", t.starts_at AS "starts_at!",
-               t.ends_at, t.amount AS "amount!: Decimal", s.currency_code AS "currency_code!",
+               t.ends_at, t.amount AS "amount!: Decimal", t.tax_included AS "row_tax_included!",
+               s.tax_included AS "target_tax_included!", s.channel_id AS "channel_id!",
+               s.currency_code AS "currency_code!",
                s.minor_units AS "minor_units!", s.timezone AS "timezone!", now() AS "eval_at!"
         FROM timeline t JOIN scopes s ON s.product_id = t.product_id
         "#,
         product_ids
-    ).fetch_all(&mut **tx).await.map_err(db_err)?;
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db_err)?;
 
     struct Timeline {
         currency: CurrencyCode,
@@ -829,7 +978,29 @@ pub(crate) async fn compute_admin_omnibus_batch(
         history: Vec<PriceHistoryPoint>,
     }
     let mut timelines = BTreeMap::new();
+    // `m18`: per-product VAT rate, resolved lazily only when an opposite-basis row exists.
+    let mut rates: BTreeMap<Uuid, Decimal> = BTreeMap::new();
     for row in rows {
+        let amount = if row.row_tax_included == row.target_tax_included {
+            row.amount
+        } else {
+            let rate = match rates.get(&row.product_id) {
+                Some(rate) => *rate,
+                None => {
+                    let rate =
+                        resolve_channel_default_vat_rate_tx(tx, row.product_id, row.channel_id)
+                            .await?;
+                    rates.insert(row.product_id, rate);
+                    rate
+                }
+            };
+            convert_tax_basis(
+                row.amount,
+                row.target_tax_included,
+                rate,
+                row.minor_units as u32,
+            )
+        };
         let timeline = match timelines.entry(row.product_id) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => entry.insert(Timeline {
@@ -845,14 +1016,14 @@ pub(crate) async fn compute_admin_omnibus_batch(
         let interval = PriceInterval {
             start: row.starts_at,
             end: row.ends_at,
-            amount: row.amount,
+            amount,
         };
         match row.kind.as_str() {
             "base" => timeline.base.push(interval),
             "promo" => timeline.promos.push(interval),
             _ => timeline.history.push(PriceHistoryPoint {
                 recorded_at: row.starts_at,
-                amount: row.amount,
+                amount,
             }),
         }
     }
@@ -978,32 +1149,46 @@ pub async fn compute_omnibus_reference_for_locale(
     .await
     .map_err(db_err)?;
 
+    // `m18`: convert opposite-basis rows into the channel's tax basis instead of dropping them.
+    let needs_conversion = price_rows
+        .iter()
+        .map(|r| r.tax_included)
+        .chain(promo_rows.iter().map(|r| r.tax_included))
+        .chain(history_rows.iter().map(|r| r.tax_included))
+        .any(|inc| inc != target_tax_included);
+    let basis = TaxBasisNormalizer::resolve(
+        pool,
+        product_id,
+        channel_id,
+        target_tax_included,
+        minor_units,
+        needs_conversion,
+    )
+    .await?;
+
     let base_intervals: Vec<PriceInterval> = price_rows
         .into_iter()
-        .filter(|r| r.tax_included == target_tax_included)
         .map(|r| PriceInterval {
             start: r.valid_from,
             end: r.valid_to,
-            amount: r.price,
+            amount: basis.normalize(r.price, r.tax_included),
         })
         .collect();
 
     let promo_intervals: Vec<PriceInterval> = promo_rows
         .into_iter()
-        .filter(|r| r.tax_included == target_tax_included)
         .map(|r| PriceInterval {
             start: r.valid_from,
             end: r.valid_to,
-            amount: r.promotional_price,
+            amount: basis.normalize(r.promotional_price, r.tax_included),
         })
         .collect();
 
     let history_points: Vec<PriceHistoryPoint> = history_rows
         .into_iter()
-        .filter(|r| r.tax_included == target_tax_included)
         .map(|r| PriceHistoryPoint {
             recorded_at: r.recorded_at,
-            amount: r.effective_price,
+            amount: basis.normalize(r.effective_price, r.tax_included),
         })
         .collect();
 
@@ -2264,6 +2449,31 @@ mod tests {
                 .unwrap();
         assert!(!res.show_discount_badge);
         assert_eq!(res.reference_price.unwrap().amount, Decimal::new(8500, 2));
+    }
+
+    #[test]
+    fn m18_convert_tax_basis_rounds_once_midpoint_away_from_zero() {
+        let d = |v: &str| Decimal::from_str_exact(v).unwrap();
+        // TTC -> HT and HT -> TTC at 20%.
+        assert_eq!(convert_tax_basis(d("89.90"), false, d("20"), 2), d("74.92"));
+        assert_eq!(convert_tax_basis(d("50.00"), true, d("20"), 2), d("60.00"));
+        assert_eq!(convert_tax_basis(d("70.00"), false, d("20"), 2), d("58.33"));
+        // 10.0125 HT x 1.20 = 12.015 -> 12.02 (midpoint away from zero, never truncated).
+        assert_eq!(
+            convert_tax_basis(d("10.0125"), true, d("20"), 2),
+            d("12.02")
+        );
+        // Reduced 5.5% rate and the Art. 293 B franchise (0%) keep the amount.
+        assert_eq!(
+            convert_tax_basis(d("15.00"), false, d("5.5"), 2),
+            d("14.22")
+        );
+        assert_eq!(
+            convert_tax_basis(d("15.00"), true, Decimal::ZERO, 2),
+            d("15.00")
+        );
+        // Zero-decimal currency.
+        assert_eq!(convert_tax_basis(d("1000"), false, d("10"), 0), d("909"));
     }
 
     #[test]

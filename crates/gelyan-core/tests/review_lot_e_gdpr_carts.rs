@@ -113,12 +113,15 @@ async fn place_order_leaves_no_personal_data_on_the_converted_cart(pool: PgPool)
     let app_pool = connect_as_gelyan_app(&pool).await;
     let provider = BankTransferProvider::demo();
 
-    let (token, cart_id) = new_cart(
-        &app_pool,
-        report.demo_product_id,
-        json!({"engraving": "Pour Camille Laurent"}),
-    )
-    .await;
+    let (token, cart_id) = new_cart(&app_pool, report.demo_product_id, json!({})).await;
+    // P0 rejects non-empty `custom_options` at the API (`m6`); a personalised (P1-style) line is
+    // injected directly so the conversion purge of line-level PII stays covered.
+    sqlx::query("UPDATE cart_items SET custom_options = $2 WHERE cart_id = $1")
+        .bind(cart_id)
+        .bind(json!({"engraving": "Pour Camille Laurent"}))
+        .execute(&pool)
+        .await
+        .expect("inject personalised line options");
     // The destination step writes a partial shipping address on the cart before checkout.
     update_cart_destination(&app_pool, Some(token.as_str()), None, "FR", Some("75009"))
         .await

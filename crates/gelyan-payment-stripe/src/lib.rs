@@ -831,6 +831,12 @@ impl PaymentProvider for StripePaymentProvider {
         self.config.enabled
     }
 
+    /// Stripe Checkout Sessions are hosted and expirable: a failed / abandoned session can be
+    /// replaced through the serialized retry protocol (`§6.3`).
+    fn supports_hosted_session_retry(&self) -> bool {
+        true
+    }
+
     async fn is_enabled_for_scope(
         &self,
         channel_id: Uuid,

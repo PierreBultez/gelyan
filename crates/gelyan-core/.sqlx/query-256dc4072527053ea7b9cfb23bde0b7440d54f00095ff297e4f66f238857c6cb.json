@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            p.tax_class_id,\n            ch.default_country,\n            le.is_vat_exempt,\n            le.vat_exemption_mention,\n            c.is_eu_vat_territory\n        FROM products p\n        CROSS JOIN channels ch\n        JOIN legal_entities le ON le.id = ch.legal_entity_id\n        JOIN countries c ON c.code = ch.default_country\n        WHERE p.id = $1 AND ch.id = $2\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tax_class_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "tax_class_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "default_country",
+        "type_info": "Bpchar",
+        "origin": {
+          "Table": {
+            "table": "channels",
+            "name": "default_country"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "is_vat_exempt",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "legal_entities",
+            "name": "is_vat_exempt"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "vat_exemption_mention",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_entities",
+            "name": "vat_exemption_mention"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "is_eu_vat_territory",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "countries",
+            "name": "is_eu_vat_territory"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "256dc4072527053ea7b9cfb23bde0b7440d54f00095ff297e4f66f238857c6cb"
+}

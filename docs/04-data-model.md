@@ -559,7 +559,7 @@ CREATE TABLE products (
     status                      TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'active', 'archived')),
     visibility                  TEXT NOT NULL DEFAULT 'catalog_search'
                                 CHECK (visibility IN ('catalog_search', 'catalog', 'search', 'not_visible')),
-    weight_grams                INT NULL CHECK (weight_grams >= 0),
+    weight_grams                INT NULL CHECK (weight_grams >= 0), -- Rust (P0 review Lot H, `m17`): required and > 0 when status = 'active' and product_type NOT IN ('virtual', 'downloadable'); a legacy weightless physical line fails shipping quotes with 409 product_weight_missing
     unit_measure                TEXT NULL,                      -- Optional French/EU unit price measure ('kg', 'g', 'l', 'ml', 'm', 'piece')
     unit_quantity               NUMERIC(12, 4) NULL CHECK (unit_quantity IS NULL OR unit_quantity > 0),
     is_withdrawal_excluded      BOOLEAN NOT NULL DEFAULT FALSE, -- Art. L221-28 Code de la consommation (custom, hygiene, perishable...)
@@ -892,7 +892,7 @@ CREATE TABLE cart_items (
     cart_id             UUID NOT NULL REFERENCES carts(id) ON DELETE CASCADE,
     product_id          UUID NOT NULL REFERENCES products(id) ON DELETE CASCADE,
     qty                 NUMERIC(16, 4) NOT NULL CHECK (qty > 0),
-    custom_options      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    custom_options      JSONB NOT NULL DEFAULT '{}'::jsonb, -- P0 API accepts only '{}' (P0 review Lot H, `m6`); merged line qty capped at 10000
     custom_options_hash BYTEA NOT NULL,         -- Auto-computed SHA-256 of canonical JSONB via trigger below
     unit_price_excl_tax NUMERIC(19, 4) NOT NULL DEFAULT 0,
     unit_price_incl_tax NUMERIC(19, 4) NOT NULL DEFAULT 0,

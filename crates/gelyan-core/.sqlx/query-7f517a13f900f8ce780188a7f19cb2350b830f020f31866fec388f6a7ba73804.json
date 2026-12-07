@@ -1,0 +1,125 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH scopes AS MATERIALIZED (\n            SELECT * FROM admin_catalog_public_price WHERE product_id = ANY($1)\n        ),\n        timeline AS (\n            SELECT s.product_id, 'base' AS kind, lower(p.valid_period) AS starts_at,\n                   upper(p.valid_period) AS ends_at, p.price AS amount, p.tax_included\n            FROM scopes s JOIN product_prices p ON p.product_id = s.product_id\n                AND p.channel_id = s.channel_id AND p.currency_code = s.currency_code\n                AND p.customer_group_id IS NULL\n                AND p.min_qty = 1 AND lower(p.valid_period) <= now()\n            UNION ALL\n            SELECT s.product_id, 'promo', lower(p.valid_period), upper(p.valid_period),\n                   p.promotional_price, p.tax_included\n            FROM scopes s JOIN product_promotions p ON p.product_id = s.product_id\n                AND p.channel_id = s.channel_id AND p.currency_code = s.currency_code\n                AND p.customer_group_id IS NULL\n                AND lower(p.valid_period) <= now()\n            UNION ALL\n            SELECT s.product_id, 'history', p.recorded_at, NULL, p.effective_price, p.tax_included\n            FROM scopes s JOIN price_history p ON p.product_id = s.product_id\n                AND p.channel_id = s.channel_id AND p.currency_code = s.currency_code\n                AND p.recorded_at <= now()\n        )\n        SELECT t.product_id AS \"product_id!\", t.kind AS \"kind!\", t.starts_at AS \"starts_at!\",\n               t.ends_at, t.amount AS \"amount!: Decimal\", t.tax_included AS \"row_tax_included!\",\n               s.tax_included AS \"target_tax_included!\", s.channel_id AS \"channel_id!\",\n               s.currency_code AS \"currency_code!\",\n               s.minor_units AS \"minor_units!\", s.timezone AS \"timezone!\", now() AS \"eval_at!\"\n        FROM timeline t JOIN scopes s ON s.product_id = t.product_id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "product_id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "starts_at!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "ends_at",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "amount!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "row_tax_included!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "target_tax_included!",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "admin_catalog_public_price",
+            "name": "tax_included"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "channel_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "admin_catalog_public_price",
+            "name": "channel_id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "currency_code!",
+        "type_info": "Bpchar",
+        "origin": {
+          "Table": {
+            "table": "admin_catalog_public_price",
+            "name": "currency_code"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "minor_units!",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "admin_catalog_public_price",
+            "name": "minor_units"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "timezone!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "admin_catalog_public_price",
+            "name": "timezone"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "eval_at!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      true,
+      true,
+      true,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "7f517a13f900f8ce780188a7f19cb2350b830f020f31866fec388f6a7ba73804"
+}

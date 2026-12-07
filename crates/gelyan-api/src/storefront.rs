@@ -371,7 +371,7 @@ pub async fn patch_cart_shipping(
     responses(
         (status = 200, description = "Updated recalculated guest cart", body = CartResponseDto),
         (status = 404, description = "Product not found", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 422, description = "Validation error", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Validation error (non-empty `custom_options` are not supported yet; the cumulative line quantity is capped at 10000)", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
 pub async fn post_cart_item(
@@ -615,7 +615,7 @@ pub async fn post_place_order(
         (status = 403, description = "Invalid tracking token", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Order not found", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "Payment attempt already in progress, order already paid, expired, or reservation window exhausted", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 422, description = "Validation error", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Validation error, or `payment_provider_not_retryable` for an offline provider without a hosted payment session (e.g. bank transfer)", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
 pub async fn post_order_payment_attempt(

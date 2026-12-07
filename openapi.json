@@ -5068,7 +5068,7 @@
             }
           },
           "422": {
-            "description": "Validation error",
+            "description": "Validation error (non-empty `custom_options` are not supported yet; the cumulative line quantity is capped at 10000)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5408,7 +5408,7 @@
             }
           },
           "422": {
-            "description": "Validation error",
+            "description": "Validation error, or `payment_provider_not_retryable` for an offline provider without a hosted payment session (e.g. bank transfer)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5614,7 +5614,7 @@
               "object",
               "null"
             ],
-            "description": "Optional custom options JSON object (deduplicated via SHA-256 `custom_options_hash`)."
+            "description": "Optional custom options JSON object. P0 only accepts `{}` (or `null`); product options\narrive with a declarative schema in P1."
           },
           "product_id": {
             "type": "string",

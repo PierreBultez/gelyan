@@ -701,7 +701,8 @@ pub struct AddCartItemRequestDto {
     /// Whole positive integer quantity represented as a decimal string (e.g. `"1"`).
     #[schema(example = "1")]
     pub qty: String,
-    /// Optional custom options JSON object (deduplicated via SHA-256 `custom_options_hash`).
+    /// Optional custom options JSON object. P0 only accepts `{}` (or `null`); product options
+    /// arrive with a declarative schema in P1.
     #[serde(default)]
     #[schema(value_type = Option<Object>)]
     pub custom_options: Option<serde_json::Value>,

@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use gelyan_ext::MediaStorage;
@@ -255,6 +256,51 @@ pub fn process_uploaded_image(
     })
 }
 
+/// Bounds concurrent image decodes (`m20`): a single `8192 × 8192` upload decodes to ~268 MB of
+/// RGBA pixels, so unbounded parallel uploads could exhaust memory and saturate the blocking pool.
+/// Same pattern as `auth::argon2_permits`, with an owned permit so it lives inside the blocking task.
+fn image_decode_permits() -> &'static Arc<tokio::sync::Semaphore> {
+    static PERMITS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+    PERMITS.get_or_init(|| {
+        let cpus = std::thread::available_parallelism().map_or(2, std::num::NonZeroUsize::get);
+        Arc::new(tokio::sync::Semaphore::new(cpus.clamp(2, 4)))
+    })
+}
+
+/// Run [`process_uploaded_image`] on the blocking thread pool (never on an async runtime worker),
+/// bounded by [`image_decode_permits`].
+pub async fn process_uploaded_image_off_runtime(
+    raw_bytes: Vec<u8>,
+    max_edge: u32,
+    quality: u8,
+) -> Result<EncodedMediaImage, GelyanError> {
+    process_uploaded_image_with_permits(image_decode_permits(), raw_bytes, max_edge, quality).await
+}
+
+async fn process_uploaded_image_with_permits(
+    permits: &Arc<tokio::sync::Semaphore>,
+    raw_bytes: Vec<u8>,
+    max_edge: u32,
+    quality: u8,
+) -> Result<EncodedMediaImage, GelyanError> {
+    let permit = Arc::clone(permits)
+        .acquire_owned()
+        .await
+        .map_err(|_| GelyanError::Internal {
+            message: "image decoding semaphore closed".to_owned(),
+        })?;
+    tokio::task::spawn_blocking(move || {
+        // Held for the whole decode / resize / encode and released on every exit path
+        // (success, decode error or panic) when the closure's captures are dropped.
+        let _permit = permit;
+        process_uploaded_image(&raw_bytes, max_edge, quality)
+    })
+    .await
+    .map_err(|err| GelyanError::Internal {
+        message: format!("image processing task failed: {err}"),
+    })?
+}
+
 fn invalid_image_err(detail: &str) -> GelyanError {
     let mut fields = BTreeMap::new();
     fields.insert("file".to_owned(), vec![detail.to_owned()]);
@@ -312,14 +358,13 @@ pub async fn upload_product_media(
         });
     }
 
-    // Encode lossy WebP on the blocking pool (outside any SQL transaction).
-    let encoded = tokio::task::spawn_blocking(move || {
-        process_uploaded_image(&raw_bytes, DEFAULT_MAX_OUTPUT_EDGE, DEFAULT_WEBP_QUALITY)
-    })
-    .await
-    .map_err(|err| GelyanError::Internal {
-        message: format!("image processing task failed: {err}"),
-    })??;
+    // Encode lossy WebP on the bounded blocking pool (outside any SQL transaction, `m20`).
+    let encoded = process_uploaded_image_off_runtime(
+        raw_bytes,
+        DEFAULT_MAX_OUTPUT_EDGE,
+        DEFAULT_WEBP_QUALITY,
+    )
+    .await?;
 
     let media_id = Uuid::now_v7();
     let storage_key = format!("products/{product_id}/{media_id}.{}", encoded.extension);
@@ -683,6 +728,43 @@ mod tests {
         let raw = synthetic_jpeg_with_orientation_6(40, 20);
         let encoded = process_uploaded_image(&raw, 2_000, 80).unwrap();
         assert_eq!((encoded.width, encoded.height), (20, 40));
+    }
+
+    #[tokio::test]
+    async fn m20_decoding_waits_for_a_permit_and_releases_it_even_on_corrupt_input() {
+        let permits = Arc::new(tokio::sync::Semaphore::new(1));
+
+        // While the only permit is held elsewhere, decoding must not start.
+        let held = Arc::clone(&permits).acquire_owned().await.unwrap();
+        let pending = tokio::spawn({
+            let permits = Arc::clone(&permits);
+            async move {
+                process_uploaded_image_with_permits(&permits, synthetic_png(64, 32), 32, 80).await
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!pending.is_finished(), "decode must wait for a permit");
+        drop(held);
+        let encoded = pending
+            .await
+            .unwrap()
+            .expect("decodes once a permit is free");
+        assert_eq!((encoded.width, encoded.height), (32, 16));
+        assert_eq!(permits.available_permits(), 1);
+
+        // A corrupt payload fails inside `spawn_blocking` and still gives the permit back.
+        let corrupt = b"\x89PNG\r\n\x1a\nnot really a png".to_vec();
+        let err = process_uploaded_image_with_permits(&permits, corrupt, 32, 80)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, GelyanError::Validation { .. }));
+        assert_eq!(permits.available_permits(), 1);
+    }
+
+    #[test]
+    fn image_decode_permits_are_bounded() {
+        let available = image_decode_permits().available_permits();
+        assert!((2..=4).contains(&available), "got {available}");
     }
 
     #[test]
