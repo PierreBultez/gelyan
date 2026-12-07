@@ -106,19 +106,7 @@ pub fn resolve_vat_territory(
     }
 
     // 3. Postal-code-identified VAT-excluded zones inside EU Member States.
-    let is_excluded_postal_zone = match country.as_str() {
-        "ES" => {
-            normalized_postcode.starts_with("35")
-                || normalized_postcode.starts_with("38")
-                || normalized_postcode.starts_with("51")
-                || normalized_postcode.starts_with("52")
-        }
-        "IT" => normalized_postcode == "23041" || normalized_postcode == "22060",
-        "DE" => normalized_postcode == "27498" || normalized_postcode == "78266",
-        "GR" => normalized_postcode == "63086",
-        _ => false,
-    };
-    if is_excluded_postal_zone {
+    if is_excluded_postal_zone(&country, &normalized_postcode) {
         return VatTerritory::OutsideEuVat;
     }
 
@@ -129,6 +117,28 @@ pub fn resolve_vat_territory(
         }
     } else {
         VatTerritory::OutsideEuVat
+    }
+}
+
+/// Postal-code-identified territories that sit outside the EU VAT territory although the shopper
+/// selected the Member State itself (`docs/specs/vat-and-rounding.md §5.1`, step 4).
+///
+/// `normalized_postcode` is uppercase without spaces or hyphens. Review Lot C:
+/// - `M4`: `FR` + `97xxx` / `98xxx` (DOM `971`–`974`/`976`, COM `975`/`977`/`978`, TAAF `984`,
+///   `986`–`988`) is exported like `GP`/`MQ`/`GF`/`RE`/`YT`; Monaco's `980xx` stays domestic French VAT.
+/// - `m13`: Campione d'Italia is `22061` (not `22060`, a different municipality of Como), and
+///   Åland typed as `FI` + `22xxx` (or `AX-22xxx`) is outside the EU VAT territory like `AX`.
+#[must_use]
+pub fn is_excluded_postal_zone(country: &str, normalized_postcode: &str) -> bool {
+    let pc = normalized_postcode;
+    match country {
+        "FR" => (pc.starts_with("97") || pc.starts_with("98")) && !pc.starts_with("980"),
+        "ES" => ["35", "38", "51", "52"].iter().any(|p| pc.starts_with(p)),
+        "IT" => pc == "23041" || pc == "22061",
+        "DE" => pc == "27498" || pc == "78266",
+        "GR" => pc == "63086",
+        "FI" => pc.starts_with("22") || pc.starts_with("AX"),
+        _ => false,
     }
 }
 
@@ -549,6 +559,9 @@ struct GroupKey {
     category: VatCategoryCode,
     /// Negated rate so BTreeMap iterates `(vat_category_code ASC, rate DESC)` per §2.6 / §2.7 / §2.9.
     neg_rate: Decimal,
+    /// Review Lot C `m16`: EN 16931 BG-23 needs one breakdown per exemption reason (BT-121), so two
+    /// `E` lines with different VATEX codes never merge. `None` sorts first.
+    exemption_reason_code: Option<String>,
 }
 
 struct GroupMember {
@@ -640,6 +653,7 @@ pub fn calculate_cart_totals(
         let key = GroupKey {
             category: line.tax.vat_category_code,
             neg_rate: -line.tax.rate,
+            exemption_reason_code: line.tax.exemption_reason_code.clone(),
         };
         groups
             .entry(key)
@@ -661,6 +675,7 @@ pub fn calculate_cart_totals(
         let key = GroupKey {
             category: ship.tax.vat_category_code,
             neg_rate: -ship.tax.rate,
+            exemption_reason_code: ship.tax.exemption_reason_code.clone(),
         };
         groups
             .entry(key)
@@ -1302,81 +1317,32 @@ pub async fn compute_oss_totals_tx(
 
     let row = sqlx::query!(
         r#"
-        WITH candidate_orders AS (
+        WITH qualifying AS (
+            -- Review Lot C: `M5` counts paid orders put on hold; `S1` reads the destination VAT
+            -- country persisted at checkout instead of re-deriving territories in SQL.
             SELECT
                 o.created_at,
-                o.currency_code,
-                o.base_currency_code,
-                o.currency_rate,
-                o.subtotal_excl_tax + o.shipping_excl_tax AS order_net,
-                UPPER(BTRIM(COALESCE(
-                    o.shipping_address_snapshot->>'country_code',
-                    o.billing_address_snapshot->>'country_code',
-                    ''
-                ))) AS raw_cc,
-                UPPER(REGEXP_REPLACE(
-                    COALESCE(
-                        o.shipping_address_snapshot->>'postcode',
-                        o.billing_address_snapshot->>'postcode',
-                        ''
-                    ),
-                    '[\s-]+',
-                    '',
-                    'g'
-                )) AS norm_pc,
-                COALESCE(c.is_eu_vat_territory, FALSE) AS country_is_eu_vat
+                CASE
+                    WHEN UPPER(BTRIM(o.currency_code)) = 'EUR'
+                        THEN ROUND(o.subtotal_excl_tax + o.shipping_excl_tax, 2)
+                    WHEN UPPER(BTRIM(o.base_currency_code)) = 'EUR' AND o.currency_rate > 0
+                        THEN ROUND((o.subtotal_excl_tax + o.shipping_excl_tax) / o.currency_rate, 2)
+                    ELSE NULL
+                END AS net_eur
             FROM orders o
-            LEFT JOIN countries c
-              ON c.code = UPPER(BTRIM(COALESCE(
-                    o.shipping_address_snapshot->>'country_code',
-                    o.billing_address_snapshot->>'country_code',
-                    ''
-                 )))
             WHERE o.legal_entity_id = $1
-              AND o.order_status IN ('confirmed', 'completed')
+              AND o.order_status IN ('confirmed', 'on_hold', 'completed')
               AND o.payment_status IN ('paid', 'partially_refunded')
               AND o.created_at >= $2
               AND o.created_at < $3
+              AND o.vat_destination_country IS NOT NULL
+              AND o.vat_destination_country <> $5
               AND NOT EXISTS (
                   SELECT 1
                   FROM jsonb_array_elements(o.tax_breakdown_snapshot) AS tb
                   WHERE tb->>'vat_category_code' = 'K'
                      OR tb->>'exemption_reason_code' = 'VATEX-FR-FRANCHISE'
               )
-        ),
-        classified AS (
-            SELECT
-                created_at,
-                currency_code,
-                base_currency_code,
-                currency_rate,
-                order_net,
-                CASE
-                    WHEN raw_cc = 'MC' THEN 'FR'
-                    WHEN raw_cc = 'XI' OR (raw_cc = 'GB' AND norm_pc LIKE 'BT%') THEN 'XI'
-                    WHEN (raw_cc = 'ES' AND (norm_pc LIKE '35%' OR norm_pc LIKE '38%' OR norm_pc LIKE '51%' OR norm_pc LIKE '52%'))
-                      OR (raw_cc = 'IT' AND norm_pc IN ('23041', '22060'))
-                      OR (raw_cc = 'DE' AND norm_pc IN ('27498', '78266'))
-                      OR (raw_cc = 'GR' AND norm_pc = '63086')
-                    THEN NULL
-                    WHEN country_is_eu_vat THEN raw_cc
-                    ELSE NULL
-                END AS effective_dest
-            FROM candidate_orders
-        ),
-        qualifying AS (
-            SELECT
-                created_at,
-                CASE
-                    WHEN UPPER(BTRIM(currency_code)) = 'EUR'
-                        THEN ROUND(order_net, 2)
-                    WHEN UPPER(BTRIM(base_currency_code)) = 'EUR' AND currency_rate > 0
-                        THEN ROUND(order_net / currency_rate, 2)
-                    ELSE NULL
-                END AS net_eur
-            FROM classified
-            WHERE effective_dest IS NOT NULL
-              AND effective_dest <> $5
         )
         SELECT
             COALESCE(SUM(net_eur) FILTER (WHERE created_at < $4), 0::numeric) AS "prev_total_eur!",
@@ -2487,6 +2453,116 @@ mod tests {
                 effective_country: "DE".to_owned()
             }
         );
+    }
+
+    #[test]
+    fn review_lot_c_dom_typed_as_france_campione_and_aland_are_outside_eu_vat() {
+        // M4: a DOM/COM customer who picks "France" and types a 97xxx/98xxx postcode is exported.
+        for postcode in [
+            "97110", "97200", "97300", "97400", "97600", "97500", "97133", "97150", "98714",
+            "98800", "986 00",
+        ] {
+            assert_eq!(
+                resolve_vat_territory("FR", postcode, true, true),
+                VatTerritory::OutsideEuVat,
+                "FR {postcode}"
+            );
+        }
+        // Monaco addressed through France and metropolitan / Corsican postcodes stay domestic.
+        for postcode in ["98000", "75002", "20000", "69002"] {
+            assert_eq!(
+                resolve_vat_territory("FR", postcode, true, true),
+                VatTerritory::EuVatTerritory {
+                    effective_country: "FR".to_owned()
+                },
+                "FR {postcode}"
+            );
+        }
+        // m13: Campione d'Italia is 22061; 22060 is another municipality of Como (inside EU VAT).
+        assert_eq!(
+            resolve_vat_territory("IT", "22061", true, true),
+            VatTerritory::OutsideEuVat
+        );
+        assert_eq!(
+            resolve_vat_territory("IT", "22060", true, true),
+            VatTerritory::EuVatTerritory {
+                effective_country: "IT".to_owned()
+            }
+        );
+        // m13: Åland typed as Finland (22xxx, with or without the AX- prefix).
+        for postcode in ["22100", "AX-22100", "ax 22410"] {
+            assert_eq!(
+                resolve_vat_territory("FI", postcode, true, true),
+                VatTerritory::OutsideEuVat,
+                "FI {postcode}"
+            );
+        }
+        assert_eq!(
+            resolve_vat_territory("FI", "00100", true, true),
+            VatTerritory::EuVatTerritory {
+                effective_country: "FI".to_owned()
+            }
+        );
+        assert!(is_excluded_postal_zone("DE", "27498"));
+        assert!(!is_excluded_postal_zone("DE", "10115"));
+    }
+
+    #[test]
+    fn review_lot_c_exempt_lines_with_different_vatex_codes_get_separate_breakdowns() {
+        let exempt = |reason: &str, mention: &str| ResolvedTaxRate {
+            vat_category_code: VatCategoryCode::E,
+            rate: Decimal::ZERO,
+            name: format!("Exonéré {reason}"),
+            exemption_reason_code: Some(reason.to_owned()),
+            exemption_mention: Some(mention.to_owned()),
+        };
+        let line = |price: &str, tax: ResolvedTaxRate| CalculationLineInput {
+            item_id: Uuid::now_v7(),
+            qty: dec("1"),
+            unit_price: dec(price),
+            price_tax_included: true,
+            origin_tax_rate: Decimal::ZERO,
+            tax,
+        };
+        let out = calculate_cart_totals(&CartCalculationInput {
+            currency: CurrencyCode::EUR,
+            minor_units: 2,
+            channel_tax_included: true,
+            seller: fr_seller(EuCrossBorderPricingPolicy::FixedGross),
+            lines: vec![
+                line(
+                    "30.00",
+                    exempt("VATEX-EU-132-1I", "Exonération art. 261-4-4° CGI"),
+                ),
+                line(
+                    "20.00",
+                    exempt("VATEX-EU-132-1F", "Exonération art. 261 C CGI"),
+                ),
+                line(
+                    "10.00",
+                    exempt("VATEX-EU-132-1I", "Exonération art. 261-4-4° CGI"),
+                ),
+            ],
+            shipping: None,
+            cart_discount_amount: Decimal::ZERO,
+        })
+        .unwrap();
+
+        let reasons: Vec<_> = out
+            .tax_breakdown
+            .iter()
+            .map(|b| (b.exemption_reason_code.clone(), b.taxable_amount.clone()))
+            .collect();
+        assert_eq!(
+            reasons,
+            vec![
+                (Some("VATEX-EU-132-1F".to_owned()), "20.00".to_owned()),
+                (Some("VATEX-EU-132-1I".to_owned()), "40.00".to_owned()),
+            ],
+            "one EN 16931 BG-23 entry per exemption reason, sorted by reason"
+        );
+        assert_eq!(out.grand_total, dec("60.00"));
+        assert_eq!(out.tax_amount, Decimal::ZERO);
     }
 
     #[test]

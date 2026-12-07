@@ -91,7 +91,7 @@ Normative properties:
 
 Under **EN 16931-1** (Business Rules `BR-S-08`, `BR-S-09`, `BR-CO-14`, `BR-CO-15`, `BR-CO-17`):
 - VAT MUST NOT be calculated by summing independently rounded per-line VAT amounts (which causes systematic multi-cent drift across quantities and baskets).
-- Instead, all taxable entries (product lines **and** shipping) MUST be **grouped by `(vat_category_code, tax_rate)`**, VAT MUST be calculated **once per rate group on the group total**, and per-line amounts MUST be allocated deterministically so that line sums match group and document headers **to the exact minor unit**.
+- Instead, all taxable entries (product lines **and** shipping) MUST be **grouped by `(vat_category_code, tax_rate, exemption_reason_code)`** (EN 16931 BG-23: one VAT breakdown per category, rate and exemption reason BT-121 — two `E` lines with different VATEX codes never merge), VAT MUST be calculated **once per rate group on the group total**, and per-line amounts MUST be allocated deterministically so that line sums match group and document headers **to the exact minor unit**.
 
 ### 2.2. EN 16931 VAT Category Codes Used by Gelyan
 
@@ -150,7 +150,7 @@ ALTER TABLE tax_classes
 - **Art. 293 B reason code**: the seller-level franchise uses `exemption_reason_code = 'VATEX-FR-FRANCHISE'` (French-specific entry of the CEF VATEX code list for *franchise en base*). `VATEX-EU-O` is FORBIDDEN with category `E`. **P1.2 gate**: before Factur-X ships, every `(vat_category_code, exemption_reason_code)` pair emitted by Gelyan MUST be validated against the current CEF VATEX code list and the EN 16931 / Factur-X Schematron validator (`sources.md`); if `VATEX-FR-FRANCHISE` is not accepted by the validator version in use, the P1.2 spec (`invoicing-and-credit-memos.md`) MUST record the accepted alternative before implementation.
    - Missing rule for a configured active country MUST fail closed with `GelyanError::Internal` / `500` (logging detailed diagnostics server-side while returning a generic RFC 9457 `detail` to clients; never silently defaulting to `0%`).
 6. **Shipping VAT Rate**:
-   - Shipping uses its configured `shipping_tax_class_id` (defaulting to `product_standard` in P0), resolved through steps 1–5 above, so shipping is automatically `0%` under Art. 293 B (`E`), DOM/export (`G`), or intra-EU B2B (`K`), and enters its matching `(vat_category_code, tax_rate)` group alongside product lines.
+   - Shipping uses its configured `shipping_tax_class_id` (defaulting to `product_standard` in P0), resolved through steps 1–5 above, so shipping is automatically `0%` under Art. 293 B (`E`), DOM/export (`G`), or intra-EU B2B (`K`), and enters its matching `(vat_category_code, tax_rate, exemption_reason_code)` group alongside product lines.
    - *(Note: optional proportional shipping-rate splitting across mixed-rate baskets is deferred to P2 because `invoices` models a single `shipping_excl_tax` + `shipping_tax_amount` line in v1.0; merchants shipping mixed 20% + 5.5% goods under standard French practice tax shipping at the standard 20% rate).*
 
 ### 2.4. Deterministic Largest-Remainder Allocation Algorithm (`allocate_largest_remainder`)
@@ -203,7 +203,7 @@ Within a single cart/order calculation:
 2. **Discounts**: Allocate cart-level HT discounts (Section 7.1) to obtain `row_discount_amount` $D_i^{\text{HT}}$ per line, and line net total (EN 16931 BT-131):
    - $N_i = N_{i,\text{raw}} - D_i^{\text{HT}}$.
    - Shipping net total: $N_{\text{ship}} = \text{round\_currency}(p_{\text{ship}}^{\text{HT}} - D_{\text{ship}}^{\text{HT}}, d)$.
-3. **Rate Grouping**: Group all product lines + shipping (if $N_{\text{ship}} > 0$) by `(vat_category_code, tax_rate)` sorted deterministically by `(vat_category_code ASC, tax_rate DESC)`.
+3. **Rate Grouping**: Group all product lines + shipping (if $N_{\text{ship}} > 0$) by `(vat_category_code, tax_rate, exemption_reason_code)` sorted deterministically by `(vat_category_code ASC, tax_rate DESC, exemption_reason_code ASC NULLS FIRST)`.
 4. **Group Totals**: For each rate group $g$ with ratio $r_g = \text{tax\_rate}_g / 100$:
    - Taxable base (`BT-116`): $B_g = \sum_{e \in g} N_e$.
    - Group VAT (`BT-117`): $V_g = \text{round\_currency}(B_g \times r_g, d)$.
@@ -227,7 +227,7 @@ Within a single cart/order calculation:
 3. **Discounts**: Allocate cart-level TTC discounts (Section 7.1) to obtain `row_discount_amount` $D_i^{\text{TTC}}$ per line, and line gross total:
    - $G_i = G_{i,\text{raw}} - D_i^{\text{TTC}}$.
    - Shipping gross total: $G_{\text{ship}} = \text{round\_currency}(p_{\text{ship}}^{\text{TTC}} - D_{\text{ship}}^{\text{TTC}}, d)$.
-4. **Rate Grouping**: Group all product lines + shipping (if $G_{\text{ship}} > 0$) by `(vat_category_code, tax_rate)` sorted deterministically by `(vat_category_code ASC, tax_rate DESC)`.
+4. **Rate Grouping**: Group all product lines + shipping (if $G_{\text{ship}} > 0$) by `(vat_category_code, tax_rate, exemption_reason_code)` sorted deterministically by `(vat_category_code ASC, tax_rate DESC, exemption_reason_code ASC NULLS FIRST)`.
 5. **Group Totals (Consumer TTC Preservation)**: For each rate group $g$ with ratio $r_g = \text{tax\_rate}_g / 100$:
    - Group target gross total: $T_g = \sum_{e \in g} G_e$.
    - Group taxable base (`BT-116`):
@@ -258,7 +258,7 @@ To prevent any double-subtraction of discounts and satisfy the PostgreSQL deferr
 
 ### 2.9. Normative `tax_breakdown_snapshot` JSON Schema
 
-Persisted on `orders.tax_breakdown_snapshot`, `invoices.tax_breakdown_snapshot`, and `credit_memos.tax_breakdown_snapshot` as a deterministic JSON array sorted by `(vat_category_code ASC, rate DESC)`:
+Persisted on `orders.tax_breakdown_snapshot`, `invoices.tax_breakdown_snapshot`, and `credit_memos.tax_breakdown_snapshot` as a deterministic JSON array sorted by `(vat_category_code ASC, rate DESC, exemption_reason_code ASC NULLS FIRST)` — one entry per exemption reason (review Lot C, `m16`):
 
 ```json
 [
@@ -365,16 +365,17 @@ Gelyan explicitly separates political EU membership (`countries.eu_member`) from
 | **Principality of Monaco** | **`MC`** *(Art. 7(2) EU VAT Directive; Franco-Monegasque Tax Convention)* | **`FALSE`** | **`TRUE` (assimilated to `FR`)** | **Domestic French VAT** (`S`, same rates as `FR`); **excluded** from `FR` €10,000 intra-EU OSS counter! MUST NOT be treated as export. |
 | Other EU Member States (VAT territory) | `AT`, `BE`, `BG`, `CY`, `CZ`, `DE`, `DK`, `EE`, `ES`, `FI`, `GR`, `HR`, `HU`, `IE`, `IT`, `LT`, `LU`, `LV`, `MT`, `NL`, `PL`, `PT`, `RO`, `SE`, `SI`, `SK` *(excl. special postal zones below)* | `TRUE` | `TRUE` | Intra-EU B2C (FR VAT below €10k OSS, destination VAT above €10k OSS) or Intra-EU B2B `0%` (`K`) |
 | **Northern Ireland (Physical Goods)** | **`XI`** or **`GB` with postcode prefix `BT`** *(Windsor Framework / NI Protocol)* | `FALSE` | **`TRUE` (goods only)** | Treated as intra-EU territory for **physical goods** (counts toward EU OSS; intra-EU B2B `K` with `XI` VAT ID). Non-`BT` `GB` postcodes remain `FALSE` (export `G`). |
-| **French Overseas Departments (DOM)** | **`GP` (Guadeloupe), `MQ` (Martinique), `GF` (French Guiana), `RE` (Réunion), `YT` (Mayotte)** | `TRUE` | **`FALSE`** | **Export `0%` (`G`)** from Metropolitan France (Art. 294 CGI); **excluded** from EU OSS €10,000 counter |
+| **French Overseas Departments (DOM)** | **`GP` (Guadeloupe), `MQ` (Martinique), `GF` (French Guiana), `RE` (Réunion), `YT` (Mayotte)** — and **`FR` with a `97xxx` / `98xxx` postcode** (DOM `971`–`974`/`976`, COM `975`/`977`/`978`, TAAF `984`, `986`–`988`), except Monaco's `980xx` | `TRUE` | **`FALSE`** | **Export `0%` (`G`)** from Metropolitan France (Art. 294 CGI); **excluded** from EU OSS €10,000 counter |
 | **French Overseas Collectivities (COM) & Special EU Territories** | **`MF` (Saint-Martin), `BL` (Saint-Barthélemy), `PM`, `PF`, `NC`, `WF`, and `AX` (Åland Islands, FI)** | varies (`AX`/`MF` EU) | **`FALSE`** | **Export `0%` (`G`)**; **excluded** from EU OSS €10,000 counter |
-| **Postal-Code-Identified VAT-Excluded Zones** *(inside EU Member States)* | **`ES`**: Canary Islands (`35*`, `38*`), Ceuta (`51*`), Melilla (`52*`) · **`IT`**: Livigno (`23041`), Campione d'Italia (`22060`) · **`DE`**: Helgoland (`27498`), Büsingen (`78266`) · **`GR`**: Mount Athos (`63086`) | `TRUE` | **`FALSE` (postcode override)** | **Export `0%` (`G`)**; **excluded** from EU OSS €10,000 counter |
+| **Postal-Code-Identified VAT-Excluded Zones** *(inside EU Member States)* | **`ES`**: Canary Islands (`35*`, `38*`), Ceuta (`51*`), Melilla (`52*`) · **`IT`**: Livigno (`23041`), Campione d'Italia (`22061`) · **`DE`**: Helgoland (`27498`), Büsingen (`78266`) · **`GR`**: Mount Athos (`63086`) · **`FI`**: Åland typed as Finland (`22*`, `AX-22*`) | `TRUE` | **`FALSE` (postcode override)** | **Export `0%` (`G`)**; **excluded** from EU OSS €10,000 counter |
 | Non-EU Countries | `CH`, `GB` *(non-`BT`)*, `US`, etc. | `FALSE` | **`FALSE`** | **Export `0%` (`G`)** (Art. 262 I CGI); **excluded** from EU OSS €10,000 counter |
 
 **Normative Resolution Order** (pure deterministic function `resolve_vat_territory(country_code, postcode, is_physical_goods)`):
 1. Normalize `country_code` (uppercase) and `postcode` (strip spaces/hyphens, uppercase).
 2. If `country_code == "MC"` → return `VatTerritory::EuVatDomesticEquivalent { effective_country: "FR" }`.
 3. If `(country_code == "XI" || (country_code == "GB" && postcode.starts_with("BT"))) && is_physical_goods` → return `VatTerritory::EuVatTerritory { effective_country: "XI" }`.
-4. If `(country_code, postcode)` matches any excluded postal zone (`ES`: `35*`, `38*`, `51*`, `52*`; `IT`: `23041`, `22060`; `DE`: `27498`, `78266`; `GR`: `63086`) → return `VatTerritory::OutsideEuVat` (`G`).
+4. If `(country_code, postcode)` matches any excluded postal zone (`FR`: `97*`, `98*` except `980*` (Monaco); `ES`: `35*`, `38*`, `51*`, `52*`; `IT`: `23041`, `22061`; `DE`: `27498`, `78266`; `GR`: `63086`; `FI`: `22*`, `AX*`) → return `VatTerritory::OutsideEuVat` (`G`). *(Review Lot C: a DOM shopper who selects « France » must not pay metropolitan VAT (`M4`); Campione d'Italia's postcode is `22061` — `22060` is another municipality of Como inside the EU VAT territory (`m13`).)*
+6. **Single source of truth (review Lot C, `S1`)**: `place_order` persists the result as `orders.vat_destination_country` (the effective country — `FR` for `MC`, `XI` for `GB BT*` — or `NULL` outside the EU VAT territory). The column is part of the frozen financial snapshot, and the OSS counter (§5.2) reads it instead of re-deriving territories in SQL.
 5. Otherwise inspect `countries.is_eu_vat_territory` (**NEVER** `countries.eu_member`): `TRUE` → `EuVatTerritory`, `FALSE` → `OutsideEuVat` (`G`).
 
 *(Note: DOM-to-DOM or intra-DOM sellers established in `GP`/`MQ`/`RE` configure their own `channels.default_country` and local `tax_rules` such as 8.5% / 2.1%; the export rule applies whenever origin and destination are in different VAT territories.)*
@@ -384,9 +385,9 @@ Gelyan explicitly separates political EU membership (`countries.eu_member`) from
 For a non-exempt EU legal entity (`is_vat_exempt == FALSE` and `origin_country.is_eu_vat_territory == TRUE`):
 
 1. **Counter Scope (Per `legal_entity_id`, Calendar Year in `legal_entities.timezone`)**:
-   - **Included**: Cumulative **VAT-exclusive (`subtotal_excl_tax + shipping_excl_tax`)** total in EUR of confirmed/paid B2C orders (`order_status IN ('confirmed', 'completed')`, `payment_status IN ('paid', 'partially_refunded')`, no validated intra-EU B2B VAT ID) whose `shipping_address_snapshot` resolves via `resolve_vat_territory(...)` to an EU VAT territory with `effective_country != origin_country` (including `XI` / `GB BT*` physical goods).
+   - **Included**: Cumulative **VAT-exclusive (`subtotal_excl_tax + shipping_excl_tax`)** total in EUR of confirmed/paid B2C orders (`order_status IN ('confirmed', 'on_hold', 'completed')` — a paid sale put on hold for a check remains a supply (review Lot C, `M5`) —, `payment_status IN ('paid', 'partially_refunded')`, no validated intra-EU B2B VAT ID) whose persisted `orders.vat_destination_country` (computed by `resolve_vat_territory(...)` at checkout, §5.1 step 6) is an EU VAT territory different from `origin_country` (including `XI` / `GB BT*` physical goods).
    - **Deducted**: Cumulative VAT-exclusive amounts of issued `credit_memos` linked to qualifying intra-EU B2C orders in the same calendar year.
-   - **Excluded**: Domestic (`FR → FR` and assimilated `FR → MC`), French DOM (`GP/MQ/GF/RE/YT`), COM (`MF/BL/PM/PF/NC/WF`), `AX` (Åland), excluded EU postal zones (`ES 35*/38*/51*/52*`, `IT 23041/22060`, `DE 27498/78266`, `GR 63086`), non-EU exports (`CH/GB [non-BT]/US`), validated intra-EU B2B (`K`), and `draft`/`pending`/`canceled` orders.
+   - **Excluded**: Domestic (`FR → FR` and assimilated `FR → MC`), French DOM (`GP/MQ/GF/RE/YT`), COM (`MF/BL/PM/PF/NC/WF`), `AX` (Åland), `FR 97*/98*` (except `980*`), excluded EU postal zones (`ES 35*/38*/51*/52*`, `IT 23041/22061`, `DE 27498/78266`, `GR 63086`, `FI 22*`), non-EU exports (`CH/GB [non-BT]/US`), validated intra-EU B2B (`K`), and `draft`/`pending`/`canceled` orders.
    - Calendar-year boundaries MUST be computed in `legal_entities.timezone` via **`jiff`** (e.g., `Europe/Paris` Jan 1 00:00:00 local time to Dec 31 23:59:59.999999 local time).
 2. **Threshold Evaluation**:
    - Let $S_{\text{prev}}$ be the qualifying intra-EU B2C HT total for `current_year - 1`, and $S_{\text{curr}}$ be the qualifying total for `current_year`.

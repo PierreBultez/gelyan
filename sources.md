@@ -14,6 +14,8 @@
 - French e-invoicing reform & DGFiP External Specifications v3.2: https://www.impots.gouv.fr/professionnel/questions/partir-de-quand-suis-je-concerne-par-la-reforme-de-la-facturation
 - AFNOR XP Z12-013 (French e-invoicing API specification): https://www.afnor.org/
 - EU VAT One-Stop Shop (OSS) & €10,000 threshold + EU VAT territoriality (excluding DOM): https://vat-one-stop-shop.ec.europa.eu/
+- Council Directive 2006/112/EC, Art. 6 (territories excluded from the EU VAT territory: Campione d'Italia, Livigno, Büsingen, Helgoland, Mount Athos, Canary Islands, Ceuta, Melilla, Åland, French overseas territories): https://eur-lex.europa.eu/eli/dir/2006/112/oj
+- Campione d'Italia postal code `22061` (review Lot C, `m13`): https://en.wikipedia.org/wiki/Campione_d%27Italia
 - French VAT exemption threshold (*Franchise en base de TVA*, Art. 293 B CGI): https://www.impots.gouv.fr/professionnel/questions/la-franchise-en-base-de-tva
 - French accounting retention — 10 years from fiscal year-end (Art. L123-22 Code de commerce): https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000006219317
 - Cash register software doctrine (BOFiP — **updated March 25, 2026** `BOI-TVA-DECLA-30-10-30-20260325`): https://bofip.impots.gouv.fr/bofip/10691-PGP.html/identifiant=BOI-TVA-DECLA-30-10-30-20260325

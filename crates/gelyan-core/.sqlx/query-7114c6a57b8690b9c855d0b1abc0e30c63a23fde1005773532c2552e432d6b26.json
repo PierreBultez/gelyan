@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO sequences (legal_entity_id, entity_type, fiscal_year, prefix, current_value)\n        VALUES ($1, 'order', $2, 'ORD-', 1)\n        ON CONFLICT (legal_entity_id, entity_type, fiscal_year)\n        DO UPDATE SET current_value = sequences.current_value + 1\n        RETURNING prefix, suffix, pad_length, current_value\n        ",
+  "query": "\n        INSERT INTO sequences (legal_entity_id, entity_type, calendar_year, prefix, current_value)\n        VALUES ($1, 'order', $2, 'ORD-', 1)\n        ON CONFLICT (legal_entity_id, entity_type, calendar_year)\n        DO UPDATE SET current_value = sequences.current_value + 1\n        RETURNING prefix, suffix, pad_length, current_value\n        ",
   "describe": {
     "columns": [
       {
@@ -61,5 +61,5 @@
       false
     ]
   },
-  "hash": "947b7b8327b14ab10117e27bdf79dee60f801f212903b5600d381ff36bba14e5"
+  "hash": "7114c6a57b8690b9c855d0b1abc0e30c63a23fde1005773532c2552e432d6b26"
 }
