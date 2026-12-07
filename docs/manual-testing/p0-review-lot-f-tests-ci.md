@@ -37,9 +37,9 @@ Lot F:
    ```bash
    git checkout fix/p0-review-lot-f-tests-ci && git pull --ff-only && psql 'postgresql://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres' -X -q -c 'DROP DATABASE IF EXISTS gelyan_lot_f_checks' -c 'CREATE DATABASE gelyan_lot_f_checks' && DATABASE_URL='postgresql://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_lot_f_checks' ./scripts/check-all.sh
    ```
-   ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` Without a Meilisearch daemon on
-   `127.0.0.1:7700` (and without `CI`), the live test prints `SKIPPING live Meilisearch CE
-   integration test` and passes — the local, non-CI behaviour.
+   ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (35 Playwright tests passed). Without a
+   Meilisearch daemon on `127.0.0.1:7700` and without `CI`, `meilisearch_ce_live_indexing_and_french_typo_tolerant_search`
+   reports `ok`: it skipped (the `SKIPPING` message is only visible with `--nocapture`, see step 7).
 
 2. **M7 — The migrated suites run under `gelyan_app`** (Terminal B):
    ```bash
