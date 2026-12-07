@@ -198,7 +198,7 @@ describe('OrderDetailPageComponent', () => {
       .flush(makeOrder('order-1', 'ORD-2026-000001', '89.90', { order_status: 'canceled' }));
   });
 
-  it('supports on_hold, orthogonal fulfillment transitions, audit comments, and anomaly refunds', async () => {
+  it('supports on_hold, shows no manual fulfillment control, audit comments, and anomaly refunds', async () => {
     await setup();
     const fixture = TestBed.createComponent(OrderDetailPageComponent);
     fixture.componentRef.setInput('id', 'order-paid');
@@ -257,27 +257,17 @@ describe('OrderDetailPageComponent', () => {
     await fixture.whenStable();
     fixture.detectChanges();
 
-    // 2. Orthogonal fulfillment transition (mark shipped) even while on_hold/paid
+    // 2. No manual fulfillment control in P0: a paid order waits for shipments (P1.2), the API
+    //    refuses manual status changes (`409 fulfillment_requires_shipments`).
     const shipBtn = Array.from(
       fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
-    ).find((b) => b.textContent?.includes('Marquer expédiée (shipped)'));
-    expect(shipBtn).toBeDefined();
-    shipBtn?.click();
-
-    const shipReq = httpMock.expectOne('/api/admin/v1/orders/order-paid/transition');
-    expect(shipReq.request.method).toBe('POST');
-    expect(shipReq.request.body.fulfillment_status).toBe('shipped');
-    shipReq.flush({ ...paidWithRefund, order_status: 'on_hold', fulfillment_status: 'shipped' });
-
-    await Promise.resolve();
-    await Promise.resolve();
-    fixture.detectChanges();
-    httpMock
-      .expectOne('/api/admin/v1/orders/order-paid')
-      .flush({ ...paidWithRefund, order_status: 'on_hold', fulfillment_status: 'shipped' });
-
-    await fixture.whenStable();
-    fixture.detectChanges();
+    ).find((b) => /expédiée|expédition partielle|livrée|retournée/i.test(b.textContent ?? ''));
+    expect(shipBtn).toBeUndefined();
+    const note = fixture.nativeElement.querySelector(
+      '[data-testid="shipments-pending-note"]',
+    ) as HTMLElement | null;
+    expect(note?.textContent).toContain('expéditions (P1.2)');
+    httpMock.expectNone('/api/admin/v1/orders/order-paid/transition');
 
     // 3. Mark pending refund succeeded
     const refundBtn = Array.from(

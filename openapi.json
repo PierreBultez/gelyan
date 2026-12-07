@@ -2222,7 +2222,7 @@
             }
           },
           "409": {
-            "description": "Illegal orthogonal transition",
+            "description": "Illegal orthogonal transition (`invalid_order_transition`), or a fulfillment_status change, which only shipments may perform from P1.2 on (`fulfillment_requires_shipments`)",
             "content": {
               "application/problem+json": {
                 "schema": {

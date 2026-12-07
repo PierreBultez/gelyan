@@ -642,7 +642,7 @@ pub async fn post_unhold_order(
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "Missing X-Gelyan-Client anti-CSRF header", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Order not found", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 409, description = "Illegal orthogonal transition", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Illegal orthogonal transition (`invalid_order_transition`), or a fulfillment_status change, which only shipments may perform from P1.2 on (`fulfillment_requires_shipments`)", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Empty transition payload", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]

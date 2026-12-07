@@ -2052,6 +2052,23 @@ pub async fn transition_order_axes(
         fulfillment_status: parse_fulfillment_status(&order.fulfillment_status)?,
     };
 
+    // Fulfillment only moves through real shipments (P1.2: `shipments`, `order_items.qty_shipped`,
+    // and the ascending-`product_id` stock release of path 4 in
+    // `checkout-and-payment-state-machine.md §3.1`). Until then a manual status change would claim
+    // goods left while `reserved_qty` / `quantity` stay untouched, so it is refused (review M2).
+    if let Some(target_fs) = input.fulfillment_status
+        && target_fs != current.fulfillment_status
+    {
+        tx.rollback().await.map_err(db_err)?;
+        return Err(GelyanError::Conflict {
+            code: "fulfillment_requires_shipments".to_owned(),
+            message: format!(
+                "order {}: fulfillment_status can only change through shipments, which arrive in P1.2",
+                order.order_number
+            ),
+        });
+    }
+
     let next = current
         .apply_admin_transition(input.order_status, input.fulfillment_status)
         .map_err(|reason| GelyanError::Conflict {

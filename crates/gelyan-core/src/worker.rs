@@ -11,6 +11,7 @@ use gelyan_ext::{GelyanRegistry, OrderEvent, OrderEventKind, OrderEventSubscribe
 use gelyan_types::GelyanError;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -31,6 +32,10 @@ pub struct ClaimedAsyncJob {
     pub payload: serde_json::Value,
     pub attempts: i32,
     pub max_attempts: i32,
+    /// Lease token: the `locked_at` this claim wrote. `complete_job` / `fail_job` only apply
+    /// while the row still carries it, so a worker whose job was reclaimed after
+    /// `visibility_timeout` can never overwrite the new owner's outcome.
+    pub locked_at: OffsetDateTime,
 }
 
 /// Outcome of processing a single job claim tick.
@@ -51,6 +56,12 @@ pub enum WorkerStepOutcome {
         job_id: Uuid,
         job_type: String,
         attempts: i32,
+    },
+    /// The job ran past `visibility_timeout` and was reclaimed by another worker; this worker's
+    /// outcome was discarded (the new owner decides completion or retry).
+    LeaseLost {
+        job_id: Uuid,
+        job_type: String,
     },
 }
 
@@ -176,7 +187,8 @@ pub async fn claim_next_job(
             locked_at = now()
         FROM next_job
         WHERE j.id = next_job.id
-        RETURNING j.id, j.queue, j.job_type, j.payload, j.attempts, j.max_attempts
+        RETURNING j.id, j.queue, j.job_type, j.payload, j.attempts, j.max_attempts,
+                  j.locked_at AS "locked_at!"
         "#,
         queue,
         visibility_secs,
@@ -192,25 +204,45 @@ pub async fn claim_next_job(
         payload: r.payload,
         attempts: r.attempts,
         max_attempts: r.max_attempts,
+        locked_at: r.locked_at,
     }))
 }
 
 /// Mark a claimed job completed cleanly.
-pub async fn complete_job(pool: &PgPool, job_id: Uuid) -> Result<(), GelyanError> {
-    sqlx::query!(
+///
+/// Returns `false` (and changes nothing) when the lease was lost: the job was reclaimed by
+/// another worker after `visibility_timeout`, so this claim no longer owns it.
+pub async fn complete_job(pool: &PgPool, job: &ClaimedAsyncJob) -> Result<bool, GelyanError> {
+    let updated = sqlx::query!(
         r#"
         UPDATE async_jobs
         SET status = 'completed',
             locked_at = NULL,
             last_error = NULL
         WHERE id = $1
+          AND status = 'processing'
+          AND locked_at = $2
         "#,
-        job_id,
+        job.id,
+        job.locked_at,
     )
     .execute(pool)
     .await
     .map_err(db_err)?;
-    Ok(())
+    Ok(updated.rows_affected() == 1)
+}
+
+fn lease_lost(job: &ClaimedAsyncJob) -> WorkerStepOutcome {
+    tracing::warn!(
+        job_id = %job.id,
+        job_type = %job.job_type,
+        attempts = job.attempts,
+        "async_jobs lease lost (job reclaimed after visibility timeout); outcome discarded"
+    );
+    WorkerStepOutcome::LeaseLost {
+        job_id: job.id,
+        job_type: job.job_type.clone(),
+    }
 }
 
 /// Record a job failure: either reschedule with exponential backoff or move to dead-letter (`status = 'dead'`)
@@ -225,20 +257,26 @@ pub async fn fail_job(
     let truncated_error: String = error_message.chars().take(4_000).collect();
 
     if job.attempts >= job.max_attempts {
-        sqlx::query!(
+        let updated = sqlx::query!(
             r#"
             UPDATE async_jobs
             SET status = 'dead',
                 locked_at = NULL,
                 last_error = $2
             WHERE id = $1
+              AND status = 'processing'
+              AND locked_at = $3
             "#,
             job.id,
             truncated_error.as_str(),
+            job.locked_at,
         )
         .execute(pool)
         .await
         .map_err(db_err)?;
+        if updated.rows_affected() == 0 {
+            return Ok(lease_lost(job));
+        }
 
         tracing::error!(
             job_id = %job.id,
@@ -259,7 +297,7 @@ pub async fn fail_job(
     let backoff_seconds =
         compute_backoff_seconds(job.attempts, base_backoff_seconds, max_backoff_seconds);
 
-    sqlx::query!(
+    let updated = sqlx::query!(
         r#"
         UPDATE async_jobs
         SET status = 'pending',
@@ -267,14 +305,20 @@ pub async fn fail_job(
             last_error = $2,
             run_at = now() + ($3::bigint * interval '1 second')
         WHERE id = $1
+          AND status = 'processing'
+          AND locked_at = $4
         "#,
         job.id,
         truncated_error.as_str(),
         backoff_seconds,
+        job.locked_at,
     )
     .execute(pool)
     .await
     .map_err(db_err)?;
+    if updated.rows_affected() == 0 {
+        return Ok(lease_lost(job));
+    }
 
     tracing::warn!(
         job_id = %job.id,
@@ -468,7 +512,9 @@ impl AsyncWorker {
         let result = self.dispatch(&job).await;
         match result {
             Ok(()) => {
-                complete_job(&self.pool, job.id).await?;
+                if !complete_job(&self.pool, &job).await? {
+                    return Ok(lease_lost(&job));
+                }
                 Ok(WorkerStepOutcome::Completed {
                     job_id: job.id,
                     job_type: job.job_type,
@@ -637,6 +683,45 @@ fn db_err(err: sqlx::Error) -> GelyanError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every `order.*` outbox job type written by the core MUST have a worker route, otherwise it
+    /// is retried then dead-lettered on every occurrence (review finding M1).
+    #[test]
+    fn every_emitted_order_job_type_has_a_worker_route() {
+        let sources = [
+            include_str!("orders.rs"),
+            include_str!("payments.rs"),
+            include_str!("cart.rs"),
+        ];
+        let mut found = Vec::new();
+        for src in sources {
+            for (idx, _) in src.match_indices("order.") {
+                let Some(quote) = src[..idx].chars().last() else {
+                    continue;
+                };
+                if quote != '\'' && quote != '"' {
+                    continue;
+                }
+                let tail = &src[idx..];
+                let end = tail
+                    .find(|c: char| !(c.is_ascii_lowercase() || c == '_' || c == '.'))
+                    .unwrap_or(tail.len());
+                if tail[end..].starts_with(quote) {
+                    found.push(tail[..end].to_owned());
+                }
+            }
+        }
+        assert!(
+            found.len() >= 7,
+            "scanner found too few job types: {found:?}"
+        );
+        for job_type in &found {
+            assert!(
+                OrderEventKind::from_job_type(job_type).is_some(),
+                "core emits '{job_type}' but OrderEventKind has no route for it"
+            );
+        }
+    }
 
     #[test]
     fn exponential_backoff_scales_and_caps() {

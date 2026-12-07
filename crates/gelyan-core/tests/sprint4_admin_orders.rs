@@ -1,12 +1,14 @@
 use std::str::FromStr;
 
 use gelyan_core::{
-    AdminOrderListFilter, ConfirmBankTransferInput, CreateAdminInput, PlaceOrderInput,
-    RecordLateWireRefundInput, TransitionOrderAxesInput, add_cart_item, add_order_comment,
-    cancel_order, complete_admin_payment_refund, confirm_bank_transfer, create_admin_user,
-    get_admin_order_detail, hold_order, install_demo_data, list_admin_orders, place_order,
-    record_late_bank_transfer_refund, transition_order_axes, unhold_order,
+    AdminOrderListFilter, AsyncWorker, ConfirmBankTransferInput, CreateAdminInput, PlaceOrderInput,
+    RecordLateWireRefundInput, TransitionOrderAxesInput, WorkerConfig, WorkerStepOutcome,
+    add_cart_item, add_order_comment, cancel_order, complete_admin_payment_refund,
+    confirm_bank_transfer, create_admin_user, get_admin_order_detail, hold_order,
+    install_demo_data, list_admin_orders, place_order, record_late_bank_transfer_refund,
+    transition_order_axes, unhold_order,
 };
+use gelyan_ext::GelyanBuilder;
 use gelyan_payment_bank_transfer::BankTransferProvider;
 use gelyan_types::{
     Address, CurrencyCode, FulfillmentStatus, GelyanError, Money, OrderStatus, PaymentStatus,
@@ -104,10 +106,10 @@ async fn create_test_admin(pool: &PgPool) -> Uuid {
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn admin_hold_unhold_orthogonal_fulfillment_and_audit_comments(migrator_pool: PgPool) {
     let pool = connect_as_gelyan_app(&migrator_pool).await;
-    let (_, placed) = place_bank_order(&pool, 1).await;
+    let (product_id, placed) = place_bank_order(&pool, 1).await;
     let admin_id = create_test_admin(&pool).await;
 
-    // 1. Shipping a `pending` / unpaid order MUST fail with 409 invalid_order_transition.
+    // 1. Fulfillment never moves by hand in P0 (no shipments yet, review M2): 409 for any order.
     let illegal_ship = transition_order_axes(
         &pool,
         placed.order_id,
@@ -121,8 +123,8 @@ async fn admin_hold_unhold_orthogonal_fulfillment_and_audit_comments(migrator_po
     .await
     .unwrap_err();
     assert!(
-        matches!(illegal_ship, GelyanError::Conflict { ref code, .. } if code == "invalid_order_transition"),
-        "expected invalid_order_transition, got {illegal_ship:?}"
+        matches!(illegal_ship, GelyanError::Conflict { ref code, .. } if code == "fulfillment_requires_shipments"),
+        "expected fulfillment_requires_shipments, got {illegal_ship:?}"
     );
 
     // 2. Hold unpaid pending -> on_hold, then Unhold -> deterministically restores `pending`!
@@ -167,52 +169,77 @@ async fn admin_hold_unhold_orthogonal_fulfillment_and_audit_comments(migrator_po
         .expect("unhold paid");
     assert_eq!(unheld_paid.order_status, OrderStatus::Confirmed);
 
-    // 4. Orthogonal fulfillment progression: unfulfilled -> partially_shipped -> shipped -> delivered -> completed.
-    let partial = transition_order_axes(
-        &pool,
-        placed.order_id,
-        &TransitionOrderAxesInput {
-            order_status: None,
-            fulfillment_status: Some(FulfillmentStatus::PartiallyShipped),
-            comment: Some("Parcel 1 dispatched".to_owned()),
-            admin_id: Some(admin_id),
-        },
+    // 4. Even on a paid order, every manual fulfillment change is refused until P1.2 shipments,
+    //    and stock / `qty_shipped` stay untouched (review M2).
+    let reserved_before: Decimal = sqlx::query_scalar(
+        "SELECT reserved_qty FROM inventory_items WHERE product_id = $1 AND source_code = 'default'",
     )
+    .bind(product_id)
+    .fetch_one(&pool)
     .await
-    .expect("partial ship");
-    assert_eq!(
-        partial.fulfillment_status,
-        FulfillmentStatus::PartiallyShipped
-    );
-
-    let shipped = transition_order_axes(
-        &pool,
-        placed.order_id,
-        &TransitionOrderAxesInput {
-            order_status: None,
-            fulfillment_status: Some(FulfillmentStatus::Shipped),
-            comment: Some("All parcels shipped".to_owned()),
-            admin_id: Some(admin_id),
-        },
+    .expect("reserved_qty before");
+    for target in [
+        FulfillmentStatus::PartiallyShipped,
+        FulfillmentStatus::Shipped,
+        FulfillmentStatus::Delivered,
+        FulfillmentStatus::Returned,
+    ] {
+        let err = transition_order_axes(
+            &pool,
+            placed.order_id,
+            &TransitionOrderAxesInput {
+                order_status: None,
+                fulfillment_status: Some(target),
+                comment: Some("Parcel dispatched".to_owned()),
+                admin_id: Some(admin_id),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, GelyanError::Conflict { ref code, .. } if code == "fulfillment_requires_shipments"),
+            "expected fulfillment_requires_shipments for {target:?}, got {err:?}"
+        );
+    }
+    let reserved_after: Decimal = sqlx::query_scalar(
+        "SELECT reserved_qty FROM inventory_items WHERE product_id = $1 AND source_code = 'default'",
     )
+    .bind(product_id)
+    .fetch_one(&pool)
     .await
-    .expect("ship");
-    assert_eq!(shipped.fulfillment_status, FulfillmentStatus::Shipped);
+    .expect("reserved_qty after");
+    assert_eq!(reserved_after, reserved_before);
+    let shipped_units: Decimal = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(qty_shipped), 0) FROM order_items WHERE order_id = $1",
+    )
+    .bind(placed.order_id)
+    .fetch_one(&pool)
+    .await
+    .expect("qty_shipped");
+    assert_eq!(shipped_units, Decimal::ZERO);
 
-    let delivered = transition_order_axes(
+    // `completed` requires shipped goods, so it stays out of reach in P0.
+    let early_complete = transition_order_axes(
         &pool,
         placed.order_id,
         &TransitionOrderAxesInput {
             order_status: Some(OrderStatus::Completed),
-            fulfillment_status: Some(FulfillmentStatus::Delivered),
-            comment: Some("Signed by recipient".to_owned()),
+            fulfillment_status: None,
+            comment: None,
             admin_id: Some(admin_id),
         },
     )
     .await
-    .expect("deliver & complete");
-    assert_eq!(delivered.order_status, OrderStatus::Completed);
-    assert_eq!(delivered.fulfillment_status, FulfillmentStatus::Delivered);
+    .unwrap_err();
+    assert!(
+        matches!(early_complete, GelyanError::Conflict { ref code, .. } if code == "invalid_order_transition"),
+        "expected invalid_order_transition, got {early_complete:?}"
+    );
+    let after = get_admin_order_detail(&pool, placed.order_id)
+        .await
+        .expect("order detail");
+    assert_eq!(after.order_status, OrderStatus::Confirmed);
+    assert_eq!(after.fulfillment_status, FulfillmentStatus::Unfulfilled);
 
     // 5. Append internal audit comment with created_by_admin_id.
     let with_note = add_order_comment(
@@ -229,6 +256,32 @@ async fn admin_hold_unhold_orthogonal_fulfillment_and_audit_comments(migrator_po
         Some("Customer confirmed satisfaction")
     );
     assert_eq!(last.created_by_admin_id, Some(admin_id));
+
+    // 6. Every outbox event written above (placed, held, unheld, paid…) has a worker route:
+    //    draining the queue completes them all, none is retried or dead-lettered (review M1).
+    let registry = GelyanBuilder::new().build().expect("registry");
+    let worker = AsyncWorker::new(pool.clone(), WorkerConfig::default(), &registry);
+    let mut completed = Vec::new();
+    loop {
+        match worker.process_one().await.expect("worker step") {
+            WorkerStepOutcome::Idle => break,
+            WorkerStepOutcome::Completed { job_type, .. } => completed.push(job_type),
+            other => panic!("order event job was not routed: {other:?}"),
+        }
+    }
+    for expected in ["order.placed", "order.held", "order.unheld", "order.paid"] {
+        assert!(
+            completed.iter().any(|t| t == expected),
+            "{expected} not processed; completed = {completed:?}"
+        );
+    }
+    let stuck: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM async_jobs WHERE job_type LIKE 'order.%' AND status <> 'completed'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("count stuck jobs");
+    assert_eq!(stuck, 0);
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]

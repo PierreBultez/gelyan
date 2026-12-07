@@ -404,23 +404,14 @@ interface LateWireRefundModel {
                   </button>
                 }
 
-                @if (nextFulfillmentTransitions(order).length > 0) {
+                @if (awaitsShipments(order)) {
                   <mat-divider />
                   <p class="text-xs font-medium text-slate-600">Expédition (axe orthogonal)</p>
-                  <div class="space-y-2">
-                    @for (step of nextFulfillmentTransitions(order); track step.status) {
-                      <button
-                        mat-stroked-button
-                        color="primary"
-                        type="button"
-                        class="w-full"
-                        [disabled]="busy()"
-                        (click)="transitionOrder(order.id, undefined, step.status, step.label)"
-                      >
-                        {{ step.label }}
-                      </button>
-                    }
-                  </div>
+                  <p class="text-xs text-slate-600" data-testid="shipments-pending-note">
+                    Commande payée, prête à expédier. Le statut d'expédition évoluera avec les
+                    expéditions (P1.2), qui déduiront le stock réservé : il ne se modifie pas à la
+                    main.
+                  </p>
                 }
 
                 @if (canComplete(order)) {
@@ -440,7 +431,7 @@ interface LateWireRefundModel {
                 @if (
                   !canHold(order) &&
                   order.order_status !== 'on_hold' &&
-                  nextFulfillmentTransitions(order).length === 0 &&
+                  !awaitsShipments(order) &&
                   !canComplete(order)
                 ) {
                   <p class="text-xs text-slate-600">
@@ -733,33 +724,16 @@ export class OrderDetailPageComponent {
     );
   }
 
-  protected nextFulfillmentTransitions(
-    order: AdminOrderDetailDto,
-  ): Array<{ status: FulfillmentStatus; label: string }> {
-    const canShip =
-      ['confirmed', 'on_hold', 'completed'].includes(order.order_status) &&
-      ['authorized', 'paid', 'partially_refunded', 'refunded'].includes(order.payment_status);
-    if (!canShip) {
-      return [];
-    }
-    switch (order.fulfillment_status) {
-      case 'unfulfilled':
-        return [
-          { status: 'partially_shipped', label: 'Marquer expédition partielle' },
-          { status: 'shipped', label: 'Marquer expédiée (shipped)' },
-        ];
-      case 'partially_shipped':
-        return [{ status: 'shipped', label: 'Marquer totalement expédiée (shipped)' }];
-      case 'shipped':
-        return [
-          { status: 'delivered', label: 'Marquer livrée (delivered)' },
-          { status: 'returned', label: 'Marquer retournée (returned)' },
-        ];
-      case 'delivered':
-        return [{ status: 'returned', label: 'Marquer retournée (returned)' }];
-      default:
-        return [];
-    }
+  /**
+   * Paid order still `unfulfilled`: fulfillment only moves through shipments (P1.2), never by a
+   * manual status change (the API answers `409 fulfillment_requires_shipments`).
+   */
+  protected awaitsShipments(order: AdminOrderDetailDto): boolean {
+    return (
+      ['confirmed', 'on_hold'].includes(order.order_status) &&
+      ['authorized', 'paid', 'partially_refunded', 'refunded'].includes(order.payment_status) &&
+      order.fulfillment_status === 'unfulfilled'
+    );
   }
 
   protected refundReason(rf: AdminPaymentRefundDto): string {

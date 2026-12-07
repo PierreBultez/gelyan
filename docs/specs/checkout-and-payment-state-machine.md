@@ -84,6 +84,8 @@ Instead of collapsing commerce, payment, and logistics into a single overloaded 
 | **`delivered`** | Forbidden | Forbidden | Forbidden | — | Allowed (withdrawal / return) |
 | **`returned`** | Forbidden | Forbidden | Forbidden | Forbidden | — |
 
+> **P0 implementation note (review Lot A, 2026-12-07)**: these fulfillment transitions are performed **only by shipments** (P1.2), which update `order_items.qty_shipped` and release stock through mutation path 4 of §3.1. Until shipments exist, `POST /api/admin/v1/orders/{id}/transition` rejects any `fulfillment_status` change with `409 urn:gelyan:error:fulfillment_requires_shipments`, so a manual status can never claim that goods left while `reserved_qty` / `quantity` stay untouched. As a consequence `completed` (Invariant 4) is not reachable in P0.
+
 ### 1.3. Cross-Axis Domain Invariants (Enforced in `gelyan-core` + `proptest`)
 
 1. **No Unpaid Fulfillment**: `fulfillment_status != 'unfulfilled'` MUST require `order_status IN ('confirmed', 'on_hold', 'completed')` AND `payment_status IN ('authorized', 'paid', 'partially_refunded', 'refunded')`. A `pending` or `canceled` order MUST NEVER be shipped.
