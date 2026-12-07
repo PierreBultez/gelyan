@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plan de navigation — avant / après</title>
+<!-- Static export of the Gelyan Admin UX redesign mockup (reference only, not production code). -->
+<link rel="stylesheet" href="gelyan-admin-mockups.css">
+<style>body{margin:0}</style>
+</head>
+<body>
+<div class="g" style="padding: 48px 56px 64px; display: flex; flex-direction: column; gap: 40px; min-height: 100%;">
+  <header class="g-stack" style="gap: 8px;">
+    <span class="g-over">Architecture de l'information</span>
+    <h1 class="g-h1" style="font-size: 32px; line-height: 40px;">Du quotidien vers la configuration</h1>
+    <p class="g-sub">Avant : six onglets à plat qui mélangent le travail de tous les jours et des réglages rares. Après : un tableau de bord, puis quatre groupes rangés par fréquence d'usage. Les entrées P1 n'apparaissent qu'une fois leur module livré.</p>
+  </header>
+
+  <div class="g-cols">
+    <section class="g-stack" aria-labelledby="before-h" style="flex: 1 1 520px;">
+      <h2 class="g-h2" id="before-h">Avant</h2>
+      <div class="g-card" style="overflow: hidden;">
+        <div style="background: #1764ad; color: #fff; padding: 12px 16px; display: flex; flex-wrap: wrap; gap: 14px; align-items: center; font-weight: 600; font-size: 13px;">
+          <span>Gelyan Admin</span>
+          <span style="font-weight: 500;">Commandes</span><span style="font-weight: 500;">Produits</span><span style="font-weight: 500;">Catégories</span><span style="font-weight: 500;">Attributs</span><span style="font-weight: 500;">TVA &amp; OSS</span><span style="font-weight: 500;">Paramètres</span>
+          <span style="margin-left: auto; font-weight: 500; border: 1px solid rgb(255 255 255 / 0.4); border-radius: 4px; padding: 2px 8px;">Global (tous canaux &amp; boutiques) ▾</span>
+        </div>
+        <ul class="g-list">
+          <li><span class="g-ico g-ico--danger"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></span><div class="g-list__main"><strong>Pas d'accueil</strong><span class="g-small g-muted">On arrive sur la liste des commandes, sans savoir ce qui attend une action.</span></div></li>
+          <li><span class="g-ico g-ico--danger"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></span><div class="g-list__main"><strong>La TVA est à deux endroits</strong><span class="g-small g-muted">Règles et seuil OSS dans « TVA &amp; OSS », option OSS et prix UE au fond de « Paramètres ».</span></div></li>
+          <li><span class="g-ico g-ico--danger"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></span><div class="g-list__main"><strong>« Paramètres » est un seul long formulaire</strong><span class="g-small g-muted">Paiements, livraison, recherche et TVA s'enchaînent, libellés en partie en anglais, un seul bouton tout en bas.</span></div></li>
+          <li><span class="g-ico g-ico--danger"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></span><div class="g-list__main"><strong>Le sélecteur de portée est partout mais ne sert qu'aux Paramètres</strong><span class="g-small g-muted">Et les Catégories ont leur propre sélecteur de boutique.</span></div></li>
+          <li><span class="g-ico g-ico--danger"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></span><div class="g-list__main"><strong>Jargon technique visible</strong><span class="g-small g-muted">ltree, JSONB, WITHOUT OVERLAPS, RFC 3339, payment_refunds, statuts en snake_case, dates ISO brutes.</span></div></li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="g-stack" aria-labelledby="after-h" style="flex: 1 1 520px;">
+      <h2 class="g-h2" id="after-h">Après</h2>
+      <div class="g-card g-card__bd">
+        <div class="g-grid-2" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 24px;">
+          <div class="g-stack" style="gap: 6px;">
+            <span class="g-over">Accueil</span>
+            <strong>Tableau de bord</strong>
+            <span class="g-small g-muted">À traiter, activité, seuil OSS, état des services</span>
+          </div>
+          <div class="g-stack" style="gap: 6px;">
+            <span class="g-over">Ventes · quotidien</span>
+            <strong>Commandes</strong>
+            <span class="g-small g-muted">Factures &amp; avoirs · Expéditions · Rétractations <span class="g-tag">P1</span></span>
+          </div>
+          <div class="g-stack" style="gap: 6px;">
+            <span class="g-over">Catalogue · hebdomadaire</span>
+            <strong>Produits · Catégories · Attributs</strong>
+            <span class="g-small g-muted">Import CSV <span class="g-tag">P1</span></span>
+          </div>
+          <div class="g-stack" style="gap: 6px;">
+            <span class="g-over">Clients &amp; contenu</span>
+            <strong>Clients · Pages légales</strong>
+            <span class="g-small g-muted">Arrivent avec P1 <span class="g-tag">P1</span></span>
+          </div>
+          <div class="g-stack" style="gap: 6px; grid-column: 1 / -1;">
+            <span class="g-over">Configuration · rare</span>
+            <strong>Boutiques &amp; canaux · Paiements · Livraison · Fiscalité (TVA) · Recherche · Extensions · Équipe &amp; sécurité</strong>
+            <span class="g-small g-muted">Une page par sujet, chacune avec son propre « Réglages pour : [boutique] » et sa barre d'enregistrement. Les formulaires restent générés depuis les schémas des modules, regroupés par sujet au lieu d'être empilés.</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <section class="g-stack" aria-labelledby="map-h">
+    <h2 class="g-h2" id="map-h">Où est passé quoi</h2>
+    <div class="g-card">
+      <div class="g-table-wrap">
+        <table class="g-table">
+          <thead><tr><th scope="col">Aujourd'hui</th><th scope="col">Dans la nouvelle organisation</th></tr></thead>
+          <tbody>
+            <tr><td>Paramètres › Guichet Unique TVA (OSS UE)</td><td>Fiscalité › Ventes UE › « Appliquer dès le premier euro… »</td></tr>
+            <tr><td>Paramètres › TVA transfrontalière UE (EN 16931)</td><td>Fiscalité › « Prix affichés aux clients des autres pays de l'UE »</td></tr>
+            <tr><td>TVA &amp; OSS › suivi du seuil, bascule art. 293 B</td><td>Fiscalité › Régime de TVA et Ventes UE (+ indicateur sur le tableau de bord)</td></tr>
+            <tr><td>TVA &amp; OSS › formulaire et liste des règles</td><td>Fiscalité › Taux par pays (grille) + « Programmer un changement de taux »</td></tr>
+            <tr><td>Paramètres › Bank Transfer, Stripe Checkout</td><td>Paiements (une carte par moyen, réglages avancés repliés)</td></tr>
+            <tr><td>Paramètres › Livraison standard</td><td>Livraison (la grille JSON devient un tableau éditable)</td></tr>
+            <tr><td>Paramètres › Meilisearch Connection</td><td>Recherche</td></tr>
+            <tr><td>Barre du haut › sélecteur « Global / canal / boutique »</td><td>Sélecteur de boutique dans la barre latérale + « Réglages pour » sur chaque page de configuration</td></tr>
+            <tr><td>Catégories › Racine de la boutique</td><td>Boutiques &amp; canaux</td></tr>
+            <tr><td>Produit › 4 onglets, 2 façons d'enregistrer</td><td>Une page à sections + barre d'enregistrement unique ; le prix change via une boîte de dialogue (historisé)</td></tr>
+            <tr><td>Commande › carte « Transitions 3 axes »</td><td>Bouton principal selon la prochaine étape + menu « Autres actions »</td></tr>
+            <tr><td>Commande › JSON du snapshot contractuel</td><td>Carte « Informations légales » + lien vers l'instantané</td></tr>
+            <tr><td>Liens d'extensions ajoutés au menu</td><td>Groupe de leur choix via le SDK admin (par défaut : Extensions)</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</div>
+</body>
+</html>

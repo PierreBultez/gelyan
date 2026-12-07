@@ -1,0 +1,392 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Commande ORD-000124 — Gelyan Admin</title>
+<!-- Static export of the Gelyan Admin UX redesign mockup (reference only, not production code). -->
+<link rel="stylesheet" href="gelyan-admin-mockups.css">
+<style>body{margin:0}</style>
+</head>
+<body>
+<div class="g g-app">
+  <div class="g-side-wrap">
+    <div class="g g-side">
+  <a class="g-brand" href="dashboard.html">
+    <span class="g-brand__mark" aria-hidden="true">g</span>
+    <span class="g-brand__name">gelyan</span>
+    <span class="g-brand__tag">Admin</span>
+  </a>
+
+  <button class="g-store" type="button" aria-label="Boutique active : Kopang, Boutique France. Changer de boutique">
+    <span class="g-store__logo" aria-hidden="true">kp</span>
+    <span style="flex: 1; min-width: 0;">
+      <span class="g-store__name">Kopang</span>
+      <span class="g-store__meta">Boutique France · fr-FR · EUR</span>
+    </span>
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 15 5 5 5-5"></path><path d="m7 9 5-5 5 5"></path></svg>
+  </button>
+
+  <button class="g-search" type="button">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
+    <span>Rechercher…</span>
+    <span class="g-kbd">Ctrl K</span>
+  </button>
+
+  <nav class="g-nav" aria-label="Navigation principale">
+    <div class="g-nav__group">
+      <a class="g-nav__item" href="dashboard.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1"></rect><rect x="14" y="3" width="7" height="5" rx="1"></rect><rect x="14" y="12" width="7" height="9" rx="1"></rect><rect x="3" y="16" width="7" height="5" rx="1"></rect></svg>
+        Tableau de bord
+      </a>
+    </div>
+
+    <div class="g-nav__group">
+      <span class="g-nav__label">Ventes</span>
+      <a class="g-nav__item is-active" aria-current="page" href="orders.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"></path><path d="M3 6h18"></path><path d="M16 10a4 4 0 0 1-8 0"></path></svg>
+        Commandes
+        <span class="g-nav__count" aria-label="4 à traiter">4</span>
+      </a>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"></path><path d="M8 8h8M8 12h8M8 16h5"></path></svg>
+        Factures &amp; avoirs
+        <span class="g-nav__soon">P1</span>
+      </a>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"></path><path d="M15 18H9"></path><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.62l-3.48-4.35A1 1 0 0 0 17.52 8H14"></path><circle cx="17" cy="18" r="2"></circle><circle cx="7" cy="18" r="2"></circle></svg>
+        Expéditions
+        <span class="g-nav__soon">P1</span>
+      </a>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"></path><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"></path></svg>
+        Rétractations
+        <span class="g-nav__soon">P1</span>
+      </a>
+    </div>
+
+    <div class="g-nav__group">
+      <span class="g-nav__label">Catalogue</span>
+      <a class="g-nav__item" href="products.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7.5 4.27 9 5.15"></path><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path><path d="m3.3 7 8.7 5 8.7-5"></path><path d="M12 22V12"></path></svg>
+        Produits
+      </a>
+      <a class="g-nav__item" href="categories.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2.5a1 1 0 0 1-.8-.4l-.9-1.2A1 1 0 0 0 15 3h-2a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"></path><path d="M20 21a1 1 0 0 0 1-1v-3a1 1 0 0 0-1-1h-2.9a1 1 0 0 1-.88-.55l-.42-.85a1 1 0 0 0-.92-.6H13a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"></path><path d="M3 5a2 2 0 0 0 2 2h3"></path><path d="M3 3v13a2 2 0 0 0 2 2h3"></path></svg>
+        Catégories
+      </a>
+      <a class="g-nav__item" href="attributes.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"></path></svg>
+        Attributs
+      </a>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><path d="m17 8-5-5-5 5"></path><path d="M12 3v12"></path></svg>
+        Import CSV
+        <span class="g-nav__soon">P1</span>
+      </a>
+    </div>
+
+    <div class="g-nav__group">
+      <span class="g-nav__label">Clients &amp; contenu</span>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+        Clients
+        <span class="g-nav__soon">P1</span>
+      </a>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M10 13H8M16 17H8M16 13h-2"></path></svg>
+        Pages légales
+        <span class="g-nav__soon">P1</span>
+      </a>
+    </div>
+
+    <div class="g-nav__group">
+      <span class="g-nav__label">Configuration</span>
+      <a class="g-nav__item" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9 5 4h14l2 5"></path><path d="M3 9h18v2a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0Z"></path><path d="M5 13v7h14v-7"></path></svg>
+        Boutiques &amp; canaux
+      </a>
+      <a class="g-nav__item" href="settings-payments.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"></rect><path d="M2 10h20"></path></svg>
+        Paiements
+      </a>
+      <a class="g-nav__item" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"></path><path d="M15 18H9"></path><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.62l-3.48-4.35A1 1 0 0 0 17.52 8H14"></path><circle cx="17" cy="18" r="2"></circle><circle cx="7" cy="18" r="2"></circle></svg>
+        Livraison
+      </a>
+      <a class="g-nav__item" href="tax.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 5 5 19"></path><circle cx="6.5" cy="6.5" r="2.5"></circle><circle cx="17.5" cy="17.5" r="2.5"></circle></svg>
+        Fiscalité (TVA)
+      </a>
+      <a class="g-nav__item" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
+        Recherche
+      </a>
+      <a class="g-nav__item" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1"></rect><rect x="13" y="13" width="8" height="8" rx="1"></rect><path d="M13 7h4a2 2 0 0 1 2 2v2M11 17H7a2 2 0 0 1-2-2v-2"></path></svg>
+        Extensions
+      </a>
+      <a class="g-nav__item" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"></path></svg>
+        Équipe &amp; sécurité
+      </a>
+    </div>
+  </nav>
+
+  <div class="g-me">
+    <span class="g-avatar" aria-hidden="true">AG</span>
+    <span style="flex: 1; min-width: 0;">
+      <span class="g-me__name">Admin Gelyan</span>
+      <span class="g-me__role">Propriétaire</span>
+    </span>
+    <button class="g-iconbtn" type="button" aria-label="Se déconnecter">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><path d="m16 17 5-5-5-5"></path><path d="M21 12H9"></path></svg>
+    </button>
+  </div>
+</div>
+  </div>
+
+  <main class="g-main">
+    <div class="g-topbar">
+      <nav class="g-crumbs" aria-label="Fil d'Ariane"><a href="#">Ventes</a><span aria-hidden="true">/</span><a href="orders.html">Commandes</a><span aria-hidden="true">/</span><span>ORD-000124</span></nav>
+      <div class="g-actions">
+        <a class="g-iconbtn" href="#" aria-label="Commande précédente"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg></a>
+        <a class="g-iconbtn" href="#" aria-label="Commande suivante"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></a>
+      </div>
+    </div>
+
+    <div class="g-ph">
+      <div class="g-stack" style="gap: 8px;">
+        <h1 class="g-h1 mono" style="font-size: 24px;">ORD-000124</h1>
+        <div class="g-row" style="gap: 8px;">
+          <span class="g-badge g-badge--todo">Commande en attente</span>
+          <span class="g-badge g-badge--todo">Virement attendu</span>
+          <span class="g-badge g-badge--neutral">Non expédiée</span>
+        </div>
+        <p class="g-small g-muted">Passée aujourd'hui à 09:12 · Boutique France · Virement bancaire</p>
+      </div>
+      <div class="g-actions">
+        <button class="g-btn g-btn--secondary" type="button" aria-haspopup="menu">
+          Autres actions
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+        </button>
+        <a class="g-btn g-btn--primary" href="#paiement">Confirmer la réception du virement</a>
+      </div>
+    </div>
+
+    <div class="g-alert g-alert--todo">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v6l4 2"></path></svg>
+      <div class="g-alert__body">
+        <strong>Prochaine étape : vérifier votre relevé bancaire</strong>
+        <span>Dès que 315,70 € sont reçus avec la référence ORD-000124, confirmez la réception. Sans virement, la commande expire le 12 décembre à 09:12 et les 7 unités réservées retournent en stock.</span>
+      </div>
+    </div>
+
+    <div class="g-cols">
+      <div class="g-col-main">
+        <section class="g-card" aria-labelledby="items-h">
+          <div class="g-card__hd">
+            <h2 class="g-h2" id="items-h">Articles <span class="g-muted" style="font-weight: 500;">· 7 unités</span></h2>
+          </div>
+          <div class="g-table-wrap">
+            <table class="g-table">
+              <thead>
+                <tr><th scope="col">Produit</th><th scope="col" class="r">Prix unitaire</th><th scope="col" class="r">Qté</th><th scope="col" class="r">TVA</th><th scope="col" class="r">Total TTC</th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><div class="g-row" style="gap: 12px; flex-wrap: nowrap;"><span class="g-thumb" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="9" cy="9" r="2"></circle><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"></path></svg></span><div><a class="g-rowlink" href="product-edit.html">Hoodie Essentiel Kopang — Noir</a><div class="g-small g-muted mono">KPG-HOODIE-001</div></div></div></td>
+                  <td class="r num">89,90 €</td><td class="r num">2</td><td class="r num">20 %</td><td class="r num">179,80 €</td>
+                </tr>
+                <tr>
+                  <td><div class="g-row" style="gap: 12px; flex-wrap: nowrap;"><span class="g-thumb" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="9" cy="9" r="2"></circle><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"></path></svg></span><div><a class="g-rowlink" href="#">Chaussure Toile d'Été — Écru</a><div class="g-small g-muted mono">KPG-SHOE-002 <span class="g-tag g-tag--promo">Promo</span></div></div></div></td>
+                  <td class="r num">79,00 €</td><td class="r num">1</td><td class="r num">20 %</td><td class="r num">79,00 €</td>
+                </tr>
+                <tr>
+                  <td><div class="g-row" style="gap: 12px; flex-wrap: nowrap;"><span class="g-thumb" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="9" cy="9" r="2"></circle><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"></path></svg></span><div><a class="g-rowlink" href="#">Lookbook Printemps-Été — Édition Imprimée</a><div class="g-small g-muted mono">KPG-BOOK-003</div></div></div></td>
+                  <td class="r num">18,00 €</td><td class="r num">1</td><td class="r num">5,5 %</td><td class="r num">18,00 €</td>
+                </tr>
+                <tr>
+                  <td><div class="g-row" style="gap: 12px; flex-wrap: nowrap;"><span class="g-thumb" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="9" cy="9" r="2"></circle><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"></path></svg></span><div><a class="g-rowlink" href="#">Lessive Délicate Bio 500 ml</a><div class="g-small g-muted mono">KPG-CARE-004 <span class="g-tag g-tag--promo">Promo</span></div></div></div></td>
+                  <td class="r num">11,00 €</td><td class="r num">3</td><td class="r num">20 %</td><td class="r num">33,00 €</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="g-card__bd" style="border-top: 1px solid var(--g-line); display: flex; flex-wrap: wrap; gap: 24px; justify-content: space-between;">
+            <details style="flex: 1 1 280px;">
+              <summary class="g-h3" style="cursor: pointer;">Détail de la TVA par taux</summary>
+              <table class="g-table" style="margin-top: 8px;">
+                <thead><tr><th scope="col">Taux</th><th scope="col" class="r">Base HT</th><th scope="col" class="r">TVA</th></tr></thead>
+                <tbody>
+                  <tr><td>20 % (articles et livraison)</td><td class="r num">248,08 €</td><td class="r num">49,62 €</td></tr>
+                  <tr><td>5,5 % (livres)</td><td class="r num">17,06 €</td><td class="r num">0,94 €</td></tr>
+                </tbody>
+              </table>
+            </details>
+            <dl class="g-dl" style="flex: 0 1 320px;">
+              <dt>Sous-total articles</dt><dd class="num">309,80 €</dd>
+              <dt>Livraison · Forfait France</dt><dd class="num">5,90 €</dd>
+              <dt style="color: var(--g-text); font-weight: 600; font-size: 16px;">Total TTC</dt><dd class="num" style="font-weight: 600; font-size: 16px;">315,70 €</dd>
+              <dt>dont TVA</dt><dd class="num">50,56 €</dd>
+              <dt>Encaissé</dt><dd class="num">0,00 €</dd>
+              <dt style="color: var(--g-text); font-weight: 600;">Reste dû</dt><dd class="num" style="font-weight: 600;">315,70 €</dd>
+            </dl>
+          </div>
+        </section>
+
+        <section class="g-card" id="paiement" aria-labelledby="pay-h" style="border-color: #ecd68a; box-shadow: 0 0 0 3px var(--chiffon-500);">
+          <div class="g-card__hd">
+            <h2 class="g-h2" id="pay-h">Paiement</h2>
+            <span class="g-badge g-badge--todo">Virement attendu</span>
+          </div>
+          <div class="g-card__bd g-stack">
+            <div class="g-row g-small g-muted">
+              <span>Tentative 1 · Virement bancaire · ouverte aujourd'hui à 09:12</span>
+            </div>
+            <form class="g-stack" style="gap: 16px;">
+              <h3 class="g-h3">Confirmer la réception du virement</h3>
+              <div class="g-grid-2">
+                <div class="g-field">
+                  <label class="g-label" for="wire-amount">Montant reçu <span class="g-req" aria-hidden="true">*</span></label>
+                  <div class="g-affix">
+                    <input class="g-input num" id="wire-amount" inputmode="decimal" placeholder="315,70" aria-describedby="wire-amount-help" required>
+                    <span class="g-affix__part">EUR</span>
+                  </div>
+                  <span class="g-help" id="wire-amount-help">Saisissez le montant lu sur votre relevé. Il doit correspondre au centime près.</span>
+                </div>
+                <div class="g-field">
+                  <label class="g-label" for="wire-ref">Référence du virement</label>
+                  <input class="g-input" id="wire-ref" placeholder="ex. VIR SEPA ORD-000124">
+                  <span class="g-help">Facultatif. Facilite le rapprochement bancaire.</span>
+                </div>
+              </div>
+              <div class="g-field">
+                <label class="g-label" for="wire-note">Note interne</label>
+                <input class="g-input" id="wire-note" placeholder="Visible uniquement par l'équipe">
+              </div>
+              <div class="g-row" style="justify-content: space-between;">
+                <span class="g-small g-muted">La commande passera en « Payée » et le stock restera réservé jusqu'à l'expédition.</span>
+                <button class="g-btn g-btn--primary" type="submit">Confirmer la réception</button>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <section class="g-card" aria-labelledby="hist-h">
+          <div class="g-card__hd">
+            <h2 class="g-h2" id="hist-h">Historique et notes</h2>
+            <span class="g-small g-muted">Journal immuable</span>
+          </div>
+          <div class="g-card__bd g-stack">
+            <form class="g-row" style="flex-wrap: nowrap; align-items: flex-start;">
+              <span class="g-avatar" aria-hidden="true">AG</span>
+              <div class="g-field" style="flex: 1;">
+                <label class="sr" for="note">Ajouter une note interne</label>
+                <textarea class="g-textarea" id="note" style="min-height: 64px;" placeholder="Ajouter une note interne… (les clients ne la voient jamais)"></textarea>
+              </div>
+              <button class="g-btn g-btn--secondary" type="submit">Publier</button>
+            </form>
+            <ol class="g-tl">
+              <li class="g-tl__item">
+                <span class="g-ico g-ico--neutral" style="border-radius: 999px;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"></path></svg></span>
+                <div class="g-tl__body">
+                  <span><strong>Admin Gelyan</strong> a ajouté une note</span>
+                  <p class="g-note">Cliente prévenue par téléphone : virement envoyé ce matin depuis la Banque Postale.</p>
+                  <span class="g-tl__meta">Aujourd'hui, 10:02</span>
+                </div>
+              </li>
+              <li class="g-tl__item">
+                <span class="g-ico g-ico--info" style="border-radius: 999px;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7.5 4.27 9 5.15"></path><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path></svg></span>
+                <div class="g-tl__body">
+                  <span>Stock réservé pour 7 unités (4 produits)</span>
+                  <span class="g-tl__meta">Aujourd'hui, 09:12 · automatique</span>
+                </div>
+              </li>
+              <li class="g-tl__item">
+                <span class="g-ico g-ico--todo" style="border-radius: 999px;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"></path><path d="M3 6h18"></path></svg></span>
+                <div class="g-tl__body">
+                  <span>Commande passée par Camille Moreau · paiement par virement choisi</span>
+                  <span class="g-tl__meta">Aujourd'hui, 09:12 · storefront</span>
+                </div>
+              </li>
+            </ol>
+          </div>
+        </section>
+      </div>
+
+      <aside class="g-col-side" aria-label="Informations de la commande">
+        <section class="g-card" aria-labelledby="cust-h">
+          <div class="g-card__hd"><h2 class="g-h2" id="cust-h">Client</h2><span class="g-badge g-badge--neutral g-badge--plain">Sans compte</span></div>
+          <div class="g-card__bd g-stack" style="gap: 6px;">
+            <strong>Camille Moreau</strong>
+            <span class="g-row" style="gap: 6px;"><a href="#">camille.moreau@example.fr</a>
+              <button class="g-iconbtn" type="button" aria-label="Copier l'e-mail" style="width: 28px; height: 28px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="14" height="14" rx="2"></rect><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path></svg></button>
+            </span>
+            <span class="g-muted">06 12 34 56 78</span>
+            <span class="g-small g-muted">1ʳᵉ commande</span>
+          </div>
+        </section>
+
+        <section class="g-card" aria-labelledby="addr-h">
+          <div class="g-card__hd"><h2 class="g-h2" id="addr-h">Adresses</h2></div>
+          <div class="g-card__bd g-stack">
+            <div><span class="g-over">Livraison</span>
+              <address style="font-style: normal; margin-top: 4px;">Camille Moreau<br>14 rue des Tanneurs<br>69002 Lyon<br>France</address>
+            </div>
+            <div><span class="g-over">Facturation</span><p style="margin-top: 4px;" class="g-muted">Identique à la livraison</p></div>
+          </div>
+        </section>
+
+        <section class="g-card" aria-labelledby="ship-h">
+          <div class="g-card__hd"><h2 class="g-h2" id="ship-h">Livraison</h2></div>
+          <div class="g-card__bd">
+            <dl class="g-dl">
+              <dt>Méthode</dt><dd>Forfait France</dd>
+              <dt>Poids du colis</dt><dd class="num">2,1 kg</dd>
+              <dt>Expédition</dt><dd><span class="g-badge g-badge--neutral">Non expédiée</span></dd>
+            </dl>
+          </div>
+        </section>
+
+        <section class="g-card" aria-labelledby="legal-h">
+          <div class="g-card__hd"><h2 class="g-h2" id="legal-h">Informations légales</h2></div>
+          <div class="g-card__bd g-stack" style="gap: 10px;">
+            <dl class="g-dl">
+              <dt>CGV acceptées</dt><dd>Version 2026-11<br><span class="g-small g-muted">7 déc. 2026, 09:12</span></dd>
+              <dt>Conservation</dt><dd>jusqu'au 31 déc. 2036</dd>
+              <dt>Rétractation</dt><dd>14 jours après livraison</dd>
+            </dl>
+            <a class="g-small" href="#">Voir l'instantané contractuel</a>
+          </div>
+        </section>
+
+        <div class="g-card g-card__bd g-small g-muted" style="border-style: dashed; background: transparent;">
+          Emplacement des extensions (widgets « barre latérale commande » et onglets de détail fournis par les modules).
+        </div>
+      </aside>
+    </div>
+
+    <section class="g-stack" aria-labelledby="menu-h">
+      <h2 class="g-h2" id="menu-h">Menu « Autres actions » ouvert</h2>
+      <div class="g-card" role="menu" aria-label="Autres actions" style="width: 320px; padding: 6px; box-shadow: 0 8px 24px rgb(5 24 42 / 0.16);">
+        <button class="g-btn g-btn--ghost" role="menuitem" type="button" style="width: 100%; justify-content: flex-start; font-weight: 500;">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect></svg>
+          Suspendre la commande…
+        </button>
+        <button class="g-btn g-btn--ghost" role="menuitem" type="button" style="width: 100%; justify-content: flex-start; font-weight: 500;">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9V2h12v7"></path><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><rect x="6" y="14" width="12" height="8"></rect></svg>
+          Imprimer le bon de préparation
+        </button>
+        <hr class="g-divider" style="margin: 6px 0;">
+        <button class="g-btn g-btn--danger-ghost" role="menuitem" type="button" style="width: 100%; justify-content: flex-start; font-weight: 500;">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="m15 9-6 6M9 9l6 6"></path></svg>
+          Annuler la commande…
+        </button>
+        <p class="g-small g-muted" style="padding: 4px 14px 8px;">Possible tant qu'aucune facture n'est émise. Le stock réservé est libéré.</p>
+      </div>
+    </section>
+  </main>
+</div>
+</body>
+</html>

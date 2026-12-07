@@ -27,7 +27,7 @@
 | **Database** | PostgreSQL 18+ (`uuidv7()`, `WITHOUT OVERLAPS`, `JSONB`, `ltree`, `pg_trgm`) |
 | **Search & Facets** | **Meilisearch Community Edition** (native Rust binary, MIT) via `gelyan-search-meilisearch` |
 | **SDK Contract** | OpenAPI 3.1 → **Orval 8** (`packages/sdk-core` + `packages/sdk-angular`, TypeScript `~6.0`) |
-| **Admin UI** | Angular v22 · Angular Material & CDK v22 (MIT) · Tailwind CSS · Vitest |
+| **Admin UI** | Angular v22 · Angular Material & CDK v22 (MIT) · Tailwind CSS v4 · Vitest · provisional **Gelyan Admin** theme |
 | **Storefront (v1.0)** | Angular v22 SSR (`@angular/ssr`, full hydration + event replay) · Angular Material & CDK v22 · Tailwind CSS v4 · default theme **Kopang « Granite »** |
 | **Quality gates** | Vitest · Playwright E2E + `@axe-core/playwright` (WCAG 2.1 AA, 375 & 1280 px) · `./scripts/check-all.sh` |
 
@@ -43,7 +43,7 @@ All architecture and specification documents live in `docs/`:
 - [05 — Roadmap & Vertical-Slice P0 Sprints](docs/05-roadmap-and-sprints.md)
 - [Spec — EN 16931 VAT, Commercial Rounding, Territoriality & Omnibus Pricing](docs/specs/vat-and-rounding.md)
 - [Spec — Checkout, Orthogonal Order State Machine & Payment Flows](docs/specs/checkout-and-payment-state-machine.md)
-- [Kopang « Granite » Design System](docs/design/kopang/README.md) · [Third-party assets & licences](docs/third-party-assets.md)
+- [Kopang « Granite » Design System](docs/design/kopang/README.md) · [Gelyan Admin UX redesign](docs/design/gelyan-admin/README.md) · [Third-party assets & licences](docs/third-party-assets.md)
 - [Development setup](docs/development-setup.md) (`npm run dev -- --fresh [--stripe-mock]`, `npm run test:e2e`) · [Manual test walkthroughs](docs/manual-testing/README.md)
 - [sources.md](sources.md) — Approved public references for Clean Room specifications.
 - [AGENTS.md](AGENTS.md) — Agent-agnostic engineering rules & Clean Room workflow.

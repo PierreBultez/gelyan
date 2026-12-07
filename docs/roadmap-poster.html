@@ -84,6 +84,7 @@
     }
     .section-title span { font-size: 11px; font-weight: 500; text-transform: none; color: var(--muted); }
     .grid-5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; }
+    .grid-6 { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; }
     .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
     .card {
       background: var(--surface);
@@ -175,12 +176,12 @@
     .inventory-foot { font-size: 10px; color: var(--muted); }
 
     @media (max-width: 1080px) {
-      .grid-5 { grid-template-columns: repeat(2, 1fr); }
+      .grid-5, .grid-6 { grid-template-columns: repeat(2, 1fr); }
       .grid-3 { grid-template-columns: 1fr; }
       .grid-4 { grid-template-columns: repeat(2, 1fr); }
     }
     @media (max-width: 640px) {
-      .grid-4, .grid-5 { grid-template-columns: 1fr; }
+      .grid-4, .grid-5, .grid-6 { grid-template-columns: 1fr; }
     }
     @media print {
       @page { size: A4 landscape; margin: 7mm; }
@@ -196,6 +197,13 @@
       .gate { padding: 5px 9px; font-size: 9.5px; }
       footer { padding: 5px 9px; font-size: 8.8px; }
       .grid-5 { grid-template-columns: repeat(5, 1fr) !important; gap: 6px; }
+      .grid-6 { grid-template-columns: repeat(6, 1fr) !important; gap: 6px; }
+      /* Six P0 sprints: denser cards so page 1 still fits on one A4 landscape sheet. */
+      .grid-6 .card { padding: 5px 6px; }
+      .grid-6 .card h3 { font-size: 9.6px; margin-bottom: 3px; }
+      .grid-6 li { font-size: 7.6px; gap: 3px; line-height: 1.25; }
+      .grid-6 code { font-size: 6.9px; }
+      .grid-6 .outcome { font-size: 7.8px; padding: 2px 4px; }
       .grid-3 { grid-template-columns: repeat(3, 1fr) !important; gap: 6px; }
       /* Page 1 : roadmap P0 → P3 compactée pour tenir sur une seule page A4 paysage. */
       .page { gap: 5px; }
@@ -259,11 +267,11 @@
     </div>
 
     <div class="section-title">
-      Phase P0 — Moteur Core &amp; Vertical Slice (v0.1 → v0.3)
-      <span>5 Sprints · 1re commande bout-en-bout dès le Sprint 1</span>
+      Phase P0 — Moteur Core &amp; Vertical Slice (v0.1 → v0.3.1)
+      <span>6 Sprints · 1re commande bout-en-bout dès le Sprint 1</span>
     </div>
 
-    <div class="grid-5">
+    <div class="grid-6">
       <div class="card">
         <div>
           <div class="card-top"><span class="pill">SPRINT 0</span><span class="phase-tag">Fondations</span></div>
@@ -338,6 +346,22 @@
           </ul>
         </div>
         <div class="outcome">Sortie : MVP P0 complet &amp; testé</div>
+      </div>
+
+      <div class="card">
+        <div>
+          <div class="card-top"><span class="pill">SPRINT 5</span><span class="phase-tag">UX Admin (v0.3.1)</span></div>
+          <h3>Back-office réorganisé &amp; thème Gelyan provisoire</h3>
+          <ul>
+            <li><input type="checkbox" data-id="s5-1" /><span>Tableau de bord « À traiter » + <code>next_action</code> calculée côté serveur</span></li>
+            <li><input type="checkbox" data-id="s5-2" /><span>Navigation latérale groupée + recherche Ctrl K</span></li>
+            <li><input type="checkbox" data-id="s5-3" /><span>Commandes : vues, recherche, export CSV, détail « prochaine étape »</span></li>
+            <li><input type="checkbox" data-id="s5-4" /><span>Fiche produit en page unique + barre d'enregistrement</span></li>
+            <li><input type="checkbox" data-id="s5-5" /><span>Fiscalité unifiée, réglages par sujet en français</span></li>
+            <li><input type="checkbox" data-id="s5-6" /><span>Thème Gelyan provisoire + axe WCAG 2.1 AA Admin</span></li>
+          </ul>
+        </div>
+        <div class="outcome">Sortie : Admin lisible &amp; prêt pour P1</div>
       </div>
     </div>
 

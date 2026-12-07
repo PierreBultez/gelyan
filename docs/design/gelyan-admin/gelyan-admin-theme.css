@@ -1,0 +1,258 @@
+/*
+ * Gelyan Admin — provisional theme (Sprint 5).
+ * Tailwind CSS v4 design tokens + Angular Material v22 system-token mapping.
+ * Source of truth: docs/design/gelyan-admin/README.md
+ *
+ * The Gelyan design system is not defined yet: this palette (regal navy, lemon chiffon,
+ * royal gold, sandy brown, tomato) is provisional and only for apps/admin.
+ * Never use Kopang "Granite" tokens in the Admin, never use these tokens in the storefront.
+ *
+ * Usage (apps/admin/src/styles.css):
+ *   @import "tailwindcss";
+ *   @import "./styles/gelyan-admin-theme.css";      (copy of this file)
+ *   @import "./styles/gelyan-admin-material.css";   (component overrides, see README §9)
+ *
+ * Every text/background pair used by components is listed with its WCAG 2.1 ratio
+ * in README.md §3. Never introduce a colour that is not a token here.
+ */
+
+/* ------------------------------------------------------------------ */
+/* Self-hosted font (OFL-1.1). Never fonts.googleapis.com / gstatic,   */
+/* never @fontsource/*. File: apps/admin/src/styles/fonts/ (copy of    */
+/* the storefront Latin subset, weight axis 400–600). The relative URL */
+/* lets the Angular CLI bundle and hash it under any base href.        */
+/* ------------------------------------------------------------------ */
+@font-face {
+  font-family: "Inter";
+  src: url("./fonts/inter-latin-wght-400-600.woff2") format("woff2");
+  font-weight: 400 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Inter Fallback";
+  src: local("Arial"), local("Liberation Sans"), local("Helvetica");
+  size-adjust: 106.55%;
+  ascent-override: 90.92%;
+  descent-override: 22.64%;
+  line-gap-override: 0%;
+}
+
+@theme {
+  /* Reset Tailwind defaults: only Gelyan Admin tokens are allowed. */
+  --color-*: initial;
+  --radius-*: initial;
+  --shadow-*: initial;
+  --font-*: initial;
+
+  /* ------------------------- Palette (raw) ------------------------- */
+  --color-navy-100: #030c15;
+  --color-navy-200: #05182a;
+  --color-navy-300: #08243e;
+  --color-navy-400: #0b3053;
+  --color-navy-500: #0d3b66;   /* regal navy */
+  --color-navy-600: #1764ad;
+  --color-navy-700: #2e8ce4;
+  --color-navy-800: #74b2ed;
+  --color-navy-900: #b9d9f6;
+
+  --color-chiffon-100: #534408;
+  --color-chiffon-500: #faf0ca; /* lemon chiffon */
+  --color-chiffon-800: #fdf9ea;
+  --color-chiffon-900: #fefcf5;
+
+  --color-gold-100: #3f3204;
+  --color-gold-200: #7e6509;
+  --color-gold-500: #f4d35e;    /* royal gold — never text on light surfaces */
+  --color-gold-800: #faedbe;
+
+  --color-sandy-200: #723b0b;
+  --color-sandy-300: #ab5810;
+  --color-sandy-500: #ee964b;   /* sandy brown — decorative only */
+  --color-sandy-900: #fceadb;
+
+  --color-tomato-200: #771704;
+  --color-tomato-300: #b22206;
+  --color-tomato-500: #f95738;  /* tomato — decorative only (3.26:1 on white) */
+  --color-tomato-900: #feded7;
+
+  /* ------------------------ Semantic roles ------------------------- */
+  /* Surfaces */
+  --color-bg: #fefcf5;              /* app background (chiffon 900) */
+  --color-surface: #ffffff;         /* cards, inputs, dialogs, menus */
+  --color-surface-2: #f8f6ee;       /* table head, read-only fields, sunken areas */
+  --color-sidebar: #0d3b66;         /* navigation rail */
+
+  /* Text — ratios on #ffffff / #fefcf5 */
+  --color-text: #05182a;            /* 17.94:1 */
+  --color-text-muted: #5b6878;      /* 5.68:1 / 5.53:1 */
+  --color-text-inverse: #ffffff;    /* 11.45:1 on sidebar */
+  --color-text-inverse-muted: #b9d9f6; /* 7.81:1 on sidebar */
+  --color-link: #1764ad;            /* 6.06:1 */
+
+  /* Lines */
+  --color-line: #e7e3d6;            /* decorative dividers only */
+  --color-control: #7c8796;         /* form control borders 3.64:1 white, 3.55:1 bg (non-text 3:1) */
+
+  /* Actions */
+  --color-primary: #0d3b66;         /* white label 11.45:1 */
+  --color-primary-hover: #0b3053;
+  --color-on-primary: #ffffff;
+  --color-accent: #f4d35e;          /* save bar button, "to do" counters */
+  --color-on-accent: #08243e;       /* 10.75:1 on gold */
+  --color-focus: #1764ad;           /* 2 px outline, 2 px offset */
+  --color-focus-inverse: #f4d35e;   /* on the sidebar (7.81:1) */
+
+  /* Status families (badge / alert / icon tile) — surface + ink + border */
+  --color-todo-surface: #faedbe;    --color-todo-ink: #534408;    --color-todo-border: #ecd68a;   /* 8.15:1 */
+  --color-info-surface: #e3eefa;    --color-info-ink: #0b3053;    --color-info-border: #c4dbf3;   /* 11.45:1 */
+  --color-warn-surface: #fceadb;    --color-warn-ink: #723b0b;    --color-warn-border: #f2cfaf;   /* 7.64:1 */
+  --color-danger-surface: #feded7;  --color-danger-ink: #771704;  --color-danger-border: #f6b9ab; /* 8.72:1 */
+  --color-neutral-surface: #efede5; --color-neutral-ink: #3d4856; --color-neutral-border: #dfdbcd; /* 7.93:1 */
+  --color-done-surface: #0d3b66;    --color-done-ink: #ffffff;                                     /* 11.45:1 */
+  --color-danger: #b22206;          /* danger button / error text 6.72:1 */
+  --color-warn: #ab5810;            /* warning text on white 5.08:1 */
+
+  /* --------------------------- Typography -------------------------- */
+  --font-sans: "Inter", "Inter Fallback", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+    Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+
+  --text-xs: 0.75rem;  --text-xs--line-height: 1rem;      /* 12/16 meta, helper, badges */
+  --text-sm: 0.8125rem; --text-sm--line-height: 1.125rem; /* 13/18 labels, breadcrumbs */
+  --text-base: 0.875rem; --text-base--line-height: 1.25rem; /* 14/20 body, tables, inputs */
+  --text-md: 1rem;     --text-md--line-height: 1.5rem;    /* 16/24 card titles */
+  --text-lg: 1.5rem;   --text-lg--line-height: 2rem;      /* 24/32 page title */
+  --text-xl: 1.75rem;  --text-xl--line-height: 2.25rem;   /* 28/36 KPI values */
+
+  --tracking-tight: -0.015em;  /* page title */
+  --tracking-caps: 0.06em;     /* overlines, nav group labels (uppercase) */
+
+  /* ----------------------- Spacing & layout ------------------------ */
+  --spacing: 0.25rem;          /* 4 px base */
+  --container-page: 90rem;     /* 1440 px max main column */
+
+  --breakpoint-sm: 40rem;   /* 640 */
+  --breakpoint-md: 48rem;   /* 768 */
+  --breakpoint-lg: 64rem;   /* 1024 — persistent sidebar from here */
+  --breakpoint-xl: 80rem;   /* 1280 */
+
+  /* --------------------------- Shape ------------------------------- */
+  --radius-sm: 0.25rem;     /* tags */
+  --radius-md: 0.5rem;      /* buttons, fields, menu items */
+  --radius-lg: 0.75rem;     /* cards, dialogs, save bar */
+  --radius-full: 9999px;    /* badges, counters, avatars, switches */
+
+  --shadow-menu: 0 8px 24px rgb(5 24 42 / 0.16);
+  --shadow-dialog: 0 16px 48px rgb(5 24 42 / 0.2);
+  --shadow-savebar: 0 8px 24px rgb(5 24 42 / 0.25);
+  --shadow-drawer: -12px 0 32px rgb(5 24 42 / 0.12);
+
+  /* --------------------------- Motion ------------------------------ */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* Non-utility design constants */
+:root {
+  --duration-fast: 120ms;
+  --duration-base: 200ms;
+  --sidebar-width: 16.5rem;   /* 264 px */
+  --target-min: 2.25rem;      /* 36 px in dense tables, 44 px on touch (< 1024 px) */
+  --z-sidebar: 30;
+  --z-savebar: 35;
+  --z-overlay: 40;
+  --z-dialog: 50;
+  --z-toast: 60;
+}
+
+/* ------------------------------------------------------------------ */
+/* Angular Material v22 system tokens mapped onto the Admin palette.   */
+/* Verify every --mat-sys-* name against the Material v22 docs (Angular */
+/* CLI MCP `search_documentation`) before relying on it.               */
+/* ------------------------------------------------------------------ */
+html {
+  --mat-sys-primary: var(--color-primary);
+  --mat-sys-on-primary: var(--color-on-primary);
+  --mat-sys-primary-container: var(--color-info-surface);
+  --mat-sys-on-primary-container: var(--color-info-ink);
+  --mat-sys-secondary-container: var(--color-chiffon-500);
+  --mat-sys-on-secondary-container: var(--color-navy-500);
+  --mat-sys-surface: var(--color-surface);
+  --mat-sys-surface-container: var(--color-surface);
+  --mat-sys-surface-container-low: var(--color-bg);
+  --mat-sys-surface-container-high: var(--color-surface);
+  --mat-sys-surface-container-highest: var(--color-surface-2);
+  --mat-sys-on-surface: var(--color-text);
+  --mat-sys-on-surface-variant: var(--color-text-muted);
+  --mat-sys-outline: var(--color-control);
+  --mat-sys-outline-variant: var(--color-line);
+  --mat-sys-error: var(--color-danger);
+  --mat-sys-on-error: #ffffff;
+  --mat-sys-inverse-surface: var(--color-navy-500);
+  --mat-sys-inverse-on-surface: #ffffff;
+  --mat-sys-corner-extra-small: var(--radius-sm);
+  --mat-sys-corner-small: var(--radius-md);
+  --mat-sys-corner-medium: var(--radius-lg);
+  --mat-sys-corner-large: var(--radius-lg);
+  --mat-sys-corner-extra-large: var(--radius-lg);
+  --mat-sys-corner-full: var(--radius-full);
+
+  --mat-sys-body-large-font: var(--font-sans);
+  --mat-sys-body-medium-font: var(--font-sans);
+  --mat-sys-body-small-font: var(--font-sans);
+  --mat-sys-label-large-font: var(--font-sans);
+  --mat-sys-label-medium-font: var(--font-sans);
+  --mat-sys-label-small-font: var(--font-sans);
+  --mat-sys-title-large-font: var(--font-sans);
+  --mat-sys-title-medium-font: var(--font-sans);
+  --mat-sys-title-small-font: var(--font-sans);
+  --mat-sys-headline-large-font: var(--font-sans);
+  --mat-sys-headline-medium-font: var(--font-sans);
+  --mat-sys-headline-small-font: var(--font-sans);
+  --mat-sys-display-large-font: var(--font-sans);
+  --mat-sys-display-medium-font: var(--font-sans);
+  --mat-sys-display-small-font: var(--font-sans);
+}
+
+@layer base {
+  html {
+    background: var(--color-bg);
+    color: var(--color-text);
+    font-family: var(--font-sans);
+    font-size: 100%;
+    font-synthesis-weight: none;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    font-size: var(--text-base);
+    line-height: var(--text-base--line-height);
+  }
+
+  /* Amounts, quantities, order numbers, tables: always tabular figures. */
+  table, data, output, .num, [data-numeric] {
+    font-variant-numeric: tabular-nums;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+  .admin-sidebar :focus-visible {
+    outline-color: var(--color-focus-inverse);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, ::before, ::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}

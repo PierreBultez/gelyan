@@ -33,6 +33,7 @@ This file records the **non-code assets** shipped with Gelyan, which those tools
 | Kopang wordmarks (`kopang-wordmark*.svg`), favicon (`favicon.svg`, `.ico`, PNG icons, `apple-touch-icon.png`) | Owner's design canvas *Kopang — Design System Granite* (outlined Space Grotesk 700), exported from `docs/design/kopang/` | Project licence (MIT OR Apache-2.0); « Kopang » is a fictional demo brand (INPI / EUIPO clearance pending before any public release) |
 | Stroke icon set (`apps/storefront-angular/src/app/ui/icon.component.ts`) | Drawn in the design canvas for Gelyan | Project licence |
 | Static maintenance page (`apps/storefront-angular/public/503.html`) | Generated from the canvas « Page 503 » mockup | Project licence |
+| Gelyan Admin mockups (`docs/design/gelyan-admin/mockups/`) | Static exports of the owner's design canvas *Gelyan Admin — refonte UX* (2026-12-07); stroke icons follow the [Lucide](https://lucide.dev) geometry | Project licence; Lucide-derived icon paths are `ISC` — keep the Lucide copyright notice if production code reuses them |
 
 Product photos are not shipped: the demo catalog uses the Design System placeholder (concrete + 24 px grid).
 Any future image must be original or CC0, with its licence recorded per file here.

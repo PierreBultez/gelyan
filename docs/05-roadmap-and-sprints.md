@@ -9,7 +9,7 @@
 
 | Track / Phase | Target | Milestone Goal | Planning Detail |
 | :---: | :---: | :--- | :--- |
-| **P0** | `v0.1 → v0.3` | **Vertical Slice & Core Engine**: Native Rust (`time`+`jiff`) / PostgreSQL 18+ / Meilisearch CE foundation, Orval 8 split SDKs, pre-Sprint-1 VAT & payment specs, vertical end-to-end purchase flow by Sprint 1 (orthogonal 3-axis orders + SSR `HTTP_TRANSFER_CACHE_ORIGIN_MAP`), `SKIP LOCKED` worker (Sprint 2), hybrid catalog + direct Omnibus + GPSR/unit pricing + Meilisearch CE search bar + **Design System & Demo Brand Identity** (Sprint 3), EN 16931 VAT (incl. Art. 293 B & EU OSS) + Stripe Checkout Sessions + `payment_refunds` + E2E (Sprint 4). | **Detailed below (Sprints 0 → 4)** |
+| **P0** | `v0.1 → v0.3.1` | **Vertical Slice & Core Engine**: Native Rust (`time`+`jiff`) / PostgreSQL 18+ / Meilisearch CE foundation, Orval 8 split SDKs, pre-Sprint-1 VAT & payment specs, vertical end-to-end purchase flow by Sprint 1 (orthogonal 3-axis orders + SSR `HTTP_TRANSFER_CACHE_ORIGIN_MAP`), `SKIP LOCKED` worker (Sprint 2), hybrid catalog + direct Omnibus + GPSR/unit pricing + Meilisearch CE search bar + **Design System & Demo Brand Identity** (Sprint 3), EN 16931 VAT (incl. Art. 293 B & EU OSS) + Stripe Checkout Sessions + `payment_refunds` + E2E (Sprint 4), **Admin UX redesign** on the provisional Gelyan Admin theme (Sprint 5, `v0.3.1`). | **Detailed below (Sprints 0 → 5)** |
 | **P1** | `v0.4 → v1.0` | **v1.0 Merchant Production Ready & Default Demo Storefront**: Configurables/swatches, **basic CSV import (products/prices/stock)**, **1 French pick-up point / relay carrier**, DB-locked Factur-X (**PDF/A-3 + XMP post-processing + CI validator**) invoices & credit memos, shipments (`delivered_at` retention extension), login-free 2-step withdrawal (**« Renoncer au contrat ici »**, Art. D221-5) + Art. L221-28 exclusions, **two-tier GDPR** (immediate erasure + JSON export + post-retention all-PII scrubbing), guest order tracking, transactional emails, customer accounts, promo codes, Meilisearch search & facets, legal CMS pages, **Demo Storefront Polish & CC0 Assets (`P1.5`)**, Admin 2FA/audit, DST-safe backup/restore runbook, WCAG 2.1 AA / RGAA. | **Scoped macro blocks below (P1.1 → P1.6)** *(detailed into sprints at P0 completion)* |
 | **Target Objective** | **Q1–Q2 2027** *(statutory objective, contingent on P0 + P1.2)* | **French E-Invoicing PA / PDP Connector Crate** implementing `EInvoicingProvider` (DGFiP External Specs v3.2 / AFNOR XP Z12-013) ahead of the **September 2027** SME/micro mandate. | Target calendar objective |
 | **P2** | `v1.x` | **Growth & Ecosystem**: Storefronts #2 (**Nuxt/Vue**) & #3 (**Next.js/React**) on `packages/sdk-core`, **immutable hash-chained payment journal** (anti-fraud ledger, Dolibarr model), Adyen/bank PSP & extra carrier crates (Colissimo, DHL…), full multi-store/multi-currency Admin UI, Tier Prices, advanced multi-entity CSV Import/Export, full CMS/Page Builder, multi-role RBAC, Bundles/Grouped/Downloadable, `CatalogRule`, `Weee` (DEEE), MSI multi-warehouse, Reviews/Wishlist/Newsletter/Reports, ERP webhooks, optional OpenSearch (Apache-2.0) adapter. | Macro overview |
@@ -17,7 +17,7 @@
 
 ---
 
-## 2. Phase P0 — Vertical-Slice Sprint Plan (`v0.1 → v0.3`)
+## 2. Phase P0 — Vertical-Slice Sprint Plan (`v0.1 → v0.3.1`)
 
 Every sprint follows the **Clean Room Spec-First** process defined in [AGENTS.md](../AGENTS.md): specifications for order states, stock, VAT, and invoicing are authored in a **clean session** strictly from approved public sources in [sources.md](../sources.md), and **SQL migrations are added sprint by sprint**.
 
@@ -139,6 +139,34 @@ Every sprint follows the **Clean Room Spec-First** process defined in [AGENTS.md
 
 ---
 
+### Sprint 5 — Admin UX Redesign (Information Architecture, Dashboard, Provisional Gelyan Admin Theme)
+**Goal**: Make the back-office readable and task-oriented before P1 adds invoices, shipments, withdrawals and customers: a dashboard of actions to take, navigation grouped by frequency of use, business wording instead of storage jargon, one save model per kind of change, and a provisional Gelyan Admin theme that the future Gelyan design system can replace in one file. Ships as `v0.3.1`.
+
+> **Owner decision (2026-12-07)**: the mockups drawn in a dedicated design session are validated. The Admin uses the **provisional Gelyan palette** (regal navy `#0d3b66`, lemon chiffon `#faf0ca`, royal gold `#f4d35e`, sandy brown `#ee964b`, tomato `#f95738`); Kopang « Granite » stays reserved for the storefront. Source of truth: [`docs/design/gelyan-admin/README.md`](design/gelyan-admin/README.md) (handoff), [`gelyan-admin-theme.css`](design/gelyan-admin/gelyan-admin-theme.css) (tokens) and [`mockups/`](design/gelyan-admin/mockups/index.html) (static exports of the 11 screens).
+
+- **Sprint 5 SQL Migration**: none required by design. Only add indexes if the `next_action` / product completeness queries need them, each covered by `#[sqlx::test]`.
+- **Deliverables**:
+  - **Backend contract (additive, OpenAPI + Orval regenerated)** — handoff §10:
+    - `GET /api/admin/v1/dashboard` (to-do list, 7-day activity, OSS status, low stock, incomplete products, services health, demo mode).
+    - Server-computed order `next_action` (`review_refund`, `confirm_bank_transfer`, `resume_on_hold`, `prepare_shipment`, `complete`, `none`) with **one shared `needs_action` predicate** for the dashboard, the « À traiter » view and the sidebar counter.
+    - Order list: `q` search (number, email, name, company, SIREN), `created_from` / `created_to`, `view`, `sort`, `GET /orders/view-counts`, `GET /orders/export.csv` (streamed, CSV-injection safe).
+    - Product list: `stock_state`, `on_sale`, `needs_completion`, `view`, thumbnails, category, availability, active promotion and completeness issues, `GET /products/view-counts`; `lowest_price_30d_display` and tier `discount_display` on product detail.
+    - Config schema metadata in `gelyan-types` / `gelyan-ext` (`category`, `order`, `advanced`, `unit`, `i18n` with mandatory `fr-FR` for first-party modules).
+    - Tax: `rate_display` + atomic `POST /tax-rules/{id}/schedule-rate-change` (close + successor in one transaction, `Europe/Paris` midnight via `jiff`).
+    - `actor_display` on order history entries; `base_url` on scope stores.
+  - **`@gelyan/admin-sdk`**: optional `group` and `icon` on `AdminNavRouteExtension` (non-breaking).
+  - **Admin shell**: left sidebar (store switcher, Ctrl/⌘ K global search palette, grouped navigation, current admin), responsive `MatSidenav`, routes `/dashboard`, `/settings/{stores,payments,shipping,tax,search,extensions}` + redirects from `/taxes` and `/settings`; the global top-bar scope selector is removed (each Configuration page has its own « Réglages pour » bar).
+  - **Provisional Gelyan Admin theme**: Tailwind v4 tokens + Material v22 system-token mapping from `gelyan-admin-theme.css`, self-hosted Inter (copy of the storefront Latin subset, recorded in `docs/third-party-assets.md`), shared status-label map, status badge / alert / save-bar components.
+  - **Redesigned pages** (handoff §6): Tableau de bord, Commandes (views with counts, search, filters, bulk bar, export), Détail commande (next step, payment panel, merged history, legal info, « Autres actions »), Produits (views, completeness, row menu), Fiche produit (single page with section nav + save bar; price, tiers and promotions through dialogs), Catégories (tree + editor), Attributs (switch table + side panel), Fiscalité (regime, OSS, rate grid, scheduled change), Paiements / Livraison / Recherche / Boutiques & canaux / Extensions (one card per module, inheritance per field, advanced fields folded, editable shipping table).
+  - **Copy**: French business wording from handoff §8; no table names, SQL keywords or raw ISO dates in the UI.
+- **Tests & Acceptance Criteria**:
+  - `#[sqlx::test]` for `next_action` (each branch + precedence), `needs_action` consistency between dashboard, view counts and list, order search (wildcard escaping, SIREN, email case-insensitivity), CSV export injection guard, product completeness, and the atomic scheduled tax-rate change (no gap, no overlap, DST boundary, past date rejected).
+  - Unit test: every first-party config section ships `fr-FR` labels; exhaustive status-label map test against the generated SDK enums.
+  - Vitest for the shell, status badge, save bar (dirty tracking + leave guard), list URL state, and each redesigned page; Playwright Admin journey (dashboard → confirm a bank transfer from « À traiter » → product price change via dialog → scheduled tax change) + **axe WCAG 2.1 AA on every Admin page at 375 and 1280 px**.
+  - Existing Sprint 4 E2E suite stays green (selectors updated, behaviour unchanged).
+
+---
+
 ## 3. Phase P1 — v1.0 Merchant Production Ready & Default Demo Storefront (`v0.4 → v1.0`)
 
 *Every P1 block starts with its Clean Room specification in `docs/specs/` (from `sources.md` only) before creating its SQL migration:*
@@ -212,7 +240,7 @@ Starting after the initial Sprint 0 bootstrap commit, **all work MUST happen on 
 ### 7.1. Branch Naming & Commit Rules
 - Always branch from an up-to-date `master` (`git checkout master && git pull --ff-only && git checkout -b <branch>`):
   - Clean Room specs: `specs/pre-sprint-1`, `specs/p1.2-invoicing`, etc.
-  - Sprints: `sprint/1-vertical-slice`, `sprint/2-ext-auth-worker`, `sprint/3-catalog-search-design`, `sprint/4-vat-stripe-e2e`, `sprint/p1.1-configurables`, etc.
+  - Sprints: `sprint/1-vertical-slice`, `sprint/2-ext-auth-worker`, `sprint/3-catalog-search-design`, `sprint/4-vat-stripe-e2e`, `sprint/5-admin-ux`, `sprint/p1.1-configurables`, etc.
   - Standalone docs / maintenance / fixes: `docs/<slug>`, `chore/<slug>`, `fix/<slug>`.
 - Use **English Conventional Commits** (`feat(scope): ...`, `docs(scope): ...`, `fix(scope): ...`, `refactor(scope): ...`, `test(scope): ...`, `chore(scope): ...`).
 
