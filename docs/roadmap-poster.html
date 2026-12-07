@@ -131,9 +131,56 @@
       flex-wrap: wrap;
       gap: 8px;
     }
+    /* ---- Inventaire v0.3 : fonctionnalités réellement intégrées (aucune case à cocher : n'influe pas sur le compteur) ---- */
+    .inventory {
+      background: var(--surface);
+      border: 1.5px solid var(--accent);
+      border-radius: 12px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .inventory-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+    .inventory-head h2 { font-size: 15px; font-weight: 900; color: var(--accent); letter-spacing: -0.01em; }
+    .inventory-head p { font-size: 11px; color: var(--muted); margin-top: 3px; max-width: 760px; }
+    .proof { display: flex; gap: 6px; flex-wrap: wrap; }
+    .proof span {
+      font-size: 10px; font-weight: 800; padding: 3px 8px; border-radius: 999px;
+      background: var(--accent-soft); color: var(--accent); border: 1px solid #99f6e4; white-space: nowrap;
+    }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+    .feat-card { border-top: 3px solid var(--accent); justify-content: flex-start; }
+    .live {
+      font-size: 10px; font-weight: 800; padding: 2px 7px; border-radius: 999px;
+      background: #dcfce7; color: #166534; border: 1px solid #86efac;
+      display: inline-flex; align-items: center; gap: 4px;
+    }
+    .live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #16a34a; }
+    .feat { list-style: none; display: flex; flex-direction: column; gap: 4px; }
+    .feat li { display: block; position: relative; padding-left: 15px; font-size: 10.5px; }
+    .feat li::before {
+      content: "✓"; position: absolute; left: 0; top: 0;
+      font-weight: 900; color: #16a34a;
+    }
+    .feat li.partial::before { content: "◐"; color: var(--warn-border); }
+    .scope {
+      display: inline-block; font-size: 9px; font-weight: 700; padding: 0 4px; margin-left: 3px;
+      border-radius: 3px; background: #f1f5f9; color: var(--muted); border: 1px solid var(--border);
+      vertical-align: 1px;
+    }
+    .limit { font-size: 10px; color: var(--warn-ink); background: var(--warn-bg); border-radius: 6px; padding: 4px 7px; margin-top: 6px; }
+    .feat-card.not-yet { border-top-color: var(--warn-border); background: #fffdf5; }
+    .feat-card.not-yet .feat li::before { content: "○"; color: var(--warn-border); }
+    .inventory-foot { font-size: 10px; color: var(--muted); }
+
     @media (max-width: 1080px) {
       .grid-5 { grid-template-columns: repeat(2, 1fr); }
       .grid-3 { grid-template-columns: 1fr; }
+      .grid-4 { grid-template-columns: repeat(2, 1fr); }
+    }
+    @media (max-width: 640px) {
+      .grid-4, .grid-5 { grid-template-columns: 1fr; }
     }
     @media print {
       @page { size: A4 landscape; margin: 7mm; }
@@ -150,6 +197,33 @@
       footer { padding: 5px 9px; font-size: 8.8px; }
       .grid-5 { grid-template-columns: repeat(5, 1fr) !important; gap: 6px; }
       .grid-3 { grid-template-columns: repeat(3, 1fr) !important; gap: 6px; }
+      /* Page 1 : roadmap P0 → P3 compactée pour tenir sur une seule page A4 paysage. */
+      .page { gap: 5px; }
+      header { padding: 6px 10px; }
+      .subtitle { font-size: 8.5px; }
+      .badge { font-size: 8.5px; padding: 1px 6px; }
+      .section-title { font-size: 10.5px; }
+      .section-title span { font-size: 8.5px; }
+      .card { gap: 4px; }
+      .card-top { margin-bottom: 2px; }
+      ul { gap: 3px; }
+      li, .single-task { font-size: 8.4px; gap: 4px; }
+      code { font-size: 7.8px; padding: 0 2px; }
+      input[type="checkbox"] { width: 9px; height: 9px; margin-top: 1px; }
+      /* Page 2 : inventaire détaillé v0.3, jamais de carte coupée. */
+      .inventory { break-before: page; page-break-before: always; padding: 8px 10px; gap: 6px; border-width: 1px; }
+      .inventory-head h2 { font-size: 12.5px; }
+      .inventory-head p { font-size: 8.8px; }
+      .proof span { font-size: 8px; padding: 1px 6px; }
+      .grid-4 { grid-template-columns: repeat(4, 1fr) !important; gap: 6px; }
+      .feat-card { break-inside: avoid; page-break-inside: avoid; }
+      .feat li { font-size: 8.3px; padding-left: 11px; }
+      .feat { gap: 2px; }
+      .scope { font-size: 7.4px; }
+      .limit { font-size: 8px; padding: 2px 5px; margin-top: 3px; }
+      .live { font-size: 8px; }
+      .inventory-foot { font-size: 8px; }
+      * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     }
   </style>
 </head>
@@ -352,6 +426,163 @@
       <span><strong>Invariants :</strong> Zéro float · <code>MidpointAwayFromZero</code> + <code>Money::display()</code> · JSON montants <code>string</code> · Stock trié par <code>product_id</code> · BOFiP mars 2026 (aucune exemption revendiquée sur Stripe)</span>
       <span><strong>DoD :</strong> <code>cargo fmt</code> · <code>clippy -D warnings</code> · <code>cargo deny check licenses advisories</code> · <code>sqlx::test</code> · Orval 8 · Vitest · Playwright/axe</span>
     </footer>
+
+    <!-- Inventaire vérifié dans le code (ultra-review du 2026-12-07). Volontairement SANS
+         input[type="checkbox"][data-id] : cette section n'entre pas dans le compteur d'avancement. -->
+    <section class="inventory" aria-labelledby="inventory-title">
+      <div class="inventory-head">
+        <div>
+          <h2 id="inventory-title">Ce qui est intégré et fonctionnel aujourd'hui — Phase 0 (v0.3)</h2>
+          <p>
+            Inventaire vérifié dans le code de <code>master</code> (0c337ed) et par exécution de
+            <code>./scripts/check-all.sh</code> le 7 décembre 2026. ✓ = câblé de bout en bout ·
+            ◐ = partiel, limite indiquée · ○ = pas encore livré (P1+).
+          </p>
+        </div>
+        <div class="proof" aria-label="Preuves d'exécution">
+          <span>check-all.sh : 13 étapes vertes</span>
+          <span>178 tests Rust (PG 18)</span>
+          <span>128 tests Vitest</span>
+          <span>18 E2E Playwright + axe</span>
+          <span>OpenAPI ↔ SDK sans dérive</span>
+        </div>
+      </div>
+
+      <div class="grid-4">
+        <div class="card feat-card">
+          <div>
+            <div class="card-top"><span class="live">Actif</span><span class="phase-tag">S0 · S2</span></div>
+            <h3>Socle natif &amp; sécurité</h3>
+            <ul class="feat">
+              <li>Workspace Rust 10 crates, frontières zéro Axum (<code>ext</code>, <code>core</code>, virement, livraison) vérifiées<span class="scope">S0</span></li>
+              <li>PostgreSQL 18 : 4 migrations par sprint, rôles <code>gelyan_migrator</code> / <code>gelyan_app</code>, journaux append-only<span class="scope">S0</span></li>
+              <li>Rétention légale 10 ans calculée en SQL (fin d'exercice, fuseau IANA) + garde d'anonymisation<span class="scope">S0</span></li>
+              <li>Garde-fous : zéro float, arrondi centralisé, <code>cargo deny</code>, <code>clippy -D warnings</code><span class="scope">S0</span></li>
+              <li>Auth Admin Argon2id, verrouillage, sessions PG, cookie <code>HttpOnly</code>, en-tête anti-CSRF<span class="scope">S2</span></li>
+              <li>Rate limiting avec proxys de confiance, RBAC 3 rôles (<code>super_admin</code>, <code>admin</code>, <code>operator</code>)<span class="scope">S2</span></li>
+              <li>Secrets de modules chiffrés AES-256-GCM, erreurs RFC 9457 <code>urn:gelyan:error:*</code><span class="scope">S2</span></li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="card feat-card">
+          <div>
+            <div class="card-top"><span class="live">Actif</span><span class="phase-tag">S3</span></div>
+            <h3>Catalogue, Omnibus &amp; recherche</h3>
+            <ul class="feat">
+              <li>Attributs typés, options et jeux d'attributs ; validation stricte des produits</li>
+              <li>Produits simples : brouillon supprimable, archivage, GPSR, prix unitaire, exclusion L221-28</li>
+              <li>Prix de base, paliers par quantité, promotions datées sans chevauchement (<code>WITHOUT OVERLAPS</code>)</li>
+              <li>Prix de référence Omnibus 30 jours calculé en direct (chaînes de démarques comprises)</li>
+              <li>Catégories <code>ltree</code> + verrou d'arbre, glisser-déposer Admin, redirections 301 auto</li>
+              <li>Indexation asynchrone Meilisearch CE + barre de recherche instantanée</li>
+              <li class="partial">Médias : WebP avec pertes, contrôle format / taille / dimensions / EXIF<span class="scope">pas d'AVIF ni de déclinaisons</span></li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="card feat-card">
+          <div>
+            <div class="card-top"><span class="live">Actif</span><span class="phase-tag">S1 · S4a</span></div>
+            <h3>TVA EN 16931 &amp; monnaie</h3>
+            <ul class="feat">
+              <li><code>Money</code> décimal sérialisé en chaîne, arrondi <code>MidpointAwayFromZero</code> unique</li>
+              <li>Affichage serveur localisé : <code>79,90 €</code> (fr-FR, espace fine) / <code>€79.90</code> (en)</li>
+              <li>TVA calculée par taux, répartition « plus forts restes » sans résidu</li>
+              <li>Catégories S / Z / E / G, franchise art. 293 B avec mention légale</li>
+              <li>Territorialité : Monaco, Irlande du Nord, DOM / COM, zones exclues par code postal</li>
+              <li>Politiques TTC fixe / HT fixe, compteur OSS 10 000 € avec alertes 80 % / 100 %</li>
+              <li>CRUD des règles de TVA et régime fiscal de l'entité dans l'Admin</li>
+              <li class="partial">Autoliquidation B2B (K) prête dans le moteur<span class="scope">validation VIES en P1</span></li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="card feat-card">
+          <div>
+            <div class="card-top"><span class="live">Actif</span><span class="phase-tag">S1 · S4a</span></div>
+            <h3>Panier, livraison &amp; commandes</h3>
+            <ul class="feat">
+              <li>Panier invité (jeton <code>X-Cart-Token</code>), panier complet recalculé à chaque mutation</li>
+              <li>Livraison standard : forfait, franco, grille UE / DOM / international, poids et pays</li>
+              <li>Commande en 3 phases, aucun appel externe en transaction, <code>409 price_changed</code></li>
+              <li>Réservation de stock triée par produit : zéro survente, zéro interblocage (tests T1–T6)</li>
+              <li>Numéro annuel <code>ORD-AAAA-NNNNNN</code> sûr au 1er janvier (fuseau de l'entité)</li>
+              <li>3 axes de statut, attente / reprise / annulation / transitions, historique d'audit</li>
+              <li>Expiration automatique des commandes impayées avec libération du stock</li>
+              <li class="partial">Expédié / livré : statut manuel<span class="scope">expéditions et stock physique en P1.2</span></li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="card feat-card">
+          <div>
+            <div class="card-top"><span class="live">Actif</span><span class="phase-tag">S1 · S4a</span></div>
+            <h3>Paiements virement &amp; Stripe</h3>
+            <ul class="feat">
+              <li>Virement : instructions IBAN / BIC, confirmation Admin au montant exact</li>
+              <li>Virement tardif sur commande annulée : enregistrement idempotent + remboursement suivi</li>
+              <li>Stripe Checkout Sessions (carte), clé d'idempotence par tentative, expiration alignée</li>
+              <li>Nouvelle tentative de paiement : session précédente expirée, reprise après crash</li>
+              <li>Webhook signé HMAC (fenêtre 300 s), traitement dans une seule transaction</li>
+              <li>Anomalies (paiement tardif, trop-perçu, devise) → remboursement automatique</li>
+              <li>Clés live refusées en mode démo ; aucune exemption de caisse revendiquée (BOFiP)</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="card feat-card">
+          <div>
+            <div class="card-top"><span class="live">Actif</span><span class="phase-tag">S2 · S3 · S4b</span></div>
+            <h3>Admin Material &amp; Storefront Kopang SSR</h3>
+            <ul class="feat">
+              <li>Admin : connexion, sélecteur de scope, réglages déclaratifs générés depuis le schéma</li>
+              <li>Admin : attributs, catégories, produits (prix, promos, médias), commandes, TVA / OSS</li>
+              <li>Storefront SSR : accueil, catégorie, produit (JSON-LD, Omnibus, GPSR, garantie légale)</li>
+              <li>Recherche, panier, destination + livraison, checkout virement / Stripe, B2B SIREN / TVA</li>
+              <li>Bouton « Commande avec obligation de paiement », confirmation, retry Stripe, 404</li>
+              <li>Cache HTML <code>Cache-Control</code> + <code>ETag</code>, page de maintenance 503 statique</li>
+              <li>Thème Granite, polices OFL auto-hébergées, cookies strictement nécessaires</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="card feat-card">
+          <div>
+            <div class="card-top"><span class="live">Actif</span><span class="phase-tag">S0 · S2 · S4b</span></div>
+            <h3>Extensibilité, worker &amp; qualité E2E</h3>
+            <ul class="feat">
+              <li>Traits <code>gelyan-ext</code>, hooks panier / checkout, routes de modules, <code>@gelyan/admin-sdk</code></li>
+              <li>Configuration multi-scope Store → Canal → Global → défaut Rust</li>
+              <li>Worker <code>SKIP LOCKED</code> : backoff, file morte, reprise des tâches bloquées, purge</li>
+              <li>OpenAPI 3.1 → Orval 8 : <code>sdk-core</code> + <code>sdk-angular</code> (TS 6.0)</li>
+              <li>CLI : migrate, seed, admin create, demo install, search reindex, openapi export</li>
+              <li>CI GitHub Actions native, Playwright + axe WCAG 2.1 AA à 375 et 1280 px</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="card feat-card not-yet">
+          <div>
+            <div class="card-top"><span class="pill warn">PAS ENCORE</span><span class="phase-tag">P1 et au-delà</span></div>
+            <h3>Volontairement hors v0.3</h3>
+            <ul class="feat">
+              <li>Factures et avoirs Factur-X, expéditions, mouvements de stock physique</li>
+              <li>Rétractation en ligne (le lien du pied de page mène à une page d'attente)</li>
+              <li>Comptes clients, suivi de commande invité, emails transactionnels</li>
+              <li>Validation VIES, codes promo, facettes de recherche, CMS légal</li>
+              <li>Alertes Admin d'anomalie de paiement : journalisées seulement</li>
+              <li>Effacement RGPD et export JSON, 2FA Admin, journal d'audit</li>
+            </ul>
+          </div>
+          <div class="limit">Correctifs de l'ultra-review à traiter avant d'ouvrir P1.</div>
+        </div>
+      </div>
+
+      <div class="inventory-foot">
+        Aucune case à cocher dans cette section : elle n'entre pas dans le compteur d'avancement de la roadmap.
+      </div>
+    </section>
   </div>
 
   <script>
