@@ -41,7 +41,11 @@ export const routes: Routes = [
         (m) => m.OrderConfirmationPageComponent,
       ),
   },
-  { path: 'retractation', ...pending('Renoncer au contrat') },
+  {
+    path: 'retractation',
+    loadComponent: () =>
+      import('./pages/withdrawal-page.component').then((m) => m.WithdrawalPageComponent),
+  },
   { path: 'legal/mentions-legales', ...pending('Mentions légales') },
   { path: 'legal/cgv', ...pending('Conditions générales de vente') },
   { path: 'legal/donnees-personnelles', ...pending('Données personnelles') },

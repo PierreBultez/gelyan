@@ -7,8 +7,10 @@ import { withFinalStop } from '../ui/badges.component';
 
 /**
  * Footer (README §5): ink surface, inverse wordmark, permanent « Renoncer au contrat ici » link
- * (Art. L221-18 / D221-5, visible without login), price-basis line. Legal pages (CGV, mentions
- * légales, withdrawal form) arrive with the CMS and withdrawal flow in P1: links point to their
+ * (Art. L221-18 / D221-5, visible without login), price-basis line. The withdrawal link opens the
+ * merchant's external withdrawal page when `/bootstrap` exposes `withdrawal_url`
+ * (`GELYAN_WITHDRAWAL_URL`), otherwise `/retractation`, which explains that the 2-step flow ships
+ * in P1.3. Legal pages (CGV, mentions légales) arrive with the CMS in P1: links point to their
  * reserved URLs, which show a « published with v1.0 » placeholder until then. The demo tagline
  * and « marque fictive » line only render in demo mode.
  */
@@ -68,7 +70,20 @@ import { withFinalStop } from '../ui/badges.component';
             <p class="kp-sm mb-3 text-text-inverse-muted">
               14 jours pour changer d’avis, sans compte client.
             </p>
-            <a class="kp-withdraw" routerLink="/retractation">Renoncer au contrat ici</a>
+            @if (store.withdrawalUrl(); as withdrawalUrl) {
+              <a
+                class="kp-withdraw"
+                data-testid="withdrawal-link"
+                [href]="withdrawalUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+                >Renoncer au contrat ici<span class="sr-only"> (nouvel onglet)</span></a
+              >
+            } @else {
+              <a class="kp-withdraw" data-testid="withdrawal-link" routerLink="/retractation"
+                >Renoncer au contrat ici</a
+              >
+            }
           </div>
         </div>
       }

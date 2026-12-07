@@ -10822,6 +10822,14 @@
               "string",
               "null"
             ]
+          },
+          "withdrawal_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absolute `https://` URL of the merchant's external online withdrawal page (Art. D221-5 du\nCode de la consommation) the permanent « Renoncer au contrat ici » link must open. `null` =\nnone configured: the link stays on the storefront `/retractation` page.",
+            "example": "https://boutique.example.fr/retractation-en-ligne"
           }
         }
       },

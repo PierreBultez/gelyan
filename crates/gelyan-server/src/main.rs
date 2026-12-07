@@ -110,6 +110,87 @@ where
         .or_else(|| demo_mode.then(|| DEMO_TERMS_VERSION.to_owned()))
 }
 
+/// Online withdrawal function required by Art. D221-5 du Code de la consommation (review m25).
+///
+/// The built-in 2-step flow (« Renoncer au contrat ici ») ships in P1.3. Until then a real store
+/// (`GELYAN_DEMO_MODE=false`) refuses to start unless the merchant either points the permanent
+/// storefront link to a compliant external page (`GELYAN_WITHDRAWAL_URL=https://…`, exposed as
+/// `withdrawal_url` by `/bootstrap`) or explicitly opts into a pre-production / B2B-only instance
+/// (`GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL=true`, NOT compliant for B2C sales in France).
+/// The demo store takes no real order and starts without either.
+fn resolve_withdrawal_url<F>(demo_mode: bool, get_env: F) -> Result<Option<String>, GelyanError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let configured = get_env("GELYAN_WITHDRAWAL_URL")
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
+    if let Some(raw) = configured {
+        return validate_withdrawal_url(&raw).map(Some);
+    }
+    if demo_mode {
+        return Ok(None);
+    }
+    if parse_bool_env(get_env("GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL"), false) {
+        tracing::warn!(
+            "GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL=true: no online withdrawal function (Art. D221-5 du Code de la consommation) — pre-production / B2B-only instance, NOT compliant for B2C sales in France"
+        );
+        return Ok(None);
+    }
+    Err(GelyanError::Validation {
+        code: "missing_withdrawal_function".to_owned(),
+        message: "Art. D221-5 du Code de la consommation requires a permanent « Renoncer au contrat ici » online withdrawal function; Gelyan's built-in 2-step flow ships in P1.3. Outside GELYAN_DEMO_MODE=true, either set GELYAN_WITHDRAWAL_URL=https://… to a compliant external withdrawal page, or set GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL=true for a pre-production / B2B-only instance (NOT compliant for B2C sales in France)".to_owned(),
+        fields: BTreeMap::new(),
+    })
+}
+
+/// Strict `https://host[:port][/path][?query][#fragment]` check for `GELYAN_WITHDRAWAL_URL`: no
+/// other scheme, a non-empty DNS host, no `user:pass@` credentials, no whitespace, control
+/// characters, backslashes, quotes or angle brackets (the value is rendered as a storefront link).
+fn validate_withdrawal_url(raw: &str) -> Result<String, GelyanError> {
+    let invalid = |reason: &str| GelyanError::Validation {
+        code: "invalid_withdrawal_url".to_owned(),
+        message: format!("GELYAN_WITHDRAWAL_URL must be an absolute https:// URL: {reason}"),
+        fields: BTreeMap::new(),
+    };
+    if raw
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '"' | '\'' | '<' | '>'))
+    {
+        return Err(invalid(
+            "whitespace, control characters, backslashes, quotes and angle brackets are not allowed",
+        ));
+    }
+    let rest = raw
+        .strip_prefix("https://")
+        .ok_or_else(|| invalid("the scheme must be https://"))?;
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.contains('@') {
+        return Err(invalid("credentials (user:password@) are not allowed"));
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    let valid_host = !host.is_empty()
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        });
+    if !valid_host {
+        return Err(invalid("the host must be a non-empty DNS name"));
+    }
+    if let Some(port) = port
+        && !port.parse::<u16>().is_ok_and(|p| p > 0)
+    {
+        return Err(invalid("the port must be a number between 1 and 65535"));
+    }
+    Ok(raw.to_owned())
+}
+
 fn load_master_key<F>(demo_mode: bool, get_env: F) -> Result<MasterKey, GelyanError>
 where
     F: Fn(&str) -> Option<String>,
@@ -309,6 +390,7 @@ async fn serve() -> Result<(), GelyanError> {
     let trusted_proxies = TrustedProxies::parse(&trusted_proxies_raw)?;
 
     let master_key = load_master_key(demo_mode, |k| std::env::var(k).ok())?;
+    let withdrawal_url = resolve_withdrawal_url(demo_mode, |k| std::env::var(k).ok())?;
     let bank_transfer_base = build_bank_transfer_provider(demo_mode, |k| std::env::var(k).ok())?;
     let stripe_base = build_stripe_provider(demo_mode, |k| std::env::var(k).ok())?;
     if demo_mode && std::env::var("GELYAN_BANK_TRANSFER_IBAN").is_err() {
@@ -395,6 +477,7 @@ async fn serve() -> Result<(), GelyanError> {
         AppStateConfig {
             demo_mode,
             terms_version: resolve_terms_version(demo_mode, |k| std::env::var(k).ok()),
+            withdrawal_url,
             trusted_proxies,
             cookie_secure,
             ..AppStateConfig::default()
@@ -576,6 +659,125 @@ mod tests {
             validate_demo_bank_transfer_settings(&pool).await,
             Err(GelyanError::Validation { code, .. }) if code == "bank_transfer_non_demo_iban"
         ));
+    }
+
+    fn env_of<'a>(
+        pairs: &'a [(&'static str, &'static str)],
+    ) -> impl Fn(&str) -> Option<String> + 'a {
+        move |key| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| (*v).to_owned())
+        }
+    }
+
+    #[test]
+    fn demo_server_starts_without_withdrawal_url_nor_opt_in() {
+        assert_eq!(resolve_withdrawal_url(true, |_| None).unwrap(), None);
+    }
+
+    #[test]
+    fn non_demo_server_refuses_to_start_without_withdrawal_function() {
+        for env in [
+            &[][..],
+            &[("GELYAN_WITHDRAWAL_URL", "   ")][..],
+            &[("GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL", "false")][..],
+        ] {
+            let err = resolve_withdrawal_url(false, env_of(env)).unwrap_err();
+            match err {
+                GelyanError::Validation { code, message, .. } => {
+                    assert_eq!(code, "missing_withdrawal_function");
+                    assert!(message.contains("Art. D221-5 du Code de la consommation"));
+                    assert!(message.contains("GELYAN_WITHDRAWAL_URL"));
+                    assert!(message.contains("GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL=true"));
+                }
+                other => panic!("unexpected error {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn non_demo_server_accepts_https_withdrawal_url_or_explicit_opt_in() {
+        assert_eq!(
+            resolve_withdrawal_url(
+                false,
+                env_of(&[(
+                    "GELYAN_WITHDRAWAL_URL",
+                    " https://boutique.example.fr/retractation-en-ligne?src=footer#form "
+                )])
+            )
+            .unwrap()
+            .as_deref(),
+            Some("https://boutique.example.fr/retractation-en-ligne?src=footer#form")
+        );
+        assert_eq!(
+            resolve_withdrawal_url(
+                false,
+                env_of(&[(
+                    "GELYAN_WITHDRAWAL_URL",
+                    "https://retractation.example.fr:8443"
+                )])
+            )
+            .unwrap()
+            .as_deref(),
+            Some("https://retractation.example.fr:8443")
+        );
+        assert_eq!(
+            resolve_withdrawal_url(
+                false,
+                env_of(&[("GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL", "true")])
+            )
+            .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn withdrawal_url_is_validated_strictly_in_every_mode() {
+        for bad in [
+            "http://boutique.example.fr/retractation",
+            "HTTPS://boutique.example.fr",
+            "javascript:alert(1)",
+            "//boutique.example.fr",
+            "https://",
+            "https:///retractation",
+            "https://user:pass@boutique.example.fr/retractation",
+            "https://boutique.example.fr@evil.example/",
+            "https://boutique.example.fr/a b",
+            "https://boutique.example.fr/\tretractation",
+            "https://boutique.example.fr/\u{7}",
+            "https://boutique.example.fr\\@evil.example",
+            "https://boutique.example.fr/\"onclick",
+            "https://boutique..example.fr",
+            "https://-boutique.example.fr",
+            "https://boutique.example.fr:0",
+            "https://boutique.example.fr:99999",
+            "https://boutique.example.fr:/",
+        ] {
+            for demo_mode in [false, true] {
+                let err = resolve_withdrawal_url(demo_mode, |k| {
+                    (k == "GELYAN_WITHDRAWAL_URL").then(|| bad.to_owned())
+                })
+                .unwrap_err();
+                assert!(
+                    matches!(&err, GelyanError::Validation { code, .. } if code == "invalid_withdrawal_url"),
+                    "{bad:?} must be rejected (demo_mode={demo_mode}), got {err:?}"
+                );
+            }
+        }
+        // A configured URL wins over the opt-in, and is still validated.
+        let err = resolve_withdrawal_url(
+            false,
+            env_of(&[
+                ("GELYAN_WITHDRAWAL_URL", "http://boutique.example.fr"),
+                ("GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL", "true"),
+            ]),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, GelyanError::Validation { code, .. } if code == "invalid_withdrawal_url")
+        );
     }
 
     #[test]

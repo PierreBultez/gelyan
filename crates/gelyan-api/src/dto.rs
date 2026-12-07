@@ -129,6 +129,12 @@ pub struct StorefrontBootstrapDto {
     /// back as `terms_version`. `null` = no published CGV: the storefront must not take orders.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terms_version: Option<String>,
+    /// Absolute `https://` URL of the merchant's external online withdrawal page (Art. D221-5 du
+    /// Code de la consommation) the permanent « Renoncer au contrat ici » link must open. `null` =
+    /// none configured: the link stays on the storefront `/retractation` page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "https://boutique.example.fr/retractation-en-ligne")]
+    pub withdrawal_url: Option<String>,
     pub featured_products: Vec<StorefrontProductSummaryDto>,
     pub countries: Vec<StorefrontCountryDto>,
 }
@@ -149,6 +155,7 @@ impl StorefrontBootstrapDto {
         demo_mode: bool,
         payment_methods: Vec<StorefrontPaymentMethodDto>,
         terms_version: Option<String>,
+        withdrawal_url: Option<String>,
     ) -> Self {
         Self {
             store_id: v.store_id,
@@ -169,6 +176,7 @@ impl StorefrontBootstrapDto {
             demo_mode,
             payment_methods,
             terms_version,
+            withdrawal_url,
             featured_products: v.featured_products.into_iter().map(Into::into).collect(),
             countries: v.countries.into_iter().map(Into::into).collect(),
         }

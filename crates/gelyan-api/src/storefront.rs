@@ -156,6 +156,7 @@ pub async fn get_bootstrap(
         state.demo_mode,
         payment_methods,
         state.terms_version.clone(),
+        state.withdrawal_url.clone(),
     );
     Ok(public_cacheable_json(dto))
 }
