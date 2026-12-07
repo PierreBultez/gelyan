@@ -591,26 +591,44 @@ pub trait CheckoutHook: Send + Sync {
 }
 
 /// Domain order event kinds emitted via the transactional `async_jobs` outbox.
+///
+/// Every `order.*` job type written by `gelyan-core` MUST map to a variant here, otherwise the
+/// worker has no handler for it and dead-letters the job. Marked `#[non_exhaustive]` so new
+/// lifecycle events can be added without breaking subscribers that `match` on the kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum OrderEventKind {
     Placed,
     Paid,
     Canceled,
     Expired,
+    /// An Admin placed the order `on_hold`.
+    Held,
+    /// An Admin released the order from `on_hold` (back to `pending` or `confirmed`).
+    Unheld,
+    /// An Admin applied an orthogonal axis transition (e.g. `confirmed` → `completed`).
+    StatusChanged,
 }
 
 impl OrderEventKind {
+    /// Every kind, in declaration order (used to keep `job_type` / `from_job_type` in sync).
+    pub const ALL: [Self; 7] = [
+        Self::Placed,
+        Self::Paid,
+        Self::Canceled,
+        Self::Expired,
+        Self::Held,
+        Self::Unheld,
+        Self::StatusChanged,
+    ];
+
     /// Parse an outbox `async_jobs.job_type` string into an [`OrderEventKind`].
     #[must_use]
     pub fn from_job_type(job_type: &str) -> Option<Self> {
-        match job_type {
-            "order.placed" => Some(Self::Placed),
-            "order.paid" => Some(Self::Paid),
-            "order.canceled" => Some(Self::Canceled),
-            "order.expired" => Some(Self::Expired),
-            _ => None,
-        }
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.job_type() == job_type)
     }
 
     /// Canonical `async_jobs.job_type` string for this event.
@@ -621,6 +639,9 @@ impl OrderEventKind {
             Self::Paid => "order.paid",
             Self::Canceled => "order.canceled",
             Self::Expired => "order.expired",
+            Self::Held => "order.held",
+            Self::Unheld => "order.unheld",
+            Self::StatusChanged => "order.status_changed",
         }
     }
 }
@@ -639,6 +660,8 @@ pub struct OrderEvent {
 /// **Delivery is at-least-once**: if any subscriber fails (or the worker crashes mid-job), the
 /// event is redelivered to EVERY subscriber on retry. Implementations MUST be idempotent, e.g. by
 /// deduplicating on `(order_id, kind)` before sending an email or calling an external system.
+/// `Held`, `Unheld` and `StatusChanged` may legitimately occur several times per order: dedupe
+/// those on the payload state (`order_status`, `fulfillment_status`) rather than on the kind alone.
 #[async_trait]
 pub trait OrderEventSubscriber: Send + Sync {
     fn id(&self) -> &'static str;
@@ -993,6 +1016,18 @@ mod tests {
     use gelyan_types::{ConfigFieldSchema, ConfigFieldType, ScopeLevel};
 
     use super::*;
+
+    #[test]
+    fn order_event_kinds_round_trip_through_job_types() {
+        for kind in OrderEventKind::ALL {
+            assert_eq!(OrderEventKind::from_job_type(kind.job_type()), Some(kind));
+        }
+        assert_eq!(
+            OrderEventKind::from_job_type("order.held"),
+            Some(OrderEventKind::Held)
+        );
+        assert_eq!(OrderEventKind::from_job_type("order.unknown"), None);
+    }
 
     struct BadSecretModule;
     impl GelyanModule for BadSecretModule {

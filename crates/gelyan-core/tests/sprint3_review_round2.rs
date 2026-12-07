@@ -471,6 +471,7 @@ fn delete_job(product_id: Uuid) -> ClaimedAsyncJob {
         payload: json!({ "product_id": product_id }),
         attempts: 1,
         max_attempts: 5,
+        locked_at: time::OffsetDateTime::now_utc(),
     }
 }
 

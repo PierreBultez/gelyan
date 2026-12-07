@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE async_jobs\n            SET status = 'dead',\n                locked_at = NULL,\n                last_error = $2\n            WHERE id = $1\n              AND status = 'processing'\n              AND locked_at = $3\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9f936ba7bdfd2804c9a97a2c89377d989b59c009267ff91bebfe1fe777f912b2"
+}

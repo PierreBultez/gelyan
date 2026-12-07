@@ -11,7 +11,15 @@ async fn migrations_create_dedicated_core_table_and_exclude_future_sprint_tables
             .fetch_one(&pool)
             .await
             .expect("should query _sqlx_migrations_core");
-    assert_eq!(applied, 4);
+    // Sprint 0/1, Sprint 2, Sprint 3, Sprint 4 + the P0 review Lot A index-only migration.
+    assert_eq!(applied, 5);
+    let lease_index: bool = sqlx::query_scalar(
+        "SELECT to_regclass('public.idx_async_jobs_processing_lease') IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("to_regclass query failed");
+    assert!(lease_index, "worker reclaim index must exist");
 
     let sprint2_to_4_tables = [
         "admin_users",
@@ -154,7 +162,7 @@ async fn gelyan_app_role_has_least_privilege_and_can_read_migrations_table(pool:
         .fetch_one(&mut *tx)
         .await
         .expect("gelyan_app must be allowed to SELECT from _sqlx_migrations_core");
-    assert_eq!(migration_count, 4);
+    assert_eq!(migration_count, 5);
 
     // 2. gelyan_app CAN insert into append-only price_history...
     let history_id: Uuid = sqlx::query_scalar(

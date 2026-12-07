@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        WITH next_job AS (\n            SELECT id\n            FROM async_jobs\n            WHERE queue = $1\n              AND (\n                  (status = 'pending' AND run_at <= now())\n                  OR (status = 'processing'\n                      AND locked_at < now() - ($2::bigint * interval '1 second'))\n              )\n            ORDER BY run_at ASC, id ASC\n            FOR UPDATE SKIP LOCKED\n            LIMIT 1\n        )\n        UPDATE async_jobs j\n        SET status = 'processing',\n            attempts = j.attempts + 1,\n            locked_at = now()\n        FROM next_job\n        WHERE j.id = next_job.id\n        RETURNING j.id, j.queue, j.job_type, j.payload, j.attempts, j.max_attempts\n        ",
+  "query": "\n        WITH next_job AS (\n            SELECT id\n            FROM async_jobs\n            WHERE queue = $1\n              AND (\n                  (status = 'pending' AND run_at <= now())\n                  OR (status = 'processing'\n                      AND locked_at < now() - ($2::bigint * interval '1 second'))\n              )\n            ORDER BY run_at ASC, id ASC\n            FOR UPDATE SKIP LOCKED\n            LIMIT 1\n        )\n        UPDATE async_jobs j\n        SET status = 'processing',\n            attempts = j.attempts + 1,\n            locked_at = now()\n        FROM next_job\n        WHERE j.id = next_job.id\n        RETURNING j.id, j.queue, j.job_type, j.payload, j.attempts, j.max_attempts,\n                  j.locked_at AS \"locked_at!\"\n        ",
   "describe": {
     "columns": [
       {
@@ -68,6 +68,17 @@
             "name": "max_attempts"
           }
         }
+      },
+      {
+        "ordinal": 6,
+        "name": "locked_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "async_jobs",
+            "name": "locked_at"
+          }
+        }
       }
     ],
     "parameters": {
@@ -82,8 +93,9 @@
       false,
       false,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "57393350b37ad16636c99e969b2d9d9463afaecfae240467e7a9b8f3f92bd215"
+  "hash": "01b64f58bfb5f862592feb6781698dceb6a5f2af5e8873dcf9d1744ad73e55df"
 }

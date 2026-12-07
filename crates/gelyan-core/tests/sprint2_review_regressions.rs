@@ -7,9 +7,9 @@
 use std::time::Duration;
 
 use gelyan_core::{
-    ConfigService, ConfigValueUpdate, MasterKey, PlaceOrderInput, add_cart_item, claim_next_job,
-    enqueue_async_job, install_demo_data, place_order, purge_housekeeping,
-    sweep_expired_unpaid_orders,
+    ConfigService, ConfigValueUpdate, MasterKey, PlaceOrderInput, WorkerStepOutcome, add_cart_item,
+    claim_next_job, complete_job, enqueue_async_job, fail_job, install_demo_data, place_order,
+    purge_housekeeping, sweep_expired_unpaid_orders,
 };
 use gelyan_ext::{ConfigResolver, GelyanModule};
 use gelyan_payment_bank_transfer::BankTransferProvider;
@@ -99,6 +99,31 @@ async fn stale_processing_job_is_reclaimed_after_visibility_timeout(pool: PgPool
         .expect("stale job must be reclaimed");
     assert_eq!(reclaimed.id, job_id);
     assert_eq!(reclaimed.attempts, 2);
+
+    // Worker A wakes up late: its lease is gone, so its outcome is discarded (review m26) and
+    // the job stays owned by the reclaiming worker.
+    assert!(!complete_job(&app_pool, &first).await.unwrap());
+    let stale_fail = fail_job(&app_pool, &first, "late failure from worker A", 30, 3_600)
+        .await
+        .unwrap();
+    assert!(matches!(stale_fail, WorkerStepOutcome::LeaseLost { .. }));
+    let (status, last_error): (String, Option<String>) =
+        sqlx::query_as("SELECT status, last_error FROM async_jobs WHERE id = $1")
+            .bind(job_id)
+            .fetch_one(&app_pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "processing");
+    assert_eq!(last_error, None);
+
+    // The current owner completes normally.
+    assert!(complete_job(&app_pool, &reclaimed).await.unwrap());
+    let status: String = sqlx::query_scalar("SELECT status FROM async_jobs WHERE id = $1")
+        .bind(job_id)
+        .fetch_one(&app_pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "completed");
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]

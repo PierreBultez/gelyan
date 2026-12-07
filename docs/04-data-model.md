@@ -1734,6 +1734,8 @@ CREATE TABLE async_jobs (
 );
 
 CREATE INDEX idx_async_jobs_poll ON async_jobs (queue, run_at) WHERE status = 'pending';
+-- P0 review (Lot A): reclaim path of `claim_next_job` for jobs stuck in `processing`
+CREATE INDEX idx_async_jobs_processing_lease ON async_jobs (queue, locked_at) WHERE status = 'processing';
 
 -- [S4] Incoming PSP Webhook Idempotency Ledger
 CREATE TABLE webhook_events (
@@ -1758,4 +1760,5 @@ CREATE TABLE webhook_events (
 | **Sprint 2** | `admin_users`, `sessions`, `config_values` + FK `order_status_history.created_by_admin_id` | Brings Admin auth, declarative config, and the `SKIP LOCKED` worker consuming `async_jobs` online *before* Sprint 3 Meilisearch indexing. |
 | **Sprint 3** | `product_categories`, `product_media` | Full catalog CRUD, lossy WebP/AVIF media, and Meilisearch CE async indexing. |
 | **Sprint 4** | `webhook_events`, **`payment_refunds`** *(nullable `credit_memo_id` without FK yet)* + `ALTER TABLE tax_classes` (`vat_category_code`, `exemption_mention`, `exemption_reason_code`) | Stripe Checkout Sessions, idempotent webhooks, late-webhook / overpayment refund ledger, and EN 16931 category / exemption-reason support for the VAT engine (`docs/specs/vat-and-rounding.md` §2.3.1). |
+| **P0 review (Lot A)** | Index `idx_async_jobs_processing_lease` on `async_jobs` (no new table) | Serves the stale-`processing` reclaim branch of the `SKIP LOCKED` worker, whose completion and failure writes are now fenced by the `locked_at` lease token. |
 | **P1 (after specs)** | `product_variant_axes`, `customer_addresses`, `shipments`, `shipment_items`, `shipment_tracks`, `invoices`, `invoice_items`, `credit_memos`, `credit_memo_items` (+ FK `payment_refunds.credit_memo_id`), `withdrawal_requests`, `sales_rules`, `sales_rule_coupons`, `sales_rule_usages`, `cms_pages`, `cms_page_translations`, `admin_audit_logs` | Every P1 table is introduced **only after** its dedicated Clean Room spec in `docs/specs/` is approved. |
