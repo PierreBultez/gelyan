@@ -134,6 +134,12 @@ async fn serve_admin_path(root: &Path, rel_path: &str) -> Response {
     serve_admin_index(root).await
 }
 
+/// Hardened Content-Security-Policy for the static Angular v22 Admin SPA (`S8`):
+/// - `script-src 'self'` (no inline scripts; `angular.json` disables Beasties `inlineCritical` on Admin)
+/// - `style-src 'self' 'unsafe-inline'` (required for Angular component / CDK overlay dynamic styles)
+/// - `frame-ancestors 'none'` + `X-Frame-Options: DENY` (anti-clickjacking)
+pub const ADMIN_SPA_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+
 /// Anti-clickjacking & hardening headers for every Admin static response: the Admin UI exposes
 /// sensitive one-click actions (confirm bank transfer, cancel order, change IBAN) and must
 /// never be framed by another origin.
@@ -142,7 +148,7 @@ fn apply_security_headers(resp: &mut Response) {
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("frame-ancestors 'none'"),
+        HeaderValue::from_static(ADMIN_SPA_CSP),
     );
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,

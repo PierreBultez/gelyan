@@ -156,8 +156,9 @@ GELYAN_ADMIN_PASSWORD="ChangeMeStrongPassword!2026" \
    GELYAN_DEMO_MODE=true cargo run -p gelyan-server
    ```
    > **Security Notes**:
-   > - Outside `GELYAN_DEMO_MODE=true`, `gelyan-server` requires a valid 32-byte `GELYAN_MASTER_KEY` and refuses to start if Bank Transfer is enabled without explicit `GELYAN_BANK_TRANSFER_ACCOUNT_HOLDER`, `GELYAN_BANK_TRANSFER_IBAN`, and `GELYAN_BANK_TRANSFER_BIC` values.
-   > - All `/api/admin/v1/*` mutations require the `X-Gelyan-Client` anti-CSRF header, authenticated endpoints require the `HttpOnly; SameSite=Lax` PostgreSQL session cookie, and `X-Forwarded-For` is honored **only** when the peer IP matches `GELYAN_TRUSTED_PROXIES`.
+   > - Outside `GELYAN_DEMO_MODE=true`, `gelyan-server` requires a valid 32-byte `GELYAN_MASTER_KEY`, defaults `GELYAN_COOKIE_SECURE=true` even when bound to `127.0.0.1` (for TLS reverse proxies), and refuses to start if Bank Transfer is enabled without explicit `GELYAN_BANK_TRANSFER_ACCOUNT_HOLDER`, `GELYAN_BANK_TRANSFER_IBAN`, and `GELYAN_BANK_TRANSFER_BIC` values.
+   > - All `/api/admin/v1/*` mutations require the `X-Gelyan-Client` anti-CSRF header, authenticated endpoints require the `HttpOnly; SameSite=Lax` PostgreSQL session cookie, failed-login lockouts are scoped per `(account, client_ip)` (`admin_login_lockouts`), and `X-Forwarded-For` is honored **only** when the peer IP matches `GELYAN_TRUSTED_PROXIES`.
+   > - Payment confirmation (`confirm-bank-transfer`) and refund settlement (`late-wire-refund`, `mark-succeeded`) require `admin` or `super_admin` (`PAYMENT_WRITE_ROLES`); `operator` handles day-to-day catalog & non-financial order actions.
    > - Set `GELYAN_WORKER_ENABLED=false` if running a separate worker instance.
 4. **Start the Angular v22 SSR Storefront** (`http://127.0.0.1:4200`, proxies `/api/store/v1/*` to `127.0.0.1:8080` and blocks `/api/admin/*`):
    ```bash

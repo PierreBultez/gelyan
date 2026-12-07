@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM admin_login_lockouts\n        WHERE admin_user_id = $1\n          AND client_ip = $2::text::cidr\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "da1a16a5860c025d64f5f1fb228d3c5b837262252bffe7400d22f8d0436455f6"
+}

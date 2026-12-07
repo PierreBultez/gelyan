@@ -363,13 +363,15 @@ async fn admin_auth_case_insensitive_lockout_and_session_revocation(pool: PgPool
         matches!(dup, Err(GelyanError::Conflict { ref code, .. }) if code == "admin_email_already_exists")
     );
 
-    // Trigger brute-force lockout after MAX_FAILED_LOGIN_ATTEMPTS failures.
+    // Trigger per-(account, IP) brute-force lockout after MAX_FAILED_LOGIN_ATTEMPTS failures from attacker IP.
+    let attacker_ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 10));
+    let legitimate_ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 42));
     for attempt in 1..=MAX_FAILED_LOGIN_ATTEMPTS {
         let res = authenticate_admin(
             &app_pool,
             "FOUNDER@gelyan.example",
             "WrongPassword!999",
-            Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 10))),
+            Some(attacker_ip),
             Some("TestAgent/1.0"),
             12,
         )
@@ -381,47 +383,121 @@ async fn admin_auth_case_insensitive_lockout_and_session_revocation(pool: PgPool
             "attempt {attempt} must return generic 401"
         );
     }
-    let locked_until: Option<time::OffsetDateTime> =
+    let ip_locked_until: Option<time::OffsetDateTime> = sqlx::query_scalar(
+        "SELECT locked_until FROM admin_login_lockouts WHERE admin_user_id = $1 AND client_ip = '198.51.100.10/32'::cidr",
+    )
+    .bind(created.id)
+    .fetch_one(&app_pool)
+    .await
+    .expect("ip locked_until");
+    assert!(
+        ip_locked_until.is_some(),
+        "5th failure from attacker IP must lock that (account, IP) pair"
+    );
+    let global_locked_until: Option<time::OffsetDateTime> =
         sqlx::query_scalar("SELECT locked_until FROM admin_users WHERE id = $1")
             .bind(created.id)
             .fetch_one(&app_pool)
             .await
-            .expect("locked_until");
-    assert!(locked_until.is_some(), "5th failure must lock the account");
+            .expect("global locked_until");
+    assert!(
+        global_locked_until.is_none(),
+        "automatic IP lockout must NOT set account-wide admin_users.locked_until (S7)"
+    );
 
-    // Even with the right password, locked account MUST be rejected until locked_until passes.
+    // Even with the right password, the locked attacker IP MUST be rejected until locked_until passes.
     let locked_try = authenticate_admin(
         &app_pool,
         "founder@gelyan.example",
         "SuperSecurePassword!2026",
-        None,
+        Some(attacker_ip),
         None,
         12,
     )
     .await;
     assert!(
         matches!(locked_try, Err(GelyanError::Unauthorized { .. })),
-        "locked account must be rejected with the same generic 401 as a wrong password"
+        "locked (account, IP) must be rejected with the same generic 401 as a wrong password"
     );
 
-    // Expire lockout in DB -> valid case-insensitive login succeeds and resets failed_login_attempts.
-    sqlx::query("UPDATE admin_users SET locked_until = now() - interval '1 minute' WHERE id = $1")
-        .bind(created.id)
-        .execute(&app_pool)
-        .await
-        .expect("clear lockout");
+    // S7 anti-DoS guarantee: the legitimate admin logging in from a DIFFERENT IP is NOT locked out!
+    let legit_login = authenticate_admin(
+        &app_pool,
+        "founder@gelyan.example",
+        "SuperSecurePassword!2026",
+        Some(legitimate_ip),
+        Some("GelyanAdmin/2.0"),
+        12,
+    )
+    .await
+    .expect("legitimate admin from another IP must not be locked out by attacker IP");
+    assert_eq!(legit_login.admin.id, created.id);
+    assert!(
+        revoke_admin_session(&app_pool, &legit_login.session_token)
+            .await
+            .expect("revoke legit session")
+    );
+
+    // IPv6 host rotation inside the same /64 shares a single lockout bucket (S7).
+    for host in 1..=u16::try_from(MAX_FAILED_LOGIN_ATTEMPTS).unwrap() {
+        let ipv6_attacker: IpAddr = format!("2001:db8:cafe:1::{host}").parse().unwrap();
+        let res = authenticate_admin(
+            &app_pool,
+            "founder@gelyan.example",
+            "WrongPassword!999",
+            Some(ipv6_attacker),
+            None,
+            12,
+        )
+        .await;
+        assert!(matches!(res, Err(GelyanError::Unauthorized { .. })));
+    }
+    let ipv6_same_prefix: IpAddr = "2001:db8:cafe:1::9999".parse().unwrap();
+    let ipv6_blocked = authenticate_admin(
+        &app_pool,
+        "founder@gelyan.example",
+        "SuperSecurePassword!2026",
+        Some(ipv6_same_prefix),
+        None,
+        12,
+    )
+    .await;
+    assert!(
+        matches!(ipv6_blocked, Err(GelyanError::Unauthorized { .. })),
+        "another address in the locked IPv6 /64 prefix must still be blocked"
+    );
+
+    // Expire attacker IP lockout in DB -> valid case-insensitive login succeeds and clears its lockout row.
+    sqlx::query(
+        "UPDATE admin_login_lockouts SET locked_until = now() - interval '1 minute' WHERE admin_user_id = $1 AND client_ip = '198.51.100.10/32'::cidr",
+    )
+    .bind(created.id)
+    .execute(&app_pool)
+    .await
+    .expect("expire lockout");
 
     let login = authenticate_admin(
         &app_pool,
         "founder@gelyan.example",
         "SuperSecurePassword!2026",
-        Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        Some(attacker_ip),
         Some("GelyanAdmin/2.0"),
         12,
     )
     .await
-    .expect("valid login must succeed");
+    .expect("valid login must succeed after lockout expires");
     assert_eq!(login.admin.id, created.id);
+    let remaining_attacker_lockout: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM admin_login_lockouts WHERE admin_user_id = $1 AND client_ip = '198.51.100.10/32'::cidr",
+    )
+    .bind(created.id)
+    .fetch_one(&app_pool)
+    .await
+    .expect("count lockout rows");
+    assert_eq!(
+        remaining_attacker_lockout, 0,
+        "successful login must clear that IP's lockout row"
+    );
 
     // Session verifies cleanly, then revocation invalidates it immediately.
     let verified = verify_admin_session(&app_pool, &login.session_token)

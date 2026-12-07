@@ -459,7 +459,29 @@ async fn payment_refunds_enforces_constraints_partial_unique_and_least_privilege
 
     tx.commit().await.expect("commit");
 
-    // 6. Controlled SECURITY DEFINER purge_expired_webhook_events works under gelyan_app.
+    // 6. Controlled SECURITY DEFINER purge_expired_webhook_events is revoked from PUBLIC (m1)
+    //    and explicitly granted to gelyan_app.
+    let public_can_exec: bool = sqlx::query_scalar(
+        "SELECT has_function_privilege('public', 'purge_expired_webhook_events(integer)', 'EXECUTE')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("check PUBLIC execute privilege");
+    assert!(
+        !public_can_exec,
+        "PUBLIC must NOT have EXECUTE privilege on SECURITY DEFINER purge_expired_webhook_events"
+    );
+    let app_can_exec: bool = sqlx::query_scalar(
+        "SELECT has_function_privilege('gelyan_app', 'purge_expired_webhook_events(integer)', 'EXECUTE')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("check gelyan_app execute privilege");
+    assert!(
+        app_can_exec,
+        "gelyan_app must keep EXECUTE privilege on purge_expired_webhook_events"
+    );
+
     sqlx::query(
         r#"
         INSERT INTO webhook_events (provider_code, external_event_id, event_type, payload, created_at)

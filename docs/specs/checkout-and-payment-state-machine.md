@@ -309,6 +309,7 @@ RETURNING id;
 1. **Order Placement**: `PlaceOrder` creates the order in `order_status = 'pending'`, `payment_status = 'pending'`, `fulfillment_status = 'unfulfilled'`, `expires_at = now() + (expiration_days * 1 day)` (default `T + 7 days`), and `order_payments(attempt_number = 1, provider_code = 'bank_transfer', status = 'pending')`.
 2. **Prohibition of Auto-Confirmation**: A Bank Transfer order MUST NEVER transition to `paid` or `confirmed` automatically at checkout.
 3. **Mandatory Admin Confirmation (`POST /api/admin/v1/orders/{id}/confirm-bank-transfer`)**:
+   - **Separation of duties (`S2`)**: restricted in P0 to `PAYMENT_WRITE_ROLES` (`super_admin`, `admin`), consistent with `late-wire-refund` and `mark-succeeded`; `operator` receives `403 urn:gelyan:error:insufficient_role` (a dedicated `finance` role lands with full multi-role RBAC in P2).
    - Payload: `received_amount: Money`, `bank_reference: Option<String>`, `received_at: Option<OffsetDateTime>`, `comment: Option<String>`.
    - Runs in a short SQL transaction locking `orders` `FOR UPDATE`:
      - Verify `orders.order_status IN ('pending', 'on_hold')` AND `orders.payment_status == 'pending'`.
@@ -416,7 +417,7 @@ This partial unique index enforces at the PostgreSQL level that **at most ONE `'
 
 1. **Signature Verification (Before Parsing)**:
    - Read raw request body bytes and `Stripe-Signature` header (`t=<ts>,v1=<sig>`).
-   - Verify HMAC-SHA256 of `"{t}.{raw_body}"` against decrypted `webhook_secret` using constant-time comparison AND verify `|now - t| <= 300 seconds`. Reject invalid signatures with `400 Bad Request` (`urn:gelyan:error:invalid_webhook_signature`).
+   - Verify HMAC-SHA256 of `"{t}.{raw_body}"` against decrypted `webhook_secret` using constant-time comparison AND verify `|now - t| <= 300 seconds`. Reject invalid signatures (missing header, unconfigured secret, stale timestamp, or digest mismatch) with `400 Bad Request` (`urn:gelyan:error:invalid_webhook_signature`) and a **uniform generic client `detail`** (`"invalid Stripe webhook signature"`), keeping the exact failure reason in server logs only (`m9`).
 2. **MANDATORY Single Atomic Transaction Invariant (`BEGIN ... COMMIT`)**:
    - **CRITICAL**: Recording the event in `webhook_events` AND applying all order/payment/refund/history/outbox mutations MUST execute inside **ONE SINGLE PostgreSQL transaction** (`BEGIN ... COMMIT`) — NEVER commit `webhook_events` in a separate earlier transaction!
    - **Crash Safety**: If processing fails or the server crashes before `COMMIT`, PostgreSQL atomically rolls back BOTH the business state changes AND the `webhook_events` insert. Stripe's automatic retry will then re-deliver and process the event cleanly (zero silently dropped payments).

@@ -284,6 +284,30 @@ pub fn is_valid_csrf_client_header(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
+/// Default Content-Security-Policy applied to API / non-HTML responses (`S8`).
+pub const API_DEFAULT_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
+
+/// Middleware applying baseline HTTP security headers across every response (`S8`) without
+/// overwriting stricter or handler-specific policies (such as `/admin/*` SPA CSP &
+/// `Referrer-Policy: same-origin` set by `static_admin`).
+pub async fn apply_default_security_headers(request: Request<Body>, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers
+        .entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert_with(|| HeaderValue::from_static("nosniff"));
+    headers
+        .entry(header::X_FRAME_OPTIONS)
+        .or_insert_with(|| HeaderValue::from_static("DENY"));
+    headers
+        .entry(header::REFERRER_POLICY)
+        .or_insert_with(|| HeaderValue::from_static("no-referrer"));
+    headers
+        .entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert_with(|| HeaderValue::from_static(API_DEFAULT_CSP));
+    response
+}
+
 /// Anti-CSRF middleware applied to EVERY `/api/admin/v1/*` route:
 /// rejects any mutating HTTP method (`POST`, `PUT`, `PATCH`, `DELETE`) lacking a valid
 /// `X-Gelyan-Client` header with `403 Forbidden` (`urn:gelyan:error:csrf_header_missing`).

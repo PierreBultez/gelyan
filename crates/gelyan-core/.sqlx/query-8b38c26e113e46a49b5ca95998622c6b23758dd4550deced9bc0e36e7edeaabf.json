@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            id,\n            email,\n            password_hash,\n            first_name,\n            last_name,\n            role_code,\n            is_active,\n            failed_login_attempts,\n            locked_until,\n            last_login_at,\n            created_at,\n            now() AS \"db_now!\"\n        FROM admin_users\n        WHERE id = $1\n        FOR UPDATE\n        ",
+  "query": "\n        SELECT\n            id,\n            email,\n            password_hash,\n            first_name,\n            last_name,\n            role_code,\n            is_active,\n            locked_until,\n            last_login_at,\n            created_at,\n            now() AS \"db_now!\"\n        FROM admin_users\n        WHERE id = $1\n        FOR UPDATE\n        ",
   "describe": {
     "columns": [
       {
@@ -82,17 +82,6 @@
       },
       {
         "ordinal": 7,
-        "name": "failed_login_attempts",
-        "type_info": "Int4",
-        "origin": {
-          "Table": {
-            "table": "admin_users",
-            "name": "failed_login_attempts"
-          }
-        }
-      },
-      {
-        "ordinal": 8,
         "name": "locked_until",
         "type_info": "Timestamptz",
         "origin": {
@@ -103,7 +92,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 8,
         "name": "last_login_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -114,7 +103,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 9,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -125,7 +114,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 10,
         "name": "db_now!",
         "type_info": "Timestamptz",
         "origin": "Expression"
@@ -144,12 +133,11 @@
       false,
       false,
       false,
-      false,
       true,
       true,
       false,
       null
     ]
   },
-  "hash": "a77b6c8c2cd4ed8c5968d99d20875fcd26c5c13dc11ece6980631532738d8ce3"
+  "hash": "8b38c26e113e46a49b5ca95998622c6b23758dd4550deced9bc0e36e7edeaabf"
 }

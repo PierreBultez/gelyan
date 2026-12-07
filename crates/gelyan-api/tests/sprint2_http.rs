@@ -676,16 +676,18 @@ async fn operator_role_is_read_only_on_configuration(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(resp_login.status(), StatusCode::OK);
-    let cookie_pair = resp_login
+    let set_cookie_raw = resp_login
         .headers()
         .get(header::SET_COOKIE)
         .unwrap()
         .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_owned();
+        .unwrap();
+    // M3: AppStateConfig::default() enables Secure cookies by default!
+    assert!(
+        set_cookie_raw.contains("; Secure"),
+        "default AppStateConfig must emit Secure on Admin session cookie (got: {set_cookie_raw})"
+    );
+    let cookie_pair = set_cookie_raw.split(';').next().unwrap().to_owned();
 
     // Reading configuration is allowed.
     let resp_get = app
@@ -740,9 +742,17 @@ async fn operator_role_is_read_only_on_configuration(pool: PgPool) {
         "no configuration row may be written by an operator"
     );
 
-    // `M11`: operators can neither record a late wire refund nor settle a payment refund.
+    // `M11` & `S2`: operators can neither confirm bank transfers, record late wire refunds,
+    // nor settle payment refunds (`PAYMENT_WRITE_ROLES` = super_admin / admin).
     let some_id = uuid::Uuid::now_v7();
     for (uri, body) in [
+        (
+            format!("/api/admin/v1/orders/{some_id}/confirm-bank-transfer"),
+            json!({
+                "received_amount": { "amount": "10.00", "currency": "EUR" },
+                "bank_reference": "VIR-OPS-CONFIRM-1"
+            }),
+        ),
         (
             format!("/api/admin/v1/orders/{some_id}/late-wire-refund"),
             json!({
@@ -776,7 +786,48 @@ async fn operator_role_is_read_only_on_configuration(pool: PgPool) {
         assert_eq!(problem.problem_type, "urn:gelyan:error:insufficient_role");
     }
 
-    // Admin SPA HTML cannot be framed by another origin.
+    // S8: API responses carry baseline security headers (nosniff, DENY, no-referrer, strict API CSP).
+    for (uri, expected_status) in [
+        ("/health", StatusCode::OK),
+        ("/api/admin/v1/auth/me", StatusCode::OK),
+        ("/api/does-not-exist", StatusCode::NOT_FOUND),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(with_peer(
+                Request::builder()
+                    .uri(uri)
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+                local,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), expected_status, "{uri}");
+        assert_eq!(
+            resp.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            "nosniff",
+            "{uri}"
+        );
+        assert_eq!(
+            resp.headers().get(header::X_FRAME_OPTIONS).unwrap(),
+            "DENY",
+            "{uri}"
+        );
+        assert_eq!(
+            resp.headers().get(header::REFERRER_POLICY).unwrap(),
+            "no-referrer",
+            "{uri}"
+        );
+        assert_eq!(
+            resp.headers().get(header::CONTENT_SECURITY_POLICY).unwrap(),
+            gelyan_api::security::API_DEFAULT_CSP,
+            "{uri}"
+        );
+    }
+
+    // S8: Admin SPA HTML carries hardened CSP (`script-src 'self'`, `frame-ancestors 'none'`, etc.).
     let resp_html = app
         .oneshot(with_peer(
             Request::builder()
@@ -795,9 +846,20 @@ async fn operator_role_is_read_only_on_configuration(pool: PgPool) {
     assert_eq!(
         resp_html
             .headers()
+            .get(header::X_CONTENT_TYPE_OPTIONS)
+            .unwrap(),
+        "nosniff"
+    );
+    assert_eq!(
+        resp_html.headers().get(header::REFERRER_POLICY).unwrap(),
+        "same-origin"
+    );
+    assert_eq!(
+        resp_html
+            .headers()
             .get(header::CONTENT_SECURITY_POLICY)
             .unwrap(),
-        "frame-ancestors 'none'"
+        gelyan_api::static_admin::ADMIN_SPA_CSP
     );
 
     std::fs::remove_dir_all(&tmp_dir).ok();

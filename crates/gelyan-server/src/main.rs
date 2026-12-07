@@ -65,6 +65,19 @@ fn parse_bool_env(raw: Option<String>, default: bool) -> bool {
     }
 }
 
+/// Resolve whether the Admin session cookie carries `Secure` (`M3`).
+///
+/// The documented production topology (`docs/03 §1`) binds `gelyan-server` to `127.0.0.1` behind a
+/// TLS-terminating reverse proxy (Nginx / Caddy). Defaulting to `!bind_addr.ip().is_loopback()`
+/// silently dropped `Secure` in production, so default to `true` whenever `GELYAN_DEMO_MODE=false`
+/// (and `false` only in demo mode unless `GELYAN_COOKIE_SECURE` is explicitly set).
+fn resolve_cookie_secure<F>(demo_mode: bool, get_env: F) -> bool
+where
+    F: Fn(&str) -> Option<String>,
+{
+    parse_bool_env(get_env("GELYAN_COOKIE_SECURE"), !demo_mode)
+}
+
 /// Published CGV version (`GELYAN_TERMS_VERSION`). The demo store ships placeholder legal pages
 /// and accepts orders against [`DEMO_TERMS_VERSION`]; a real store takes no order until the
 /// merchant publishes its CGV and sets the variable.
@@ -252,10 +265,12 @@ async fn serve() -> Result<(), GelyanError> {
     })?;
 
     let demo_mode = parse_bool_env(std::env::var("GELYAN_DEMO_MODE").ok(), false);
-    let cookie_secure = parse_bool_env(
-        std::env::var("GELYAN_COOKIE_SECURE").ok(),
-        !bind_addr.ip().is_loopback(),
-    );
+    let cookie_secure = resolve_cookie_secure(demo_mode, |k| std::env::var(k).ok());
+    if !demo_mode && !cookie_secure {
+        tracing::warn!(
+            "GELYAN_COOKIE_SECURE=false outside GELYAN_DEMO_MODE=true: Admin session cookies will be sent over plain HTTP"
+        );
+    }
     let trusted_proxies_raw = std::env::var("GELYAN_TRUSTED_PROXIES")
         .unwrap_or_else(|_| DEFAULT_TRUSTED_PROXIES.to_owned());
     let trusted_proxies = TrustedProxies::parse(&trusted_proxies_raw)?;
@@ -528,5 +543,20 @@ mod tests {
         let provider = build_stripe_provider(false, |_| None)
             .expect("unset Stripe env vars should cleanly stay disabled");
         assert!(!provider.config().enabled);
+    }
+
+    #[test]
+    fn cookie_secure_defaults_true_outside_demo_mode_and_honors_explicit_override() {
+        let unset = |_: &str| None;
+        // Production (non-demo): Secure by default even when bound to loopback behind nginx/Caddy.
+        assert!(resolve_cookie_secure(false, unset));
+        // Demo mode: local HTTP dev works without TLS unless overridden.
+        assert!(!resolve_cookie_secure(true, unset));
+
+        let explicit_false = |k: &str| (k == "GELYAN_COOKIE_SECURE").then(|| "false".to_owned());
+        assert!(!resolve_cookie_secure(false, explicit_false));
+
+        let explicit_true = |k: &str| (k == "GELYAN_COOKIE_SECURE").then(|| "true".to_owned());
+        assert!(resolve_cookie_secure(true, explicit_true));
     }
 }
