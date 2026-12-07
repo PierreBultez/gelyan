@@ -45,7 +45,9 @@ Lot F:
    ```bash
    grep -c "let pool = connect_as_gelyan_app(&migrator_pool).await;" crates/gelyan-core/tests/sprint3_review_fixes.rs crates/gelyan-core/tests/sprint3_review_round2.rs crates/gelyan-api/tests/sprint3_http.rs crates/gelyan-api/tests/sprint3_http_review_round2.rs crates/gelyan-core/tests/sprint3_catalog_omnibus_categories.rs crates/gelyan-core/tests/sprint0_schema.rs crates/gelyan-core/tests/sprint4_migration.rs && DATABASE_URL='postgresql://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_lot_f_checks' cargo test -p gelyan-core -p gelyan-api --test sprint3_review_fixes --test sprint3_review_round2 --test sprint3_catalog_omnibus_categories --test sprint0_schema --test sprint4_migration --test sprint3_http --test sprint3_http_review_round2 2>&1 | grep -E '^test result'
    ```
-   ✅ Counts `6`, `11`, `1`, `3`, `4`, `2`, `1` (28 tests switched to the `gelyan_app` pool), then
+   ✅ One `<file>:<count>` line per suite — `sprint3_review_fixes.rs:6`, `sprint3_review_round2.rs:11`,
+   `sprint3_http.rs:1`, `sprint3_http_review_round2.rs:3`, `sprint3_catalog_omnibus_categories.rs:4`,
+   `sprint0_schema.rs:2`, `sprint4_migration.rs:1` (28 tests on the `gelyan_app` pool) — then
    seven `test result: ok.` lines: `6 passed`, `11 passed`, `5 passed`, `8 passed`, `4 passed`,
    `1 passed`, `3 passed` (order may vary), `0 failed` everywhere.
 
