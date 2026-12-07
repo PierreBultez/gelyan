@@ -19,7 +19,7 @@
 
 ---
 
-Demo mode enforces a synthetic bank-transfer IBAN for environment and stored settings. The Admin dashboard groups settled receipts by currency.
+Demo mode enforces a synthetic bank-transfer IBAN for environment and stored settings. The Admin dashboard groups settled receipts by currency. The [Admin Sales walkthrough](docs/manual-testing/sprint-5b-lot-d.md) covers the order queue, filtered CSV exports, and payment workflows.
 
 ## Tech Stack
 

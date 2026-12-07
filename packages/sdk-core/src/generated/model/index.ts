@@ -47,6 +47,7 @@ export * from './adminOrderPaymentDto';
 export * from './adminOrderSortDto';
 export * from './adminOrderStatusHistoryDto';
 export * from './adminOrderSummaryDto';
+export * from './adminOrderTaxBreakdownEntryDto';
 export * from './adminOrderViewCountsDto';
 export * from './adminOrderViewDto';
 export * from './adminOssLegalEntityStatusDto';

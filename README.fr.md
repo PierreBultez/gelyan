@@ -19,7 +19,7 @@
 
 ---
 
-Le mode démo impose un IBAN de virement fictif dans les variables d’environnement et les paramètres enregistrés. Le tableau de bord Admin regroupe les encaissements par devise.
+Le mode démo impose un IBAN de virement fictif dans les variables d’environnement et les paramètres enregistrés. Le tableau de bord Admin regroupe les encaissements par devise. Le [parcours de test des ventes](docs/manual-testing/sprint-5b-lot-d.md) couvre les commandes à traiter, les exports CSV filtrés et les opérations de paiement.
 
 ## Stack technique
 

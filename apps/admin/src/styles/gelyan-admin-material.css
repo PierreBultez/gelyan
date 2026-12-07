@@ -228,3 +228,14 @@ html {
     --target-min: 2.75rem;
   }
 }
+.admin-destructive-button {
+  --mat-button-filled-container-color: var(--color-danger);
+}
+
+.order-danger {
+  --mat-menu-item-label-text-color: var(--color-danger);
+}
+
+gelyan-admin-orders-list .mat-column-grand_total .mat-sort-header-container {
+  justify-content: flex-end;
+}

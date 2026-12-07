@@ -403,6 +403,41 @@ impl From<TaxBreakdownEntry> for TaxBreakdownEntryDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminOrderTaxBreakdownEntryDto {
+    pub vat_category_code: VatCategoryCode,
+    pub rate: String,
+    pub rate_display: String,
+    pub name: String,
+    pub taxable_amount: String,
+    pub taxable_amount_display: String,
+    pub vat_amount: String,
+    pub vat_amount_display: String,
+    pub gross_total: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exemption_reason_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exemption_mention: Option<String>,
+}
+
+impl From<gelyan_core::orders::AdminOrderTaxBreakdownEntry> for AdminOrderTaxBreakdownEntryDto {
+    fn from(entry: gelyan_core::orders::AdminOrderTaxBreakdownEntry) -> Self {
+        Self {
+            vat_category_code: entry.snapshot.vat_category_code,
+            rate: entry.snapshot.rate,
+            rate_display: entry.rate_display,
+            name: entry.snapshot.name,
+            taxable_amount: entry.snapshot.taxable_amount,
+            taxable_amount_display: entry.taxable_amount_display,
+            vat_amount: entry.snapshot.vat_amount,
+            vat_amount_display: entry.vat_amount_display,
+            gross_total: entry.snapshot.gross_total,
+            exemption_reason_code: entry.snapshot.exemption_reason_code,
+            exemption_mention: entry.snapshot.exemption_mention,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CartItemDto {
     pub id: Uuid,
     pub product_id: Uuid,
@@ -1189,7 +1224,7 @@ pub struct AdminOrderDetailDto {
     pub shipping_description: Option<String>,
     #[schema(value_type = Object)]
     pub contract_snapshot: serde_json::Value,
-    pub tax_breakdown_snapshot: Vec<TaxBreakdownEntryDto>,
+    pub tax_breakdown_snapshot: Vec<AdminOrderTaxBreakdownEntryDto>,
     pub subtotal_excl_tax: Money,
     #[schema(example = "79,90\u{202F}€")]
     pub subtotal_excl_tax_display: String,

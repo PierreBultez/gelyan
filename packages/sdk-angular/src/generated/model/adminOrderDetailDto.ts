@@ -12,6 +12,7 @@ import type { AdminOrderDetailDtoShippingAddressSnapshot } from './adminOrderDet
 import type { AdminOrderItemDto } from './adminOrderItemDto';
 import type { AdminOrderPaymentDto } from './adminOrderPaymentDto';
 import type { AdminOrderStatusHistoryDto } from './adminOrderStatusHistoryDto';
+import type { AdminOrderTaxBreakdownEntryDto } from './adminOrderTaxBreakdownEntryDto';
 import type { AdminPaymentRefundDto } from './adminPaymentRefundDto';
 import type { CurrencyCode } from './currencyCode';
 import type { FulfillmentStatus } from './fulfillmentStatus';
@@ -19,7 +20,6 @@ import type { Money } from './money';
 import type { OrderNextAction } from './orderNextAction';
 import type { OrderStatus } from './orderStatus';
 import type { PaymentStatus } from './paymentStatus';
-import type { TaxBreakdownEntryDto } from './taxBreakdownEntryDto';
 
 export interface AdminOrderDetailDto {
   amount_due_display: string;
@@ -75,7 +75,7 @@ export interface AdminOrderDetailDto {
   subtotal_incl_tax_display: string;
   tax_amount: Money;
   tax_amount_display: string;
-  tax_breakdown_snapshot: TaxBreakdownEntryDto[];
+  tax_breakdown_snapshot: AdminOrderTaxBreakdownEntryDto[];
   terms_accepted_at: string;
   terms_version: string;
   total_paid: Money;

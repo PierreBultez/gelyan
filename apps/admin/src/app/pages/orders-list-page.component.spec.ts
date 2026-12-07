@@ -1,100 +1,228 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
-import { Component, input } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { Component } from '@angular/core';
+import { provideRouter, Router } from '@angular/router';
+import { RouterTestingHarness } from '@angular/router/testing';
+import { provideTableExtraColumns } from '@gelyan/admin-sdk';
+import { vi } from 'vitest';
 
-import { OrdersListPageComponent } from './orders-list-page.component';
 import { PaymentAlertsPanelComponent } from '../core/payment-alerts-panel.component';
+import { OrdersListPageComponent } from './orders-list-page.component';
 
-/** The payment alerts panel has its own spec; pages render it as an inert stub here. */
 @Component({ selector: 'gelyan-admin-payment-alerts-panel', template: '' })
-class PaymentAlertsPanelStubComponent {
-  readonly orderId = input<string | undefined>(undefined);
-}
+class PaymentAlertsPanelStubComponent {}
+
+const COUNTS = {
+  all: 2,
+  needs_action: 1,
+  awaiting_payment: 1,
+  to_ship: 0,
+  on_hold: 0,
+  canceled: 1,
+};
+const WIRE_ORDER = {
+  id: 'order-1',
+  order_number: 'ORD-2026-000001',
+  customer_email: 'alice@example.invalid',
+  customer_first_name: 'Alice',
+  customer_last_name: 'Martin',
+  buyer_company_name: 'Atelier Martin',
+  buyer_siren: '123456789',
+  order_status: 'pending',
+  payment_status: 'pending',
+  fulfillment_status: 'unfulfilled',
+  next_action: 'confirm_bank_transfer',
+  payment_method_title: 'Virement bancaire',
+  grand_total_display: '89,90\u202F€',
+  created_at: '2026-06-01T10:00:00Z',
+};
+const SECOND_ORDER = { ...WIRE_ORDER, id: 'order-2', order_number: 'ORD-2026-000002' };
+const EMPTY = { total: 0, items: [] };
 
 describe('OrdersListPageComponent', () => {
-  let httpMock: HttpTestingController;
+  let http: HttpTestingController;
+  let router: Router;
+  let harness: RouterTestingHarness;
+  const countsRequest = () =>
+    http.expectOne((req) => req.url === '/api/admin/v1/orders/view-counts');
+  const listRequest = () => http.expectOne((req) => req.url === '/api/admin/v1/orders');
+  const host = () => harness.routeNativeElement!;
 
   beforeEach(async () => {
     await TestBed.configureTestingModule({
-      imports: [OrdersListPageComponent],
-      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
+      providers: [
+        provideRouter([{ path: 'orders', component: OrdersListPageComponent }]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideTableExtraColumns({
+          table: 'orders',
+          columnId: 'erp',
+          header: 'ERP',
+          cell: () => 'Synchronisée',
+        }),
+      ],
     })
       .overrideComponent(OrdersListPageComponent, {
         remove: { imports: [PaymentAlertsPanelComponent] },
         add: { imports: [PaymentAlertsPanelStubComponent] },
       })
       .compileComponents();
-    httpMock = TestBed.inject(HttpTestingController);
+    http = TestBed.inject(HttpTestingController);
+    router = TestBed.inject(Router);
+    harness = await RouterTestingHarness.create();
   });
 
   afterEach(() => {
-    httpMock.verify();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    http.verify();
   });
 
-  it('displays all 3 orthogonal order axes and anomaly badge from /api/admin/v1/orders', async () => {
-    const fixture = TestBed.createComponent(OrdersListPageComponent);
-    fixture.detectChanges();
+  async function navigate(url: string): Promise<void> {
+    await harness.navigateByUrl(url);
+    TestBed.tick();
+  }
 
-    const req = httpMock.expectOne('/api/admin/v1/orders?limit=50&offset=0');
-    req.flush({
-      total: 1,
-      items: [
-        {
-          id: '0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8b9c',
-          order_number: 'ORD-2026-000001',
-          customer_email: 'alice@example.invalid',
-          customer_first_name: 'Alice',
-          customer_last_name: 'Martin',
-          order_status: 'pending',
-          payment_status: 'pending',
-          fulfillment_status: 'unfulfilled',
-          grand_total: { amount: '89.90', currency: 'EUR' },
-          grand_total_display: '89,90\u202F€',
-          total_paid: { amount: '0.00', currency: 'EUR' },
-          has_payment_anomaly: true,
-          created_at: '2026-06-01T10:00:00Z',
-        },
-      ],
-    });
+  async function settle(): Promise<void> {
+    await harness.fixture.whenStable();
+    harness.detectChanges();
+  }
 
-    await fixture.whenStable();
-    fixture.detectChanges();
-
-    const text = fixture.nativeElement.textContent as string;
-    expect(text).toContain('ORD-2026-000001');
-    expect(text).toContain('pending');
-    expect(text).toContain('unfulfilled');
-    expect(text).toContain('89,90\u202F€');
-    expect(text).toContain('Anomalie / Remboursement');
-    expect(text).not.toContain('89,90\u202F€ EUR');
-  });
-
-  it('filters orders across the 3 orthogonal axes via query parameters', async () => {
-    const fixture = TestBed.createComponent(OrdersListPageComponent);
-    fixture.detectChanges();
-
-    httpMock
-      .expectOne('/api/admin/v1/orders?limit=50&offset=0')
-      .flush({ total: 0, items: [] });
-
-    await fixture.whenStable();
-    fixture.detectChanges();
-
-    const orderSelect = fixture.nativeElement.querySelector(
-      '#filter-order-status',
-    ) as HTMLSelectElement;
-    orderSelect.value = 'on_hold';
-    orderSelect.dispatchEvent(new Event('change'));
-    fixture.detectChanges();
-
-    const filteredReq = httpMock.expectOne(
-      '/api/admin/v1/orders?limit=50&offset=0&order_status=on_hold',
+  it('chooses needs_action by default, renders counts, badges, order links and extension columns', async () => {
+    await navigate('/orders');
+    countsRequest().flush(COUNTS);
+    await vi.waitFor(() => expect(router.url).toBe('/orders?view=needs_action'));
+    TestBed.tick();
+    const request = listRequest();
+    expect(request.request.params.get('view')).toBe('needs_action');
+    expect(request.request.params.get('sort')).toBe('oldest');
+    expect(request.request.params.get('limit')).toBe('25');
+    request.flush({ total: 1, items: [WIRE_ORDER] });
+    await settle();
+    expect(router.url).toBe('/orders?view=needs_action');
+    expect(host().querySelector('[aria-selected="true"]')?.textContent).toContain('À traiter');
+    expect(host().textContent).toContain('Confirmer le virement');
+    expect(host().textContent).toContain('Virement attendu');
+    expect(host().textContent).toContain('Non expédiée');
+    expect(host().textContent).toContain('89,90\u202F€');
+    expect(host().textContent).toContain('Atelier Martin');
+    expect(host().textContent).toContain('Synchronisée');
+    const headers = [...host().querySelectorAll('th')].map((cell) => cell.textContent);
+    expect(headers.at(-2)).toContain('ERP');
+    expect(host().querySelector('a[href*="position=0"]')?.textContent).toContain(
+      WIRE_ORDER.order_number,
     );
-    expect(filteredReq.request.method).toBe('GET');
-    filteredReq.flush({ total: 0, items: [] });
+  });
 
-    await fixture.whenStable();
+  it('chooses all when there is no action to take', async () => {
+    await navigate('/orders');
+    countsRequest().flush({ ...COUNTS, needs_action: 0 });
+    await vi.waitFor(() => expect(router.url).toBe('/orders?view=all'));
+    TestBed.tick();
+    const request = listRequest();
+    expect(request.request.params.get('sort')).toBe('newest');
+    request.flush(EMPTY);
+    await settle();
+    expect(router.url).toBe('/orders?view=all');
+  });
+
+  it('keeps filters in the URL, debounces search and updates controls on history navigation', async () => {
+    await navigate(
+      '/orders?view=all&payment_status=paid&fulfillment_status=shipped&created_from=2026-03-28T23:00:00Z&created_to=2026-03-29T22:00:00Z',
+    );
+    const params = {
+      payment_status: 'paid',
+      fulfillment_status: 'shipped',
+      created_from: '2026-03-28T23:00:00Z',
+      created_to: '2026-03-29T22:00:00Z',
+    };
+    for (const request of [countsRequest(), listRequest()]) {
+      for (const [key, value] of Object.entries(params))
+        expect(request.request.params.get(key)).toBe(value);
+      request.flush(request.request.url.endsWith('view-counts') ? COUNTS : EMPTY);
+    }
+    await settle();
+    expect(host().textContent).toContain('29 mars 2026');
+    expect(host().textContent).toContain('Paiement · Payée');
+    expect(host().textContent).toContain('Expédition · Expédiée');
+    const search = host().querySelector<HTMLInputElement>('input[type="search"]')!;
+    search.value = 'Martin';
+    search.dispatchEvent(new Event('input'));
+    TestBed.tick();
+    http.expectNone((req) => req.params.get('q') === 'Martin');
+    await vi.waitFor(() => expect(router.url).toContain('q=Martin'));
+    TestBed.tick();
+    countsRequest().flush(COUNTS);
+    const searchRequest = listRequest();
+    expect(searchRequest.request.params.get('q')).toBe('Martin');
+    searchRequest.flush(EMPTY);
+    await settle();
+    await navigate('/orders?view=all');
+    countsRequest().flush(COUNTS);
+    listRequest().flush(EMPTY);
+    await settle();
+    expect(search.value).toBe('');
+    expect(host().textContent).not.toContain('Effacer les filtres');
+  });
+
+  it('exports selected IDs and downloads the unchanged blob, with no empty ids parameter', async () => {
+    const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:csv');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    await navigate('/orders?view=all&payment_status=pending');
+    countsRequest().flush(COUNTS);
+    listRequest().flush({ total: 2, items: [WIRE_ORDER, SECOND_ORDER] });
+    await settle();
+    host().querySelector<HTMLInputElement>('th input[type="checkbox"]')!.click();
+    harness.detectChanges();
+    const bulk = host().querySelector<HTMLElement>('[aria-label="Actions groupées"]')!;
+    expect(bulk.textContent).toContain('2 commandes sélectionnées');
+    bulk.querySelector('button')!.click();
+    const selected = http.expectOne((req) => req.url === '/api/admin/v1/orders/export.csv');
+    expect(selected.request.params.get('ids')).toBe('order-1,order-2');
+    expect(selected.request.params.get('payment_status')).toBe('pending');
+    expect(selected.request.responseType).toBe('blob');
+    const blob = new Blob(['\uFEFFCommande;Total'], { type: 'text/csv' });
+    selected.flush(blob);
+    await settle();
+    expect(createUrl).toHaveBeenCalledWith(blob);
+    expect((download.mock.contexts[0] as HTMLAnchorElement).download).toBe('commandes-gelyan.csv');
+    const button = [...host().querySelectorAll('button')].find((item) =>
+      item.textContent?.includes('Exporter (CSV)'),
+    )!;
+    button.click();
+    const filtered = http.expectOne((req) => req.url === '/api/admin/v1/orders/export.csv');
+    expect(filtered.request.params.has('ids')).toBe(false);
+    expect(filtered.request.params.has('limit')).toBe(false);
+    filtered.flush(blob);
+    await settle();
+  });
+
+  it('suspends periodic refresh while hidden and resumes on visibilitychange', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    await navigate('/orders?view=all');
+    countsRequest().flush(COUNTS);
+    listRequest().flush(EMPTY);
+    await settle();
+    visibility.mockReturnValue('hidden');
+    document.dispatchEvent(new Event('visibilitychange'));
+    vi.advanceTimersByTime(180_000);
+    TestBed.tick();
+    http.expectNone((req) => req.url.startsWith('/api/admin/v1/orders'));
+    visibility.mockReturnValue('visible');
+    document.dispatchEvent(new Event('visibilitychange'));
+    TestBed.tick();
+    countsRequest().flush(COUNTS);
+    listRequest().flush(EMPTY);
+    await settle();
+    expect(host().querySelector('p[aria-live="polite"]')?.textContent).toContain(
+      'Dernière mise à jour',
+    );
+    vi.advanceTimersByTime(45_000);
+    TestBed.tick();
+    countsRequest().flush(COUNTS);
+    listRequest().flush(EMPTY);
   });
 });

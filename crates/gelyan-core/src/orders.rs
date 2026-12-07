@@ -406,6 +406,15 @@ pub struct RecordLateWireRefundInput {
     pub admin_id: Option<Uuid>,
 }
 
+/// A stored VAT breakdown entry with display values for the order's currency and locale.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminOrderTaxBreakdownEntry {
+    pub snapshot: TaxBreakdownEntry,
+    pub rate_display: String,
+    pub taxable_amount_display: String,
+    pub vat_amount_display: String,
+}
+
 /// Full Admin order detail view.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminOrderDetail {
@@ -434,7 +443,7 @@ pub struct AdminOrderDetail {
     pub shipping_method_code: Option<String>,
     pub shipping_description: Option<String>,
     pub contract_snapshot: serde_json::Value,
-    pub tax_breakdown_snapshot: Vec<TaxBreakdownEntry>,
+    pub tax_breakdown_snapshot: Vec<AdminOrderTaxBreakdownEntry>,
     pub subtotal_excl_tax: Money,
     pub subtotal_excl_tax_display: String,
     pub subtotal_incl_tax: Money,
@@ -3680,6 +3689,33 @@ pub async fn get_admin_order_detail(
                 ),
             }
         })?;
+    let snapshot_decimal = |value: &str| {
+        Decimal::from_str_exact(value).map_err(|err| GelyanError::Internal {
+            message: format!(
+                "invalid decimal in tax_breakdown_snapshot for order {order_id}: {err}"
+            ),
+        })
+    };
+    let tax_breakdown_snapshot = tax_breakdown_snapshot
+        .into_iter()
+        .map(|snapshot| {
+            Ok(AdminOrderTaxBreakdownEntry {
+                rate_display: gelyan_types::format_rate_display_for_locale(
+                    snapshot_decimal(&snapshot.rate)?,
+                    &locale,
+                ),
+                taxable_amount_display: fmt(Money::new(
+                    snapshot_decimal(&snapshot.taxable_amount)?,
+                    currency,
+                )),
+                vat_amount_display: fmt(Money::new(
+                    snapshot_decimal(&snapshot.vat_amount)?,
+                    currency,
+                )),
+                snapshot,
+            })
+        })
+        .collect::<Result<Vec<_>, GelyanError>>()?;
 
     let grand_total = Money::rounded(row.grand_total, currency, minor_units);
     let grand_total_display = fmt(grand_total);

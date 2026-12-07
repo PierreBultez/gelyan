@@ -3,11 +3,15 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { signal, Component, input } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { MatDialog } from '@angular/material/dialog';
+import { OverlayContainer } from '@angular/cdk/overlay';
+import { provideAdminWidgets } from '@gelyan/admin-sdk';
 import { provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 import { vi } from 'vitest';
 
 import { AdminAuthService } from '../core/admin-auth.service';
+import { AdminOrderUpdatesService } from '../core/admin-order-updates.service';
+import { OrderContractDialogComponent } from './order-contract-dialog.component';
 import { OrderDetailPageComponent } from './order-detail-page.component';
 import { PaymentAlertsPanelComponent } from '../core/payment-alerts-panel.component';
 
@@ -16,6 +20,9 @@ import { PaymentAlertsPanelComponent } from '../core/payment-alerts-panel.compon
 class PaymentAlertsPanelStubComponent {
   readonly orderId = input<string | undefined>(undefined);
 }
+
+@Component({ template: '<p>Widget de suivi</p>' })
+class OrderSidebarWidget {}
 
 function fakeAuth(role: string) {
   const privileged = role === 'super_admin' || role === 'admin';
@@ -37,6 +44,10 @@ function makeOrder(
     id,
     order_number: orderNumber,
     is_guest_order: true,
+    next_action: 'confirm_bank_transfer',
+    store_name: 'Boutique France',
+    expires_at: '2026-06-08T10:00:00Z',
+    amount_due_display: '89,90\u202F€',
     customer_email: 'alice@example.invalid',
     customer_first_name: 'Alice',
     customer_last_name: 'Martin',
@@ -109,6 +120,12 @@ describe('OrderDetailPageComponent', () => {
       imports: [OrderDetailPageComponent],
       providers: [
         provideRouter([]),
+        provideAdminWidgets({
+          id: 'tracking',
+          title: 'Suivi',
+          slot: 'order_sidebar',
+          component: OrderSidebarWidget,
+        }),
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: AdminAuthService, useValue: fakeAuth(role) },
@@ -125,6 +142,31 @@ describe('OrderDetailPageComponent', () => {
 
   afterEach(() => {
     httpMock.verify();
+  });
+
+  it.each([
+    ['resume_on_hold', 'on_hold', 'paid', 'unfulfilled', ['Lever la suspension']],
+    ['complete', 'confirmed', 'paid', 'delivered', ['Clôturer la commande']],
+    ['none', 'canceled', 'unpaid', 'unfulfilled', []],
+  ])('shows the primary action for %s', async (action, status, payment, fulfillment, expected) => {
+    await setup('super_admin');
+    const fixture = TestBed.createComponent(OrderDetailPageComponent);
+    fixture.componentRef.setInput('id', 'order-action');
+    fixture.detectChanges();
+    httpMock.expectOne('/api/admin/v1/orders/order-action').flush(
+      makeOrder('order-action', 'ORD-1', '89,90\u202F€', {
+        next_action: action,
+        order_status: status,
+        payment_status: payment,
+        fulfillment_status: fulfillment,
+      }),
+    );
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const buttons = (fixture.nativeElement as HTMLElement).querySelectorAll(
+      'header button[matButton="filled"]',
+    );
+    expect([...buttons].map((button) => button.textContent?.trim())).toEqual(expected);
   });
 
   it('does NOT pre-fill receivedAmount and resets wire input when switching orders', async () => {
@@ -175,13 +217,21 @@ describe('OrderDetailPageComponent', () => {
     await fixture.whenStable();
     fixture.detectChanges();
 
-    const cancelBtn = Array.from(
-      fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
-    ).find((b) => b.textContent?.includes('Annuler la commande'));
-    expect(cancelBtn).toBeDefined();
+    const actions = (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>(
+      'button[aria-haspopup="menu"]',
+    )!;
+    const selectCancel = () => {
+      actions.click();
+      fixture.detectChanges();
+      const menu = TestBed.inject(OverlayContainer).getContainerElement();
+      [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+        .find((button) => button.textContent?.includes('Annuler la commande'))!
+        .click();
+      fixture.detectChanges();
+    };
 
     // 1. Dismissed dialog -> zero POST /cancel requests
-    cancelBtn?.click();
+    selectCancel();
     await fixture.whenStable();
     expect(dialogOpenSpy).toHaveBeenCalledTimes(1);
     httpMock.expectNone('/api/admin/v1/orders/order-1/cancel');
@@ -190,15 +240,13 @@ describe('OrderDetailPageComponent', () => {
     dialogOpenSpy.mockReturnValueOnce({
       afterClosed: () => of({ confirmed: true, reason: 'Demande client' }),
     });
-    cancelBtn?.click();
+    selectCancel();
     await Promise.resolve();
 
     const cancelReq = httpMock.expectOne('/api/admin/v1/orders/order-1/cancel');
     expect(cancelReq.request.method).toBe('POST');
     expect(cancelReq.request.body).toEqual({ reason: 'Demande client' });
-    cancelReq.flush(
-      makeOrder('order-1', 'ORD-2026-000001', '89.90', { order_status: 'canceled' }),
-    );
+    cancelReq.flush(makeOrder('order-1', 'ORD-2026-000001', '89.90', { order_status: 'canceled' }));
 
     // Reload triggered after cancel succeeds
     await Promise.resolve();
@@ -219,6 +267,7 @@ describe('OrderDetailPageComponent', () => {
       order_status: 'confirmed',
       payment_status: 'paid',
       fulfillment_status: 'unfulfilled',
+      next_action: 'prepare_shipment',
       has_payment_anomaly: true,
       refunds: [
         {
@@ -255,20 +304,29 @@ describe('OrderDetailPageComponent', () => {
     fixture.detectChanges();
 
     const text = fixture.nativeElement.textContent as string;
-    expect(text).toContain('Anomalie de paiement / remboursement détectée');
+    expect(text).toContain('Anomalie de paiement');
     // Admin amounts are rendered from server-side locale `*_display` fields (never raw `.amount` + ISO).
-    expect(text).toContain('74,92\u202F€');
+    expect(text).toContain('14,98\u202F€');
     expect(text).not.toContain('74.92 EUR');
-    expect(text).toContain('overpayment');
+    expect(text).toContain('Paiement en double');
+    expect(text).not.toContain('overpayment');
 
     // 1. Hold order
-    const holdBtn = Array.from(
-      fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
-    ).find((b) => b.textContent?.includes('Mettre en attente (on_hold)'));
-    expect(holdBtn).toBeDefined();
-    holdBtn?.click();
+    (fixture.nativeElement as HTMLElement)
+      .querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!
+      .click();
+    fixture.detectChanges();
+    const menu = TestBed.inject(OverlayContainer).getContainerElement();
+    dialogOpenSpy.mockReturnValueOnce({
+      afterClosed: () => of({ confirmed: true, value: 'Adresse à vérifier' }),
+    });
+    [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+      .find((button) => button.textContent?.includes('Suspendre la commande'))!
+      .click();
+    await flushMicrotasks();
 
     const holdReq = httpMock.expectOne('/api/admin/v1/orders/order-paid/hold');
+    expect(holdReq.request.body).toEqual({ reason: 'Adresse à vérifier' });
     expect(holdReq.request.method).toBe('POST');
     holdReq.flush({ ...paidWithRefund, order_status: 'on_hold' });
 
@@ -291,7 +349,7 @@ describe('OrderDetailPageComponent', () => {
     const note = fixture.nativeElement.querySelector(
       '[data-testid="shipments-pending-note"]',
     ) as HTMLElement | null;
-    expect(note?.textContent).toContain('expéditions (P1.2)');
+    expect(note?.textContent).toContain('La préparation des expéditions sera disponible');
     httpMock.expectNone('/api/admin/v1/orders/order-paid/transition');
 
     // 3. Mark pending refund succeeded: only the bank-transfer refund offers the button (Lot D,
@@ -362,7 +420,7 @@ describe('OrderDetailPageComponent', () => {
     expect(text).not.toContain('Marquer remboursé');
     // A bank-transfer refund is settled by the merchant, never "in progress at the provider".
     expect(text).not.toContain('Remboursement en cours chez le prestataire');
-    expect(text).not.toContain('Virement tardif après annulation');
+    expect(fixture.nativeElement.querySelector('#lateWireAmount')).toBeNull();
   });
 
   it('hides bank transfer confirmation form from the operator role (S2)', async () => {
@@ -381,6 +439,146 @@ describe('OrderDetailPageComponent', () => {
     const note = fixture.nativeElement.querySelector(
       '[data-testid="wire-confirm-role-note"]',
     ) as HTMLElement | null;
-    expect(note?.textContent).toContain('super_admin');
+    expect(note?.textContent).toContain('administrateurs autorisés');
+  });
+
+  it('focuses the payment field from the primary action, confirms the exact amount and invalidates the queue', async () => {
+    await setup('super_admin');
+    const fixture = TestBed.createComponent(OrderDetailPageComponent);
+    fixture.componentRef.setInput('id', 'order-wire');
+    fixture.detectChanges();
+    const order = makeOrder('order-wire', 'ORD-1', '89,90\u202F€');
+    httpMock.expectOne('/api/admin/v1/orders/order-wire').flush(order);
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    expect(host.textContent).toContain('Prochaine étape : vérifier votre relevé bancaire');
+    expect(host.textContent).toContain('Saisissez le montant lu sur votre relevé.');
+    const primary = [...host.querySelectorAll<HTMLButtonElement>('header button')].find((button) =>
+      button.textContent?.includes('Confirmer la réception du virement'),
+    )!;
+    primary.click();
+    const amount = host.querySelector<HTMLInputElement>('#wireAmount')!;
+    expect(document.activeElement).toBe(amount);
+    amount.value = '89,90';
+    amount.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    amount.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flushMicrotasks();
+    const confirmation = httpMock.expectOne(
+      '/api/admin/v1/orders/order-wire/confirm-bank-transfer',
+    );
+    expect(confirmation.request.body.received_amount).toEqual({ amount: '89.90', currency: 'EUR' });
+    confirmation.flush(order);
+    await flushMicrotasks();
+    fixture.detectChanges();
+    httpMock.expectOne('/api/admin/v1/orders/order-wire').flush({
+      ...order,
+      next_action: 'prepare_shipment',
+      order_status: 'confirmed',
+      payment_status: 'paid',
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(TestBed.inject(AdminOrderUpdatesService).revision()).toBe(1);
+    expect(host.textContent).not.toContain('Prochaine étape');
+  });
+
+  it('records a late wire for a canceled order with customer-facing wording', async () => {
+    await setup('super_admin');
+    const fixture = TestBed.createComponent(OrderDetailPageComponent);
+    fixture.componentRef.setInput('id', 'order-late');
+    fixture.detectChanges();
+    const order = makeOrder('order-late', 'ORD-2', '89,90\u202F€', {
+      order_status: 'canceled',
+      next_action: 'none',
+    });
+    httpMock.expectOne('/api/admin/v1/orders/order-late').flush(order);
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    expect(host.textContent).toContain('Virement reçu après annulation');
+    expect(host.textContent).not.toMatch(/payment_refunds|order_payments/);
+    const amount = host.querySelector<HTMLInputElement>('#lateWireAmount')!;
+    const reference = host.querySelector<HTMLInputElement>('#lateWireRef')!;
+    amount.value = '89,90';
+    reference.value = 'REF-123';
+    amount.dispatchEvent(new Event('input'));
+    reference.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    dialogOpenSpy.mockReturnValueOnce({ afterClosed: () => of({ confirmed: true }) });
+    amount.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flushMicrotasks();
+    const request = httpMock.expectOne('/api/admin/v1/orders/order-late/late-wire-refund');
+    expect(request.request.body.bank_reference).toBe('REF-123');
+    request.flush(order);
+    await flushMicrotasks();
+    fixture.detectChanges();
+    httpMock.expectOne('/api/admin/v1/orders/order-late').flush(order);
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(host.textContent).toContain('Le remboursement reste à effectuer.');
+    expect(host.textContent).not.toMatch(/payment_refunds|order_payments/);
+  });
+
+  it('renders the merged French timeline, shared sidebar extensions and the contract dialog data', async () => {
+    await setup();
+    const fixture = TestBed.createComponent(OrderDetailPageComponent);
+    fixture.componentRef.setInput('id', 'order-history');
+    fixture.detectChanges();
+    const pending = {
+      order_status: 'pending',
+      payment_status: 'pending',
+      fulfillment_status: 'unfulfilled',
+    };
+    const order = makeOrder('order-history', 'ORD-3', '89,90\u202F€', {
+      contract_snapshot: { terms_version: '1.0', seller: { legal_name: 'Atelier Test' } },
+      history: [
+        {
+          ...pending,
+          id: 'h1',
+          actor_display: 'Boutique',
+          created_at: '2026-06-01T10:00:00Z',
+          comment: 'Order placed',
+        },
+        {
+          ...pending,
+          id: 'h2',
+          actor_display: 'Émilie Martin',
+          created_at: '2026-06-02T10:00:00Z',
+          comment: 'Adresse confirmée.',
+        },
+        {
+          ...pending,
+          id: 'h3',
+          actor_display: 'Émilie Martin',
+          created_at: '2026-06-03T10:00:00Z',
+          order_status: 'on_hold',
+        },
+      ],
+      tax_breakdown_snapshot: [
+        { rate_display: '5,5 %', taxable_amount_display: '20,00 €', vat_amount_display: '1,10 €' },
+      ],
+    });
+    httpMock.expectOne('/api/admin/v1/orders/order-history').flush(order);
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    expect(host.querySelector('aside')?.textContent).toContain('Widget de suivi');
+    expect(host.querySelector('ol li:first-child')?.textContent).toContain('Commande suspendue');
+    expect(host.querySelector('ol li:nth-child(2)')?.textContent).toContain('Adresse confirmée.');
+    expect(host.querySelector('ol li:nth-child(2)')?.textContent).toContain('Émilie Martin');
+    expect(host.querySelector('ol li:last-child')?.textContent).toContain('Commande passée');
+    expect(host.querySelector('details')?.textContent).toContain('1,10 €');
+    expect(host.querySelector('pre')).toBeNull();
+    [...host.querySelectorAll('button')]
+      .find((button) => button.textContent?.includes("Voir l'instantané contractuel"))!
+      .click();
+    expect(dialogOpenSpy).toHaveBeenLastCalledWith(
+      OrderContractDialogComponent,
+      expect.objectContaining({
+        data: expect.arrayContaining([{ label: 'Vendeur', value: 'Atelier Test' }]),
+      }),
+    );
   });
 });

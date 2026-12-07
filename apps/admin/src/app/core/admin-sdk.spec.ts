@@ -2,7 +2,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { Component, input } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { provideRouter, Router } from '@angular/router';
 import {
   ADMIN_NAV_ROUTES,
   type AdminNavRouteExtension,
@@ -10,6 +10,7 @@ import {
   flattenAdminExtensions,
   provideAdminExtension,
 } from '@gelyan/admin-sdk';
+import { vi } from 'vitest';
 import type { AdminOrderDetailDto } from '@gelyan/sdk-angular';
 
 import { AppComponent } from '../app.component';
@@ -151,11 +152,15 @@ describe('@gelyan/admin-sdk Standalone DI extension tokens', () => {
     expect(navRoutes[0]?.icon).toBeUndefined();
     expect(navRoutes[1]?.group).toBe('customers');
     expect(navRoutes[1]?.icon).toBe('users');
+    appFixture.destroy();
 
     // 2. Verify TABLE_EXTRA_COLUMNS on OrdersListPageComponent
     const ordersFixture = TestBed.createComponent(OrdersListPageComponent);
     ordersFixture.detectChanges();
-    httpMock.expectOne('/api/admin/v1/orders?limit=50&offset=0').flush({
+    httpMock.expectOne('/api/admin/v1/orders/view-counts').flush({ all: 1, needs_action: 0 });
+    await vi.waitFor(() => expect(TestBed.inject(Router).url).toContain('view=all'));
+    ordersFixture.detectChanges();
+    httpMock.expectOne((req) => req.url === '/api/admin/v1/orders' && req.params.get('limit') === '25').flush({
       total: 1,
       items: [
         {
@@ -216,6 +221,7 @@ describe('@gelyan/admin-sdk Standalone DI extension tokens', () => {
       items: [],
       payments: [],
       history: [],
+      refunds: [],
       created_at: '2026-06-01T10:00:00Z',
       updated_at: '2026-06-01T10:00:00Z',
     });

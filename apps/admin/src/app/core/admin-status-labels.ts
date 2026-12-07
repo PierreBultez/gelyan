@@ -2,8 +2,13 @@ import type {
   AdminProductStockStateDto,
   FulfillmentStatus,
   OrderNextAction,
+  OrderPaymentStatus,
   OrderStatus,
   PaymentStatus,
+  ProductCompletenessIssueDto,
+  SearchServiceStatusDto,
+  StripeServiceModeDto,
+  WorkerServiceStatusDto,
 } from '@gelyan/sdk-angular';
 
 /**
@@ -83,6 +88,54 @@ export const STOCK_STATE_LABELS: Readonly<Record<AdminProductStockStateDto, Admi
   low: { label: 'Stock bas', family: 'warn' },
   out: { label: 'Rupture', family: 'danger' },
 };
+
+export const COMPLETENESS_LABELS: Readonly<Record<ProductCompletenessIssueDto, string>> = {
+  missing_image: 'Image manquante',
+  missing_gpsr_manufacturer: 'Fabricant à renseigner',
+  missing_category: 'Catégorie manquante',
+  missing_required_attribute: 'Caractéristique obligatoire manquante',
+};
+
+export const SEARCH_SERVICE_LABELS: Readonly<Record<SearchServiceStatusDto, AdminStatusLabel>> = {
+  ok: { label: 'Opérationnelle', family: 'done' },
+  lagging: { label: 'En retard', family: 'warn' },
+  down: { label: 'Indisponible', family: 'danger' },
+};
+
+export const WORKER_SERVICE_LABELS: Readonly<Record<WorkerServiceStatusDto, AdminStatusLabel>> = {
+  ok: { label: 'Opérationnelles', family: 'done' },
+  starting: { label: 'Démarrage', family: 'info' },
+  stalled: { label: 'À l’arrêt', family: 'danger' },
+  disabled: { label: 'Désactivées', family: 'neutral' },
+};
+
+export const STRIPE_MODE_LABELS: Readonly<Record<StripeServiceModeDto, AdminStatusLabel>> = {
+  disabled: { label: 'Désactivé', family: 'neutral' },
+  test: { label: 'Mode test', family: 'info' },
+  live: { label: 'Actif', family: 'done' },
+  mixed: { label: 'Test et production', family: 'warn' },
+  unavailable: { label: 'Indisponible', family: 'danger' },
+};
+
+export const PAYMENT_ATTEMPT_LABELS: Readonly<Record<OrderPaymentStatus, AdminStatusLabel>> = {
+  pending: { label: 'En attente', family: 'todo' },
+  authorized: { label: 'Autorisé', family: 'info' },
+  captured: { label: 'Encaissé', family: 'done' },
+  partially_refunded: { label: 'Remboursé en partie', family: 'neutral' },
+  refunded: { label: 'Remboursé', family: 'neutral' },
+  failed: { label: 'Échec', family: 'danger' },
+  voided: { label: 'Annulé', family: 'neutral' },
+};
+
+const REFUND_STATUS_LABELS: Readonly<Record<'pending' | 'succeeded' | 'failed', AdminStatusLabel>> = {
+  pending: { label: 'À rembourser', family: 'todo' },
+  succeeded: { label: 'Remboursé', family: 'done' },
+  failed: { label: 'Échec du remboursement', family: 'danger' },
+};
+
+export function refundStatusLabel(code: string): AdminStatusLabel {
+  return lookup(REFUND_STATUS_LABELS, code);
+}
 
 const UNKNOWN: AdminStatusLabel = { label: 'Statut inconnu', family: 'neutral' };
 
