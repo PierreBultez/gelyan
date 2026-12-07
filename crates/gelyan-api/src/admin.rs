@@ -448,7 +448,7 @@ pub async fn get_order(
     responses(
         (status = 200, description = "Order confirmed and marked paid", body = AdminOrderDetailDto),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 403, description = "Missing X-Gelyan-Client anti-CSRF header", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Missing X-Gelyan-Client anti-CSRF header or insufficient role (requires admin or super_admin)", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Order not found", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "Order already canceled or invalid state", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Received amount or timestamp invalid", body = ProblemDetails, content_type = "application/problem+json"),
@@ -460,6 +460,9 @@ pub async fn post_confirm_bank_transfer(
     Path(id): Path<Uuid>,
     Json(body): Json<ConfirmBankTransferRequestDto>,
 ) -> Result<Json<AdminOrderDetailDto>, ApiError> {
+    let instance = format!("/api/admin/v1/orders/{id}/confirm-bank-transfer");
+    require_payment_write_role(&auth, &instance)?;
+
     let received_at = match body
         .received_at
         .as_deref()
@@ -478,6 +481,7 @@ pub async fn post_confirm_bank_transfer(
                     message: "invalid received_at timestamp".to_owned(),
                     fields,
                 })
+                .with_instance(&instance)
             })?;
             Some(parsed)
         }
@@ -494,10 +498,7 @@ pub async fn post_confirm_bank_transfer(
 
     let detail = confirm_bank_transfer(&state.db, id, &input)
         .await
-        .map_err(|err| {
-            ApiError::from(err)
-                .with_instance(format!("/api/admin/v1/orders/{id}/confirm-bank-transfer"))
-        })?;
+        .map_err(|err| ApiError::from(err).with_instance(&instance))?;
     tracing::info!(
         target: "gelyan::audit",
         admin_id = %auth.session.admin.id,
@@ -806,12 +807,12 @@ fn require_payment_write_role(auth: &AuthenticatedAdmin, instance: &str) -> Resu
             admin_id = %auth.session.admin.id,
             role = %auth.session.admin.role_code,
             instance = instance,
-            "payment refund write rejected: insufficient role"
+            "payment write rejected: insufficient role"
         );
         return Err(ApiError::from(GelyanError::ForbiddenCode {
             code: "insufficient_role".to_owned(),
             message: format!(
-                "role '{}' cannot record or settle payment refunds (requires one of: {})",
+                "role '{}' cannot confirm bank transfers or manage payment refunds (requires one of: {})",
                 auth.session.admin.role_code,
                 PAYMENT_WRITE_ROLES.join(", ")
             ),

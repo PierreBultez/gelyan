@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO admin_login_lockouts (\n                admin_user_id, client_ip, failed_login_attempts, locked_until, updated_at\n            )\n            VALUES ($1, $2::text::cidr, $3, $4, now())\n            ON CONFLICT (admin_user_id, client_ip) DO UPDATE\n            SET failed_login_attempts = EXCLUDED.failed_login_attempts,\n                locked_until = EXCLUDED.locked_until,\n                updated_at = now()\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int4",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "087411defc20e17f3b7325d82b9180d92f549521d1891a9d4da1fb164c6263a3"
+}

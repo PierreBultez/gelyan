@@ -1933,7 +1933,7 @@
             }
           },
           "403": {
-            "description": "Missing X-Gelyan-Client anti-CSRF header",
+            "description": "Missing X-Gelyan-Client anti-CSRF header or insufficient role (requires admin or super_admin)",
             "content": {
               "application/problem+json": {
                 "schema": {

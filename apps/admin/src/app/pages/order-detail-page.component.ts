@@ -452,54 +452,64 @@ interface LateWireRefundModel {
                   <mat-card-title>Confirmer le virement bancaire</mat-card-title>
                 </mat-card-header>
                 <mat-card-content class="mt-4">
-                  <form [formRoot]="wireForm" class="space-y-4">
-                    <div>
-                      <label for="wireAmount" class="block text-sm font-medium text-slate-700">
-                        Montant reçu sur relevé bancaire ({{ order.currency_code }}) *
-                      </label>
-                      <input
-                        id="wireAmount"
-                        type="text"
-                        placeholder="ex. 89,90"
-                        [formField]="wireForm.receivedAmount"
-                        class="mt-1 w-full rounded border border-slate-300 px-3 py-2 font-mono text-sm"
-                      />
-                      <p class="mt-1 text-xs text-slate-500">
-                        Saisissez le montant exact constaté sur le relevé bancaire (vérifié au centime près).
-                      </p>
-                    </div>
-                    <div>
-                      <label for="wireRef" class="block text-sm font-medium text-slate-700">
-                        Référence bancaire
-                      </label>
-                      <input
-                        id="wireRef"
-                        type="text"
-                        [formField]="wireForm.bankReference"
-                        class="mt-1 w-full rounded border border-slate-300 px-3 py-2 text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label for="wireComment" class="block text-sm font-medium text-slate-700">
-                        Commentaire interne
-                      </label>
-                      <textarea
-                        id="wireComment"
-                        rows="2"
-                        [formField]="wireForm.comment"
-                        class="mt-1 w-full rounded border border-slate-300 px-3 py-2 text-sm"
-                      ></textarea>
-                    </div>
-                    <button
-                      mat-flat-button
-                      color="primary"
-                      type="submit"
-                      class="w-full"
-                      [disabled]="busy() || wireForm().invalid()"
+                  @if (auth.canWritePayments()) {
+                    <form [formRoot]="wireForm" class="space-y-4">
+                      <div>
+                        <label for="wireAmount" class="block text-sm font-medium text-slate-700">
+                          Montant reçu sur relevé bancaire ({{ order.currency_code }}) *
+                        </label>
+                        <input
+                          id="wireAmount"
+                          type="text"
+                          placeholder="ex. 89,90"
+                          [formField]="wireForm.receivedAmount"
+                          class="mt-1 w-full rounded border border-slate-300 px-3 py-2 font-mono text-sm"
+                        />
+                        <p class="mt-1 text-xs text-slate-500">
+                          Saisissez le montant exact constaté sur le relevé bancaire (vérifié au centime près).
+                        </p>
+                      </div>
+                      <div>
+                        <label for="wireRef" class="block text-sm font-medium text-slate-700">
+                          Référence bancaire
+                        </label>
+                        <input
+                          id="wireRef"
+                          type="text"
+                          [formField]="wireForm.bankReference"
+                          class="mt-1 w-full rounded border border-slate-300 px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label for="wireComment" class="block text-sm font-medium text-slate-700">
+                          Commentaire interne
+                        </label>
+                        <textarea
+                          id="wireComment"
+                          rows="2"
+                          [formField]="wireForm.comment"
+                          class="mt-1 w-full rounded border border-slate-300 px-3 py-2 text-sm"
+                        ></textarea>
+                      </div>
+                      <button
+                        mat-flat-button
+                        color="primary"
+                        type="submit"
+                        class="w-full"
+                        [disabled]="busy() || wireForm().invalid()"
+                      >
+                        Confirmer le virement bancaire
+                      </button>
+                    </form>
+                  } @else {
+                    <p
+                      data-testid="wire-confirm-role-note"
+                      class="rounded border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700"
                     >
-                      Confirmer le virement bancaire
-                    </button>
-                  </form>
+                      La confirmation d'encaissement d'un virement bancaire est réservée aux rôles
+                      <code>admin</code> et <code>super_admin</code>.
+                    </p>
+                  }
                 </mat-card-content>
               </mat-card>
             }

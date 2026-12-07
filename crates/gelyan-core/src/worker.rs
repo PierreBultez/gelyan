@@ -400,11 +400,12 @@ pub struct HousekeepingReport {
     pub purged_jobs: u64,
     pub purged_sessions: u64,
     pub purged_webhook_events: u64,
+    pub purged_login_lockouts: u64,
 }
 
-/// Purge `completed` jobs, expired/revoked `sessions`, and aged `webhook_events` (90-day GDPR
-/// retention via `SECURITY DEFINER` `purge_expired_webhook_events`) while keeping `dead` jobs
-/// for operator inspection.
+/// Purge `completed` jobs, expired/revoked `sessions`, aged `webhook_events` (90-day GDPR
+/// retention via `SECURITY DEFINER` `purge_expired_webhook_events`), and stale expired
+/// `admin_login_lockouts`, while keeping `dead` jobs for operator inspection.
 pub async fn purge_housekeeping(
     pool: &PgPool,
     retention: StdDuration,
@@ -444,10 +445,24 @@ pub async fn purge_housekeeping(
             .await
             .map_err(db_err)?;
 
+    let purged_login_lockouts = sqlx::query!(
+        r#"
+        DELETE FROM admin_login_lockouts
+        WHERE updated_at < now() - ($1::bigint * interval '1 second')
+          AND (locked_until IS NULL OR locked_until < now())
+        "#,
+        retention_secs,
+    )
+    .execute(pool)
+    .await
+    .map_err(db_err)?
+    .rows_affected();
+
     Ok(HousekeepingReport {
         purged_jobs,
         purged_sessions,
         purged_webhook_events: u64::try_from(purged_webhook_events_i64).unwrap_or(0),
+        purged_login_lockouts,
     })
 }
 

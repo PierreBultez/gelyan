@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, password_hash, is_active, locked_until, now() AS \"db_now!\"\n        FROM admin_users\n        WHERE LOWER(email) = LOWER($1)\n        ",
+  "query": "\n        SELECT\n            u.id,\n            u.password_hash,\n            u.is_active,\n            u.locked_until AS manual_locked_until,\n            l.locked_until AS \"ip_locked_until?\",\n            now() AS \"db_now!\"\n        FROM admin_users u\n        LEFT JOIN admin_login_lockouts l\n          ON l.admin_user_id = u.id\n         AND l.client_ip = $2::text::cidr\n        WHERE LOWER(u.email) = LOWER($1)\n        ",
   "describe": {
     "columns": [
       {
@@ -38,7 +38,7 @@
       },
       {
         "ordinal": 3,
-        "name": "locked_until",
+        "name": "manual_locked_until",
         "type_info": "Timestamptz",
         "origin": {
           "Table": {
@@ -49,6 +49,17 @@
       },
       {
         "ordinal": 4,
+        "name": "ip_locked_until?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "admin_login_lockouts",
+            "name": "locked_until"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
         "name": "db_now!",
         "type_info": "Timestamptz",
         "origin": "Expression"
@@ -56,6 +67,7 @@
     ],
     "parameters": {
       "Left": [
+        "Text",
         "Text"
       ]
     },
@@ -64,8 +76,9 @@
       false,
       false,
       true,
+      true,
       null
     ]
   },
-  "hash": "b49d0ca12c7ab118f9105915633fc60706f4bee8f0babdf2127e039c0fbc36e9"
+  "hash": "def5dd4eabebcce1e16b576a157ebb4f25018ae1cb11f069b254271b1b6f0255"
 }

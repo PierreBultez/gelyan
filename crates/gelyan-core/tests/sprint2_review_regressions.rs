@@ -257,6 +257,18 @@ async fn module_values_return_explicit_rows_only_with_scope_precedence(pool: PgP
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn housekeeping_purges_old_completed_jobs_and_sessions_but_keeps_dead_letters(pool: PgPool) {
     let app_pool = connect_as_gelyan_app(&pool).await;
+    let admin = gelyan_core::create_admin_user(
+        &app_pool,
+        &gelyan_core::CreateAdminInput {
+            email: "housekeeping@gelyan.example".to_owned(),
+            password: "HousekeepingPassword!2026".to_owned(),
+            first_name: "House".to_owned(),
+            last_name: "Keeper".to_owned(),
+            role_code: "admin".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
     sqlx::query(
         "INSERT INTO async_jobs (job_type, payload, status, created_at) VALUES
          ('old.done', '{}', 'completed', now() - interval '30 days'),
@@ -274,12 +286,33 @@ async fn housekeeping_purges_old_completed_jobs_and_sessions_but_keeps_dead_lett
     .execute(&app_pool)
     .await
     .unwrap();
+    sqlx::query(
+        "INSERT INTO admin_login_lockouts (admin_user_id, client_ip, failed_login_attempts, locked_until, updated_at) VALUES
+         ($1, '198.51.100.1/32'::cidr, 5, now() - interval '29 days', now() - interval '30 days'),
+         ($1, '198.51.100.2/32'::cidr, 5, now() + interval '10 minutes', now() - interval '30 days')",
+    )
+    .bind(admin.id)
+    .execute(&app_pool)
+    .await
+    .unwrap();
 
     let report = purge_housekeeping(&app_pool, Duration::from_secs(7 * 86_400))
         .await
         .unwrap();
     assert_eq!(report.purged_jobs, 1);
     assert_eq!(report.purged_sessions, 1);
+    assert_eq!(report.purged_login_lockouts, 1);
+
+    let remaining_lockouts: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM admin_login_lockouts WHERE admin_user_id = $1")
+            .bind(admin.id)
+            .fetch_one(&app_pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        remaining_lockouts, 1,
+        "active future lockout must not be purged"
+    );
 
     let remaining: Vec<String> =
         sqlx::query_scalar("SELECT job_type FROM async_jobs ORDER BY job_type")

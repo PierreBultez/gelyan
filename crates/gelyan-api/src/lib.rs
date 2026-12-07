@@ -92,7 +92,7 @@ impl Default for AppStateConfig {
             demo_mode: false,
             terms_version: None,
             trusted_proxies: TrustedProxies::default(),
-            cookie_secure: false,
+            cookie_secure: true,
             session_ttl_hours: DEFAULT_ADMIN_SESSION_TTL_HOURS,
             admin_login_max_per_min: 20,
             api_max_per_min: 300,
@@ -157,6 +157,7 @@ impl AppState {
             config_service,
             AppStateConfig {
                 demo_mode,
+                cookie_secure: !demo_mode,
                 ..AppStateConfig::default()
             },
         )
@@ -458,6 +459,9 @@ pub fn build_admin_router(state: AppState) -> Router {
 fn apply_common_layers(router: Router<AppState>, state: AppState) -> Router {
     let x_request_id = HeaderName::from_static("x-request-id");
     router
+        .layer(middleware::from_fn(
+            security::apply_default_security_headers,
+        ))
         .layer(PropagateRequestIdLayer::new(x_request_id.clone()))
         .layer(
             TraceLayer::new_for_http().make_span_with(move |request: &Request<_>| {

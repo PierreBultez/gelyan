@@ -567,24 +567,37 @@ async fn t8a_webhook_replay_3x_sequential_and_concurrent_and_hmac_rejection(migr
     );
     let body = serde_json::to_vec(&event).expect("json");
 
-    // 1. Invalid HMAC signature -> 400 urn:gelyan:error:invalid_webhook_signature.
-    let bad_req = Request::builder()
-        .method("POST")
-        .uri("/api/webhooks/v1/stripe")
-        .header("content-type", "application/json")
-        .header("stripe-signature", "t=1750000000,v1=deadbeef")
-        .body(Body::from(body.clone()))
-        .expect("bad req");
-    let bad_resp = router.clone().oneshot(bad_req).await.expect("bad oneshot");
-    assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
-    let bad_bytes = axum::body::to_bytes(bad_resp.into_body(), 16 * 1024)
-        .await
-        .expect("read body");
-    let problem: ProblemDetails = serde_json::from_slice(&bad_bytes).expect("RFC 9457 problem");
-    assert_eq!(
-        problem.problem_type,
-        "urn:gelyan:error:invalid_webhook_signature"
-    );
+    // 1. Invalid HMAC signature, stale timestamp, and missing header ALL return the same
+    //    generic client detail (`m9`: exact reason stays in server logs only).
+    for (label, sig_header) in [
+        ("invalid digest", Some("t=1750000000,v1=deadbeef")),
+        ("stale timestamp", Some("t=1000,v1=deadbeef")),
+        ("missing header", None),
+    ] {
+        let mut req_builder = Request::builder()
+            .method("POST")
+            .uri("/api/webhooks/v1/stripe")
+            .header("content-type", "application/json");
+        if let Some(sig) = sig_header {
+            req_builder = req_builder.header("stripe-signature", sig);
+        }
+        let bad_req = req_builder.body(Body::from(body.clone())).expect("bad req");
+        let bad_resp = router.clone().oneshot(bad_req).await.expect("bad oneshot");
+        assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST, "{label}");
+        let bad_bytes = axum::body::to_bytes(bad_resp.into_body(), 16 * 1024)
+            .await
+            .expect("read body");
+        let problem: ProblemDetails = serde_json::from_slice(&bad_bytes).expect("RFC 9457 problem");
+        assert_eq!(
+            problem.problem_type, "urn:gelyan:error:invalid_webhook_signature",
+            "{label}"
+        );
+        assert_eq!(
+            problem.detail.as_deref(),
+            Some("invalid Stripe webhook signature"),
+            "{label}: webhook rejection must not leak exact failure cause"
+        );
+    }
 
     // 2. Concurrent 3x delivery behind a Barrier.
     let barrier = Arc::new(Barrier::new(3));

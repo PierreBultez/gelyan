@@ -758,6 +758,18 @@ CREATE TABLE admin_users (
 
 CREATE UNIQUE INDEX idx_admin_users_email_lower ON admin_users (LOWER(email));
 
+-- [P0 review (Lot B)] Per-(admin_user, client_ip) brute-force login lockouts (prevents targeted account DoS)
+CREATE TABLE admin_login_lockouts (
+    admin_user_id         UUID NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
+    client_ip             CIDR NOT NULL,        -- IPv4 /32 or IPv6 /64 normalized prefix
+    failed_login_attempts INT NOT NULL DEFAULT 0 CHECK (failed_login_attempts >= 0),
+    locked_until          TIMESTAMPTZ NULL,
+    updated_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (admin_user_id, client_ip)
+);
+
+CREATE INDEX idx_admin_login_lockouts_updated_at ON admin_login_lockouts (updated_at);
+
 -- [S0] Warehouse Stock (conditional atomic reserved_qty; ALWAYS lock in ascending product_id order on EVERY mutation!)
 CREATE TABLE inventory_items (
     id                  UUID PRIMARY KEY DEFAULT uuidv7(),
@@ -1761,4 +1773,5 @@ CREATE TABLE webhook_events (
 | **Sprint 3** | `product_categories`, `product_media` | Full catalog CRUD, lossy WebP/AVIF media, and Meilisearch CE async indexing. |
 | **Sprint 4** | `webhook_events`, **`payment_refunds`** *(nullable `credit_memo_id` without FK yet)* + `ALTER TABLE tax_classes` (`vat_category_code`, `exemption_mention`, `exemption_reason_code`) | Stripe Checkout Sessions, idempotent webhooks, late-webhook / overpayment refund ledger, and EN 16931 category / exemption-reason support for the VAT engine (`docs/specs/vat-and-rounding.md` §2.3.1). |
 | **P0 review (Lot A)** | Index `idx_async_jobs_processing_lease` on `async_jobs` (no new table) | Serves the stale-`processing` reclaim branch of the `SKIP LOCKED` worker, whose completion and failure writes are now fenced by the `locked_at` lease token. |
+| **P0 review (Lot B)** | `admin_login_lockouts` + `REVOKE EXECUTE ON FUNCTION purge_expired_webhook_events(INTEGER) FROM PUBLIC` | Scopes automatic brute-force login lockouts to `(admin_user_id, client_ip)` CIDR (`/32` IPv4, `/64` IPv6) to prevent targeted account DoS, and restricts the `SECURITY DEFINER` webhook purge helper exclusively to `gelyan_app`. |
 | **P1 (after specs)** | `product_variant_axes`, `customer_addresses`, `shipments`, `shipment_items`, `shipment_tracks`, `invoices`, `invoice_items`, `credit_memos`, `credit_memo_items` (+ FK `payment_refunds.credit_memo_id`), `withdrawal_requests`, `sales_rules`, `sales_rule_coupons`, `sales_rule_usages`, `cms_pages`, `cms_page_translations`, `admin_audit_logs` | Every P1 table is introduced **only after** its dedicated Clean Room spec in `docs/specs/` is approved. |

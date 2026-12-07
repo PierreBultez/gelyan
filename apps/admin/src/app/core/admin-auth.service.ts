@@ -31,7 +31,7 @@ export class AdminAuthService {
     const role = this._admin()?.role_code;
     return role === 'super_admin' || role === 'admin';
   });
-  /** `super_admin` and `admin` may record or settle payment refunds (`PAYMENT_WRITE_ROLES`). */
+  /** `super_admin` and `admin` may confirm received bank transfers and manage payment refunds (`PAYMENT_WRITE_ROLES`). */
   readonly canWritePayments = computed(() => {
     const role = this._admin()?.role_code;
     return role === 'super_admin' || role === 'admin';

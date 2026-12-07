@@ -2,7 +2,7 @@
 //! brute-force lockout, and PostgreSQL-backed sessions (`sessions`).
 
 use std::collections::BTreeMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -42,8 +42,9 @@ pub const CONFIG_WRITE_ROLES: &[&str] = &["super_admin", "admin"];
 /// `attribute_options`, `attribute_sets`) and store root category assignment.
 pub const CATALOG_SCHEMA_WRITE_ROLES: &[&str] = &["super_admin", "admin"];
 
-/// Roles allowed to execute sensitive financial payment/refund operations (`M11`:
-/// late bank-transfer refund recovery and manual refund settlement).
+/// Roles allowed to execute sensitive financial payment & refund operations (`M11`, `S2`:
+/// bank-transfer fund confirmation, late bank-transfer refund recovery, and manual refund
+/// settlement). A dedicated `finance` role will arrive with full multi-role RBAC in P2.
 pub const PAYMENT_WRITE_ROLES: &[&str] = &["super_admin", "admin"];
 
 /// Whether `role_code` may modify `config_values`.
@@ -59,7 +60,7 @@ pub fn can_write_catalog_schema(role_code: &str) -> bool {
     CATALOG_SCHEMA_WRITE_ROLES.contains(&role_code)
 }
 
-/// Whether `role_code` may record or finalize financial payment refunds (`M11`).
+/// Whether `role_code` may confirm received bank-transfer funds or manage payment refunds (`M11`, `S2`).
 #[must_use]
 pub fn can_write_payments(role_code: &str) -> bool {
     PAYMENT_WRITE_ROLES.contains(&role_code)
@@ -277,13 +278,34 @@ fn invalid_credentials() -> GelyanError {
     }
 }
 
-/// Authenticate an Admin user by case-insensitive email and password, enforcing brute-force
-/// lockout (`MAX_FAILED_LOGIN_ATTEMPTS`) and issuing a PostgreSQL-backed SHA-256 hashed session.
+/// Normalize an optional client IP into a canonical PostgreSQL `CIDR` bucket key for per-`(account, IP)`
+/// brute-force lockout (`S7`):
+/// - IPv4 (and IPv4-mapped IPv6 `::ffff:a.b.c.d`) → exact `/32` host
+/// - IPv6 → `/64` prefix so rotating host bits inside one allocation shares the same lockout bucket
+/// - `None` (non-TCP callers / unit tests without peer IP) → `0.0.0.0/0` fallback bucket
+#[must_use]
+pub fn normalize_lockout_ip_cidr(ip_address: Option<IpAddr>) -> String {
+    match ip_address.as_ref().map(IpAddr::to_canonical) {
+        Some(IpAddr::V4(v4)) => format!("{v4}/32"),
+        Some(IpAddr::V6(v6)) => {
+            let prefix = Ipv6Addr::from(u128::from(v6) & 0xFFFF_FFFF_FFFF_FFFF_0000_0000_0000_0000);
+            format!("{prefix}/64")
+        }
+        None => "0.0.0.0/0".to_owned(),
+    }
+}
+
+/// Authenticate an Admin user by case-insensitive email and password, enforcing per-`(account, IP)`
+/// brute-force lockout (`MAX_FAILED_LOGIN_ATTEMPTS`, `S7`) and issuing a PostgreSQL-backed SHA-256
+/// hashed session.
 ///
 /// Security properties:
 /// - `Argon2id` runs on the blocking pool, OUTSIDE any SQL transaction or row lock.
 /// - Unknown, inactive, and locked accounts all return the same `401` after an equal-cost
 ///   dummy verification, so responses never reveal whether an account exists or is locked.
+/// - Automatic failed-login lockouts are scoped to `(admin_user_id, client_ip)` in
+///   `admin_login_lockouts` so an attacker from one IP cannot lock out the legitimate admin
+///   from another IP (a manual DB-level `admin_users.locked_until` override is still honored).
 pub async fn authenticate_admin(
     pool: &PgPool,
     email: &str,
@@ -296,15 +318,26 @@ pub async fn authenticate_admin(
     if trimmed_email.is_empty() || password.is_empty() {
         return Err(invalid_credentials());
     }
+    let lockout_cidr = normalize_lockout_ip_cidr(ip_address);
 
-    // 1. Read the account WITHOUT any lock or open transaction.
+    // 1. Read the account & per-(account, IP) lockout state WITHOUT any lock or open transaction.
     let candidate = sqlx::query!(
         r#"
-        SELECT id, password_hash, is_active, locked_until, now() AS "db_now!"
-        FROM admin_users
-        WHERE LOWER(email) = LOWER($1)
+        SELECT
+            u.id,
+            u.password_hash,
+            u.is_active,
+            u.locked_until AS manual_locked_until,
+            l.locked_until AS "ip_locked_until?",
+            now() AS "db_now!"
+        FROM admin_users u
+        LEFT JOIN admin_login_lockouts l
+          ON l.admin_user_id = u.id
+         AND l.client_ip = $2::text::cidr
+        WHERE LOWER(u.email) = LOWER($1)
         "#,
         trimmed_email,
+        lockout_cidr,
     )
     .fetch_optional(pool)
     .await
@@ -315,8 +348,11 @@ pub async fn authenticate_admin(
         return Err(invalid_credentials());
     };
     let is_locked = candidate
-        .locked_until
-        .is_some_and(|until| until > candidate.db_now);
+        .manual_locked_until
+        .is_some_and(|until| until > candidate.db_now)
+        || candidate
+            .ip_locked_until
+            .is_some_and(|until| until > candidate.db_now);
     if !candidate.is_active || is_locked {
         let _ = verify_password_off_runtime(password, DUMMY_ARGON2ID_HASH).await?;
         if is_locked {
@@ -324,7 +360,8 @@ pub async fn authenticate_admin(
                 target: "gelyan::audit",
                 admin_id = %candidate.id,
                 ip = ?ip_address,
-                "admin login rejected: account temporarily locked"
+                lockout_cidr = %lockout_cidr,
+                "admin login rejected: account/IP temporarily locked"
             );
         }
         return Err(invalid_credentials());
@@ -333,7 +370,7 @@ pub async fn authenticate_admin(
     // 2. Expensive verification off the async runtime, with no DB connection held.
     let password_ok = verify_password_off_runtime(password, &candidate.password_hash).await?;
 
-    // 3. Short transaction: re-read under lock and apply the outcome on the FRESH row.
+    // 3. Short transaction: re-read under lock and apply the outcome on the FRESH rows.
     let mut tx = pool.begin().await.map_err(db_err)?;
     let user = sqlx::query!(
         r#"
@@ -345,7 +382,6 @@ pub async fn authenticate_admin(
             last_name,
             role_code,
             is_active,
-            failed_login_attempts,
             locked_until,
             last_login_at,
             created_at,
@@ -364,7 +400,26 @@ pub async fn authenticate_admin(
         tx.rollback().await.map_err(db_err)?;
         return Err(invalid_credentials());
     };
-    let locked_now = user.locked_until.is_some_and(|until| until > user.db_now);
+    let ip_lockout = sqlx::query!(
+        r#"
+        SELECT failed_login_attempts, locked_until
+        FROM admin_login_lockouts
+        WHERE admin_user_id = $1
+          AND client_ip = $2::text::cidr
+        FOR UPDATE
+        "#,
+        user.id,
+        lockout_cidr,
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    let locked_now = user.locked_until.is_some_and(|until| until > user.db_now)
+        || ip_lockout
+            .as_ref()
+            .and_then(|row| row.locked_until)
+            .is_some_and(|until| until > user.db_now);
     // A password change, deactivation, or concurrent lockout between steps 2 and 3 invalidates
     // the verification result.
     let still_valid = password_ok
@@ -379,10 +434,9 @@ pub async fn authenticate_admin(
         }
 
         // Reset counter if a previous lockout already elapsed before incrementing.
-        let base_attempts = if user.locked_until.is_some() {
-            0
-        } else {
-            user.failed_login_attempts
+        let base_attempts = match ip_lockout {
+            Some(row) if row.locked_until.is_none() => row.failed_login_attempts,
+            _ => 0,
         };
         let next_attempts = base_attempts.saturating_add(1);
         let new_locked_until = (next_attempts >= MAX_FAILED_LOGIN_ATTEMPTS)
@@ -390,13 +444,17 @@ pub async fn authenticate_admin(
 
         sqlx::query!(
             r#"
-            UPDATE admin_users
-            SET failed_login_attempts = $2,
-                locked_until = $3,
+            INSERT INTO admin_login_lockouts (
+                admin_user_id, client_ip, failed_login_attempts, locked_until, updated_at
+            )
+            VALUES ($1, $2::text::cidr, $3, $4, now())
+            ON CONFLICT (admin_user_id, client_ip) DO UPDATE
+            SET failed_login_attempts = EXCLUDED.failed_login_attempts,
+                locked_until = EXCLUDED.locked_until,
                 updated_at = now()
-            WHERE id = $1
             "#,
             user.id,
+            lockout_cidr,
             next_attempts,
             new_locked_until,
         )
@@ -409,6 +467,7 @@ pub async fn authenticate_admin(
             target: "gelyan::audit",
             admin_id = %user.id,
             ip = ?ip_address,
+            lockout_cidr = %lockout_cidr,
             failed_attempts = next_attempts,
             locked = new_locked_until.is_some(),
             "admin login failed"
@@ -424,6 +483,19 @@ pub async fn authenticate_admin(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.chars().take(512).collect::<String>());
+
+    sqlx::query!(
+        r#"
+        DELETE FROM admin_login_lockouts
+        WHERE admin_user_id = $1
+          AND client_ip = $2::text::cidr
+        "#,
+        user.id,
+        lockout_cidr,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
 
     sqlx::query!(
         r#"
@@ -579,5 +651,24 @@ mod tests {
         assert!(hash.starts_with("$argon2id$"));
         assert!(verify_password("CorrectHorseBatteryStaple!2026", &hash));
         assert!(!verify_password("WrongPassword!2026", &hash));
+    }
+
+    #[test]
+    fn lockout_ip_cidr_normalizes_ipv4_ipv6_and_mapped_addresses() {
+        assert_eq!(
+            normalize_lockout_ip_cidr(Some("198.51.100.10".parse().unwrap())),
+            "198.51.100.10/32"
+        );
+        // IPv4-mapped IPv6 collapses to the canonical IPv4 /32.
+        assert_eq!(
+            normalize_lockout_ip_cidr(Some("::ffff:198.51.100.10".parse().unwrap())),
+            "198.51.100.10/32"
+        );
+        // IPv6 addresses in the same /64 share one lockout bucket.
+        assert_eq!(
+            normalize_lockout_ip_cidr(Some("2001:db8:1:2:abcd:ef01:2345:6789".parse().unwrap())),
+            "2001:db8:1:2::/64"
+        );
+        assert_eq!(normalize_lockout_ip_cidr(None), "0.0.0.0/0");
     }
 }

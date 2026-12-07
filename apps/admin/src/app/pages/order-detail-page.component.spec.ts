@@ -329,4 +329,23 @@ describe('OrderDetailPageComponent', () => {
     expect(text).not.toContain('Marquer remboursé');
     expect(text).not.toContain('Virement tardif après annulation');
   });
+
+  it('hides bank transfer confirmation form from the operator role (S2)', async () => {
+    await setup('operator');
+    const fixture = TestBed.createComponent(OrderDetailPageComponent);
+    fixture.componentRef.setInput('id', 'order-wire-pending');
+    fixture.detectChanges();
+
+    httpMock
+      .expectOne('/api/admin/v1/orders/order-wire-pending')
+      .flush(makeOrder('order-wire-pending', 'ORD-2026-000051', '89.90'));
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('#wireAmount')).toBeNull();
+    const note = fixture.nativeElement.querySelector(
+      '[data-testid="wire-confirm-role-note"]',
+    ) as HTMLElement | null;
+    expect(note?.textContent).toContain('super_admin');
+  });
 });

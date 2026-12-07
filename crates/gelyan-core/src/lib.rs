@@ -42,8 +42,9 @@ pub use auth::{
     CATALOG_SCHEMA_WRITE_ROLES, CONFIG_WRITE_ROLES, CreateAdminInput,
     DEFAULT_ADMIN_SESSION_TTL_HOURS, LOCKOUT_DURATION_MINUTES, MAX_FAILED_LOGIN_ATTEMPTS,
     MIN_ADMIN_PASSWORD_LEN, PAYMENT_WRITE_ROLES, authenticate_admin, can_write_catalog_schema,
-    can_write_config, can_write_payments, create_admin_user, hash_password, revoke_admin_session,
-    verify_admin_session, verify_password, verify_password_off_runtime,
+    can_write_config, can_write_payments, create_admin_user, hash_password,
+    normalize_lockout_ip_cidr, revoke_admin_session, verify_admin_session, verify_password,
+    verify_password_off_runtime,
 };
 pub use cart::{
     CartItemView, CartView, CartWithToken, ShippingRateOptionView, add_cart_item,

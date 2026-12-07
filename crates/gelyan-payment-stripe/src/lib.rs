@@ -1399,6 +1399,7 @@ async fn handle_stripe_webhook(
     body: Bytes,
 ) -> Result<impl IntoResponse, ApiError> {
     const WEBHOOK_PATH: &str = "/api/webhooks/v1/stripe";
+    const GENERIC_SIGNATURE_ERROR_DETAIL: &str = "invalid Stripe webhook signature";
 
     let candidate_secrets = provider
         .resolve_candidate_webhook_secrets()
@@ -1409,13 +1410,14 @@ async fn handle_stripe_webhook(
         .get("stripe-signature")
         .and_then(|v| v.to_str().ok())
         .ok_or_else(|| {
+            tracing::warn!("rejected Stripe webhook: missing Stripe-Signature header");
             ApiError::from_problem(
                 ProblemDetails::new(
                     "invalid_webhook_signature",
                     "Invalid Webhook Signature",
                     400,
                 )
-                .with_detail("missing Stripe-Signature header")
+                .with_detail(GENERIC_SIGNATURE_ERROR_DETAIL)
                 .with_instance(WEBHOOK_PATH),
             )
         })?;
@@ -1428,7 +1430,7 @@ async fn handle_stripe_webhook(
                 "Invalid Webhook Signature",
                 400,
             )
-            .with_detail("Stripe webhook secret is not configured")
+            .with_detail(GENERIC_SIGNATURE_ERROR_DETAIL)
             .with_instance(WEBHOOK_PATH),
         ));
     }
@@ -1455,7 +1457,7 @@ async fn handle_stripe_webhook(
                 "Invalid Webhook Signature",
                 400,
             )
-            .with_detail(last_reason)
+            .with_detail(GENERIC_SIGNATURE_ERROR_DETAIL)
             .with_instance(WEBHOOK_PATH),
         ));
     }

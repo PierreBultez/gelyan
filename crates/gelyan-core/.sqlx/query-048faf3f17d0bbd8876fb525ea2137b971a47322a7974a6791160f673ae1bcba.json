@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM admin_login_lockouts\n        WHERE updated_at < now() - ($1::bigint * interval '1 second')\n          AND (locked_until IS NULL OR locked_until < now())\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "048faf3f17d0bbd8876fb525ea2137b971a47322a7974a6791160f673ae1bcba"
+}
