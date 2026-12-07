@@ -150,7 +150,7 @@ Every sprint follows the **Clean Room Spec-First** process defined in [AGENTS.md
     - `GET /api/admin/v1/dashboard` (to-do list, 7-day activity, OSS status, low stock, incomplete products, services health, demo mode).
     - Server-computed order `next_action` (`review_refund`, `confirm_bank_transfer`, `resume_on_hold`, `prepare_shipment`, `complete`, `none`) with **one shared `needs_action` predicate** for the dashboard, the « À traiter » view and the sidebar counter.
     - Order list: `q` search (number, email, name, company, SIREN), `created_from` / `created_to`, `view`, `sort`, `GET /orders/view-counts`, `GET /orders/export.csv` (streamed, CSV-injection safe).
-    - Product list: `stock_state`, `on_sale`, `needs_completion`, `view`, thumbnails, category, availability, active promotion and completeness issues, `GET /products/view-counts`; `lowest_price_30d_display` and tier `discount_display` on product detail.
+    - Product list: `stock_state`, `on_sale`, `needs_completion`, `view`, thumbnails, category, availability, active promotion and completeness issues, `GET /products/view-counts`; `lowest_price_30d_display` and tier `discount_display` on product detail. Lot E adds store-specific pricing on the detail endpoint, draft-only SKU edits, selectable withdrawal grounds and attribute usage counts.
     - Config schema metadata in `gelyan-types` / `gelyan-ext` (`category`, `order`, `advanced`, `unit`, `i18n` with mandatory `fr-FR` for first-party modules).
     - Tax: `rate_display` + atomic `POST /tax-rules/{id}/schedule-rate-change` (close + successor in one transaction, `Europe/Paris` midnight via `jiff`).
     - `actor_display` on order history entries; `base_url` on scope stores.

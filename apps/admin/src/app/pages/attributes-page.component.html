@@ -1,0 +1,216 @@
+<nav aria-label="Fil d'Ariane" class="mb-4 flex gap-2 text-sm text-text-muted">
+  <span>Catalogue</span><span aria-hidden="true">/</span><span aria-current="page">Attributs</span>
+</nav>
+<header class="mb-5 flex flex-wrap items-start justify-between gap-3">
+  <div>
+    <h1 class="text-xl font-semibold">Attributs</h1>
+    <p class="mt-1 text-text-muted">Les caractéristiques que vous renseignez sur chaque produit. Un attribut « filtrable » devient un filtre en boutique.</p>
+  </div>
+  @if (canEditSchema()) {
+    <button matButton="filled" type="button" [disabled]="busy()" (click)="newItem($event)">{{ tab() === 0 ? 'Nouvel attribut' : "Nouveau jeu d'attributs" }}</button>
+  }
+</header>
+@if (!canEditSchema()) {
+  <gelyan-admin-alert family="info" class="mb-4">Mode lecture seule. Votre rôle vous permet de consulter les attributs et les jeux d'attributs.</gelyan-admin-alert>
+}
+@if (error(); as message) { <gelyan-admin-alert family="danger" class="mb-4">{{ message }}</gelyan-admin-alert> }
+<mat-sidenav-container class="catalog-drawer">
+  <mat-sidenav position="end" mode="side" [opened]="!!editorKind()" [disableClose]="true"
+    (keydown.escape)="$event.stopPropagation(); closeEditor()" (keydown)="keepFocusInEditor($event)"
+    role="region" aria-labelledby="catalog-editor-heading">
+    @if (editorKind(); as editor) {
+      <div class="drawer-layout">
+        <header class="drawer-header">
+          <h2 #editorHeading id="catalog-editor-heading" tabindex="-1" class="text-lg font-semibold">
+            {{ editor === 'attribute' ? selectedAttribute() ? attrModel().label : 'Nouvel attribut' : selectedSet() ? setModel().name : "Nouveau jeu d'attributs" }}
+          </h2>
+          <button matIconButton type="button" [disabled]="busy()" aria-label="Fermer le panneau" (click)="closeEditor()"><gelyan-admin-icon name="close" /></button>
+        </header>
+        @if (editorError(); as message) { <gelyan-admin-alert family="danger" class="mx-4 mt-2">{{ message }}</gelyan-admin-alert> }
+        <p aria-live="polite" class="sr-only">{{ announcement() }}</p>
+        @if (editor === 'attribute') {
+          <form class="drawer-form" (submit)="saveAttribute($event)">
+            <mat-form-field appearance="outline">
+              <mat-label>Libellé en français</mat-label><input matInput [formField]="attrForm.label" (input)="autoCode($event, 'attribute')" />
+            </mat-form-field>
+            <mat-form-field appearance="outline">
+              <mat-label>Code</mat-label><input matInput [formField]="attrForm.code" (input)="markCodeEdited()" class="font-mono" />
+            </mat-form-field>
+            <mat-form-field appearance="outline">
+              <mat-label>Type</mat-label>
+              <select matNativeControl [formField]="attrForm.dataType">
+                @for (option of typeOptions; track option[0]) { <option [value]="option[0]">{{ option[1] }}</option> }
+              </select>
+            </mat-form-field>
+            <mat-slide-toggle [disabled]="!canEditSchema()" [checked]="attrModel().filterable" (change)="setSwitch('filterable', $event.checked)">Filtre en boutique</mat-slide-toggle>
+            <mat-slide-toggle [disabled]="!canEditSchema()" [checked]="attrModel().searchable" (change)="setSwitch('searchable', $event.checked)">Recherche</mat-slide-toggle>
+            <mat-slide-toggle [disabled]="!canEditSchema()" [checked]="attrModel().required" (change)="setSwitch('required', $event.checked)">Obligatoire pour publier</mat-slide-toggle>
+            <mat-slide-toggle [disabled]="!canEditSchema() || !!selectedAttribute()" [checked]="attrModel().translatable" (change)="setSwitch('translatable', $event.checked)">Traduisible</mat-slide-toggle>
+
+            @if (supportsOptions()) {
+              <h3 class="font-semibold">Valeurs</h3>
+              <ul cdkDropList [cdkDropListData]="options()" (cdkDropListDropped)="dropOption($event)" class="grid gap-2">
+                @for (option of options(); track option.code; let index = $index) {
+                  <li cdkDrag [cdkDragDisabled]="!canEditSchema() || busy()" class="min-w-0 rounded border border-line bg-surface p-2">
+                    <div class="mb-2 flex items-center justify-between gap-2">
+                      <span class="break-all font-mono text-xs text-text-muted">{{ option.code }}</span>
+                      @if (canEditSchema()) { <span cdkDragHandle class="cursor-grab px-2 text-text-muted" aria-hidden="true">⋮⋮</span> }
+                    </div>
+                    <mat-form-field appearance="outline" class="w-full">
+                      <mat-label>Libellé de la valeur {{ index + 1 }}</mat-label>
+                      <input matInput [value]="option.label" [readonly]="!canEditSchema()" (input)="updateOption(index, { label: $any($event.target).value })" />
+                    </mat-form-field>
+                    @if (canEditSchema()) {
+                      <label class="flex flex-wrap items-center gap-2 text-sm">
+                        <input type="checkbox" [checked]="option.type === 'color'" (change)="updateOption(index, { type: $any($event.target).checked ? 'color' : 'text', swatch: $any($event.target).checked ? '#000000' : '' })" />
+                        Pastille couleur
+                      </label>
+                    }
+                    @if (option.type === 'color') {
+                      <label class="mb-2 flex items-center gap-2 text-sm">
+                        Couleur de « {{ option.label }} »
+                        <input type="color" [value]="option.swatch" [disabled]="!canEditSchema()" (input)="updateOption(index, { swatch: $any($event.target).value })" />
+                      </label>
+                    }
+                    @if (canEditSchema()) {
+                      <div class="flex flex-wrap gap-1">
+                        <button matButton type="button" [disabled]="busy() || index === 0" [attr.aria-label]="'Monter ' + option.label" (click)="reorderOptions(index, index - 1)">Monter</button>
+                        <button matButton type="button" [disabled]="busy() || index === options().length - 1" [attr.aria-label]="'Descendre ' + option.label" (click)="reorderOptions(index, index + 1)">Descendre</button>
+                        <button matButton type="button" class="text-danger-ink!" [disabled]="busy()" [attr.aria-label]="'Supprimer ' + option.label" (click)="removeOption(index)">Supprimer</button>
+                      </div>
+                    }
+                  </li>
+                } @empty { <li class="text-sm text-text-muted">Aucune valeur.</li> }
+              </ul>
+              @if (canEditSchema()) {
+                <div class="grid gap-2 rounded bg-surface-2 p-2">
+                  <mat-form-field appearance="outline"><mat-label>Libellé de la nouvelle valeur</mat-label><input matInput [formField]="optionForm.label" /></mat-form-field>
+                  <mat-form-field appearance="outline"><mat-label>Code de la valeur (facultatif)</mat-label><input matInput [formField]="optionForm.code" /></mat-form-field>
+                  <button matButton="outlined" type="button" (click)="addOption()" [disabled]="busy() || !optionModel().label.trim() || optionForm().invalid()">Ajouter une valeur</button>
+                </div>
+              }
+            }
+            @if (canEditSchema()) {
+              <footer class="drawer-footer">
+                @if (selectedAttribute(); as attribute) {
+                  <div>
+                    <button matButton type="button" class="text-danger-ink!" [disabled]="busy() || !!attribute.product_count" (click)="deleteCurrent('attribute')">Supprimer</button>
+                    @if (attribute.product_count) { <p class="text-xs text-text-muted">Des produits utilisent cet attribut.</p> }
+                  </div>
+                }
+                <button matButton="filled" type="submit" [disabled]="busy() || attrForm().invalid()">Enregistrer</button>
+              </footer>
+            }
+          </form>
+        } @else {
+          <form class="drawer-form" (submit)="saveSet($event)">
+            <mat-form-field appearance="outline"><mat-label>Nom du jeu</mat-label><input matInput [formField]="setForm.name" (input)="autoCode($event, 'set')" /></mat-form-field>
+            <mat-form-field appearance="outline"><mat-label>Code</mat-label><input matInput [formField]="setForm.code" (input)="markCodeEdited()" class="font-mono" /></mat-form-field>
+            <fieldset>
+              <legend class="mb-2 font-semibold">Attributs du jeu</legend>
+              @for (attribute of attributes(); track attribute.id) {
+                <mat-checkbox class="block" [checked]="members().has(attribute.id)" [disabled]="!canEditSchema()" (change)="setMember(attribute.id, $event.checked)">{{ label(attribute.label_i18n, attribute.code) }}</mat-checkbox>
+              }
+            </fieldset>
+            @if (canEditSchema()) {
+              <footer class="drawer-footer">
+                @if (selectedSet(); as set) {
+                  <div>
+                    <button matButton type="button" class="text-danger-ink!" [disabled]="busy() || !!set.product_count" (click)="deleteCurrent('set')">Supprimer</button>
+                    @if (set.product_count) { <p class="text-xs text-text-muted">Des produits utilisent ce jeu.</p> }
+                  </div>
+                }
+                <button matButton="filled" type="submit" [disabled]="busy() || setForm().invalid()">Enregistrer</button>
+              </footer>
+            }
+          </form>
+        }
+      </div>
+    }
+  </mat-sidenav>
+  <mat-sidenav-content [attr.inert]="editorKind() ? '' : null">
+    <mat-tab-group [selectedIndex]="tab()" (selectedIndexChange)="tab.set($event); closeEditor()" [mat-stretch-tabs]="false">
+      <mat-tab [label]="'Attributs (' + attributes().length + ')'">
+        @if (attributesResource.isLoading()) {
+          <p role="status" class="p-4">Chargement des attributs…</p>
+        } @else if (attributesResource.error()) {
+          <gelyan-admin-alert family="danger">Impossible de charger les attributs.</gelyan-admin-alert>
+        } @else if (attributes().length) {
+          <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Tableau des attributs">
+            <table mat-table [dataSource]="attributes()" aria-label="Attributs">
+              <ng-container matColumnDef="attribute">
+                <th mat-header-cell *matHeaderCellDef scope="col">Attribut</th>
+                <td mat-cell *matCellDef="let row">
+                  <button type="button" class="py-2 text-left font-semibold text-link hover:underline" (click)="openAttribute(row, $event); $event.stopPropagation()">
+                    {{ label(row.label_i18n, row.code) }}<span class="block font-mono text-xs font-normal text-text-muted">{{ row.code }}</span>
+                  </button>
+                </td>
+              </ng-container>
+              <ng-container matColumnDef="type">
+                <th mat-header-cell *matHeaderCellDef scope="col">Type</th>
+                <td mat-cell *matCellDef="let row">{{ typeLabel(row.data_type) }}
+                  @if (row.is_translatable) { <span class="block text-xs text-text-muted">Traduisible</span> }
+                </td>
+              </ng-container>
+              <ng-container matColumnDef="values">
+                <th mat-header-cell *matHeaderCellDef scope="col">Valeurs</th>
+                <td mat-cell *matCellDef="let row">
+                  <div class="flex flex-wrap gap-1 py-2">
+                    @for (option of row.options.slice(0, 3); track option.id) {
+                      <span class="inline-flex items-center gap-1 rounded bg-surface-2 px-2 py-1 text-xs">
+                        @if (displaySwatch(option); as color) { <span class="size-3 rounded-full border border-control" [style.background-color]="color" aria-hidden="true"></span> }
+                        {{ label(option.label_i18n, option.code) }}
+                      </span>
+                    } @empty { — }
+                    @if (row.options.length > 3) { <span class="text-xs text-text-muted" [attr.aria-label]="(row.options.length - 3) + ' valeurs supplémentaires'">+{{ row.options.length - 3 }}</span> }
+                  </div>
+                </td>
+              </ng-container>
+              <ng-container matColumnDef="filter">
+                <th mat-header-cell *matHeaderCellDef scope="col">Filtre en boutique</th>
+                <td mat-cell *matCellDef="let row">
+                  <mat-slide-toggle [aria-label]="'Filtre en boutique · ' + label(row.label_i18n, row.code)"
+                    [checked]="toggleValue(row, 'is_filterable')" [disabled]="!canEditSchema() || pendingToggle(row, 'is_filterable')"
+                    (click)="$event.stopPropagation()" (change)="toggleAttribute(row, 'is_filterable', $event)" />
+                </td>
+              </ng-container>
+              <ng-container matColumnDef="search">
+                <th mat-header-cell *matHeaderCellDef scope="col">Recherche</th>
+                <td mat-cell *matCellDef="let row">
+                  <mat-slide-toggle [aria-label]="'Recherche · ' + label(row.label_i18n, row.code)"
+                    [checked]="toggleValue(row, 'is_searchable')" [disabled]="!canEditSchema() || pendingToggle(row, 'is_searchable')"
+                    (click)="$event.stopPropagation()" (change)="toggleAttribute(row, 'is_searchable', $event)" />
+                </td>
+              </ng-container>
+              <ng-container matColumnDef="products">
+                <th mat-header-cell *matHeaderCellDef scope="col">Produits</th>
+                <td mat-cell *matCellDef="let row">{{ row.product_count ?? ((setsByAttribute().get(row.id) ?? 0) + ' jeu(x)') }}</td>
+              </ng-container>
+              <tr mat-header-row *matHeaderRowDef="columns"></tr>
+              <tr mat-row *matRowDef="let row; columns: columns" class="cursor-pointer" (click)="openAttribute(row, $event)"></tr>
+            </table>
+          </div>
+          <p class="p-4 text-sm text-text-muted">Les changements sont appliqués à la boutique en quelques secondes.</p>
+        } @else { <p class="p-4 text-text-muted">Aucun attribut.</p> }
+      </mat-tab>
+      <mat-tab [label]="'Jeux d’attributs (' + sets().length + ')'">
+        @if (setsResource.isLoading()) {
+          <p role="status" class="p-4">Chargement des jeux d'attributs…</p>
+        } @else if (setsResource.error()) {
+          <gelyan-admin-alert family="danger">Impossible de charger les jeux d'attributs.</gelyan-admin-alert>
+        } @else {
+          <ul class="divide-y divide-line">
+            @for (set of sets(); track set.id) {
+              <li class="flex flex-wrap items-center justify-between gap-2 p-4">
+                <button type="button" class="text-left font-semibold text-link hover:underline" (click)="openSet(set, $event)">
+                  {{ set.name }}<span class="block font-mono text-xs font-normal text-text-muted">{{ set.code }}</span>
+                </button>
+                <span class="text-sm text-text-muted">{{ set.items.length }} attribut(s) @if (set.product_count != null) { · {{ set.product_count }} produit(s) }</span>
+              </li>
+            } @empty { <li class="p-4 text-text-muted">Aucun jeu d'attributs.</li> }
+          </ul>
+        }
+      </mat-tab>
+    </mat-tab-group>
+  </mat-sidenav-content>
+</mat-sidenav-container>

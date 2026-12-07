@@ -29,6 +29,7 @@ import { firstValueFrom } from 'rxjs';
 import { AdminAuthService } from '../core/admin-auth.service';
 import { AdminScopeService } from '../core/admin-scope.service';
 import type { HasUnsavedChanges } from '../core/unsaved-changes.guard';
+import { StoreRootSettingsComponent } from './store-root-settings.component';
 
 export interface DeclarativeFieldModel {
   key: string;
@@ -105,7 +106,7 @@ function serializeNonSecretToText(fieldType: ConfigFieldType, value: unknown): s
 
 @Component({
   selector: 'gelyan-admin-settings-page',
-  imports: [FormRoot, FormField, MatButtonModule, MatCardModule, MatChipsModule, MatDividerModule],
+  imports: [FormRoot, FormField, MatButtonModule, MatCardModule, MatChipsModule, MatDividerModule, StoreRootSettingsComponent],
   template: `
     <section aria-labelledby="settings-heading" class="space-y-6">
       <div class="flex flex-wrap items-center justify-between gap-4">
@@ -137,6 +138,10 @@ function serializeNonSecretToText(fieldType: ConfigFieldType, value: unknown): s
           Actualiser
         </button>
       </div>
+
+      @if (category() === 'store') {
+        <gelyan-store-root-settings />
+      }
 
       @if (saveMessage()) {
         <div

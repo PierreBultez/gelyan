@@ -13,4 +13,9 @@ export interface AdminAttributeSetDto {
   id: string;
   items: AdminAttributeSetItemDto[];
   name: string;
+  /**
+     * Product usage count, supplied by the list endpoint.
+     * @nullable
+     */
+  product_count?: number | null;
 }

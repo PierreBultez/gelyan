@@ -307,6 +307,9 @@ impl From<AttributeOptionView> for AdminAttributeOptionDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AdminAttributeDefinitionDto {
+    /// Product usage count, supplied by the list endpoint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product_count: Option<i64>,
     pub id: Uuid,
     pub code: String,
     #[schema(value_type = Object)]
@@ -325,6 +328,7 @@ pub struct AdminAttributeDefinitionDto {
 impl From<AttributeDefinitionView> for AdminAttributeDefinitionDto {
     fn from(v: AttributeDefinitionView) -> Self {
         Self {
+            product_count: None,
             id: v.id,
             code: v.code,
             label_i18n: v.label_i18n,
@@ -438,6 +442,9 @@ impl From<AttributeSetItemView> for AdminAttributeSetItemDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AdminAttributeSetDto {
+    /// Product usage count, supplied by the list endpoint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product_count: Option<i64>,
     pub id: Uuid,
     pub code: String,
     pub name: String,
@@ -448,6 +455,7 @@ pub struct AdminAttributeSetDto {
 impl From<AttributeSetView> for AdminAttributeSetDto {
     fn from(v: AttributeSetView) -> Self {
         Self {
+            product_count: None,
             id: v.id,
             code: v.code,
             name: v.name,
@@ -1302,6 +1310,9 @@ fn default_visibility() -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct UpdateAdminProductRequestDto {
+    /// SKU can change only on a deletable, never-published draft.
+    #[serde(default)]
+    pub sku: Option<String>,
     #[serde(default)]
     pub attribute_set_id: Option<Uuid>,
     #[serde(default)]

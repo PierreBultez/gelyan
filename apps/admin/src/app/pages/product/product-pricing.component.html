@@ -1,0 +1,79 @@
+@if (error(); as message) { <gelyan-admin-alert family="danger" class="mb-3">{{ message }}</gelyan-admin-alert> }
+<div class="flex flex-wrap items-start justify-between gap-3 rounded bg-surface-2 p-3">
+  <div>
+    <p class="text-sm text-text-muted">Prix de vente courant</p>
+    <p class="text-xl font-semibold">{{ product().omnibus?.current_price_display ?? '—' }}{{ currentBase()?.tax_included === false ? ' HT' : '' }}</p>
+    @if (since(); as start) { <p class="text-sm text-text-muted">En vigueur depuis le {{ date(start) }}</p> }
+    <p class="text-sm text-text-muted">Prix le plus bas sur 30 jours : {{ product().lowest_price_30d_display ?? '—' }}</p>
+    @if (product().omnibus?.compliance_warning; as warning) { <p class="mt-1 text-warn-ink">{{ warning }}</p> }
+  </div>
+  <button matButton="outlined" type="button" [disabled]="busy() || !channelId()" (click)="open('price')">Modifier le prix…</button>
+</div>
+@if (basePrices().length) {
+  <details class="mt-4">
+    <summary class="cursor-pointer font-semibold">Prix de base programmés et précédents</summary>
+    <ul class="mt-2 space-y-2">
+      @for (price of basePrices(); track price.id) {
+        <li class="flex flex-wrap items-center justify-between gap-2 rounded border border-line p-2">
+          <span>{{ price.price_display }}{{ price.tax_included ? ' TTC' : ' HT' }} · {{ date(price.valid_from) }}
+            @if (price.valid_to) { – {{ date(price.valid_to) }} }
+            @if (currentBase()?.id === price.id) { · En vigueur }
+          </span>
+          @if (priceRemovalLabel(price); as label) {
+            <button matButton type="button" [disabled]="busy()" (click)="remove(price.id, label)">{{ label }}</button>
+          }
+        </li>
+      }
+    </ul>
+  </details>
+}
+<div class="mt-4 flex flex-wrap items-center justify-between gap-2">
+  <h3 class="font-semibold">Promotions</h3>
+  <button matButton="outlined" type="button" [disabled]="busy() || !channelId()" (click)="open('promotion')">Programmer une promotion</button>
+</div>
+<ul class="mt-2 space-y-2">
+  @for (promotion of promotions(); track promotion.id) {
+    <li class="flex flex-wrap items-center justify-between gap-2 rounded border border-line p-2">
+      <span>{{ promotion.promotional_price_display }}{{ promotion.tax_included ? ' TTC' : ' HT' }} · {{ date(promotion.valid_from) }}
+        @if (promotion.valid_to) { – {{ date(promotion.valid_to) }} }
+      </span>
+      @if (removalLabel(promotion); as label) {
+        <button matButton type="button" [disabled]="busy()" (click)="remove(promotion.id, label, true)">{{ label }}</button>
+      }
+    </li>
+  } @empty { <li class="text-sm text-text-muted">Aucune promotion</li> }
+</ul>
+<div class="mt-4 flex flex-wrap items-center justify-between gap-2">
+  <h3 class="font-semibold">Paliers de quantité</h3>
+  <button matButton="outlined" type="button" [disabled]="busy() || !channelId()" (click)="open('tier')">Ajouter un palier</button>
+</div>
+@if (tiers().length) {
+  <div class="mt-2 overflow-x-auto" tabindex="0" role="region" aria-label="Tableau des paliers de quantité">
+    <table class="w-full text-left text-sm">
+      <thead><tr class="bg-surface-2"><th scope="col" class="p-2">À partir de</th><th scope="col" class="p-2">Prix unitaire</th><th scope="col" class="p-2">Remise</th><th scope="col" class="p-2">Retirer</th></tr></thead>
+      <tbody>
+        @for (tier of tiers(); track tier.id) {
+          <tr class="border-b border-line">
+            <td class="p-2">{{ tier.min_qty }}</td>
+            <td class="p-2">{{ tier.price_display }}{{ tier.tax_included ? ' TTC' : ' HT' }}
+              @if (ineffectiveTier(tier)) { <p class="text-xs text-warn-ink">Ce palier n'applique aucune remise.</p> }
+              <p class="text-xs text-text-muted">{{ date(tier.valid_from) }} @if (tier.valid_to) { – {{ date(tier.valid_to) }} }</p>
+            </td>
+            <td class="p-2">{{ tier.discount_display ?? '—' }}</td>
+            <td class="p-2">@if (priceRemovalLabel(tier); as label) {
+              <button matButton type="button" [disabled]="busy()" (click)="remove(tier.id, label)">{{ label }}</button>
+            }</td>
+          </tr>
+        }
+      </tbody>
+    </table>
+  </div>
+} @else { <p class="mt-2 text-sm text-text-muted">Aucun palier de quantité</p> }
+<details class="mt-4">
+  <summary class="cursor-pointer font-semibold">Historique des prix</summary>
+  <ul class="mt-2 space-y-2">
+    @for (entry of history(); track entry.id) {
+      <li>{{ entry.effective_price_display }}{{ entry.tax_included ? ' TTC' : ' HT' }} · {{ date(entry.recorded_at) }}</li>
+    } @empty { <li class="text-sm text-text-muted">Aucun prix dans l'historique</li> }
+  </ul>
+</details>

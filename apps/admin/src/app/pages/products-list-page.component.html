@@ -1,0 +1,215 @@
+<nav aria-label="Fil d'Ariane" class="mb-4 flex gap-2 text-sm text-text-muted">
+  <span>Catalogue</span><span aria-hidden="true">/</span><span aria-current="page">Produits</span>
+</nav>
+<header class="mb-5 flex flex-wrap items-start justify-between gap-3">
+  <div>
+    <h1 class="text-xl font-semibold">Produits</h1>
+    <p class="mt-1 text-text-muted">Un brouillon peut être supprimé. Un produit déjà publié ou vendu est archivé : il disparaît de la boutique mais reste dans l'historique des commandes.</p>
+  </div>
+  <a matButton="filled" routerLink="/products/new">Nouveau produit</a>
+</header>
+@if (statusMessage(); as message) {
+  <gelyan-admin-alert family="done" class="mb-3">{{ message }}</gelyan-admin-alert>
+}
+@if (errorMessage(); as error) {
+  <gelyan-admin-alert family="danger" class="mb-3">{{ error }}</gelyan-admin-alert>
+}
+<section class="min-w-0 overflow-hidden rounded-lg border border-line bg-surface" aria-label="Liste des produits">
+  <nav mat-tab-nav-bar [tabPanel]="panel" [mat-stretch-tabs]="false" aria-label="Vues des produits">
+    @for (tab of views; track tab.id) {
+      <a mat-tab-link routerLink="." [active]="view() === tab.id" [queryParams]="viewParams(tab.id)" queryParamsHandling="merge">
+        {{ tab.label }}
+        @if (counts(); as counts) {
+          <span class="ml-1.5 rounded-full px-2 py-0.5 text-xs tabular-nums"
+            [class]="tab.id === 'needs_completion' ? 'bg-accent text-on-accent' : 'bg-neutral-surface text-neutral-ink'">
+            {{ counts[tab.id] }}
+          </span>
+        }
+      </a>
+    }
+  </nav>
+  <mat-tab-nav-panel #panel>
+    <div class="border-y border-line">
+      <div class="flex flex-wrap items-center gap-2 p-3">
+        <mat-form-field appearance="outline" subscriptSizing="dynamic" class="min-w-0 grow sm:max-w-88">
+          <mat-label>Rechercher un produit</mat-label>
+          <gelyan-admin-icon name="search" matPrefix class="ml-3" />
+          <input matInput type="search" [formField]="searchForm.q" placeholder="Nom, SKU ou adresse de page" />
+        </mat-form-field>
+        <button matButton="outlined" [matMenuTriggerFor]="categoryMenu" [disabled]="!categories().length">Catégorie</button>
+        <button matButton="outlined" [matMenuTriggerFor]="stockMenu">Stock</button>
+        <button matButton="outlined" [attr.aria-pressed]="!!filters().on_sale" (click)="changeFilter({ on_sale: filters().on_sale ? null : true })">En promotion</button>
+        <mat-menu #categoryMenu="matMenu">
+          @for (category of categories(); track category.id) {
+            <button mat-menu-item (click)="changeFilter({ category_id: category.id })">{{ category.label }}</button>
+          }
+        </mat-menu>
+        <mat-menu #stockMenu="matMenu">
+          @for (option of stockOptions; track option[0]) {
+            <button mat-menu-item (click)="changeFilter({ stock_state: option[0] })">{{ option[1].label }}</button>
+          }
+        </mat-menu>
+      </div>
+      @if (hasFilters()) {
+        @let active = filters();
+        <div class="flex flex-wrap items-center gap-2 px-3 pb-3">
+          <mat-chip-grid aria-label="Filtres actifs" class="min-w-0 max-w-full" #chips>
+            @if (active.q) {
+              <mat-chip-row (removed)="changeFilter({ q: null })">Recherche · {{ active.q }}
+                <button type="button" matChipRemove aria-label="Retirer la recherche"><gelyan-admin-icon name="close" [size]="14" /></button>
+              </mat-chip-row>
+            }
+            @if (active.category_id) {
+              <mat-chip-row (removed)="changeFilter({ category_id: null })">{{ categoryLabel() }}
+                <button type="button" matChipRemove aria-label="Retirer le filtre de catégorie"><gelyan-admin-icon name="close" [size]="14" /></button>
+              </mat-chip-row>
+            }
+            @if (active.stock_state; as stock) {
+              <mat-chip-row (removed)="changeFilter({ stock_state: null })">{{ stockLabels[stock].label }}
+                <button type="button" matChipRemove aria-label="Retirer le filtre de stock"><gelyan-admin-icon name="close" [size]="14" /></button>
+              </mat-chip-row>
+            }
+            @if (active.on_sale) {
+              <mat-chip-row (removed)="changeFilter({ on_sale: null })">En promotion
+                <button type="button" matChipRemove aria-label="Retirer le filtre de promotion"><gelyan-admin-icon name="close" [size]="14" /></button>
+              </mat-chip-row>
+            }
+            <input [matChipInputFor]="chips" readonly tabindex="-1" aria-hidden="true" class="hidden!" />
+          </mat-chip-grid>
+          <button matButton type="button" (click)="clearFilters()">Effacer les filtres</button>
+        </div>
+      }
+    </div>
+
+    @if (productsResource.isLoading()) {
+      <div role="status" class="space-y-4 p-5">
+        <span class="sr-only">Chargement des produits…</span>
+        @for (row of [1, 2, 3, 4, 5]; track row) {
+          <div class="h-8 rounded bg-surface-2 motion-safe:animate-pulse" aria-hidden="true"></div>
+        }
+      </div>
+    } @else if (productsResource.error()) {
+      <div class="p-5">
+        <gelyan-admin-alert family="danger">Impossible de charger les produits.</gelyan-admin-alert>
+        <button matButton type="button" (click)="refresh()">Réessayer</button>
+      </div>
+    } @else if (!rows().length) {
+      <div class="p-6 text-center">
+        <p>{{ filters().q ? 'Aucun produit trouvé pour « ' + filters().q + ' ».' : 'Aucun produit trouvé.' }}</p>
+        @if (hasFilters()) {
+          <button matButton type="button" (click)="clearFilters()">Effacer les filtres</button>
+        }
+      </div>
+    } @else {
+      <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Tableau des produits">
+        <table mat-table [dataSource]="rows()" aria-label="Produits">
+          <ng-container matColumnDef="selection">
+            <th mat-header-cell *matHeaderCellDef scope="col">
+              <mat-checkbox aria-label="Sélectionner les produits de cette page" [checked]="allSelected()" [indeterminate]="selectedIds().size > 0 && !allSelected()" (change)="selectPage()" />
+            </th>
+            <td mat-cell *matCellDef="let product">
+              <mat-checkbox [aria-label]="'Sélectionner ' + product.name" [checked]="selectedIds().has(product.id)" (change)="selection.toggle(product.id)" />
+            </td>
+          </ng-container>
+          <ng-container matColumnDef="product">
+            <th mat-header-cell *matHeaderCellDef scope="col">Produit</th>
+            <td mat-cell *matCellDef="let product">
+              <div class="flex items-center gap-3 py-2">
+                @if (product.thumbnail_url) {
+                  <img [src]="product.thumbnail_url" width="40" height="40" alt="" class="h-10 w-10 shrink-0 rounded object-cover" loading="lazy" />
+                } @else {
+                  <span class="grid h-10 w-10 shrink-0 place-items-center rounded bg-surface-2 text-text-muted"><gelyan-admin-icon name="products" /></span>
+                }
+                <div>
+                  <a [routerLink]="['/products', product.id]" class="font-semibold text-link hover:underline">{{ product.name }}</a>
+                  <p class="font-mono text-xs text-text-muted">{{ product.sku }}</p>
+                </div>
+              </div>
+            </td>
+          </ng-container>
+          <ng-container matColumnDef="status">
+            <th mat-header-cell *matHeaderCellDef scope="col">Statut</th>
+            <td mat-cell *matCellDef="let product" class="py-2!">
+              @let status = statusLabel(product.status);
+              <gelyan-admin-status-badge [family]="status.family" [label]="status.label" />
+              @if (product.completeness_issues.length) {
+                <details class="mt-1 text-xs text-warn-ink">
+                  <summary class="cursor-pointer">{{ product.completeness_issues.length }} {{ product.completeness_issues.length === 1 ? 'élément manquant' : 'éléments manquants' }}</summary>
+                  <ul class="mt-1 list-disc pl-4">
+                    @for (issue of product.completeness_issues; track issue) {
+                      <li>{{ completenessLabel(issue) }}</li>
+                    }
+                  </ul>
+                </details>
+              }
+            </td>
+          </ng-container>
+          <ng-container matColumnDef="category">
+            <th mat-header-cell *matHeaderCellDef scope="col">Catégorie</th>
+            <td mat-cell *matCellDef="let product">{{ product.primary_category_name ?? '—' }}</td>
+          </ng-container>
+          <ng-container matColumnDef="price">
+            <th mat-header-cell *matHeaderCellDef scope="col">Prix</th>
+            <td mat-cell *matCellDef="let product" class="py-2!">
+              @if (product.price_display; as price) {
+                <span class="font-semibold">{{ price }}{{ product.price_tax_included === false ? ' HT' : '' }}</span>
+              } @else {
+                <span class="text-text-muted">—</span>
+              }
+              @if (product.active_promotion; as promotion) {
+                @if (promotion.reference_price_display; as reference) {
+                  <gelyan-admin-status-badge family="info" label="Promo" />
+                  <p class="text-xs text-text-muted">au lieu de <s>{{ reference }}</s>@if (promotion.ends_at) { · jusqu'au {{ displayDate(promotion.ends_at) }}}</p>
+                }
+                @if (promotion.compliance_warning; as warning) {
+                  <p class="text-xs text-warn-ink">{{ warning }}</p>
+                }
+              }
+              @if (product.unit_price_display; as unitPrice) {
+                <p class="text-xs text-text-muted">{{ unitPrice }}</p>
+              }
+            </td>
+          </ng-container>
+          <ng-container matColumnDef="stock">
+            <th mat-header-cell *matHeaderCellDef scope="col">Disponible</th>
+            <td mat-cell *matCellDef="let product">
+              @if (!product.manage_stock) { — }
+              @else if (!+product.available_qty) { <gelyan-admin-status-badge family="danger" label="Rupture" /> }
+              @else if (product.is_low_stock) { <gelyan-admin-status-badge family="warn" [label]="product.available_qty + ' · stock bas'" /> }
+              @else { {{ product.available_qty }} }
+            </td>
+          </ng-container>
+          @for (column of extraColumns; track column.columnId) {
+            <ng-container [matColumnDef]="column.columnId">
+              <th mat-header-cell *matHeaderCellDef scope="col">{{ column.header }}</th>
+              <td mat-cell *matCellDef="let product">{{ extensionCell(column, product) }}</td>
+            </ng-container>
+          }
+          <ng-container matColumnDef="actions">
+            <th mat-header-cell *matHeaderCellDef scope="col"><span class="sr-only">Actions</span></th>
+            <td mat-cell *matCellDef="let product">
+              @let link = storeLink(product);
+              @if (link || product.can_delete || product.status !== 'archived') {
+                <button matIconButton type="button" [attr.aria-label]="'Actions pour ' + product.name" [matMenuTriggerFor]="actions" [disabled]="busy()">⋯</button>
+                <mat-menu #actions="matMenu">
+                  @if (link) {
+                    <a mat-menu-item [href]="link" target="_blank" rel="noopener">Voir sur la boutique</a>
+                    <mat-divider />
+                  }
+                  @if (product.can_delete) {
+                    <button mat-menu-item type="button" (click)="deleteDraft(product)">Supprimer le brouillon…</button>
+                  } @else if (product.status !== 'archived') {
+                    <button mat-menu-item type="button" (click)="archiveProduct(product)">Archiver…</button>
+                  }
+                </mat-menu>
+              }
+            </td>
+          </ng-container>
+          <tr mat-header-row *matHeaderRowDef="displayedColumns"></tr>
+          <tr mat-row *matRowDef="let row; columns: displayedColumns"></tr>
+        </table>
+      </div>
+      <mat-paginator aria-label="Pagination des produits" [length]="total()" [pageIndex]="pageIndex()" [pageSize]="limit()" [pageSizeOptions]="pageSizes" (page)="changePage($event)" />
+    }
+  </mat-tab-nav-panel>
+</section>

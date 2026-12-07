@@ -55,6 +55,7 @@ export const routes: Routes = [
     path: 'products/new',
     title: 'Nouveau produit · Gelyan Admin',
     canActivate: [adminAuthGuard],
+    canDeactivate: [unsavedChangesGuard],
     loadComponent: () =>
       import('./pages/product-edit-page.component').then((m) => m.ProductEditPageComponent),
   },
@@ -62,6 +63,7 @@ export const routes: Routes = [
     path: 'products/:id',
     title: 'Produit · Gelyan Admin',
     canActivate: [adminAuthGuard],
+    canDeactivate: [unsavedChangesGuard],
     loadComponent: () =>
       import('./pages/product-edit-page.component').then((m) => m.ProductEditPageComponent),
   },
@@ -69,6 +71,7 @@ export const routes: Routes = [
     path: 'categories',
     title: 'Catégories · Gelyan Admin',
     canActivate: [adminAuthGuard],
+    canDeactivate: [unsavedChangesGuard],
     loadComponent: () =>
       import('./pages/categories-page.component').then((m) => m.CategoriesPageComponent),
   },

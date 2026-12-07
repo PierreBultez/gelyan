@@ -307,6 +307,41 @@ pub async fn list_attribute_definitions(
         .collect())
 }
 
+/// Count products with a stored value for each attribute, including translated values.
+pub async fn count_attribute_product_usage(
+    pool: &PgPool,
+) -> Result<BTreeMap<Uuid, i64>, GelyanError> {
+    sqlx::query_as::<_, (Uuid, i64)>(
+        r#"
+        SELECT d.id, COUNT(usage.product_id)
+        FROM attribute_definitions d
+        LEFT JOIN LATERAL (
+            SELECT id AS product_id FROM products WHERE attributes ? d.code
+            UNION
+            SELECT product_id FROM product_translations WHERE attributes_i18n ? d.code
+        ) usage ON TRUE
+        GROUP BY d.id
+        "#,
+    )
+    .fetch_all(pool)
+    .await
+    .map(|rows| rows.into_iter().collect())
+    .map_err(db_err)
+}
+
+/// Count products assigned to each attribute set.
+pub async fn count_attribute_set_product_usage(
+    pool: &PgPool,
+) -> Result<BTreeMap<Uuid, i64>, GelyanError> {
+    sqlx::query_as::<_, (Uuid, i64)>(
+        "SELECT attribute_set_id, COUNT(*) FROM products GROUP BY attribute_set_id",
+    )
+    .fetch_all(pool)
+    .await
+    .map(|rows| rows.into_iter().collect())
+    .map_err(db_err)
+}
+
 /// Fetch a single attribute definition by UUID including its ordered options.
 pub async fn get_attribute_definition(
     pool: &PgPool,

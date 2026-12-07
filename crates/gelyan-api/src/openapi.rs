@@ -257,6 +257,7 @@ impl utoipa::Modify for AdminHttpContract {
         admin_catalog::list_products,
         admin_catalog::get_product_view_counts,
         admin_catalog::get_product,
+        admin_catalog::list_withdrawal_exclusion_reasons,
         admin_catalog::post_product,
         admin_catalog::patch_product,
         admin_catalog::post_archive_product,

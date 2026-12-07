@@ -46,7 +46,7 @@ describe('CategoriesPageComponent', () => {
                 is_active: true,
               },
             ]).asReadonly(),
-            activeStore: signal({
+            workingStore: signal({
               id: storeId,
               channel_id: '0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8b09',
               code: 'default_fr',
@@ -110,9 +110,14 @@ describe('CategoriesPageComponent', () => {
 
     await fixture.whenStable();
     fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
 
-    const rootSelect: HTMLSelectElement = fixture.nativeElement.querySelector('#store-root-select');
-    expect(rootSelect.disabled).toBe(true);
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('a[href="/settings/stores"]')).not.toBeNull();
+    expect(root.textContent).not.toContain('ltree');
+    expect(root.textContent).not.toContain(rootId);
+    expect(root.querySelector('cdk-tree')).not.toBeNull();
 
     // Edit only the name of the selected root category
     const nameInput: HTMLInputElement = fixture.nativeElement.querySelector('#edit-cat-name');
@@ -121,7 +126,7 @@ describe('CategoriesPageComponent', () => {
     fixture.detectChanges();
 
     const forms = fixture.nativeElement.querySelectorAll('form');
-    const editForm = forms[1] as HTMLFormElement;
+    const editForm = forms[0] as HTMLFormElement;
     editForm.dispatchEvent(new Event('submit'));
 
     const patchReq = httpMock.expectOne(`/api/admin/v1/categories/${rootId}`);
@@ -200,6 +205,8 @@ describe('CategoriesPageComponent', () => {
     httpMock.expectOne(`/api/admin/v1/categories/tree?store_id=${storeId}`).flush(treeWithSiblings());
     await fixture.whenStable();
     fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
 
     const component = fixture.componentInstance as unknown as {
       onDropCategory(event: unknown): Promise<void>;
@@ -225,7 +232,7 @@ describe('CategoriesPageComponent', () => {
       const req = httpMock.expectOne(`/api/admin/v1/categories/${dragged}/move`);
       expect(req.request.body).toEqual({ store_id: storeId, new_parent_id: target, new_position: 0 });
       req.flush({});
-      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
       httpMock
         .expectOne(`/api/admin/v1/categories/tree?store_id=${storeId}`)
         .flush(treeWithSiblings());
@@ -239,6 +246,8 @@ describe('CategoriesPageComponent', () => {
     const fixture = TestBed.createComponent(CategoriesPageComponent);
     fixture.detectChanges();
     httpMock.expectOne(`/api/admin/v1/categories/tree?store_id=${storeId}`).flush(treeWithSiblings());
+    await fixture.whenStable();
+    fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
 
@@ -267,6 +276,8 @@ describe('CategoriesPageComponent', () => {
     httpMock.expectOne(`/api/admin/v1/categories/tree?store_id=${storeId}`).flush(treeWithSiblings());
     await fixture.whenStable();
     fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
 
     const component = fixture.componentInstance as unknown as {
       onCategoryDragStarted(node: unknown): void;
@@ -277,7 +288,7 @@ describe('CategoriesPageComponent', () => {
     const root = fixture.nativeElement as HTMLElement;
     const row = (id: string) => root.querySelector(`[data-category-id="${id}"]`) as HTMLElement;
     const hint = () => root.querySelector('[data-testid="drag-hint"]')?.textContent ?? '';
-    expect(hint()).toContain('relâchez-la SUR la catégorie');
+    expect(hint()).toContain('Au clavier');
 
     const original = document.elementFromPoint;
     try {
@@ -307,4 +318,41 @@ describe('CategoriesPageComponent', () => {
       document.elementFromPoint = original;
     }
   });
+  it.each([
+    ['ArrowUp', siblingId, rootId, 0],
+    ['ArrowDown', siblingId, rootId, 2],
+    ['ArrowRight', siblingId, childId, 0],
+    ['ArrowLeft', siblingId, rootId, 1],
+  ])('moves with Alt+%s and announces the result', async (key, moved, parent, position) => {
+    const fixture = TestBed.createComponent(CategoriesPageComponent);
+    fixture.detectChanges();
+    const response = treeWithSiblings();
+    if (key === 'ArrowLeft') {
+      const root = (response['roots'] as { children: { parent_id: string; children: unknown[] }[] }[])[0];
+      const child = root.children.splice(1, 1)[0];
+      child.parent_id = childId;
+      root.children[0].children.push(child);
+    }
+    httpMock.expectOne((req) => req.url.endsWith('/categories/tree')).flush(response);
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    if (key === 'ArrowLeft') {
+      root.querySelector<HTMLButtonElement>('button[aria-label="Déplier Chaussures"]')!.click();
+      fixture.detectChanges();
+    }
+    const row = root.querySelector<HTMLButtonElement>(`[data-category-id="${moved}"] [aria-keyshortcuts]`)!;
+    row.dispatchEvent(new KeyboardEvent('keydown', { key, altKey: true, bubbles: true }));
+    await Promise.resolve();
+    await Promise.resolve();
+    const request = httpMock.expectOne(`/api/admin/v1/categories/${moved}/move`);
+    expect(request.request.body).toEqual({ store_id: storeId, new_parent_id: parent, new_position: position });
+    request.flush({});
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    httpMock.expectOne((req) => req.url.endsWith('/categories/tree')).flush(response);
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(root.querySelector('p.sr-only[aria-live="polite"]')?.textContent).toContain('déplacée');
+  });
+
 });

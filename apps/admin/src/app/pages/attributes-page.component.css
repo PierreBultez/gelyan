@@ -1,0 +1,44 @@
+.catalog-drawer {
+  background: var(--color-surface);
+  color: var(--color-text);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-lg);
+  min-height: 24rem;
+}
+
+mat-sidenav {
+  width: min(100%, 28rem);
+  border-left: 1px solid var(--color-line);
+  background: var(--color-surface);
+}
+
+.drawer-header, .drawer-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  padding: .75rem 1rem;
+  border-bottom: 1px solid var(--color-line);
+  background: var(--color-surface);
+}
+
+.drawer-header h2 { overflow-wrap: anywhere; }
+.drawer-form { display: grid; gap: .75rem; padding: 1rem; }
+.drawer-footer { border-top: 1px solid var(--color-line); border-bottom: 0; padding-inline: 0; }
+.drawer-footer button:last-child { margin-inline-start: auto; }
+table { min-width: 46rem; }
+.mat-mdc-header-row { background: var(--color-surface-2); }
+.mat-mdc-cell, .mat-mdc-header-cell { border-bottom-color: var(--color-line); padding-inline: .75rem; }
+
+@media (max-width: 1023px) {
+  mat-sidenav-content { margin-inline: 0 !important; }
+  mat-sidenav {
+    position: fixed;
+    inset: 0;
+    z-index: 20;
+    width: 100%;
+    border: 0;
+    border-radius: 0;
+  }
+}

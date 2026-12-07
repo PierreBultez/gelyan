@@ -1,5 +1,11 @@
 import { HttpErrorResponse } from '@angular/common/http';
 
+export function adminProblemCode(error: unknown): string | null {
+  const type = error instanceof HttpErrorResponse ? error.error?.type : null;
+  const prefix = 'urn:gelyan:error:';
+  return typeof type === 'string' && type.startsWith(prefix) ? type.slice(prefix.length) : null;
+}
+
 export function formatAdminApiError(err: unknown, fallback: string): string {
   if (err instanceof HttpErrorResponse && err.error && typeof err.error === 'object') {
     const body = err.error as {

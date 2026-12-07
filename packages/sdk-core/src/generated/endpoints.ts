@@ -54,6 +54,7 @@ import type {
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
   GetAdminOrderViewCountsParams,
+  GetAdminProductParams,
   GetAdminProductViewCountsParams,
   GetCartParams,
   GetStorefrontBootstrapParams,
@@ -94,7 +95,8 @@ import type {
   UpdateCartDestinationRequestDto,
   UpdateCartItemRequestDto,
   UpdateLegalEntityTaxRegimeRequestDto,
-  UploadAdminProductMediaFormDto
+  UploadAdminProductMediaFormDto,
+  WithdrawalExclusionReasonDto
 } from './model';
 
 
@@ -2859,6 +2861,53 @@ export const getAdminProductViewCounts = async (params?: GetAdminProductViewCoun
 
 
 
+export type listAdminWithdrawalExclusionReasonsResponse200 = {
+  data: WithdrawalExclusionReasonDto[]
+  status: 200
+}
+
+export type listAdminWithdrawalExclusionReasonsResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type listAdminWithdrawalExclusionReasonsResponseSuccess = (listAdminWithdrawalExclusionReasonsResponse200) & {
+  headers: Headers;
+};
+export type listAdminWithdrawalExclusionReasonsResponseError = (listAdminWithdrawalExclusionReasonsResponse401) & {
+  headers: Headers;
+};
+
+export type listAdminWithdrawalExclusionReasonsResponse = (listAdminWithdrawalExclusionReasonsResponseSuccess | listAdminWithdrawalExclusionReasonsResponseError)
+
+export const getListAdminWithdrawalExclusionReasonsUrl = () => {
+
+
+
+
+  return `/api/admin/v1/products/withdrawal-exclusion-reasons`
+}
+
+export const listAdminWithdrawalExclusionReasons = async ( options?: RequestInit): Promise<listAdminWithdrawalExclusionReasonsResponse> => {
+
+  const res = await fetch(getListAdminWithdrawalExclusionReasonsUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: listAdminWithdrawalExclusionReasonsResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as listAdminWithdrawalExclusionReasonsResponse
+}
+
+
+
 export type getAdminProductResponse200 = {
   data: AdminProductDetailDto
   status: 200
@@ -2893,21 +2942,26 @@ export type getAdminProductResponseError = (getAdminProductResponse400 | getAdmi
 
 export type getAdminProductResponse = (getAdminProductResponseSuccess | getAdminProductResponseError)
 
-export const getGetAdminProductUrl = (id: string,) => {
+export const getGetAdminProductUrl = (id: string,
+    params?: GetAdminProductParams,) => {
+  const normalizedParams = new URLSearchParams();
 
+  Object.entries(params || {}).forEach(([key, value]) => {
 
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
 
+  const stringifiedParams = normalizedParams.toString();
 
-  return `/api/admin/v1/products/${id}`
+  return stringifiedParams.length > 0 ? `/api/admin/v1/products/${id}?${stringifiedParams}` : `/api/admin/v1/products/${id}`
 }
 
-/**
- * @summary Fetch full Admin product detail (attributes, translations, categories, stock, prices,
-promotions, live Omnibus 30-day reference, and media).
- */
-export const getAdminProduct = async (id: string, options?: RequestInit): Promise<getAdminProductResponse> => {
+export const getAdminProduct = async (id: string,
+    params?: GetAdminProductParams, options?: RequestInit): Promise<getAdminProductResponse> => {
 
-  const res = await fetch(getGetAdminProductUrl(id),
+  const res = await fetch(getGetAdminProductUrl(id,params),
   {
     ...options,
     method: 'GET'

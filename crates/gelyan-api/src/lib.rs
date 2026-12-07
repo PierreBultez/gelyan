@@ -376,6 +376,10 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
             get(admin_catalog::get_product_view_counts),
         )
         .route(
+            "/products/withdrawal-exclusion-reasons",
+            get(admin_catalog::list_withdrawal_exclusion_reasons),
+        )
+        .route(
             "/products/{id}",
             get(admin_catalog::get_product)
                 .patch(admin_catalog::patch_product)
