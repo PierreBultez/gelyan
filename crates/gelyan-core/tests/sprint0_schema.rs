@@ -1,8 +1,33 @@
 use gelyan_core::{install_demo_data, seed_baseline};
 use serde_json::json;
 use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
 use time::macros::datetime;
 use uuid::Uuid;
+
+/// Build a pool where EVERY connection runs `SET ROLE gelyan_app`, so the catalog services and
+/// routers under test run with the real least-privilege production grants (`docs/04-data-model.md`).
+/// The migrator pool handed to `#[sqlx::test]` is kept only for explicitly privileged fixtures.
+async fn connect_as_gelyan_app(migrator_pool: &PgPool) -> PgPool {
+    let connect_options = (*migrator_pool.connect_options()).clone();
+    let pool = PgPoolOptions::new()
+        .max_connections(16)
+        .after_connect(|conn, _meta| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE gelyan_app").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect_with(connect_options)
+        .await
+        .expect("failed to build gelyan_app pool");
+    let role: String = sqlx::query_scalar("SELECT current_user::text")
+        .fetch_one(&pool)
+        .await
+        .expect("current_user");
+    assert_eq!(role, "gelyan_app", "runtime pool must run as gelyan_app");
+    pool
+}
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn migrations_create_dedicated_core_table_and_exclude_future_sprint_tables(pool: PgPool) {
@@ -68,7 +93,8 @@ async fn migrations_create_dedicated_core_table_and_exclude_future_sprint_tables
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn seed_baseline_is_idempotent_and_covers_b2b_and_vat_territories(pool: PgPool) {
+async fn seed_baseline_is_idempotent_and_covers_b2b_and_vat_territories(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let first = seed_baseline(&pool).await.expect("first seed must succeed");
     let second = seed_baseline(&pool)
         .await
@@ -866,7 +892,7 @@ async fn sql_hardening_constraints_and_function_acl_are_enforced(pool: PgPool) {
     );
 
     let bad_history = sqlx::query(
-        "INSERT INTO order_status_history (order_id, order_status, payment_status, fulfillment_status) VALUES ($1, 'holded', 'pending', 'unfulfilled')",
+        "INSERT INTO order_status_history (order_id, order_status, payment_status, fulfillment_status) VALUES ($1, 'bogus_status', 'pending', 'unfulfilled')",
     )
     .bind(order_id)
     .execute(&pool)
@@ -878,7 +904,8 @@ async fn sql_hardening_constraints_and_function_acl_are_enforced(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn demo_install_succeeds_on_empty_db_and_refuses_non_empty_db(pool: PgPool) {
+async fn demo_install_succeeds_on_empty_db_and_refuses_non_empty_db(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let report = install_demo_data(&pool)
         .await
         .expect("demo install must succeed on an empty database");

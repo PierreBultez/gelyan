@@ -24,8 +24,33 @@ use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
 use rust_decimal::Decimal;
 use serde_json::json;
 use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
+
+/// Build a pool where EVERY connection runs `SET ROLE gelyan_app`, so the catalog services and
+/// routers under test run with the real least-privilege production grants (`docs/04-data-model.md`).
+/// The migrator pool handed to `#[sqlx::test]` is kept only for explicitly privileged fixtures.
+async fn connect_as_gelyan_app(migrator_pool: &PgPool) -> PgPool {
+    let connect_options = (*migrator_pool.connect_options()).clone();
+    let pool = PgPoolOptions::new()
+        .max_connections(16)
+        .after_connect(|conn, _meta| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE gelyan_app").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect_with(connect_options)
+        .await
+        .expect("failed to build gelyan_app pool");
+    let role: String = sqlx::query_scalar("SELECT current_user::text")
+        .fetch_one(&pool)
+        .await
+        .expect("current_user");
+    assert_eq!(role, "gelyan_app", "runtime pool must run as gelyan_app");
+    pool
+}
 
 /// Test fixture: publish a product "in the past" exactly like `demo install` does — the product
 /// becomes `active` and its first `price_history` row is dated `published_at`. Past price periods
@@ -170,7 +195,8 @@ async fn sprint3_migration_invariants_and_gelyan_app_grants(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn hybrid_attributes_validation_draft_deletion_and_slug_301(pool: PgPool) {
+async fn hybrid_attributes_validation_draft_deletion_and_slug_301(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let seed = seed_baseline(&pool).await.expect("seed");
     let tax_class_id: Uuid =
         sqlx::query_scalar("SELECT id FROM tax_classes WHERE code = 'product_standard'")
@@ -491,7 +517,8 @@ async fn hybrid_attributes_validation_draft_deletion_and_slug_301(pool: PgPool) 
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn omnibus_direct_db_isolated_vs_chained_and_infinity_rejected(pool: PgPool) {
+async fn omnibus_direct_db_isolated_vs_chained_and_infinity_rejected(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let seed = seed_baseline(&pool).await.expect("seed");
     let tax_class_id: Uuid =
         sqlx::query_scalar("SELECT id FROM tax_classes WHERE code = 'product_standard'")
@@ -770,8 +797,9 @@ async fn omnibus_direct_db_isolated_vs_chained_and_infinity_rejected(pool: PgPoo
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn categories_500_rapid_creates_concurrent_move_cycle_safety_and_descendant_301(
-    pool: PgPool,
+    migrator_pool: PgPool,
 ) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     let seed = seed_baseline(&pool).await.expect("seed");
 
     // 1. 500 rapid category creations -> zero ltree label collisions!
@@ -933,7 +961,8 @@ async fn categories_500_rapid_creates_concurrent_move_cycle_safety_and_descendan
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn media_lossy_webp_reorder_and_async_search_worker_and_demo(pool: PgPool) {
+async fn media_lossy_webp_reorder_and_async_search_worker_and_demo(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
     // 1. Demo install enriched fixtures
     let report = install_demo_data(&pool).await.expect("demo install");
     assert_eq!(report.products_created, 4);
