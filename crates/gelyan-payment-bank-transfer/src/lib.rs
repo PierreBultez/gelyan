@@ -9,7 +9,7 @@
 //!   `fulfillment_status = 'unfulfilled'`.
 //! - Never marks an order paid or confirmed automatically at checkout; funds must be
 //!   reconciled and confirmed manually by an Admin via `POST /api/admin/v1/orders/{id}/confirm-bank-transfer`.
-//! - Exposes a declarative [`ConfigSectionSchema`] validated via [`ConfigSectionSchema::validate`]
+//! - Exposes a declarative [`ConfigSectionSchemaWithMetadata`] validated via [`ConfigSectionSchemaWithMetadata::validate`]
 //!   and resolves live multi-scope overrides (`Channel -> Global -> startup fallback`) when wired
 //!   to a [`ConfigResolver`].
 
@@ -22,7 +22,8 @@ use gelyan_ext::{
     PaymentInitiationResult, PaymentProvider,
 };
 use gelyan_types::{
-    ConfigFieldSchema, ConfigFieldType, ConfigSectionSchema, GelyanError, Scope, ScopeLevel,
+    ConfigFieldSchemaWithMetadata, ConfigFieldType, ConfigI18nText, ConfigSectionCategory,
+    ConfigSectionSchemaWithMetadata, GelyanError, Scope, ScopeLevel,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -39,6 +40,7 @@ pub const DEFAULT_EXPIRATION_DAYS: i64 = 7;
 pub const MAX_EXPIRATION_DAYS: i64 = 30;
 
 const SECONDS_PER_DAY: i64 = 86_400;
+const DEMO_IBAN: &str = "FR0000000000000000000000000";
 
 /// Runtime configuration for [`BankTransferProvider`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,7 +84,7 @@ impl BankTransferConfig {
             title: "Virement bancaire (Démo)".to_owned(),
             account_holder: "Kopang Demo SAS (NE PAS PAYER)".to_owned(),
             bank_name: "Banque Fictive Démo".to_owned(),
-            iban: "FR0000000000000000000000000".to_owned(),
+            iban: DEMO_IBAN.to_owned(),
             bic: "KPNGFR00XXX".to_owned(),
             instructions_i18n: "MODE DÉMONSTRATION — Ne réalisez aucun virement réel. Indiquez la référence de commande pour simuler la confirmation en back-office.".to_owned(),
             expiration_days: DEFAULT_EXPIRATION_DAYS,
@@ -141,6 +143,7 @@ impl BankTransferConfig {
 pub struct BankTransferProvider {
     config: BankTransferConfig,
     resolver: Option<Arc<dyn ConfigResolver>>,
+    demo_mode: bool,
 }
 
 impl std::fmt::Debug for BankTransferProvider {
@@ -155,11 +158,33 @@ impl std::fmt::Debug for BankTransferProvider {
 impl BankTransferProvider {
     /// Construct a validated [`BankTransferProvider`] from explicit startup configuration.
     pub fn new(config: BankTransferConfig) -> Result<Self, GelyanError> {
+        Self::new_with_demo_mode(config, false)
+    }
+
+    /// Validate startup bank details under the same demo restrictions as live configuration.
+    pub fn new_with_demo_mode(
+        config: BankTransferConfig,
+        demo_mode: bool,
+    ) -> Result<Self, GelyanError> {
+        Self::validate_demo_iban(demo_mode, &config.iban)?;
         config.validate()?;
         Ok(Self {
             config,
             resolver: None,
+            demo_mode,
         })
+    }
+
+    /// Validate an IBAN before it is accepted or displayed by a demo installation.
+    pub fn validate_demo_iban(demo_mode: bool, iban: &str) -> Result<(), GelyanError> {
+        if demo_mode && iban.trim() != DEMO_IBAN {
+            return Err(GelyanError::Validation {
+                code: "bank_transfer_non_demo_iban".to_owned(),
+                message: "bank transfer in demo mode requires the synthetic demo IBAN".to_owned(),
+                fields: BTreeMap::from([("iban".to_owned(), vec!["use the demo IBAN".to_owned()])]),
+            });
+        }
+        Ok(())
     }
 
     /// Attach a dynamic multi-scope [`ConfigResolver`] so runtime overrides stored in
@@ -179,6 +204,7 @@ impl BankTransferProvider {
         Self {
             config: BankTransferConfig::demo_defaults(),
             resolver: None,
+            demo_mode: true,
         }
     }
 
@@ -230,8 +256,11 @@ impl BankTransferProvider {
         {
             cfg.bank_name = v.to_owned();
         }
-        if let Some(v) = text("iban") {
-            cfg.iban = v;
+        if let Some(iban) = explicit.get("iban").and_then(serde_json::Value::as_str) {
+            Self::validate_demo_iban(self.demo_mode, iban)?;
+            if let Some(v) = text("iban") {
+                cfg.iban = v;
+            }
         }
         if let Some(v) = text("bic") {
             cfg.bic = v;
@@ -256,8 +285,14 @@ impl BankTransferProvider {
     #[must_use]
     pub fn config_section_schema_with_defaults(
         startup: &BankTransferConfig,
-    ) -> ConfigSectionSchema {
-        let mut schema = Self::config_section_schema();
+    ) -> gelyan_types::ConfigSectionSchema {
+        Self::config_section_schema_with_defaults_with_metadata(startup).into()
+    }
+
+    pub fn config_section_schema_with_defaults_with_metadata(
+        startup: &BankTransferConfig,
+    ) -> ConfigSectionSchemaWithMetadata {
+        let mut schema = Self::config_section_schema_with_metadata();
         let non_empty = |v: &str| {
             let t = v.trim();
             (!t.is_empty()).then(|| json!(t))
@@ -278,10 +313,17 @@ impl BankTransferProvider {
         schema
     }
 
-    /// Return the declarative [`ConfigSectionSchema`] with specification defaults (`§5.1`).
+    /// Return the declarative [`ConfigSectionSchemaWithMetadata`] with specification defaults (`§5.1`).
     #[must_use]
-    pub fn config_section_schema() -> ConfigSectionSchema {
-        ConfigSectionSchema {
+    pub fn config_section_schema() -> gelyan_types::ConfigSectionSchema {
+        Self::config_section_schema_with_metadata().into()
+    }
+
+    pub fn config_section_schema_with_metadata() -> ConfigSectionSchemaWithMetadata {
+        let fr = |label: &str, desc: Option<&str>| {
+            BTreeMap::from([("fr-FR".to_owned(), ConfigI18nText::new(label, desc))])
+        };
+        ConfigSectionSchemaWithMetadata {
             module_id: BANK_TRANSFER_CODE.to_owned(),
             section_id: "settings".to_owned(),
             label: "Bank Transfer".to_owned(),
@@ -290,8 +332,14 @@ impl BankTransferProvider {
                     .to_owned(),
             ),
             scope_level: ScopeLevel::Channel,
+            category: ConfigSectionCategory::Payments,
+            order: 10,
+            i18n: fr(
+                "Virement bancaire",
+                Some("Vous confirmez vous-même la réception des fonds dans chaque commande."),
+            ),
             fields: vec![
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: "enabled".to_owned(),
                     label: "Enabled".to_owned(),
                     description: Some("Enable Bank Transfer at checkout for this channel.".to_owned()),
@@ -301,8 +349,14 @@ impl BankTransferProvider {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr(
+                        "Activé",
+                        Some("Proposer le virement bancaire au moment du paiement pour ce canal."),
+                    ),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: "title".to_owned(),
                     label: "Method Title".to_owned(),
                     description: Some("Customer-facing payment method title.".to_owned()),
@@ -312,8 +366,14 @@ impl BankTransferProvider {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr(
+                        "Nom affiché au client",
+                        Some("Intitulé présenté lors du choix du moyen de paiement."),
+                    ),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: "account_holder".to_owned(),
                     label: "Account Holder".to_owned(),
                     description: Some("Legal beneficiary name displayed on wire instructions.".to_owned()),
@@ -323,8 +383,14 @@ impl BankTransferProvider {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr(
+                        "Titulaire du compte",
+                        Some("Nom du bénéficiaire affiché sur les instructions de virement."),
+                    ),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: "bank_name".to_owned(),
                     label: "Bank Name".to_owned(),
                     description: Some("Name of the receiving credit institution.".to_owned()),
@@ -334,8 +400,14 @@ impl BankTransferProvider {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr(
+                        "Banque",
+                        Some("Nom de l'établissement bancaire destinataire."),
+                    ),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: "iban".to_owned(),
                     label: "IBAN".to_owned(),
                     description: Some("International Bank Account Number for incoming transfers.".to_owned()),
@@ -345,8 +417,14 @@ impl BankTransferProvider {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr(
+                        "IBAN",
+                        Some("Numéro de compte bancaire international pour les virements entrants."),
+                    ),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: "bic".to_owned(),
                     label: "BIC / SWIFT".to_owned(),
                     description: Some("Bank Identifier Code.".to_owned()),
@@ -356,8 +434,11 @@ impl BankTransferProvider {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr("BIC", Some("Code d'identification bancaire (BIC / SWIFT).")),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: "instructions_i18n".to_owned(),
                     label: "Customer Instructions".to_owned(),
                     description: Some(
@@ -372,8 +453,14 @@ impl BankTransferProvider {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr(
+                        "Instructions affichées après la commande",
+                        Some("Texte affiché au client sur l'écran de confirmation."),
+                    ),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: "expiration_days".to_owned(),
                     label: "Expiration Window (Days)".to_owned(),
                     description: Some(
@@ -386,6 +473,12 @@ impl BankTransferProvider {
                     options: Vec::new(),
                     min: Some(MIN_EXPIRATION_DAYS),
                     max: Some(MAX_EXPIRATION_DAYS),
+                    advanced: false,
+                    unit: Some("jours".to_owned()),
+                    i18n: fr(
+                        "Annulation si non payée après",
+                        Some("Nombre de jours (1 à 30) avant l'annulation automatique et la libération du stock."),
+                    ),
                 },
             ],
         }
@@ -405,8 +498,29 @@ impl GelyanModule for BankTransferProvider {
         env!("CARGO_PKG_VERSION")
     }
 
-    fn config_sections(&self) -> Vec<ConfigSectionSchema> {
-        vec![Self::config_section_schema_with_defaults(&self.config)]
+    fn config_sections(&self) -> Vec<gelyan_types::ConfigSectionSchema> {
+        self.config_sections_with_metadata()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    fn config_sections_with_metadata(&self) -> Vec<ConfigSectionSchemaWithMetadata> {
+        vec![Self::config_section_schema_with_defaults_with_metadata(
+            &self.config,
+        )]
+    }
+
+    fn validate_config(
+        &self,
+        _scope: Scope,
+        merged_explicit: &BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), GelyanError> {
+        let iban = merged_explicit
+            .get("iban")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(&self.config.iban);
+        Self::validate_demo_iban(self.demo_mode, iban)
     }
 }
 
@@ -590,6 +704,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn demo_rejects_non_demo_iban_in_startup_settings_and_live_overrides() {
+        let non_demo = "FR1111111111111111111111111";
+        let config = BankTransferConfig {
+            iban: non_demo.to_owned(),
+            ..BankTransferConfig::demo_defaults()
+        };
+        assert!(matches!(
+            BankTransferProvider::new_with_demo_mode(config, true),
+            Err(GelyanError::Validation { code, .. }) if code == "bank_transfer_non_demo_iban"
+        ));
+        let provider =
+            BankTransferProvider::demo().with_config_resolver(Arc::new(MapConfigResolver(
+                BTreeMap::from([(("bank_transfer", "iban"), json!(non_demo))]),
+            )));
+        assert!(
+            provider
+                .resolve_config_for_channel(Uuid::now_v7())
+                .await
+                .is_err()
+        );
+        assert!(
+            provider
+                .validate_config(
+                    Scope::Global,
+                    &BTreeMap::from([("iban".to_owned(), json!(non_demo))])
+                )
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
     async fn initiate_payment_returns_wire_instructions_and_honors_config_resolver() {
         let mut overrides = BTreeMap::new();
         overrides.insert(
@@ -597,7 +742,8 @@ mod tests {
             json!("FR7630001007941234567890185"),
         );
         overrides.insert(("bank_transfer", "expiration_days"), json!(10));
-        let provider = BankTransferProvider::demo()
+        let provider = BankTransferProvider::new(BankTransferConfig::demo_defaults())
+            .unwrap()
             .with_config_resolver(Arc::new(MapConfigResolver(overrides)));
 
         let channel_id = Uuid::now_v7();

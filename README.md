@@ -19,6 +19,8 @@
 
 ---
 
+Demo mode enforces a synthetic bank-transfer IBAN for environment and stored settings. The Admin dashboard groups settled receipts by currency.
+
 ## Tech Stack
 
 | Layer | Technology |

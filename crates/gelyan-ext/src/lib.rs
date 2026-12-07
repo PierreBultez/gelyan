@@ -10,7 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use gelyan_types::{ConfigSectionSchema, CurrencyCode, GelyanError, Money, Scope};
+use gelyan_types::{
+    ConfigSectionSchema, ConfigSectionSchemaWithMetadata, CurrencyCode, GelyanError, Money, Scope,
+};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -29,6 +31,11 @@ pub trait GelyanModule: Send + Sync {
     /// Declarative configuration sections automatically rendered in the Admin UI.
     fn config_sections(&self) -> Vec<ConfigSectionSchema> {
         Vec::new()
+    }
+
+    /// Localized catalogue schema. Legacy extensions inherit safe display defaults.
+    fn config_sections_with_metadata(&self) -> Vec<ConfigSectionSchemaWithMetadata> {
+        self.config_sections().into_iter().map(Into::into).collect()
     }
 
     /// Optional cross-field / security validation hook invoked inside `ConfigService::update_values`
@@ -181,6 +188,17 @@ pub struct PaymentInitiationResult {
 }
 
 /// Payment provider extension trait (implemented by `gelyan-payment-*` crates).
+/// Effective provider mode safe to expose in the Admin dashboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaymentServiceMode {
+    Disabled,
+    Test,
+    Live,
+    Mixed,
+    Unavailable,
+}
+
 #[async_trait]
 pub trait PaymentProvider: Send + Sync {
     /// Stable provider code stored in `order_payments.provider_code`.
@@ -204,6 +222,15 @@ pub trait PaymentProvider: Send + Sync {
         _store_id: Uuid,
     ) -> Result<bool, GelyanError> {
         Ok(self.is_enabled())
+    }
+
+    /// Optional health telemetry from the provider's effective checkout configuration.
+    async fn service_mode(
+        &self,
+        _channel_id: Option<Uuid>,
+        _store_id: Option<Uuid>,
+    ) -> PaymentServiceMode {
+        PaymentServiceMode::Unavailable
     }
 
     /// Scope-aware payment title resolution (defaults to [`Self::title`]).
@@ -427,6 +454,11 @@ pub trait SearchEngine: Send + Sync {
 
     /// Execute a storefront search query.
     async fn search(&self, query: &SearchQuery) -> Result<SearchResults, GelyanError>;
+
+    /// Lightweight readiness probe for the Admin dashboard service status card.
+    async fn is_healthy(&self) -> bool {
+        true
+    }
 }
 
 /// No-op [`SearchEngine`] test double for unit and integration tests without a live Meilisearch daemon.
@@ -680,6 +712,7 @@ pub trait OrderEventSubscriber: Send + Sync {
 pub struct GelyanRegistry {
     modules: Vec<Arc<dyn GelyanModule>>,
     config_sections: Vec<ConfigSectionSchema>,
+    config_sections_with_metadata: Vec<ConfigSectionSchemaWithMetadata>,
     payment_providers: BTreeMap<&'static str, Arc<dyn PaymentProvider>>,
     shipping_carriers: BTreeMap<&'static str, Arc<dyn ShippingCarrier>>,
     search_engine: Option<Arc<dyn SearchEngine>>,
@@ -720,6 +753,12 @@ impl GelyanRegistry {
     #[must_use]
     pub fn config_sections(&self) -> &[ConfigSectionSchema] {
         &self.config_sections
+    }
+
+    /// Registered sections with optional metadata, including adapted legacy sections.
+    #[must_use]
+    pub fn config_sections_with_metadata(&self) -> &[ConfigSectionSchemaWithMetadata] {
+        &self.config_sections_with_metadata
     }
 
     /// Look up a registered payment provider by its stable code (e.g. `"bank_transfer"`).
@@ -876,7 +915,7 @@ impl GelyanBuilder {
                 });
             }
 
-            for section in module.config_sections() {
+            for section in module.config_sections_with_metadata() {
                 if section.module_id != mod_id {
                     let mut fields = BTreeMap::new();
                     fields.insert(
@@ -979,7 +1018,8 @@ impl GelyanBuilder {
 
         Ok(GelyanRegistry {
             modules: self.modules,
-            config_sections,
+            config_sections: config_sections.iter().cloned().map(Into::into).collect(),
+            config_sections_with_metadata: config_sections,
             payment_providers,
             shipping_carriers,
             search_engine: self.search_engine,
@@ -1047,6 +1087,7 @@ mod tests {
                 label: "Main".to_owned(),
                 description: None,
                 scope_level: ScopeLevel::Global,
+
                 fields: vec![ConfigFieldSchema {
                     path: "secret_token".to_owned(),
                     label: "Secret Token".to_owned(),
@@ -1080,6 +1121,7 @@ mod tests {
                 label: "General".to_owned(),
                 description: None,
                 scope_level: ScopeLevel::Store,
+
                 fields: vec![ConfigFieldSchema {
                     path: "enabled".to_owned(),
                     label: "Enabled".to_owned(),

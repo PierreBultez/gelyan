@@ -16,11 +16,15 @@ export interface AdminTaxRuleDto {
   name: string;
   postcode_pattern: string;
   priority: number;
+  /** Number of non-archived products currently assigned to this rule's product tax class. */
+  product_count: number;
   product_tax_class_code: string;
   product_tax_class_id: string;
   product_tax_class_name: string;
   /** VAT rate percentage serialized strictly as 4-decimal string (e.g. `"20.0000"`). */
   rate: string;
+  /** Server-formatted `fr-FR` VAT rate display string (e.g. `"20\u{202F}%"`, `"5,5\u{202F}%"`). */
+  rate_display: string;
   region_code: string;
   valid_from: string;
   /** @nullable */

@@ -13,10 +13,10 @@ use gelyan_api::{
 use gelyan_core::{
     AsyncWorker, ConfigService, JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY,
     JOB_TYPE_STRIPE_EXECUTE_REFUND, JOB_TYPE_STRIPE_EXPIRE_SESSION, LocalMediaStorage, MasterKey,
-    WorkerConfig,
+    WorkerConfig, WorkerHeartbeat,
 };
-use gelyan_ext::{GelyanBuilder, GelyanModule};
-use gelyan_payment_bank_transfer::{BankTransferConfig, BankTransferProvider};
+use gelyan_ext::GelyanBuilder;
+use gelyan_payment_bank_transfer::{BANK_TRANSFER_CODE, BankTransferConfig, BankTransferProvider};
 use gelyan_payment_stripe::{
     AdminPaymentAnomalyAlertHandler, StripeConfig, StripeExecuteRefundHandler,
     StripeExpireSessionHandler, StripePaymentProvider, StripeWebhookExtension,
@@ -26,6 +26,23 @@ use gelyan_shipping_standard::StandardShippingCarrier;
 use gelyan_types::GelyanError;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
+
+fn first_party_builder(
+    bank_transfer: Arc<BankTransferProvider>,
+    stripe: Arc<StripePaymentProvider>,
+    shipping: Arc<StandardShippingCarrier>,
+    meilisearch: Arc<MeilisearchEngine>,
+) -> GelyanBuilder {
+    GelyanBuilder::new()
+        .register_module(bank_transfer.clone())
+        .register_payment_provider(bank_transfer)
+        .register_module(stripe.clone())
+        .register_payment_provider(stripe)
+        .register_module(shipping.clone())
+        .register_shipping_carrier(shipping)
+        .register_module(meilisearch.clone())
+        .with_search_engine(meilisearch)
+}
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -166,7 +183,23 @@ where
         cfg.instructions_i18n = v;
     }
 
-    BankTransferProvider::new(cfg)
+    BankTransferProvider::new_with_demo_mode(cfg, demo_mode)
+}
+
+async fn validate_demo_bank_transfer_settings(pool: &sqlx::PgPool) -> Result<(), GelyanError> {
+    let ibans: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT value_json #>> '{}' FROM config_values WHERE module_id = $1 AND path = 'iban'",
+    )
+    .bind(BANK_TRANSFER_CODE)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| GelyanError::Internal {
+        message: format!("could not check demo bank-transfer settings: {error}"),
+    })?;
+    for iban in ibans {
+        BankTransferProvider::validate_demo_iban(true, iban.as_deref().unwrap_or_default())?;
+    }
+    Ok(())
 }
 
 fn build_stripe_provider<F>(
@@ -284,31 +317,37 @@ async fn serve() -> Result<(), GelyanError> {
         );
     }
 
-    let meilisearch = Arc::new(MeilisearchEngine::new(MeilisearchConfig {
-        base_url: std::env::var("MEILISEARCH_URL")
-            .unwrap_or_else(|_| "http://127.0.0.1:7700".to_owned()),
-        api_key: std::env::var("MEILISEARCH_API_KEY")
-            .ok()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty()),
-    }));
+    let meilisearch = Arc::new(
+        MeilisearchEngine::new(MeilisearchConfig {
+            base_url: std::env::var("MEILISEARCH_URL")
+                .unwrap_or_else(|_| "http://127.0.0.1:7700".to_owned()),
+            api_key: std::env::var("MEILISEARCH_API_KEY")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty()),
+        })
+        .with_wait_for_tasks(true),
+    );
 
     let pool = gelyan_core::connect_pool(&database_url, 16).await?;
+    if demo_mode {
+        validate_demo_bank_transfer_settings(&pool).await?;
+    }
 
     let shipping_standard_base = StandardShippingCarrier::with_defaults();
 
-    // Collect validated ConfigSectionSchemas from core and registered modules to wire ConfigService first.
-    let mut schemas = gelyan_core::core_config_sections();
-    schemas.extend(bank_transfer_base.config_sections());
-    schemas.extend(stripe_base.config_sections());
-    schemas.extend(shipping_standard_base.config_sections());
-    schemas.extend(meilisearch.config_sections());
+    let startup_registry = first_party_builder(
+        Arc::new(bank_transfer_base.clone()),
+        Arc::new(stripe_base.clone()),
+        Arc::new(shipping_standard_base.clone()),
+        meilisearch.clone(),
+    )
+    .build()?;
+    let mut schemas = gelyan_core::core_config_sections_with_metadata();
+    schemas.extend_from_slice(startup_registry.config_sections_with_metadata());
     let config_service = Arc::new(
-        ConfigService::new(pool.clone(), master_key, schemas)?.with_validators(vec![
-            Arc::new(bank_transfer_base.clone()),
-            Arc::new(stripe_base.clone()),
-            Arc::new(shipping_standard_base.clone()),
-        ]),
+        ConfigService::new_with_metadata(pool.clone(), master_key, schemas)?
+            .with_validators(startup_registry.modules().to_vec()),
     );
 
     // Wire providers to the live multi-scope ConfigService.
@@ -325,42 +364,15 @@ async fn serve() -> Result<(), GelyanError> {
     let media_storage = Arc::new(LocalMediaStorage::new(media_dir.clone()));
 
     let registry = Arc::new(
-        GelyanBuilder::new()
-            .register_module(bank_transfer.clone())
-            .register_payment_provider(bank_transfer)
-            .register_module(stripe.clone())
-            .register_payment_provider(stripe.clone())
-            .register_module(shipping_standard.clone())
-            .register_shipping_carrier(shipping_standard)
-            .register_module(meilisearch.clone())
-            .with_search_engine(meilisearch)
-            .with_media_storage(media_storage)
-            .build()?,
+        first_party_builder(
+            bank_transfer,
+            stripe.clone(),
+            shipping_standard,
+            meilisearch,
+        )
+        .with_media_storage(media_storage)
+        .build()?,
     );
-
-    let state = AppState::new(
-        pool.clone(),
-        registry.clone(),
-        config_service,
-        AppStateConfig {
-            demo_mode,
-            terms_version: resolve_terms_version(demo_mode, |k| std::env::var(k).ok()),
-            trusted_proxies,
-            cookie_secure,
-            ..AppStateConfig::default()
-        },
-    );
-
-    let stripe_webhook_ext = StripeWebhookExtension::new(stripe.clone());
-    let extensions: [&dyn ApiModuleExtension; 1] = [&stripe_webhook_ext];
-    let admin_static_dir = resolve_admin_static_dir(|k| std::env::var(k).ok());
-    let app = gelyan_api::build_app_router(state, &extensions, admin_static_dir.clone());
-
-    let listener = TcpListener::bind(bind_addr)
-        .await
-        .map_err(|err| GelyanError::Internal {
-            message: format!("failed to bind {bind_addr}: {err}"),
-        })?;
 
     let worker_enabled = parse_bool_env(std::env::var("GELYAN_WORKER_ENABLED").ok(), true);
     let poll_ms = std::env::var("GELYAN_WORKER_POLL_MS")
@@ -373,6 +385,33 @@ async fn serve() -> Result<(), GelyanError> {
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(60)
         .max(5);
+
+    let worker_heartbeat =
+        WorkerHeartbeat::configured(worker_enabled, Duration::from_millis(poll_ms));
+    let state = AppState::new(
+        pool.clone(),
+        registry.clone(),
+        config_service,
+        AppStateConfig {
+            demo_mode,
+            terms_version: resolve_terms_version(demo_mode, |k| std::env::var(k).ok()),
+            trusted_proxies,
+            cookie_secure,
+            ..AppStateConfig::default()
+        },
+    )
+    .with_worker_heartbeat(worker_heartbeat.clone());
+
+    let stripe_webhook_ext = StripeWebhookExtension::new(stripe.clone());
+    let extensions: [&dyn ApiModuleExtension; 1] = [&stripe_webhook_ext];
+    let admin_static_dir = resolve_admin_static_dir(|k| std::env::var(k).ok());
+    let app = gelyan_api::build_app_router(state, &extensions, admin_static_dir.clone());
+
+    let listener = TcpListener::bind(bind_addr)
+        .await
+        .map_err(|err| GelyanError::Internal {
+            message: format!("failed to bind {bind_addr}: {err}"),
+        })?;
 
     tracing::info!(
         bind_addr = %bind_addr,
@@ -412,6 +451,7 @@ async fn serve() -> Result<(), GelyanError> {
             ..WorkerConfig::default()
         };
         let worker = AsyncWorker::new(pool.clone(), worker_cfg, &registry)
+            .with_heartbeat(worker_heartbeat)
             .with_handler(
                 JOB_TYPE_STRIPE_EXECUTE_REFUND,
                 Arc::new(StripeExecuteRefundHandler::new(
@@ -509,6 +549,35 @@ mod tests {
         assert_eq!(provider.config().bic, "KPNGFR00XXX");
     }
 
+    #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+    async fn demo_startup_checks_persisted_ibans_at_every_scope(pool: sqlx::PgPool) {
+        validate_demo_bank_transfer_settings(&pool).await.unwrap();
+        let demo_iban = BankTransferConfig::demo_defaults().iban;
+        sqlx::query(
+            "INSERT INTO config_values (scope_type, module_id, path, value_json) \
+             VALUES ('global', $1, 'iban', to_jsonb($2::text))",
+        )
+        .bind(BANK_TRANSFER_CODE)
+        .bind(demo_iban)
+        .execute(&pool)
+        .await
+        .unwrap();
+        validate_demo_bank_transfer_settings(&pool).await.unwrap();
+
+        sqlx::query(
+            "INSERT INTO config_values (scope_type, scope_id, module_id, path, value_json) \
+             VALUES ('store', uuidv7(), $1, 'iban', to_jsonb('non-demo fixture'::text))",
+        )
+        .bind(BANK_TRANSFER_CODE)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(matches!(
+            validate_demo_bank_transfer_settings(&pool).await,
+            Err(GelyanError::Validation { code, .. }) if code == "bank_transfer_non_demo_iban"
+        ));
+    }
+
     #[test]
     fn non_demo_server_requires_valid_master_key() {
         let err = load_master_key(false, |_| None).unwrap_err();
@@ -558,5 +627,46 @@ mod tests {
 
         let explicit_true = |k: &str| (k == "GELYAN_COOKIE_SECURE").then(|| "true".to_owned());
         assert!(resolve_cookie_secure(true, explicit_true));
+    }
+
+    #[test]
+    fn every_first_party_config_section_ships_fr_fr_labels_and_category() {
+        let registry = first_party_builder(
+            Arc::new(BankTransferProvider::demo()),
+            Arc::new(StripePaymentProvider::new(StripeConfig::disabled(true)).expect("stripe")),
+            Arc::new(StandardShippingCarrier::with_defaults()),
+            Arc::new(MeilisearchEngine::new(MeilisearchConfig {
+                base_url: "http://127.0.0.1:7700".to_owned(),
+                api_key: None,
+            })),
+        )
+        .build()
+        .expect("first-party registry");
+        let mut schemas = gelyan_core::core_config_sections_with_metadata();
+        schemas.extend_from_slice(registry.config_sections_with_metadata());
+
+        assert!(
+            schemas.len() >= 6,
+            "expected at least 6 first-party sections, got {}",
+            schemas.len()
+        );
+        for section in &schemas {
+            section.validate().unwrap_or_else(|e| {
+                panic!(
+                    "invalid section {}.{}: {e}",
+                    section.module_id, section.section_id
+                )
+            });
+            section
+                .assert_has_locale("fr-FR")
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_ne!(
+                section.category,
+                gelyan_types::ConfigSectionCategory::Extensions,
+                "first-party section '{}.{}' must declare an explicit non-extensions category",
+                section.module_id,
+                section.section_id
+            );
+        }
     }
 }

@@ -6,12 +6,16 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { ConfigFieldSchema } from './configFieldSchema';
+import type { ConfigSectionCategory } from './configSectionCategory';
+import type { ConfigSectionSchemaI18n } from './configSectionSchemaI18n';
 import type { ScopeLevel } from './scopeLevel';
 
 /**
  * Declarative configuration section exposed by a Rust module via `gelyan-ext`.
  */
 export interface ConfigSectionSchema {
+  /** Target Admin settings page category (`store | payments | shipping | tax | search | extensions`). */
+  category?: ConfigSectionCategory;
   /**
      * Optional section description.
      * @nullable
@@ -19,10 +23,14 @@ export interface ConfigSectionSchema {
   description?: string | null;
   /** Ordered list of declarative configuration fields. */
   fields: ConfigFieldSchema[];
+  /** Optional localized title and description keyed by BCP 47 locale (e.g. `"fr-FR"`). */
+  i18n?: ConfigSectionSchemaI18n;
   /** Human-readable section title. */
   label: string;
   /** Stable module identifier (e.g. `bank_transfer`, `stripe`, `shipping_standard`). */
   module_id: string;
+  /** Display ordering priority within `category` (lower numbers appear first). */
+  order?: number;
   /** Minimum/target scope level at which the section can be configured. */
   scope_level: ScopeLevel;
   /** Section identifier within the module. */

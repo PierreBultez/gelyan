@@ -4,18 +4,23 @@
 //! (never JSON floats), and all timestamps are RFC 3339 UTC strings.
 
 use gelyan_core::{
-    AdminOrderDetail, AdminOrderItemView, AdminOrderPaymentView, AdminOrderStatusHistoryView,
-    AdminOrderSummary, AdminPaymentRefundView, AdminScopeChannel, AdminScopeStore, AdminUserView,
-    CartItemView, CartView, CartWithToken, ConfigValueSource, ConfigValueUpdate,
-    LegalEntityTaxRegimeView, OssAlertLevel, OssLegalEntityStatusView, PaymentAttemptOutput,
-    PlaceOrderOutput, ResolvedConfigEntry, ResolvedStorefrontRoute, ShippingRateOptionView,
-    StorefrontBootstrap, StorefrontCountry, StorefrontProductDetail, StorefrontProductSummary,
-    TaxBreakdownEntry, TaxRuleView,
+    AdminDashboardActivity7d, AdminDashboardIncompleteProduct, AdminDashboardLowStockItem,
+    AdminDashboardSearchService, AdminDashboardServices, AdminDashboardTodoItem,
+    AdminDashboardView, AdminDashboardWorkerService, AdminOrderDetail, AdminOrderItemView,
+    AdminOrderPaymentView, AdminOrderSort, AdminOrderStatusHistoryView, AdminOrderSummary,
+    AdminOrderView, AdminOrderViewCounts, AdminPaymentRefundView, AdminScopeChannel,
+    AdminScopeStore, AdminUserView, CartItemView, CartView, CartWithToken, ConfigValueSource,
+    ConfigValueUpdate, LegalEntityTaxRegimeView, OssAlertLevel, OssLegalEntityStatusView,
+    PaymentAttemptOutput, PlaceOrderOutput, ResolvedConfigEntry, ResolvedStorefrontRoute,
+    ScheduledTaxRateChangeView, SearchServiceStatus, ShippingRateOptionView, StorefrontBootstrap,
+    StorefrontCountry, StorefrontProductDetail, StorefrontProductSummary, StripeServiceMode,
+    TaxBreakdownEntry, TaxRuleView, WorkerServiceStatus,
 };
 use gelyan_ext::BankTransferInstructions;
 use gelyan_types::{
-    Address, ConfigFieldType, ConfigSectionSchema, CurrencyCode, FulfillmentStatus, Money,
-    OrderPaymentStatus, OrderStatus, PaymentStatus, ScopeLevel, VatCategoryCode,
+    Address, ConfigFieldType, ConfigSectionSchemaWithMetadata, CurrencyCode, FulfillmentStatus,
+    Money, OrderNextAction, OrderPaymentStatus, OrderStatus, PaymentStatus, ScopeLevel,
+    VatCategoryCode,
 };
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -24,8 +29,8 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::catalog_dto::{
-    OmnibusReferenceDto, ProductMediaDto, StorefrontBreadcrumbDto, StorefrontCategoryDetailDto,
-    UnitPriceDisplayDto,
+    OmnibusReferenceDto, ProductCompletenessIssueDto, ProductMediaDto, StorefrontBreadcrumbDto,
+    StorefrontCategoryDetailDto, UnitPriceDisplayDto,
 };
 
 pub(crate) fn format_rfc3339(ts: OffsetDateTime) -> String {
@@ -824,18 +829,103 @@ impl From<PaymentAttemptOutput> for PaymentAttemptResponseDto {
 // Admin DTOs
 // ============================================================================
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AdminOrderViewDto {
+    All,
+    NeedsAction,
+    AwaitingPayment,
+    ToShip,
+    OnHold,
+    Canceled,
+}
+
+impl From<AdminOrderViewDto> for AdminOrderView {
+    fn from(v: AdminOrderViewDto) -> Self {
+        match v {
+            AdminOrderViewDto::All => Self::All,
+            AdminOrderViewDto::NeedsAction => Self::NeedsAction,
+            AdminOrderViewDto::AwaitingPayment => Self::AwaitingPayment,
+            AdminOrderViewDto::ToShip => Self::ToShip,
+            AdminOrderViewDto::OnHold => Self::OnHold,
+            AdminOrderViewDto::Canceled => Self::Canceled,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AdminOrderSortDto {
+    Newest,
+    Oldest,
+    TotalDesc,
+    TotalAsc,
+}
+
+impl From<AdminOrderSortDto> for AdminOrderSort {
+    fn from(v: AdminOrderSortDto) -> Self {
+        match v {
+            AdminOrderSortDto::Newest => Self::Newest,
+            AdminOrderSortDto::Oldest => Self::Oldest,
+            AdminOrderSortDto::TotalDesc => Self::TotalDesc,
+            AdminOrderSortDto::TotalAsc => Self::TotalAsc,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminOrderViewCountsDto {
+    #[schema(example = 42)]
+    pub all: i64,
+    #[schema(example = 4)]
+    pub needs_action: i64,
+    #[schema(example = 3)]
+    pub awaiting_payment: i64,
+    #[schema(example = 1)]
+    pub to_ship: i64,
+    #[schema(example = 1)]
+    pub on_hold: i64,
+    #[schema(example = 2)]
+    pub canceled: i64,
+}
+
+impl From<AdminOrderViewCounts> for AdminOrderViewCountsDto {
+    fn from(v: AdminOrderViewCounts) -> Self {
+        Self {
+            all: v.all,
+            needs_action: v.needs_action,
+            awaiting_payment: v.awaiting_payment,
+            to_ship: v.to_ship,
+            on_hold: v.on_hold,
+            canceled: v.canceled,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AdminOrderSummaryDto {
     pub id: Uuid,
+    #[schema(example = "ORD-2026-000124")]
     pub order_number: String,
+    #[schema(example = "camille.laurent@exemple.fr")]
     pub customer_email: String,
+    #[schema(example = "Camille")]
     pub customer_first_name: String,
+    #[schema(example = "Laurent")]
     pub customer_last_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "Atelier Nord SAS")]
     pub buyer_company_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "892345678")]
+    pub buyer_siren: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "Virement bancaire")]
+    pub payment_method_title: Option<String>,
     pub order_status: OrderStatus,
     pub payment_status: PaymentStatus,
     pub fulfillment_status: FulfillmentStatus,
+    pub next_action: OrderNextAction,
     pub grand_total: Money,
     #[schema(example = "79,90\u{202F}€")]
     pub grand_total_display: String,
@@ -860,9 +950,12 @@ impl From<AdminOrderSummary> for AdminOrderSummaryDto {
             customer_first_name: v.customer_first_name,
             customer_last_name: v.customer_last_name,
             buyer_company_name: v.buyer_company_name,
+            buyer_siren: v.buyer_siren,
+            payment_method_title: v.payment_method_title,
             order_status: v.order_status,
             payment_status: v.payment_status,
             fulfillment_status: v.fulfillment_status,
+            next_action: v.next_action,
             grand_total: v.grand_total,
             grand_total_display: v.grand_total_display,
             total_paid: v.total_paid,
@@ -898,6 +991,8 @@ pub struct AdminOrderItemDto {
     #[schema(example = "79,90\u{202F}€")]
     pub unit_price_incl_tax_display: String,
     pub tax_rate_percent: String,
+    #[schema(example = "5,5\u{202F}%")]
+    pub rate_display: String,
     pub row_discount_amount: Money,
     pub row_tax_amount: Money,
     pub row_total_excl_tax: Money,
@@ -923,6 +1018,7 @@ impl From<AdminOrderItemView> for AdminOrderItemDto {
             unit_price_incl_tax: v.unit_price_incl_tax,
             unit_price_incl_tax_display: v.unit_price_incl_tax_display,
             tax_rate_percent: v.tax_rate_percent,
+            rate_display: v.rate_display,
             row_discount_amount: v.row_discount_amount,
             row_tax_amount: v.row_tax_amount,
             row_total_excl_tax: v.row_total_excl_tax,
@@ -980,6 +1076,9 @@ pub struct AdminOrderStatusHistoryDto {
     pub comment: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_by_admin_id: Option<Uuid>,
+    /// Human-readable actor name (`"Camille Dupont"`, `"Boutique"`, or `"Système"`).
+    #[schema(example = "Système")]
+    pub actor_display: String,
     #[schema(format = DateTime)]
     pub created_at: String,
 }
@@ -993,6 +1092,7 @@ impl From<AdminOrderStatusHistoryView> for AdminOrderStatusHistoryDto {
             fulfillment_status: v.fulfillment_status,
             comment: v.comment,
             created_by_admin_id: v.created_by_admin_id,
+            actor_display: v.actor_display,
             created_at: format_rfc3339(v.created_at),
         }
     }
@@ -1043,7 +1143,10 @@ impl From<AdminPaymentRefundView> for AdminPaymentRefundDto {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AdminOrderDetailDto {
     pub id: Uuid,
+    #[schema(example = "ORD-2026-000124")]
     pub order_number: String,
+    #[schema(example = "Boutique France")]
+    pub store_name: String,
     pub is_guest_order: bool,
     pub customer_email: String,
     pub customer_first_name: String,
@@ -1057,6 +1160,7 @@ pub struct AdminOrderDetailDto {
     pub order_status: OrderStatus,
     pub payment_status: PaymentStatus,
     pub fulfillment_status: FulfillmentStatus,
+    pub next_action: OrderNextAction,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(format = DateTime)]
     pub expires_at: Option<String>,
@@ -1104,6 +1208,8 @@ pub struct AdminOrderDetailDto {
     pub total_paid: Money,
     #[schema(example = "79,90\u{202F}€")]
     pub total_paid_display: String,
+    #[schema(example = "79,90\u{202F}€")]
+    pub amount_due_display: String,
     pub total_refunded: Money,
     #[schema(example = "79,90\u{202F}€")]
     pub total_refunded_display: String,
@@ -1126,6 +1232,7 @@ impl From<AdminOrderDetail> for AdminOrderDetailDto {
         Self {
             id: v.id,
             order_number: v.order_number,
+            store_name: v.store_name,
             is_guest_order: v.is_guest_order,
             customer_email: v.customer_email,
             customer_first_name: v.customer_first_name,
@@ -1136,6 +1243,7 @@ impl From<AdminOrderDetail> for AdminOrderDetailDto {
             order_status: v.order_status,
             payment_status: v.payment_status,
             fulfillment_status: v.fulfillment_status,
+            next_action: v.next_action,
             expires_at: v.expires_at.map(format_rfc3339),
             terms_accepted_at: format_rfc3339(v.terms_accepted_at),
             terms_version: v.terms_version,
@@ -1168,6 +1276,7 @@ impl From<AdminOrderDetail> for AdminOrderDetailDto {
             grand_total_display: v.grand_total_display,
             total_paid: v.total_paid,
             total_paid_display: v.total_paid_display,
+            amount_due_display: v.amount_due_display,
             total_refunded: v.total_refunded,
             total_refunded_display: v.total_refunded_display,
             has_payment_anomaly: v.has_payment_anomaly,
@@ -1294,9 +1403,16 @@ pub struct AdminAuthResponseDto {
 pub struct AdminScopeStoreDto {
     pub id: Uuid,
     pub channel_id: Uuid,
+    #[schema(example = "fr")]
     pub code: String,
+    #[schema(example = "Boutique France")]
     pub name: String,
+    #[schema(example = "fr-FR")]
     pub locale: String,
+    #[schema(example = "https://boutique.exemple.fr")]
+    pub base_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root_category_id: Option<Uuid>,
     pub is_default: bool,
     pub is_active: bool,
 }
@@ -1309,6 +1425,8 @@ impl From<AdminScopeStore> for AdminScopeStoreDto {
             code: v.code,
             name: v.name,
             locale: v.locale,
+            base_url: v.base_url,
+            root_category_id: v.root_category_id,
             is_default: v.is_default,
             is_active: v.is_active,
         }
@@ -1347,7 +1465,7 @@ pub struct AdminScopesResponseDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AdminConfigSchemaResponseDto {
-    pub sections: Vec<ConfigSectionSchema>,
+    pub sections: Vec<ConfigSectionSchemaWithMetadata>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -1464,6 +1582,12 @@ pub struct AdminTaxRuleDto {
     /// VAT rate percentage serialized strictly as 4-decimal string (e.g. `"20.0000"`).
     #[schema(example = "20.0000")]
     pub rate: String,
+    /// Server-formatted `fr-FR` VAT rate display string (e.g. `"20\u{202F}%"`, `"5,5\u{202F}%"`).
+    #[schema(example = "5,5\u{202F}%")]
+    pub rate_display: String,
+    /// Number of non-archived products currently assigned to this rule's product tax class.
+    #[schema(example = 14)]
+    pub product_count: i64,
     pub name: String,
     pub priority: i32,
     #[schema(format = DateTime)]
@@ -1489,6 +1613,8 @@ impl From<TaxRuleView> for AdminTaxRuleDto {
             region_code: v.region_code,
             postcode_pattern: v.postcode_pattern,
             rate: v.rate,
+            rate_display: v.rate_display,
+            product_count: v.product_count,
             name: v.name,
             priority: v.priority,
             valid_from: format_rfc3339(v.valid_from),
@@ -1651,6 +1777,310 @@ impl From<LegalEntityTaxRegimeView> for AdminLegalEntityTaxRegimeDto {
             is_vat_exempt: v.is_vat_exempt,
             vat_exemption_mention: v.vat_exemption_mention,
             updated_at: format_rfc3339(v.updated_at),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ScheduleTaxRateChangeRequestDto {
+    /// New VAT rate percentage as a decimal string (e.g. `"7.0000"` or `"7"`).
+    #[schema(example = "7.0000")]
+    pub new_rate: String,
+    /// Local calendar date (`YYYY-MM-DD`) in `Europe/Paris` when the new rate takes effect at `00:00:00`.
+    #[schema(format = Date, example = "2028-01-01")]
+    pub effective_from: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ScheduledTaxRateChangeResponseDto {
+    pub closed_rule: AdminTaxRuleDto,
+    pub scheduled_rule: AdminTaxRuleDto,
+}
+
+impl From<ScheduledTaxRateChangeView> for ScheduledTaxRateChangeResponseDto {
+    fn from(v: ScheduledTaxRateChangeView) -> Self {
+        Self {
+            closed_rule: v.closed_rule.into(),
+            scheduled_rule: v.scheduled_rule.into(),
+        }
+    }
+}
+
+// ============================================================================
+// Sprint 5 Admin Dashboard DTOs (`GET /api/admin/v1/dashboard`)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminDashboardTodoItemDto {
+    pub next_action: OrderNextAction,
+    pub order_id: Uuid,
+    #[schema(example = "ORD-2026-000124")]
+    pub order_number: String,
+    #[schema(example = "Atelier Nord SAS (Camille Laurent)")]
+    pub customer_display: String,
+    #[schema(example = "189,00\u{202F}€")]
+    pub amount_display: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    pub deadline_at: Option<String>,
+    #[schema(example = "Virement bancaire attendu · 189,00\u{202F}€")]
+    pub detail: String,
+}
+
+impl From<AdminDashboardTodoItem> for AdminDashboardTodoItemDto {
+    fn from(v: AdminDashboardTodoItem) -> Self {
+        Self {
+            next_action: v.next_action,
+            order_id: v.order_id,
+            order_number: v.order_number,
+            customer_display: v.customer_display,
+            amount_display: v.amount_display,
+            deadline_at: v.deadline_at.map(format_rfc3339),
+            detail: v.detail,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminDashboardCurrencyActivityDto {
+    pub currency_code: CurrencyCode,
+    #[schema(example = "1\u{202F}420,50\u{202F}€")]
+    pub revenue_display: String,
+    #[schema(example = "101,46\u{202F}€")]
+    pub average_basket_display: String,
+    pub orders_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminDashboardActivity7dDto {
+    /// Orders settled within the last 168 hours, net of recorded refunds.
+    pub by_currency: Vec<AdminDashboardCurrencyActivityDto>,
+    #[schema(example = 14)]
+    pub orders_count: i64,
+    #[schema(example = "2.1")]
+    pub items_per_order: String,
+    #[schema(example = "2,1")]
+    pub items_per_order_display: String,
+    /// Currently outstanding, including orders created before the window.
+    #[schema(example = 2)]
+    pub pending_bank_transfers: i64,
+    #[schema(example = 1)]
+    pub open_stripe_sessions: i64,
+}
+
+impl From<AdminDashboardActivity7d> for AdminDashboardActivity7dDto {
+    fn from(v: AdminDashboardActivity7d) -> Self {
+        Self {
+            by_currency: v
+                .by_currency
+                .into_iter()
+                .map(|row| AdminDashboardCurrencyActivityDto {
+                    currency_code: row.currency_code,
+                    revenue_display: row.revenue_display,
+                    average_basket_display: row.average_basket_display,
+                    orders_count: row.orders_count,
+                })
+                .collect(),
+            orders_count: v.orders_count,
+            items_per_order: v.items_per_order,
+            items_per_order_display: v.items_per_order_display,
+            pending_bank_transfers: v.pending_bank_transfers,
+            open_stripe_sessions: v.open_stripe_sessions,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminDashboardLowStockItemDto {
+    pub product_id: Uuid,
+    #[schema(example = "HOODIE-ESS-NOIR")]
+    pub sku: String,
+    #[schema(example = "Hoodie Essentiel Kopang — Noir")]
+    pub name: String,
+    #[schema(example = "3")]
+    pub available_qty: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "5")]
+    pub low_stock_threshold: Option<String>,
+}
+
+impl From<AdminDashboardLowStockItem> for AdminDashboardLowStockItemDto {
+    fn from(v: AdminDashboardLowStockItem) -> Self {
+        Self {
+            product_id: v.product_id,
+            sku: v.sku,
+            name: v.name,
+            available_qty: v.available_qty,
+            low_stock_threshold: v.low_stock_threshold,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminDashboardIncompleteProductDto {
+    pub product_id: Uuid,
+    #[schema(example = "CAP-GRANITE")]
+    pub sku: String,
+    #[schema(example = "Casquette Granite")]
+    pub name: String,
+    pub completeness_issues: Vec<ProductCompletenessIssueDto>,
+}
+
+impl From<AdminDashboardIncompleteProduct> for AdminDashboardIncompleteProductDto {
+    fn from(v: AdminDashboardIncompleteProduct) -> Self {
+        Self {
+            product_id: v.product_id,
+            sku: v.sku,
+            name: v.name,
+            completeness_issues: v.completeness_issues.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchServiceStatusDto {
+    Ok,
+    Lagging,
+    Down,
+}
+
+impl From<SearchServiceStatus> for SearchServiceStatusDto {
+    fn from(v: SearchServiceStatus) -> Self {
+        match v {
+            SearchServiceStatus::Ok => Self::Ok,
+            SearchServiceStatus::Lagging => Self::Lagging,
+            SearchServiceStatus::Down => Self::Down,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminDashboardSearchServiceDto {
+    pub status: SearchServiceStatusDto,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    pub last_synced_at: Option<String>,
+    #[schema(example = 0)]
+    pub pending_jobs: i64,
+}
+
+impl From<AdminDashboardSearchService> for AdminDashboardSearchServiceDto {
+    fn from(v: AdminDashboardSearchService) -> Self {
+        Self {
+            status: v.status.into(),
+            last_synced_at: v.last_synced_at.map(format_rfc3339),
+            pending_jobs: v.pending_jobs,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerServiceStatusDto {
+    Ok,
+    Stalled,
+    Starting,
+    Disabled,
+}
+
+impl From<WorkerServiceStatus> for WorkerServiceStatusDto {
+    fn from(v: WorkerServiceStatus) -> Self {
+        match v {
+            WorkerServiceStatus::Ok => Self::Ok,
+            WorkerServiceStatus::Stalled => Self::Stalled,
+            WorkerServiceStatus::Starting => Self::Starting,
+            WorkerServiceStatus::Disabled => Self::Disabled,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminDashboardWorkerServiceDto {
+    pub status: WorkerServiceStatusDto,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    pub last_heartbeat_at: Option<String>,
+}
+
+impl From<AdminDashboardWorkerService> for AdminDashboardWorkerServiceDto {
+    fn from(v: AdminDashboardWorkerService) -> Self {
+        Self {
+            status: v.status.into(),
+            last_heartbeat_at: v.last_heartbeat_at.map(format_rfc3339),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StripeServiceModeDto {
+    Disabled,
+    Test,
+    Live,
+    Mixed,
+    Unavailable,
+}
+
+impl From<StripeServiceMode> for StripeServiceModeDto {
+    fn from(v: StripeServiceMode) -> Self {
+        match v {
+            StripeServiceMode::Disabled => Self::Disabled,
+            StripeServiceMode::Test => Self::Test,
+            StripeServiceMode::Live => Self::Live,
+            StripeServiceMode::Mixed => Self::Mixed,
+            StripeServiceMode::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminDashboardServicesDto {
+    pub search: AdminDashboardSearchServiceDto,
+    pub worker: AdminDashboardWorkerServiceDto,
+    pub stripe_mode: StripeServiceModeDto,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    pub last_webhook_at: Option<String>,
+}
+
+impl From<AdminDashboardServices> for AdminDashboardServicesDto {
+    fn from(v: AdminDashboardServices) -> Self {
+        Self {
+            search: v.search.into(),
+            worker: v.worker.into(),
+            stripe_mode: v.stripe_mode.into(),
+            last_webhook_at: v.last_webhook_at.map(format_rfc3339),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminDashboardDto {
+    pub demo_mode: bool,
+    pub todo: Vec<AdminDashboardTodoItemDto>,
+    #[schema(example = 4)]
+    pub todo_total: i64,
+    pub activity_7d: AdminDashboardActivity7dDto,
+    pub recent_orders: Vec<AdminOrderSummaryDto>,
+    pub oss: Vec<AdminOssLegalEntityStatusDto>,
+    pub low_stock: Vec<AdminDashboardLowStockItemDto>,
+    pub incomplete_products: Vec<AdminDashboardIncompleteProductDto>,
+    pub services: AdminDashboardServicesDto,
+}
+
+impl From<AdminDashboardView> for AdminDashboardDto {
+    fn from(v: AdminDashboardView) -> Self {
+        Self {
+            demo_mode: v.demo_mode,
+            todo: v.todo.into_iter().map(Into::into).collect(),
+            todo_total: v.todo_total,
+            activity_7d: v.activity_7d.into(),
+            recent_orders: v.recent_orders.into_iter().map(Into::into).collect(),
+            oss: v.oss.into_iter().map(Into::into).collect(),
+            low_stock: v.low_stock.into_iter().map(Into::into).collect(),
+            incomplete_products: v.incomplete_products.into_iter().map(Into::into).collect(),
+            services: v.services.into(),
         }
     }
 }

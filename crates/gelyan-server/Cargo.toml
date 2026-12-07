@@ -21,6 +21,7 @@ gelyan-search-meilisearch.workspace = true
 gelyan-shipping-standard.workspace = true
 gelyan-types.workspace = true
 dotenvy.workspace = true
+sqlx.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

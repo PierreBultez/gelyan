@@ -1,0 +1,208 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            tr.id,\n            tr.product_tax_class_id,\n            ptc.code AS product_tax_class_code,\n            ptc.name AS product_tax_class_name,\n            tr.customer_tax_class_id,\n            ctc.code AS customer_tax_class_code,\n            ctc.name AS customer_tax_class_name,\n            tr.country_code,\n            tr.region_code,\n            tr.postcode_pattern,\n            tr.rate,\n            tr.name,\n            tr.priority,\n            lower(tr.valid_period) AS \"valid_from!\",\n            CASE WHEN upper_inf(tr.valid_period) THEN NULL ELSE upper(tr.valid_period) END AS \"valid_to?\",\n            (\n                SELECT COUNT(*)::bigint\n                FROM products p\n                WHERE p.tax_class_id = tr.product_tax_class_id\n                  AND p.status <> 'archived'\n            ) AS \"product_count!\",\n            tr.created_at\n        FROM tax_rules tr\n        JOIN tax_classes ptc ON ptc.id = tr.product_tax_class_id\n        JOIN tax_classes ctc ON ctc.id = tr.customer_tax_class_id\n        WHERE ($1::text IS NULL OR tr.country_code = $1)\n          AND ($2::uuid IS NULL OR tr.product_tax_class_id = $2)\n          AND ($3::uuid IS NULL OR tr.customer_tax_class_id = $3)\n          AND (NOT $4::boolean OR tr.valid_period @> now())\n        ORDER BY tr.country_code ASC, tr.priority DESC, ptc.code ASC, ctc.code ASC, lower(tr.valid_period) DESC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "tax_rules",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "product_tax_class_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "tax_rules",
+            "name": "product_tax_class_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "product_tax_class_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tax_classes",
+            "name": "code"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "product_tax_class_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tax_classes",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "customer_tax_class_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "tax_rules",
+            "name": "customer_tax_class_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "customer_tax_class_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tax_classes",
+            "name": "code"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "customer_tax_class_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tax_classes",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "country_code",
+        "type_info": "Bpchar",
+        "origin": {
+          "Table": {
+            "table": "tax_rules",
+            "name": "country_code"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "region_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tax_rules",
+            "name": "region_code"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "postcode_pattern",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tax_rules",
+            "name": "postcode_pattern"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "rate",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "tax_rules",
+            "name": "rate"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tax_rules",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "priority",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "tax_rules",
+            "name": "priority"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "valid_from!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 14,
+        "name": "valid_to?",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 15,
+        "name": "product_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 16,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "tax_rules",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      false
+    ]
+  },
+  "hash": "a10ca793e94600657e9e350e75eaff59a6e66d7093520d3f38c5a57b931743f2"
+}

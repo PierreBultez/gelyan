@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration as StdDuration;
 
 use async_trait::async_trait;
@@ -218,6 +219,7 @@ pub async fn complete_job(pool: &PgPool, job: &ClaimedAsyncJob) -> Result<bool, 
         UPDATE async_jobs
         SET status = 'completed',
             locked_at = NULL,
+            completed_at = clock_timestamp(),
             last_error = NULL
         WHERE id = $1
           AND status = 'processing'
@@ -466,12 +468,89 @@ pub async fn purge_housekeeping(
     })
 }
 
+/// Last successful worker poll and active lease for the Admin dashboard.
+#[derive(Debug, Clone)]
+pub struct WorkerHeartbeat {
+    enabled: bool,
+    started_at: OffsetDateTime,
+    stale_after_secs: i64,
+    last_unix_secs: Arc<AtomicI64>,
+    active_until: Arc<AtomicI64>,
+}
+
+impl Default for WorkerHeartbeat {
+    fn default() -> Self {
+        Self::configured(true, StdDuration::from_secs(1))
+    }
+}
+
+impl WorkerHeartbeat {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn configured(enabled: bool, poll_interval: StdDuration) -> Self {
+        let doubled_interval = i64::try_from(poll_interval.as_secs())
+            .unwrap_or(i64::MAX)
+            .saturating_mul(2);
+        Self {
+            enabled,
+            started_at: OffsetDateTime::now_utc(),
+            stale_after_secs: doubled_interval.max(crate::dashboard::WORKER_STALLED_AFTER_SECS),
+            last_unix_secs: Arc::default(),
+            active_until: Arc::default(),
+        }
+    }
+
+    pub const fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn starting_at(&self, now: OffsetDateTime) -> bool {
+        self.last_at().is_none() && (now - self.started_at).whole_seconds() <= self.stale_after_secs
+    }
+
+    pub fn healthy_at(&self, now: OffsetDateTime) -> bool {
+        self.active_until.load(Ordering::Relaxed) > now.unix_timestamp()
+            || self
+                .last_at()
+                .is_some_and(|last| (now - last).whole_seconds() <= self.stale_after_secs)
+    }
+
+    pub fn beat(&self) {
+        self.beat_at(OffsetDateTime::now_utc());
+    }
+
+    pub fn beat_at(&self, at: OffsetDateTime) {
+        self.last_unix_secs
+            .store(at.unix_timestamp(), Ordering::Relaxed);
+    }
+
+    pub fn last_at(&self) -> Option<OffsetDateTime> {
+        let ts = self.last_unix_secs.load(Ordering::Relaxed);
+        (ts > 0)
+            .then(|| OffsetDateTime::from_unix_timestamp(ts).ok())
+            .flatten()
+    }
+
+    fn set_active_lease(&self, job: &ClaimedAsyncJob, visibility_timeout: StdDuration) {
+        let seconds = i64::try_from(visibility_timeout.as_secs()).unwrap_or(i64::MAX);
+        self.active_until.store(
+            job.locked_at.unix_timestamp().saturating_add(seconds),
+            Ordering::Relaxed,
+        );
+    }
+}
+
 /// PostgreSQL `SKIP LOCKED` async job worker with graceful shutdown and periodic unpaid-order expiry.
 pub struct AsyncWorker {
     pool: PgPool,
     config: WorkerConfig,
     handlers: HashMap<String, Arc<dyn AsyncJobHandler>>,
     order_subscribers: Vec<Arc<dyn OrderEventSubscriber>>,
+    heartbeat: Option<WorkerHeartbeat>,
 }
 
 impl AsyncWorker {
@@ -498,7 +577,15 @@ impl AsyncWorker {
             config,
             handlers,
             order_subscribers: registry.order_event_subscribers().to_vec(),
+            heartbeat: None,
         }
+    }
+
+    /// Attach a shared [`WorkerHeartbeat`] updated on each poll / maintenance tick.
+    #[must_use]
+    pub fn with_heartbeat(mut self, heartbeat: WorkerHeartbeat) -> Self {
+        self.heartbeat = Some(heartbeat);
+        self
     }
 
     /// Register a custom [`AsyncJobHandler`] for a specific `job_type`.
@@ -524,6 +611,9 @@ impl AsyncWorker {
             return Ok(WorkerStepOutcome::Idle);
         };
 
+        if let Some(hb) = &self.heartbeat {
+            hb.set_active_lease(&job, self.config.visibility_timeout);
+        }
         let result = self.dispatch(&job).await;
         match result {
             Ok(()) => {
@@ -627,7 +717,15 @@ impl AsyncWorker {
                 break;
             }
 
-            match self.process_one().await {
+            let outcome = self.process_one().await;
+            if let Some(hb) = &self.heartbeat {
+                if outcome.is_ok() {
+                    hb.beat();
+                }
+                hb.active_until.store(0, Ordering::Relaxed);
+            }
+
+            match outcome {
                 Ok(WorkerStepOutcome::Idle) => {
                     tokio::select! {
                         _ = shutdown_rx.wait_for(|v| *v) => break,

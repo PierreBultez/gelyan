@@ -5,6 +5,7 @@
  * Gelyan open-source e-commerce engine REST API (Storefront, Search, Admin Auth, Multi-Scope Config, Hybrid Catalog, Categories, Omnibus Pricing, Media, and Orders).
  * OpenAPI spec version: 0.1.0
  */
+import type { ConfigFieldSchemaI18n } from './configFieldSchemaI18n';
 import type { ConfigFieldType } from './configFieldType';
 import type { ConfigSelectOption } from './configSelectOption';
 
@@ -12,6 +13,8 @@ import type { ConfigSelectOption } from './configSelectOption';
  * Declarative definition of a single configuration setting field.
  */
 export interface ConfigFieldSchema {
+  /** When `true`, rendered inside a collapsed "Réglages avancés" group in Admin. */
+  advanced?: boolean;
   /** Optional default value (never populated for `Secret` fields). */
   default_value?: unknown;
   /**
@@ -21,6 +24,8 @@ export interface ConfigFieldSchema {
   description?: string | null;
   /** Widget and validation type. */
   field_type: ConfigFieldType;
+  /** Optional localized labels and descriptions keyed by BCP 47 locale (e.g. `"fr-FR"`). */
+  i18n?: ConfigFieldSchemaI18n;
   /** Human-readable label shown in the Admin settings form. */
   label: string;
   /**
@@ -39,4 +44,9 @@ export interface ConfigFieldSchema {
   path: string;
   /** Whether the setting is mandatory when the module is enabled. */
   required?: boolean;
+  /**
+     * Optional input unit affix (e.g. `"jours"`, `"min"`, `"g"`, `"EUR"`).
+     * @nullable
+     */
+  unit?: string | null;
 }

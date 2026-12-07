@@ -14,18 +14,24 @@ import type {
   AdminCategoryTreeResponseDto,
   AdminConfigSchemaResponseDto,
   AdminConfigValuesResponseDto,
+  AdminDashboardDto,
   AdminOrderDetailDto,
   AdminOrderListResponseDto,
+  AdminOrderViewCountsDto,
   AdminOssStatusResponseDto,
   AdminProductDetailDto,
   AdminProductListResponseDto,
+  AdminProductViewCountsDto,
   AdminScopesResponseDto,
   AdminTaxClassesResponseDto,
   AdminTaxRulesResponseDto,
   CartResponseDto,
   CartShippingRatesResponseDto,
+  ExportAdminOrdersCsvParams,
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
+  GetAdminOrderViewCountsParams,
+  GetAdminProductViewCountsParams,
   GetCartParams,
   GetStorefrontBootstrapParams,
   HealthResponse,
@@ -305,6 +311,15 @@ export function getAdminConfigValuesResource(params?: Signal<GetAdminConfigValue
 /**
  * @remarks httpResource is available in Angular 19.2 and later.
  */
+export function getAdminDashboardResource(options: OrvalHttpResourceOptions<AdminDashboardDto, unknown> & { defaultValue: NoInfer<AdminDashboardDto> }): HttpResourceRef<AdminDashboardDto>;
+export function getAdminDashboardResource(options?: OrvalHttpResourceOptions<AdminDashboardDto, unknown>): HttpResourceRef<AdminDashboardDto | undefined>;
+export function getAdminDashboardResource(options?: OrvalHttpResourceOptions<AdminDashboardDto, unknown>): HttpResourceRef<AdminDashboardDto | undefined> {
+  return httpResource<AdminDashboardDto>(() => applyOrvalRequestExtension(`/api/admin/v1/dashboard`, options), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
 export function listAdminOrdersResource(params: Signal<ListAdminOrdersParams | undefined> | undefined,
   options: OrvalHttpResourceOptions<AdminOrderListResponseDto, unknown> & { defaultValue: NoInfer<AdminOrderListResponseDto> }): HttpResourceRef<AdminOrderListResponseDto>;
 export function listAdminOrdersResource(params?: Signal<ListAdminOrdersParams | undefined>,
@@ -315,6 +330,44 @@ export function listAdminOrdersResource(params?: Signal<ListAdminOrdersParams | 
     if (params && params() === undefined) return undefined;
     const request = ({
       url: `/api/admin/v1/orders`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function exportAdminOrdersCsvResource(params: Signal<ExportAdminOrdersCsvParams | undefined> | undefined,
+  options: OrvalHttpResourceOptions<Blob, Blob> & { defaultValue: NoInfer<Blob> }): HttpResourceRef<Blob>;
+export function exportAdminOrdersCsvResource(params?: Signal<ExportAdminOrdersCsvParams | undefined>,
+  options?: OrvalHttpResourceOptions<Blob, Blob>): HttpResourceRef<Blob | undefined>;
+export function exportAdminOrdersCsvResource(params?: Signal<ExportAdminOrdersCsvParams | undefined>,
+  options?: OrvalHttpResourceOptions<Blob, Blob>): HttpResourceRef<Blob | undefined> {
+  return httpResource.blob<Blob>(() => {
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/orders/export.csv`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function getAdminOrderViewCountsResource(params: Signal<GetAdminOrderViewCountsParams | undefined> | undefined,
+  options: OrvalHttpResourceOptions<AdminOrderViewCountsDto, unknown> & { defaultValue: NoInfer<AdminOrderViewCountsDto> }): HttpResourceRef<AdminOrderViewCountsDto>;
+export function getAdminOrderViewCountsResource(params?: Signal<GetAdminOrderViewCountsParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminOrderViewCountsDto, unknown>): HttpResourceRef<AdminOrderViewCountsDto | undefined>;
+export function getAdminOrderViewCountsResource(params?: Signal<GetAdminOrderViewCountsParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminOrderViewCountsDto, unknown>): HttpResourceRef<AdminOrderViewCountsDto | undefined> {
+  return httpResource<AdminOrderViewCountsDto>(() => {
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/orders/view-counts`,
       params: filterParams(params?.() ?? {}, new Set<string>([]))
     });
     return applyOrvalRequestExtension(request, options);
@@ -346,6 +399,25 @@ export function listAdminProductsResource(params?: Signal<ListAdminProductsParam
     if (params && params() === undefined) return undefined;
     const request = ({
       url: `/api/admin/v1/products`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function getAdminProductViewCountsResource(params: Signal<GetAdminProductViewCountsParams | undefined> | undefined,
+  options: OrvalHttpResourceOptions<AdminProductViewCountsDto, unknown> & { defaultValue: NoInfer<AdminProductViewCountsDto> }): HttpResourceRef<AdminProductViewCountsDto>;
+export function getAdminProductViewCountsResource(params?: Signal<GetAdminProductViewCountsParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminProductViewCountsDto, unknown>): HttpResourceRef<AdminProductViewCountsDto | undefined>;
+export function getAdminProductViewCountsResource(params?: Signal<GetAdminProductViewCountsParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminProductViewCountsDto, unknown>): HttpResourceRef<AdminProductViewCountsDto | undefined> {
+  return httpResource<AdminProductViewCountsDto>(() => {
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/products/view-counts`,
       params: filterParams(params?.() ?? {}, new Set<string>([]))
     });
     return applyOrvalRequestExtension(request, options);
@@ -522,9 +594,13 @@ export type GetAdminMeResourceResult = NonNullable<AdminAuthResponseDto>
 export type GetAdminCategoryTreeResourceResult = NonNullable<AdminCategoryTreeResponseDto>
 export type GetAdminConfigSchemaResourceResult = NonNullable<AdminConfigSchemaResponseDto>
 export type GetAdminConfigValuesResourceResult = NonNullable<AdminConfigValuesResponseDto>
+export type GetAdminDashboardResourceResult = NonNullable<AdminDashboardDto>
 export type ListAdminOrdersResourceResult = NonNullable<AdminOrderListResponseDto>
+export type ExportAdminOrdersCsvResourceResult = NonNullable<Blob>
+export type GetAdminOrderViewCountsResourceResult = NonNullable<AdminOrderViewCountsDto>
 export type GetAdminOrderResourceResult = NonNullable<AdminOrderDetailDto>
 export type ListAdminProductsResourceResult = NonNullable<AdminProductListResponseDto>
+export type GetAdminProductViewCountsResourceResult = NonNullable<AdminProductViewCountsDto>
 export type GetAdminProductResourceResult = NonNullable<AdminProductDetailDto>
 export type ListAdminScopesResourceResult = NonNullable<AdminScopesResponseDto>
 export type ListAdminTaxClassesResourceResult = NonNullable<AdminTaxClassesResponseDto>

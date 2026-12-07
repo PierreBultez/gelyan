@@ -18,16 +18,19 @@ import type {
   AdminCategoryTreeResponseDto,
   AdminConfigSchemaResponseDto,
   AdminConfigValuesResponseDto,
+  AdminDashboardDto,
   AdminLegalEntityTaxRegimeDto,
   AdminLoginRequestDto,
   AdminOrderDetailDto,
   AdminOrderListResponseDto,
+  AdminOrderViewCountsDto,
   AdminOssStatusResponseDto,
   AdminProductDetailDto,
   AdminProductListResponseDto,
   AdminProductMediaListResponseDto,
   AdminProductPriceDto,
   AdminProductPromotionDto,
+  AdminProductViewCountsDto,
   AdminScopesResponseDto,
   AdminTaxClassesResponseDto,
   AdminTaxRuleDto,
@@ -45,8 +48,11 @@ import type {
   CreateAdminProductRequestDto,
   CreateAdminTaxRuleRequestDto,
   CreatePaymentAttemptRequestDto,
+  ExportAdminOrdersCsvParams,
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
+  GetAdminOrderViewCountsParams,
+  GetAdminProductViewCountsParams,
   GetCartParams,
   GetStorefrontBootstrapParams,
   HealthResponse,
@@ -66,6 +72,8 @@ import type {
   ReorderAdminProductMediaRequestDto,
   ResolveRouteResponseDto,
   ResolveStorefrontPathParams,
+  ScheduleTaxRateChangeRequestDto,
+  ScheduledTaxRateChangeResponseDto,
   SearchStorefrontProductsParams,
   SelectCartShippingRequestDto,
   SetStoreRootCategoryRequestDto,
@@ -1391,10 +1399,15 @@ export type getAdminConfigSchemaResponse401 = {
   status: 401
 }
 
+export type getAdminConfigSchemaResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type getAdminConfigSchemaResponseSuccess = (getAdminConfigSchemaResponse200) & {
   headers: Headers;
 };
-export type getAdminConfigSchemaResponseError = (getAdminConfigSchemaResponse401) & {
+export type getAdminConfigSchemaResponseError = (getAdminConfigSchemaResponse401 | getAdminConfigSchemaResponse429) & {
   headers: Headers;
 };
 
@@ -1409,7 +1422,7 @@ export const getGetAdminConfigSchemaUrl = () => {
 }
 
 /**
- * @summary Return all registered declarative `ConfigSectionSchema` definitions across Rust modules.
+ * @summary Return all registered declarative `ConfigSectionSchemaWithMetadata` definitions across Rust modules.
  */
 export const getAdminConfigSchema = async ( options?: RequestInit): Promise<getAdminConfigSchemaResponse> => {
 
@@ -1564,6 +1577,62 @@ export const updateAdminConfigValues = async (updateAdminConfigValuesRequestDto:
 
 
 
+export type getAdminDashboardResponse200 = {
+  data: AdminDashboardDto
+  status: 200
+}
+
+export type getAdminDashboardResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type getAdminDashboardResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type getAdminDashboardResponseSuccess = (getAdminDashboardResponse200) & {
+  headers: Headers;
+};
+export type getAdminDashboardResponseError = (getAdminDashboardResponse401 | getAdminDashboardResponse429) & {
+  headers: Headers;
+};
+
+export type getAdminDashboardResponse = (getAdminDashboardResponseSuccess | getAdminDashboardResponseError)
+
+export const getGetAdminDashboardUrl = () => {
+
+
+
+
+  return `/api/admin/v1/dashboard`
+}
+
+/**
+ * @summary Fetch the task-oriented Admin dashboard ("À traiter", 7-day KPIs, recent orders, EU OSS,
+low stock, incomplete products, and live service health).
+ */
+export const getAdminDashboard = async ( options?: RequestInit): Promise<getAdminDashboardResponse> => {
+
+  const res = await fetch(getGetAdminDashboardUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getAdminDashboardResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getAdminDashboardResponse
+}
+
+
+
 export type updateAdminLegalEntityTaxRegimeResponse200 = {
   data: AdminLegalEntityTaxRegimeDto
   status: 200
@@ -1635,15 +1704,30 @@ export type listAdminOrdersResponse200 = {
   status: 200
 }
 
+export type listAdminOrdersResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type listAdminOrdersResponse401 = {
   data: ProblemDetails
   status: 401
 }
 
+export type listAdminOrdersResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type listAdminOrdersResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type listAdminOrdersResponseSuccess = (listAdminOrdersResponse200) & {
   headers: Headers;
 };
-export type listAdminOrdersResponseError = (listAdminOrdersResponse401) & {
+export type listAdminOrdersResponseError = (listAdminOrdersResponse400 | listAdminOrdersResponse401 | listAdminOrdersResponse422 | listAdminOrdersResponse429) & {
   headers: Headers;
 };
 
@@ -1665,7 +1749,7 @@ export const getListAdminOrdersUrl = (params?: ListAdminOrdersParams,) => {
 }
 
 /**
- * @summary List orders across the 3 orthogonal lifecycle axes (`order_status`, `payment_status`, `fulfillment_status`).
+ * @summary List orders across the 3 orthogonal lifecycle axes, named views, search (`q`), and date range.
  */
 export const listAdminOrders = async (params?: ListAdminOrdersParams, options?: RequestInit): Promise<listAdminOrdersResponse> => {
 
@@ -1687,9 +1771,172 @@ export const listAdminOrders = async (params?: ListAdminOrdersParams, options?: 
 
 
 
+export type exportAdminOrdersCsvResponse200 = {
+  data: Blob
+  status: 200
+}
+
+export type exportAdminOrdersCsvResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type exportAdminOrdersCsvResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type exportAdminOrdersCsvResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type exportAdminOrdersCsvResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type exportAdminOrdersCsvResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
+export type exportAdminOrdersCsvResponseSuccess = (exportAdminOrdersCsvResponse200) & {
+  headers: Headers;
+};
+export type exportAdminOrdersCsvResponseError = (exportAdminOrdersCsvResponse400 | exportAdminOrdersCsvResponse401 | exportAdminOrdersCsvResponse422 | exportAdminOrdersCsvResponse429 | exportAdminOrdersCsvResponse503) & {
+  headers: Headers;
+};
+
+export const getExportAdminOrdersCsvUrl = (params?: ExportAdminOrdersCsvParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/admin/v1/orders/export.csv?${stringifiedParams}` : `/api/admin/v1/orders/export.csv`
+}
+
+/**
+ * @summary Stream matching orders as a UTF-8 BOM `;`-delimited CSV protected against formula injection.
+ */
+export const exportAdminOrdersCsv = async (params?: ExportAdminOrdersCsvParams, options?: RequestInit): Promise<exportAdminOrdersCsvResponseSuccess> => {
+
+  const res = await fetch(getExportAdminOrdersCsvUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+  if (!res.ok) {
+    const errorBody = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+    const err: globalThis.Error & {info?: exportAdminOrdersCsvResponseError['data'], status?: number} = new globalThis.Error();
+    err.status = res.status;
+    try {
+      err.info = errorBody ? JSON.parse(errorBody) : {};
+    } catch (cause) {
+      Object.defineProperty(err, 'cause', { value: cause, configurable: true, writable: true });
+    }
+    throw err;
+  }
+  const body = [204, 205, 304].includes(res.status) ? null : await res.blob();
+  const data: exportAdminOrdersCsvResponseSuccess['data'] = body as exportAdminOrdersCsvResponseSuccess['data']
+  return { data, status: res.status, headers: res.headers } as exportAdminOrdersCsvResponseSuccess
+}
+
+
+
+export type getAdminOrderViewCountsResponse200 = {
+  data: AdminOrderViewCountsDto
+  status: 200
+}
+
+export type getAdminOrderViewCountsResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type getAdminOrderViewCountsResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type getAdminOrderViewCountsResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type getAdminOrderViewCountsResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type getAdminOrderViewCountsResponseSuccess = (getAdminOrderViewCountsResponse200) & {
+  headers: Headers;
+};
+export type getAdminOrderViewCountsResponseError = (getAdminOrderViewCountsResponse400 | getAdminOrderViewCountsResponse401 | getAdminOrderViewCountsResponse422 | getAdminOrderViewCountsResponse429) & {
+  headers: Headers;
+};
+
+export type getAdminOrderViewCountsResponse = (getAdminOrderViewCountsResponseSuccess | getAdminOrderViewCountsResponseError)
+
+export const getGetAdminOrderViewCountsUrl = (params?: GetAdminOrderViewCountsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/admin/v1/orders/view-counts?${stringifiedParams}` : `/api/admin/v1/orders/view-counts`
+}
+
+/**
+ * @summary Return per-view order counts (`all`, `needs_action`, `awaiting_payment`, `to_ship`, `on_hold`,
+`canceled`) sharing the exact same SQL predicate as the dashboard and order list.
+ */
+export const getAdminOrderViewCounts = async (params?: GetAdminOrderViewCountsParams, options?: RequestInit): Promise<getAdminOrderViewCountsResponse> => {
+
+  const res = await fetch(getGetAdminOrderViewCountsUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getAdminOrderViewCountsResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getAdminOrderViewCountsResponse
+}
+
+
+
 export type getAdminOrderResponse200 = {
   data: AdminOrderDetailDto
   status: 200
+}
+
+export type getAdminOrderResponse400 = {
+  data: ProblemDetails
+  status: 400
 }
 
 export type getAdminOrderResponse401 = {
@@ -1702,10 +1949,15 @@ export type getAdminOrderResponse404 = {
   status: 404
 }
 
+export type getAdminOrderResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type getAdminOrderResponseSuccess = (getAdminOrderResponse200) & {
   headers: Headers;
 };
-export type getAdminOrderResponseError = (getAdminOrderResponse401 | getAdminOrderResponse404) & {
+export type getAdminOrderResponseError = (getAdminOrderResponse400 | getAdminOrderResponse401 | getAdminOrderResponse404 | getAdminOrderResponse429) & {
   headers: Headers;
 };
 
@@ -2285,15 +2537,25 @@ export type listAdminProductsResponse200 = {
   status: 200
 }
 
+export type listAdminProductsResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type listAdminProductsResponse401 = {
   data: ProblemDetails
   status: 401
 }
 
+export type listAdminProductsResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type listAdminProductsResponseSuccess = (listAdminProductsResponse200) & {
   headers: Headers;
 };
-export type listAdminProductsResponseError = (listAdminProductsResponse401) & {
+export type listAdminProductsResponseError = (listAdminProductsResponse400 | listAdminProductsResponse401 | listAdminProductsResponse429) & {
   headers: Headers;
 };
 
@@ -2315,7 +2577,8 @@ export const getListAdminProductsUrl = (params?: ListAdminProductsParams,) => {
 }
 
 /**
- * @summary List products with optional search (`q`), `status`, and `category_id` filters.
+ * @summary List products with optional search (`q`), `status`, `category_id`, `stock_state`, `on_sale`,
+`needs_completion`, and named `view` filters.
  */
 export const listAdminProducts = async (params?: ListAdminProductsParams, options?: RequestInit): Promise<listAdminProductsResponse> => {
 
@@ -2397,9 +2660,82 @@ export const createAdminProduct = async (createAdminProductRequestDto: CreateAdm
 
 
 
+export type getAdminProductViewCountsResponse200 = {
+  data: AdminProductViewCountsDto
+  status: 200
+}
+
+export type getAdminProductViewCountsResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type getAdminProductViewCountsResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type getAdminProductViewCountsResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type getAdminProductViewCountsResponseSuccess = (getAdminProductViewCountsResponse200) & {
+  headers: Headers;
+};
+export type getAdminProductViewCountsResponseError = (getAdminProductViewCountsResponse400 | getAdminProductViewCountsResponse401 | getAdminProductViewCountsResponse429) & {
+  headers: Headers;
+};
+
+export type getAdminProductViewCountsResponse = (getAdminProductViewCountsResponseSuccess | getAdminProductViewCountsResponseError)
+
+export const getGetAdminProductViewCountsUrl = (params?: GetAdminProductViewCountsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/admin/v1/products/view-counts?${stringifiedParams}` : `/api/admin/v1/products/view-counts`
+}
+
+/**
+ * @summary Return per-view product counts (`all`, `active`, `draft`, `archived`, `needs_completion`)
+matching the shared completeness and filter CTE.
+ */
+export const getAdminProductViewCounts = async (params?: GetAdminProductViewCountsParams, options?: RequestInit): Promise<getAdminProductViewCountsResponse> => {
+
+  const res = await fetch(getGetAdminProductViewCountsUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getAdminProductViewCountsResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getAdminProductViewCountsResponse
+}
+
+
+
 export type getAdminProductResponse200 = {
   data: AdminProductDetailDto
   status: 200
+}
+
+export type getAdminProductResponse400 = {
+  data: ProblemDetails
+  status: 400
 }
 
 export type getAdminProductResponse401 = {
@@ -2412,10 +2748,15 @@ export type getAdminProductResponse404 = {
   status: 404
 }
 
+export type getAdminProductResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type getAdminProductResponseSuccess = (getAdminProductResponse200) & {
   headers: Headers;
 };
-export type getAdminProductResponseError = (getAdminProductResponse401 | getAdminProductResponse404) & {
+export type getAdminProductResponseError = (getAdminProductResponse400 | getAdminProductResponse401 | getAdminProductResponse404 | getAdminProductResponse429) & {
   headers: Headers;
 };
 
@@ -3149,10 +3490,15 @@ export type listAdminScopesResponse401 = {
   status: 401
 }
 
+export type listAdminScopesResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type listAdminScopesResponseSuccess = (listAdminScopesResponse200) & {
   headers: Headers;
 };
-export type listAdminScopesResponseError = (listAdminScopesResponse401) & {
+export type listAdminScopesResponseError = (listAdminScopesResponse401 | listAdminScopesResponse429) & {
   headers: Headers;
 };
 
@@ -3556,6 +3902,94 @@ export const updateAdminTaxRule = async (id: string,
 
   const data: updateAdminTaxRuleResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as updateAdminTaxRuleResponse
+}
+
+
+
+export type scheduleAdminTaxRateChangeResponse201 = {
+  data: ScheduledTaxRateChangeResponseDto
+  status: 201
+}
+
+export type scheduleAdminTaxRateChangeResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type scheduleAdminTaxRateChangeResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type scheduleAdminTaxRateChangeResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type scheduleAdminTaxRateChangeResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type scheduleAdminTaxRateChangeResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type scheduleAdminTaxRateChangeResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type scheduleAdminTaxRateChangeResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type scheduleAdminTaxRateChangeResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type scheduleAdminTaxRateChangeResponseSuccess = (scheduleAdminTaxRateChangeResponse201) & {
+  headers: Headers;
+};
+export type scheduleAdminTaxRateChangeResponseError = (scheduleAdminTaxRateChangeResponse400 | scheduleAdminTaxRateChangeResponse401 | scheduleAdminTaxRateChangeResponse403 | scheduleAdminTaxRateChangeResponse404 | scheduleAdminTaxRateChangeResponse409 | scheduleAdminTaxRateChangeResponse415 | scheduleAdminTaxRateChangeResponse422 | scheduleAdminTaxRateChangeResponse429) & {
+  headers: Headers;
+};
+
+export type scheduleAdminTaxRateChangeResponse = (scheduleAdminTaxRateChangeResponseSuccess | scheduleAdminTaxRateChangeResponseError)
+
+export const getScheduleAdminTaxRateChangeUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/tax-rules/${id}/schedule-rate-change`
+}
+
+/**
+ * @summary Atomically schedule a future VAT rate change on an existing tax rule: closes the current rule
+at `effective_from` 00:00 `Europe/Paris` (`jiff`, DST-safe) and inserts the successor rule in
+one PostgreSQL transaction (`WITHOUT OVERLAPS` enforced).
+ */
+export const scheduleAdminTaxRateChange = async (id: string,
+    scheduleTaxRateChangeRequestDto: ScheduleTaxRateChangeRequestDto, options?: RequestInit): Promise<scheduleAdminTaxRateChangeResponse> => {
+
+  const res = await fetch(getScheduleAdminTaxRateChangeUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(scheduleTaxRateChangeRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: scheduleAdminTaxRateChangeResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as scheduleAdminTaxRateChangeResponse
 }
 
 

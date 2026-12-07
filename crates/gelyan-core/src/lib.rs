@@ -12,6 +12,7 @@ pub mod cart;
 pub mod catalog;
 pub mod categories;
 pub mod config;
+pub mod dashboard;
 pub mod db;
 pub mod demo;
 pub mod hooks;
@@ -70,6 +71,14 @@ pub use config::{
     AdminScopeChannel, AdminScopeStore, ConfigService, ConfigValueSource, ConfigValueUpdate,
     MasterKey, ResolvedConfigEntry, list_admin_scopes,
 };
+pub use dashboard::{
+    AdminDashboardActivity7d, AdminDashboardIncompleteProduct, AdminDashboardLowStockItem,
+    AdminDashboardSearchService, AdminDashboardServices, AdminDashboardTodoItem,
+    AdminDashboardView, AdminDashboardWorkerService, DASHBOARD_CATALOG_WATCH_LIMIT,
+    DASHBOARD_RECENT_ORDERS_LIMIT, DASHBOARD_TODO_LIMIT, DashboardContext,
+    SEARCH_LAGGING_PENDING_THRESHOLD, SearchServiceStatus, StripeServiceMode,
+    WORKER_STALLED_AFTER_SECS, WorkerServiceStatus, get_admin_dashboard,
+};
 pub use db::{MIGRATOR, check_database_readiness, connect_pool, run_migrations};
 pub use demo::{
     DEMO_LOOKBOOK_SKU, DEMO_LOOKBOOK_SLUG, DEMO_PRODUCT_SKU, DEMO_PRODUCT_SLUG, DEMO_SHOE_SKU,
@@ -82,15 +91,16 @@ pub use media::{
     validate_storage_key,
 };
 pub use orders::{
-    AdminOrderDetail, AdminOrderItemView, AdminOrderListFilter, AdminOrderPaymentView,
-    AdminOrderStatusHistoryView, AdminOrderSummary, AdminPaymentRefundView,
-    ConfirmBankTransferInput, ExpireOrderOutcome, OrderAxes, PaymentSettlementEvent,
-    PlaceOrderInput, PlaceOrderOutput, RecordLateWireRefundInput, TransitionOrderAxesInput,
-    add_order_comment, cancel_order, complete_admin_payment_refund, confirm_bank_transfer,
-    expire_unpaid_order, format_sequence_number, get_admin_order_detail, hold_order,
-    list_admin_orders, place_order, place_order_with_hooks, place_order_with_phase2_clock,
-    place_order_with_services, record_late_bank_transfer_refund, transition_order_axes,
-    unhold_order,
+    AdminOrderDetail, AdminOrderExport, AdminOrderItemView, AdminOrderListFilter,
+    AdminOrderPaymentView, AdminOrderSort, AdminOrderStatusHistoryView, AdminOrderSummary,
+    AdminOrderView, AdminOrderViewCounts, AdminPaymentRefundView, ConfirmBankTransferInput,
+    ExpireOrderOutcome, ORDER_NEEDS_ACTION_PREDICATE_SQL, ORDER_NEXT_ACTION_SQL, OrderAxes,
+    PaymentSettlementEvent, PlaceOrderInput, PlaceOrderOutput, RecordLateWireRefundInput,
+    TransitionOrderAxesInput, add_order_comment, cancel_order, complete_admin_payment_refund,
+    confirm_bank_transfer, count_admin_order_views, escape_ilike_pattern, expire_unpaid_order,
+    format_csv_row, format_sequence_number, get_admin_order_detail, hold_order, list_admin_orders,
+    place_order, place_order_with_hooks, place_order_with_phase2_clock, place_order_with_services,
+    record_late_bank_transfer_refund, sanitize_csv_cell, transition_order_axes, unhold_order,
 };
 pub use payments::{
     CreatePaymentAttemptInput, IN_FLIGHT_ATTEMPT_STALE_AFTER_SECS,
@@ -106,20 +116,22 @@ pub use pricing::{
     ALLOWED_UNIT_MEASURES, CreateProductPriceInput, CreateProductPromotionInput,
     JOB_TYPE_SEARCH_DELETE_PRODUCT, JOB_TYPE_SEARCH_UPSERT_PRODUCT, OmnibusReferenceView,
     PriceHistoryPoint, PriceHistoryView, PriceInterval, ProductPriceView, ProductPromotionView,
-    UnitPriceDisplay, compute_floor_discount_percent, compute_omnibus_reference,
-    compute_omnibus_reference_for_locale, compute_unit_price, compute_unit_price_for_locale,
-    create_product_price, create_product_promotion, delete_product_price, delete_product_promotion,
-    evaluate_omnibus_timeline, evaluate_omnibus_timeline_for_locale, list_product_price_history,
-    list_product_prices, list_product_promotions,
+    UnitPriceDisplay, compute_floor_discount_percent, compute_lowest_price_30d_display,
+    compute_omnibus_reference, compute_omnibus_reference_for_locale, compute_unit_price,
+    compute_unit_price_for_locale, create_product_price, create_product_promotion,
+    delete_product_price, delete_product_promotion, evaluate_omnibus_timeline,
+    evaluate_omnibus_timeline_for_locale, list_product_price_history, list_product_prices,
+    list_product_promotions, lowest_effective_price_in_window,
 };
 pub use products::{
-    ALLOWED_PRODUCT_STATUSES, ALLOWED_PRODUCT_VISIBILITIES, AdminProductDetail,
-    AdminProductListFilter, AdminProductSummary, CreateAdminProductInput, ProductCategoryLinkView,
-    ProductChannelInput, ProductChannelView, ProductInventoryInput, ProductInventoryView,
-    ProductMediaView, ProductTranslationInput, ProductTranslationView, TaxClassView,
-    UpdateAdminProductInput, archive_admin_product, create_admin_product, delete_draft_product,
-    get_admin_product, list_admin_products, list_product_media_rows, list_tax_classes,
-    update_admin_product,
+    ALLOWED_PRODUCT_STATUSES, ALLOWED_PRODUCT_VISIBILITIES, AdminProductActivePromotion,
+    AdminProductDetail, AdminProductListFilter, AdminProductStockState, AdminProductSummary,
+    AdminProductView, AdminProductViewCounts, CreateAdminProductInput, ProductCategoryLinkView,
+    ProductChannelInput, ProductChannelView, ProductCompletenessIssue, ProductInventoryInput,
+    ProductInventoryView, ProductMediaView, ProductTranslationInput, ProductTranslationView,
+    TaxClassView, UpdateAdminProductInput, archive_admin_product, count_admin_product_views,
+    create_admin_product, delete_draft_product, get_admin_product, list_admin_products,
+    list_product_media_rows, list_tax_classes, update_admin_product,
 };
 pub use routing::is_valid_slug;
 pub use search::{
@@ -133,17 +145,18 @@ pub use tax::{
     CalculatedLine, CalculationLineInput, CalculationShippingInput, CartCalculationInput,
     CartCalculationOutput, ChannelTaxSettings, CreateTaxRuleInput, EU_OSS_THRESHOLD_EUR,
     EU_OSS_WARNING_THRESHOLD_EUR, EuCrossBorderPricingPolicy, LegalEntityTaxRegimeView,
-    OssAlertLevel, OssLegalEntityStatusView, OssTotals, ResolvedTaxRate, SellerTaxProfile,
-    TaxBreakdownEntry, TaxRuleListFilter, TaxRuleView, UpdateTaxRuleInput, VatTerritory,
-    allocate_largest_remainder, calculate_cart_totals, compute_oss_totals_tx, core_config_sections,
-    core_oss_config_section, core_tax_config_section, create_tax_rule, delete_tax_rule,
-    list_oss_status, list_tax_rules, postcode_matches_pattern,
-    resolve_tax_rate_with_short_circuits, resolve_vat_territory, update_legal_entity_tax_regime,
-    update_tax_rule,
+    OssAlertLevel, OssLegalEntityStatusView, OssTotals, ResolvedTaxRate,
+    ScheduleTaxRateChangeInput, ScheduledTaxRateChangeView, SellerTaxProfile, TaxBreakdownEntry,
+    TaxRuleListFilter, TaxRuleView, UpdateTaxRuleInput, VatTerritory, allocate_largest_remainder,
+    calculate_cart_totals, compute_oss_totals_tx, core_config_sections,
+    core_config_sections_with_metadata, core_oss_config_section, core_tax_config_section,
+    create_tax_rule, delete_tax_rule, list_oss_status, list_tax_rules, postcode_matches_pattern,
+    resolve_tax_rate_with_short_circuits, resolve_vat_territory, schedule_tax_rate_change,
+    update_legal_entity_tax_regime, update_tax_rule,
 };
 pub use worker::{
     AsyncJobHandler, AsyncWorker, ClaimedAsyncJob, ExpireSweepReport, HousekeepingReport,
-    JOB_TYPE_EXPIRE_UNPAID_SWEEP, WorkerConfig, WorkerStepOutcome, claim_next_job, complete_job,
-    compute_backoff_seconds, enqueue_async_job, fail_job, purge_housekeeping,
+    JOB_TYPE_EXPIRE_UNPAID_SWEEP, WorkerConfig, WorkerHeartbeat, WorkerStepOutcome, claim_next_job,
+    complete_job, compute_backoff_seconds, enqueue_async_job, fail_job, purge_housekeeping,
     sweep_expired_unpaid_orders,
 };

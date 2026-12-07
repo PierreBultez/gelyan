@@ -193,6 +193,74 @@ impl FromStr for OrderPaymentStatus {
     }
 }
 
+/// Server-computed next merchant action derived from order, payment, refund, and fulfillment state
+/// (`docs/design/gelyan-admin/README.md §5.2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OrderNextAction {
+    /// At least one `payment_refunds` entry is not `succeeded` (highest priority).
+    ReviewRefund,
+    /// Unpaid non-canceled order whose open payment attempt is a Bank Transfer awaiting confirmation.
+    ConfirmBankTransfer,
+    /// Order is administratively `on_hold` and awaits review / release.
+    ResumeOnHold,
+    /// Order is paid and unfulfilled (ready to prepare shipment once P1.2 shipments land).
+    PrepareShipment,
+    /// Order satisfies completion transitions (`confirmed` + paid/refunded + shipped/delivered/returned).
+    Complete,
+    /// No merchant decision is currently required.
+    None,
+}
+
+impl OrderNextAction {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReviewRefund => "review_refund",
+            Self::ConfirmBankTransfer => "confirm_bank_transfer",
+            Self::ResumeOnHold => "resume_on_hold",
+            Self::PrepareShipment => "prepare_shipment",
+            Self::Complete => "complete",
+            Self::None => "none",
+        }
+    }
+
+    /// Returns `true` when this action belongs to the shared `needs_action` merchant queue
+    /// (dashboard « À traiter », `/orders?view=needs_action`, and sidebar badge).
+    #[must_use]
+    pub const fn needs_action(self) -> bool {
+        matches!(
+            self,
+            Self::ReviewRefund
+                | Self::ConfirmBankTransfer
+                | Self::ResumeOnHold
+                | Self::PrepareShipment
+        )
+    }
+}
+
+impl fmt::Display for OrderNextAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for OrderNextAction {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "review_refund" => Ok(Self::ReviewRefund),
+            "confirm_bank_transfer" => Ok(Self::ConfirmBankTransfer),
+            "resume_on_hold" => Ok(Self::ResumeOnHold),
+            "prepare_shipment" => Ok(Self::PrepareShipment),
+            "complete" => Ok(Self::Complete),
+            "none" => Ok(Self::None),
+            other => Err(format!("unknown order next_action '{other}'")),
+        }
+    }
+}
+
 /// EN 16931 / UNCL5305 VAT category codes used by Gelyan.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ToSchema,

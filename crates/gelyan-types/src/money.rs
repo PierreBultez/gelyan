@@ -75,6 +75,49 @@ pub fn format_rate(rate: Decimal, decimal_places: u32) -> String {
     s
 }
 
+/// Format a percentage/tax rate for human display in `locale`, stripping insignificant trailing
+/// fractional zeros (`20.0000` → `"20\u{202F}%"`, `5.5000` → `"5,5\u{202F}%"`, `2.1000` → `"2,1\u{202F}%"`).
+#[must_use]
+pub fn format_rate_display_for_locale(rate: Decimal, locale: &str) -> String {
+    let rounded = round_currency(rate, 4).normalize();
+    let canonical = if rounded.is_zero() {
+        "0".to_owned()
+    } else {
+        rounded.to_string()
+    };
+    if primary_language_subtag(locale) == "fr" {
+        let localized = canonical.replace('.', ",");
+        format!("{localized}{NARROW_NO_BREAK_SPACE}%")
+    } else {
+        format!("{canonical}%")
+    }
+}
+
+/// Format a tier price discount relative to `base_price` in `locale` (e.g. `"-5,6\u{202F}%"` or
+/// `"-10\u{202F}%"` in `fr-FR`). Returns `None` when `base_price <= 0` or `tier_price >= base_price`.
+#[must_use]
+pub fn format_discount_percent_display_for_locale(
+    base_price: Decimal,
+    tier_price: Decimal,
+    locale: &str,
+) -> Option<String> {
+    if base_price <= Decimal::ZERO || tier_price >= base_price {
+        return None;
+    }
+    let exact_pct = ((base_price - tier_price) * Decimal::from(100)) / base_price;
+    let rounded = round_currency(exact_pct, 1).normalize();
+    if rounded <= Decimal::ZERO {
+        return None;
+    }
+    let num = rounded.to_string();
+    if primary_language_subtag(locale) == "fr" {
+        let localized = num.replace('.', ",");
+        Some(format!("-{localized}{NARROW_NO_BREAK_SPACE}%"))
+    } else {
+        Some(format!("-{num}%"))
+    }
+}
+
 /// Error returned when parsing an ISO 4217 currency code.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum CurrencyCodeError {
@@ -506,6 +549,56 @@ mod tests {
             format!("1{nbsp}235{nbsp}¥")
         );
         assert_eq!(jpy.display_for_locale("en-US"), "¥1,235");
+    }
+
+    #[test]
+    fn rate_and_tier_discount_display_format_cleanly() {
+        let nbsp = NARROW_NO_BREAK_SPACE;
+        assert_eq!(
+            format_rate_display_for_locale(Decimal::from_str("20.0000").unwrap(), "fr-FR"),
+            format!("20{nbsp}%")
+        );
+        assert_eq!(
+            format_rate_display_for_locale(Decimal::from_str("5.5000").unwrap(), "fr-FR"),
+            format!("5,5{nbsp}%")
+        );
+        assert_eq!(
+            format_rate_display_for_locale(Decimal::from_str("2.1000").unwrap(), "fr-FR"),
+            format!("2,1{nbsp}%")
+        );
+        assert_eq!(
+            format_rate_display_for_locale(Decimal::from_str("0.0000").unwrap(), "fr-FR"),
+            format!("0{nbsp}%")
+        );
+        assert_eq!(
+            format_rate_display_for_locale(Decimal::from_str("5.5000").unwrap(), "en-GB"),
+            "5.5%"
+        );
+
+        assert_eq!(
+            format_discount_percent_display_for_locale(
+                Decimal::from_str("89.90").unwrap(),
+                Decimal::from_str("84.90").unwrap(),
+                "fr-FR"
+            ),
+            Some(format!("-5,6{nbsp}%"))
+        );
+        assert_eq!(
+            format_discount_percent_display_for_locale(
+                Decimal::from_str("100.00").unwrap(),
+                Decimal::from_str("90.00").unwrap(),
+                "fr-FR"
+            ),
+            Some(format!("-10{nbsp}%"))
+        );
+        assert_eq!(
+            format_discount_percent_display_for_locale(
+                Decimal::from_str("89.90").unwrap(),
+                Decimal::from_str("89.90").unwrap(),
+                "fr-FR"
+            ),
+            None
+        );
     }
 
     proptest! {

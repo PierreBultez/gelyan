@@ -19,6 +19,8 @@
 
 ---
 
+Le mode démo impose un IBAN de virement fictif dans les variables d’environnement et les paramètres enregistrés. Le tableau de bord Admin regroupe les encaissements par devise.
+
 ## Stack technique
 
 | Couche | Technologie |

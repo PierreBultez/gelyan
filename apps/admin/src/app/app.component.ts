@@ -4,6 +4,7 @@ import { MatToolbarModule } from '@angular/material/toolbar';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import {
   ADMIN_NAV_ROUTES,
+  DEFAULT_ADMIN_NAV_GROUP,
   type AdminNavRouteExtension,
   flattenAdminExtensions,
 } from '@gelyan/admin-sdk';
@@ -29,7 +30,7 @@ import { AdminScopeService } from './core/admin-scope.service';
             <a mat-button routerLink="/taxes" routerLinkActive="bg-white/15">TVA &amp; OSS</a>
             <a mat-button routerLink="/settings" routerLinkActive="bg-white/15">Paramètres</a>
             @for (ext of customNavRoutes(); track ext.id) {
-              <a mat-button [routerLink]="ext.path" routerLinkActive="bg-white/15">
+              <a [attr.data-nav-group]="ext.group" mat-button [routerLink]="ext.path" routerLinkActive="bg-white/15">
                 {{ ext.label }}
               </a>
             }
@@ -77,7 +78,12 @@ export class AppComponent {
     | readonly (readonly AdminNavRouteExtension[])[]
     | null;
 
-  protected readonly customNavRoutes = computed(() => flattenAdminExtensions(this.navGroups));
+  protected readonly customNavRoutes = computed(() =>
+    flattenAdminExtensions(this.navGroups).map((route) => ({
+      ...route,
+      group: route.group ?? DEFAULT_ADMIN_NAV_GROUP,
+    })),
+  );
 
   constructor() {
     effect(() => {

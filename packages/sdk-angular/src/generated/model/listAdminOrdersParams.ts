@@ -5,16 +5,29 @@
  * Gelyan open-source e-commerce engine REST API (Storefront, Search, Admin Auth, Multi-Scope Config, Hybrid Catalog, Categories, Omnibus Pricing, Media, and Orders).
  * OpenAPI spec version: 0.1.0
  */
+import type { AdminOrderSortDto } from './adminOrderSortDto';
+import type { AdminOrderViewDto } from './adminOrderViewDto';
 import type { FulfillmentStatus } from './fulfillmentStatus';
 import type { OrderStatus } from './orderStatus';
 import type { PaymentStatus } from './paymentStatus';
 
 export type ListAdminOrdersParams = {
-  order_status?: OrderStatus | null;
-  payment_status?: PaymentStatus | null;
-  fulfillment_status?: FulfillmentStatus | null;
-  /** @nullable */
-  limit?: number | null;
-  /** @nullable */
-  offset?: number | null;
+  order_status?: OrderStatus;
+  payment_status?: PaymentStatus;
+  fulfillment_status?: FulfillmentStatus;
+  /**
+   * Free-text search across order number prefix, customer email, last name, company, and SIREN (max 100 chars).
+   * @maxLength 100
+   */
+  q?: string;
+  /** Inclusive RFC 3339 lower bound on `created_at`. */
+  created_from?: string;
+  /** Exclusive RFC 3339 upper bound, strictly after `created_from`. */
+  created_to?: string;
+  /** Named Admin view tab (`all`, `needs_action`, `awaiting_payment`, `to_ship`, `on_hold`, `canceled`). */
+  view?: AdminOrderViewDto;
+  /** Explicit sort order (`newest`, `oldest`, `total_desc`, `total_asc`). */
+  sort?: AdminOrderSortDto;
+  limit?: number;
+  offset?: number;
 };

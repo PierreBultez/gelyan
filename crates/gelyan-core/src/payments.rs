@@ -998,6 +998,21 @@ pub(crate) async fn persist_attempt_session_tx3(
     provider_transaction_id: Option<&str>,
     metadata: &serde_json::Value,
 ) -> Result<bool, GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let order = sqlx::query!(
+        r#"
+        SELECT o.id, o.order_status, o.payment_status, o.fulfillment_status
+        FROM orders o JOIN order_payments p ON p.order_id = o.id
+        WHERE p.id = $1 AND o.order_status IN ('pending', 'on_hold')
+        FOR UPDATE OF o
+        "#,
+        order_payment_id,
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    let Some(order) = order else { return Ok(false) };
+
     let updated = sqlx::query_scalar!(
         r#"
         UPDATE order_payments
@@ -1012,9 +1027,33 @@ pub(crate) async fn persist_attempt_session_tx3(
         provider_transaction_id,
         metadata,
     )
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?;
+    if updated.is_some() && provider_transaction_id.is_some() && order.payment_status == "failed" {
+        sqlx::query!(
+            "UPDATE orders SET payment_status = 'pending', updated_at = now() WHERE id = $1",
+            order.id
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        sqlx::query!(
+            r#"
+            INSERT INTO order_status_history (
+                order_id, order_status, payment_status, fulfillment_status, comment
+            )
+            VALUES ($1, $2, 'pending', $3, 'Stripe Checkout session reopened')
+            "#,
+            order.id,
+            order.order_status,
+            order.fulfillment_status,
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    }
+    tx.commit().await.map_err(db_err)?;
     Ok(updated.is_some())
 }
 
@@ -1673,6 +1712,7 @@ async fn reconcile_stripe_capture_tx(
             SET order_status = $2,
                 payment_status = 'paid',
                 total_paid = $3,
+                payment_settled_at = COALESCE(payment_settled_at, now()),
                 expires_at = NULL,
                 updated_at = now()
             WHERE id = $1

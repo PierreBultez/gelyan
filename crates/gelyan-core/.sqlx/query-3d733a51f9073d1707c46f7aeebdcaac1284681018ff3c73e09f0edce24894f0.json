@@ -1,0 +1,133 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH watch AS (\n            SELECT p.id, p.sku, p.status, h.available_qty, h.low_stock_threshold,\n                   h.missing_image, h.missing_gpsr_manufacturer, h.missing_category,\n                   h.missing_required_attribute,\n                   h.manage_stock AND h.stock_state IN ('low', 'out') AS stock_alert,\n                   p.status = 'draft' AND (h.missing_image OR h.missing_gpsr_manufacturer\n                       OR h.missing_category OR h.missing_required_attribute) AS incomplete\n            FROM products p JOIN admin_product_health h ON h.id = p.id\n            WHERE p.status <> 'archived'\n        )\n        SELECT w.id AS \"id!\", w.sku AS \"sku!\", COALESCE(t.name, w.sku) AS \"name!\",\n               w.available_qty AS \"available_qty: Decimal\",\n               w.low_stock_threshold AS \"low_stock_threshold: Decimal\",\n               w.stock_alert AS \"stock_alert!\", w.incomplete AS \"incomplete!\",\n               w.missing_image AS \"missing_image!\",\n               w.missing_gpsr_manufacturer AS \"missing_gpsr_manufacturer!\",\n               w.missing_category AS \"missing_category!\",\n               w.missing_required_attribute AS \"missing_required_attribute!\"\n        FROM watch w\n        LEFT JOIN LATERAL (\n            SELECT tr.name FROM product_translations tr\n            JOIN stores s ON s.id = tr.store_id\n            WHERE tr.product_id = w.id\n            ORDER BY s.is_active DESC, s.is_default DESC, s.created_at, s.id\n            LIMIT 1\n        ) t ON TRUE\n        WHERE w.stock_alert OR w.incomplete\n        ORDER BY w.stock_alert DESC, COALESCE(w.available_qty, 0), w.sku\n        LIMIT $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "sku!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "sku"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "available_qty: Decimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "admin_product_health",
+            "name": "available_qty"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "low_stock_threshold: Decimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "admin_product_health",
+            "name": "low_stock_threshold"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "stock_alert!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "incomplete!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "missing_image!",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "admin_product_health",
+            "name": "missing_image"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "missing_gpsr_manufacturer!",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "admin_product_health",
+            "name": "missing_gpsr_manufacturer"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "missing_category!",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "admin_product_health",
+            "name": "missing_category"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "missing_required_attribute!",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "admin_product_health",
+            "name": "missing_required_attribute"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      true,
+      true,
+      null,
+      null,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "3d733a51f9073d1707c46f7aeebdcaac1284681018ff3c73e09f0edce24894f0"
+}

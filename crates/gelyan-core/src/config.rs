@@ -12,7 +12,8 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE, URL_SAFE_NO_PAD};
 use gelyan_ext::{ConfigResolver, GelyanModule, GelyanRegistry};
 use gelyan_types::{
-    ConfigFieldSchema, ConfigFieldType, ConfigSectionSchema, GelyanError, Scope, ScopeLevel,
+    ConfigFieldSchemaWithMetadata, ConfigFieldType, ConfigSectionSchemaWithMetadata, GelyanError,
+    Scope, ScopeLevel,
 };
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -232,14 +233,16 @@ pub struct ConfigValueUpdate {
     pub inherit: bool,
 }
 
-/// Channel descriptor returned by `GET /api/admin/v1/scopes`.
+/// Store descriptor returned by `GET /api/admin/v1/scopes`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminScopeStore {
     pub id: Uuid,
     pub channel_id: Uuid,
+    pub root_category_id: Option<Uuid>,
     pub code: String,
     pub name: String,
     pub locale: String,
+    pub base_url: String,
     pub is_default: bool,
     pub is_active: bool,
 }
@@ -271,7 +274,7 @@ pub async fn list_admin_scopes(pool: &PgPool) -> Result<Vec<AdminScopeChannel>, 
 
     let store_rows = sqlx::query!(
         r#"
-        SELECT id, channel_id, code, name, locale, is_default, is_active
+        SELECT id, channel_id, root_category_id, code, name, locale, base_url, is_default, is_active
         FROM stores
         ORDER BY is_default DESC, code ASC
         "#
@@ -288,9 +291,11 @@ pub async fn list_admin_scopes(pool: &PgPool) -> Result<Vec<AdminScopeChannel>, 
             .push(AdminScopeStore {
                 id: s.id,
                 channel_id: s.channel_id,
+                root_category_id: s.root_category_id,
                 code: s.code,
                 name: s.name,
                 locale: s.locale,
+                base_url: s.base_url,
                 is_default: s.is_default,
                 is_active: s.is_active,
             });
@@ -314,12 +319,13 @@ pub async fn list_admin_scopes(pool: &PgPool) -> Result<Vec<AdminScopeChannel>, 
 }
 
 /// Runtime multi-scope configuration service backed by PostgreSQL `config_values`
-/// and validated module [`ConfigSectionSchema`] definitions.
+/// and validated module [`ConfigSectionSchemaWithMetadata`] definitions.
 #[derive(Clone)]
 pub struct ConfigService {
     pool: PgPool,
     master_key: MasterKey,
-    sections: Arc<Vec<ConfigSectionSchema>>,
+    sections: Arc<Vec<ConfigSectionSchemaWithMetadata>>,
+    legacy_sections: Arc<Vec<gelyan_types::ConfigSectionSchema>>,
     validators: Arc<HashMap<String, Arc<dyn GelyanModule>>>,
 }
 
@@ -344,16 +350,29 @@ impl ConfigService {
         Self {
             pool,
             master_key,
-            sections: Arc::new(registry.config_sections().to_vec()),
+            sections: Arc::new(registry.config_sections_with_metadata().to_vec()),
+            legacy_sections: Arc::new(registry.config_sections().to_vec()),
             validators: Arc::new(validators),
         }
     }
 
-    /// Construct a [`ConfigService`] from explicit validated [`ConfigSectionSchema`] sections.
+    /// Construct a [`ConfigService`] from explicit validated [`ConfigSectionSchemaWithMetadata`] sections.
     pub fn new(
         pool: PgPool,
         master_key: MasterKey,
-        sections: Vec<ConfigSectionSchema>,
+        sections: Vec<gelyan_types::ConfigSectionSchema>,
+    ) -> Result<Self, GelyanError> {
+        Self::new_with_metadata(
+            pool,
+            master_key,
+            sections.into_iter().map(Into::into).collect(),
+        )
+    }
+
+    pub fn new_with_metadata(
+        pool: PgPool,
+        master_key: MasterKey,
+        sections: Vec<ConfigSectionSchemaWithMetadata>,
     ) -> Result<Self, GelyanError> {
         for section in &sections {
             section.validate()?;
@@ -361,6 +380,7 @@ impl ConfigService {
         Ok(Self {
             pool,
             master_key,
+            legacy_sections: Arc::new(sections.iter().cloned().map(Into::into).collect()),
             sections: Arc::new(sections),
             validators: Arc::new(HashMap::new()),
         })
@@ -379,7 +399,13 @@ impl ConfigService {
 
     /// All registered declarative configuration sections.
     #[must_use]
-    pub fn schemas(&self) -> &[ConfigSectionSchema] {
+    pub fn schemas(&self) -> &[gelyan_types::ConfigSectionSchema] {
+        &self.legacy_sections
+    }
+
+    /// All active schemas with metadata for declarative Admin settings.
+    #[must_use]
+    pub fn schemas_with_metadata(&self) -> &[ConfigSectionSchemaWithMetadata] {
         &self.sections
     }
 
@@ -387,7 +413,10 @@ impl ConfigService {
         &self,
         module_id: &str,
         path: &str,
-    ) -> Option<(&ConfigSectionSchema, &ConfigFieldSchema)> {
+    ) -> Option<(
+        &ConfigSectionSchemaWithMetadata,
+        &ConfigFieldSchemaWithMetadata,
+    )> {
         for section in self.sections.iter() {
             if section.module_id == module_id
                 && let Some(field) = section.fields.iter().find(|f| f.path == path)
@@ -557,9 +586,9 @@ impl ConfigService {
     /// Validate and atomically persist configuration updates for the target `scope`.
     ///
     /// - Rejects unknown `(module_id, path)` keys.
-    /// - Enforces `ConfigSectionSchema::scope_level` boundaries (e.g. a `Global` section cannot be
+    /// - Enforces `ConfigSectionSchemaWithMetadata::scope_level` boundaries (e.g. a `Global` section cannot be
     ///   overridden at `Channel` or `Store` scope).
-    /// - Validates every value strictly against [`ConfigFieldSchema::validate_value`].
+    /// - Validates every value strictly against [`ConfigFieldSchemaWithMetadata::validate_value`].
     /// - Encrypts `Secret` values with `AES-256-GCM` + AAD; when `is_secret` and `value.is_none()`
     ///   with `inherit == false`, keeps any existing encrypted secret untouched.
     pub async fn update_values(

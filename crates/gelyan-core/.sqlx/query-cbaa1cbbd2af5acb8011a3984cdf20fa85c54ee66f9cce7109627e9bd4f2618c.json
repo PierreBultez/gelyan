@@ -1,0 +1,107 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            tc.id,\n            tc.code,\n            tc.name,\n            tc.class_type,\n            tc.vat_category_code,\n            tc.exemption_mention,\n            tc.exemption_reason_code,\n            (\n                SELECT COUNT(*)::bigint\n                FROM products p\n                WHERE p.tax_class_id = tc.id\n                  AND p.status <> 'archived'\n            ) AS \"product_count!\"\n        FROM tax_classes tc\n        WHERE ($1::text IS NULL OR tc.class_type = $1)\n        ORDER BY tc.class_type ASC, tc.code ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "tax_classes",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tax_classes",
+            "name": "code"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tax_classes",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "class_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tax_classes",
+            "name": "class_type"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "vat_category_code",
+        "type_info": "Bpchar",
+        "origin": {
+          "Table": {
+            "table": "tax_classes",
+            "name": "vat_category_code"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "exemption_mention",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tax_classes",
+            "name": "exemption_mention"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "exemption_reason_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tax_classes",
+            "name": "exemption_reason_code"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "product_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "cbaa1cbbd2af5acb8011a3984cdf20fa85c54ee66f9cce7109627e9bd4f2618c"
+}

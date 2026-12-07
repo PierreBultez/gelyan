@@ -20,8 +20,8 @@ use gelyan_ext::{
     ConfigResolver, GelyanModule, ShippingCarrier, ShippingRateQuote, ShippingRateRequest,
 };
 use gelyan_types::{
-    ConfigFieldSchema, ConfigFieldType, ConfigSectionSchema, GelyanError, Money, Scope, ScopeLevel,
-    round_currency,
+    ConfigFieldSchemaWithMetadata, ConfigFieldType, ConfigI18nText, ConfigSectionCategory,
+    ConfigSectionSchemaWithMetadata, GelyanError, Money, Scope, ScopeLevel, round_currency,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -536,33 +536,54 @@ impl StandardShippingCarrier {
     #[must_use]
     pub fn config_section_schema_with_defaults(
         defaults: &StandardShippingConfig,
-    ) -> ConfigSectionSchema {
+    ) -> gelyan_types::ConfigSectionSchema {
+        Self::config_section_schema_with_defaults_with_metadata(defaults).into()
+    }
+
+    pub fn config_section_schema_with_defaults_with_metadata(
+        defaults: &StandardShippingConfig,
+    ) -> ConfigSectionSchemaWithMetadata {
+        let fr = |label: &str, desc: Option<&str>| {
+            BTreeMap::from([("fr-FR".to_owned(), ConfigI18nText::new(label, desc))])
+        };
         let default_rows =
             serde_json::to_value(&defaults.table_rates).unwrap_or_else(|_| json!([]));
-        ConfigSectionSchema {
+        ConfigSectionSchemaWithMetadata {
             module_id: SHIPPING_STANDARD_MODULE_ID.to_owned(),
             section_id: "rates".to_owned(),
-            label: "Livraison standard (Forfait, Gratuité & Tables UE)".to_owned(),
+            label: "Standard Shipping (Flat Rate, Free Shipping & EU Table Rates)".to_owned(),
             description: Some(
-                "Configure le tarif forfaitaire, le seuil de livraison offerte et les grilles tarifaires UE par pays, poids (grammes) et montant de commande."
+                "Configure flat rate, free shipping threshold, and EU table rates by country, weight (grams), and order amount."
                     .to_owned(),
             ),
             scope_level: ScopeLevel::Channel,
+            category: ConfigSectionCategory::Shipping,
+            order: 10,
+            i18n: fr(
+                "Livraison standard",
+                Some("Tarif forfaitaire, livraison offerte au-delà d'un seuil et grille tarifaire UE par pays et poids."),
+            ),
             fields: vec![
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: CONFIG_ENABLED.to_owned(),
-                    label: "Activer la livraison standard".to_owned(),
-                    description: Some("Active ce transporteur pour le canal courant.".to_owned()),
+                    label: "Enable standard shipping".to_owned(),
+                    description: Some("Enable this carrier for the current channel.".to_owned()),
                     field_type: ConfigFieldType::Boolean,
                     required: true,
                     default_value: Some(json!(defaults.enabled)),
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr(
+                        "Activé",
+                        Some("Proposer la livraison standard pour ce canal."),
+                    ),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: CONFIG_FLAT_RATE_ENABLED.to_owned(),
-                    label: "Activer le tarif forfaitaire".to_owned(),
+                    label: "Enable flat rate".to_owned(),
                     description: None,
                     field_type: ConfigFieldType::Boolean,
                     required: false,
@@ -570,10 +591,13 @@ impl StandardShippingCarrier {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr("Activer le tarif forfaitaire", None),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: CONFIG_FLAT_RATE_TITLE.to_owned(),
-                    label: "Libellé du forfait".to_owned(),
+                    label: "Flat rate label".to_owned(),
                     description: None,
                     field_type: ConfigFieldType::Text,
                     required: false,
@@ -581,43 +605,64 @@ impl StandardShippingCarrier {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr("Libellé du forfait", None),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: CONFIG_FLAT_RATE_PRICE.to_owned(),
-                    label: "Prix du forfait (chaîne décimale)".to_owned(),
-                    description: Some("Montant TTC sur canal TTC ou HT sur canal HT (ex: 6.90).".to_owned()),
+                    label: "Flat rate price".to_owned(),
+                    description: Some("Tax-inclusive amount on TTC channels or tax-exclusive on HT channels (e.g. 6.90).".to_owned()),
                     field_type: ConfigFieldType::Decimal,
                     required: false,
                     default_value: Some(json!(round_currency(defaults.flat_rate_price, 2).to_string())),
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr(
+                        "Prix du forfait",
+                        Some("Montant dans la devise du canal, TTC ou HT selon son réglage (ex. 6,90)."),
+                    ),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: CONFIG_FLAT_RATE_ALLOWED_COUNTRIES.to_owned(),
-                    label: "Pays éligibles au forfait".to_owned(),
-                    description: Some("Codes ISO-2 séparés par des virgules ou jokers ('FR,MC', 'EU', 'DOM', '*').".to_owned()),
+                    label: "Flat rate eligible countries".to_owned(),
+                    description: Some("Comma-separated ISO-2 codes or wildcards ('FR,MC', 'EU', 'DOM', '*').".to_owned()),
                     field_type: ConfigFieldType::Text,
                     required: false,
                     default_value: Some(json!(defaults.flat_rate_allowed_countries.join(","))),
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: true,
+                    unit: None,
+                    i18n: fr(
+                        "Pays éligibles au forfait",
+                        Some("Codes pays séparés par des virgules ou zones (FR, MC, EU, DOM, *)."),
+                    ),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: CONFIG_FLAT_RATE_MAX_WEIGHT_GRAMS.to_owned(),
-                    label: "Poids maximum du forfait (grammes)".to_owned(),
-                    description: Some("Poids colis maximum en grammes (0 = illimité, défaut : 30000 g).".to_owned()),
+                    label: "Flat rate maximum parcel weight".to_owned(),
+                    description: Some("Maximum parcel weight in grams (0 = unlimited, default 30000 g).".to_owned()),
                     field_type: ConfigFieldType::Integer,
                     required: false,
                     default_value: Some(json!(defaults.flat_rate_max_weight_grams.unwrap_or(0))),
                     options: Vec::new(),
                     min: Some(0),
                     max: None,
+                    advanced: true,
+                    unit: Some("g".to_owned()),
+                    i18n: fr(
+                        "Poids maximum du forfait",
+                        Some("Poids colis maximum en grammes (0 = illimité, défaut : 30 000 g)."),
+                    ),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: CONFIG_FREE_SHIPPING_ENABLED.to_owned(),
-                    label: "Activer la livraison offerte au-delà d'un seuil".to_owned(),
+                    label: "Enable free shipping threshold".to_owned(),
                     description: None,
                     field_type: ConfigFieldType::Boolean,
                     required: false,
@@ -625,10 +670,13 @@ impl StandardShippingCarrier {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr("Activer la livraison offerte au-delà d'un seuil", None),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: CONFIG_FREE_SHIPPING_TITLE.to_owned(),
-                    label: "Libellé livraison offerte".to_owned(),
+                    label: "Free shipping label".to_owned(),
                     description: None,
                     field_type: ConfigFieldType::Text,
                     required: false,
@@ -636,11 +684,14 @@ impl StandardShippingCarrier {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr("Libellé livraison offerte", None),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: CONFIG_FREE_SHIPPING_MIN_AMOUNT.to_owned(),
-                    label: "Seuil minimum pour livraison offerte".to_owned(),
-                    description: Some("Sous-total marchandise minimum pour débloquer la livraison gratuite (ex: 80.00).".to_owned()),
+                    label: "Minimum order amount for free shipping".to_owned(),
+                    description: Some("Minimum merchandise subtotal unlocking free shipping (e.g. 80.00).".to_owned()),
                     field_type: ConfigFieldType::Decimal,
                     required: false,
                     default_value: Some(json!(
@@ -649,32 +700,50 @@ impl StandardShippingCarrier {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr(
+                        "Seuil minimum pour livraison offerte",
+                        Some("Sous-total minimum dans la devise du canal pour bénéficier de la livraison gratuite (ex. 80,00)."),
+                    ),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: CONFIG_FREE_SHIPPING_ALLOWED_COUNTRIES.to_owned(),
-                    label: "Pays éligibles à la livraison offerte".to_owned(),
-                    description: Some("Codes ISO-2 séparés par des virgules ou jokers ('FR,MC', 'EU', 'DOM', '*').".to_owned()),
+                    label: "Free shipping eligible countries".to_owned(),
+                    description: Some("Comma-separated ISO-2 codes or wildcards ('FR,MC', 'EU', 'DOM', '*').".to_owned()),
                     field_type: ConfigFieldType::Text,
                     required: false,
                     default_value: Some(json!(defaults.free_shipping_allowed_countries.join(","))),
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: true,
+                    unit: None,
+                    i18n: fr(
+                        "Pays éligibles à la livraison offerte",
+                        Some("Codes pays séparés par des virgules ou zones (FR, MC, EU, DOM, *)."),
+                    ),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: CONFIG_FREE_SHIPPING_MAX_WEIGHT_GRAMS.to_owned(),
-                    label: "Poids maximum livraison offerte (grammes)".to_owned(),
-                    description: Some("Poids colis maximum en grammes (0 = illimité, défaut : 30000 g).".to_owned()),
+                    label: "Free shipping maximum parcel weight".to_owned(),
+                    description: Some("Maximum parcel weight in grams (0 = unlimited, default 30000 g).".to_owned()),
                     field_type: ConfigFieldType::Integer,
                     required: false,
                     default_value: Some(json!(defaults.free_shipping_max_weight_grams.unwrap_or(0))),
                     options: Vec::new(),
                     min: Some(0),
                     max: None,
+                    advanced: true,
+                    unit: Some("g".to_owned()),
+                    i18n: fr(
+                        "Poids maximum livraison offerte",
+                        Some("Poids colis maximum en grammes (0 = illimité, défaut : 30 000 g)."),
+                    ),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: CONFIG_TABLE_RATES_ENABLED.to_owned(),
-                    label: "Activer les grilles tarifaires UE (pays / poids / montant)".to_owned(),
+                    label: "Enable EU table rates".to_owned(),
                     description: None,
                     field_type: ConfigFieldType::Boolean,
                     required: false,
@@ -682,12 +751,15 @@ impl StandardShippingCarrier {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr("Activer les grilles tarifaires par destination et poids", None),
                 },
-                ConfigFieldSchema {
+                ConfigFieldSchemaWithMetadata {
                     path: CONFIG_TABLE_RATES_ROWS.to_owned(),
-                    label: "Grille tarifaire UE (JSON)".to_owned(),
+                    label: "EU table rates".to_owned(),
                     description: Some(
-                        "Tableau JSON de règles : country_code ('FR', 'DE', 'DOM', 'EU', '*'), method_code, title, min_weight_grams, max_weight_grams, min_order_amount, max_order_amount, price."
+                        "Shipping rules by country ('FR', 'DE', 'DOM', 'EU', '*'), method code, weight bounds (g), order amount bounds, and price."
                             .to_owned(),
                     ),
                     field_type: ConfigFieldType::JsonTable,
@@ -696,6 +768,12 @@ impl StandardShippingCarrier {
                     options: Vec::new(),
                     min: None,
                     max: None,
+                    advanced: false,
+                    unit: None,
+                    i18n: fr(
+                        "Grille tarifaire UE",
+                        Some("Règles par pays ou zone (FR, DE, DOM, EU, *), tranches de poids en grammes, montant de commande et tarif."),
+                    ),
                 },
             ],
         }
@@ -1043,8 +1121,17 @@ impl GelyanModule for StandardShippingCarrier {
         env!("CARGO_PKG_VERSION")
     }
 
-    fn config_sections(&self) -> Vec<ConfigSectionSchema> {
-        vec![Self::config_section_schema_with_defaults(&self.config)]
+    fn config_sections(&self) -> Vec<gelyan_types::ConfigSectionSchema> {
+        self.config_sections_with_metadata()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    fn config_sections_with_metadata(&self) -> Vec<ConfigSectionSchemaWithMetadata> {
+        vec![Self::config_section_schema_with_defaults_with_metadata(
+            &self.config,
+        )]
     }
 
     fn validate_config(

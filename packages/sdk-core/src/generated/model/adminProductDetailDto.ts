@@ -17,6 +17,7 @@ import type { AdminProductPriceDto } from './adminProductPriceDto';
 import type { AdminProductPromotionDto } from './adminProductPromotionDto';
 import type { AdminProductTranslationDto } from './adminProductTranslationDto';
 import type { OmnibusReferenceDto } from './omnibusReferenceDto';
+import type { ProductCompletenessIssueDto } from './productCompletenessIssueDto';
 import type { ProductMediaDto } from './productMediaDto';
 import type { UnitPriceDisplayDto } from './unitPriceDisplayDto';
 
@@ -26,6 +27,7 @@ export interface AdminProductDetailDto {
   can_delete: boolean;
   categories: AdminProductCategoryLinkDto[];
   channels: AdminProductChannelDto[];
+  completeness_issues: ProductCompletenessIssueDto[];
   created_at: string;
   /** @nullable */
   gpsr_eu_responsible?: AdminProductDetailDtoGpsrEuResponsible;
@@ -36,6 +38,12 @@ export interface AdminProductDetailDto {
   id: string;
   inventory: AdminProductInventoryDto;
   is_withdrawal_excluded: boolean;
+  /**
+     * Lowest effective selling price observed over the last 30 days (server-formatted `fr-FR`,
+     * always populated when a base price exists, even outside an active promotion).
+     * @nullable
+     */
+  lowest_price_30d_display?: string | null;
   media: ProductMediaDto[];
   omnibus?: OmnibusReferenceDto | null;
   price_history: AdminPriceHistoryDto[];

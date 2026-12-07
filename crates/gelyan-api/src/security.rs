@@ -360,6 +360,15 @@ pub fn extract_admin_session_cookie(headers: &HeaderMap) -> Option<String> {
     None
 }
 
+/// Admin responses may contain customer, account or configuration data.
+pub async fn disable_admin_cache(request: Request<Body>, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
 /// Build the `Set-Cookie` header value establishing an Admin session (`HttpOnly; SameSite=Lax`).
 pub fn build_session_set_cookie(
     token: &str,

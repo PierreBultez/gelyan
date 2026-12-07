@@ -144,7 +144,7 @@ Every sprint follows the **Clean Room Spec-First** process defined in [AGENTS.md
 
 > **Owner decision (2026-12-07)**: the mockups drawn in a dedicated design session are validated. The Admin uses the **provisional Gelyan palette** (regal navy `#0d3b66`, lemon chiffon `#faf0ca`, royal gold `#f4d35e`, sandy brown `#ee964b`, tomato `#f95738`); Kopang « Granite » stays reserved for the storefront. Source of truth: [`docs/design/gelyan-admin/README.md`](design/gelyan-admin/README.md) (handoff), [`gelyan-admin-theme.css`](design/gelyan-admin/gelyan-admin-theme.css) (tokens) and [`mockups/`](design/gelyan-admin/mockups/index.html) (static exports of the 11 screens).
 
-- **Sprint 5 SQL Migration**: none required by design. Only add indexes if the `next_action` / product completeness queries need them, each covered by `#[sqlx::test]`.
+- **Sprint 5 SQL Migration**: no new tables. The migration adds the settlement date and dated-receipts index, outbox completion time, history actor provenance, and two shared Admin catalog read views.
 - **Deliverables**:
   - **Backend contract (additive, OpenAPI + Orval regenerated)** — handoff §10:
     - `GET /api/admin/v1/dashboard` (to-do list, 7-day activity, OSS status, low stock, incomplete products, services health, demo mode).

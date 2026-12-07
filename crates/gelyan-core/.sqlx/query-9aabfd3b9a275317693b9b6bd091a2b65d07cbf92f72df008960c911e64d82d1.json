@@ -1,0 +1,124 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            h.id, h.order_status, h.payment_status, h.fulfillment_status,\n            h.comment, h.created_by_admin_id, h.created_at, h.actor_origin, h.actor_name\n        FROM order_status_history h\n        WHERE h.order_id = $1\n        ORDER BY h.created_at ASC, h.id ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "order_status_history",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "order_status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "order_status_history",
+            "name": "order_status"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "payment_status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "order_status_history",
+            "name": "payment_status"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "fulfillment_status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "order_status_history",
+            "name": "fulfillment_status"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "comment",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "order_status_history",
+            "name": "comment"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "created_by_admin_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "order_status_history",
+            "name": "created_by_admin_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "order_status_history",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "actor_origin",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "order_status_history",
+            "name": "actor_origin"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "actor_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "order_status_history",
+            "name": "actor_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "9aabfd3b9a275317693b9b6bd091a2b65d07cbf92f72df008960c911e64d82d1"
+}
