@@ -7,8 +7,13 @@ for the browser scenarios.
 1. **Run the full check suite** in a terminal.
 
    ```bash
-   psql 'postgresql://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres' -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE gelyan_5b_lot_d_checks'
-   DATABASE_URL='postgresql://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_5b_lot_d_checks' ./scripts/check-all.sh
+   (
+     read -rsp 'Password for the local gelyan_migrator role: ' GELYAN_LOT_D_DB_PASSWORD || exit
+     printf '\n'
+     export PGPASSWORD="$GELYAN_LOT_D_DB_PASSWORD"
+     psql 'postgresql://gelyan_migrator@127.0.0.1:5432/postgres' -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE gelyan_5b_lot_d_checks' &&
+       DATABASE_URL='postgresql://gelyan_migrator@127.0.0.1:5432/gelyan_5b_lot_d_checks' ./scripts/check-all.sh
+   )
    ```
 
    ✅ The script prints `ALL DEFINITION-OF-DONE CHECKS PASSED.` It covers Rust, PostgreSQL,
@@ -22,8 +27,8 @@ for the browser scenarios.
    ```
 
    ✅ The Admin is available at [http://127.0.0.1:8090/admin/](http://127.0.0.1:8090/admin/) and
-   the storefront at [http://127.0.0.1:4200/](http://127.0.0.1:4200/). Sign in to the Admin as
-   `owner@gelyan.local` with `OwnerPassword!2026`. The dashboard displays « Mode démo actif »
+   the storefront at [http://127.0.0.1:4200/](http://127.0.0.1:4200/). Sign in to the Admin with
+   the super administrator demo account printed in the terminal. The dashboard displays « Mode démo actif »
    and « Rien à traiter. Les nouvelles commandes apparaîtront ici. ».
 
 3. **Create two bank-transfer orders** in the browser.
@@ -94,8 +99,8 @@ for the browser scenarios.
 8. **Verify the operator's payment permissions**.
 
    - In a separate browser session, sign in at
-     [http://127.0.0.1:8090/admin/](http://127.0.0.1:8090/admin/) as `ops@gelyan.local` with
-     `OperatorPassword!2026`. Open the newer order from « Annulées ».
+     [http://127.0.0.1:8090/admin/](http://127.0.0.1:8090/admin/) with the operator demo account
+     printed in the terminal. Open the newer order from « Annulées ».
 
    ✅ The operator can consult the canceled order and the refund. Recording and settlement
    controls are restricted to the privileged roles.
@@ -103,7 +108,7 @@ for the browser scenarios.
 9. **Clean up**. Stop the demo terminal with Ctrl+C, then remove the disposable check database.
 
    ```bash
-   psql 'postgresql://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres' -X -v ON_ERROR_STOP=1 -c 'DROP DATABASE gelyan_5b_lot_d_checks'
+   psql 'postgresql://gelyan_migrator@127.0.0.1:5432/postgres' -W -X -v ON_ERROR_STOP=1 -c 'DROP DATABASE gelyan_5b_lot_d_checks'
    ```
 
    ✅ The check database is removed. The next fresh demo startup recreates `gelyan_dev`.
