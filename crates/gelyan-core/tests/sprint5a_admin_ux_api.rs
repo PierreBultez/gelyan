@@ -7,12 +7,13 @@ use gelyan_core::{
     DashboardContext, PlaceOrderInput, ProductChannelInput, ProductCompletenessIssue,
     ProductInventoryInput, ProductTranslationInput, RecordLateWireRefundInput,
     ScheduleTaxRateChangeInput, SearchServiceStatus, StripeServiceMode, TaxRuleListFilter,
-    WorkerHeartbeat, WorkerServiceStatus, add_cart_item, add_order_comment, cancel_order,
-    confirm_bank_transfer, count_admin_order_views, count_admin_product_views,
-    create_admin_product, create_admin_user, create_product_price, create_product_promotion,
-    get_admin_dashboard, get_admin_order_detail, get_admin_product, hold_order, install_demo_data,
-    list_admin_orders, list_admin_products, list_admin_scopes, list_tax_rules, place_order,
-    record_late_bank_transfer_refund, schedule_tax_rate_change, unhold_order,
+    UpdateAdminProductInput, WorkerHeartbeat, WorkerServiceStatus, add_cart_item,
+    add_order_comment, cancel_order, confirm_bank_transfer, count_admin_order_views,
+    count_admin_product_views, create_admin_product, create_admin_user, create_product_price,
+    create_product_promotion, get_admin_dashboard, get_admin_order_detail, get_admin_product,
+    get_admin_product_for_store, hold_order, install_demo_data, list_admin_orders,
+    list_admin_products, list_admin_scopes, list_tax_rules, place_order,
+    record_late_bank_transfer_refund, schedule_tax_rate_change, unhold_order, update_admin_product,
 };
 use gelyan_payment_bank_transfer::BankTransferProvider;
 use gelyan_types::{Address, CurrencyCode, GelyanError, OrderNextAction};
@@ -771,6 +772,41 @@ async fn products_completeness_stock_filters_lowest_30d_and_tier_discount(pool: 
     .await
     .expect("create draft");
 
+    let renamed = update_admin_product(
+        &app,
+        draft.id,
+        &UpdateAdminProductInput {
+            sku: Some("S5-INCOMPLETE-RENAMED".to_owned()),
+            ..UpdateAdminProductInput::default()
+        },
+    )
+    .await
+    .expect("rename a never-published draft");
+    assert_eq!(renamed.sku, "S5-INCOMPLETE-RENAMED");
+    let existing_sku: String =
+        sqlx::query_scalar("SELECT sku FROM products WHERE id <> $1 LIMIT 1")
+            .bind(draft.id)
+            .fetch_one(&app)
+            .await
+            .expect("existing SKU");
+    assert!(matches!(
+        update_admin_product(&app, draft.id, &UpdateAdminProductInput {
+            sku: Some(existing_sku), ..UpdateAdminProductInput::default()
+        }).await,
+        Err(GelyanError::Conflict { code, .. }) if code == "product_sku_already_exists"
+    ));
+    let published_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM products WHERE status = 'active' LIMIT 1")
+            .fetch_one(&app)
+            .await
+            .expect("published product");
+    assert!(matches!(
+        update_admin_product(&app, published_id, &UpdateAdminProductInput {
+            sku: Some("S5-MUST-NOT-RENAME".to_owned()), ..UpdateAdminProductInput::default()
+        }).await,
+        Err(GelyanError::Conflict { code, .. }) if code == "product_sku_locked"
+    ));
+
     // Add a base price of 100,00 € and a tier price for min_qty=5 at 90,00 € (-10 %)
     let now = OffsetDateTime::now_utc();
     create_product_price(
@@ -871,6 +907,62 @@ async fn products_completeness_stock_filters_lowest_30d_and_tier_discount(pool: 
     )
     .await
     .expect("another channel's promotion");
+
+    let other_store: Uuid = sqlx::query_scalar(
+        "INSERT INTO stores (channel_id, code, name, base_url) VALUES ($1, 'usd', 'Other store', 'https://other.example.test') RETURNING id",
+    ).bind(other_channel).fetch_one(&app).await.expect("second store");
+    assert!(
+        get_admin_product_for_store(&app, draft.id, Some(other_store))
+            .await
+            .unwrap()
+            .omnibus
+            .is_none(),
+        "an unpriced store does not inherit the default channel's price"
+    );
+    create_product_price(
+        &app,
+        draft.id,
+        &CreateProductPriceInput {
+            channel_id: other_channel,
+            customer_group_id: None,
+            min_qty: Decimal::ONE,
+            currency_code: CurrencyCode::USD,
+            tax_included: true,
+            price: Decimal::from(30),
+            valid_from: now - Duration::days(2),
+            valid_to: None,
+            close_overlapping_open: false,
+        },
+    )
+    .await
+    .expect("other channel price");
+    update_admin_product(
+        &app,
+        draft.id,
+        &UpdateAdminProductInput {
+            unit_measure: Some(Some("l".to_owned())),
+            unit_quantity: Some(Some(Decimal::from(2))),
+            ..UpdateAdminProductInput::default()
+        },
+    )
+    .await
+    .expect("unit pricing");
+    let other_detail = get_admin_product_for_store(&app, draft.id, Some(other_store))
+        .await
+        .unwrap();
+    let effective = other_detail.omnibus.unwrap().current_price;
+    assert_eq!(effective.currency, CurrencyCode::USD);
+    assert_eq!(effective.amount, Decimal::from(25));
+    assert_eq!(
+        other_detail.unit_price.unwrap().unit_price.currency,
+        CurrencyCode::USD
+    );
+    assert!(
+        other_detail
+            .lowest_price_30d_display
+            .unwrap()
+            .contains("25,00")
+    );
 
     // Add an active promotion at 80,00 € and check on_sale filter & active_promotion summary
     create_product_promotion(

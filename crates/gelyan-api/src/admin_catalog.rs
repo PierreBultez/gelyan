@@ -14,6 +14,7 @@ use crate::error::{AdminPath, AdminQuery};
 use axum::Json;
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::StatusCode;
+use gelyan_core::attributes::{count_attribute_product_usage, count_attribute_set_product_usage};
 use gelyan_core::{
     AdminProductListFilter, AttributeSetItemInput, CATALOG_SCHEMA_WRITE_ROLES,
     CreateAdminProductInput, CreateAttributeDefinitionInput, CreateAttributeOptionInput,
@@ -26,16 +27,16 @@ use gelyan_core::{
     create_attribute_option, create_attribute_set, create_category, create_product_price,
     create_product_promotion, delete_attribute_definition, delete_attribute_option,
     delete_attribute_set, delete_category, delete_draft_product, delete_product_media,
-    delete_product_price, delete_product_promotion, get_admin_product, get_attribute_definition,
-    get_attribute_set, get_category_tree, list_admin_products, list_attribute_definitions,
-    list_attribute_sets, list_tax_classes, move_category, reorder_product_media,
-    set_store_root_category, update_admin_product, update_attribute_definition,
-    update_attribute_option, update_attribute_set, update_category, update_product_media,
-    upload_product_media,
+    delete_product_price, delete_product_promotion, get_admin_product_for_store,
+    get_attribute_definition, get_attribute_set, get_category_tree, list_admin_products,
+    list_attribute_definitions, list_attribute_sets, list_tax_classes, move_category,
+    reorder_product_media, set_store_root_category, update_admin_product,
+    update_attribute_definition, update_attribute_option, update_attribute_set, update_category,
+    update_product_media, upload_product_media,
 };
 use gelyan_types::{GelyanError, ProblemDetails};
 use rust_decimal::Decimal;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use utoipa::IntoParams;
@@ -210,8 +211,18 @@ pub async fn list_attributes(
     let items = list_attribute_definitions(&state.db)
         .await
         .map_err(|err| ApiError::from(err).with_instance("/api/admin/v1/attributes"))?;
+    let counts = count_attribute_product_usage(&state.db)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance("/api/admin/v1/attributes"))?;
     Ok(Json(AdminAttributeListResponseDto {
-        items: items.into_iter().map(Into::into).collect(),
+        items: items
+            .into_iter()
+            .map(|item| {
+                let mut dto = AdminAttributeDefinitionDto::from(item);
+                dto.product_count = Some(*counts.get(&dto.id).unwrap_or(&0));
+                dto
+            })
+            .collect(),
     }))
 }
 
@@ -514,8 +525,18 @@ pub async fn list_attribute_sets_handler(
     let items = list_attribute_sets(&state.db)
         .await
         .map_err(|err| ApiError::from(err).with_instance("/api/admin/v1/attribute-sets"))?;
+    let counts = count_attribute_set_product_usage(&state.db)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance("/api/admin/v1/attribute-sets"))?;
     Ok(Json(AdminAttributeSetListResponseDto {
-        items: items.into_iter().map(Into::into).collect(),
+        items: items
+            .into_iter()
+            .map(|item| {
+                let mut dto = AdminAttributeSetDto::from(item);
+                dto.product_count = Some(*counts.get(&dto.id).unwrap_or(&0));
+                dto
+            })
+            .collect(),
     }))
 }
 
@@ -1030,12 +1051,51 @@ pub async fn get_product_view_counts(
 
 /// Fetch full Admin product detail (attributes, translations, categories, stock, prices,
 /// promotions, live Omnibus 30-day reference, and media).
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct WithdrawalExclusionReasonDto {
+    /// Paragraph of Code de la consommation article L221-28.
+    article_paragraph: u8,
+    /// French text persisted as the reason and shown on the storefront.
+    label: &'static str,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/admin/v1/products/withdrawal-exclusion-reasons",
+    operation_id = "listAdminWithdrawalExclusionReasons",
+    tag = "admin",
+    responses(
+        (status = 200, description = "Grounds applicable to the catalog's product-wide exclusion", body = [WithdrawalExclusionReasonDto]),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn list_withdrawal_exclusion_reasons(
+    _auth: AuthenticatedAdmin,
+) -> Json<Vec<WithdrawalExclusionReasonDto>> {
+    // Grounds dependent on a later customer action (e.g. unsealing hygiene goods) cannot
+    // be represented by the unconditional exclusion flag recorded at purchase.
+    Json([
+        (2, "Bien dont le prix dépend de fluctuations du marché financier hors du contrôle du vendeur pendant le délai de rétractation"),
+        (3, "Bien réalisé sur mesure ou nettement personnalisé"),
+        (4, "Bien rapidement périssable"),
+        (7, "Boisson alcoolisée livrée après plus de trente jours, dont la valeur dépend de fluctuations du marché hors du contrôle du vendeur"),
+        (10, "Journal, périodique ou magazine vendu hors abonnement"),
+    ].into_iter().map(|(article_paragraph, label)| WithdrawalExclusionReasonDto { article_paragraph, label }).collect())
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct AdminProductStoreQuery {
+    /// Scope public prices, Omnibus and unit pricing to this store.
+    store_id: Option<Uuid>,
+}
+
 #[utoipa::path(
     get,
     path = "/api/admin/v1/products/{id}",
     operation_id = "getAdminProduct",
     tag = "admin",
-    params(("id" = Uuid, Path, description = "Product UUID")),
+    params(("id" = Uuid, Path, description = "Product UUID"), AdminProductStoreQuery),
     responses(
         (status = 200, description = "Full product detail", body = AdminProductDetailDto),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
@@ -1046,8 +1106,9 @@ pub async fn get_product(
     State(state): State<AppState>,
     _auth: AuthenticatedAdmin,
     AdminPath(id): AdminPath<Uuid>,
+    AdminQuery(query): AdminQuery<AdminProductStoreQuery>,
 ) -> Result<Json<AdminProductDetailDto>, ApiError> {
-    let detail = get_admin_product(&state.db, id)
+    let detail = get_admin_product_for_store(&state.db, id, query.store_id)
         .await
         .map_err(|err| ApiError::from(err).with_instance(format!("/api/admin/v1/products/{id}")))?;
     Ok(Json(detail.into()))
@@ -1186,6 +1247,9 @@ pub async fn patch_product(
     let inst = format!("/api/admin/v1/products/{id}");
 
     let mut changed_fields: Vec<&'static str> = Vec::new();
+    if body.sku.is_some() {
+        changed_fields.push("sku");
+    }
     if body.attribute_set_id.is_some() {
         changed_fields.push("attribute_set_id");
     }
@@ -1275,6 +1339,7 @@ pub async fn patch_product(
     };
 
     let input = UpdateAdminProductInput {
+        sku: body.sku,
         attribute_set_id: body.attribute_set_id,
         tax_class_id: body.tax_class_id,
         status: body.status,

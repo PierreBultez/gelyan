@@ -165,3 +165,37 @@ export function fulfillmentStatusLabel(code: string): AdminStatusLabel {
 export function productStatusLabel(code: string): AdminStatusLabel {
   return lookup(PRODUCT_STATUS_LABELS, code);
 }
+
+export function frenchCatalogLabel(labels: unknown, fallback: string): string {
+  if (labels && typeof labels === 'object') {
+    const translations = labels as Record<string, unknown>;
+    for (const locale of ['fr-FR', 'fr']) {
+      const label = translations[locale];
+      if (typeof label === 'string' && label.trim()) return label;
+    }
+  }
+  return fallback;
+}
+
+export const ATTRIBUTE_TYPE_LABELS: Readonly<Record<string, string>> = {
+  select: 'Liste',
+  multiselect: 'Liste à choix multiples',
+  text: 'Texte',
+  textarea: 'Texte long',
+  integer: 'Nombre entier',
+  decimal: 'Nombre décimal',
+  boolean: 'Oui / Non',
+  date: 'Date',
+};
+
+const PRODUCT_TAX_CLASS_LABELS: Readonly<Record<string, string>> = {
+  product_standard: 'Taux normal',
+  product_reduced_10: 'Taux intermédiaire',
+  product_reduced_5_5: 'Taux réduit',
+  product_super_reduced_2_1: 'Taux particulier',
+  product_exempt: 'Exonéré',
+};
+
+export function productTaxClassLabel(code: string, name: string): string {
+  return PRODUCT_TAX_CLASS_LABELS[code] ?? name;
+}

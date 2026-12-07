@@ -1,0 +1,126 @@
+<nav aria-label="Fil d'Ariane" class="mb-4 flex gap-2 text-sm text-text-muted">
+  <span>Catalogue</span><span aria-hidden="true">/</span><span aria-current="page">Catégories</span>
+</nav>
+<header class="mb-5 flex flex-wrap items-start justify-between gap-3">
+  <div>
+    <h1 class="text-xl font-semibold">Catégories</h1>
+    <p class="mt-1 text-text-muted">Glissez une catégorie pour la déplacer. Les anciennes adresses redirigent automatiquement vers les nouvelles, sous-catégories comprises.</p>
+  </div>
+  <button matButton="filled" type="button" [disabled]="!storeId() || busy()" (click)="startCreation()">Nouvelle catégorie</button>
+</header>
+<gelyan-admin-alert family="info" class="mb-4">
+  La catégorie racine se règle dans <a routerLink="/settings/stores" class="underline">Configuration › Boutiques &amp; canaux</a>.
+</gelyan-admin-alert>
+@if (errorMessage(); as message) {
+  <gelyan-admin-alert family="danger" class="mb-4">{{ message }}</gelyan-admin-alert>
+}
+<p aria-live="polite" class="sr-only">{{ announcement() }}</p>
+<div class="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+  <section class="min-w-0 rounded-lg border border-line bg-surface p-4" aria-labelledby="category-tree-title">
+    <h2 id="category-tree-title" class="text-lg font-semibold">Arborescence</h2>
+    @if (scopeService.workingStore(); as store) {
+      <p class="text-sm text-text-muted">{{ store.name }}</p>
+    }
+    @if (loading()) {
+      <p role="status">Chargement des catégories…</p>
+    }
+    @if (roots().length) {
+      <p id="category-move-hint" data-testid="drag-hint" aria-live="polite" class="my-3 text-xs text-text-muted">{{ dragHint() }}</p>
+      <div cdkDropList cdkDropListSortingDisabled [cdkDropListData]="flatCategories()" (cdkDropListDropped)="onDropCategory($event)">
+        <cdk-tree #tree [dataSource]="roots()" [childrenAccessor]="childrenAccessor" [trackBy]="trackNode" [expansionKey]="nodeKey" aria-labelledby="category-tree-title" aria-describedby="category-move-hint">
+          <cdk-tree-node *cdkTreeNodeDef="let node" [isExpandable]="node.children.length > 0" [attr.aria-selected]="selectedCategoryId() === node.id" [style.margin-inline-start.rem]="indent(node)" class="block">
+            <div cdkDrag [cdkDragData]="node" [cdkDragDisabled]="!node.parent_id || node.is_store_root || busy()"
+              (cdkDragStarted)="onCategoryDragStarted(node)" (cdkDragMoved)="onCategoryDragMoved($event)" (cdkDragEnded)="onCategoryDragEnded()"
+              [attr.data-category-id]="node.id" [attr.data-drop-state]="rowState(node)"
+              class="my-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded border p-2 text-sm"
+              [class.border-line]="rowState(node) === 'idle'" [class.bg-surface-2]="rowState(node) === 'selected'"
+              [class.border-focus]="rowState(node) === 'selected'" [class.border-info-ink]="rowState(node) === 'drop-valid'"
+              [class.bg-info-surface]="rowState(node) === 'drop-valid'" [class.bg-danger-surface]="rowState(node) === 'drop-invalid'"
+              [class.border-danger-ink]="rowState(node) === 'drop-invalid'" [class.opacity-50]="rowState(node) === 'dragging'">
+              <div *cdkDragPreview class="rounded border border-line bg-surface px-3 py-2 font-semibold">{{ node.name }}</div>
+              @if (node.children.length) {
+                <button cdkTreeNodeToggle type="button" class="grid size-7 shrink-0 place-items-center rounded"
+                  [attr.aria-label]="(tree.isExpanded(node) ? 'Replier ' : 'Déplier ') + node.name"
+                  [attr.aria-expanded]="tree.isExpanded(node)">{{ tree.isExpanded(node) ? '▾' : '▸' }}</button>
+              }
+              @if (node.parent_id && !node.is_store_root) {
+                <span cdkDragHandle class="cursor-grab px-1 text-text-muted" aria-hidden="true">⋮⋮</span>
+              }
+              <button type="button" class="min-w-0 grow break-words text-left font-semibold text-link hover:underline"
+                (click)="chooseCategory(node)" (keydown)="moveWithKeyboard($event, node)"
+                aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown Alt+ArrowRight Alt+ArrowLeft">{{ node.name }}</button>
+              @if (node.is_store_root) { <gelyan-admin-status-badge family="info" label="Racine" /> }
+              @if (!node.include_in_menu) { <gelyan-admin-status-badge family="neutral" label="Hors menu" /> }
+              @if (!node.is_active) { <gelyan-admin-status-badge family="neutral" label="Inactive" /> }
+              @if (rowState(node) === 'drop-valid') { <span class="font-semibold text-info-ink">Déposer ici</span> }
+              @else if (rowState(node) === 'drop-invalid') { <span class="font-semibold text-danger-ink">Impossible ici</span> }
+              @else { <span class="text-xs text-text-muted">{{ node.product_count }} {{ node.product_count === 1 ? 'produit' : 'produits' }}</span> }
+            </div>
+          </cdk-tree-node>
+        </cdk-tree>
+      </div>
+    } @else if (!loading() && !errorMessage()) {
+      <p class="mt-3 text-text-muted">Aucune catégorie pour cette boutique.</p>
+    }
+  </section>
+  <section class="min-w-0 rounded-lg border border-line bg-surface p-4" aria-labelledby="category-edit-title">
+    <h2 id="category-edit-title" class="text-lg font-semibold">{{ creating() ? 'Nouvelle catégorie' : selectedCategory()?.name ?? 'Choisissez une catégorie' }}</h2>
+    @if (creating() || selectedCategory()) {
+      <form class="mt-4 grid gap-3" (submit)="saveCategory($event)">
+        <mat-form-field appearance="outline">
+          <mat-label>Nom</mat-label>
+          <input matInput id="edit-cat-name" [formField]="fields.name" />
+        </mat-form-field>
+        <mat-form-field appearance="outline">
+          <mat-label>Catégorie parente</mat-label>
+          <select matNativeControl [formField]="fields.parentId">
+            @if (!draft().parentId || creating()) { <option value="">Aucune</option> }
+            @for (parent of validMoveParents(); track parent.id) {
+              <option [value]="parent.id">{{ parent.name }}</option>
+            }
+          </select>
+        </mat-form-field>
+        <mat-form-field appearance="outline">
+          <mat-label>Adresse de page</mat-label>
+          <span matTextPrefix class="text-text-muted">{{ parentPath() }}</span>
+          <input matInput id="edit-cat-slug" [formField]="fields.slug" />
+        </mat-form-field>
+        @if (slugChanged(); as oldPath) {
+          <gelyan-admin-alert family="warn">Adresse modifiée : l'ancienne ({{ oldPath }}) redirigera automatiquement vers la nouvelle.</gelyan-admin-alert>
+        }
+        <mat-form-field appearance="outline">
+          <mat-label>Description</mat-label>
+          <textarea matInput rows="3" [formField]="fields.description"></textarea>
+        </mat-form-field>
+        <mat-form-field appearance="outline">
+          <mat-label>Titre moteurs de recherche</mat-label>
+          <input matInput [formField]="fields.metaTitle" />
+        </mat-form-field>
+        <mat-form-field appearance="outline">
+          <mat-label>Description pour les moteurs de recherche</mat-label>
+          <textarea matInput rows="2" [formField]="fields.metaDescription"></textarea>
+        </mat-form-field>
+        <mat-slide-toggle [checked]="draft().isActive" (change)="changeSwitch('isActive', $event.checked)">Catégorie active</mat-slide-toggle>
+        <mat-slide-toggle [checked]="draft().includeInMenu" (change)="changeSwitch('includeInMenu', $event.checked)">Afficher dans le menu de la boutique</mat-slide-toggle>
+        @if (!creating() && selectedCategory(); as category) {
+          <div class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded bg-surface-2 px-3 py-2">
+            <span>{{ category.product_count }} {{ category.product_count === 1 ? 'produit' : 'produits' }}</span>
+            <a matButton routerLink="/products" [queryParams]="{ category_id: category.id }">Gérer dans Produits</a>
+          </div>
+        }
+        <footer class="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+          @if (!creating()) {
+            <div>
+              <button matButton type="button" class="text-danger-ink!" (click)="deleteSelectedCategory()" [disabled]="busy() || !!deleteReason()">Supprimer la catégorie</button>
+              @if (deleteReason(); as reason) { <p class="text-xs text-text-muted">{{ reason }}</p> }
+            </div>
+          }
+          <div class="ml-auto flex flex-wrap gap-2">
+            <button matButton type="button" [disabled]="busy()" (click)="discard()">Annuler</button>
+            <button matButton="filled" type="submit" [disabled]="busy() || fields().invalid() || !unsavedChangesCount()">Enregistrer</button>
+          </div>
+        </footer>
+      </form>
+    }
+  </section>
+</div>

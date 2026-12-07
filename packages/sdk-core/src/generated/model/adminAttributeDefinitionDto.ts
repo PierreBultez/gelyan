@@ -20,5 +20,10 @@ export interface AdminAttributeDefinitionDto {
   is_variant_axis: boolean;
   label_i18n: AdminAttributeDefinitionDtoLabelI18n;
   options: AdminAttributeOptionDto[];
+  /**
+     * Product usage count, supplied by the list endpoint.
+     * @nullable
+     */
+  product_count?: number | null;
   sort_order: number;
 }

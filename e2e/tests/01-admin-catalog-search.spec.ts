@@ -21,17 +21,18 @@ test('Admin: create an active product in the Angular back-office', async ({ page
   await page.locator('#prod-name').fill(NAME);
   await page.locator('#prod-short-desc').fill('Bonnet côtelé, laine mérinos.');
   await page.locator('#prod-status').selectOption('active');
-  await page.getByRole('checkbox', { name: /Vêtements/ }).first().check();
+  await page.getByRole('button', { name: 'Ajouter une catégorie' }).click();
+  await page.getByRole('menuitem', { name: 'Vêtements', exact: true }).click();
 
-  await page.getByRole('tab', { name: 'Prix, Promos & Omnibus' }).click();
   await page.locator('#init-price').fill('31.90');
-  await page.getByRole('tab', { name: 'GPSR, L221-28 & Stock' }).click();
   await page.locator('#inv-qty').fill('25');
 
-  await page.getByRole('button', { name: 'Créer le produit' }).click();
+  await page.getByRole('region', { name: 'Modifications non enregistrées' }).getByRole('button', { name: 'Enregistrer' }).click();
   // On success the editor navigates to the new product (edit mode).
   await expect(page).toHaveURL(/\/admin\/products\/[0-9a-f-]{36}$/);
-  await expect(page.getByText(`SKU ${SKU} · statut active`)).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: NAME })).toBeVisible();
+  await expect(page.getByText(`SKU ${SKU}`, { exact: true })).toBeVisible();
+  await expect(page.getByText('En ligne', { exact: true }).first()).toBeVisible();
 });
 
 test('Storefront: the new product is server-rendered (SSR) with cache headers and JSON-LD', async ({ request }) => {

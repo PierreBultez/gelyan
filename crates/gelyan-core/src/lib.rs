@@ -137,8 +137,8 @@ pub use products::{
     ProductChannelInput, ProductChannelView, ProductCompletenessIssue, ProductInventoryInput,
     ProductInventoryView, ProductMediaView, ProductTranslationInput, ProductTranslationView,
     TaxClassView, UpdateAdminProductInput, archive_admin_product, count_admin_product_views,
-    create_admin_product, delete_draft_product, get_admin_product, list_admin_products,
-    list_product_media_rows, list_tax_classes, update_admin_product,
+    create_admin_product, delete_draft_product, get_admin_product, get_admin_product_for_store,
+    list_admin_products, list_product_media_rows, list_tax_classes, update_admin_product,
 };
 pub use routing::is_valid_slug;
 pub use search::{

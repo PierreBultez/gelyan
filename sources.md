@@ -25,7 +25,7 @@
 - 10-year electronic contract retention ≥ €120 (Art. L213-1 Code de la consommation): https://www.service-public.gouv.fr/particuliers/actualites/A15689
 - Price reduction announcements (30-day lowest price — Omnibus / DGCCRF): https://www.economie.gouv.fr/dgccrf/les-fiches-pratiques/annonces-de-reduction-de-prix-ce-que-vous-devez-savoir
 - EU 2-Step Online Withdrawal Function — Art. D221-5 (« renoncer au contrat ici » / « confirmer la rétractation », effective June 19, 2026): https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000053308040
-- Withdrawal exclusions (Art. L221-28 Code de la consommation): https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000032226820
+- Withdrawal exclusions (Art. L221-28 Code de la consommation): https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000044563170
 - Cookies & trackers consent rules (CNIL): https://www.cnil.fr/fr/cookies-et-autres-traceurs
 - French Consumer Mediator (*Médiation de la consommation*): https://www.economie.gouv.fr/mediation-conso
 - General Product Safety Regulation (GPSR — Regulation (EU) 2023/988): https://www.fieldfisher.com/en/insights/new-obligations-under-the-eu-general-product-safety-regulation

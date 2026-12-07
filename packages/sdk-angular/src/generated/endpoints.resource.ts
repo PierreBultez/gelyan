@@ -32,6 +32,7 @@ import type {
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
   GetAdminOrderViewCountsParams,
+  GetAdminProductParams,
   GetAdminProductViewCountsParams,
   GetCartParams,
   GetStorefrontBootstrapParams,
@@ -45,7 +46,8 @@ import type {
   ResolveStorefrontPathParams,
   SearchStorefrontProductsParams,
   StorefrontBootstrapDto,
-  StorefrontSearchResponseDto
+  StorefrontSearchResponseDto,
+  WithdrawalExclusionReasonDto
 } from './model';
 
 import {
@@ -448,13 +450,33 @@ export function getAdminProductViewCountsResource(params?: Signal<GetAdminProduc
 /**
  * @remarks httpResource is available in Angular 19.2 and later.
  */
+export function listAdminWithdrawalExclusionReasonsResource(options: OrvalHttpResourceOptions<WithdrawalExclusionReasonDto[], unknown> & { defaultValue: NoInfer<WithdrawalExclusionReasonDto[]> }): HttpResourceRef<WithdrawalExclusionReasonDto[]>;
+export function listAdminWithdrawalExclusionReasonsResource(options?: OrvalHttpResourceOptions<WithdrawalExclusionReasonDto[], unknown>): HttpResourceRef<WithdrawalExclusionReasonDto[] | undefined>;
+export function listAdminWithdrawalExclusionReasonsResource(options?: OrvalHttpResourceOptions<WithdrawalExclusionReasonDto[], unknown>): HttpResourceRef<WithdrawalExclusionReasonDto[] | undefined> {
+  return httpResource<WithdrawalExclusionReasonDto[]>(() => applyOrvalRequestExtension(`/api/admin/v1/products/withdrawal-exclusion-reasons`, options), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
 export function getAdminProductResource(id: Signal<string | undefined>,
+    params: Signal<GetAdminProductParams | undefined> | undefined,
   options: OrvalHttpResourceOptions<AdminProductDetailDto, unknown> & { defaultValue: NoInfer<AdminProductDetailDto> }): HttpResourceRef<AdminProductDetailDto>;
 export function getAdminProductResource(id: Signal<string | undefined>,
+    params?: Signal<GetAdminProductParams | undefined>,
   options?: OrvalHttpResourceOptions<AdminProductDetailDto, unknown>): HttpResourceRef<AdminProductDetailDto | undefined>;
 export function getAdminProductResource(id: Signal<string | undefined>,
+    params?: Signal<GetAdminProductParams | undefined>,
   options?: OrvalHttpResourceOptions<AdminProductDetailDto, unknown>): HttpResourceRef<AdminProductDetailDto | undefined> {
-  return httpResource<AdminProductDetailDto>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/products/${id()}`, options)), options);
+  return httpResource<AdminProductDetailDto>(() => {
+    if (id() === undefined) return undefined;
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/products/${id()}`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
 }
 
 /**
@@ -623,6 +645,7 @@ export type GetAdminOrderResourceResult = NonNullable<AdminOrderDetailDto>
 export type ListAdminPaymentAlertsResourceResult = NonNullable<AdminPaymentAlertListDto>
 export type ListAdminProductsResourceResult = NonNullable<AdminProductListResponseDto>
 export type GetAdminProductViewCountsResourceResult = NonNullable<AdminProductViewCountsDto>
+export type ListAdminWithdrawalExclusionReasonsResourceResult = NonNullable<WithdrawalExclusionReasonDto[]>
 export type GetAdminProductResourceResult = NonNullable<AdminProductDetailDto>
 export type ListAdminScopesResourceResult = NonNullable<AdminScopesResponseDto>
 export type ListAdminTaxClassesResourceResult = NonNullable<AdminTaxClassesResponseDto>

@@ -1,80 +1,115 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
-import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { MatSnackBar } from '@angular/material/snack-bar';
 import { provideRouter } from '@angular/router';
+import { Subject } from 'rxjs';
 
 import { AdminAuthService } from '../core/admin-auth.service';
+import { ConfirmActionService } from '../core/confirm-action.service';
 import { AttributesPageComponent } from './attributes-page.component';
 
 describe('AttributesPageComponent', () => {
-  let httpMock: HttpTestingController;
+  const attribute = {
+    id: 'color', code: 'couleur', data_type: 'select', label_i18n: { 'fr-FR': 'Couleur' },
+    is_filterable: true, is_searchable: true, is_required: false, is_translatable: true, product_count: 7,
+    options: [
+      { id: 'black', code: 'noir', label_i18n: { fr: 'Noir' }, swatch_type: 'color', swatch_value: '#000000', sort_order: 0 },
+      { id: 'red', code: 'rouge', label_i18n: { fr: 'Rouge' }, swatch_type: 'color', swatch_value: '#ff0000', sort_order: 10 },
+    ],
+  };
+  let http: HttpTestingController;
+  const action = new Subject<void>();
+  const open = vi.fn(() => ({ onAction: () => action.asObservable() }));
 
-  function configureWithRole(roleCode: 'super_admin' | 'operator') {
-    const adminSig = signal({
-      id: '0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8b01',
-      email: roleCode === 'operator' ? 'ops@gelyan.local' : 'owner@gelyan.local',
-      first_name: 'Test',
-      last_name: 'Admin',
-      role_code: roleCode,
-      locale: 'fr-FR',
-    });
-
-    return TestBed.configureTestingModule({
+  async function render(role: 'super_admin' | 'operator') {
+    open.mockClear();
+    await TestBed.configureTestingModule({
       imports: [AttributesPageComponent],
       providers: [
-        provideRouter([]),
-        provideHttpClient(),
-        provideHttpClientTesting(),
-        {
-          provide: AdminAuthService,
-          useValue: {
-            admin: adminSig.asReadonly(),
-            isAuthenticated: () => true,
-            canWriteCatalogSchema: () => roleCode !== 'operator',
-          },
-        },
+        provideRouter([]), provideHttpClient(), provideHttpClientTesting(),
+        { provide: AdminAuthService, useValue: { canWriteCatalogSchema: () => role !== 'operator' } },
+        { provide: MatSnackBar, useValue: { open } },
+        { provide: ConfirmActionService, useValue: { confirm: async () => true } },
       ],
     }).compileComponents();
+    http = TestBed.inject(HttpTestingController);
+    const fixture = TestBed.createComponent(AttributesPageComponent);
+    fixture.detectChanges();
+    http.expectOne('/api/admin/v1/attributes').flush({ items: [attribute] });
+    http.expectOne('/api/admin/v1/attribute-sets').flush({ items: [] });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    return { fixture, root: fixture.nativeElement as HTMLElement };
   }
 
-  afterEach(() => {
-    httpMock.verify();
+  function button(root: ParentNode, label: string): HTMLButtonElement {
+    return Array.from(root.querySelectorAll('button')).find((candidate) => candidate.textContent?.trim() === label)!;
+  }
+
+  afterEach(() => http?.verify());
+
+  it('lets an operator open a read-only drawer and disables all schema writes', async () => {
+    const { fixture, root } = await render('operator');
+    expect(root.textContent).toContain('Mode lecture seule');
+    expect(button(root, 'Nouvel attribut')).toBeUndefined();
+    expect(root.querySelector<HTMLButtonElement>('table button[role=switch]')?.disabled).toBe(true);
+    root.querySelector<HTMLButtonElement>('td button')!.click();
+    fixture.detectChanges();
+    const drawer = root.querySelector('mat-sidenav')!;
+    expect(drawer.querySelector<HTMLInputElement>('input')?.disabled).toBe(true);
+    expect(button(drawer, 'Enregistrer')).toBeUndefined();
   });
 
-  it('shows Option A read-only banner and disables schema controls for operator', async () => {
-    await configureWithRole('operator');
-    httpMock = TestBed.inject(HttpTestingController);
-
-    const fixture = TestBed.createComponent(AttributesPageComponent);
-    fixture.detectChanges();
-
-    httpMock.expectOne('/api/admin/v1/attributes').flush({ items: [] });
-    httpMock.expectOne('/api/admin/v1/attribute-sets').flush({ items: [] });
+  it('persists toggles immediately, offers undo and restores the previous value on failure', async () => {
+    const { fixture, root } = await render('super_admin');
+    const filter = () => root.querySelector<HTMLButtonElement>('table button[aria-label^="Filtre"]')!;
+    expect(filter().getAttribute('aria-checked')).toBe('true');
+    filter().click();
+    let req = http.expectOne('/api/admin/v1/attributes/color');
+    expect(req.request.method).toBe('PATCH');
+    expect(req.request.body).toEqual({ is_filterable: false });
+    req.flush({ ...attribute, is_filterable: false });
     await fixture.whenStable();
     fixture.detectChanges();
-
-    const text = fixture.nativeElement.textContent as string;
-    expect(text).toContain('Mode lecture seule');
-    const codeInput: HTMLInputElement = fixture.nativeElement.querySelector('#new-attr-code');
-    expect(codeInput.disabled).toBe(true);
+    expect(filter().getAttribute('aria-checked')).toBe('false');
+    expect(open).toHaveBeenCalledWith(expect.stringContaining("n'est plus proposé comme filtre"), 'Annuler', expect.anything());
+    action.next();
+    req = http.expectOne('/api/admin/v1/attributes/color');
+    expect(req.request.body).toEqual({ is_filterable: true });
+    req.flush(attribute);
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(filter().getAttribute('aria-checked')).toBe('true');
+    filter().click();
+    http.expectOne('/api/admin/v1/attributes/color').flush({}, { status: 422, statusText: 'Unprocessable Entity' });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(filter().getAttribute('aria-checked')).toBe('true');
+    expect(root.textContent).toContain('La valeur précédente est rétablie.');
   });
 
-  it('enables attribute creation controls for super_admin', async () => {
-    await configureWithRole('super_admin');
-    httpMock = TestBed.inject(HttpTestingController);
-
-    const fixture = TestBed.createComponent(AttributesPageComponent);
+  it('generates the creation code, locks existing codes, and reorders values from the keyboard', async () => {
+    const { fixture, root } = await render('super_admin');
+    button(root, 'Nouvel attribut').click();
     fixture.detectChanges();
-
-    httpMock.expectOne('/api/admin/v1/attributes').flush({ items: [] });
-    httpMock.expectOne('/api/admin/v1/attribute-sets').flush({ items: [] });
-    await fixture.whenStable();
+    const drawer = root.querySelector('mat-sidenav')!;
+    const inputs = drawer.querySelectorAll<HTMLInputElement>('input');
+    inputs[0].value = 'Épaisseur';
+    inputs[0].dispatchEvent(new Event('input'));
     fixture.detectChanges();
-
-    const text = fixture.nativeElement.textContent as string;
-    expect(text).not.toContain('Mode lecture seule');
-    const codeInput: HTMLInputElement = fixture.nativeElement.querySelector('#new-attr-code');
-    expect(codeInput.disabled).toBe(false);
+    expect(inputs[1].value).toBe('epaisseur');
+    expect(inputs[1].disabled).toBe(false);
+    drawer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    fixture.detectChanges();
+    root.querySelector<HTMLButtonElement>('td button')!.click();
+    fixture.detectChanges();
+    expect(drawer.querySelectorAll<HTMLInputElement>('input')[1].disabled).toBe(true);
+    expect(button(drawer, 'Supprimer').disabled).toBe(false); // option controls remain editable
+    expect(drawer.querySelector<HTMLButtonElement>('footer button')?.disabled).toBe(true);
+    drawer.querySelector<HTMLButtonElement>('[aria-label="Monter Rouge"]')!.click();
+    fixture.detectChanges();
+    expect(drawer.querySelector('[aria-live="polite"]')?.textContent).toContain('« Rouge » déplacée en position 1.');
+    expect(Array.from(drawer.querySelectorAll('li input[matinput]')).map((input) => (input as HTMLInputElement).value)).toEqual(['Rouge', 'Noir']);
   });
 });

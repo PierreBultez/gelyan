@@ -72,6 +72,7 @@ import type {
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
   GetAdminOrderViewCountsParams,
+  GetAdminProductParams,
   GetAdminProductViewCountsParams,
   GetCartParams,
   GetStorefrontBootstrapParams,
@@ -111,7 +112,8 @@ import type {
   UpdateCartDestinationRequestDto,
   UpdateCartItemRequestDto,
   UpdateLegalEntityTaxRegimeRequestDto,
-  UploadAdminProductMediaFormDto
+  UploadAdminProductMediaFormDto,
+  WithdrawalExclusionReasonDto
 } from './model';
 
 import type {
@@ -1864,18 +1866,14 @@ matching the shared completeness and filter CTE.
     );
   }
 
-/**
- * @summary Fetch full Admin product detail (attributes, translations, categories, stock, prices,
-promotions, live Omnibus 30-day reference, and media).
- */
- getAdminProduct<TData = AdminProductDetailDto>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
- getAdminProduct<TData = AdminProductDetailDto>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
- getAdminProduct<TData = AdminProductDetailDto>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
-  getAdminProduct<TData = AdminProductDetailDto>(
-    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+ listAdminWithdrawalExclusionReasons<TData = WithdrawalExclusionReasonDto[]>( options?: HttpClientBodyOptions): Observable<TData>;
+ listAdminWithdrawalExclusionReasons<TData = WithdrawalExclusionReasonDto[]>( options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listAdminWithdrawalExclusionReasons<TData = WithdrawalExclusionReasonDto[]>( options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listAdminWithdrawalExclusionReasons<TData = WithdrawalExclusionReasonDto[]>(
+     options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
     if (options?.observe === 'events') {
       return this.http.get<TData>(
-      `/api/admin/v1/products/${id}`,{
+      `/api/admin/v1/products/withdrawal-exclusion-reasons`,{
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'events',
       }
@@ -1884,7 +1882,7 @@ promotions, live Omnibus 30-day reference, and media).
 
     if (options?.observe === 'response') {
       return this.http.get<TData>(
-      `/api/admin/v1/products/${id}`,{
+      `/api/admin/v1/products/withdrawal-exclusion-reasons`,{
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'response',
       }
@@ -1892,10 +1890,47 @@ promotions, live Omnibus 30-day reference, and media).
     }
 
     return this.http.get<TData>(
-      `/api/admin/v1/products/${id}`,{
+      `/api/admin/v1/products/withdrawal-exclusion-reasons`,{
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
       }
+    );
+  }
+
+ getAdminProduct<TData = AdminProductDetailDto>(id: string,
+    params?: GetAdminProductParams, options?: HttpClientBodyOptions): Observable<TData>;
+ getAdminProduct<TData = AdminProductDetailDto>(id: string,
+    params?: GetAdminProductParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getAdminProduct<TData = AdminProductDetailDto>(id: string,
+    params?: GetAdminProductParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getAdminProduct<TData = AdminProductDetailDto>(
+    id: string,
+    params?: GetAdminProductParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/products/${id}`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/products/${id}`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/products/${id}`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
     );
   }
 
@@ -3206,6 +3241,7 @@ export type MarkAdminPaymentRefundSucceededClientResult = NonNullable<AdminOrder
 export type ListAdminProductsClientResult = NonNullable<AdminProductListResponseDto>
 export type CreateAdminProductClientResult = NonNullable<AdminProductDetailDto>
 export type GetAdminProductViewCountsClientResult = NonNullable<AdminProductViewCountsDto>
+export type ListAdminWithdrawalExclusionReasonsClientResult = NonNullable<WithdrawalExclusionReasonDto[]>
 export type GetAdminProductClientResult = NonNullable<AdminProductDetailDto>
 export type DeleteAdminDraftProductClientResult = NonNullable<void>
 export type UpdateAdminProductClientResult = NonNullable<AdminProductDetailDto>

@@ -287,6 +287,7 @@ pub struct CreateAdminProductInput {
 /// Partial update input for an existing simple product (supports dirty-only Admin saves).
 #[derive(Debug, Clone, Default)]
 pub struct UpdateAdminProductInput {
+    pub sku: Option<String>,
     pub attribute_set_id: Option<Uuid>,
     pub tax_class_id: Option<Uuid>,
     pub status: Option<String>,
@@ -808,6 +809,15 @@ pub async fn get_admin_product(
     pool: &PgPool,
     product_id: Uuid,
 ) -> Result<AdminProductDetail, GelyanError> {
+    get_admin_product_for_store(pool, product_id, None).await
+}
+
+/// Return the product with public pricing for the requested store's channel.
+pub async fn get_admin_product_for_store(
+    pool: &PgPool,
+    product_id: Uuid,
+    store_id: Option<Uuid>,
+) -> Result<AdminProductDetail, GelyanError> {
     let p = sqlx::query!(
         r#"
         SELECT
@@ -950,9 +960,37 @@ pub async fn get_admin_product(
     let promotions = list_product_promotions(pool, product_id).await?;
     let price_history = list_product_price_history(pool, product_id).await?;
 
-    let scope: Option<(Uuid, String, i16)> = sqlx::query_as(
-        "SELECT channel_id, currency_code, minor_units FROM admin_catalog_public_price WHERE product_id = $1",
-    ).bind(product_id).fetch_optional(pool).await.map_err(db_err)?;
+    let scope: Option<(Uuid, String, i16)> = if let Some(store_id) = store_id {
+        sqlx::query_as(
+            r#"
+            SELECT c.id, c.base_currency, cur.minor_units
+            FROM stores s
+            JOIN channels c ON c.id = s.channel_id AND c.is_active
+            JOIN currencies cur ON cur.code = c.base_currency
+            JOIN product_channels pc ON pc.channel_id = c.id AND pc.is_enabled
+            WHERE s.id = $2 AND s.is_active AND pc.product_id = $1
+              AND EXISTS (
+                  SELECT 1 FROM product_prices pp
+                  WHERE pp.product_id = $1 AND pp.channel_id = c.id
+                    AND pp.currency_code = c.base_currency AND pp.tax_included = c.default_tax_included
+                    AND pp.customer_group_id IS NULL AND pp.min_qty = 1 AND pp.valid_period @> now()
+              )
+            "#,
+        )
+        .bind(product_id)
+        .bind(store_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(db_err)?
+    } else {
+        sqlx::query_as(
+            "SELECT channel_id, currency_code, minor_units FROM admin_catalog_public_price WHERE product_id = $1",
+        )
+        .bind(product_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(db_err)?
+    };
 
     let (omnibus, lowest_price_30d_display, unit_price) =
         if let Some((channel_id, currency, minor)) = scope {
@@ -1424,6 +1462,43 @@ pub async fn update_admin_product(
     .ok_or_else(|| GelyanError::NotFound {
         resource: format!("product {product_id}"),
     })?;
+
+    if let Some(sku) = input
+        .sku
+        .as_deref()
+        .map(str::trim)
+        .filter(|sku| *sku != existing.sku)
+    {
+        let mut fields = BTreeMap::new();
+        validate_sku(sku, &mut fields);
+        if !fields.is_empty() {
+            return Err(GelyanError::Validation {
+                code: "validation_failed".to_owned(),
+                message: "invalid product SKU".to_owned(),
+                fields,
+            });
+        }
+        let updated = sqlx::query(
+            r#"
+            UPDATE products SET sku = $2
+            WHERE id = $1 AND status = 'draft'
+              AND NOT EXISTS (SELECT 1 FROM price_history WHERE product_id = $1)
+              AND NOT EXISTS (SELECT 1 FROM order_items WHERE product_id = $1)
+              AND NOT EXISTS (SELECT 1 FROM inventory_reservations WHERE product_id = $1)
+            "#,
+        )
+        .bind(product_id)
+        .bind(sku)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| map_product_conflict(error, sku))?;
+        if updated.rows_affected() == 0 {
+            return Err(GelyanError::Conflict {
+                code: "product_sku_locked".to_owned(),
+                message: "only a never-published draft can change its SKU".to_owned(),
+            });
+        }
+    }
 
     let new_attribute_set_id = input.attribute_set_id.unwrap_or(existing.attribute_set_id);
     let new_tax_class_id = input.tax_class_id.unwrap_or(existing.tax_class_id);

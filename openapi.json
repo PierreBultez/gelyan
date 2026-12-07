@@ -3362,12 +3362,44 @@
         ]
       }
     },
+    "/api/admin/v1/products/withdrawal-exclusion-reasons": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "listAdminWithdrawalExclusionReasons",
+        "responses": {
+          "200": {
+            "description": "Grounds applicable to the catalog's product-wide exclusion",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/WithdrawalExclusionReasonDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/v1/products/{id}": {
       "get": {
         "tags": [
           "admin"
         ],
-        "summary": "Fetch full Admin product detail (attributes, translations, categories, stock, prices,\npromotions, live Omnibus 30-day reference, and media).",
         "operationId": "getAdminProduct",
         "parameters": [
           {
@@ -3375,6 +3407,16 @@
             "in": "path",
             "description": "Product UUID",
             "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "store_id",
+            "in": "query",
+            "description": "Scope public prices, Omnibus and unit pricing to this store.",
+            "required": false,
             "schema": {
               "type": "string",
               "format": "uuid"
@@ -5704,6 +5746,14 @@
               "$ref": "#/components/schemas/AdminAttributeOptionDto"
             }
           },
+          "product_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Product usage count, supplied by the list endpoint."
+          },
           "sort_order": {
             "type": "integer",
             "format": "int32"
@@ -5792,6 +5842,14 @@
           },
           "name": {
             "type": "string"
+          },
+          "product_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Product usage count, supplied by the list endpoint."
           }
         }
       },
@@ -11671,6 +11729,13 @@
               "null"
             ]
           },
+          "sku": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SKU can change only on a deletable, never-published draft."
+          },
           "status": {
             "type": [
               "string",
@@ -11867,6 +11932,26 @@
           "S",
           "Z"
         ]
+      },
+      "WithdrawalExclusionReasonDto": {
+        "type": "object",
+        "description": "Fetch full Admin product detail (attributes, translations, categories, stock, prices,\npromotions, live Omnibus 30-day reference, and media).",
+        "required": [
+          "article_paragraph",
+          "label"
+        ],
+        "properties": {
+          "article_paragraph": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Paragraph of Code de la consommation article L221-28.",
+            "minimum": 0
+          },
+          "label": {
+            "type": "string",
+            "description": "French text persisted as the reason and shown on the storefront."
+          }
+        }
       },
       "WorkerServiceStatusDto": {
         "type": "string",

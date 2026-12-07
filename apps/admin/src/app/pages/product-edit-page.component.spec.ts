@@ -1,13 +1,14 @@
 import { HttpEventType, provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
-import { signal } from '@angular/core';
+import { Component, input, signal } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { MATERIAL_ANIMATIONS } from '@angular/material/core';
-import { MatTabGroup } from '@angular/material/tabs';
-import { By } from '@angular/platform-browser';
+import { provideProductDetailTabs } from '@gelyan/admin-sdk';
+import { type AdminProductDetailDto } from '@gelyan/sdk-angular';
 import { provideRouter } from '@angular/router';
 
 import { AdminScopeService } from '../core/admin-scope.service';
+import { unsavedChangesGuard } from '../core/unsaved-changes.guard';
 import { ConfirmActionService } from '../core/confirm-action.service';
 import { ProductEditPageComponent } from './product-edit-page.component';
 
@@ -67,12 +68,18 @@ function productDetail(overrides: Record<string, unknown> = {}): Record<string, 
     promotions: [],
     price_history: [],
     omnibus: null,
+    completeness_issues: [],
     media: [],
     can_delete: false,
     created_at: '2026-12-01T00:00:00Z',
     updated_at: '2026-12-01T00:00:00Z',
     ...overrides,
   };
+}
+
+@Component({ template: '<p>Extension catalogue · {{ product().sku }}</p>' })
+class ProductExtension {
+  readonly product = input.required<AdminProductDetailDto>();
 }
 
 describe('ProductEditPageComponent', () => {
@@ -95,18 +102,18 @@ describe('ProductEditPageComponent', () => {
     await TestBed.configureTestingModule({
       imports: [ProductEditPageComponent],
       providers: [
-        provideRouter([]),
+        provideRouter([{ path: 'products/:id', component: ProductEditPageComponent }]),
+        provideProductDetailTabs({ id: 'extension', label: 'Panneau extension', component: ProductExtension }),
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: MATERIAL_ANIMATIONS, useValue: { animationsDisabled: true } },
         {
           provide: AdminScopeService,
           useValue: {
-            activeStore: signal(store).asReadonly(),
-            activeChannel: signal({ id: webChannelId, code: 'web', name: 'Web', stores: [store] })
-              .asReadonly(),
+            workingStore: signal({ ...store, base_url: 'https://store.example.test' }).asReadonly(),
+            allStores: signal([store]).asReadonly(),
             channels: signal([
-              { id: webChannelId, code: 'web', name: 'Web', stores: [store] },
+              { id: webChannelId, code: 'web', name: 'Web', stores: [store], base_currency: 'EUR', default_country: 'FR' },
               { id: marketplaceChannelId, code: 'marketplace', name: 'Marketplace', stores: [] },
             ]).asReadonly(),
           },
@@ -130,10 +137,10 @@ describe('ProductEditPageComponent', () => {
   });
 
   async function openProduct(
-    detail = productDetail(),
+    detail: Record<string, unknown> | null = productDetail(),
   ): Promise<ComponentFixture<ProductEditPageComponent>> {
     const fixture = TestBed.createComponent(ProductEditPageComponent);
-    fixture.componentRef.setInput('id', productId);
+    if (detail) fixture.componentRef.setInput('id', productId);
     fixture.detectChanges();
     httpMock
       .expectOne((r) => r.url === '/api/admin/v1/tax-classes')
@@ -145,356 +152,219 @@ describe('ProductEditPageComponent', () => {
     httpMock
       .expectOne((r) => r.url === '/api/admin/v1/categories/tree')
       .flush({ store_id: storeId, root_category_id: null, roots: [] });
-    await Promise.resolve();
-    await Promise.resolve();
-    httpMock.expectOne(`/api/admin/v1/products/${productId}`).flush(detail);
+    httpMock.expectOne((request) => request.url.endsWith('/tax-rules')).flush({ items: [] });
+    httpMock.expectOne('/api/admin/v1/products/withdrawal-exclusion-reasons').flush([
+      { article_paragraph: 3, label: 'Bien réalisé sur mesure' },
+    ]);
+    if (detail) refreshDetail(detail);
     await fixture.whenStable();
     fixture.detectChanges();
     return fixture;
   }
 
-  async function openTab(fixture: ComponentFixture<unknown>, label: string): Promise<void> {
-    const group = fixture.debugElement.query(By.directive(MatTabGroup))
-      .componentInstance as MatTabGroup;
-    const index = group._tabs.toArray().findIndex((t) => t.textLabel.includes(label));
-    if (index < 0) throw new Error(`tab ${label} not found`);
-    group.selectedIndex = index;
+  function refreshDetail(detail = productDetail()): void {
+    const req = httpMock.expectOne((request) =>
+      request.method === 'GET' && request.url === `/api/admin/v1/products/${productId}`);
+    expect(req.request.params.get('store_id')).toBe(storeId);
+    req.flush(detail);
+  }
+
+  function button(root: ParentNode, label: string): HTMLButtonElement {
+    const match = Array.from(root.querySelectorAll('button')).find((candidate) => candidate.textContent?.trim() === label);
+    if (!match) throw new Error(`Button not found: ${label}`);
+    return match;
+  }
+
+  function inputValue(input: HTMLInputElement, value: string): void {
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+  }
+
+  async function openPrice(fixture: ComponentFixture<ProductEditPageComponent>, label: string): Promise<HTMLElement> {
+    button(fixture.nativeElement, label).click();
     fixture.detectChanges();
+    await fixture.whenStable();
+    const dialog = document.querySelector<HTMLElement>('[role=dialog]')!;
+    expect(dialog).not.toBeNull();
+    return dialog;
+  }
+
+  async function finishPriceChange(fixture: ComponentFixture<ProductEditPageComponent>, detail = productDetail()): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fixture.detectChanges();
+    refreshDetail(detail);
     await fixture.whenStable();
     fixture.detectChanges();
   }
 
-  function channelCheckbox(fixture: ComponentFixture<unknown>, name: string): HTMLInputElement {
-    const labels = Array.from(
-      (fixture.nativeElement as HTMLElement).querySelectorAll('label'),
-    ) as HTMLLabelElement[];
-    const label = labels.find((l) => l.textContent?.includes(`${name} (`));
-    const input = label?.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
-    if (!input) throw new Error(`channel checkbox ${name} not found`);
-    return input;
+  function price(id: string, quantity: string, display: string, discount?: string) {
+    return {
+      id, product_id: productId, channel_id: webChannelId, customer_group_id: null, min_qty: quantity,
+      currency_code: 'EUR', tax_included: true, price_display: display, discount_display: discount,
+      valid_from: '2025-01-01T10:00:00Z', valid_to: null, updated_at: '2025-01-01T10:00:00Z',
+    };
   }
 
-  it('only checks channels where the product is enabled, and can disable one', async () => {
+  function image(id: string, position: number) {
+    return {
+      id, product_id: productId, url: `/media/${id}.webp`, mime_type: 'image/webp',
+      alt_i18n: { fr: `Image ${id}` }, role: position === 0 ? 'main' : 'gallery',
+      position, storage_key: `${id}.webp`, created_at: '2026-01-01T10:00:00Z',
+    };
+  }
+
+  it('only checks enabled channels and PATCHes a dirty channel without re-sending other fields', async () => {
     const fixture = await openProduct();
-    expect(channelCheckbox(fixture, 'Web').checked).toBe(true);
-    expect(channelCheckbox(fixture, 'Marketplace').checked).toBe(false);
-
-    const web = channelCheckbox(fixture, 'Web');
-    web.checked = false;
-    web.dispatchEvent(new Event('change'));
+    const root = fixture.nativeElement as HTMLElement;
+    const boxes = Array.from(root.querySelectorAll<HTMLInputElement>('fieldset input[type=checkbox]'));
+    expect(boxes.map((box) => box.checked)).toEqual([true, false]);
+    boxes[0].click();
     fixture.detectChanges();
-
-    const save = Array.from(
-      (fixture.nativeElement as HTMLElement).querySelectorAll('button'),
-    ).find((b) => b.textContent?.includes('Enregistrer')) as HTMLButtonElement;
-    save.click();
+    button(root.querySelector('gelyan-admin-save-bar')!, 'Enregistrer').click();
+    const patch = httpMock.expectOne((req) => req.method === 'PATCH');
+    expect(patch.request.body).toEqual({ channels: [
+      { channel_id: webChannelId, is_enabled: false },
+      { channel_id: marketplaceChannelId, is_enabled: false },
+    ] });
+    patch.flush(productDetail());
     await Promise.resolve();
-
-    const patch = httpMock.expectOne(`/api/admin/v1/products/${productId}`);
-    expect(patch.request.method).toBe('PATCH');
-    expect(patch.request.body.channels).toEqual(
-      expect.arrayContaining([
-        { channel_id: webChannelId, is_enabled: false },
-        { channel_id: marketplaceChannelId, is_enabled: false },
-      ]),
-    );
-    patch.flush(
-      productDetail({
-        channels: [
-          { channel_id: webChannelId, channel_code: 'web', channel_name: 'Web', is_enabled: false },
-          {
-            channel_id: marketplaceChannelId,
-            channel_code: 'marketplace',
-            channel_name: 'Marketplace',
-            is_enabled: false,
-          },
-        ],
-      }),
-    );
+    refreshDetail();
     await fixture.whenStable();
   });
 
-  it('never offers the media role "swatch" rejected by the database', async () => {
-    const fixture = await openProduct();
-    await openTab(fixture, 'Médias');
-    const options = Array.from(
-      (fixture.nativeElement as HTMLElement).querySelectorAll('option'),
-    ).map((o) => (o as HTMLOptionElement).value);
-    expect(options).toContain('gallery');
-    expect(options).not.toContain('swatch');
-  });
-
-  it('creates a promotion starting now (no stale page-load timestamp)', async () => {
-    const fixture = await openProduct();
-    await openTab(fixture, 'Prix, Promos');
-    const priceInput = (fixture.nativeElement as HTMLElement).querySelector(
-      'input[aria-label="Prix promotionnel (EUR)"]',
-    ) as HTMLInputElement;
-    priceInput.value = '59.90';
-    priceInput.dispatchEvent(new Event('input'));
+  it('creates a draft directly from the media section and provides the media fragment', async () => {
+    const fixture = await openProduct(null);
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.textContent).toContain('Enregistrez le brouillon pour ajouter des images');
+    const draft = button(root, 'Enregistrer le brouillon');
+    expect(draft.disabled).toBe(true);
+    inputValue(root.querySelector<HTMLInputElement>('#prod-name')!, 'Nouveau bonnet');
+    inputValue(root.querySelector<HTMLInputElement>('#prod-sku')!, 'BONNET-1');
+    inputValue(root.querySelector<HTMLInputElement>('#prod-slug')!, 'nouveau-bonnet');
     fixture.detectChanges();
-
-    const promoForm = priceInput.closest('form') as HTMLFormElement;
-    promoForm.dispatchEvent(new Event('submit'));
-    await Promise.resolve();
-
-    const req = httpMock.expectOne(`/api/admin/v1/products/${productId}/promotions`);
-    expect(req.request.body.promotional_price).toBe('59.90');
-    expect(req.request.body.valid_from).toBeUndefined();
-    req.flush({});
-    await Promise.resolve();
-    httpMock.expectOne(`/api/admin/v1/products/${productId}`).flush(productDetail());
+    const { Router } = await import('@angular/router');
+    const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    draft.click();
+    const req = httpMock.expectOne((request) => request.url.endsWith('/products') && request.method === 'POST');
+    expect(req.request.body).toEqual(expect.objectContaining({ status: 'draft', sku: 'BONNET-1' }));
+    req.flush(productDetail({ status: 'draft' }));
     await fixture.whenStable();
+    expect(navigate).toHaveBeenCalledWith(['/products', productId], { fragment: 'media' });
   });
 
-  it('asks for confirmation before deleting a draft and does nothing when cancelled', async () => {
+  it('shows section completeness, section navigation, the GPSR and withdrawal fields and extension panels', async () => {
+    const fixture = await openProduct(productDetail({ completeness_issues: ['missing_image', 'missing_gpsr_manufacturer'] }));
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('nav[aria-label^="Sections"] a[aria-current="true"]')?.textContent).toContain('Général');
+    expect(root.querySelector('a[href$="#media"]')?.textContent).toContain('À compléter');
+    expect(root.querySelector('a[href$="#compliance"]')?.textContent).toContain('À compléter');
+    expect(root.querySelector('#compliance')?.textContent).toContain('Fabricant à renseigner');
+    expect(root.textContent).toContain('Par défaut, le client dispose de 14 jours.');
+    (root.querySelector('#compliance button[role=switch]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(root.querySelector('#compliance select')?.textContent).toContain('Bien réalisé sur mesure');
+    expect(root.textContent).toContain('Extension catalogue · KPG-TEST-001');
+    expect(root.querySelector('gelyan-admin-save-bar')?.textContent).toContain('Conformité');
+    expect(button(root.querySelector('gelyan-admin-save-bar')!, 'Enregistrer').disabled).toBe(true);
+    const confirmed = await TestBed.runInInjectionContext(() => (unsavedChangesGuard as unknown as (component: ProductEditPageComponent) => Promise<boolean>)(fixture.componentInstance));
+    expect(confirmed).toBe(true);
+    expect(confirmCalls).toBe(1);
+  });
+
+  it('opens the draft deletion menu and leaves the draft alone when confirmation is canceled', async () => {
     const fixture = await openProduct(productDetail({ status: 'draft', can_delete: true }));
     confirmAnswer = false;
-    const del = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button')).find(
-      (b) => b.textContent?.toLowerCase().includes('supprimer'),
-    ) as HTMLButtonElement;
-    expect(del).toBeTruthy();
-    del.click();
+    button(fixture.nativeElement, 'Autres actions ▾').click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    button(document, 'Supprimer le brouillon…').click();
     await fixture.whenStable();
     expect(confirmCalls).toBe(1);
-    httpMock.expectNone(`/api/admin/v1/products/${productId}`);
+    httpMock.expectNone((req) => req.method === 'DELETE');
   });
 
-  it('shows the charged base price as "in force" (replace it, never end it) but lets tier prices end', async () => {
-    const now = Date.now();
-    const fixture = await openProduct(
-      productDetail({
-        prices: [
-          {
-            id: 'price-base',
-            product_id: productId,
-            channel_id: webChannelId,
-            customer_group_id: null,
-            min_qty: '1',
-            currency_code: 'EUR',
-            tax_included: true,
-            price: { amount: '89.90', currency: 'EUR' },
-            price_display: '89.90',
-            valid_from: new Date(now - 86_400_000).toISOString(),
-            valid_to: null,
-            updated_at: new Date(now).toISOString(),
-          },
-          {
-            id: 'price-tier',
-            product_id: productId,
-            channel_id: webChannelId,
-            customer_group_id: null,
-            min_qty: '10',
-            currency_code: 'EUR',
-            tax_included: true,
-            price: { amount: '79.90', currency: 'EUR' },
-            price_display: '79.90',
-            valid_from: new Date(now - 86_400_000).toISOString(),
-            valid_to: null,
-            updated_at: new Date(now).toISOString(),
-          },
-        ],
-      }),
-    );
-    await openTab(fixture, 'Prix, Promos');
-    const root = fixture.nativeElement as HTMLElement;
-    expect(root.querySelector('[data-testid="price-in-force-price-base"]')?.textContent).toContain(
-      'Prix en vigueur',
-    );
-    const buttons = Array.from(root.querySelectorAll('button')).map((b) => b.textContent?.trim());
-    expect(buttons.filter((t) => t === 'Terminer maintenant')).toHaveLength(1);
-    expect(root.textContent).toContain('Appliquer ce prix');
-  });
-
-  it('uploads images as soon as they are chosen, with visible progress then conversion', async () => {
-    const fixture = await openProduct();
-    await openTab(fixture, 'Médias');
-    const root = fixture.nativeElement as HTMLElement;
-    expect(root.querySelector('[data-testid="media-dropzone"]')?.textContent).toContain(
-      'Glissez vos images ici ou cliquez pour les choisir',
-    );
-
-    const originalCreate = URL.createObjectURL;
-    const originalRevoke = URL.revokeObjectURL;
-    URL.createObjectURL = () => 'blob:preview';
-    URL.revokeObjectURL = () => undefined;
-    try {
-      const file = new File([new Uint8Array(2048)], 'photo-face.jpg', { type: 'image/jpeg' });
-      const input = { files: [file], value: 'C:\\fakepath\\photo-face.jpg' };
-      (fixture.componentInstance as unknown as { onFilesChosen(e: unknown): void }).onFilesChosen({
-        target: input,
-      });
-      expect(input.value).toBe('');
-
-      const req = httpMock.expectOne(`/api/admin/v1/products/${productId}/media`);
-      expect(req.request.reportProgress).toBe(true);
-      req.event({ type: HttpEventType.UploadProgress, loaded: 40, total: 100 });
-      fixture.detectChanges();
-      expect(root.textContent).toContain('photo-face.jpg');
-      expect(root.textContent).toContain('Envoi… 40 %');
-      expect(root.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('40');
-
-      req.event({ type: HttpEventType.UploadProgress, loaded: 100, total: 100 });
-      fixture.detectChanges();
-      expect(root.textContent).toContain('Conversion en WebP…');
-
-      req.flush({
-        id: 'media-1',
-        product_id: productId,
-        storage_key: 'products/p/media-1.webp',
-        url: '/media/products/p/media-1.webp',
-        mime_type: 'image/webp',
-        alt_i18n: {},
-        role: 'gallery',
-        position: 0,
-        created_at: new Date().toISOString(),
-      });
-      await fixture.whenStable();
-      fixture.detectChanges();
-      expect(root.querySelector('img[src="/media/products/p/media-1.webp"]')).not.toBeNull();
-      expect(root.querySelector('[data-testid^="upload-"]')).toBeNull();
-    } finally {
-      URL.createObjectURL = originalCreate;
-      URL.revokeObjectURL = originalRevoke;
-    }
-  });
-
-  it('shows a failed upload in place with the API reason', async () => {
-    const fixture = await openProduct();
-    await openTab(fixture, 'Médias');
-    const originalCreate = URL.createObjectURL;
-    URL.createObjectURL = () => 'blob:preview';
-    try {
-      const file = new File([new Uint8Array(16)], 'corrompu.png', { type: 'image/png' });
-      (fixture.componentInstance as unknown as { onFilesChosen(e: unknown): void }).onFilesChosen({
-        target: { files: [file], value: '' },
-      });
-      httpMock.expectOne(`/api/admin/v1/products/${productId}/media`).flush(
-        {
-          type: 'urn:gelyan:error:invalid_media',
-          title: 'Validation Failed',
-          status: 422,
-          detail: 'invalid or unsupported image header',
-        },
-        { status: 422, statusText: 'Unprocessable Entity' },
-      );
-      await fixture.whenStable();
-      fixture.detectChanges();
-      const failed = (fixture.nativeElement as HTMLElement).querySelector(
-        '[data-testid="upload-error"]',
-      );
-      expect(failed?.textContent).toContain('corrompu.png');
-      expect(failed?.textContent).toContain('invalid or unsupported image header');
-    } finally {
-      URL.createObjectURL = originalCreate;
-    }
-  });
-
-  it('separates base prices from quantity breaks and creates each kind from its own card', async () => {
-    const now = Date.now();
-    const price = (id: string, minQty: string, amount: string) => ({
-      id,
-      product_id: productId,
-      channel_id: webChannelId,
-      customer_group_id: null,
-      min_qty: minQty,
-      currency_code: 'EUR',
-      tax_included: true,
-      price: { amount, currency: 'EUR' },
-      price_display: `${amount.replace('.', ',')}\u202F€`,
-      valid_from: new Date(now - 86_400_000).toISOString(),
-      valid_to: null,
-      updated_at: new Date(now).toISOString(),
+  it('keeps unsaved fields during price, promotion and tier changes and renders server prices and discounts', async () => {
+    const detail = productDetail({
+      prices: [price('base', '1', '100,00 €'), price('tier10', '10', '80,00 €', '-20 %'), price('tier5', '5', '120,00 €')],
+      lowest_price_30d_display: '90,00 €',
+      omnibus: { current_price_display: '100,00 €', is_on_sale: false },
     });
-    const fixture = await openProduct(
-      productDetail({
-        prices: [price('base', '1', '100.00'), price('t10', '10', '80.00'), price('t5', '5', '120.00')],
-      }),
-    );
-    await openTab(fixture, 'Prix, Promos');
+    const fixture = await openProduct(detail);
     const root = fixture.nativeElement as HTMLElement;
-    const baseCard = root.querySelector('[data-testid="base-prices-card"]') as HTMLElement;
-    const tierCard = root.querySelector('[data-testid="tier-prices-card"]') as HTMLElement;
+    const pricing = root.querySelector('gelyan-product-pricing')!;
+    expect(pricing.textContent).toContain('En vigueur');
+    expect(pricing.textContent).toContain('90,00 €');
+    const rows = Array.from(pricing.querySelectorAll('tbody tr'));
+    expect(rows[0].textContent).toContain('120,00 €');
+    expect(rows[0].textContent).toContain("Ce palier n'applique aucune remise.");
+    expect(rows[1].textContent).toContain('-20 %');
+    expect(Array.from(pricing.querySelectorAll('details')).find((el) => el.textContent?.includes('Prix de base'))?.textContent).not.toContain('Terminer maintenant');
 
-    expect(baseCard.textContent).toContain('100,00\u202F€');
-    expect(baseCard.textContent).not.toContain('80,00');
-    expect(baseCard.querySelector('input[aria-label*="Quantité"]')).toBeNull();
-
-    const tierText = tierCard.textContent!.replace(/\s+/g, ' ');
-    expect(tierText.indexOf('Dès 5 unités')).toBeLessThan(tierText.indexOf('Dès 10 unités'));
-    // A break that is not cheaper than the price in force never applies: flagged.
-    expect(tierCard.querySelector('[data-testid="tier-ineffective-t5"]')).not.toBeNull();
-    expect(tierCard.querySelector('[data-testid="tier-ineffective-t10"]')).toBeNull();
-
-    // New break: quantity must be an integer >= 2.
-    const qty = tierCard.querySelector('#tier-min-qty') as HTMLInputElement;
-    const amount = tierCard.querySelector('#tier-price') as HTMLInputElement;
-    qty.value = '1';
-    qty.dispatchEvent(new Event('input'));
-    amount.value = '70.00';
-    amount.dispatchEvent(new Event('input'));
+    const name = root.querySelector<HTMLInputElement>('#prod-name')!;
+    inputValue(name, 'Nom modifié non enregistré');
     fixture.detectChanges();
-    const submit = Array.from(tierCard.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Ajouter ce palier'),
-    ) as HTMLButtonElement;
-    expect(submit.disabled).toBe(true);
-    expect(tierCard.textContent).toContain('nombre entier supérieur ou égal à 2');
-
-    qty.value = '20';
-    qty.dispatchEvent(new Event('input'));
-    fixture.detectChanges();
-    expect(submit.disabled).toBe(false);
-    (tierCard.querySelector('form') as HTMLFormElement).dispatchEvent(new Event('submit'));
-    await Promise.resolve();
-    const req = httpMock.expectOne(`/api/admin/v1/products/${productId}/prices`);
-    expect(req.request.body).toEqual(
-      expect.objectContaining({ min_qty: '20', price: '70.00', close_overlapping_open: true }),
-    );
-    req.flush({});
-    await Promise.resolve();
-    httpMock.expectOne(`/api/admin/v1/products/${productId}`).flush(productDetail());
-    await fixture.whenStable();
-
-    // The base price form always sends min_qty = 1.
-    const baseInput = baseCard.querySelector('input[aria-label="Nouveau prix de base (EUR)"]') as HTMLInputElement;
-    baseInput.value = '95.00';
-    baseInput.dispatchEvent(new Event('input'));
-    fixture.detectChanges();
-    (baseCard.querySelector('form') as HTMLFormElement).dispatchEvent(new Event('submit'));
-    await Promise.resolve();
-    const baseReq = httpMock.expectOne(`/api/admin/v1/products/${productId}/prices`);
-    expect(baseReq.request.body).toEqual(expect.objectContaining({ min_qty: '1', price: '95.00' }));
-    baseReq.flush({});
-    await Promise.resolve();
-    httpMock.expectOne(`/api/admin/v1/products/${productId}`).flush(productDetail());
-    await fixture.whenStable();
+    for (const [label, url, fields] of [
+      ['Modifier le prix…', 'prices', { min_qty: '1', price: '95.00' }],
+      ['Programmer une promotion', 'promotions', { promotional_price: '95.00' }],
+      ['Ajouter un palier', 'prices', { min_qty: '20', price: '95.00' }],
+    ] as const) {
+      const dialog = await openPrice(fixture, label);
+      const inputs = dialog.querySelectorAll<HTMLInputElement>('input');
+      inputValue(inputs[0], '95,00');
+      if (label === 'Ajouter un palier') {
+        inputValue(inputs[1], '1');
+        fixture.detectChanges();
+        expect(button(dialog, 'Enregistrer').disabled).toBe(true);
+        inputValue(inputs[1], '20');
+      }
+      fixture.detectChanges();
+      button(dialog, 'Enregistrer').click();
+      const request = httpMock.expectOne(`/api/admin/v1/products/${productId}/${url}`);
+      expect(request.request.body).toEqual(expect.objectContaining(fields));
+      expect(request.request.body.valid_from).toBeUndefined();
+      request.flush({});
+      await finishPriceChange(fixture, detail);
+      expect(name.value).toBe('Nom modifié non enregistré');
+      expect(fixture.componentInstance.unsavedChangesCount()).toBe(1);
+    }
   });
 
-  it('keeps unsaved form edits when prices change', async () => {
-    const fixture = await openProduct();
-    const name = (fixture.nativeElement as HTMLElement).querySelector('#prod-name') as HTMLInputElement;
-    name.value = 'Nom modifié non enregistré';
-    name.dispatchEvent(new Event('input'));
+  it('requires alternative text, uploads with visible progress and supports keyboard reorder', async () => {
+    const fixture = await openProduct(productDetail({ media: [image('a', 0), image('b', 1)] }));
+    const root = fixture.nativeElement as HTMLElement;
+    const media = root.querySelector('gelyan-product-media')!;
+    const roleOptions = Array.from(media.querySelectorAll('option')).map((option) => option.value);
+    expect(roleOptions).toContain('gallery');
+    expect(roleOptions).not.toContain('swatch');
+    const file = new File([new Uint8Array(2048)], 'photo.jpg', { type: 'image/jpeg' });
+    const picker = media.querySelector<HTMLInputElement>('input[type=file]')!;
+    Object.defineProperty(picker, 'files', { configurable: true, value: [file] });
+    picker.dispatchEvent(new Event('change'));
     fixture.detectChanges();
-
-    await openTab(fixture, 'Prix, Promos');
-    const baseCard = (fixture.nativeElement as HTMLElement).querySelector(
-      '[data-testid="base-prices-card"]',
-    ) as HTMLElement;
-    const baseInput = baseCard.querySelector('input') as HTMLInputElement;
-    baseInput.value = '95.00';
-    baseInput.dispatchEvent(new Event('input'));
+    httpMock.expectNone((request) => request.url.endsWith('/media'));
+    expect(button(media, 'Envoyer').disabled).toBe(true);
+    inputValue(media.querySelector<HTMLInputElement>('mat-form-field input')!, 'Vue de face');
     fixture.detectChanges();
-    (baseCard.querySelector('form') as HTMLFormElement).dispatchEvent(new Event('submit'));
-    await Promise.resolve();
-    httpMock.expectOne(`/api/admin/v1/products/${productId}/prices`).flush({});
-    await Promise.resolve();
-    httpMock.expectOne(`/api/admin/v1/products/${productId}`).flush(productDetail());
+    button(media, 'Envoyer').click();
+    const req = httpMock.expectOne(`/api/admin/v1/products/${productId}/media`);
+    expect(req.request.reportProgress).toBe(true);
+    expect((req.request.body as FormData).get('alt_fr')).toBe('Vue de face');
+    req.event({ type: HttpEventType.UploadProgress, loaded: 40, total: 100 });
+    fixture.detectChanges();
+    expect(media.querySelector('progress')?.value).toBe(40);
+    req.event({ type: HttpEventType.UploadProgress, loaded: 100, total: 100 });
+    fixture.detectChanges();
+    expect(media.textContent).toContain('Conversion WebP');
+    req.flush(image('c', 2));
     await fixture.whenStable();
-
-    // The form state (bound to the Général tab inputs) survived the pricing refresh.
-    const form = fixture.componentInstance as unknown as { name(): string; isDirty(): boolean };
-    expect(form.name()).toBe('Nom modifié non enregistré');
-    expect(form.isDirty()).toBe(true);
+    fixture.detectChanges();
+    expect(media.querySelector('img[src="/media/c.webp"]')).not.toBeNull();
+    media.querySelector<HTMLButtonElement>('[aria-label="Monter image 2"]')!.click();
+    const reorder = httpMock.expectOne((req) => req.url.endsWith('/media/reorder'));
+    expect(reorder.request.body).toEqual({ media_ids: ['b', 'a', 'c'] });
+    reorder.flush({ items: [image('b', 0), image('a', 1), image('c', 2)] });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(media.querySelector('.sr-only[aria-live="polite"]')?.textContent).toContain('position 1 sur 3');
   });
 });
