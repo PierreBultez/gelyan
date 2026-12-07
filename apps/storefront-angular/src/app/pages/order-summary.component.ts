@@ -1,0 +1,60 @@
+import { Component, computed, input } from '@angular/core';
+
+import type { OrderSnapshot } from '../core/cart-state.service';
+
+/** « Votre commande » summary from an order snapshot (confirmation and Stripe retry screens). */
+@Component({
+  selector: 'kp-order-summary',
+  template: `
+    <h2 [id]="headingId()" class="kp-h4">Votre commande</h2>
+    <ul class="kp-stack gap-2">
+      @for (line of order().lines; track $index) {
+        <li class="kp-sum kp-sm"><span>{{ line.name }} × {{ line.qty }}</span><span>{{ line.totalDisplay }}</span></li>
+      }
+      @if (order().shippingDisplay) {
+        <li class="kp-sum kp-sm">
+          <span>{{ order().shippingLabel ?? 'Livraison' }}</span><span>{{ order().shippingDisplay }}</span>
+        </li>
+      }
+    </ul>
+    <hr class="kp-rule" />
+    <div class="kp-sum kp-sum--total">
+      <span>{{ order().taxDisplay ? 'Total TTC' : 'Total' }}</span><span>{{ order().grandTotalDisplay }}</span>
+    </div>
+    @if (order().taxDisplay) {
+      <p class="kp-sum kp-sm kp-muted -mt-2"><span>{{ order().taxRatesLabel }}</span><span>{{ order().taxDisplay }}</span></p>
+    }
+    @if (order().vatExemptionMention) {
+      <p class="kp-sm kp-muted -mt-2" data-testid="vat-mention">{{ order().vatExemptionMention }}</p>
+    }
+    <hr class="kp-hair" />
+    <dl class="kp-dl" style="grid-template-columns: 1fr">
+      <dt>{{ order().shippingDisplay ? 'Livraison' : 'Adresse' }}</dt>
+      <dd>{{ order().shippingAddressLine }}</dd>
+      @if (order().billingAddressLine || order().companyName) {
+        <dt>Facturation</dt>
+        <dd>
+          @if (order().companyName) {
+            {{ order().companyName }} ·
+          }
+          {{ order().billingAddressLine ?? 'même adresse' }}
+        </dd>
+      }
+      <dt>Paiement</dt>
+      <dd>{{ paymentLabel() }}</dd>
+    </dl>
+  `,
+  host: { class: 'kp-panel kp-pad kp-stack gap-3' },
+})
+export class OrderSummaryComponent {
+  readonly order = input.required<OrderSnapshot>();
+  readonly headingId = input('order-summary-title');
+
+  protected readonly paymentLabel = computed(() => {
+    const order = this.order();
+    if (order.paymentTitle) {
+      return order.paymentTitle;
+    }
+    return order.paymentMethod === 'stripe' ? 'Carte bancaire (Stripe)' : 'Virement bancaire';
+  });
+}

@@ -1,0 +1,100 @@
+import { Component, inject, input } from '@angular/core';
+import { RouterLink } from '@angular/router';
+
+import { MAIN_NAVIGATION } from '../core/navigation';
+import { StoreContextService } from '../core/store-context.service';
+import { withFinalStop } from '../ui/badges.component';
+
+/**
+ * Footer (README §5): ink surface, inverse wordmark, permanent « Renoncer au contrat ici » link
+ * (Art. L221-18 / D221-5, visible without login), price-basis line. Legal pages (CGV, mentions
+ * légales, withdrawal form) arrive with the CMS and withdrawal flow in P1: links point to their
+ * reserved URLs, which show a « published with v1.0 » placeholder until then. The demo tagline
+ * and « marque fictive » line only render in demo mode.
+ */
+@Component({
+  selector: 'kp-site-footer',
+  imports: [RouterLink],
+  host: { class: 'block' },
+  template: `
+    <footer class="kp-footer surface-inverse">
+    <div class="kp-container">
+      @if (!compact()) {
+        <div class="kp-footer__cols">
+          <div
+            class="col-span-full flex flex-wrap items-end justify-between gap-4 border-b border-text-muted pb-6"
+          >
+            <img
+              src="/kopang-wordmark-inverse.svg"
+              [alt]="store.storeName()"
+              width="148"
+              height="32"
+              class="block h-8 w-auto"
+            />
+            @if (store.demoMode()) {
+              <p class="kp-sm max-w-[420px] text-text-inverse-muted">
+                Vêtements de travail et de plein air, taillés pour durer. Laine, cuir, toile : rien de
+                superflu.
+              </p>
+            }
+          </div>
+          <div>
+            <p class="kp-footer__h">Boutique</p>
+            <ul class="kp-footer__list">
+              @for (link of navigation; track link.path) {
+                <li><a [routerLink]="link.path">{{ link.label }}</a></li>
+              }
+            </ul>
+          </div>
+          <div>
+            <p class="kp-footer__h">Aide</p>
+            <ul class="kp-footer__list">
+              <li><a routerLink="/aide/livraison-retours">Livraison et retours</a></li>
+              <li><a routerLink="/aide/garanties-legales">Garanties légales</a></li>
+              <li><a routerLink="/aide/contact">Nous contacter</a></li>
+            </ul>
+          </div>
+          <div>
+            <p class="kp-footer__h">Informations légales</p>
+            <ul class="kp-footer__list">
+              <li><a routerLink="/legal/mentions-legales">Mentions légales</a></li>
+              <li><a routerLink="/legal/cgv">Conditions générales de vente</a></li>
+              <li><a routerLink="/legal/donnees-personnelles">Données personnelles</a></li>
+              <li><a routerLink="/legal/cookies">Cookies</a></li>
+            </ul>
+          </div>
+          <div>
+            <p class="kp-footer__h">Rétractation</p>
+            <p class="kp-sm mb-3 text-text-inverse-muted">
+              14 jours pour changer d’avis, sans compte client.
+            </p>
+            <a class="kp-withdraw" routerLink="/retractation">Renoncer au contrat ici</a>
+          </div>
+        </div>
+      }
+      <div class="kp-footer__legal" [class.border-t-0]="compact()">
+        <span>
+          © {{ year }} {{ store.legalEntityName() }}
+          @if (store.demoMode()) {
+            — Kopang, marque fictive de démonstration
+          }
+          · Propulsé par Gelyan
+        </span>
+        <span>{{ priceBasis() }}</span>
+      </div>
+    </div>
+    </footer>
+  `,
+})
+export class SiteFooterComponent {
+  /** Checkout keeps a reduced footer (README §6: reduced chrome, no distraction). */
+  readonly compact = input(false);
+  protected readonly store = inject(StoreContextService);
+  protected readonly navigation = MAIN_NAVIGATION;
+  protected readonly year = new Date().getFullYear();
+
+  protected priceBasis(): string {
+    const mention = this.store.vatExemptionMention();
+    return mention ? `Prix en euros. ${withFinalStop(mention)}` : 'Prix en euros, TTC, TVA française incluse.';
+  }
+}

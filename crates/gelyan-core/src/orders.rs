@@ -791,16 +791,12 @@ async fn place_order_inner(
         let policy = payment_provider
             .resolve_expiry_policy(scope_row.channel_id, scope_row.store_id)
             .await?;
-        let mut any_carrier_enabled = false;
-        for carrier in shipping_carriers {
-            if carrier
-                .is_enabled_for_scope(scope_row.channel_id, scope_row.store_id)
-                .await?
-            {
-                any_carrier_enabled = true;
-                break;
-            }
-        }
+        let any_carrier_enabled = crate::cart::any_shipping_carrier_enabled(
+            shipping_carriers,
+            scope_row.channel_id,
+            scope_row.store_id,
+        )
+        .await?;
         (title, exp_secs, policy, any_carrier_enabled)
     } else {
         (
@@ -864,7 +860,7 @@ async fn place_order_inner(
     let has_physical_items = ctx
         .items_meta
         .iter()
-        .any(|item| !matches!(item.product_type.as_str(), "virtual" | "downloadable"));
+        .any(|item| crate::cart::product_requires_shipping(&item.product_type));
     if has_enabled_shipping_carrier && has_physical_items && ctx.shipping_carrier_code.is_none() {
         tx.rollback().await.map_err(db_err)?;
         let mut fields = BTreeMap::new();

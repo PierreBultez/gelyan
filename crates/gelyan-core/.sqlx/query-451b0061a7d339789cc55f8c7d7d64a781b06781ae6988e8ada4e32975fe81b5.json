@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                s.id AS store_id,\n                s.code AS store_code,\n                s.name AS store_name,\n                s.locale AS locale,\n                c.id AS channel_id,\n                c.code AS channel_code,\n                c.base_currency AS currency_code,\n                cur.symbol AS currency_symbol,\n                cur.minor_units AS currency_minor_units,\n                c.default_country AS default_country,\n                c.default_tax_included AS default_tax_included,\n                le.legal_name AS legal_entity_name,\n                le.is_vat_exempt AS is_vat_exempt,\n                le.vat_exemption_mention AS vat_exemption_mention\n            FROM stores s\n            JOIN channels c ON c.id = s.channel_id\n            JOIN currencies cur ON cur.code = c.base_currency\n            JOIN legal_entities le ON le.id = c.legal_entity_id\n            WHERE s.code = $1 AND s.is_active = TRUE AND c.is_active = TRUE\n            ",
+  "query": "\n            SELECT\n                s.id AS store_id,\n                s.code AS store_code,\n                s.name AS store_name,\n                s.locale AS locale,\n                s.base_url AS base_url,\n                c.id AS channel_id,\n                c.code AS channel_code,\n                c.base_currency AS currency_code,\n                cur.symbol AS currency_symbol,\n                cur.minor_units AS currency_minor_units,\n                c.default_country AS default_country,\n                c.default_tax_included AS default_tax_included,\n                le.legal_name AS legal_entity_name,\n                le.is_vat_exempt AS is_vat_exempt,\n                le.vat_exemption_mention AS vat_exemption_mention\n            FROM stores s\n            JOIN channels c ON c.id = s.channel_id\n            JOIN currencies cur ON cur.code = c.base_currency\n            JOIN legal_entities le ON le.id = c.legal_entity_id\n            WHERE s.code = $1 AND s.is_active = TRUE AND c.is_active = TRUE\n            ",
   "describe": {
     "columns": [
       {
@@ -49,6 +49,17 @@
       },
       {
         "ordinal": 4,
+        "name": "base_url",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stores",
+            "name": "base_url"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
         "name": "channel_id",
         "type_info": "Uuid",
         "origin": {
@@ -59,7 +70,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "channel_code",
         "type_info": "Text",
         "origin": {
@@ -70,7 +81,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "currency_code",
         "type_info": "Bpchar",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "currency_symbol",
         "type_info": "Text",
         "origin": {
@@ -92,7 +103,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "currency_minor_units",
         "type_info": "Int2",
         "origin": {
@@ -103,7 +114,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "default_country",
         "type_info": "Bpchar",
         "origin": {
@@ -114,7 +125,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "default_tax_included",
         "type_info": "Bool",
         "origin": {
@@ -125,7 +136,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "legal_entity_name",
         "type_info": "Text",
         "origin": {
@@ -136,7 +147,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 13,
         "name": "is_vat_exempt",
         "type_info": "Bool",
         "origin": {
@@ -147,7 +158,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "vat_exemption_mention",
         "type_info": "Text",
         "origin": {
@@ -177,8 +188,9 @@
       false,
       false,
       false,
+      false,
       true
     ]
   },
-  "hash": "ca42df1b5c8296d0f8e429d861b71347ad147fceec98b8028ab5b357c24f2ffc"
+  "hash": "451b0061a7d339789cc55f8c7d7d64a781b06781ae6988e8ada4e32975fe81b5"
 }

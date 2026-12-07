@@ -117,6 +117,8 @@ Every sprint follows the **Clean Room Spec-First** process defined in [AGENTS.md
 ### Sprint 4 — EN 16931 VAT Rules, Standard Shipping, Stripe Checkout Sessions, `payment_refunds` & E2E
 **Goal**: Complete P0 (`v0.3`) with full EN 16931 VAT rules (incl. Art. 293 B), extensible shipping, Stripe Checkout Sessions + refund ledger, and Playwright E2E + axe WCAG 2.1 AA verification.
 
+> **Status (2026-12-06)**: delivered in two PRs — Sprint 4a (Lots A–F: VAT engine, locale money display, standard shipping, Stripe, Admin orders) and Sprint 4b (Lots G–H: Kopang « Granite » storefront pages, self-hosted fonts, Material theme, SSR cache + 503 page, Playwright E2E + axe). Walkthroughs: `docs/manual-testing/sprint-4a.md`, `docs/manual-testing/sprint-4b.md`. P0 `v0.3` is complete.
+
 - **Sprint 4 SQL Migration**: `webhook_events`, **`payment_refunds`** *(with nullable `credit_memo_id`; FK to `credit_memos` added in P1.2)* + `ALTER TABLE tax_classes` adding `vat_category_code`, `exemption_mention`, `exemption_reason_code` (see `docs/specs/vat-and-rounding.md` §2.3.1).
 - **Deliverables**:
   - Full **EN 16931 VAT Engine** (`tax_rules` product × customer × zone + `WITHOUT OVERLAPS` + `ON DELETE RESTRICT` + `countries.is_eu_vat_territory` + EU OSS €10,000 tracking + **Art. 293 B CGI** exemption support + per-rate `tax_breakdown_snapshot`).

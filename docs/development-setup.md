@@ -19,7 +19,20 @@ everything needed to try Gelyan locally (the equivalent of Laravel's `composer r
 npm run dev               # build, then start Meilisearch CE (7700), API + worker + /admin (8090) and SSR storefront (4200)
 npm run dev -- --fresh    # same, after dropping & recreating dev DB, Meilisearch data, and local media
 npm run dev -- --no-build # restart quickly without rebuilding
+npm run dev -- --fresh --stripe-mock  # also start the local Stripe API mock (127.0.0.1:12111)
 ```
+
+- `--stripe-mock` starts `e2e/support/stripe-mock.mjs` (zero dependency) and enables
+  `gelyan-payment-stripe` with fake `sk_test_` / `whsec_` values and `STRIPE_API_BASE_URL` pointing at
+  the mock: the card payment opens a local « Payer / Annuler » page, « Payer » sends a signed
+  `checkout.session.completed` webhook to the API. No Stripe account and never a live key.
+- The script aligns `stores.base_url` on `http://127.0.0.1:<store port>` (Stripe success / cancel
+  URLs, canonical / JSON-LD URLs and the shopper's tab-scoped order snapshot live on that origin): open
+  the storefront on `127.0.0.1`, not `localhost`. Only a loopback `base_url` is rewritten; a value set
+  by hand to a real host is kept.
+- Demo mode accepts orders against the placeholder CGV version `demo-v1.0-fr`. Outside demo mode set
+  `GELYAN_TERMS_VERSION` once your CGV are published, else the checkout shows « Commandes en ligne
+  fermées » (`.env.example`).
 
 - It uses its own database `gelyan_dev` (created on first run with the enriched demo fixture and two
   Admin accounts printed at startup: `super_admin` and `operator`), local dev media under
@@ -181,3 +194,24 @@ GELYAN_ADMIN_PASSWORD="ChangeMeStrongPassword!2026" \
 DATABASE_URL="postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan" \
   ./scripts/check-all.sh
 ```
+
+The gate ends with **step 13, Playwright E2E + axe WCAG 2.1 AA** (`npm run test:e2e`, also runnable on
+its own). It starts its own stack through `scripts/dev.sh --fresh --stripe-mock` on a disposable
+`gelyan_e2e` database and dedicated ports (API `8190`, storefront `4300`, Meilisearch `7790`,
+Stripe mock `12190`, state in `.gelyan-e2e/`), so it can run next to `npm run dev`. Requirements:
+native Meilisearch CE (§2b) and the system Google Chrome (`PLAYWRIGHT_CHANNEL=chromium` after
+`npx playwright install chromium` if Chrome is not installed). `GELYAN_SKIP_E2E=1` skips it (not a
+full Definition of Done run). `E2E_DB` may rename the database, but only to a `*_e2e` name: the run
+drops it. Each spec file is self-contained (no test depends on another file) and nothing is retried:
+a flaky scenario fails. Scenarios: Admin product creation, SSR + Meilisearch search, cart → shipping →
+bank transfer checkout, Admin 3-axis order check, Stripe cancel → retry → pay (signed webhook, then the
+same event re-delivered: no change), browser « Précédent » from the Stripe page → resume the pending
+order, slug rename and category move 301s, the static 503 page, and axe WCAG 2.1 AA at 375 and
+1280 px on home, category, product, 404, « en préparation », « Aucune commande récente », cart (with
+an Art. L221-28 line), checkout (with validation errors), bank transfer confirmation, Stripe retry
+screen, Stripe return, open search suggestions, open mobile menu and the 503 page (plus the visible
+focus ring of the search field, which axe cannot check).
+
+Running the built SSR server on its own (`node dist/storefront-angular/server/server.mjs`) needs
+`GELYAN_API_INTERNAL_URL` pointing at your API (default `http://127.0.0.1:8080`, which may be another
+service on your machine; `npm run dev` passes `http://127.0.0.1:8090`).

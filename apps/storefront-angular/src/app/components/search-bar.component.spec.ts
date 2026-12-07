@@ -62,7 +62,7 @@ describe('SearchBarComponent', () => {
     expect(text).toContain('Chaussure Toile Été — Écru');
     expect(text).toContain('59,90\u202F€');
     expect(text).not.toContain('EUR');
-    expect(text).toContain('KPG-SHOE-002');
+    expect(text).toContain('1 produit suggéré.');
   });
 
   it('clears query and closes results listbox when clicking clear', () => {

@@ -1,264 +1,365 @@
-import { Component, computed, inject, input, signal } from '@angular/core';
-import { Router, RouterLink } from '@angular/router';
+import { CdkAccordionModule } from '@angular/cdk/accordion';
+import { Component, DestroyRef, computed, effect, inject, input, signal } from '@angular/core';
+import { Router } from '@angular/router';
 import {
-  resolveStorefrontPathResource,
+  type ProductMediaDto,
   type StorefrontProductDetailDto,
+  resolveStorefrontPathResource,
 } from '@gelyan/sdk-angular';
 
 import { CartStateService } from '../core/cart-state.service';
+import { formatPercentLabel } from '../core/format';
+import { problemMessage } from '../core/problem';
+import { SeoService } from '../core/seo.service';
+import { StoreContextService } from '../core/store-context.service';
 import { bindStorefrontRouteStatus } from '../core/storefront-route';
+import { AlertComponent } from '../ui/alert.component';
+import { StockBadgeComponent, WithdrawalNoticeComponent } from '../ui/badges.component';
+import { BreadcrumbComponent, type Crumb, breadcrumbJsonLd } from '../ui/breadcrumb.component';
+import { ButtonComponent } from '../ui/button.component';
+import { IconComponent } from '../ui/icon.component';
+import { PriceBlockComponent } from '../ui/price-block.component';
+import { QuantityComponent } from '../ui/quantity.component';
+import { NotFoundPageComponent } from './not-found-page.component';
 
 /** One band of the degressive price table (quantities are not money: plain numbers). */
-interface TierRow {
+export interface TierRow {
   minQty: number;
   label: string;
   unitPriceDisplay: string;
   unitMeasureDisplay: string | null;
 }
 
+/** GPSR party (`{ name, address, email?, url? }`) — http(s) links only. */
+export interface GpsrParty {
+  name: string;
+  address: string;
+  email: string | null;
+  url: string | null;
+}
+
+export const MAX_QTY_PER_ORDER = 10;
+
+export function gpsrParty(raw: unknown): GpsrParty | null {
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  const text = (key: string): string | null => {
+    const value = obj[key];
+    return typeof value === 'string' && value.trim() ? value.trim() : null;
+  };
+  const name = text('name');
+  const address = text('address');
+  if (!name || !address) {
+    return null;
+  }
+  const url = text('url');
+  return { name, address, email: text('email'), url: url && /^https?:\/\//i.test(url) ? url : null };
+}
+
+function localized(raw: unknown): string | null {
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  for (const key of ['fr', 'en']) {
+    const value = obj[key];
+    if (typeof value === 'string' && value.trim()) {
+      return value.trim();
+    }
+  }
+  return null;
+}
+
+/** Degressive price bands: the single-unit price first, then each API break. */
+export function tierRows(product: StorefrontProductDetailDto): TierRow[] {
+  const bands = [
+    {
+      minQty: 1,
+      unitPriceDisplay: product.price_display,
+      unitMeasureDisplay: product.unit_price?.unit_price_display ?? null,
+    },
+    ...(product.tier_prices ?? []).map((t) => ({
+      minQty: Number(t.min_qty),
+      unitPriceDisplay: t.unit_price_display,
+      unitMeasureDisplay: t.unit_measure_price_display ?? null,
+    })),
+  ];
+  return bands.map((band, i) => {
+    const next = bands[i + 1];
+    const upper = next ? Math.ceil(next.minQty) - 1 : null;
+    const label =
+      upper === null
+        ? `${band.minQty} et plus`
+        : upper <= band.minQty
+          ? `${band.minQty}`
+          : `${band.minQty} à ${upper}`;
+    return { ...band, label };
+  });
+}
+
+/**
+ * Product page (maquette « Produit »): gallery, price block (Omnibus, unit price), stock, degressive
+ * table, quantity, add to cart, legal guarantee, L221-28 exclusion badge, GPSR accordion,
+ * JSON-LD `Product` + `BreadcrumbList`. Money comes verbatim from `*_display` fields.
+ */
 @Component({
   selector: 'gelyan-product-page',
-  imports: [RouterLink],
+  imports: [
+    CdkAccordionModule,
+    AlertComponent,
+    BreadcrumbComponent,
+    ButtonComponent,
+    IconComponent,
+    NotFoundPageComponent,
+    PriceBlockComponent,
+    QuantityComponent,
+    StockBadgeComponent,
+    WithdrawalNoticeComponent,
+  ],
   template: `
-    <nav aria-label="Fil d'Ariane" class="mb-6 text-sm text-stone-600">
-      <a routerLink="/" class="hover:underline">Accueil</a>
-      <span aria-hidden="true" class="mx-2">/</span>
-      <span class="text-stone-900">{{ (resolved.hasValue() ? resolved.value()?.product?.name : null) ?? path() }}</span>
-    </nav>
-
-    @if (resolved.isLoading()) {
-      <p role="status" class="text-sm text-stone-500">Chargement de la fiche produit…</p>
-    } @else if (resolved.error()) {
-      <div
-        role="alert"
-        class="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-900"
-      >
-        Produit introuvable pour le chemin « {{ path() }} ».
+    @if (resolved.isLoading() && !resolved.hasValue()) {
+      <div aria-busy="true">
+        <p role="status" class="kp-sr">Chargement…</p>
+        <div class="kp-skel h-10 w-64"></div>
       </div>
-    } @else if (resolved.value()?.product; as product) {
-      <article class="rounded-2xl border border-stone-200 bg-white p-8 shadow-xs">
-        <div class="flex flex-col gap-8 md:flex-row md:justify-between">
-          <div class="max-w-2xl flex-1">
-            @if (product.media && product.media.length > 0) {
-              <div class="mb-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                @for (item of product.media; track item.id) {
-                  <img
-                    [src]="item.url"
-                    [alt]="altTextFor(item.alt_i18n, product.name)"
-                    class="max-h-80 w-full rounded-xl border border-stone-200 object-cover"
-                  />
-                }
-              </div>
+    } @else if (notFound()) {
+      <gelyan-not-found-page />
+    } @else if (resolved.error()) {
+      <kp-alert tone="error" heading="Produit momentanément indisponible">
+        Le catalogue ne répond pas. Réessayez dans quelques minutes.
+      </kp-alert>
+    } @else if (product(); as product) {
+      <kp-breadcrumb class="block pb-3" [items]="crumbs()" />
+      <div class="kp-cols kp-cols--75 kp-cols--g0 kp-panel bg-surface">
+        <div class="kp-stack border-border-strong lg:border-r-2">
+          <div class="kp-img kp-r-45">
+            @if (activeMedia(); as media) {
+              <img
+                [src]="media.url"
+                [alt]="altFor(media, product.name)"
+                width="1600"
+                height="2000"
+                fetchpriority="high"
+              />
+            } @else {
+              <span class="kp-img__label">Photo à venir</span>
             }
+          </div>
+          @if (gallery().length > 1) {
+            <div class="grid grid-cols-4 border-t-2 border-border-strong">
+              @for (media of gallery(); track media.id; let i = $index; let last = $last) {
+                <button
+                  type="button"
+                  class="kp-img kp-r-45 kp-gallery__thumb"
+                  [class.border-r-2]="!last"
+                  [class.border-border-strong]="!last"
+                  [attr.aria-label]="'Photo ' + (i + 1) + ' sur ' + gallery().length"
+                  [attr.aria-pressed]="activeIndex() === i"
+                  (click)="activeIndex.set(i)"
+                >
+                  <img [src]="media.url" alt="" width="240" height="300" loading="lazy" />
+                </button>
+              }
+            </div>
+          }
+        </div>
 
-            <p class="text-xs font-semibold uppercase tracking-wider text-stone-500">
-              SKU {{ product.sku }}
-            </p>
-            <h1 class="mt-1 text-3xl font-bold tracking-tight text-stone-950">
-              {{ product.name }}
-            </h1>
+        <div class="kp-stack kp-pad kp-pad-d-32 gap-5">
+          <div class="kp-stack gap-2">
+            <p class="kp-overline kp-muted">Réf. {{ product.sku }}</p>
+            <h1 class="kp-h1 text-[32px] leading-[34px]">{{ product.name }}</h1>
             @if (product.short_description) {
-              <p class="mt-3 text-base text-stone-700">{{ product.short_description }}</p>
-            }
-            @if (product.description) {
-              <p class="mt-4 text-sm leading-relaxed text-stone-600">{{ product.description }}</p>
-            }
-
-            @if (product.is_withdrawal_excluded && product.withdrawal_exclusion_reason) {
-              <p
-                class="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950"
-              >
-                Exception au droit de rétractation (art. L221-28) :
-                {{ product.withdrawal_exclusion_reason }}
-              </p>
-            }
-
-            @if (gpsrParty(product.gpsr_manufacturer) || gpsrParty(product.gpsr_eu_responsible)) {
-              <section
-                aria-labelledby="gpsr-heading"
-                class="mt-6 rounded-lg border border-stone-200 bg-stone-50 p-4 text-xs text-stone-700"
-              >
-                <h2 id="gpsr-heading" class="font-semibold text-stone-900">
-                  Sécurité produit (GPSR — Règl. UE 2023/988)
-                </h2>
-                @if (gpsrParty(product.gpsr_manufacturer); as mfr) {
-                  <p class="mt-1" data-testid="gpsr-manufacturer">
-                    Fabricant : {{ mfr.name }} — {{ mfr.address }}
-                    @if (mfr.email) {
-                      — <a class="underline" [href]="'mailto:' + mfr.email">{{ mfr.email }}</a>
-                    }
-                    @if (mfr.url) {
-                      — <a class="underline" [href]="mfr.url" rel="noopener">{{ mfr.url }}</a>
-                    }
-                  </p>
-                }
-                @if (gpsrParty(product.gpsr_eu_responsible); as eu) {
-                  <p class="mt-1" data-testid="gpsr-eu-responsible">
-                    Personne responsable dans l'UE : {{ eu.name }} — {{ eu.address }}
-                    @if (eu.email) {
-                      — <a class="underline" [href]="'mailto:' + eu.email">{{ eu.email }}</a>
-                    }
-                    @if (eu.url) {
-                      — <a class="underline" [href]="eu.url" rel="noopener">{{ eu.url }}</a>
-                    }
-                  </p>
-                }
-                @if (product.gpsr_safety_warnings_i18n && $any(product.gpsr_safety_warnings_i18n).fr) {
-                  <p class="mt-1 text-stone-600">
-                    Consignes : {{ $any(product.gpsr_safety_warnings_i18n).fr }}
-                  </p>
-                }
-              </section>
+              <p class="kp-muted">{{ product.short_description }}</p>
             }
           </div>
 
-          <aside
-            class="flex w-full flex-col gap-4 rounded-xl border border-stone-200 bg-stone-50 p-6 md:w-80"
-          >
-            <div>
-              <div class="flex flex-wrap items-baseline gap-2">
-                <p class="text-2xl font-bold text-stone-950">
-                  {{ product.price_display }}
-                </p>
-                @if (
-                  product.omnibus?.show_discount_badge &&
-                  product.omnibus?.reference_price_display
-                ) {
-                  <span
-                    class="text-sm text-stone-500 line-through"
-                    title="Prix le plus bas des 30 derniers jours (directive Omnibus)"
+          <kp-price-block
+            variant="page"
+            [priceDisplay]="product.price_display"
+            [omnibus]="product.omnibus"
+            [unitPriceDisplay]="product.unit_price?.unit_price_display"
+            [taxLine]="taxLine()"
+          />
+
+          <kp-stock-badge [inStock]="product.in_stock" />
+
+          @if (tiers().length > 1) {
+            <table class="kp-table" data-testid="tier-prices">
+              <caption>Prix dégressifs</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Quantité</th>
+                  <th scope="col" class="r">Prix unitaire</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (row of tiers(); track row.minQty) {
+                  <tr
+                    [class.is-current]="row === activeTier()"
+                    [attr.aria-current]="row === activeTier() ? 'true' : null"
                   >
-                    {{ product.omnibus?.reference_price_display }}
-                  </span>
-                  @if (product.omnibus?.discount_percent) {
-                    <span
-                      class="rounded bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-900"
-                    >
-                      -{{ product.omnibus?.discount_percent }}%
-                    </span>
-                  }
+                    <td>
+                      {{ row.label }}
+                      @if (row === activeTier()) {
+                        <span class="font-normal"> · votre quantité</span>
+                      }
+                    </td>
+                    <td class="r">
+                      {{ row.unitPriceDisplay }}
+                      @if (row.unitMeasureDisplay) {
+                        <span class="block text-xs font-normal">soit {{ row.unitMeasureDisplay }}</span>
+                      }
+                    </td>
+                  </tr>
                 }
+              </tbody>
+            </table>
+          }
+
+          @if (product.in_stock) {
+            <div class="flex flex-wrap items-end gap-4">
+              <div class="kp-field">
+                <label class="kp-label" for="qty">Quantité</label>
+                <kp-quantity
+                  inputId="qty"
+                  size="lg"
+                  [labelledExternally]="true"
+                  [productName]="product.name"
+                  [max]="maxQty"
+                  [(value)]="qty"
+                />
               </div>
-
-              @if (
-                product.omnibus?.show_discount_badge &&
-                product.omnibus?.reference_price_display
-              ) {
-                <p class="mt-1 text-xs text-stone-600">
-                  Prix antérieur (30 j.) : {{ product.omnibus?.reference_price_display }}
-                </p>
+              @if (tiers().length > 1) {
+                <div role="status" class="kp-stack kp-sm num gap-0.5" data-testid="qty-unit-price">
+                  <span>Prix unitaire pour {{ qty() }} : <strong class="kp-strong">{{ activeTier().unitPriceDisplay }}</strong></span>
+                  @if (nextTier(); as next) {
+                    <span class="kp-muted">Dès {{ next.minQty }} unités : {{ next.unitPriceDisplay }}</span>
+                  }
+                </div>
               }
-
-              @if (product.unit_price) {
-                <p class="mt-1 text-xs font-medium text-stone-700">
-                  Soit {{ product.unit_price.unit_price_display }}
-                </p>
-              }
-
-              <p class="mt-1 text-xs text-stone-600">
-                {{ product.tax_included ? 'Prix TTC' : 'Prix HT' }} (TVA {{ product.tax_rate_percent }} %)
-              </p>
-              <p class="mt-2 text-sm font-medium text-emerald-800">
-                @if (product.in_stock) {
-                  En stock
-                } @else {
-                  Actuellement indisponible
-                }
-              </p>
             </div>
-
-            <div class="flex items-center gap-3">
-              <label for="product-qty" class="text-sm font-medium text-stone-700">Quantité</label>
-              <input
-                id="product-qty"
-                type="number"
-                min="1"
-                max="99"
-                [value]="qty()"
-                (input)="onQtyInput($event)"
-                class="w-20 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-sm text-stone-900"
-              />
-            </div>
-
-            @if (product.tier_prices && product.tier_prices.length > 0) {
-              @let rows = tierRows(product);
-              @let active = activeTierRow(rows);
-              <p
-                class="-mt-1 text-sm text-stone-800"
-                role="status"
-                aria-live="polite"
-                data-testid="qty-unit-price"
-              >
-                Prix unitaire pour {{ qty() }} :
-                <strong>{{ active.unitPriceDisplay }}</strong>
-                {{ product.tax_included ? 'TTC' : 'HT' }}
-                @if (nextTierRow(rows); as next) {
-                  <span class="block text-xs text-stone-600">
-                    Dès {{ next.minQty }} unités : {{ next.unitPriceDisplay }} l'unité
-                  </span>
-                }
-              </p>
-
-              <section aria-labelledby="tier-heading" data-testid="tier-prices">
-                <h2 id="tier-heading" class="text-sm font-semibold text-stone-900">
-                  Prix dégressifs
-                </h2>
-                <table class="mt-2 w-full text-left text-xs">
-                  <caption class="sr-only">
-                    Prix unitaire {{ product.tax_included ? 'TTC' : 'HT' }} selon la quantité commandée
-                  </caption>
-                  <thead>
-                    <tr class="text-stone-600">
-                      <th scope="col" class="py-1 font-medium">Quantité</th>
-                      <th scope="col" class="py-1 text-right font-medium">Prix unitaire</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    @for (row of rows; track row.minQty) {
-                      <tr
-                        class="border-t border-stone-200"
-                        [class.bg-emerald-50]="row === active"
-                        [class.font-semibold]="row === active"
-                        [attr.aria-current]="row === active ? 'true' : null"
-                      >
-                        <td class="py-1.5 pl-1">{{ row.label }}</td>
-                        <td class="py-1.5 pr-1 text-right">
-                          {{ row.unitPriceDisplay }}
-                          @if (row.unitMeasureDisplay) {
-                            <span class="block text-[11px] font-normal text-stone-600">
-                              soit {{ row.unitMeasureDisplay }}
-                            </span>
-                          }
-                        </td>
-                      </tr>
-                    }
-                  </tbody>
-                </table>
-              </section>
-            }
-
             <button
+              kpButton="primary"
+              size="lg"
+              [block]="true"
               type="button"
-              [disabled]="!product.in_stock || adding()"
+              [loading]="adding()"
               (click)="addToCart(product.id)"
-              class="w-full rounded-lg bg-stone-900 px-4 py-3 text-sm font-semibold text-white hover:bg-stone-800 disabled:cursor-not-allowed disabled:bg-stone-400"
             >
-              {{ adding() ? 'Ajout en cours…' : 'Ajouter au panier' }}
+              @if (adding()) {
+                Ajout en cours…
+              } @else {
+                <kp-icon name="cart" />Ajouter au panier
+              }
             </button>
+          } @else {
+            <button kpButton="primary" size="lg" [block]="true" type="button" disabled>Épuisé</button>
+          }
 
-            @if (feedback()) {
-              <p role="status" aria-live="polite" class="text-xs font-medium text-emerald-800">
-                {{ feedback() }}
-              </p>
+          @if (errorMsg()) {
+            <kp-alert tone="error">{{ errorMsg() }}</kp-alert>
+          }
+
+          @if (product.is_withdrawal_excluded) {
+            <kp-withdrawal-notice [reason]="product.withdrawal_exclusion_reason" />
+          }
+
+          <ul class="kp-stack kp-sm gap-2">
+            @if (!product.is_withdrawal_excluded) {
+              <li class="kp-row gap-2.5"><kp-icon name="return" /><span>14 jours pour changer d’avis</span></li>
             }
-            @if (errorMsg()) {
-              <p role="alert" class="text-xs font-medium text-red-700">
-                {{ errorMsg() }}
-              </p>
+            <li class="kp-row gap-2.5">
+              <kp-icon name="shield" /><span>Garantie légale de conformité : 2 ans.</span>
+            </li>
+          </ul>
+
+          <cdk-accordion class="kp-acc block" [multi]="true">
+            @if (product.description) {
+              <cdk-accordion-item #desc="cdkAccordionItem" class="kp-acc__item block">
+                <h2>
+                  <button
+                    class="kp-acc__trigger"
+                    type="button"
+                    [attr.aria-expanded]="desc.expanded"
+                    aria-controls="acc-desc"
+                    id="acc-desc-trigger"
+                    (click)="desc.toggle()"
+                  >
+                    Description <kp-icon [name]="desc.expanded ? 'minus' : 'plus'" />
+                  </button>
+                </h2>
+                <div
+                  id="acc-desc"
+                  class="kp-acc__panel"
+                  role="region"
+                  aria-labelledby="acc-desc-trigger"
+                  [hidden]="!desc.expanded"
+                >
+                  <p class="whitespace-pre-line">{{ product.description }}</p>
+                </div>
+              </cdk-accordion-item>
             }
-          </aside>
+            <cdk-accordion-item #gpsr="cdkAccordionItem" class="kp-acc__item block" [expanded]="true">
+              <h2>
+                <button
+                  class="kp-acc__trigger"
+                  type="button"
+                  [attr.aria-expanded]="gpsr.expanded"
+                  aria-controls="acc-gpsr"
+                  id="acc-gpsr-trigger"
+                  (click)="gpsr.toggle()"
+                >
+                  Sécurité produit <kp-icon [name]="gpsr.expanded ? 'minus' : 'plus'" />
+                </button>
+              </h2>
+              <div
+                id="acc-gpsr"
+                class="kp-acc__panel"
+                role="region"
+                aria-labelledby="acc-gpsr-trigger"
+                [hidden]="!gpsr.expanded"
+                data-testid="gpsr"
+              >
+                <dl class="kp-dl">
+                  <dt>Fabricant</dt>
+                  <dd data-testid="gpsr-manufacturer">
+                    @if (manufacturer(); as mfr) {
+                      {{ mfr.name }}, {{ mfr.address }}
+                      @if (mfr.email) {
+                        · <a class="kp-link" [href]="'mailto:' + mfr.email">{{ mfr.email }}</a>
+                      }
+                      @if (mfr.url) {
+                        · <a class="kp-link" [href]="mfr.url" rel="noopener">{{ mfr.url }}</a>
+                      }
+                    } @else {
+                      Non renseigné
+                    }
+                  </dd>
+                  <dt>Responsable UE</dt>
+                  <dd data-testid="gpsr-eu-responsible">
+                    @if (euResponsible(); as eu) {
+                      {{ eu.name }}, {{ eu.address }}
+                      @if (eu.email) {
+                        · <a class="kp-link" [href]="'mailto:' + eu.email">{{ eu.email }}</a>
+                      }
+                    } @else if (manufacturer()) {
+                      Le fabricant ci-dessus
+                    } @else {
+                      Non renseigné
+                    }
+                  </dd>
+                  @if (safetyWarnings(); as warnings) {
+                    <dt>Consignes</dt>
+                    <dd>{{ warnings }}</dd>
+                  }
+                </dl>
+              </div>
+            </cdk-accordion-item>
+          </cdk-accordion>
         </div>
-      </article>
+      </div>
     }
   `,
 })
@@ -267,121 +368,154 @@ export class ProductPageComponent {
 
   private readonly cartState = inject(CartStateService);
   private readonly router = inject(Router);
+  private readonly seo = inject(SeoService);
+  private readonly store = inject(StoreContextService);
 
   protected readonly resolveParams = computed(() => ({ path: this.path() }));
   protected readonly resolved = resolveStorefrontPathResource(this.resolveParams);
 
+  protected readonly maxQty = MAX_QTY_PER_ORDER;
   protected readonly qty = signal(1);
+  protected readonly activeIndex = signal(0);
   protected readonly adding = signal(false);
-  protected readonly feedback = signal<string | null>(null);
   protected readonly errorMsg = signal<string | null>(null);
 
-  constructor() {
-    // SSR 301/302 + Location (using the TARGET entity prefix), cross-type canonicalization, and
-    // real 404/503 statuses instead of soft-404 `200` pages.
-    bindStorefrontRouteStatus(this.resolved, 'product');
-  }
+  protected readonly product = computed(() =>
+    this.resolved.hasValue() ? (this.resolved.value()?.product ?? null) : null,
+  );
+  protected readonly notFound = computed(() => {
+    const error = this.resolved.error() as { status?: number } | undefined;
+    return error?.status === 404;
+  });
 
+  protected readonly gallery = computed<ProductMediaDto[]>(() =>
+    [...(this.product()?.media ?? [])].sort((a, b) => {
+      const rank = (m: ProductMediaDto) => (m.role === 'main' ? 0 : 1);
+      return rank(a) - rank(b) || a.position - b.position;
+    }),
+  );
+  protected readonly activeMedia = computed(
+    () => this.gallery()[this.activeIndex()] ?? this.gallery()[0] ?? null,
+  );
 
-  /** Typed view of a GPSR party JSON (`{ name, address, email?, url? }`), or `null`. */
-  protected gpsrParty(
-    raw: unknown,
-  ): { name: string; address: string; email: string | null; url: string | null } | null {
-    if (!raw || typeof raw !== 'object') {
-      return null;
+  protected readonly tiers = computed(() => {
+    const product = this.product();
+    return product ? tierRows(product) : [];
+  });
+  protected readonly activeTier = computed(() => {
+    const qty = this.qty();
+    const rows = this.tiers();
+    return rows.filter((r) => r.minQty <= qty).at(-1) ?? rows[0]!;
+  });
+  protected readonly nextTier = computed(
+    () => this.tiers().find((r) => r.minQty > this.qty()) ?? null,
+  );
+
+  /** « TTC · TVA 20 % incluse », or the Art. 293 B mention (no misleading VAT line). */
+  protected readonly taxLine = computed(() => {
+    const product = this.product();
+    const mention = this.store.vatExemptionMention();
+    if (mention) {
+      return mention;
     }
-    const obj = raw as Record<string, unknown>;
-    const text = (key: string): string | null =>
-      typeof obj[key] === 'string' && (obj[key] as string).trim() ? (obj[key] as string).trim() : null;
-    const name = text('name');
-    const address = text('address');
-    if (!name || !address) {
-      return null;
+    if (!product) {
+      return 'TTC';
     }
-    const url = text('url');
-    return {
-      name,
-      address,
-      email: text('email'),
-      // Only render http(s) links (never `javascript:` or other schemes from stored JSON).
-      url: url && /^https?:\/\//i.test(url) ? url : null,
-    };
-  }
+    const rate = formatPercentLabel(product.tax_rate_percent);
+    return product.tax_included ? `TTC · TVA ${rate} incluse` : `HT · TVA ${rate} en sus`;
+  });
 
-  protected altTextFor(altI18n: unknown, fallback: string): string {
-    if (altI18n && typeof altI18n === 'object') {
-      const obj = altI18n as Record<string, unknown>;
-      if (typeof obj['fr'] === 'string' && obj['fr'].trim().length > 0) {
-        return obj['fr'];
-      }
-      if (typeof obj['en'] === 'string' && obj['en'].trim().length > 0) {
-        return obj['en'];
-      }
-    }
-    return fallback;
-  }
+  protected readonly manufacturer = computed(() => gpsrParty(this.product()?.gpsr_manufacturer));
+  protected readonly euResponsible = computed(() => gpsrParty(this.product()?.gpsr_eu_responsible));
+  protected readonly safetyWarnings = computed(() =>
+    localized(this.product()?.gpsr_safety_warnings_i18n),
+  );
 
-  /**
-   * Quantity bands for the degressive price table: the single-unit price first, then each
-   * break returned by the API (whose unit price is exactly what the cart charges).
-   */
-  protected tierRows(product: StorefrontProductDetailDto): TierRow[] {
-    const breaks = (product.tier_prices ?? []).map((t) => ({
-      minQty: Number(t.min_qty),
-      unitPriceDisplay: t.unit_price_display,
-      unitMeasureDisplay: t.unit_measure_price_display ?? null,
-    }));
-    const bands = [
-      {
-        minQty: 1,
-        unitPriceDisplay: product.price_display,
-        unitMeasureDisplay: product.unit_price?.unit_price_display ?? null,
-      },
-      ...breaks,
+  /** Accueil / primary category trail (root first) / product (maquette « Produit »). */
+  protected readonly crumbs = computed<Crumb[]>(() => {
+    const product = this.product();
+    return [
+      { label: 'Accueil', url: '/' },
+      ...(product?.breadcrumbs ?? []).map((crumb) => ({ label: crumb.name, url: `/c/${crumb.path}` })),
+      { label: product?.name ?? '', url: product ? `/p/${product.path}` : null },
     ];
-    return bands.map((band, i) => {
-      const next = bands[i + 1];
-      const upper = next ? Math.ceil(next.minQty) - 1 : null;
-      const label =
-        upper === null
-          ? `${band.minQty} et plus`
-          : upper <= band.minQty
-            ? `${band.minQty}`
-            : `${band.minQty} à ${upper}`;
-      return { ...band, label };
+  });
+
+  constructor() {
+    bindStorefrontRouteStatus(this.resolved, 'product');
+    effect(() => {
+      const product = this.product();
+      if (!product) {
+        return;
+      }
+      const canonical = `/p/${product.path}`;
+      this.seo.setPage({
+        title: product.meta_title || product.name,
+        description: product.meta_description ?? product.short_description,
+        canonicalPath: canonical,
+      });
+      this.seo.setJsonLd('product', this.productJsonLd(product, canonical));
+      this.seo.setJsonLd('breadcrumb', breadcrumbJsonLd(this.crumbs(), this.store.baseUrl()));
+    });
+    inject(DestroyRef).onDestroy(() => {
+      this.seo.setJsonLd('product', null);
+      this.seo.setJsonLd('breadcrumb', null);
     });
   }
 
-  /** Band matching the selected quantity (the highest `minQty <= qty`). */
-  protected activeTierRow(rows: TierRow[]): TierRow {
-    const qty = this.qty();
-    return rows.filter((r) => r.minQty <= qty).at(-1) ?? rows[0]!;
-  }
-
-  /** Next cheaper band above the selected quantity, to tell the shopper what they would pay. */
-  protected nextTierRow(rows: TierRow[]): TierRow | null {
-    const qty = this.qty();
-    return rows.find((r) => r.minQty > qty) ?? null;
-  }
-
-  protected onQtyInput(event: Event): void {
-    const raw = (event.target as HTMLInputElement).value;
-    const parsed = Number.parseInt(raw, 10);
-    this.qty.set(Number.isFinite(parsed) && parsed >= 1 ? parsed : 1);
+  protected altFor(media: ProductMediaDto, fallback: string): string {
+    return localized(media.alt_i18n) ?? fallback;
   }
 
   protected async addToCart(productId: string): Promise<void> {
+    if (this.adding()) {
+      return;
+    }
     this.adding.set(true);
     this.errorMsg.set(null);
-    this.feedback.set(null);
     try {
       await this.cartState.addItem(productId, this.qty());
-      this.feedback.set('Produit ajouté au panier.');
       await this.router.navigate(['/cart']);
-    } catch {
-      this.errorMsg.set("Impossible d'ajouter ce produit au panier.");
+    } catch (err) {
+      this.errorMsg.set(problemMessage(err, 'Impossible d’ajouter ce produit au panier. Réessayez.'));
     } finally {
       this.adding.set(false);
     }
+  }
+
+  /**
+   * schema.org `Product` + `Offer`: machine amount (`price.amount`), never the display string. URLs
+   * use the store's public origin (`/bootstrap` `base_url`), never the SSR request host: this HTML
+   * is cached publicly. No `brand`: the GPSR manufacturer is not necessarily the brand.
+   */
+  private productJsonLd(product: StorefrontProductDetailDto, canonical: string): object {
+    const origin = this.store.baseUrl();
+    const images = this.gallery().map((m) => (m.url.startsWith('http') ? m.url : `${origin}${m.url}`));
+    return {
+      '@context': 'https://schema.org',
+      '@type': 'Product',
+      name: product.name,
+      sku: product.sku,
+      ...(product.short_description || product.description
+        ? { description: product.short_description || product.description }
+        : {}),
+      ...(images.length > 0 ? { image: images } : {}),
+      offers: {
+        '@type': 'Offer',
+        url: `${origin}${canonical}`,
+        price: product.price.amount,
+        priceCurrency: product.price.currency,
+        priceSpecification: {
+          '@type': 'UnitPriceSpecification',
+          price: product.price.amount,
+          priceCurrency: product.price.currency,
+          valueAddedTaxIncluded: product.tax_included,
+        },
+        availability: product.in_stock
+          ? 'https://schema.org/InStock'
+          : 'https://schema.org/OutOfStock',
+        itemCondition: 'https://schema.org/NewCondition',
+      },
+    };
   }
 }

@@ -1,105 +1,75 @@
-import { Component } from '@angular/core';
+import { Component, computed, effect, inject } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { getStorefrontBootstrapResource } from '@gelyan/sdk-angular';
+
+import { MAIN_NAVIGATION } from '../core/navigation';
+import { SeoService } from '../core/seo.service';
+import { StoreContextService } from '../core/store-context.service';
+import { AlertComponent } from '../ui/alert.component';
+import { type ProductCardData, ProductCardComponent } from '../ui/product-card.component';
 
 @Component({
   selector: 'gelyan-home',
-  imports: [RouterLink],
+  imports: [RouterLink, ProductCardComponent, AlertComponent],
   template: `
-    <section aria-labelledby="home-title">
-      <h1 id="home-title" class="text-3xl font-bold tracking-tight text-stone-950">
-        {{ (bootstrap.hasValue() ? bootstrap.value() : undefined)?.store_name ?? 'Boutique Kopang' }}
-      </h1>
-      <p class="mt-2 text-stone-600">
-        Catalogue hybride, promotions Omnibus 30 jours, recherche instantanée Meilisearch CE et
-        commande par virement bancaire.
+    <section class="kp-stack gap-4 border-b-2 border-border-strong pb-8 lg:pb-12" aria-labelledby="home-title">
+      <p class="kp-overline kp-muted">Collection permanente</p>
+      <h1 id="home-title" class="kp-hero-title">Taillés pour durer</h1>
+      <p class="kp-lead max-w-[42rem]">
+        Laine, cuir, toile : des vêtements de travail et de plein air sans rien de superflu.
       </p>
-
-      @if (bootstrap.isLoading()) {
-        <p class="mt-8 text-sm text-stone-500" role="status">Chargement du catalogue…</p>
-      } @else if (bootstrap.error()) {
-        <div
-          role="alert"
-          class="mt-6 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-900"
-        >
-          Impossible de charger les produits. Vérifiez que le serveur API Gelyan est démarré.
-        </div>
-      } @else {
-        @let products = (bootstrap.hasValue() ? bootstrap.value() : undefined)?.featured_products ?? [];
-        @if (products.length === 0) {
-          <p class="mt-8 rounded-lg border border-stone-200 bg-white p-6 text-sm text-stone-600">
-            Aucun produit actif n'est encore publié. Exécutez
-            <code class="rounded bg-stone-100 px-1.5 py-0.5">gelyan-cli demo install</code>.
-          </p>
-        } @else {
-          <div class="mt-8 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-            @for (product of products; track product.id) {
-              <article
-                class="flex flex-col justify-between rounded-xl border border-stone-200 bg-white p-6 shadow-xs"
-              >
-                <div>
-                  @if (product.image_url) {
-                    <img
-                      [src]="product.image_url"
-                      [alt]="product.name"
-                      class="mb-4 h-44 w-full rounded-lg border border-stone-100 object-cover"
-                    />
-                  }
-                  <p class="text-xs font-medium uppercase tracking-wider text-stone-500">
-                    {{ product.sku }}
-                  </p>
-                  <h2 class="mt-1 text-lg font-semibold text-stone-950">
-                    <a [routerLink]="['/p', product.path]" class="hover:underline">
-                      {{ product.name }}
-                    </a>
-                  </h2>
-                  @if (product.short_description) {
-                    <p class="mt-2 text-sm text-stone-600">{{ product.short_description }}</p>
-                  }
-                </div>
-
-                <div class="mt-6 flex items-center justify-between">
-                  <div>
-                    <div class="flex flex-wrap items-baseline gap-2">
-                      <p class="text-lg font-bold text-stone-950">
-                        {{ product.price_display }}
-                      </p>
-                      @if (
-                        product.omnibus?.show_discount_badge &&
-                        product.omnibus?.reference_price_display
-                      ) {
-                        <span class="text-xs text-stone-500 line-through">
-                          {{ product.omnibus?.reference_price_display }}
-                        </span>
-                        @if (product.omnibus?.discount_percent) {
-                          <span
-                            class="rounded bg-emerald-100 px-1.5 py-0.5 text-xs font-semibold text-emerald-900"
-                          >
-                            -{{ product.omnibus?.discount_percent }}%
-                          </span>
-                        }
-                      }
-                    </div>
-                    <p class="text-xs text-stone-500">
-                      {{ product.tax_included ? 'TTC' : 'HT' }} ·
-                      {{ product.in_stock ? 'En stock' : 'Rupture' }}
-                    </p>
-                  </div>
-                  <a
-                    [routerLink]="['/p', product.path]"
-                    class="rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white hover:bg-stone-800"
-                  >
-                    Voir le produit
-                  </a>
-                </div>
-              </article>
-            }
-          </div>
+      <nav aria-label="Rayons" class="flex flex-wrap gap-3">
+        @for (link of navigation; track link.path) {
+          <a class="kp-btn" [routerLink]="link.path">{{ link.label }}</a>
         }
+      </nav>
+    </section>
+
+    <section class="kp-section" aria-labelledby="featured-title">
+      <h2 id="featured-title" class="kp-h2 mb-4">Sélection</h2>
+      @if (store.bootstrap.isLoading()) {
+        <p role="status" class="kp-muted">Chargement…</p>
+      } @else if (store.bootstrap.error()) {
+        <kp-alert tone="error" heading="Catalogue indisponible">
+          Les produits ne peuvent pas être affichés pour le moment. Réessayez dans quelques minutes.
+        </kp-alert>
+      } @else if (products().length === 0) {
+        <p class="kp-muted">Aucun produit n’est encore publié.</p>
+      } @else {
+        <div class="kp-grid kp-grid--4">
+          @for (product of products(); track product.path) {
+            <kp-product-card [product]="product" />
+          }
+        </div>
       }
     </section>
   `,
 })
 export class HomeComponent {
-  protected readonly bootstrap = getStorefrontBootstrapResource();
+  protected readonly store = inject(StoreContextService);
+  private readonly seo = inject(SeoService);
+  protected readonly navigation = MAIN_NAVIGATION;
+
+  protected readonly products = computed<ProductCardData[]>(() =>
+    (this.store.value()?.featured_products ?? []).map((p) => ({
+      name: p.name,
+      path: p.path,
+      price_display: p.price_display,
+      in_stock: p.in_stock,
+      image_url: p.image_url,
+      omnibus: p.omnibus,
+      tax_included: p.tax_included,
+    })),
+  );
+
+  constructor() {
+    effect(() => {
+      this.seo.setPage({
+        title: this.store.storeName(),
+        description: this.store.demoMode()
+          ? 'Kopang, boutique de démonstration Gelyan : vêtements de travail et de plein air.'
+          : `${this.store.storeName()} : boutique en ligne.`,
+        canonicalPath: '/',
+      });
+    });
+  }
 }

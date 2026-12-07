@@ -39,7 +39,12 @@ Because `apps/storefront-angular` runs as a **Node.js SSR server**, it must be e
    - Call public endpoints (`GET /api/store/v1/bootstrap`, `GET /api/store/v1/resolve?path=...`) **without cookies/credentials** AND ensure `gelyan-api` **never emits `Cache-Control: no-store`, `Cache-Control: private`, or `Set-Cookie`** on these public endpoints (otherwise Angular v22's `withHttpTransferCacheOptions` skips caching them!).
    - Private user data (cart, customer session) hydrates separately after initial paint.
    - Verify TransferState reuse via an automated SSR hydration smoke test in Sprint 1 (zero duplicate `/resolve` network call in browser).
-3. **HTML Cache & Same-Origin Routing**: Anonymous catalog HTML rendered by Node SSR emits proper `Cache-Control` / `ETag` headers for reverse-proxy caching. In production, the reverse proxy serves `/*`, `/admin/*`, and `/api/*` under the **same origin** (zero CORS preflight overhead, clean `HttpOnly; SameSite=Lax` cookies).
+3. **HTML Cache & Same-Origin Routing**: Anonymous catalog HTML rendered by Node SSR emits proper `Cache-Control` / `ETag` headers for reverse-proxy caching (implemented in Sprint 4b by `apps/storefront-angular/src/ssr-cache.ts`):
+   - `/`, `/p/*`, `/c/*` (identical for every visitor: the cart and every private datum hydrate in the browser after first paint) → `public, max-age=60, s-maxage=300, stale-while-revalidate=600` + **weak `ETag`** (`W/"sha256"` of the HTML with the TransferState keys sorted, because Angular serializes them in request-completion order) and `304 Not Modified` on `If-None-Match`.
+   - Client-rendered shells `/cart`, `/checkout`, `/order-confirmation` → `no-cache` + `ETag`; `301` → `public, max-age=3600`; `404` → `public, max-age=60`; `5xx` → `no-store`.
+   - **Maintenance page**: when the API is unreachable during SSR (bootstrap / resolve error) or the render throws, browser navigations get the static `public/503.html` (inline CSS + SVG, no JS, zero network request) with `503` + `Retry-After: 120`; proxied `/api/*` calls answer RFC 9457 `urn:gelyan:error:service_unavailable`. The same file is meant for the reverse proxy (`error_page 502 503 504 /503.html` in nginx, reading it from `dist/storefront-angular/browser/`) when the SSR process itself is down; the SSR server never serves `*.html` files as static `200` assets. The page carries no demo banner nor price-basis line (a static file cannot know the store's demo mode or VAT regime).
+   - **Absolute URLs**: the canonical link and the JSON-LD `Product` / `BreadcrumbList` use `/bootstrap` `base_url` (`stores.base_url`), never the request host or the proxy scheme, since this HTML is cached publicly.
+   In production, the reverse proxy serves `/*`, `/admin/*`, and `/api/*` under the **same origin** (zero CORS preflight overhead, clean `HttpOnly; SameSite=Lax` cookies).
 4. **Trusted-Proxy Rate Limiting**: `gelyan-api` configures an explicit `TRUSTED_PROXIES` allowlist and reads the real shopper IP from validated forwarded headers (never throttling `127.0.0.1` of the Node SSR server).
 
 ---
@@ -71,7 +76,8 @@ gelyan/
 │   └── admin-sdk/                         # Publishable @gelyan/admin-sdk Angular library (DI slot tokens)
 └── apps/
     ├── admin/                             # Official Back-Office — Angular v22 + Material/CDK v22 + Tailwind
-    └── storefront-angular/                # Official v1.0 Storefront — Angular v22 SSR + Tailwind
+    └── storefront-angular/                # Official v1.0 Storefront — Angular v22 SSR + Material/CDK v22 + Tailwind (Kopang « Granite » theme)
+e2e/                                       # Playwright + @axe-core/playwright suite (disposable gelyan_e2e DB, local Stripe mock)
 ```
 
 *(Storefronts #2 `storefront-nuxt` and #3 `storefront-next` arrive in P2 on top of `packages/sdk-core`; a French pick-up point / relay shipping crate lands in P1.4; an immutable hash-chained payment journal lands in P2.)*
@@ -201,5 +207,6 @@ Gelyan models order lifecycle with **three orthogonal axes** instead of conflati
 | **Rust OSS license audit** | `cargo-deny` (`deny.toml`, scoped to Linux targets `x86_64-unknown-linux-gnu` & `aarch64-unknown-linux-gnu`): `MIT`, `Apache-2.0`, `Apache-2.0 WITH LLVM-exception`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `0BSD`, `Unicode-3.0`, `Zlib`, `CC0-1.0`, `CDLA-Permissive-2.0` |
 | **npm OSS license audit (separate)** | Dedicated JS license checker in CI: **runtime** `MIT`, `Apache-2.0`, `BSD-*`, `ISC`, `0BSD` (`tslib`); **dev/build** additionally `MPL-2.0` (`lightningcss`, `axe-core`), `Python-2.0` (`argparse`), `CC-BY-4.0` (`caniuse-lite`), `BlueOak-1.0.0` (`lru-cache`/`graceful-fs`) |
 | **SQL schema, concurrency & accounting locks** | `sqlx` compile-time macros + `sqlx.toml` + `.sqlx/` + real PostgreSQL 18 `#[sqlx::test]` (overselling, ascending-lock concurrency, cancel+expiry, Jan 1 rollover, deferred invoice totals, post-restore XID lock, full PII anonymization) |
-| **Frontend contract, SSR & accessibility** | Orval 8 sync (`sdk-core` + `sdk-angular`) + TypeScript `~6.0` strict build + Vitest + SSR TransferState smoke test + Playwright E2E + axe WCAG 2.1 AA |
+| **Frontend contract, SSR & accessibility** | Orval 8 sync (`sdk-core` + `sdk-angular`) + TypeScript `~6.0` strict build + Vitest + SSR TransferState smoke test + Playwright E2E + axe WCAG 2.1 AA (`npm run test:e2e`, 375 & 1280 px, system Chrome, Stripe HTTP mock via `STRIPE_API_BASE_URL`) |
+| **Storefront theme & assets** | Kopang « Granite » tokens (`docs/design/kopang/kopang-theme.css`) feed both Tailwind v4 and the Angular Material v22 theme (pure CSS `--mat-sys-*` mapping, no Sass); self-hosted OFL-1.1 woff2 fonts recorded in `docs/third-party-assets.md`; money rendered only from server `*_display` strings |
 | **Factur-X & Operations** | CI Factur-X PDF/A-3 + XMP validation (P1.2); tested PostgreSQL 18 `pg_dump`/`pg_restore` (DST-safe in `Europe/Paris`) & PITR runbook (P1.6) |

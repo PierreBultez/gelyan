@@ -4,6 +4,8 @@
 #   npm run dev                 # build + start Meilisearch CE, API/worker (+ /admin) and SSR storefront
 #   npm run dev -- --fresh      # same, but drop & recreate dev DB, Meilisearch data, and local media
 #   npm run dev -- --no-build   # skip the Rust/Angular builds (reuse target/ and dist/)
+#   npm run dev -- --stripe-mock  # also start the local Stripe API mock (e2e/support/stripe-mock.mjs)
+#                                 # and enable Stripe with fake sk_test_ keys (never a live key)
 #
 # On first run (or with --fresh) the database is created, migrated, filled with the demo
 # fixture, indexed in Meilisearch CE, and seeded with two Admin accounts. Ctrl+C stops everything.
@@ -17,6 +19,8 @@
 #   GELYAN_DEV_PG            host:port of PostgreSQL            (127.0.0.1:5432)
 #   GELYAN_DEV_MIGRATOR_PASSWORD / GELYAN_DEV_APP_PASSWORD
 #   GELYAN_DEV_SWEEP_SECS    unpaid-order expiration sweep      (5)
+#   GELYAN_DEV_STRIPE_MOCK_PORT  local Stripe mock port (--stripe-mock) (12111)
+#   GELYAN_DEV_STATE_DIR     media + Meilisearch data directory    (.gelyan-dev)
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -28,16 +32,18 @@ fi
 
 FRESH=false
 BUILD=true
+STRIPE_MOCK=false
 for arg in "$@"; do
   case "$arg" in
     --fresh) FRESH=true ;;
     --no-build) BUILD=false ;;
+    --stripe-mock) STRIPE_MOCK=true ;;
     -h | --help)
-      sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
-      echo "Unknown option: $arg (use --fresh, --no-build or --help)" >&2
+      echo "Unknown option: $arg (use --fresh, --no-build, --stripe-mock or --help)" >&2
       exit 2
       ;;
   esac
@@ -51,6 +57,11 @@ PG="${GELYAN_DEV_PG:-127.0.0.1:5432}"
 MIG_PW="${GELYAN_DEV_MIGRATOR_PASSWORD:-gelyan_migrator_dev}"
 APP_PW="${GELYAN_DEV_APP_PASSWORD:-gelyan_app_dev}"
 SWEEP_SECS="${GELYAN_DEV_SWEEP_SECS:-5}"
+STRIPE_MOCK_PORT="${GELYAN_DEV_STRIPE_MOCK_PORT:-12111}"
+# Fake, test-mode-shaped secrets understood only by the local mock (no Stripe account involved).
+STRIPE_MOCK_SECRET_KEY="sk_test_gelyan_local_mock"
+STRIPE_MOCK_PUBLISHABLE_KEY="pk_test_gelyan_local_mock"
+STRIPE_MOCK_WEBHOOK_SECRET="whsec_gelyan_local_mock"
 
 MIG_ROOT="postgres://gelyan_migrator:${MIG_PW}@${PG}"
 MIG_URL="${MIG_ROOT}/${DB}"
@@ -58,7 +69,7 @@ APP_URL="postgres://gelyan_app:${APP_PW}@${PG}/${DB}"
 # Fixed, test-only keys so encrypted settings & Meilisearch dev indexes survive restarts.
 DEV_MASTER_KEY="00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 DEV_SEARCH_KEY="${GELYAN_DEV_SEARCH_KEY:-gelyan_dev_meilisearch_master_key_32chars}"
-DEV_STATE_DIR=".gelyan-dev"
+DEV_STATE_DIR="${GELYAN_DEV_STATE_DIR:-.gelyan-dev}"
 MEDIA_DIR="${DEV_STATE_DIR}/media"
 MEILI_DATA_DIR="${DEV_STATE_DIR}/meilisearch"
 OWNER_EMAIL="owner@gelyan.local"
@@ -81,7 +92,11 @@ fail() {
 
 port_in_use() { ss -ltnH "sport = :$1" 2>/dev/null | grep -q .; }
 
+# Native Meilisearch CE: on the PATH, or the documented ~/.local/bin install (development-setup §2b).
 HAS_MEILISEARCH=false
+if ! command -v meilisearch >/dev/null 2>&1 && [[ -x "${HOME}/.local/bin/meilisearch" ]]; then
+  export PATH="${HOME}/.local/bin:${PATH}"
+fi
 if command -v meilisearch >/dev/null 2>&1; then
   HAS_MEILISEARCH=true
 fi
@@ -90,7 +105,9 @@ fi
 step "Checking PostgreSQL and ports"
 psql "${MIG_ROOT}/postgres" -Atqc 'SELECT 1' >/dev/null 2>&1 ||
   fail "cannot connect as gelyan_migrator on ${PG}. Run once: sudo -u postgres psql -f scripts/provision-postgres-dev.sql"
-for port in "$API_PORT" "$STORE_PORT"; do
+CHECK_PORTS=("$API_PORT" "$STORE_PORT")
+$STRIPE_MOCK && CHECK_PORTS+=("$STRIPE_MOCK_PORT")
+for port in "${CHECK_PORTS[@]}"; do
   port_in_use "$port" && fail "port ${port} is already in use (stop that process or override GELYAN_DEV_API_PORT / GELYAN_DEV_STORE_PORT)"
 done
 if $HAS_MEILISEARCH && port_in_use "$SEARCH_PORT"; then
@@ -131,6 +148,11 @@ else
   step "Reusing database ${DB} (applying pending migrations)"
   "${CLI[@]}" migrate >/dev/null
 fi
+# Stripe success / cancel URLs (and the storefront's canonical / JSON-LD URLs) are built from
+# stores.base_url: align it on the storefront origin used by this script (the shopper's sessionStorage
+# order snapshot is per-origin). Only loopback values are rewritten — a base_url set by hand to a real
+# host is never touched.
+psql "$MIG_URL" -qc "UPDATE stores SET base_url = 'http://127.0.0.1:${STORE_PORT}' WHERE base_url ~ '^https?://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?/?$' AND base_url <> 'http://127.0.0.1:${STORE_PORT}'" >/dev/null
 GELYAN_ADMIN_PASSWORD="$OWNER_PASSWORD" "${CLI[@]}" admin create --email "$OWNER_EMAIL" \
   --role super_admin --if-not-exists >/dev/null
 GELYAN_ADMIN_PASSWORD="$OPS_PASSWORD" "${CLI[@]}" admin create --email "$OPS_EMAIL" \
@@ -188,6 +210,22 @@ else
   warn "Install native Meilisearch CE (MIT, zero Docker): see docs/development-setup.md"
 fi
 
+STRIPE_ENV=()
+if $STRIPE_MOCK; then
+  run_prefixed stripe 32 env \
+    STRIPE_MOCK_PORT="$STRIPE_MOCK_PORT" \
+    STRIPE_MOCK_WEBHOOK_URL="http://127.0.0.1:${API_PORT}/api/webhooks/v1/stripe" \
+    STRIPE_MOCK_WEBHOOK_SECRET="$STRIPE_MOCK_WEBHOOK_SECRET" \
+    node e2e/support/stripe-mock.mjs
+  STRIPE_ENV=(
+    "STRIPE_API_BASE_URL=http://127.0.0.1:${STRIPE_MOCK_PORT}"
+    "STRIPE_SECRET_KEY=${STRIPE_MOCK_SECRET_KEY}"
+    "STRIPE_PUBLISHABLE_KEY=${STRIPE_MOCK_PUBLISHABLE_KEY}"
+    "STRIPE_WEBHOOK_SECRET=${STRIPE_MOCK_WEBHOOK_SECRET}"
+    "STRIPE_ENABLED=true"
+  )
+fi
+
 run_prefixed api 36 env \
   DATABASE_URL="$APP_URL" \
   GELYAN_MASTER_KEY="$DEV_MASTER_KEY" \
@@ -198,6 +236,7 @@ run_prefixed api 36 env \
   GELYAN_EXPIRY_SWEEP_SECS="$SWEEP_SECS" \
   GELYAN_LOG_FORMAT=pretty \
   ${MEILI_ENV[@]+"${MEILI_ENV[@]}"} \
+  ${STRIPE_ENV[@]+"${STRIPE_ENV[@]}"} \
   target/debug/gelyan-server
 
 for _ in $(seq 60); do
@@ -232,6 +271,9 @@ if $HAS_MEILISEARCH; then
   echo "  Search       http://127.0.0.1:${SEARCH_PORT} (Meilisearch CE, indexed)"
 else
   echo "  Search       disabled (install Meilisearch CE — see docs/development-setup.md)"
+fi
+if $STRIPE_MOCK; then
+  echo "  Stripe mock  http://127.0.0.1:${STRIPE_MOCK_PORT} (local fake Checkout page, signed webhooks, sk_test_ only)"
 fi
 cat <<EOF
   Database     psql "${MIG_URL}"

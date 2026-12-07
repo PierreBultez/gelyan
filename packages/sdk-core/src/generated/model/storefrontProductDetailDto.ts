@@ -8,6 +8,7 @@
 import type { Money } from './money';
 import type { OmnibusReferenceDto } from './omnibusReferenceDto';
 import type { ProductMediaDto } from './productMediaDto';
+import type { StorefrontBreadcrumbDto } from './storefrontBreadcrumbDto';
 import type { StorefrontProductDetailDtoAttributes } from './storefrontProductDetailDtoAttributes';
 import type { StorefrontProductDetailDtoAttributesI18n } from './storefrontProductDetailDtoAttributesI18n';
 import type { StorefrontProductDetailDtoGpsrEuResponsible } from './storefrontProductDetailDtoGpsrEuResponsible';
@@ -20,6 +21,8 @@ export interface StorefrontProductDetailDto {
   allow_backorder: boolean;
   attributes?: StorefrontProductDetailDtoAttributes;
   attributes_i18n?: StorefrontProductDetailDtoAttributesI18n;
+  /** Primary category trail, root first (primary category included); empty when uncategorised. */
+  breadcrumbs: StorefrontBreadcrumbDto[];
   /** @nullable */
   description?: string | null;
   /** @nullable */

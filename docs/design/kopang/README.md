@@ -60,7 +60,7 @@ Scale (`--text-*`, size/line-height): xs 12/16 · sm 14/20 · base 16/24 · lg 1
 Headings: H1 `4xl` mobile → `5xl` ≥ 1024 px, Space Grotesk 700 uppercase, tracking −0.04 em; H3 Space Grotesk 500, −0.02 em; card titles Space Grotesk 700 uppercase 15 px mobile / 20 px desktop.
 Tracking tokens: `tightest` −0.06 (wordmark), `tighter` −0.04, `tight` −0.02, `caps` +0.1 (buttons, labels, tabs), `overline` +0.16.
 
-### Font files (to do when integrating, see roadmap Sprint 3 / 4)
+### Font files (integrated in Sprint 4b — `scripts/subset-fonts.sh`, `docs/third-party-assets.md`)
 
 The raw Google Fonts download in `apps/storefront-angular/public/fonts/` (~21 MB) must be reduced before it is committed:
 
@@ -121,7 +121,7 @@ Material components are themed through `mat.*-overrides()` mixins fed with the t
 - **Omnibus**: sale price in `--color-sale`, `−X %` badge, « Prix antérieur (30 j.) : <s>39,90 €</s> ». A fake promotion shows none of these.
 - **Degressive pricing**: table « Quantité / Prix unitaire », current tier row inverted (ink) + text « · votre quantité » + `aria-current`; status « Prix unitaire pour N : … » and « Dès N unités : … »; no struck-through price.
 - **GPSR**: « Sécurité produit » accordion: Fabricant (name, postal address, e-mail/URL), Responsable UE, Consignes.
-- **L221-28**: neutral alert on the product page of personalised items, on the cart line, and in the checkout summary; legal conformity guarantee always mentioned.
+- **L221-28**: neutral alert on the product page of every excluded item (personalised, perishable, sealed hygiene goods…: the merchant's ground is shown, never a hard-coded « personnalisé »), on the cart line, and in the checkout summary; legal conformity guarantee always mentioned.
 - **Checkout**: one page, 4 numbered fieldsets (Coordonnées, Adresse de livraison + optional B2B « J'achète pour une entreprise » → Raison sociale, SIREN, N° TVA intracommunautaire; Livraison; Paiement: Carte bancaire (Stripe) / Virement bancaire). CGV checkbox (unchecked by default, required) right above the final button « Commande avec obligation de paiement ». Header reduced to logo + « Paiement sécurisé ».
 - **Confirmation (bank transfer)**: amount, beneficiary, IBAN, BIC, reference, each with a « Copier » button (toast « IBAN copié »); warning with reference and cancellation date; tracking steps.
 - **404**: big numeral, search, home link, department links. **503**: static HTML served by the reverse proxy with `Retry-After`, inline CSS and inline SVG logo, no external request.
@@ -142,7 +142,7 @@ Customer is addressed with **« vous »**. Short, factual, verb-first buttons, e
 | Tax line | TTC · TVA {rate} % incluse |
 | Degressive status | Prix unitaire pour {n} : {price} · Dès {n} unités : {price} |
 | Legal guarantee | Garantie légale de conformité : 2 ans. |
-| L221-28 | Article personnalisé : pas de droit de rétractation (art. L221-28 du Code de la consommation). La garantie légale de conformité s'applique. |
+| L221-28 | Pas de droit de rétractation pour cet article (art. L221-28 du Code de la consommation). La garantie légale de conformité s'applique. Motif : {withdrawal_exclusion_reason}. *(The title never names a ground: an item may be excluded because it is personalised, perishable, a sealed hygiene good… The ground is the merchant's text.)* |
 | Checkout submit | Commande avec obligation de paiement |
 | CGV | J'ai lu et j'accepte les conditions générales de vente. |
 | CGV error | Acceptez les conditions générales de vente pour commander. |
@@ -161,7 +161,8 @@ Customer is addressed with **« vous »**. Short, factual, verb-first buttons, e
 
 ## 8. Open points
 
-- Wordmark and favicon PNG exports (`apple-touch-icon` 180 px, `favicon.ico` 32/16) to generate from the SVGs at integration.
-- Exact `mat.*-overrides()` token names to confirm against Angular Material v22 when theming (`ng generate @angular/material:theme-color` is not used: the palette is monochrome).
+- ~~Wordmark and favicon PNG exports~~ — done in Sprint 4b (`apps/storefront-angular/public/`: `favicon.svg`, `favicon.ico` 16/32, `apple-touch-icon.png` 180, `icon-192/512.png`, `manifest.webmanifest`).
+- ~~Exact `mat.*-overrides()` token names~~ — done in Sprint 4b without Sass: `apps/storefront-angular/src/styles/kopang-material.css` maps every `--mat-sys-*` system variable (and the form-field / select / snack-bar component tokens) onto the Kopang tokens.
+- Storefront mapping notes (Sprint 4b): text fields, checkboxes and choice cards are native controls styled with the canvas `.kp-*` classes (label above the field, exactly as the mockups); Material is used for the country `mat-select`, the toast (`MatSnackBar`) and the CDK accordion / clipboard. The add-to-cart button reads « Ajouter au panier » without « · {total} »: the line total is not returned by the product API and the frontend never computes money.
 - Withdrawal step-2 wording and the 2-step flow to be specified in `docs/specs/` before P1.
 - INPI / EUIPO clearance of the name "Kopang" before any public release (unchanged).

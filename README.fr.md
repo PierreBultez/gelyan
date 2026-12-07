@@ -4,7 +4,7 @@
 
 **Gelyan** est un moteur e-commerce open-source haute performance, conçu en France **from scratch en Rust** (`Tokio` + `Axum` + `sqlx` 0.9 + **PostgreSQL 18+**) et accompagné d'un back-office d'administration et d'un storefront SSR modernes en **Angular v22**.
 
-> **Statut** : Sprint 4a technique terminé (migration SQL Sprint 4 avec `webhook_events`, `payment_refunds` et catégories TVA EN 16931 sur `tax_classes` ; affichage monétaire localisé côté serveur avec espace fine insécable U+202F en `fr-FR` ; moteur TVA EN 16931 complet avec CRUD `tax_rules` `WITHOUT OVERLAPS`, suivi du seuil OSS UE 10 000 € et bascule art. 293 B ; `gelyan-shipping-standard` forfait / franco / grilles UE ; `gelyan-payment-stripe` Checkout Sessions, webhook HMAC idempotent et garde de remboursement automatique ; écrans Admin 3 axes incluant `on_hold`, commentaires d'audit, annulation pré-facture, registre des remboursements et vue TVA/OSS). Le Sprint 4b (intégration du Design System Kopang « Granite » sur le storefront + E2E Playwright + axe WCAG 2.1 AA) suit immédiatement pour clôturer le P0 (`v0.3`).  
+> **Statut** : **Sprint 4 terminé — P0 `v0.3`.** Le Sprint 4a a livré le moteur TVA EN 16931 (art. 293 B, seuil OSS UE 10 000 €), l'affichage monétaire localisé côté serveur (U+202F), `gelyan-shipping-standard`, `gelyan-payment-stripe` (Checkout Sessions, webhooks HMAC idempotents, garde de remboursement) et les écrans Admin commandes 3 axes. Le Sprint 4b a livré le storefront par défaut **Kopang « Granite »** (polices OFL auto-hébergées, thème Angular Material v22, pages catégorie / produit / panier / checkout / confirmation avec livraison obligatoire, virement et Stripe avec relance, GPSR, Omnibus, art. L221-28 / L221-14, JSON-LD, bandeau cookies CNIL, cache SSR `Cache-Control` / `ETag`, page 503 statique) et la suite **E2E Playwright + axe WCAG 2.1 AA** (`npm run test:e2e`). Suite : P1 (`v0.4 → v1.0`).  
 > **Avertissement juridique** : Gelyan est conçu autour des réglementations e-commerce françaises et européennes, mais ses auteurs ne sont pas juristes ni fiscalistes. Chaque marchand déployant Gelyan en production reste responsable de la validation juridique, fiscale et des obligations liées aux logiciels de caisse (*BOI-TVA-DECLA-30-10-30-20260325* — en particulier, Stripe est un Établissement de Monnaie Électronique et ne bénéficie **pas** automatiquement de la tolérance BOFiP § 35).
 
 ---
@@ -28,7 +28,8 @@
 | **Recherche & Facettes** | **Meilisearch Community Edition** (binaire natif Rust, MIT) via `gelyan-search-meilisearch` |
 | **Contrat SDK** | OpenAPI 3.1 → **Orval 8** (`packages/sdk-core` + `packages/sdk-angular`, TypeScript `~6.0`) |
 | **Back-Office Admin** | Angular v22 · Angular Material & CDK v22 (MIT) · Tailwind CSS · Vitest |
-| **Storefront (v1.0)** | Angular v22 SSR (`@angular/ssr`, hydratation incrémentale) · Tailwind CSS |
+| **Storefront (v1.0)** | Angular v22 SSR (`@angular/ssr`, hydratation complète + rejeu des événements) · Angular Material & CDK v22 · Tailwind CSS v4 · thème par défaut **Kopang « Granite »** |
+| **Qualité** | Vitest · E2E Playwright + `@axe-core/playwright` (WCAG 2.1 AA, 375 et 1280 px) · `./scripts/check-all.sh` |
 
 ---
 
@@ -42,6 +43,8 @@ La documentation technique complète se trouve dans `docs/` (en anglais) :
 - [05 — Roadmap & Sprints P0 (tranche verticale)](docs/05-roadmap-and-sprints.md)
 - [Spécification — TVA EN 16931, Arrondis, Territorialité & Omnibus](docs/specs/vat-and-rounding.md)
 - [Spécification — Checkout, Machine à États Commande & Paiements](docs/specs/checkout-and-payment-state-machine.md)
+- [Design System Kopang « Granite »](docs/design/kopang/README.md) · [Ressources tierces & licences](docs/third-party-assets.md)
+- [Installation locale](docs/development-setup.md) (`npm run dev -- --fresh [--stripe-mock]`, `npm run test:e2e`) · [Recettes manuelles](docs/manual-testing/README.md)
 - [sources.md](sources.md) — Sources publiques approuvées (méthode Clean Room).
 - [AGENTS.md](AGENTS.md) — Directives agnostiques et méthode Clean Room.
 

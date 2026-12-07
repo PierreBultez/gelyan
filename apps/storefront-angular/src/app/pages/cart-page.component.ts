@@ -1,184 +1,263 @@
-import { Component, OnInit, inject, signal } from '@angular/core';
+import { Component, OnInit, computed, inject, signal, viewChildren } from '@angular/core';
 import { RouterLink } from '@angular/router';
 
-import { CartStateService } from '../core/cart-state.service';
+import { CartStateService, exemptionMention, taxRatesLabel } from '../core/cart-state.service';
+import { discountLabel, parseQty } from '../core/format';
+import { problemMessage } from '../core/problem';
+import { SeoService } from '../core/seo.service';
+import { AlertComponent } from '../ui/alert.component';
+import { SaleBadgeComponent, StockBadgeComponent, WithdrawalNoticeComponent } from '../ui/badges.component';
+import { IconComponent } from '../ui/icon.component';
+import { QuantityComponent } from '../ui/quantity.component';
+import { MAX_QTY_PER_ORDER } from './product-page.component';
 
+/** Merchant custom options as « Clé : valeur » pairs (keys humanised, nested values skipped). */
+export function customOptionsLabel(options: unknown): string | null {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    return null;
+  }
+  const parts = Object.entries(options as Record<string, unknown>)
+    .filter(([, value]) => ['string', 'number', 'boolean'].includes(typeof value) && String(value).trim() !== '')
+    .map(([key, value]) => {
+      const label = key.replace(/[_-]+/g, ' ').trim();
+      return `${label.charAt(0).toUpperCase()}${label.slice(1)} : ${String(value).trim()}`;
+    });
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+/**
+ * Cart (maquette « Panier »): lines with options, Omnibus reference, quantity, L221-28 notice per
+ * excluded line, summary with a
+ * shipping line (selected method, or « à l'étape suivante »), Total TTC and either « dont TVA » or
+ * the Art. 293 B mention — never both. Every amount is a server `*_display` string.
+ */
 @Component({
   selector: 'gelyan-cart-page',
-  imports: [RouterLink],
+  imports: [
+    RouterLink,
+    AlertComponent,
+    IconComponent,
+    QuantityComponent,
+    SaleBadgeComponent,
+    StockBadgeComponent,
+    WithdrawalNoticeComponent,
+  ],
   template: `
-    <section aria-labelledby="cart-title">
-      <h1 id="cart-title" class="text-3xl font-bold tracking-tight text-stone-950">Votre panier</h1>
-
-      @if (errorMsg()) {
-        <div
-          role="alert"
-          class="mt-4 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-900"
-        >
-          {{ errorMsg() }}
-        </div>
+    <div class="kp-row items-baseline justify-between gap-3 border-b-2 border-border-strong pb-4">
+      <h1 class="kp-h1">Panier</h1>
+      @if (cartState.itemCount() > 0) {
+        <p class="kp-sm kp-strong num">{{ countLabel() }}</p>
       }
+    </div>
 
-      @if (cartState.loading() && !cartState.cart()) {
-        <p role="status" class="mt-6 text-sm text-stone-500">Chargement du panier…</p>
-      } @else if (cartState.cart(); as cart) {
-        @if (cart.items.length === 0) {
-          <div class="mt-6 rounded-xl border border-stone-200 bg-white p-8 text-center">
-            <p class="text-stone-600">Votre panier est vide.</p>
-            <a
-              routerLink="/"
-              class="mt-4 inline-block rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white hover:bg-stone-800"
-            >
-              Retourner au catalogue
-            </a>
-          </div>
-        } @else {
-          @if (cart.has_unavailable_items) {
-            <div
-              role="alert"
-              class="mt-6 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950"
-            >
-              Un ou plusieurs articles de votre panier ne sont plus disponibles. Veuillez les retirer
-              pour pouvoir passer commande.
-            </div>
-          }
+    @if (errorMsg()) {
+      <kp-alert class="mt-4" tone="error">{{ errorMsg() }}</kp-alert>
+    }
 
-          <div class="mt-6 grid gap-8 lg:grid-cols-3">
-            <div class="space-y-4 lg:col-span-2">
+    @if (cartState.loading() && !cartState.cart()) {
+      <p role="status" class="kp-muted py-6">Chargement du panier…</p>
+    } @else if (cartState.cart(); as cart) {
+      @if (cart.items.length === 0) {
+        <div class="kp-stack items-start gap-4 py-8">
+          <p class="kp-lead">Votre panier est vide.</p>
+          <a class="kp-btn kp-btn--primary" routerLink="/">Découvrir la boutique</a>
+        </div>
+      } @else {
+        @if (cart.has_unavailable_items) {
+          <kp-alert class="mt-4" tone="warning" heading="Article indisponible">
+            Un article n’est plus en vente. Retirez-le pour pouvoir commander.
+          </kp-alert>
+        }
+        <div class="kp-cols kp-cols--84 kp-cols--g64 items-start">
+          <div class="kp-stack">
+            <ul aria-label="Articles du panier">
               @for (item of cart.items; track item.id) {
-                <article
-                  class="flex flex-col justify-between gap-4 rounded-xl border bg-white p-5 sm:flex-row sm:items-center"
-                  [class.border-stone-200]="item.is_available"
-                  [class.border-amber-300]="!item.is_available"
-                  [class.bg-amber-50/40]="!item.is_available"
-                >
-                  <div>
-                    <p class="text-xs uppercase tracking-wider text-stone-500">{{ item.sku }}</p>
-                    <h2 class="text-base font-semibold text-stone-950">{{ item.product_name }}</h2>
-                    @if (item.is_available) {
-                      <p class="mt-1 text-xs text-stone-600">
-                        PU TTC : {{ item.unit_price_incl_tax_display }}
-                        (TVA {{ item.tax_rate_percent }} %)
-                      </p>
-                    } @else {
-                      <p class="mt-1 text-xs font-semibold text-amber-900">
-                        Produit indisponible — exclu du total
-                      </p>
+                <li class="kp-line" data-testid="cart-line">
+                  <div class="kp-img kp-r-45 kp-line__img">
+                    @if (item.image_url) {
+                      <img [src]="item.image_url" alt="" width="240" height="300" loading="lazy" />
                     }
                   </div>
-
-                  <div class="flex items-center gap-3">
-                    <button
-                      type="button"
-                      aria-label="Diminuer la quantité"
-                      [disabled]="!item.is_available || cartState.loading() || parseQty(item.qty) <= 1"
-                      (click)="changeQty(item.id, parseQty(item.qty) - 1)"
-                      class="rounded border border-stone-300 px-2.5 py-1 text-sm font-semibold hover:bg-stone-100 disabled:opacity-40"
-                    >
-                      −
-                    </button>
-                    <span class="min-w-6 text-center text-sm font-medium">{{ item.qty }}</span>
-                    <button
-                      type="button"
-                      aria-label="Augmenter la quantité"
-                      [disabled]="!item.is_available || cartState.loading()"
-                      (click)="changeQty(item.id, parseQty(item.qty) + 1)"
-                      class="rounded border border-stone-300 px-2.5 py-1 text-sm font-semibold hover:bg-stone-100 disabled:opacity-40"
-                    >
-                      +
-                    </button>
-                    <p class="ml-3 min-w-24 text-right font-semibold text-stone-950">
-                      {{ item.row_total_incl_tax_display }}
+                  <div class="kp-stack gap-1.5">
+                    <h2 class="kp-h4">
+                      <a class="no-underline hover:underline" [routerLink]="['/p', item.slug]">{{ item.product_name }}</a>
+                    </h2>
+                    <p class="kp-sm kp-muted" data-testid="line-options">
+                      @if (optionsLabel(item.custom_options); as options) {
+                        {{ options }} ·
+                      }
+                      Réf. {{ item.sku }}
                     </p>
+                    @if (item.is_available) {
+                      @if (item.omnibus?.show_discount_badge) {
+                        <p class="kp-row kp-sm num flex-wrap gap-2" data-testid="line-omnibus">
+                          <span class="kp-sr">Promotion {{ discount(item.omnibus?.discount_percent) }}. </span>
+                          <kp-sale-badge [percent]="item.omnibus?.discount_percent" [decorative]="true" />
+                          <span class="text-sale kp-strong">{{ item.unit_price_incl_tax_display }}</span>
+                          @if (item.omnibus?.reference_price_display) {
+                            <span class="kp-muted">· Prix antérieur (30 j.) : <s>{{ item.omnibus?.reference_price_display }}</s></span>
+                          }
+                        </p>
+                      } @else {
+                        <p class="kp-sm num">{{ item.unit_price_incl_tax_display }} l’unité</p>
+                      }
+                      <kp-stock-badge [inStock]="true" />
+                    } @else {
+                      <p class="kp-stock is-out"><kp-icon name="cross" size="sm" />Indisponible, exclu du total</p>
+                    }
+                  </div>
+                  <div class="kp-line__actions">
+                    @if (item.is_available) {
+                      <kp-quantity
+                        [inputId]="'qty-' + item.id"
+                        [productName]="item.product_name"
+                        [max]="maxQty"
+                        [busy]="cartState.loading()"
+                        [value]="qtyOf(item.qty)"
+                        (valueChange)="changeQty(item.id, $event)"
+                      />
+                      <p class="kp-price" data-testid="line-total">{{ item.row_total_incl_tax_display }}</p>
+                    }
                     <button
                       type="button"
+                      class="kp-btn kp-btn--tertiary min-h-11 text-xs"
+                      [attr.aria-disabled]="cartState.loading() ? 'true' : null"
                       (click)="remove(item.id)"
-                      [disabled]="cartState.loading()"
-                      class="ml-2 text-xs font-medium text-red-700 hover:underline"
                     >
-                      Retirer
+                      <kp-icon name="cross" size="sm" />Retirer<span class="kp-sr"> {{ item.product_name }}</span>
                     </button>
                   </div>
-                </article>
+                  @if (item.is_withdrawal_excluded) {
+                    <kp-withdrawal-notice class="col-span-full" [reason]="item.withdrawal_exclusion_reason" />
+                  }
+                </li>
+              }
+            </ul>
+            <p role="status" class="kp-sr">{{ liveMessage() }}</p>
+            <a class="kp-btn kp-btn--tertiary mt-4 self-start" routerLink="/">
+              <kp-icon name="chevron-left" size="sm" />Continuer mes achats
+            </a>
+          </div>
+
+          <aside class="kp-panel kp-pad kp-stack mt-4 gap-3.5" aria-labelledby="recap">
+            <h2 id="recap" class="kp-h4">Récapitulatif</h2>
+            <div class="kp-sum">
+              <span>Sous-total ({{ countLabel() }})</span><span>{{ cart.subtotal_incl_tax_display }}</span>
+            </div>
+            <div class="kp-sum" data-testid="shipping-line">
+              <span>Livraison</span>
+              @if (cart.shipping_method_code) {
+                <span>{{ cart.shipping_incl_tax_display }}</span>
+              } @else if (cart.requires_shipping) {
+                <span class="kp-muted">Choix à l’étape suivante</span>
+              } @else {
+                <span class="kp-muted">Aucune</span>
               }
             </div>
-
-            <aside class="rounded-xl border border-stone-200 bg-white p-6">
-              <h2 class="text-lg font-semibold text-stone-950">Récapitulatif</h2>
-              <dl class="mt-4 space-y-2 text-sm">
-                <div class="flex justify-between text-stone-700">
-                  <dt>Sous-total HT</dt>
-                  <dd>{{ cart.subtotal_excl_tax_display }}</dd>
-                </div>
-                @if (!cart.is_vat_exempt) {
-                  <div class="flex justify-between text-stone-700">
-                    <dt>TVA</dt>
-                    <dd>{{ cart.tax_amount_display }}</dd>
-                  </div>
-                }
-                <div class="flex justify-between border-t border-stone-200 pt-3 text-base font-bold text-stone-950">
-                  <dt>Total TTC</dt>
-                  <dd>{{ cart.grand_total_display }}</dd>
-                </div>
-              </dl>
-
-              @if (cart.is_vat_exempt && cart.vat_exemption_mention) {
-                <p class="mt-3 text-xs text-stone-600">{{ cart.vat_exemption_mention }}</p>
-              }
-
-              @if (cart.has_unavailable_items) {
-                <button
-                  type="button"
-                  disabled
-                  class="mt-6 block w-full cursor-not-allowed rounded-lg bg-stone-400 px-4 py-3 text-center text-sm font-semibold text-white"
-                >
-                  Retirez les articles indisponibles pour commander
-                </button>
-              } @else {
-                <a
-                  routerLink="/checkout"
-                  class="mt-6 block w-full rounded-lg bg-stone-900 px-4 py-3 text-center text-sm font-semibold text-white hover:bg-stone-800"
-                >
-                  Passer à la commande
-                </a>
-              }
-            </aside>
-          </div>
-        }
+            <hr class="kp-rule" />
+            <div class="kp-sum kp-sum--total">
+              <span>{{ cart.is_vat_exempt ? 'Total' : 'Total TTC' }}</span><span data-testid="grand-total">{{ cart.grand_total_display }}</span>
+            </div>
+            @if (!cart.is_vat_exempt) {
+              <p class="kp-sum kp-sm kp-muted -mt-2" data-testid="vat-line">
+                <span>{{ ratesLabel() }}</span><span>{{ cart.tax_amount_display }}</span>
+              </p>
+            }
+            @if (mention(); as text) {
+              <p class="kp-sm kp-muted -mt-2" data-testid="vat-mention">{{ text }}</p>
+            }
+            @if (cart.has_unavailable_items) {
+              <button type="button" class="kp-btn kp-btn--primary kp-btn--lg kp-btn--block whitespace-normal" disabled>
+                Retirez l’article indisponible pour commander
+              </button>
+            } @else {
+              <a class="kp-btn kp-btn--primary kp-btn--lg kp-btn--block" routerLink="/checkout">
+                Passer la commande <kp-icon name="arrow-right" />
+              </a>
+            }
+            <p class="kp-row kp-xs kp-muted gap-2">
+              <kp-icon name="lock" size="sm" />Carte bancaire (Stripe) ou virement bancaire
+            </p>
+          </aside>
+        </div>
       }
-    </section>
+    }
   `,
 })
 export class CartPageComponent implements OnInit {
   protected readonly cartState = inject(CartStateService);
   protected readonly errorMsg = signal<string | null>(null);
+  protected readonly liveMessage = signal('');
+  protected readonly maxQty = MAX_QTY_PER_ORDER;
+
+  protected readonly countLabel = computed(() => {
+    const n = this.cartState.itemCount();
+    return n === 1 ? '1 article' : `${n} articles`;
+  });
+  protected readonly ratesLabel = computed(() => {
+    const cart = this.cartState.cart();
+    return cart ? (taxRatesLabel(cart) ?? 'dont TVA') : 'dont TVA';
+  });
+  /** Art. 293 B mention (instead of « dont TVA »), or per-rate mentions (export, reverse charge). */
+  protected readonly mention = computed(() => {
+    const cart = this.cartState.cart();
+    return cart ? exemptionMention(cart) : null;
+  });
+  private readonly quantities = viewChildren(QuantityComponent);
+
+  constructor() {
+    inject(SeoService).setPage({ title: 'Panier', noindex: true });
+  }
 
   ngOnInit(): void {
-    void this.cartState.loadCart().catch(() => {
-      this.errorMsg.set('Impossible de charger votre panier.');
+    void this.cartState.loadCart().catch((err: unknown) => {
+      this.errorMsg.set(problemMessage(err, 'Impossible de charger votre panier. Réessayez.'));
     });
   }
 
-  protected parseQty(raw: string): number {
-    const parsed = Number.parseInt(raw, 10);
-    return Number.isFinite(parsed) && parsed >= 1 ? parsed : 1;
+  protected qtyOf(raw: string): number {
+    return parseQty(raw);
+  }
+
+  /** `custom_options` (`{"taille":"M","gravure":"E.L."}`) as « Taille : M · Gravure : E.L. ». */
+  protected optionsLabel(options: unknown): string | null {
+    return customOptionsLabel(options);
+  }
+
+  protected discount(percent: number | null | undefined): string {
+    return discountLabel(percent) ?? '';
   }
 
   protected async changeQty(itemId: string, nextQty: number): Promise<void> {
+    const saved = this.cartState.cart()?.items.find((item) => item.id === itemId);
+    if (saved && parseQty(saved.qty) === nextQty) {
+      return; // the selector was put back on the saved quantity: nothing to save
+    }
     this.errorMsg.set(null);
     try {
       await this.cartState.updateItemQty(itemId, nextQty);
-    } catch {
-      this.errorMsg.set('Impossible de mettre à jour la quantité.');
+      this.liveMessage.set('Panier mis à jour.');
+    } catch (err) {
+      this.errorMsg.set(problemMessage(err, 'Impossible de modifier la quantité. Réessayez.'));
+      // The selector already shows the refused value: put the saved quantity back.
+      const current = this.cartState.cart()?.items.find((item) => item.id === itemId);
+      const selector = this.quantities().find((q) => q.inputId() === `qty-${itemId}`);
+      if (current && selector) {
+        selector.value.set(parseQty(current.qty));
+      }
     }
   }
 
   protected async remove(itemId: string): Promise<void> {
+    if (this.cartState.loading()) {
+      return;
+    }
     this.errorMsg.set(null);
     try {
       await this.cartState.removeItem(itemId);
-    } catch {
-      this.errorMsg.set('Impossible de retirer cet article.');
+      this.liveMessage.set('Article retiré du panier.');
+    } catch (err) {
+      this.errorMsg.set(problemMessage(err, 'Impossible de retirer cet article. Réessayez.'));
     }
   }
 }

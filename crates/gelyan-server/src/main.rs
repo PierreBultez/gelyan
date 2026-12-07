@@ -65,6 +65,21 @@ fn parse_bool_env(raw: Option<String>, default: bool) -> bool {
     }
 }
 
+/// Published CGV version (`GELYAN_TERMS_VERSION`). The demo store ships placeholder legal pages
+/// and accepts orders against [`DEMO_TERMS_VERSION`]; a real store takes no order until the
+/// merchant publishes its CGV and sets the variable.
+const DEMO_TERMS_VERSION: &str = "demo-v1.0-fr";
+
+fn resolve_terms_version<F>(demo_mode: bool, get_env: F) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    get_env("GELYAN_TERMS_VERSION")
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .or_else(|| demo_mode.then(|| DEMO_TERMS_VERSION.to_owned()))
+}
+
 fn load_master_key<F>(demo_mode: bool, get_env: F) -> Result<MasterKey, GelyanError>
 where
     F: Fn(&str) -> Option<String>,
@@ -314,6 +329,7 @@ async fn serve() -> Result<(), GelyanError> {
         config_service,
         AppStateConfig {
             demo_mode,
+            terms_version: resolve_terms_version(demo_mode, |k| std::env::var(k).ok()),
             trusted_proxies,
             cookie_secure,
             ..AppStateConfig::default()
@@ -453,6 +469,21 @@ mod tests {
         })
         .expect("disabled bank transfer should pass config validation");
         assert!(!provider.config().enabled);
+    }
+
+    #[test]
+    fn terms_version_comes_from_env_or_the_demo_placeholder() {
+        let none = |_: &str| None;
+        assert_eq!(resolve_terms_version(false, none), None);
+        assert_eq!(
+            resolve_terms_version(true, none).as_deref(),
+            Some(DEMO_TERMS_VERSION)
+        );
+        let set = |k: &str| (k == "GELYAN_TERMS_VERSION").then(|| " cgv-2027-01 ".to_owned());
+        assert_eq!(
+            resolve_terms_version(false, set).as_deref(),
+            Some("cgv-2027-01")
+        );
     }
 
     #[test]

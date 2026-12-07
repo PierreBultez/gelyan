@@ -7,9 +7,15 @@
  */
 import type { CurrencyCode } from './currencyCode';
 import type { StorefrontCountryDto } from './storefrontCountryDto';
+import type { StorefrontPaymentMethodDto } from './storefrontPaymentMethodDto';
 import type { StorefrontProductSummaryDto } from './storefrontProductSummaryDto';
 
 export interface StorefrontBootstrapDto {
+  /**
+     * Public storefront origin (`stores.base_url`, no trailing slash) for absolute SSR URLs
+     * (canonical link, JSON-LD), independent of the request host and proxy scheme.
+     */
+  base_url: string;
   channel_code: string;
   channel_id: string;
   countries: StorefrontCountryDto[];
@@ -24,9 +30,20 @@ export interface StorefrontBootstrapDto {
   is_vat_exempt: boolean;
   legal_entity_name: string;
   locale: string;
+  /**
+     * Payment modules enabled for this channel / store, in registration order: the only methods
+     * the checkout may offer (`place-order` rejects any other).
+     */
+  payment_methods: StorefrontPaymentMethodDto[];
   store_code: string;
   store_id: string;
   store_name: string;
+  /**
+     * Version of the published general terms of sale (CGV) the shopper accepts at checkout, sent
+     * back as `terms_version`. `null` = no published CGV: the storefront must not take orders.
+     * @nullable
+     */
+  terms_version?: string | null;
   /** @nullable */
   vat_exemption_mention?: string | null;
 }

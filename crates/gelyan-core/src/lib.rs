@@ -55,9 +55,10 @@ pub use cart::{
     update_cart_item_with_hooks, update_cart_item_with_services,
 };
 pub use catalog::{
-    ResolvedStorefrontRoute, StorefrontBootstrap, StorefrontCategoryDetail, StorefrontCountry,
-    StorefrontProductDetail, StorefrontProductSummary, StorefrontTierPrice, TierPriceRow,
-    effective_tier_prices, get_storefront_bootstrap, normalize_route_path, resolve_storefront_path,
+    CATEGORY_PAGE_SIZE, ResolvedStorefrontRoute, StorefrontBootstrap, StorefrontBreadcrumb,
+    StorefrontCategoryDetail, StorefrontCountry, StorefrontProductDetail, StorefrontProductSummary,
+    StorefrontTierPrice, TierPriceRow, effective_tier_prices, get_storefront_bootstrap,
+    normalize_route_path, resolve_storefront_path, resolve_storefront_path_page,
 };
 pub use categories::{
     CategoryDetailView, CategoryTreeNode, CategoryTreeResponse, CreateCategoryInput,

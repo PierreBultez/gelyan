@@ -14,4 +14,10 @@ export type ResolveStorefrontPathParams = {
    * @nullable
    */
   store?: string | null;
+  /**
+   * 1-based page of a category listing (`48` products per page); ignored for products.
+   * @minimum 0
+   * @nullable
+   */
+  page?: number | null;
 };

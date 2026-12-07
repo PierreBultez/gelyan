@@ -260,7 +260,7 @@
             <li><input type="checkbox" data-id="s4-2" checked /><span>TVA EN 16931, Art. 293 B, OSS 10 000 € &amp; <code>is_eu_vat_territory</code></span></li>
             <li><input type="checkbox" data-id="s4-3" checked /><span><code>gelyan-shipping-standard</code> (forfait, franco, grille UE)</span></li>
             <li><input type="checkbox" data-id="s4-4" checked /><span><code>gelyan-payment-stripe</code> (Checkout Sessions, <code>attempt_number</code>, expiration session précédente)</span></li>
-            <li><input type="checkbox" data-id="s4-5" /><span>Pages Storefront P0 + <code>proptest</code> + Playwright E2E + axe WCAG 2.1 AA</span></li>
+            <li><input type="checkbox" data-id="s4-5" checked /><span>Pages Storefront P0 + <code>proptest</code> + Playwright E2E + axe WCAG 2.1 AA</span></li>
           </ul>
         </div>
         <div class="outcome">Sortie : MVP P0 complet &amp; testé</div>
@@ -355,7 +355,11 @@
   </div>
 
   <script>
-    const KEY = 'gelyan-poster-v1';
+    // Only the boxes the reader ticked or unticked by hand (differences from the HTML `checked`
+    // defaults) are stored, so a sprint marked done in the file always shows up as done.
+    // v1 stored every box and froze the defaults of the day it was saved: it is discarded.
+    const KEY = 'gelyan-poster-v2';
+    const LEGACY_KEYS = ['gelyan-poster-v1'];
     const boxes = Array.from(document.querySelectorAll('input[type="checkbox"][data-id]'));
     function update() {
       const done = boxes.filter(b => b.checked).length;
@@ -365,24 +369,32 @@
       document.getElementById('pct').textContent = total ? Math.round(done * 100 / total) : 0;
     }
     function load() {
-      let s = {};
-      try { s = JSON.parse(localStorage.getItem(KEY) || '{}'); } catch {}
+      let overrides = {};
+      try {
+        LEGACY_KEYS.forEach(k => localStorage.removeItem(k));
+        overrides = JSON.parse(localStorage.getItem(KEY) || '{}');
+      } catch {}
       boxes.forEach(b => {
-        b.checked = Object.prototype.hasOwnProperty.call(s, b.dataset.id)
-          ? Boolean(s[b.dataset.id])
+        b.checked = Object.prototype.hasOwnProperty.call(overrides, b.dataset.id)
+          ? Boolean(overrides[b.dataset.id])
           : b.defaultChecked;
       });
       update();
     }
     function save() {
-      const s = {};
-      boxes.forEach(b => { s[b.dataset.id] = b.checked; });
-      try { localStorage.setItem(KEY, JSON.stringify(s)); } catch {}
+      const overrides = {};
+      boxes.forEach(b => {
+        if (b.checked !== b.defaultChecked) overrides[b.dataset.id] = b.checked;
+      });
+      try {
+        if (Object.keys(overrides).length) localStorage.setItem(KEY, JSON.stringify(overrides));
+        else localStorage.removeItem(KEY);
+      } catch {}
       update();
     }
     function resetAll() {
       boxes.forEach(b => b.checked = b.defaultChecked);
-      try { localStorage.removeItem(KEY); } catch {}
+      try { localStorage.removeItem(KEY); LEGACY_KEYS.forEach(k => localStorage.removeItem(k)); } catch {}
       update();
     }
     boxes.forEach(b => b.addEventListener('change', save));

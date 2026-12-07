@@ -48,6 +48,9 @@ pub use security::{
 pub struct AppState {
     pub db: PgPool,
     pub demo_mode: bool,
+    /// Published CGV version shoppers accept at checkout (`GELYAN_TERMS_VERSION`); `None` = none
+    /// published, so the storefront takes no order (`/bootstrap` exposes it).
+    pub terms_version: Option<String>,
     pub version: &'static str,
     pub registry: Arc<GelyanRegistry>,
     pub config_service: Arc<ConfigService>,
@@ -74,6 +77,8 @@ impl std::fmt::Debug for AppState {
 #[derive(Debug, Clone)]
 pub struct AppStateConfig {
     pub demo_mode: bool,
+    /// See [`AppState::terms_version`].
+    pub terms_version: Option<String>,
     pub trusted_proxies: TrustedProxies,
     pub cookie_secure: bool,
     pub session_ttl_hours: i64,
@@ -85,6 +90,7 @@ impl Default for AppStateConfig {
     fn default() -> Self {
         Self {
             demo_mode: false,
+            terms_version: None,
             trusted_proxies: TrustedProxies::default(),
             cookie_secure: false,
             session_ttl_hours: DEFAULT_ADMIN_SESSION_TTL_HOURS,
@@ -106,6 +112,10 @@ impl AppState {
         Self {
             db,
             demo_mode: cfg.demo_mode,
+            terms_version: cfg
+                .terms_version
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty()),
             version: env!("CARGO_PKG_VERSION"),
             registry,
             config_service,

@@ -1,4 +1,4 @@
-import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { extname, join, resolve, sep } from 'node:path';
 
@@ -11,6 +11,13 @@ import {
 
 import type { SsrRequestContext } from './app/core/api-origin';
 import { buildForwardedFor } from './app/core/forwarded-for';
+import {
+  RETRY_AFTER_SECONDS,
+  acceptsHtml,
+  computeEtag,
+  htmlCacheControl,
+  ifNoneMatchSatisfied,
+} from './ssr-cache';
 
 const browserDistFolder = resolve(import.meta.dirname, '../browser');
 const internalApiOrigin = (
@@ -43,6 +50,41 @@ const allowedHosts = (process.env['NG_ALLOWED_HOSTS'] ?? 'localhost,127.0.0.1,[:
 
 const angularApp = new AngularNodeAppEngine({ allowedHosts });
 
+/** Static maintenance page (`public/503.html`): inline CSS + SVG, no JS, no network request. */
+const maintenancePath = join(browserDistFolder, '503.html');
+const MAINTENANCE_HTML = existsSync(maintenancePath)
+  ? readFileSync(maintenancePath)
+  : Buffer.from('<!doctype html><html lang="fr"><title>Maintenance</title><h1>La boutique revient vite</h1></html>');
+
+function sendMaintenancePage(req: IncomingMessage, res: ServerResponse): void {
+  res.writeHead(503, {
+    'content-type': 'text/html; charset=utf-8',
+    'content-length': MAINTENANCE_HTML.length,
+    'cache-control': 'no-store',
+    'retry-after': String(RETRY_AFTER_SECONDS),
+  });
+  res.end(req.method === 'HEAD' ? undefined : MAINTENANCE_HTML);
+}
+
+function sendUnavailableProblem(res: ServerResponse): void {
+  res.writeHead(503, {
+    'content-type': 'application/problem+json',
+    'cache-control': 'no-store',
+    'retry-after': String(RETRY_AFTER_SECONDS),
+  });
+  res.end(
+    JSON.stringify({
+      type: 'urn:gelyan:error:service_unavailable',
+      title: 'Service Unavailable',
+      status: 503,
+      detail: 'the store API is temporarily unavailable',
+    }),
+  );
+}
+
+/** Content-hashed build output (`main-ABCD1234.js`, `styles-5INURTSO.css`): immutable. */
+const HASHED_ASSET = /-[A-Z0-9]{8}\.(?:js|mjs|css)$/;
+
 const MIME_TYPES: Record<string, string> = {
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
@@ -56,6 +98,7 @@ const MIME_TYPES: Record<string, string> = {
   '.avif': 'image/avif',
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
+  '.webmanifest': 'application/manifest+json',
   '.txt': 'text/plain; charset=utf-8',
 };
 
@@ -95,12 +138,19 @@ function tryServeStaticAsset(
     return false;
   }
   const ext = extname(candidate).toLowerCase();
+  // HTML documents are never served raw: `index.csr.html` / `index.server.html` are SSR templates,
+  // and `503.html` must only ever be sent with HTTP 503 (sendMaintenancePage, or the reverse
+  // proxy's error_page reading it from disk) — never as a cacheable 200.
+  if (ext === '.html') {
+    return false;
+  }
   res.writeHead(200, {
     'content-type': MIME_TYPES[ext] ?? 'application/octet-stream',
     'content-length': stat.size,
-    'cache-control': normalizedPathname.includes('-')
+    // Only content-hashed bundles are immutable; fonts, favicons and images are not fingerprinted.
+    'cache-control': HASHED_ASSET.test(normalizedPathname)
       ? 'public, max-age=31536000, immutable'
-      : 'public, max-age=3600',
+      : 'public, max-age=86400',
   });
   if (req.method === 'HEAD') {
     res.end();
@@ -175,11 +225,18 @@ async function proxyApiRequest(
     forwardHeaders.set('x-forwarded-for', forwardedFor);
   }
 
-  const upstream = await fetch(targetUrl, {
-    method: req.method ?? 'GET',
-    headers: forwardHeaders,
-    body: chunks.length > 0 ? Buffer.concat(chunks) : undefined,
-  });
+  let upstream: Response;
+  try {
+    upstream = await fetch(targetUrl, {
+      method: req.method ?? 'GET',
+      headers: forwardHeaders,
+      body: chunks.length > 0 ? Buffer.concat(chunks) : undefined,
+    });
+  } catch {
+    // API down (connection refused / reset): structured 503 for the SPA, never a raw 500.
+    sendUnavailableProblem(res);
+    return;
+  }
 
   const responseHeaders: Record<string, string> = {};
   upstream.headers.forEach((value, key) => {
@@ -248,16 +305,72 @@ async function handleNodeRequest(req: IncomingMessage, res: ServerResponse): Pro
     return;
   }
 
-  const response = await angularApp.handle(req, {
-    clientForwardedFor: forwardedForOf(req),
-  } satisfies SsrRequestContext);
+  let response: Response | null;
+  try {
+    response = await angularApp.handle(req, {
+      clientForwardedFor: forwardedForOf(req),
+    } satisfies SsrRequestContext);
+  } catch (err) {
+    console.error('SSR render failed:', err);
+    if (acceptsHtml(req.headers.accept)) {
+      sendMaintenancePage(req, res);
+      return;
+    }
+    throw err;
+  }
   if (response) {
-    await writeResponseToNodeResponse(response, res);
+    await writeHtmlResponse(req, res, response, normalizedPathname);
     return;
   }
 
   res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
   res.end('Not Found');
+}
+
+/**
+ * Write an SSR response with HTML cache headers (`src/ssr-cache.ts`): `Cache-Control`, weak
+ * `ETag` and `304 Not Modified` on a matching `If-None-Match`. A 5xx document (API down while
+ * rendering) is replaced by the static maintenance page with `Retry-After`.
+ */
+async function writeHtmlResponse(
+  req: IncomingMessage,
+  res: ServerResponse,
+  response: Response,
+  pathname: string,
+): Promise<void> {
+  const isHtml = (response.headers.get('content-type') ?? '').includes('text/html');
+  const isRedirect = [301, 302, 307, 308].includes(response.status);
+  const isRead = req.method === 'GET' || req.method === 'HEAD';
+  if (!isRead || (!isHtml && !isRedirect)) {
+    await writeResponseToNodeResponse(response, res);
+    return;
+  }
+  if (response.status >= 500 && acceptsHtml(req.headers.accept)) {
+    sendMaintenancePage(req, res);
+    return;
+  }
+  const cacheControl = htmlCacheControl(pathname, response.status);
+  const body = Buffer.from(await response.arrayBuffer());
+  const headers: Record<string, string> = {};
+  response.headers.forEach((value, key) => {
+    if (key !== 'content-length' && key !== 'transfer-encoding' && key !== 'connection') {
+      headers[key] = value;
+    }
+  });
+  headers['cache-control'] = cacheControl;
+  if (response.status === 200) {
+    const etag = computeEtag(body);
+    headers['etag'] = etag;
+    if (ifNoneMatchSatisfied(req.headers['if-none-match'], etag)) {
+      delete headers['content-type'];
+      res.writeHead(304, headers);
+      res.end();
+      return;
+    }
+  }
+  headers['content-length'] = String(body.length);
+  res.writeHead(response.status, headers);
+  res.end(req.method === 'HEAD' ? undefined : body);
 }
 
 export const reqHandler = createNodeRequestHandler(async (req, res, next) => {
@@ -274,6 +387,10 @@ if (isMainModule(import.meta.url)) {
   const server = createServer((req, res) => {
     handleNodeRequest(req, res).catch((err) => {
       console.error('SSR server error:', err);
+      if (!res.headersSent && acceptsHtml(req.headers.accept)) {
+        sendMaintenancePage(req, res);
+        return;
+      }
       if (!res.headersSent) {
         res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
       }

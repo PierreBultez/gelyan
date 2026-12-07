@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            p.id,\n            p.sku,\n            pt.name,\n            pt.slug,\n            pt.short_description,\n            COALESCE(ra.path, pt.slug) AS \"path!\",\n            pp.price,\n            pp.tax_included,\n            promo.promotional_price AS \"promo_price?\",\n            promo.tax_included AS \"promo_tax_included?\",\n            inv.quantity AS \"quantity?\",\n            inv.reserved_qty AS \"reserved_qty?\",\n            inv.manage_stock AS \"manage_stock?\",\n            inv.allow_backorder AS \"allow_backorder?\",\n            media.storage_key AS \"image_key?\"\n        FROM products p\n        -- One row per product (no DISTINCT ON, which forced an ORDER BY p.id): its display rank is\n        -- the lowest merchandising `position` among its links to the category subtree.\n        JOIN LATERAL (\n            SELECT MIN(pc_link.position) AS link_position\n            FROM product_categories pc_link\n            JOIN categories desc_c ON desc_c.id = pc_link.category_id AND desc_c.is_active = TRUE\n            WHERE pc_link.product_id = p.id\n              AND desc_c.path <@ text2ltree($4)\n        ) rank ON rank.link_position IS NOT NULL\n        JOIN product_channels pc\n          ON pc.product_id = p.id\n         AND pc.channel_id = $1\n         AND pc.is_enabled = TRUE\n        JOIN product_translations pt\n          ON pt.product_id = p.id\n         AND pt.store_id = $2\n        JOIN LATERAL (\n            SELECT price, tax_included\n            FROM product_prices\n            WHERE product_id = p.id\n              AND channel_id = $1\n              AND customer_group_id IS NULL\n              AND currency_code = $3\n              AND min_qty = 1\n              AND valid_period @> now()\n            ORDER BY updated_at DESC\n            LIMIT 1\n        ) pp ON TRUE\n        LEFT JOIN LATERAL (\n            SELECT promotional_price, tax_included\n            FROM product_promotions\n            WHERE product_id = p.id\n              AND channel_id = $1\n              AND customer_group_id IS NULL\n              AND currency_code = $3\n              AND valid_period @> now()\n            ORDER BY promotional_price ASC\n            LIMIT 1\n        ) promo ON TRUE\n        LEFT JOIN route_aliases ra\n          ON ra.store_id = $2\n         AND ra.target_type = 'product'\n         AND ra.target_id = p.id\n         AND ra.http_status = 200\n        LEFT JOIN inventory_items inv\n          ON inv.product_id = p.id\n         AND inv.source_code = 'default'\n        LEFT JOIN LATERAL (\n            SELECT storage_key\n            FROM product_media\n            WHERE product_id = p.id\n            ORDER BY CASE WHEN role = 'main' THEN 0 ELSE 1 END ASC, position ASC, created_at ASC\n            LIMIT 1\n        ) media ON TRUE\n        WHERE p.status = 'active'\n          AND p.visibility IN ('catalog_search', 'catalog')\n        ORDER BY rank.link_position ASC, pt.name ASC, p.id ASC\n        LIMIT 48\n        ",
+  "query": "\n        SELECT\n            p.id,\n            p.sku,\n            pt.name,\n            pt.slug,\n            pt.short_description,\n            COALESCE(ra.path, pt.slug) AS \"path!\",\n            pp.price,\n            pp.tax_included,\n            promo.promotional_price AS \"promo_price?\",\n            promo.tax_included AS \"promo_tax_included?\",\n            inv.quantity AS \"quantity?\",\n            inv.reserved_qty AS \"reserved_qty?\",\n            inv.manage_stock AS \"manage_stock?\",\n            inv.allow_backorder AS \"allow_backorder?\",\n            media.storage_key AS \"image_key?\",\n            COUNT(*) OVER () AS \"total_products!\"\n        FROM products p\n        -- One row per product (no DISTINCT ON, which forced an ORDER BY p.id): its display rank is\n        -- the lowest merchandising `position` among its links to the category subtree.\n        JOIN LATERAL (\n            SELECT MIN(pc_link.position) AS link_position\n            FROM product_categories pc_link\n            JOIN categories desc_c ON desc_c.id = pc_link.category_id AND desc_c.is_active = TRUE\n            WHERE pc_link.product_id = p.id\n              AND desc_c.path <@ text2ltree($4)\n        ) rank ON rank.link_position IS NOT NULL\n        JOIN product_channels pc\n          ON pc.product_id = p.id\n         AND pc.channel_id = $1\n         AND pc.is_enabled = TRUE\n        JOIN product_translations pt\n          ON pt.product_id = p.id\n         AND pt.store_id = $2\n        JOIN LATERAL (\n            SELECT price, tax_included\n            FROM product_prices\n            WHERE product_id = p.id\n              AND channel_id = $1\n              AND customer_group_id IS NULL\n              AND currency_code = $3\n              AND min_qty = 1\n              AND valid_period @> now()\n            ORDER BY updated_at DESC\n            LIMIT 1\n        ) pp ON TRUE\n        LEFT JOIN LATERAL (\n            SELECT promotional_price, tax_included\n            FROM product_promotions\n            WHERE product_id = p.id\n              AND channel_id = $1\n              AND customer_group_id IS NULL\n              AND currency_code = $3\n              AND valid_period @> now()\n            ORDER BY promotional_price ASC\n            LIMIT 1\n        ) promo ON TRUE\n        LEFT JOIN route_aliases ra\n          ON ra.store_id = $2\n         AND ra.target_type = 'product'\n         AND ra.target_id = p.id\n         AND ra.http_status = 200\n        LEFT JOIN inventory_items inv\n          ON inv.product_id = p.id\n         AND inv.source_code = 'default'\n        LEFT JOIN LATERAL (\n            SELECT storage_key\n            FROM product_media\n            WHERE product_id = p.id\n            ORDER BY CASE WHEN role = 'main' THEN 0 ELSE 1 END ASC, position ASC, created_at ASC\n            LIMIT 1\n        ) media ON TRUE\n        WHERE p.status = 'active'\n          AND p.visibility IN ('catalog_search', 'catalog')\n        ORDER BY rank.link_position ASC, pt.name ASC, p.id ASC\n        LIMIT $5 OFFSET $6\n        ",
   "describe": {
     "columns": [
       {
@@ -162,6 +162,12 @@
             "name": "storage_key"
           }
         }
+      },
+      {
+        "ordinal": 15,
+        "name": "total_products!",
+        "type_info": "Int8",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -169,7 +175,9 @@
         "Uuid",
         "Uuid",
         "Bpchar",
-        "Text"
+        "Text",
+        "Int8",
+        "Int8"
       ]
     },
     "nullable": [
@@ -187,8 +195,9 @@
       false,
       false,
       false,
-      false
+      false,
+      null
     ]
   },
-  "hash": "a577c31ac0db84d4854aec6ee73cc35c1ba386f756b0d7730d8801dfbea3d278"
+  "hash": "a7101eb17c6ca7a7fbab202b0fffa163bd46403bd8399625a41748c6ddb3666c"
 }

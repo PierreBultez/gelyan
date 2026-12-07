@@ -20,6 +20,7 @@
     "test:admin": "ng test admin --watch=false",
     "test:apps": "npm run test:storefront && npm run test:admin",
     "test:ssr-smoke": "node scripts/ssr-hydration-smoke.mjs",
+    "test:e2e": "playwright test -c e2e/playwright.config.ts",
     "start:storefront": "ng serve storefront-angular --port 4200 --proxy-config apps/storefront-angular/proxy.conf.json",
     "start:admin": "ng serve admin --port 4201 --proxy-config apps/admin/proxy.conf.json"
   },
@@ -41,6 +42,8 @@
     "@angular/build": "^22.0.0",
     "@angular/cli": "^22.0.0",
     "@angular/compiler-cli": "^22.0.0",
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.65.2",
     "@tailwindcss/postcss": "^4.1.0",
     "@types/node": "^22.0.0",
     "axe-core": "^4.14.1",

@@ -7,15 +7,29 @@
  */
 import type { CartItemDtoCustomOptions } from './cartItemDtoCustomOptions';
 import type { Money } from './money';
+import type { OmnibusReferenceDto } from './omnibusReferenceDto';
 
 export interface CartItemDto {
   custom_options: CartItemDtoCustomOptions;
   id: string;
+  /**
+     * Public URL of the main product image (`/media/...`), if any.
+     * @nullable
+     */
+  image_url?: string | null;
   /** `false` if the product was archived or disabled on this channel after being added to the cart. */
   is_available: boolean;
+  /**
+     * Art. L221-28 Code de la consommation: no withdrawal right for this item, whatever the ground
+     * (personalised, perishable, sealed hygiene goods…); the ground is `withdrawal_exclusion_reason`.
+     */
+  is_withdrawal_excluded: boolean;
+  omnibus?: OmnibusReferenceDto | null;
   product_id: string;
   product_name: string;
   qty: string;
+  /** `false` for `virtual` / `downloadable` products. */
+  requires_shipping: boolean;
   row_discount_amount: Money;
   row_discount_amount_display: string;
   row_tax_amount: Money;
@@ -31,4 +45,6 @@ export interface CartItemDto {
   unit_price_excl_tax_display: string;
   unit_price_incl_tax: Money;
   unit_price_incl_tax_display: string;
+  /** @nullable */
+  withdrawal_exclusion_reason?: string | null;
 }

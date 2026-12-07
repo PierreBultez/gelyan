@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT c.path::text AS \"ltree_path!\"\n        FROM product_categories pcat\n        JOIN categories c ON c.id = pcat.category_id AND c.is_active = TRUE\n        WHERE pcat.product_id = $1\n        ORDER BY pcat.position ASC, nlevel(c.path) DESC, c.id ASC\n        LIMIT 1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ltree_path!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "c11a860eef9700b40d5d51dcf462f7c789c1b318009ea3a6054f03b4a9590fa8"
+}

@@ -1,0 +1,209 @@
+import type { HttpTestingController } from '@angular/common/http/testing';
+import type {
+  CartDto,
+  CartItemDto,
+  StorefrontBootstrapDto,
+  StorefrontProductDetailDto,
+} from '@gelyan/sdk-angular';
+
+/** Every display string below uses U+202F like the real API (`Money::display_for_locale`). */
+const N = ' ';
+export const eur = (amount: string, display: string) => ({
+  amount,
+  currency: 'EUR' as const,
+  display: display.replace(/ /g, N),
+});
+
+export function bootstrapFixture(overrides: Partial<StorefrontBootstrapDto> = {}): StorefrontBootstrapDto {
+  return {
+    store_id: 's1',
+    store_code: 'default_fr',
+    store_name: 'Boutique France',
+    locale: 'fr-FR',
+    base_url: 'https://boutique.example.test',
+    channel_id: 'ch1',
+    channel_code: 'default',
+    currency_code: 'EUR',
+    currency_symbol: '€',
+    currency_minor_units: 2,
+    default_country: 'FR',
+    default_tax_included: true,
+    legal_entity_name: 'Kopang Demo SAS',
+    is_vat_exempt: false,
+    vat_exemption_mention: null,
+    demo_mode: true,
+    payment_methods: [
+      { code: 'bank_transfer', title: 'Virement bancaire' },
+      { code: 'stripe', title: 'Carte bancaire' },
+    ],
+    terms_version: 'demo-v1.0-fr',
+    featured_products: [],
+    countries: [
+      { code: 'FR', name_fr: 'France', name_en: 'France', is_eu_vat_territory: true },
+      { code: 'DE', name_fr: 'Allemagne', name_en: 'Germany', is_eu_vat_territory: true },
+    ],
+    ...overrides,
+  } as StorefrontBootstrapDto;
+}
+
+/** Answer every pending `/bootstrap` request (shell + pages share one resource). */
+export function flushBootstrap(
+  httpMock: HttpTestingController,
+  overrides: Partial<StorefrontBootstrapDto> = {},
+): void {
+  for (const req of httpMock.match((r) => r.url.endsWith('/api/store/v1/bootstrap'))) {
+    req.flush(bootstrapFixture(overrides));
+  }
+}
+
+export function productFixture(overrides: Partial<StorefrontProductDetailDto> = {}): StorefrontProductDetailDto {
+  return {
+    id: 'p-hoodie',
+    sku: 'KPG-HOODIE-001',
+    product_type: 'simple',
+    name: 'Hoodie Essentiel Kopang — Noir',
+    slug: 'hoodie-essentiel-kopang-noir',
+    path: 'hoodie-essentiel-kopang-noir',
+    breadcrumbs: [
+      { name: 'Vêtements', path: 'vetements' },
+      { name: 'Sweats', path: 'vetements/sweats' },
+    ],
+    short_description: 'Coton biologique épais.',
+    description: 'Molleton 100 % coton biologique.',
+    price: { amount: '89.90', currency: 'EUR' },
+    price_display: `89,90${N}€`,
+    tax_included: true,
+    tax_rate_percent: '20.00',
+    in_stock: true,
+    manage_stock: true,
+    allow_backorder: false,
+    is_withdrawal_excluded: false,
+    withdrawal_exclusion_reason: null,
+    media: [],
+    tier_prices: [],
+    omnibus: null,
+    unit_price: null,
+    gpsr_manufacturer: { name: 'Kopang SAS', address: '1 rue de l’Exemple, 75000 Paris', email: 'securite@kopang.example' },
+    gpsr_eu_responsible: null,
+    gpsr_safety_warnings_i18n: { fr: 'Tenir éloigné des flammes.' },
+    ...overrides,
+  } as StorefrontProductDetailDto;
+}
+
+export function cartItemFixture(overrides: Partial<CartItemDto> = {}): CartItemDto {
+  return {
+    id: 'item-1',
+    product_id: 'p-hoodie',
+    sku: 'KPG-HOODIE-001',
+    product_name: 'Hoodie Essentiel Kopang — Noir',
+    slug: 'hoodie-essentiel-kopang-noir',
+    qty: '1',
+    is_available: true,
+    custom_options: {},
+    unit_price_excl_tax: { amount: '74.92', currency: 'EUR' },
+    unit_price_excl_tax_display: `74,92${N}€`,
+    unit_price_incl_tax: { amount: '89.90', currency: 'EUR' },
+    unit_price_incl_tax_display: `89,90${N}€`,
+    tax_rate_percent: '20.00',
+    row_discount_amount: { amount: '0.00', currency: 'EUR' },
+    row_discount_amount_display: `0,00${N}€`,
+    row_tax_amount: { amount: '14.98', currency: 'EUR' },
+    row_tax_amount_display: `14,98${N}€`,
+    row_total_excl_tax: { amount: '74.92', currency: 'EUR' },
+    row_total_excl_tax_display: `74,92${N}€`,
+    row_total_incl_tax: { amount: '89.90', currency: 'EUR' },
+    row_total_incl_tax_display: `89,90${N}€`,
+    is_withdrawal_excluded: false,
+    withdrawal_exclusion_reason: null,
+    requires_shipping: true,
+    image_url: null,
+    ...overrides,
+  } as CartItemDto;
+}
+
+export function cartFixture(overrides: Partial<CartDto> = {}): CartDto {
+  return {
+    id: 'cart-1',
+    channel_id: 'ch1',
+    store_id: 's1',
+    status: 'active',
+    currency_code: 'EUR',
+    currency_minor_units: 2,
+    destination_country: 'FR',
+    destination_postcode: null,
+    shipping_carrier_code: null,
+    shipping_method_code: null,
+    is_vat_exempt: false,
+    vat_exemption_mention: null,
+    has_unavailable_items: false,
+    requires_shipping: true,
+    items: [cartItemFixture()],
+    subtotal_excl_tax: { amount: '74.92', currency: 'EUR' },
+    subtotal_excl_tax_display: `74,92${N}€`,
+    subtotal_incl_tax: { amount: '89.90', currency: 'EUR' },
+    subtotal_incl_tax_display: `89,90${N}€`,
+    discount_amount: { amount: '0.00', currency: 'EUR' },
+    discount_amount_display: `0,00${N}€`,
+    shipping_excl_tax: { amount: '0.00', currency: 'EUR' },
+    shipping_excl_tax_display: `0,00${N}€`,
+    shipping_incl_tax: { amount: '0.00', currency: 'EUR' },
+    shipping_incl_tax_display: `0,00${N}€`,
+    tax_amount: { amount: '14.98', currency: 'EUR' },
+    tax_amount_display: `14,98${N}€`,
+    grand_total: { amount: '89.90', currency: 'EUR' },
+    grand_total_display: `89,90${N}€`,
+    tax_breakdown: [
+      {
+        vat_category_code: 'S',
+        name: 'TVA 20 %',
+        rate: '20.0000',
+        taxable_amount: '74.92',
+        vat_amount: '14.98',
+        gross_total: '89.90',
+        exemption_mention: null,
+        exemption_reason_code: null,
+      },
+    ],
+    expires_at: '2026-12-20T10:00:00Z',
+    ...overrides,
+  } as CartDto;
+}
+
+/** Art. 293 B CGI cart: single `E` group, no VAT, statutory mention. */
+export function vatExemptCartFixture(): CartDto {
+  return cartFixture({
+    is_vat_exempt: true,
+    vat_exemption_mention: 'TVA non applicable, art. 293 B du CGI',
+    tax_amount: { amount: '0.00', currency: 'EUR' },
+    tax_amount_display: `0,00${N}€`,
+    tax_breakdown: [
+      {
+        vat_category_code: 'E',
+        name: 'Exonération',
+        rate: '0.0000',
+        taxable_amount: '89.90',
+        vat_amount: '0.00',
+        gross_total: '89.90',
+        exemption_mention: 'TVA non applicable, art. 293 B du CGI',
+        exemption_reason_code: 'VATEX-FR-FRANCHISE',
+      },
+    ],
+  });
+}
+
+export const problem = (code: string, status: number, extra: Record<string, unknown> = {}) => ({
+  type: `urn:gelyan:error:${code}`,
+  title: code,
+  status,
+  detail: `${code} detail (English, never shown)`,
+  ...extra,
+});
+
+/** Let pending promises and signal effects settle. */
+export async function settle(fixture: { whenStable(): Promise<unknown>; detectChanges(): void }): Promise<void> {
+  for (let i = 0; i < 3; i++) {
+    await Promise.resolve();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+}

@@ -1,5 +1,10 @@
 import { type Routes } from '@angular/router';
 
+const pending = (title: string) => ({
+  loadComponent: () => import('./pages/pending-page.component').then((m) => m.PendingPageComponent),
+  data: { title },
+});
+
 export const routes: Routes = [
   {
     path: '',
@@ -36,8 +41,17 @@ export const routes: Routes = [
         (m) => m.OrderConfirmationPageComponent,
       ),
   },
+  { path: 'retractation', ...pending('Renoncer au contrat') },
+  { path: 'legal/mentions-legales', ...pending('Mentions légales') },
+  { path: 'legal/cgv', ...pending('Conditions générales de vente') },
+  { path: 'legal/donnees-personnelles', ...pending('Données personnelles') },
+  { path: 'legal/cookies', ...pending('Cookies') },
+  { path: 'aide/livraison-retours', ...pending('Livraison et retours') },
+  { path: 'aide/garanties-legales', ...pending('Garanties légales') },
+  { path: 'aide/contact', ...pending('Nous contacter') },
   {
     path: '**',
-    redirectTo: '',
+    loadComponent: () =>
+      import('./pages/not-found-page.component').then((m) => m.NotFoundPageComponent),
   },
 ];

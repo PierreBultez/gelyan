@@ -1,0 +1,235 @@
+/*
+ * Kopang — Angular Material v22 (MIT) theme derived from the Granite tokens.
+ *
+ * Pure CSS, no Sass: Material 3 components read the `--mat-sys-*` system variables (and their own
+ * `--mat-<component>-*` tokens) at runtime, so mapping them onto `kopang-theme.css` tokens is the
+ * whole theme. The palette is monochrome on purpose (README §1); `--color-sale` is never mapped.
+ * Shape: radius 0 everywhere except `corner-full` (radio dot / spinner only). Elevation: none, the
+ * only shadows are the hard offset ones (`--shadow-hard-sm` for listbox and toast).
+ */
+html {
+  /* Colour roles */
+  --mat-sys-primary: var(--color-primary);
+  --mat-sys-on-primary: var(--color-on-primary);
+  --mat-sys-primary-container: var(--color-surface-sunken);
+  --mat-sys-on-primary-container: var(--color-text);
+  --mat-sys-primary-fixed: var(--color-surface-sunken);
+  --mat-sys-primary-fixed-dim: var(--color-border-subtle);
+  --mat-sys-on-primary-fixed: var(--color-text);
+  --mat-sys-on-primary-fixed-variant: var(--color-text);
+  --mat-sys-inverse-primary: var(--color-text-inverse);
+  --mat-sys-secondary: var(--color-text-muted);
+  --mat-sys-on-secondary: var(--color-on-primary);
+  --mat-sys-secondary-container: var(--color-surface-sunken);
+  --mat-sys-on-secondary-container: var(--color-text);
+  --mat-sys-secondary-fixed: var(--color-surface-sunken);
+  --mat-sys-secondary-fixed-dim: var(--color-border-subtle);
+  --mat-sys-on-secondary-fixed: var(--color-text);
+  --mat-sys-on-secondary-fixed-variant: var(--color-text);
+  --mat-sys-tertiary: var(--color-text);
+  --mat-sys-on-tertiary: var(--color-on-primary);
+  --mat-sys-tertiary-container: var(--color-surface-sunken);
+  --mat-sys-on-tertiary-container: var(--color-text);
+  --mat-sys-tertiary-fixed: var(--color-surface-sunken);
+  --mat-sys-tertiary-fixed-dim: var(--color-border-subtle);
+  --mat-sys-on-tertiary-fixed: var(--color-text);
+  --mat-sys-on-tertiary-fixed-variant: var(--color-text);
+  --mat-sys-error: var(--color-error);
+  --mat-sys-on-error: #ffffff;
+  --mat-sys-error-container: var(--color-error-surface);
+  --mat-sys-on-error-container: var(--color-error);
+  --mat-sys-background: var(--color-surface);
+  --mat-sys-on-background: var(--color-text);
+  --mat-sys-surface: var(--color-surface-raised);
+  --mat-sys-surface-bright: var(--color-surface-raised);
+  --mat-sys-surface-dim: var(--color-surface-sunken);
+  --mat-sys-surface-tint: transparent;
+  --mat-sys-surface-variant: var(--color-surface-sunken);
+  --mat-sys-surface-container-lowest: var(--color-surface-raised);
+  --mat-sys-surface-container-low: var(--color-surface-raised);
+  --mat-sys-surface-container: var(--color-surface-raised);
+  --mat-sys-surface-container-high: var(--color-surface-raised);
+  --mat-sys-surface-container-highest: var(--color-surface-sunken);
+  --mat-sys-on-surface: var(--color-text);
+  --mat-sys-on-surface-variant: var(--color-text-muted);
+  --mat-sys-inverse-surface: var(--color-surface-inverse);
+  --mat-sys-inverse-on-surface: var(--color-text-inverse);
+  --mat-sys-outline: var(--color-border);
+  --mat-sys-outline-variant: var(--color-border-subtle);
+  --mat-sys-scrim: #0e0e0e;
+  --mat-sys-shadow: #0e0e0e;
+  --mat-sys-neutral10: var(--color-text);
+  --mat-sys-neutral-variant20: var(--color-text);
+
+  /* Elevation: flat. Floating layers get the hard shadow through component tokens below. */
+  --mat-sys-level0: none;
+  --mat-sys-level1: none;
+  --mat-sys-level2: var(--shadow-hard-sm);
+  --mat-sys-level3: var(--shadow-hard-sm);
+  --mat-sys-level4: var(--shadow-hard);
+  --mat-sys-level5: var(--shadow-hard);
+
+  /* Shape: square */
+  --mat-sys-corner-none: 0;
+  --mat-sys-corner-extra-small: 0;
+  --mat-sys-corner-extra-small-top: 0;
+  --mat-sys-corner-small: 0;
+  --mat-sys-corner-medium: 0;
+  --mat-sys-corner-large: 0;
+  --mat-sys-corner-large-top: 0;
+  --mat-sys-corner-large-start: 0;
+  --mat-sys-corner-large-end: 0;
+  --mat-sys-corner-extra-large: 0;
+  --mat-sys-corner-extra-large-top: 0;
+  --mat-sys-corner-full: 9999px;
+
+  /* State layers */
+  --mat-sys-hover-state-layer-opacity: 0.08;
+  --mat-sys-focus-state-layer-opacity: 0.12;
+  --mat-sys-pressed-state-layer-opacity: 0.12;
+  --mat-sys-dragged-state-layer-opacity: 0.16;
+
+  /* Typescale: Inter for everything Material renders (body, labels, options); 16 px inputs. */
+  --mat-sys-body-large: 400 1rem / 1.5rem var(--font-sans);
+  --mat-sys-body-large-font: var(--font-sans);
+  --mat-sys-body-large-line-height: 1.5rem;
+  --mat-sys-body-large-size: 1rem;
+  --mat-sys-body-large-tracking: 0;
+  --mat-sys-body-large-weight: 400;
+  --mat-sys-body-medium: 400 0.875rem / 1.25rem var(--font-sans);
+  --mat-sys-body-medium-font: var(--font-sans);
+  --mat-sys-body-medium-line-height: 1.25rem;
+  --mat-sys-body-medium-size: 0.875rem;
+  --mat-sys-body-medium-tracking: 0;
+  --mat-sys-body-medium-weight: 400;
+  --mat-sys-body-small: 400 0.75rem / 1rem var(--font-sans);
+  --mat-sys-body-small-font: var(--font-sans);
+  --mat-sys-body-small-line-height: 1rem;
+  --mat-sys-body-small-size: 0.75rem;
+  --mat-sys-body-small-tracking: 0;
+  --mat-sys-body-small-weight: 400;
+  --mat-sys-label-large: 600 0.875rem / 1.25rem var(--font-sans);
+  --mat-sys-label-large-font: var(--font-sans);
+  --mat-sys-label-large-line-height: 1.25rem;
+  --mat-sys-label-large-size: 0.875rem;
+  --mat-sys-label-large-tracking: 0.1em;
+  --mat-sys-label-large-weight: 600;
+  --mat-sys-label-large-weight-prominent: 600;
+  --mat-sys-label-medium: 600 0.75rem / 1rem var(--font-sans);
+  --mat-sys-label-medium-font: var(--font-sans);
+  --mat-sys-label-medium-line-height: 1rem;
+  --mat-sys-label-medium-size: 0.75rem;
+  --mat-sys-label-medium-tracking: 0.1em;
+  --mat-sys-label-medium-weight: 600;
+  --mat-sys-label-medium-weight-prominent: 600;
+  --mat-sys-label-small: 600 0.75rem / 1rem var(--font-sans);
+  --mat-sys-label-small-font: var(--font-sans);
+  --mat-sys-label-small-line-height: 1rem;
+  --mat-sys-label-small-size: 0.75rem;
+  --mat-sys-label-small-tracking: 0.1em;
+  --mat-sys-label-small-weight: 600;
+  --mat-sys-title-large: 700 1.25rem / 1.5rem var(--font-display);
+  --mat-sys-title-large-font: var(--font-display);
+  --mat-sys-title-large-line-height: 1.5rem;
+  --mat-sys-title-large-size: 1.25rem;
+  --mat-sys-title-large-tracking: -0.02em;
+  --mat-sys-title-large-weight: 700;
+  --mat-sys-title-medium: 600 1rem / 1.5rem var(--font-sans);
+  --mat-sys-title-medium-font: var(--font-sans);
+  --mat-sys-title-medium-line-height: 1.5rem;
+  --mat-sys-title-medium-size: 1rem;
+  --mat-sys-title-medium-tracking: 0;
+  --mat-sys-title-medium-weight: 600;
+  --mat-sys-title-small: 600 0.875rem / 1.25rem var(--font-sans);
+  --mat-sys-title-small-font: var(--font-sans);
+  --mat-sys-title-small-line-height: 1.25rem;
+  --mat-sys-title-small-size: 0.875rem;
+  --mat-sys-title-small-tracking: 0;
+  --mat-sys-title-small-weight: 600;
+  --mat-sys-headline-large: 700 2rem / 2.25rem var(--font-display);
+  --mat-sys-headline-large-font: var(--font-display);
+  --mat-sys-headline-large-line-height: 2.25rem;
+  --mat-sys-headline-large-size: 2rem;
+  --mat-sys-headline-large-tracking: -0.04em;
+  --mat-sys-headline-large-weight: 700;
+  --mat-sys-headline-medium: 700 1.5rem / 1.875rem var(--font-display);
+  --mat-sys-headline-medium-font: var(--font-display);
+  --mat-sys-headline-medium-line-height: 1.875rem;
+  --mat-sys-headline-medium-size: 1.5rem;
+  --mat-sys-headline-medium-tracking: -0.02em;
+  --mat-sys-headline-medium-weight: 700;
+  --mat-sys-headline-small: 500 1.25rem / 1.75rem var(--font-display);
+  --mat-sys-headline-small-font: var(--font-display);
+  --mat-sys-headline-small-line-height: 1.75rem;
+  --mat-sys-headline-small-size: 1.25rem;
+  --mat-sys-headline-small-tracking: -0.02em;
+  --mat-sys-headline-small-weight: 500;
+  --mat-sys-display-large: 700 3.5rem / 3.25rem var(--font-display);
+  --mat-sys-display-large-font: var(--font-display);
+  --mat-sys-display-large-line-height: 3.25rem;
+  --mat-sys-display-large-size: 3.5rem;
+  --mat-sys-display-large-tracking: -0.04em;
+  --mat-sys-display-large-weight: 700;
+  --mat-sys-display-medium: 700 2.5rem / 2.5rem var(--font-display);
+  --mat-sys-display-medium-font: var(--font-display);
+  --mat-sys-display-medium-line-height: 2.5rem;
+  --mat-sys-display-medium-size: 2.5rem;
+  --mat-sys-display-medium-tracking: -0.04em;
+  --mat-sys-display-medium-weight: 700;
+  --mat-sys-display-small: 700 2rem / 2.25rem var(--font-display);
+  --mat-sys-display-small-font: var(--font-display);
+  --mat-sys-display-small-line-height: 2.25rem;
+  --mat-sys-display-small-size: 2rem;
+  --mat-sys-display-small-tracking: -0.04em;
+  --mat-sys-display-small-weight: 700;
+
+  /* Component tokens (README §5): outline fields with a 2 px boundary, ink focus. */
+  --mat-form-field-outlined-outline-width: 2px;
+  --mat-form-field-outlined-focus-outline-width: 2px;
+  --mat-form-field-outlined-outline-color: var(--color-border);
+  --mat-form-field-outlined-hover-outline-color: var(--color-border-strong);
+  --mat-form-field-outlined-focus-outline-color: var(--color-border-strong);
+  --mat-form-field-outlined-container-shape: 0;
+  --mat-form-field-container-height: 48px;
+  --mat-form-field-container-vertical-padding: 12px;
+  --mat-form-field-outlined-input-text-color: var(--color-text);
+  --mat-form-field-enabled-select-arrow-color: var(--color-text);
+  --mat-form-field-focus-select-arrow-color: var(--color-text);
+  --mat-form-field-subscript-text-size: 0.875rem;
+  --mat-select-panel-background-color: var(--color-surface-raised);
+  --mat-select-container-elevation-shadow: var(--shadow-hard-sm);
+  --mat-select-enabled-arrow-color: var(--color-text);
+  --mat-select-focused-arrow-color: var(--color-text);
+  --mat-option-selected-state-label-text-color: var(--color-text);
+  --mat-option-selected-state-layer-color: var(--color-surface-sunken);
+  --mat-option-focus-state-layer-color: var(--color-surface-sunken);
+  --mat-option-hover-state-layer-color: var(--color-surface-sunken);
+  --mat-option-label-text-size: 1rem;
+  --mat-option-label-text-color: var(--color-text);
+  --mat-snack-bar-container-color: var(--color-surface-inverse);
+  --mat-snack-bar-supporting-text-color: var(--color-text-inverse);
+  --mat-snack-bar-button-color: var(--color-text-inverse);
+  --mat-snack-bar-container-shape: 0;
+}
+
+/* Listbox panel: 2 px ink border + hard offset shadow (README §5 « Select »). */
+.mat-mdc-select-panel {
+  border: var(--border-structural) solid var(--color-border-strong);
+  box-shadow: var(--shadow-hard-sm) !important;
+}
+.mat-mdc-option.mdc-list-item--selected .mdc-list-item__primary-text {
+  font-weight: var(--font-weight-semibold);
+}
+.mat-mdc-snack-bar-container .mat-mdc-snackbar-surface {
+  box-shadow: 4px 4px 0 0 var(--color-border) !important;
+  min-height: 56px;
+}
+.mat-mdc-snack-bar-container.kp-snack--error .mat-mdc-snackbar-surface {
+  background: var(--color-error-surface);
+  color: var(--color-text);
+  border: var(--border-structural) solid var(--color-error);
+  box-shadow: 4px 4px 0 0 var(--color-error) !important;
+}
+.mat-mdc-snack-bar-container.kp-snack--error .mat-mdc-snack-bar-label {
+  color: var(--color-text);
+}
