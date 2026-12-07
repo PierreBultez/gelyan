@@ -19,6 +19,8 @@ export interface ConfirmActionOptions {
   confirmLabel: string;
   /** `true` for destructive actions (red button). */
   destructive?: boolean;
+  /** Label of the dismissing button (default « Annuler »). */
+  cancelLabel?: string;
 }
 
 @Component({
@@ -30,7 +32,9 @@ export interface ConfirmActionOptions {
       <p class="text-sm text-slate-700">{{ data.message }}</p>
     </mat-dialog-content>
     <mat-dialog-actions align="end">
-      <button mat-button type="button" (click)="close(false)">Annuler</button>
+      <button mat-button type="button" (click)="close(false)">
+        {{ data.cancelLabel ?? 'Annuler' }}
+      </button>
       <button
         mat-flat-button
         type="button"
