@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fondations — palette provisoire Gelyan Admin</title>
+<!-- Static export of the Gelyan Admin UX redesign mockup (reference only, not production code). -->
+<link rel="stylesheet" href="gelyan-admin-mockups.css">
+<style>body{margin:0}</style>
+</head>
+<body>
+<div class="g" style="padding: 48px 56px 64px; display: flex; flex-direction: column; gap: 40px; min-height: 100%;">
+  <header class="g-stack" style="gap: 8px;">
+    <span class="g-over">Gelyan Admin · fondations provisoires</span>
+    <h1 class="g-h1" style="font-size: 32px; line-height: 40px;">Palette, statuts et composants de base</h1>
+    <p class="g-sub">Le design system Gelyan n'est pas encore défini : ces jetons servent de base temporaire à l'admin. Kopang « Granite » reste réservé à la boutique de démo. Police : Inter 400–600 auto-hébergée, chiffres tabulaires pour les montants.</p>
+  </header>
+
+  <section class="g-stack" aria-labelledby="pal-h">
+    <h2 class="g-h2" id="pal-h">Palette et rôle de chaque couleur</h2>
+    <div class="g-grid-4" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));">
+      <div class="g-swatch">
+        <div class="g-swatch__c" style="background: #0d3b66; color: #fff;">Regal navy · #0d3b66</div>
+        <div class="g-swatch__m"><strong>Marque et actions</strong><span class="g-muted">Barre latérale, bouton principal, statut « Terminée ». Blanc dessus : 11,45:1.</span></div>
+      </div>
+      <div class="g-swatch">
+        <div class="g-swatch__c" style="background: #faf0ca; color: #0d3b66;">Lemon chiffon · #faf0ca</div>
+        <div class="g-swatch__m"><strong>Surfaces chaudes</strong><span class="g-muted">Fond d'app (#fefcf5), élément de menu actif, bandeau « prochaine étape ». Navy dessus : 10,02:1.</span></div>
+      </div>
+      <div class="g-swatch">
+        <div class="g-swatch__c" style="background: #f4d35e; color: #08243e;">Royal gold · #f4d35e</div>
+        <div class="g-swatch__m"><strong>À traiter</strong><span class="g-muted">Compteurs, barre d'enregistrement, statuts en attente. Jamais en texte sur blanc (1,5:1).</span></div>
+      </div>
+      <div class="g-swatch">
+        <div class="g-swatch__c" style="background: #ee964b; color: #391d05;">Sandy brown · #ee964b</div>
+        <div class="g-swatch__m"><strong>Avertissement</strong><span class="g-muted">Suspendu, stock bas, champ hérité modifié. Texte : #ab5810 (5,08:1) ou #723b0b sur #fceadb (7,64:1).</span></div>
+      </div>
+      <div class="g-swatch">
+        <div class="g-swatch__c" style="background: #f95738; color: #3b0b02;">Tomato · #f95738</div>
+        <div class="g-swatch__m"><strong>Erreur et danger</strong><span class="g-muted">Décoratif seulement (3,26:1). Texte et boutons : #b22206 (6,72:1).</span></div>
+      </div>
+    </div>
+    <p class="g-small g-muted">La palette n'a ni gris ni vert. Les neutres sont dérivés du navy (texte #05182a 17,9:1, texte secondaire #5b6878 5,68:1, bordure de champ #7c8796 3,55:1). « Payée » et « Livrée » utilisent le navy clair plutôt qu'un vert : chaque statut porte toujours un libellé, jamais une couleur seule.</p>
+  </section>
+
+  <section class="g-stack" aria-labelledby="st-h">
+    <h2 class="g-h2" id="st-h">Statuts : libellés métier au lieu des codes</h2>
+    <div class="g-card">
+      <div class="g-table-wrap">
+        <table class="g-table">
+          <thead><tr><th scope="col">Axe</th><th scope="col">Code API</th><th scope="col">Libellé affiché</th><th scope="col">Style</th></tr></thead>
+          <tbody>
+            <tr><td>Commande</td><td class="mono">pending</td><td>En attente</td><td><span class="g-badge g-badge--todo">En attente</span></td></tr>
+            <tr><td>Commande</td><td class="mono">confirmed</td><td>Confirmée</td><td><span class="g-badge g-badge--info">Confirmée</span></td></tr>
+            <tr><td>Commande</td><td class="mono">on_hold</td><td>Suspendue</td><td><span class="g-badge g-badge--warn">Suspendue</span></td></tr>
+            <tr><td>Commande</td><td class="mono">completed</td><td>Terminée</td><td><span class="g-badge g-badge--done">Terminée</span></td></tr>
+            <tr><td>Commande</td><td class="mono">canceled</td><td>Annulée</td><td><span class="g-badge g-badge--neutral">Annulée</span></td></tr>
+            <tr><td>Paiement</td><td class="mono">unpaid · pending</td><td>Non payée · Paiement attendu (Virement attendu)</td><td><span class="g-badge g-badge--todo">Virement attendu</span></td></tr>
+            <tr><td>Paiement</td><td class="mono">authorized · paid</td><td>Autorisée · Payée</td><td><span class="g-badge g-badge--info">Payée</span></td></tr>
+            <tr><td>Paiement</td><td class="mono">failed</td><td>Échec du paiement</td><td><span class="g-badge g-badge--danger">Échec du paiement</span></td></tr>
+            <tr><td>Paiement</td><td class="mono">partially_refunded · refunded</td><td>Remboursée en partie · Remboursée</td><td><span class="g-badge g-badge--neutral">Remboursée</span></td></tr>
+            <tr><td>Expédition</td><td class="mono">unfulfilled</td><td>Non expédiée</td><td><span class="g-badge g-badge--neutral">Non expédiée</span></td></tr>
+            <tr><td>Expédition</td><td class="mono">partially_shipped · shipped · delivered</td><td>Expédiée en partie · Expédiée · Livrée</td><td><span class="g-badge g-badge--info">Livrée</span></td></tr>
+            <tr><td>Expédition</td><td class="mono">returned</td><td>Retournée</td><td><span class="g-badge g-badge--warn">Retournée</span></td></tr>
+            <tr><td>Produit</td><td class="mono">active · draft · archived</td><td>En ligne · Brouillon · Archivé</td><td><span class="g-row" style="gap: 6px;"><span class="g-badge g-badge--info">En ligne</span><span class="g-badge g-badge--neutral">Brouillon</span></span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <div class="g-cols">
+    <section class="g-stack" aria-labelledby="btn-h" style="flex: 1 1 420px;">
+      <h2 class="g-h2" id="btn-h">Boutons : une seule action principale par écran</h2>
+      <div class="g-card g-card__bd g-stack">
+        <div class="g-row"><button class="g-btn g-btn--primary" type="button">Principal</button><button class="g-btn g-btn--secondary" type="button">Secondaire</button><button class="g-btn g-btn--ghost" type="button">Discret</button><button class="g-btn g-btn--secondary" type="button" disabled>Désactivé</button></div>
+        <div class="g-row"><button class="g-btn g-btn--danger" type="button">Supprimer</button><button class="g-btn g-btn--danger-ghost" type="button">Annuler la commande…</button><button class="g-btn g-btn--accent" type="button">Enregistrer (barre)</button></div>
+        <p class="g-small g-muted">Les actions destructrices vivent dans un menu « Autres actions » ou un pied de panneau, et demandent une confirmation qui nomme l'objet (« Annuler ORD-000124 ? »). « Actualiser » disparaît : les listes se mettent à jour seules.</p>
+      </div>
+    </section>
+    <section class="g-stack" aria-labelledby="in-h" style="flex: 1 1 420px;">
+      <h2 class="g-h2" id="in-h">Champs</h2>
+      <div class="g-card g-card__bd g-grid-2">
+        <div class="g-field"><label class="g-label" for="f1">Par défaut</label><input class="g-input" id="f1" placeholder="ex. Hoodie"></div>
+        <div class="g-field"><label class="g-label" for="f2">Avec unité</label><div class="g-affix"><input class="g-input num" id="f2" value="89,90"><span class="g-affix__part">EUR</span></div></div>
+        <div class="g-field"><label class="g-label" for="f3">Erreur</label><input class="g-input is-error" id="f3" value="FR00 1234" aria-invalid="true" aria-describedby="f3e"><span class="g-err" id="f3e">IBAN invalide : clé de contrôle incorrecte.</span></div>
+        <div class="g-field"><label class="g-label" for="f4">Verrouillé</label><input class="g-input mono" id="f4" value="KPG-HOODIE-001" readonly><span class="g-help">Le SKU ne change plus après une vente.</span></div>
+        <label class="g-switch"><input type="checkbox" checked> <span>Interrupteur (effet immédiat ou enregistré)</span></label>
+        <label class="g-check"><input type="checkbox" checked> <span>Case à cocher (choix dans un formulaire)</span></label>
+      </div>
+    </section>
+  </div>
+
+  <section class="g-stack" aria-labelledby="type-h">
+    <h2 class="g-h2" id="type-h">Typographie et densité</h2>
+    <div class="g-card g-card__bd g-stack" style="gap: 12px;">
+      <div class="g-row" style="gap: 24px; align-items: baseline;"><span class="g-small g-muted" style="width: 140px;">Titre de page 24/32</span><span class="g-h1">Commandes</span></div>
+      <div class="g-row" style="gap: 24px; align-items: baseline;"><span class="g-small g-muted" style="width: 140px;">Titre de carte 16/24</span><span class="g-h2">Articles</span></div>
+      <div class="g-row" style="gap: 24px; align-items: baseline;"><span class="g-small g-muted" style="width: 140px;">Texte 14/20</span><span>Passée aujourd'hui à 09:12 · Boutique France</span></div>
+      <div class="g-row" style="gap: 24px; align-items: baseline;"><span class="g-small g-muted" style="width: 140px;">Petit 12/16</span><span class="g-small g-muted">Mise à jour automatique · il y a 12 s</span></div>
+      <div class="g-row" style="gap: 24px; align-items: baseline;"><span class="g-small g-muted" style="width: 140px;">Montant (tabulaire)</span><span class="g-kpi__v num">1 248,40 €</span></div>
+      <p class="g-small g-muted">Espacement sur une base de 4 px. Rayons : 8 px pour les champs et boutons, 12 px pour les cartes. Cibles cliquables de 36 px minimum dans les tableaux, 44 px sur mobile. Focus : contour 2 px #1764ad (or #f4d35e sur la barre latérale).</p>
+    </div>
+  </section>
+</div>
+</body>
+</html>

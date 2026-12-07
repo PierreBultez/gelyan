@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Catégories — Gelyan Admin</title>
+<!-- Static export of the Gelyan Admin UX redesign mockup (reference only, not production code). -->
+<link rel="stylesheet" href="gelyan-admin-mockups.css">
+<style>body{margin:0}</style>
+</head>
+<body>
+<div class="g g-app">
+  <div class="g-side-wrap">
+    <div class="g g-side">
+  <a class="g-brand" href="dashboard.html">
+    <span class="g-brand__mark" aria-hidden="true">g</span>
+    <span class="g-brand__name">gelyan</span>
+    <span class="g-brand__tag">Admin</span>
+  </a>
+
+  <button class="g-store" type="button" aria-label="Boutique active : Kopang, Boutique France. Changer de boutique">
+    <span class="g-store__logo" aria-hidden="true">kp</span>
+    <span style="flex: 1; min-width: 0;">
+      <span class="g-store__name">Kopang</span>
+      <span class="g-store__meta">Boutique France · fr-FR · EUR</span>
+    </span>
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 15 5 5 5-5"></path><path d="m7 9 5-5 5 5"></path></svg>
+  </button>
+
+  <button class="g-search" type="button">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
+    <span>Rechercher…</span>
+    <span class="g-kbd">Ctrl K</span>
+  </button>
+
+  <nav class="g-nav" aria-label="Navigation principale">
+    <div class="g-nav__group">
+      <a class="g-nav__item" href="dashboard.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1"></rect><rect x="14" y="3" width="7" height="5" rx="1"></rect><rect x="14" y="12" width="7" height="9" rx="1"></rect><rect x="3" y="16" width="7" height="5" rx="1"></rect></svg>
+        Tableau de bord
+      </a>
+    </div>
+
+    <div class="g-nav__group">
+      <span class="g-nav__label">Ventes</span>
+      <a class="g-nav__item" href="orders.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"></path><path d="M3 6h18"></path><path d="M16 10a4 4 0 0 1-8 0"></path></svg>
+        Commandes
+        <span class="g-nav__count" aria-label="4 à traiter">4</span>
+      </a>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"></path><path d="M8 8h8M8 12h8M8 16h5"></path></svg>
+        Factures &amp; avoirs
+        <span class="g-nav__soon">P1</span>
+      </a>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"></path><path d="M15 18H9"></path><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.62l-3.48-4.35A1 1 0 0 0 17.52 8H14"></path><circle cx="17" cy="18" r="2"></circle><circle cx="7" cy="18" r="2"></circle></svg>
+        Expéditions
+        <span class="g-nav__soon">P1</span>
+      </a>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"></path><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"></path></svg>
+        Rétractations
+        <span class="g-nav__soon">P1</span>
+      </a>
+    </div>
+
+    <div class="g-nav__group">
+      <span class="g-nav__label">Catalogue</span>
+      <a class="g-nav__item" href="products.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7.5 4.27 9 5.15"></path><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path><path d="m3.3 7 8.7 5 8.7-5"></path><path d="M12 22V12"></path></svg>
+        Produits
+      </a>
+      <a class="g-nav__item is-active" aria-current="page" href="categories.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2.5a1 1 0 0 1-.8-.4l-.9-1.2A1 1 0 0 0 15 3h-2a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"></path><path d="M20 21a1 1 0 0 0 1-1v-3a1 1 0 0 0-1-1h-2.9a1 1 0 0 1-.88-.55l-.42-.85a1 1 0 0 0-.92-.6H13a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"></path><path d="M3 5a2 2 0 0 0 2 2h3"></path><path d="M3 3v13a2 2 0 0 0 2 2h3"></path></svg>
+        Catégories
+      </a>
+      <a class="g-nav__item" href="attributes.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"></path></svg>
+        Attributs
+      </a>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><path d="m17 8-5-5-5 5"></path><path d="M12 3v12"></path></svg>
+        Import CSV
+        <span class="g-nav__soon">P1</span>
+      </a>
+    </div>
+
+    <div class="g-nav__group">
+      <span class="g-nav__label">Clients &amp; contenu</span>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+        Clients
+        <span class="g-nav__soon">P1</span>
+      </a>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M10 13H8M16 17H8M16 13h-2"></path></svg>
+        Pages légales
+        <span class="g-nav__soon">P1</span>
+      </a>
+    </div>
+
+    <div class="g-nav__group">
+      <span class="g-nav__label">Configuration</span>
+      <a class="g-nav__item" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9 5 4h14l2 5"></path><path d="M3 9h18v2a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0Z"></path><path d="M5 13v7h14v-7"></path></svg>
+        Boutiques &amp; canaux
+      </a>
+      <a class="g-nav__item" href="settings-payments.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"></rect><path d="M2 10h20"></path></svg>
+        Paiements
+      </a>
+      <a class="g-nav__item" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"></path><path d="M15 18H9"></path><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.62l-3.48-4.35A1 1 0 0 0 17.52 8H14"></path><circle cx="17" cy="18" r="2"></circle><circle cx="7" cy="18" r="2"></circle></svg>
+        Livraison
+      </a>
+      <a class="g-nav__item" href="tax.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 5 5 19"></path><circle cx="6.5" cy="6.5" r="2.5"></circle><circle cx="17.5" cy="17.5" r="2.5"></circle></svg>
+        Fiscalité (TVA)
+      </a>
+      <a class="g-nav__item" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
+        Recherche
+      </a>
+      <a class="g-nav__item" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1"></rect><rect x="13" y="13" width="8" height="8" rx="1"></rect><path d="M13 7h4a2 2 0 0 1 2 2v2M11 17H7a2 2 0 0 1-2-2v-2"></path></svg>
+        Extensions
+      </a>
+      <a class="g-nav__item" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"></path></svg>
+        Équipe &amp; sécurité
+      </a>
+    </div>
+  </nav>
+
+  <div class="g-me">
+    <span class="g-avatar" aria-hidden="true">AG</span>
+    <span style="flex: 1; min-width: 0;">
+      <span class="g-me__name">Admin Gelyan</span>
+      <span class="g-me__role">Propriétaire</span>
+    </span>
+    <button class="g-iconbtn" type="button" aria-label="Se déconnecter">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><path d="m16 17 5-5-5-5"></path><path d="M21 12H9"></path></svg>
+    </button>
+  </div>
+</div>
+  </div>
+
+  <main class="g-main">
+    <div class="g-topbar">
+      <nav class="g-crumbs" aria-label="Fil d'Ariane"><a href="#">Catalogue</a><span aria-hidden="true">/</span><span>Catégories</span></nav>
+    </div>
+
+    <div class="g-ph">
+      <div>
+        <h1 class="g-h1">Catégories</h1>
+        <p class="g-sub">Glissez une catégorie pour la déplacer. Les anciennes adresses redirigent automatiquement vers les nouvelles, sous-catégories comprises.</p>
+      </div>
+      <div class="g-actions">
+        <button class="g-btn g-btn--primary" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"></path></svg>
+          Nouvelle catégorie
+        </button>
+      </div>
+    </div>
+
+    <div class="g-cols">
+      <section class="g-card" aria-labelledby="tree-h" style="flex: 1 1 360px; min-width: 0;">
+        <div class="g-card__hd">
+          <h2 class="g-h2" id="tree-h">Arborescence</h2>
+          <span class="g-small g-muted">Boutique France</span>
+        </div>
+        <div class="g-card__bd" style="padding: 12px;">
+          <ul class="g-tree" role="tree" aria-label="Catégories">
+            <li role="treeitem" aria-expanded="true" aria-selected="false">
+              <div class="g-tree__row">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+                <span class="g-tree__name">Catalogue</span>
+                <span class="g-badge g-badge--neutral g-badge--plain">Racine</span>
+              </div>
+              <ul role="group" style="padding-left: 20px;">
+                <li role="treeitem" aria-expanded="true" aria-selected="false">
+                  <div class="g-tree__row">
+                    <span class="g-tree__grip" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.5"></circle><circle cx="15" cy="6" r="1.5"></circle><circle cx="9" cy="12" r="1.5"></circle><circle cx="15" cy="12" r="1.5"></circle><circle cx="9" cy="18" r="1.5"></circle><circle cx="15" cy="18" r="1.5"></circle></svg></span>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+                    <span class="g-tree__name">Vêtements</span>
+                    <span class="g-tree__count num">2 produits</span>
+                  </div>
+                  <ul role="group" style="padding-left: 40px;">
+                    <li role="treeitem" aria-selected="true">
+                      <div class="g-tree__row is-active">
+                        <span class="g-tree__grip" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.5"></circle><circle cx="15" cy="6" r="1.5"></circle><circle cx="9" cy="12" r="1.5"></circle><circle cx="15" cy="12" r="1.5"></circle><circle cx="9" cy="18" r="1.5"></circle><circle cx="15" cy="18" r="1.5"></circle></svg></span>
+                        <span class="g-tree__name" style="font-weight: 600;">Hauts &amp; Hoodies</span>
+                        <span class="g-tree__count num">1 produit</span>
+                      </div>
+                    </li>
+                    <li role="treeitem" aria-selected="false">
+                      <div class="g-tree__row" style="box-shadow: inset 0 0 0 2px var(--navy-600); background: #eef5fc;">
+                        <span class="g-tree__grip" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.5"></circle><circle cx="15" cy="6" r="1.5"></circle><circle cx="9" cy="12" r="1.5"></circle><circle cx="15" cy="12" r="1.5"></circle><circle cx="9" cy="18" r="1.5"></circle><circle cx="15" cy="18" r="1.5"></circle></svg></span>
+                        <span class="g-tree__name">Chaussures</span>
+                        <span class="g-small" style="color: var(--navy-400); font-weight: 600;">Déposer ici</span>
+                      </div>
+                    </li>
+                  </ul>
+                </li>
+                <li role="treeitem" aria-selected="false">
+                  <div class="g-tree__row">
+                    <span class="g-tree__grip" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.5"></circle><circle cx="15" cy="6" r="1.5"></circle><circle cx="9" cy="12" r="1.5"></circle><circle cx="15" cy="12" r="1.5"></circle><circle cx="9" cy="18" r="1.5"></circle><circle cx="15" cy="18" r="1.5"></circle></svg></span>
+                    <span class="g-tree__name">Éditions &amp; Livres</span>
+                    <span class="g-tree__count num">1 produit</span>
+                  </div>
+                </li>
+                <li role="treeitem" aria-selected="false">
+                  <div class="g-tree__row">
+                    <span class="g-tree__grip" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.5"></circle><circle cx="15" cy="6" r="1.5"></circle><circle cx="9" cy="12" r="1.5"></circle><circle cx="15" cy="12" r="1.5"></circle><circle cx="9" cy="18" r="1.5"></circle><circle cx="15" cy="18" r="1.5"></circle></svg></span>
+                    <span class="g-tree__name">Entretien textile</span>
+                    <span class="g-tag">Hors menu</span>
+                    <span class="g-tree__count num">1 produit</span>
+                  </div>
+                </li>
+              </ul>
+            </li>
+          </ul>
+          <p class="g-small g-muted" style="padding: 12px 8px 0;">Au clavier : sélectionnez une catégorie, puis Alt + ↑ / ↓ pour la déplacer et Alt + → pour l'imbriquer.</p>
+        </div>
+      </section>
+
+      <section class="g-card" aria-labelledby="edit-h" style="flex: 999 1 520px; min-width: 0;">
+        <div class="g-card__hd">
+          <div>
+            <h2 class="g-h2" id="edit-h">Hauts &amp; Hoodies</h2>
+            <span class="g-small g-muted">Vêtements › Hauts &amp; Hoodies</span>
+          </div>
+          <a class="g-small" href="#">Voir sur la boutique</a>
+        </div>
+        <div class="g-card__bd g-stack">
+          <div class="g-grid-2">
+            <div class="g-field">
+              <label class="g-label" for="c-name">Nom <span class="g-req" aria-hidden="true">*</span></label>
+              <input class="g-input" id="c-name" value="Hauts &amp; Hoodies">
+            </div>
+            <div class="g-field">
+              <label class="g-label" for="c-parent">Catégorie parente</label>
+              <select class="g-select" id="c-parent"><option>Vêtements</option><option>Catalogue (racine)</option><option>Éditions &amp; Livres</option><option>Entretien textile</option></select>
+            </div>
+          </div>
+          <div class="g-field">
+            <label class="g-label" for="c-slug">Adresse de la page</label>
+            <div class="g-affix"><span class="g-affix__part">kopang.example/c/vetements/</span><input class="g-input" id="c-slug" value="hauts-hoodies"></div>
+            <span class="g-help">Si vous la modifiez, l'ancienne adresse et celles des sous-catégories redirigeront vers la nouvelle.</span>
+          </div>
+          <div class="g-field">
+            <label class="g-label" for="c-desc">Description</label>
+            <textarea class="g-textarea" id="c-desc" placeholder="Texte d'introduction affiché en haut de la page catégorie"></textarea>
+          </div>
+          <div class="g-field">
+            <label class="g-label" for="c-meta">Titre pour les moteurs de recherche</label>
+            <input class="g-input" id="c-meta" placeholder="Hauts &amp; Hoodies — Kopang">
+          </div>
+          <div class="g-row" style="gap: 24px;">
+            <label class="g-switch"><input type="checkbox" checked> <span>Catégorie active</span></label>
+            <label class="g-switch"><input type="checkbox" checked> <span>Afficher dans le menu de la boutique</span></label>
+          </div>
+          <hr class="g-divider">
+          <div class="g-stack" style="gap: 8px;">
+            <div class="g-row" style="justify-content: space-between;">
+              <h3 class="g-h3">Produits de cette catégorie (1)</h3>
+              <a class="g-small" href="products.html">Gérer dans Produits</a>
+            </div>
+            <div class="g-row" style="gap: 12px; flex-wrap: nowrap;">
+              <span class="g-thumb" style="background: #0e0e0e;" aria-hidden="true"></span>
+              <a href="product-edit.html">Hoodie Essentiel Kopang — Noir</a>
+              <span class="g-badge g-badge--info" style="margin-left: auto;">En ligne</span>
+            </div>
+          </div>
+        </div>
+        <div class="g-card__ft">
+          <button class="g-btn g-btn--danger-ghost" type="button" disabled title="Retirez d'abord les produits de cette catégorie">Supprimer la catégorie</button>
+          <div class="g-row" style="gap: 8px;">
+            <button class="g-btn g-btn--ghost" type="button">Annuler</button>
+            <button class="g-btn g-btn--primary" type="button">Enregistrer</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div class="g-alert g-alert--info">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4M12 8h.01"></path></svg>
+      <div class="g-alert__body"><span>La catégorie racine de chaque boutique se règle désormais dans <a href="#">Configuration › Boutiques &amp; canaux</a>.</span></div>
+    </div>
+  </main>
+</div>
+</body>
+</html>

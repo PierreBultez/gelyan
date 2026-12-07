@@ -75,7 +75,7 @@ gelyan/
 │   ├── sdk-angular/                       # Orval 8 Angular v22 SDK (httpResource + HttpClient, TS ~6.0)
 │   └── admin-sdk/                         # Publishable @gelyan/admin-sdk Angular library (DI slot tokens)
 └── apps/
-    ├── admin/                             # Official Back-Office — Angular v22 + Material/CDK v22 + Tailwind
+    ├── admin/                             # Official Back-Office — Angular v22 + Material/CDK v22 + Tailwind (provisional Gelyan Admin theme)
     └── storefront-angular/                # Official v1.0 Storefront — Angular v22 SSR + Material/CDK v22 + Tailwind (Kopang « Granite » theme)
 e2e/                                       # Playwright + @axe-core/playwright suite (disposable gelyan_e2e DB, local Stripe mock)
 ```
@@ -209,4 +209,5 @@ Gelyan models order lifecycle with **three orthogonal axes** instead of conflati
 | **SQL schema, concurrency & accounting locks** | `sqlx` compile-time macros + `sqlx.toml` + `.sqlx/` + real PostgreSQL 18 `#[sqlx::test]` (overselling, ascending-lock concurrency, cancel+expiry, Jan 1 rollover, deferred invoice totals, post-restore XID lock, full PII anonymization) |
 | **Frontend contract, SSR & accessibility** | Orval 8 sync (`sdk-core` + `sdk-angular`) + TypeScript `~6.0` strict build + Vitest + SSR TransferState smoke test + Playwright E2E + axe WCAG 2.1 AA (`npm run test:e2e`, 375 & 1280 px, system Chrome, Stripe HTTP mock via `STRIPE_API_BASE_URL`) |
 | **Storefront theme & assets** | Kopang « Granite » tokens (`docs/design/kopang/kopang-theme.css`) feed both Tailwind v4 and the Angular Material v22 theme (pure CSS `--mat-sys-*` mapping, no Sass); self-hosted OFL-1.1 woff2 fonts recorded in `docs/third-party-assets.md`; money rendered only from server `*_display` strings |
+| **Admin theme & information architecture** | Provisional Gelyan Admin tokens (`docs/design/gelyan-admin/gelyan-admin-theme.css`) feed Tailwind v4 and the Material v22 `--mat-sys-*` mapping; grouped sidebar navigation, server-computed order `next_action`, French module-config labels via the schema `i18n` map; axe WCAG 2.1 AA on every Admin page (Sprint 5, `docs/design/gelyan-admin/README.md`) |
 | **Factur-X & Operations** | CI Factur-X PDF/A-3 + XMP validation (P1.2); tested PostgreSQL 18 `pg_dump`/`pg_restore` (DST-safe in `Europe/Paris`) & PITR runbook (P1.6) |

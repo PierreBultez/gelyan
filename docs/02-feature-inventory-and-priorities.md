@@ -106,7 +106,7 @@
 
 | Feature | Reference | Priority | Gelyan Design Notes |
 | :--- | :--- | :---: | :--- |
-| Back-Office Admin (`apps/admin` + `@gelyan/admin-sdk` — Angular v22 + Material/CDK v22) | `Magento_Backend` `[OSS]` | **P0** | Declarative module config (zero rebuild) + compiled `@gelyan/admin-sdk` slots. |
+| Back-Office Admin (`apps/admin` + `@gelyan/admin-sdk` — Angular v22 + Material/CDK v22) | `Magento_Backend` `[OSS]` | **P0** | Declarative module config (zero rebuild) + compiled `@gelyan/admin-sdk` slots. Sprint 5 UX redesign: « À traiter » dashboard, navigation grouped by frequency of use, settings split by topic, provisional Gelyan Admin theme (`docs/design/gelyan-admin/README.md`). |
 | **Official Storefront #1 & Default Theme** (`apps/storefront-angular` — Angular v22 SSR + Sprint 3 Design System + P1.5 Demo Store `gelyan-cli demo install`) | `Magento_Theme` `[OSS]` | **P0** *(core & Design System)* / **P1** *(Demo Store Sprint P1.5 & WCAG AA)* | Original **Kopang** brand/theme — fictional Nordic, Viking-inspired apparel brand (Sprint 3), CC0 demo assets, empty-DB guard, demo mode (`noindex`, Stripe test keys, zero external email), 5.5% VAT book, >30d promo, OOS variant. |
 | Customer Accounts, Guest Order Tracking, **Two-Tier GDPR (Immediate Erasure + Data Export + Post-Retention Legal Archive Anonymization)** & Contact Form | `Magento_Customer`, `Magento_Contact` `[OSS]` `[FR/EU]` | **P1** | Immediate erasure of account/addresses/carts + JSON export; coupled anonymization of all order/invoice PII after `retention_until` + controlled comment redaction. |
 | **Basic CSV Import (Products, Prices & Stock)** | `Magento_CatalogImportExport` `[OSS]` | **P1** | Essential v1.0 merchant onboarding tool. |
