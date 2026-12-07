@@ -12,6 +12,12 @@ import type { Money } from './money';
 export interface AdminPaymentRefundDto {
   amount: Money;
   amount_display: string;
+  /**
+     * Whether `POST /payment-refunds/{id}/mark-succeeded` is allowed: bank-transfer refunds that
+     * are not yet settled, and PSP refunds the worker marked `failed`. A PSP refund still
+     * `pending` is being executed by the worker and returns `409 refund_in_progress_at_provider`.
+     */
+  can_mark_succeeded: boolean;
   created_at: string;
   /** @nullable */
   credit_memo_id?: string | null;

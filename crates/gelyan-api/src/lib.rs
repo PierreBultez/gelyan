@@ -296,6 +296,11 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
             "/payment-refunds/{id}/mark-succeeded",
             post(admin::post_mark_payment_refund_succeeded),
         )
+        .route("/payment-alerts", get(admin::list_payment_alerts_handler))
+        .route(
+            "/payment-alerts/{id}/acknowledge",
+            post(admin::post_acknowledge_payment_alert),
+        )
         // Sprint 4 — EN 16931 Tax Rules, EU OSS Tracker & Art. 293 B
         .route(
             "/tax-rules",

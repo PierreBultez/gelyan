@@ -18,9 +18,18 @@ import {
   listAdminOrdersResource,
 } from '@gelyan/sdk-angular';
 
+import { PaymentAlertsPanelComponent } from '../core/payment-alerts-panel.component';
+
 @Component({
   selector: 'gelyan-admin-orders-list',
-  imports: [MatCardModule, MatTableModule, MatChipsModule, MatButtonModule, RouterLink],
+  imports: [
+    MatCardModule,
+    MatTableModule,
+    MatChipsModule,
+    MatButtonModule,
+    RouterLink,
+    PaymentAlertsPanelComponent,
+  ],
   template: `
     <section aria-labelledby="orders-heading" class="space-y-6">
       <div class="flex flex-wrap items-center justify-between gap-4">
@@ -34,6 +43,8 @@ import {
           Actualiser
         </button>
       </div>
+
+      <gelyan-admin-payment-alerts-panel />
 
       <mat-card appearance="outlined">
         <mat-card-content class="pt-4">

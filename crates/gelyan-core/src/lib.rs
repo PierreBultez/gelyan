@@ -18,6 +18,7 @@ pub mod demo;
 pub mod hooks;
 pub mod media;
 pub mod orders;
+pub mod payment_alerts;
 pub mod payments;
 pub mod pricing;
 pub mod products;
@@ -100,7 +101,13 @@ pub use orders::{
     confirm_bank_transfer, count_admin_order_views, escape_ilike_pattern, expire_unpaid_order,
     format_csv_row, format_sequence_number, get_admin_order_detail, hold_order, list_admin_orders,
     place_order, place_order_with_hooks, place_order_with_phase2_clock, place_order_with_services,
-    record_late_bank_transfer_refund, sanitize_csv_cell, transition_order_axes, unhold_order,
+    record_late_bank_transfer_refund, refund_can_be_settled_manually, sanitize_csv_cell,
+    transition_order_axes, unhold_order,
+};
+pub use payment_alerts::{
+    AdminPaymentAlertView, PAYMENT_ALERTS_MAX_LIMIT, PaymentAlertListFilter, PaymentAlertPage,
+    PaymentAlertReason, PaymentAlertStatusFilter, PaymentAnomalyAlertHandler,
+    acknowledge_payment_alert, list_payment_alerts, record_payment_alert,
 };
 pub use payments::{
     CreatePaymentAttemptInput, IN_FLIGHT_ATTEMPT_STALE_AFTER_SECS,

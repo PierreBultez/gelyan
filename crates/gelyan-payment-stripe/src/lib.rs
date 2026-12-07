@@ -1580,7 +1580,8 @@ async fn handle_stripe_webhook(
 }
 
 // ============================================================================
-// Asynchronous Worker Handlers (`stripe.execute_refund`, `stripe.expire_session`, `admin.alert_payment_anomaly`)
+// Asynchronous Worker Handlers (`stripe.execute_refund`, `stripe.expire_session`; `admin.alert_payment_anomaly` is
+// persisted by `gelyan_core::PaymentAnomalyAlertHandler`)
 // ============================================================================
 
 /// Worker handler executing `stripe.execute_refund` jobs enqueued by the Anomaly Refund Guard (`§6.6`).
@@ -1795,21 +1796,6 @@ impl AsyncJobHandler for StripeExpireSessionHandler {
                 let _ = process_stripe_webhook_event(&self.pool, &synthetic).await?;
             }
         }
-        Ok(())
-    }
-}
-
-/// Worker handler logging high-severity structured Admin alerts for `admin.alert_payment_anomaly` (`§6.6`).
-pub struct AdminPaymentAnomalyAlertHandler;
-
-#[async_trait]
-impl AsyncJobHandler for AdminPaymentAnomalyAlertHandler {
-    async fn handle(&self, job: &ClaimedAsyncJob) -> Result<(), GelyanError> {
-        tracing::error!(
-            job_id = %job.id,
-            payload = %job.payload,
-            "ADMIN PAYMENT ANOMALY ALERT: late webhook, overpayment, or currency mismatch detected; inspect payment_refunds in Admin"
-        );
         Ok(())
     }
 }

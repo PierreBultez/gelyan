@@ -15,7 +15,7 @@ pub use config::{
 pub use error::{GelyanError, ProblemDetails};
 pub use money::{
     CurrencyCode, CurrencyCodeError, DEFAULT_DISPLAY_LOCALE, Money, NARROW_NO_BREAK_SPACE,
-    floor_minor_units, format_discount_percent_display_for_locale, format_rate,
+    fits_minor_units, floor_minor_units, format_discount_percent_display_for_locale, format_rate,
     format_rate_display_for_locale, round_currency,
 };
 pub use order::{

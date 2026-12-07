@@ -16,6 +16,13 @@ import { AppComponent } from '../app.component';
 import { OrderDetailPageComponent } from '../pages/order-detail-page.component';
 import { OrdersListPageComponent } from '../pages/orders-list-page.component';
 import { AdminAuthService } from './admin-auth.service';
+import { PaymentAlertsPanelComponent } from './payment-alerts-panel.component';
+
+/** The payment alerts panel has its own spec; pages render it as an inert stub here. */
+@Component({ selector: 'gelyan-admin-payment-alerts-panel', template: '' })
+class PaymentAlertsPanelStubComponent {
+  readonly orderId = input<string | undefined>(undefined);
+}
 
 @Component({
   selector: 'gelyan-test-ext-page',
@@ -78,7 +85,16 @@ describe('@gelyan/admin-sdk Standalone DI extension tokens', () => {
           ],
         }),
       ],
-    }).compileComponents();
+    })
+      .overrideComponent(OrdersListPageComponent, {
+        remove: { imports: [PaymentAlertsPanelComponent] },
+        add: { imports: [PaymentAlertsPanelStubComponent] },
+      })
+      .overrideComponent(OrderDetailPageComponent, {
+        remove: { imports: [PaymentAlertsPanelComponent] },
+        add: { imports: [PaymentAlertsPanelStubComponent] },
+      })
+      .compileComponents();
 
     httpMock = TestBed.inject(HttpTestingController);
   });

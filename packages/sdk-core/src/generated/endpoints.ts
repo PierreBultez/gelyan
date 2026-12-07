@@ -25,6 +25,8 @@ import type {
   AdminOrderListResponseDto,
   AdminOrderViewCountsDto,
   AdminOssStatusResponseDto,
+  AdminPaymentAlertDto,
+  AdminPaymentAlertListDto,
   AdminProductDetailDto,
   AdminProductListResponseDto,
   AdminProductMediaListResponseDto,
@@ -58,6 +60,7 @@ import type {
   HealthResponse,
   HoldOrderRequestDto,
   ListAdminOrdersParams,
+  ListAdminPaymentAlertsParams,
   ListAdminProductsParams,
   ListAdminTaxClassesParams,
   ListAdminTaxRulesParams,
@@ -2471,6 +2474,129 @@ export const unholdAdminOrder = async (id: string,
 
 
 
+export type listAdminPaymentAlertsResponse200 = {
+  data: AdminPaymentAlertListDto
+  status: 200
+}
+
+export type listAdminPaymentAlertsResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type listAdminPaymentAlertsResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type listAdminPaymentAlertsResponseSuccess = (listAdminPaymentAlertsResponse200) & {
+  headers: Headers;
+};
+export type listAdminPaymentAlertsResponseError = (listAdminPaymentAlertsResponse400 | listAdminPaymentAlertsResponse401) & {
+  headers: Headers;
+};
+
+export type listAdminPaymentAlertsResponse = (listAdminPaymentAlertsResponseSuccess | listAdminPaymentAlertsResponseError)
+
+export const getListAdminPaymentAlertsUrl = (params?: ListAdminPaymentAlertsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/admin/v1/payment-alerts?${stringifiedParams}` : `/api/admin/v1/payment-alerts`
+}
+
+/**
+ * @summary List payment anomaly alerts (late webhooks, overpayments, currency mismatches, untracked or
+permanently failed refunds), newest first, with the install-wide count of open alerts.
+ */
+export const listAdminPaymentAlerts = async (params?: ListAdminPaymentAlertsParams, options?: RequestInit): Promise<listAdminPaymentAlertsResponse> => {
+
+  const res = await fetch(getListAdminPaymentAlertsUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: listAdminPaymentAlertsResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as listAdminPaymentAlertsResponse
+}
+
+
+
+export type acknowledgeAdminPaymentAlertResponse200 = {
+  data: AdminPaymentAlertDto
+  status: 200
+}
+
+export type acknowledgeAdminPaymentAlertResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type acknowledgeAdminPaymentAlertResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type acknowledgeAdminPaymentAlertResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type acknowledgeAdminPaymentAlertResponseSuccess = (acknowledgeAdminPaymentAlertResponse200) & {
+  headers: Headers;
+};
+export type acknowledgeAdminPaymentAlertResponseError = (acknowledgeAdminPaymentAlertResponse401 | acknowledgeAdminPaymentAlertResponse403 | acknowledgeAdminPaymentAlertResponse404) & {
+  headers: Headers;
+};
+
+export type acknowledgeAdminPaymentAlertResponse = (acknowledgeAdminPaymentAlertResponseSuccess | acknowledgeAdminPaymentAlertResponseError)
+
+export const getAcknowledgeAdminPaymentAlertUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/payment-alerts/${id}/acknowledge`
+}
+
+/**
+ * @summary Acknowledge a payment anomaly alert (idempotent: a second call returns the first acknowledgement).
+ */
+export const acknowledgeAdminPaymentAlert = async (id: string, options?: RequestInit): Promise<acknowledgeAdminPaymentAlertResponse> => {
+
+  const res = await fetch(getAcknowledgeAdminPaymentAlertUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: acknowledgeAdminPaymentAlertResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as acknowledgeAdminPaymentAlertResponse
+}
+
+
+
 export type markAdminPaymentRefundSucceededResponse200 = {
   data: AdminOrderDetailDto
   status: 200
@@ -2491,10 +2617,15 @@ export type markAdminPaymentRefundSucceededResponse404 = {
   status: 404
 }
 
+export type markAdminPaymentRefundSucceededResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
 export type markAdminPaymentRefundSucceededResponseSuccess = (markAdminPaymentRefundSucceededResponse200) & {
   headers: Headers;
 };
-export type markAdminPaymentRefundSucceededResponseError = (markAdminPaymentRefundSucceededResponse401 | markAdminPaymentRefundSucceededResponse403 | markAdminPaymentRefundSucceededResponse404) & {
+export type markAdminPaymentRefundSucceededResponseError = (markAdminPaymentRefundSucceededResponse401 | markAdminPaymentRefundSucceededResponse403 | markAdminPaymentRefundSucceededResponse404 | markAdminPaymentRefundSucceededResponse409) & {
   headers: Headers;
 };
 

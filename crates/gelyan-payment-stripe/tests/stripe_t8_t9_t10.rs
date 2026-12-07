@@ -14,17 +14,16 @@ use gelyan_api::{
 use gelyan_core::{
     AsyncWorker, ConfigService, CreatePaymentAttemptInput, ExpireOrderOutcome,
     IN_FLIGHT_ATTEMPT_STALE_AFTER_SECS, JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY,
-    JOB_TYPE_STRIPE_EXECUTE_REFUND, JOB_TYPE_STRIPE_EXPIRE_SESSION, MasterKey, PlaceOrderInput,
-    WebhookProcessOutcome, WorkerConfig, WorkerStepOutcome, add_cart_item, cancel_order,
-    create_order_payment_attempt, create_order_payment_attempt_with_clock, expire_unpaid_order,
-    install_demo_data, place_order, place_order_with_phase2_clock,
-    process_stripe_webhook_event_in_tx,
+    JOB_TYPE_STRIPE_EXECUTE_REFUND, JOB_TYPE_STRIPE_EXPIRE_SESSION, MasterKey,
+    PaymentAnomalyAlertHandler, PlaceOrderInput, WebhookProcessOutcome, WorkerConfig,
+    WorkerStepOutcome, add_cart_item, cancel_order, create_order_payment_attempt,
+    create_order_payment_attempt_with_clock, expire_unpaid_order, install_demo_data, place_order,
+    place_order_with_phase2_clock, process_stripe_webhook_event_in_tx,
 };
 use gelyan_ext::{GelyanBuilder, GelyanModule};
 use gelyan_payment_stripe::{
-    AdminPaymentAnomalyAlertHandler, StripeConfig, StripeExecuteRefundHandler,
-    StripeExpireSessionHandler, StripePaymentProvider, StripeWebhookExtension,
-    parse_stripe_webhook_event, sign_stripe_webhook_payload,
+    StripeConfig, StripeExecuteRefundHandler, StripeExpireSessionHandler, StripePaymentProvider,
+    StripeWebhookExtension, parse_stripe_webhook_event, sign_stripe_webhook_payload,
 };
 use gelyan_types::{Address, GelyanError, ProblemDetails};
 use rust_decimal::Decimal;
@@ -981,14 +980,25 @@ async fn t9c_stale_in_flight_attempt_recovery_replays_same_idempotency_key(migra
         .expect("place order");
 
     // Simulate crash right after Stripe created `cs_test_1` and BEFORE TX 3 persisted it:
-    // row stays `'pending'` with `provider_transaction_id IS NULL`.
+    // row stays `'pending'` with `provider_transaction_id IS NULL`. A recorded PSP id is frozen by
+    // `trg_order_payments_immutability` (Lot D, M9), so the owner briefly lifts the guard.
+    let mut fixture = migrator_pool.begin().await.expect("begin fixture");
+    sqlx::query("ALTER TABLE order_payments DISABLE TRIGGER trg_order_payments_immutability")
+        .execute(&mut *fixture)
+        .await
+        .expect("disable guard");
     sqlx::query(
         "UPDATE order_payments SET provider_transaction_id = NULL, updated_at = now() WHERE order_id = $1 AND attempt_number = 1",
     )
     .bind(placed.order_id)
-    .execute(&pool)
+    .execute(&mut *fixture)
     .await
     .expect("simulate pre-TX3 crash");
+    sqlx::query("ALTER TABLE order_payments ENABLE TRIGGER trg_order_payments_immutability")
+        .execute(&mut *fixture)
+        .await
+        .expect("enable guard");
+    fixture.commit().await.expect("commit fixture");
 
     let retry_in = CreatePaymentAttemptInput {
         order_id: placed.order_id,
@@ -1160,7 +1170,7 @@ async fn t10a_late_webhook_after_expiration_queues_and_executes_auto_refund(migr
     )
     .with_handler(
         JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY,
-        Arc::new(AdminPaymentAnomalyAlertHandler),
+        Arc::new(PaymentAnomalyAlertHandler::new(pool.clone())),
     );
 
     let mut completed_types = Vec::new();
@@ -1279,7 +1289,7 @@ async fn t10b_duplicate_overpayment_on_paid_order_auto_refunds_without_inflating
         )
         .with_handler(
             JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY,
-            Arc::new(AdminPaymentAnomalyAlertHandler),
+            Arc::new(PaymentAnomalyAlertHandler::new(pool.clone())),
         );
     for _ in 0..10 {
         if matches!(

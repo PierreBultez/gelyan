@@ -8,13 +8,14 @@ use gelyan_core::{
     AdminDashboardSearchService, AdminDashboardServices, AdminDashboardTodoItem,
     AdminDashboardView, AdminDashboardWorkerService, AdminOrderDetail, AdminOrderItemView,
     AdminOrderPaymentView, AdminOrderSort, AdminOrderStatusHistoryView, AdminOrderSummary,
-    AdminOrderView, AdminOrderViewCounts, AdminPaymentRefundView, AdminScopeChannel,
-    AdminScopeStore, AdminUserView, CartItemView, CartView, CartWithToken, ConfigValueSource,
-    ConfigValueUpdate, LegalEntityTaxRegimeView, OssAlertLevel, OssLegalEntityStatusView,
-    PaymentAttemptOutput, PlaceOrderOutput, ResolvedConfigEntry, ResolvedStorefrontRoute,
-    ScheduledTaxRateChangeView, SearchServiceStatus, ShippingRateOptionView, StorefrontBootstrap,
-    StorefrontCountry, StorefrontProductDetail, StorefrontProductSummary, StripeServiceMode,
-    TaxBreakdownEntry, TaxRuleView, WorkerServiceStatus,
+    AdminOrderView, AdminOrderViewCounts, AdminPaymentAlertView, AdminPaymentRefundView,
+    AdminScopeChannel, AdminScopeStore, AdminUserView, CartItemView, CartView, CartWithToken,
+    ConfigValueSource, ConfigValueUpdate, LegalEntityTaxRegimeView, OssAlertLevel,
+    OssLegalEntityStatusView, PaymentAlertReason, PaymentAlertStatusFilter, PaymentAttemptOutput,
+    PlaceOrderOutput, ResolvedConfigEntry, ResolvedStorefrontRoute, ScheduledTaxRateChangeView,
+    SearchServiceStatus, ShippingRateOptionView, StorefrontBootstrap, StorefrontCountry,
+    StorefrontProductDetail, StorefrontProductSummary, StripeServiceMode, TaxBreakdownEntry,
+    TaxRuleView, WorkerServiceStatus,
 };
 use gelyan_ext::BankTransferInstructions;
 use gelyan_types::{
@@ -1113,6 +1114,10 @@ pub struct AdminPaymentRefundDto {
     pub amount_display: String,
     #[schema(example = "pending")]
     pub status: String,
+    /// Whether `POST /payment-refunds/{id}/mark-succeeded` is allowed: bank-transfer refunds that
+    /// are not yet settled, and PSP refunds the worker marked `failed`. A PSP refund still
+    /// `pending` is being executed by the worker and returns `409 refund_in_progress_at_provider`.
+    pub can_mark_succeeded: bool,
     #[schema(value_type = Object)]
     pub metadata: serde_json::Value,
     #[schema(format = DateTime)]
@@ -1133,6 +1138,7 @@ impl From<AdminPaymentRefundView> for AdminPaymentRefundDto {
             amount: v.amount,
             amount_display: v.amount_display,
             status: v.status,
+            can_mark_succeeded: v.can_mark_succeeded,
             metadata: v.metadata,
             created_at: format_rfc3339(v.created_at),
             updated_at: format_rfc3339(v.updated_at),
@@ -1810,6 +1816,101 @@ impl From<ScheduledTaxRateChangeView> for ScheduledTaxRateChangeResponseDto {
 // Sprint 5 Admin Dashboard DTOs (`GET /api/admin/v1/dashboard`)
 // ============================================================================
 
+/// Why a payment anomaly alert was raised (`docs/specs/checkout-and-payment-state-machine.md §6.6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PaymentAlertReasonDto {
+    LateWebhookAfterExpiry,
+    Overpayment,
+    CurrencyMismatch,
+    UnsupportedSettledCurrency,
+    UntrackedProviderRefund,
+    RefundFailed,
+    Other,
+}
+
+impl From<PaymentAlertReason> for PaymentAlertReasonDto {
+    fn from(v: PaymentAlertReason) -> Self {
+        match v {
+            PaymentAlertReason::LateWebhookAfterExpiry => Self::LateWebhookAfterExpiry,
+            PaymentAlertReason::Overpayment => Self::Overpayment,
+            PaymentAlertReason::CurrencyMismatch => Self::CurrencyMismatch,
+            PaymentAlertReason::UnsupportedSettledCurrency => Self::UnsupportedSettledCurrency,
+            PaymentAlertReason::UntrackedProviderRefund => Self::UntrackedProviderRefund,
+            PaymentAlertReason::RefundFailed => Self::RefundFailed,
+            PaymentAlertReason::Other => Self::Other,
+        }
+    }
+}
+
+/// Persisted payment anomaly alert, acknowledgeable from the Admin.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminPaymentAlertDto {
+    pub id: Uuid,
+    pub reason: PaymentAlertReasonDto,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "ORD-2026-000042")]
+    pub order_number: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub payment_refund_id: Option<Uuid>,
+    /// Amount of the linked refund, formatted for the order's store locale.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "95,80\u{202F}€")]
+    pub amount_display: Option<String>,
+    #[schema(format = DateTime)]
+    pub created_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    pub acknowledged_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "Claire Moreau")]
+    pub acknowledged_by_display: Option<String>,
+}
+
+impl From<AdminPaymentAlertView> for AdminPaymentAlertDto {
+    fn from(v: AdminPaymentAlertView) -> Self {
+        Self {
+            id: v.id,
+            reason: v.reason.into(),
+            order_id: v.order_id,
+            order_number: v.order_number,
+            payment_refund_id: v.payment_refund_id,
+            amount_display: v.amount_display,
+            created_at: format_rfc3339(v.created_at),
+            acknowledged_at: v.acknowledged_at.map(format_rfc3339),
+            acknowledged_by_display: v.acknowledged_by_display,
+        }
+    }
+}
+
+/// Page of payment anomaly alerts plus the install-wide open count.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminPaymentAlertListDto {
+    pub items: Vec<AdminPaymentAlertDto>,
+    #[schema(example = 1)]
+    pub open_total: i64,
+}
+
+/// Which payment anomaly alerts to list.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PaymentAlertStatusFilterDto {
+    #[default]
+    Open,
+    All,
+}
+
+impl From<PaymentAlertStatusFilterDto> for PaymentAlertStatusFilter {
+    fn from(v: PaymentAlertStatusFilterDto) -> Self {
+        match v {
+            PaymentAlertStatusFilterDto::Open => Self::Open,
+            PaymentAlertStatusFilterDto::All => Self::All,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AdminDashboardTodoItemDto {
     pub next_action: OrderNextAction,
@@ -2066,6 +2167,11 @@ pub struct AdminDashboardDto {
     pub oss: Vec<AdminOssLegalEntityStatusDto>,
     pub low_stock: Vec<AdminDashboardLowStockItemDto>,
     pub incomplete_products: Vec<AdminDashboardIncompleteProductDto>,
+    /// Newest unacknowledged payment anomaly alerts (at most 5).
+    pub payment_alerts: Vec<AdminPaymentAlertDto>,
+    /// Install-wide count of unacknowledged payment anomaly alerts.
+    #[schema(example = 1)]
+    pub payment_alerts_open: i64,
     pub services: AdminDashboardServicesDto,
 }
 
@@ -2080,6 +2186,8 @@ impl From<AdminDashboardView> for AdminDashboardDto {
             oss: v.oss.into_iter().map(Into::into).collect(),
             low_stock: v.low_stock.into_iter().map(Into::into).collect(),
             incomplete_products: v.incomplete_products.into_iter().map(Into::into).collect(),
+            payment_alerts: v.payment_alerts.into_iter().map(Into::into).collect(),
+            payment_alerts_open: v.payment_alerts_open,
             services: v.services.into(),
         }
     }

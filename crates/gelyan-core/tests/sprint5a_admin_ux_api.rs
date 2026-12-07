@@ -186,13 +186,32 @@ async fn dashboard_counts_only_recent_settled_receipts_by_currency(pool: PgPool)
         .expect("confirm");
     }
     // Fixtures for an imported second-currency receipt and a partial refund on the EUR receipt.
-    sqlx::query("UPDATE orders SET currency_code = 'USD', total_paid = 50 WHERE id = $1")
-        .bind(placed[2].order_id)
-        .execute(&pool)
+    // `currency_code` is frozen by `trg_orders_financial_immutability` (Lot D, M9): the owner
+    // briefly lifts the guard to fabricate an imported second-currency receipt and a partially
+    // refunded receipt whose `total_paid` is below the order total.
+    let mut fixture = pool.begin().await.unwrap();
+    sqlx::query("ALTER TABLE orders DISABLE TRIGGER trg_orders_financial_immutability")
+        .execute(&mut *fixture)
         .await
         .unwrap();
-    sqlx::query("UPDATE orders SET total_paid = 80, total_refunded = 10, payment_status = 'partially_refunded' WHERE id = $1")
-        .bind(placed[1].order_id).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE orders SET currency_code = 'USD', total_paid = 50 WHERE id = $1")
+        .bind(placed[2].order_id)
+        .execute(&mut *fixture)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE orders SET total_paid = 80, total_refunded = 10, payment_status = 'partially_refunded' WHERE id = $1",
+    )
+    .bind(placed[1].order_id)
+    .execute(&mut *fixture)
+    .await
+    .unwrap();
+    sqlx::query("ALTER TABLE orders ENABLE TRIGGER trg_orders_financial_immutability")
+        .execute(&mut *fixture)
+        .await
+        .unwrap();
+    fixture.commit().await.unwrap();
+
     let dashboard = get_admin_dashboard(
         &app,
         &DashboardContext {

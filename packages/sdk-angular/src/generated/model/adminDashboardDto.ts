@@ -12,6 +12,7 @@ import type { AdminDashboardServicesDto } from './adminDashboardServicesDto';
 import type { AdminDashboardTodoItemDto } from './adminDashboardTodoItemDto';
 import type { AdminOrderSummaryDto } from './adminOrderSummaryDto';
 import type { AdminOssLegalEntityStatusDto } from './adminOssLegalEntityStatusDto';
+import type { AdminPaymentAlertDto } from './adminPaymentAlertDto';
 
 export interface AdminDashboardDto {
   activity_7d: AdminDashboardActivity7dDto;
@@ -19,6 +20,10 @@ export interface AdminDashboardDto {
   incomplete_products: AdminDashboardIncompleteProductDto[];
   low_stock: AdminDashboardLowStockItemDto[];
   oss: AdminOssLegalEntityStatusDto[];
+  /** Newest unacknowledged payment anomaly alerts (at most 5). */
+  payment_alerts: AdminPaymentAlertDto[];
+  /** Install-wide count of unacknowledged payment anomaly alerts. */
+  payment_alerts_open: number;
   recent_orders: AdminOrderSummaryDto[];
   services: AdminDashboardServicesDto;
   todo: AdminDashboardTodoItemDto[];

@@ -2171,24 +2171,48 @@ pub async fn mark_payment_refund_succeeded(
     Ok(())
 }
 
-/// Mark a `'pending'` `payment_refunds` row as `failed` and record the failure diagnostic in `metadata`.
+/// Mark a `'pending'` `payment_refunds` row as `failed`, record the failure diagnostic in `metadata`
+/// and enqueue an `admin.alert_payment_anomaly` job (`refund_failed`).
 pub async fn mark_payment_refund_failed(
     pool: &PgPool,
     payment_refund_id: Uuid,
     error_message: &str,
 ) -> Result<(), GelyanError> {
     let patch = json!({ "last_error": error_message });
+    // Lot D `m11` (spec §6.6 step 2): a permanently failed refund escalates an Admin alert in the
+    // same statement, so the failure and its alert are recorded atomically, exactly once.
     sqlx::query!(
         r#"
-        UPDATE payment_refunds
-        SET status = 'failed',
-            metadata = metadata || $2,
-            updated_at = now()
-        WHERE id = $1
-          AND status = 'pending'
+        WITH failed AS (
+            UPDATE payment_refunds
+            SET status = 'failed',
+                metadata = metadata || $2,
+                updated_at = now()
+            WHERE id = $1
+              AND status = 'pending'
+            RETURNING id, order_payment_id, provider_code, amount, currency_code
+        )
+        INSERT INTO async_jobs (queue, job_type, payload, max_attempts)
+        SELECT
+            'default',
+            $3,
+            jsonb_build_object(
+                'reason', 'refund_failed',
+                'order_id', op.order_id,
+                'payment_refund_id', f.id,
+                'provider_code', f.provider_code,
+                'amount', f.amount::text,
+                'currency', f.currency_code,
+                'last_error', $4::text
+            ),
+            3
+        FROM failed f
+        JOIN order_payments op ON op.id = f.order_payment_id
         "#,
         payment_refund_id,
         patch,
+        JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY,
+        error_message,
     )
     .execute(pool)
     .await

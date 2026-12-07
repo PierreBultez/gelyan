@@ -43,6 +43,8 @@ import type {
   AdminOrderListResponseDto,
   AdminOrderViewCountsDto,
   AdminOssStatusResponseDto,
+  AdminPaymentAlertDto,
+  AdminPaymentAlertListDto,
   AdminProductDetailDto,
   AdminProductListResponseDto,
   AdminProductMediaListResponseDto,
@@ -76,6 +78,7 @@ import type {
   HealthResponse,
   HoldOrderRequestDto,
   ListAdminOrdersParams,
+  ListAdminPaymentAlertsParams,
   ListAdminProductsParams,
   ListAdminTaxClassesParams,
   ListAdminTaxRulesParams,
@@ -1636,6 +1639,80 @@ low stock, incomplete products, and live service health).
   }
 
 /**
+ * @summary List payment anomaly alerts (late webhooks, overpayments, currency mismatches, untracked or
+permanently failed refunds), newest first, with the install-wide count of open alerts.
+ */
+ listAdminPaymentAlerts<TData = AdminPaymentAlertListDto>(params?: ListAdminPaymentAlertsParams, options?: HttpClientBodyOptions): Observable<TData>;
+ listAdminPaymentAlerts<TData = AdminPaymentAlertListDto>(params?: ListAdminPaymentAlertsParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listAdminPaymentAlerts<TData = AdminPaymentAlertListDto>(params?: ListAdminPaymentAlertsParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listAdminPaymentAlerts<TData = AdminPaymentAlertListDto>(
+    params?: ListAdminPaymentAlertsParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/payment-alerts`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/payment-alerts`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/payment-alerts`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary Acknowledge a payment anomaly alert (idempotent: a second call returns the first acknowledgement).
+ */
+ acknowledgeAdminPaymentAlert<TData = AdminPaymentAlertDto>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ acknowledgeAdminPaymentAlert<TData = AdminPaymentAlertDto>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ acknowledgeAdminPaymentAlert<TData = AdminPaymentAlertDto>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  acknowledgeAdminPaymentAlert<TData = AdminPaymentAlertDto>(
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/payment-alerts/${id}/acknowledge`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/payment-alerts/${id}/acknowledge`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/payment-alerts/${id}/acknowledge`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
  * @summary Mark a pending `payment_refunds` entry as `'succeeded'` from Admin (e.g. after manual return wire).
  */
  markAdminPaymentRefundSucceeded<TData = AdminOrderDetailDto>(id: string,
@@ -3123,6 +3200,8 @@ export type HoldAdminOrderClientResult = NonNullable<AdminOrderDetailDto>
 export type RecordAdminLateWireRefundClientResult = NonNullable<AdminOrderDetailDto>
 export type TransitionAdminOrderClientResult = NonNullable<AdminOrderDetailDto>
 export type UnholdAdminOrderClientResult = NonNullable<AdminOrderDetailDto>
+export type ListAdminPaymentAlertsClientResult = NonNullable<AdminPaymentAlertListDto>
+export type AcknowledgeAdminPaymentAlertClientResult = NonNullable<AdminPaymentAlertDto>
 export type MarkAdminPaymentRefundSucceededClientResult = NonNullable<AdminOrderDetailDto>
 export type ListAdminProductsClientResult = NonNullable<AdminProductListResponseDto>
 export type CreateAdminProductClientResult = NonNullable<AdminProductDetailDto>

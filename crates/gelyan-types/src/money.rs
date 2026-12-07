@@ -29,6 +29,15 @@ pub fn round_currency(amount: Decimal, minor_units: u32) -> Decimal {
     }
 }
 
+/// Whether `amount` is already expressed in at most `minor_units` decimal places
+/// (`12.34` and `12.3400` fit 2 minor units, `12.345` does not).
+///
+/// Used to reject operator input instead of silently rounding it (review Lot D, `m4`).
+#[must_use]
+pub fn fits_minor_units(amount: Decimal, minor_units: u32) -> bool {
+    round_currency(amount, minor_units) == amount
+}
+
 /// Exact floor truncation to `minor_units` decimal places (`floor(amount * 10^d) / 10^d`).
 ///
 /// Used exclusively by deterministic largest-remainder allocation (`docs/specs/vat-and-rounding.md §2.4`)
@@ -405,6 +414,18 @@ mod tests {
     use rust_decimal::Decimal;
 
     use super::*;
+
+    #[test]
+    fn fits_minor_units_rejects_extra_precision_but_accepts_trailing_zeros() {
+        let d = |s: &str| Decimal::from_str(s).unwrap();
+        assert!(fits_minor_units(d("12.34"), 2));
+        assert!(fits_minor_units(d("12.3400"), 2));
+        assert!(fits_minor_units(d("12"), 2));
+        assert!(fits_minor_units(d("1200"), 0));
+        assert!(!fits_minor_units(d("12.345"), 2));
+        assert!(!fits_minor_units(d("12.001"), 2));
+        assert!(!fits_minor_units(d("12.5"), 0));
+    }
 
     #[test]
     fn round_currency_uses_midpoint_away_from_zero() {
