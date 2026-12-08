@@ -28,6 +28,11 @@ export interface CreateAdminProductRequestDto {
   initial_price?: CreateAdminProductPriceRequestDto | null;
   inventory?: AdminProductInventoryInputDto | null;
   is_withdrawal_excluded?: boolean;
+  /**
+     * Product type (`simple`, `virtual`, or `configurable`; defaults to `simple`).
+     * @nullable
+     */
+  product_type?: string | null;
   sku: string;
   status?: string;
   tax_class_id: string;

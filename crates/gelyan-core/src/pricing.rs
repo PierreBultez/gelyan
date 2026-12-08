@@ -1357,6 +1357,10 @@ pub(crate) async fn enqueue_search_product_job_tx(
 }
 
 /// Enqueue a search job, optionally delayed until `run_at` (`async_jobs.run_at`).
+///
+/// When `product_id` is an attached variant (`parent_id IS NOT NULL`), also enqueues a
+/// `search.upsert_product` job for its configurable parent at the same `run_at` so aggregated
+/// parent pricing, stock, attributes, and swatches stay in sync (`docs/specs/configurable-products-and-swatches.md` §8.3).
 pub(crate) async fn enqueue_search_product_job_at_tx(
     tx: &mut Transaction<'_, Postgres>,
     job_type: &str,
@@ -1376,6 +1380,61 @@ pub(crate) async fn enqueue_search_product_job_at_tx(
     .execute(&mut **tx)
     .await
     .map_err(db_err)?;
+
+    let parent_id: Option<Uuid> =
+        sqlx::query_scalar!("SELECT parent_id FROM products WHERE id = $1", product_id,)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db_err)?
+            .flatten();
+
+    if let Some(pid) = parent_id {
+        let parent_payload = json!({ "product_id": pid });
+        sqlx::query!(
+            r#"
+            INSERT INTO async_jobs (queue, job_type, payload, max_attempts, run_at)
+            VALUES ('default', $1, $2, 5, COALESCE($3, now()))
+            "#,
+            JOB_TYPE_SEARCH_UPSERT_PRODUCT,
+            parent_payload,
+            run_at,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
+    }
+    Ok(())
+}
+
+/// Enqueue `search.upsert_product` for the configurable parent when `product_id` is an attached
+/// variant (`parent_id IS NOT NULL`), without emitting a standalone job for non-variant products.
+///
+/// Used by order stock reservation / release paths (`docs/specs/configurable-products-and-swatches.md` §8.3).
+pub(crate) async fn enqueue_parent_search_upsert_if_variant_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    product_id: Uuid,
+) -> Result<(), GelyanError> {
+    let parent_id: Option<Uuid> =
+        sqlx::query_scalar!("SELECT parent_id FROM products WHERE id = $1", product_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db_err)?
+            .flatten();
+
+    if let Some(pid) = parent_id {
+        let parent_payload = json!({ "product_id": pid });
+        sqlx::query!(
+            r#"
+            INSERT INTO async_jobs (queue, job_type, payload, max_attempts, run_at)
+            VALUES ('default', $1, $2, 5, now())
+            "#,
+            JOB_TYPE_SEARCH_UPSERT_PRODUCT,
+            parent_payload,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
+    }
     Ok(())
 }
 
@@ -1546,19 +1605,25 @@ pub async fn create_product_price(
     }
 
     let mut tx = pool.begin().await.map_err(db_err)?;
-    let product_status: Option<String> = sqlx::query_scalar!(
-        "SELECT status FROM products WHERE id = $1 FOR NO KEY UPDATE",
+    let product = sqlx::query!(
+        "SELECT status, product_type FROM products WHERE id = $1 FOR NO KEY UPDATE",
         product_id
     )
     .fetch_optional(&mut *tx)
     .await
-    .map_err(db_err)?;
-
-    let Some(status) = product_status else {
-        return Err(GelyanError::NotFound {
-            resource: format!("product {product_id}"),
+    .map_err(db_err)?
+    .ok_or_else(|| GelyanError::NotFound {
+        resource: format!("product {product_id}"),
+    })?;
+    if product.product_type == "configurable" {
+        return Err(GelyanError::Validation {
+            code: "configurable_managed_by_variants".to_owned(),
+            message: "configurable products cannot have direct prices; manage prices on variants"
+                .to_owned(),
+            fields: BTreeMap::new(),
         });
-    };
+    }
+    let status = product.status;
     // Use the transaction's own `now()` so a clamped start is covered by `valid_period @> now()`
     // in the `price_history` snapshot below (the Rust clock is later than the tx start).
     let tx_now = transaction_now_tx(&mut tx).await?;
@@ -1954,19 +2019,25 @@ pub async fn create_product_promotion(
     }
 
     let mut tx = pool.begin().await.map_err(db_err)?;
-    let product_status: Option<String> = sqlx::query_scalar!(
-        "SELECT status FROM products WHERE id = $1 FOR NO KEY UPDATE",
+    let product = sqlx::query!(
+        "SELECT status, product_type FROM products WHERE id = $1 FOR NO KEY UPDATE",
         product_id
     )
     .fetch_optional(&mut *tx)
     .await
-    .map_err(db_err)?;
-
-    let Some(status) = product_status else {
-        return Err(GelyanError::NotFound {
-            resource: format!("product {product_id}"),
+    .map_err(db_err)?
+    .ok_or_else(|| GelyanError::NotFound {
+        resource: format!("product {product_id}"),
+    })?;
+    if product.product_type == "configurable" {
+        return Err(GelyanError::Validation {
+            code: "configurable_managed_by_variants".to_owned(),
+            message: "configurable products cannot have direct prices; manage prices on variants"
+                .to_owned(),
+            fields: BTreeMap::new(),
         });
-    };
+    }
+    let status = product.status;
     // Use the transaction's own `now()` so a clamped start is covered by `valid_period @> now()`
     // in the `price_history` snapshot below (the Rust clock is later than the tx start).
     let tx_now = transaction_now_tx(&mut tx).await?;

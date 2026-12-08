@@ -12,6 +12,7 @@ export interface AdminAttributeDefinitionDto {
   code: string;
   created_at: string;
   data_type: string;
+  display_mode: string;
   id: string;
   is_filterable: boolean;
   is_required: boolean;
@@ -25,5 +26,8 @@ export interface AdminAttributeDefinitionDto {
      * @nullable
      */
   product_count?: number | null;
+  show_in_product_list: boolean;
   sort_order: number;
+  update_preview_image: boolean;
+  use_product_image_for_swatch: boolean;
 }

@@ -55,8 +55,8 @@ async fn requires_shipping_follows_place_order_rule(migrator_pool: PgPool) {
     let carriers = carriers();
     let hoodie = product_id(&pool, DEMO_PRODUCT_SKU).await;
     let book = product_id(&pool, DEMO_LOOKBOOK_SKU).await;
-    // Turn the lookbook into a virtual product (no shipping) for this test.
-    sqlx::query("UPDATE products SET product_type = 'virtual' WHERE id = $1")
+    // Turn the lookbook into a virtual product (no shipping, no weight) for this test.
+    sqlx::query("UPDATE products SET product_type = 'virtual', weight_grams = NULL WHERE id = $1")
         .bind(book)
         .execute(&migrator_pool)
         .await

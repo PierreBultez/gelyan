@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO async_jobs (queue, job_type, payload, max_attempts, run_at)\n            VALUES ('default', $1, $2, 5, COALESCE($3, now()))\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Jsonb",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "be3b613353d8faa6981a095b34b6fc3b7c83bcb13f7a00d0fb2c28df50dc10ec"
+}

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT attribute_id FROM product_variant_axes WHERE product_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "attribute_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "product_variant_axes",
+            "name": "attribute_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7cc7f299a2ff1af3662726387010d9b5c1cdd87a6c3c19af4949a7ca43e0fd24"
+}

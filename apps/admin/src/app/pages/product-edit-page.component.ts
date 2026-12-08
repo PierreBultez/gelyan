@@ -92,6 +92,7 @@ const COMPLETENESS_SECTIONS = {
   missing_gpsr_manufacturer: 'compliance',
   missing_category: 'organisation',
   missing_required_attribute: 'characteristics',
+  missing_active_variants: 'general',
 } as const;
 
 const UNIT_MEASURES = [

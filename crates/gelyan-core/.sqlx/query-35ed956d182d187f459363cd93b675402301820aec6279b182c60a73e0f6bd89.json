@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                INSERT INTO product_translations (\n                    product_id, store_id, name, slug, attributes_i18n\n                )\n                VALUES ($1, $2, $3, $4, '{}'::jsonb)\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "35ed956d182d187f459363cd93b675402301820aec6279b182c60a73e0f6bd89"
+}

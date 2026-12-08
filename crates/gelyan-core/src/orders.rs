@@ -546,14 +546,8 @@ fn validate_place_order_input(
     }
 
     validate_address("billing_address", &input.billing_address, &mut fields);
-    match &input.shipping_address {
-        Some(addr) => validate_address("shipping_address", addr, &mut fields),
-        None => {
-            fields.insert(
-                "shipping_address".to_owned(),
-                vec!["shipping address is required for physical goods".to_owned()],
-            );
-        }
+    if let Some(addr) = &input.shipping_address {
+        validate_address("shipping_address", addr, &mut fields);
     }
 
     if input.payment_provider_code.trim() != payment_provider.code() {
@@ -897,11 +891,24 @@ async fn place_order_inner(
         });
     }
 
-    // Mandatory shipping selection for physical goods whenever at least one carrier is active (`C3`).
+    // Mandatory shipping address & method for physical goods (`C3`, Spec §7.2).
     let has_physical_items = ctx
         .items_meta
         .iter()
         .any(|item| crate::cart::product_requires_shipping(&item.product_type));
+    if has_physical_items && input.shipping_address.is_none() {
+        tx.rollback().await.map_err(db_err)?;
+        let mut fields = BTreeMap::new();
+        fields.insert(
+            "shipping_address".to_owned(),
+            vec!["shipping address is required for physical goods".to_owned()],
+        );
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "checkout payload validation failed".to_owned(),
+            fields,
+        });
+    }
     if has_enabled_shipping_carrier && has_physical_items && ctx.shipping_carrier_code.is_none() {
         tx.rollback().await.map_err(db_err)?;
         let mut fields = BTreeMap::new();
@@ -1262,6 +1269,56 @@ async fn place_order_inner(
 
     // (b) INSERT INTO order_items
     for (meta, line) in ctx.items_meta.iter().zip(ctx.calculation.lines.iter()) {
+        let attributes_snapshot = if let Some(parent_id) = meta.parent_product_id {
+            let gpsr_row = sqlx::query!(
+                r#"
+                SELECT
+                    p.gpsr_manufacturer AS v_mfg,
+                    p.gpsr_eu_responsible AS v_eu,
+                    p.gpsr_safety_warnings_i18n AS v_warn,
+                    par.sku AS parent_sku,
+                    par.gpsr_manufacturer AS p_mfg,
+                    par.gpsr_eu_responsible AS p_eu,
+                    par.gpsr_safety_warnings_i18n AS p_warn
+                FROM products p
+                JOIN products par ON par.id = $2
+                WHERE p.id = $1
+                "#,
+                meta.product_id,
+                parent_id,
+            )
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+
+            let (parent_sku, effective_gpsr) = if let Some(g) = gpsr_row {
+                (
+                    Some(g.parent_sku),
+                    json!({
+                        "manufacturer": g.v_mfg.or(g.p_mfg),
+                        "eu_responsible": g.v_eu.or(g.p_eu),
+                        "safety_warnings_i18n": g.v_warn.or(g.p_warn),
+                    }),
+                )
+            } else {
+                (None, json!({}))
+            };
+
+            json!({
+                "parent_product_id": parent_id,
+                "parent_sku": parent_sku,
+                "parent_name": meta.parent_name,
+                "selected_options": meta.selected_options,
+                "effective_gpsr": effective_gpsr,
+                "effective_withdrawal_exclusion": {
+                    "is_excluded": meta.is_withdrawal_excluded,
+                    "reason": meta.withdrawal_exclusion_reason,
+                }
+            })
+        } else {
+            meta.custom_options.clone()
+        };
+
         sqlx::query!(
             r#"
             INSERT INTO order_items (
@@ -1287,7 +1344,7 @@ async fn place_order_inner(
             meta.product_type.as_str(),
             meta.sku.as_str(),
             meta.product_name.as_str(),
-            meta.custom_options,
+            attributes_snapshot,
             meta.qty,
             line.unit_price_excl_tax,
             line.unit_price_incl_tax,
@@ -1317,6 +1374,8 @@ async fn place_order_inner(
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
+
+        crate::pricing::enqueue_parent_search_upsert_if_variant_tx(&mut tx, *product_id).await?;
     }
 
     // (d) INSERT INTO order_payments (attempt_number = 1)
@@ -2743,6 +2802,8 @@ async fn finalize_canceled_order_tx(
         .execute(&mut **tx)
         .await
         .map_err(db_err)?;
+
+        crate::pricing::enqueue_parent_search_upsert_if_variant_tx(tx, product_id).await?;
     }
 
     // 3. Void any pending (or open failed Stripe) payment attempts and enqueue async session expiration (`§4.2`).

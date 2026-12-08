@@ -14,4 +14,5 @@ export const ProductCompletenessIssueDto = {
   missing_gpsr_manufacturer: 'missing_gpsr_manufacturer',
   missing_category: 'missing_category',
   missing_required_attribute: 'missing_required_attribute',
+  missing_active_variants: 'missing_active_variants',
 } as const;

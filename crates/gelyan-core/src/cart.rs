@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 use crate::catalog::{parse_currency, resolve_active_store};
 use crate::pricing::{OmnibusReferenceView, compute_omnibus_reference_for_locale};
+use crate::swatches::{CartThumbnailSource, load_store_swatch_settings_tx};
 use crate::tax::{
     CalculationLineInput, CalculationShippingInput, CartCalculationInput, CartCalculationOutput,
     ResolvedTaxRate, SellerTaxProfile, TaxBreakdownEntry, calculate_cart_totals,
@@ -30,11 +31,26 @@ use crate::tax::{
 
 const DEFAULT_CART_TTL_DAYS: i64 = 14;
 
+/// Single selected variant axis option persisted on cart lines & order snapshots (Spec §§7.1, 7.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectedVariantOption {
+    pub attribute_code: String,
+    pub attribute_label: String,
+    pub option_code: String,
+    pub option_label: String,
+    pub swatch_type: String,
+    pub swatch_value: Option<String>,
+}
+
 /// Single recalculated cart line returned by every cart read/mutation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CartItemView {
     pub id: Uuid,
     pub product_id: Uuid,
+    pub parent_product_id: Option<Uuid>,
+    pub parent_name: Option<String>,
+    pub parent_path: Option<String>,
+    pub selected_options: Vec<SelectedVariantOption>,
     pub sku: String,
     pub product_name: String,
     pub slug: String,
@@ -696,6 +712,27 @@ async fn add_cart_item_inner(
 ) -> Result<CartWithToken, GelyanError> {
     validate_positive_qty(qty)?;
     let custom_options = validate_p0_custom_options(custom_options)?;
+
+    // Verify product is not a configurable parent before mutating or creating a cart (Spec §7.1.1).
+    let product_type_opt: Option<String> = sqlx::query_scalar!(
+        "SELECT product_type FROM products WHERE id = $1",
+        product_id
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+    if product_type_opt.as_deref() == Some("configurable") {
+        let mut fields = BTreeMap::new();
+        fields.insert(
+            "product_id".to_owned(),
+            vec!["configurable products cannot be added directly to the cart; select a concrete variant".to_owned()],
+        );
+        return Err(GelyanError::Validation {
+            code: "configurable_requires_variant".to_owned(),
+            message: "configurable products cannot be added directly to the cart; select a concrete variant".to_owned(),
+            fields,
+        });
+    }
 
     let (token, cart_id) = resolve_or_create_active_cart(pool, cart_token, store_code).await?;
 
@@ -1768,6 +1805,10 @@ async fn finalize_cart_for_storefront(
 pub(crate) struct CartItemMeta {
     pub cart_item_id: Uuid,
     pub product_id: Uuid,
+    pub parent_product_id: Option<Uuid>,
+    pub parent_name: Option<String>,
+    pub parent_path: Option<String>,
+    pub selected_options: Vec<SelectedVariantOption>,
     pub product_type: String,
     pub sku: String,
     pub product_name: String,
@@ -1778,6 +1819,96 @@ pub(crate) struct CartItemMeta {
     pub is_withdrawal_excluded: bool,
     pub withdrawal_exclusion_reason: Option<String>,
     pub image_key: Option<String>,
+}
+
+/// Resolve ordered `SelectedVariantOption` entries for an attached variant inside an active transaction.
+pub(crate) async fn load_variant_selected_options_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    parent_id: Uuid,
+    variant_attributes: &serde_json::Value,
+    locale: &str,
+) -> Result<Vec<SelectedVariantOption>, GelyanError> {
+    let axes = sqlx::query!(
+        r#"
+        SELECT ad.id AS attribute_id, ad.code, ad.label_i18n
+        FROM product_variant_axes pva
+        JOIN attribute_definitions ad ON ad.id = pva.attribute_id
+        WHERE pva.product_id = $1
+        ORDER BY pva.position ASC, ad.sort_order ASC, ad.code ASC
+        "#,
+        parent_id,
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db_err)?;
+
+    let mut out = Vec::with_capacity(axes.len());
+    for ax in axes {
+        let Some(opt_code) = variant_attributes
+            .get(&ax.code)
+            .and_then(serde_json::Value::as_str)
+        else {
+            continue;
+        };
+        let opt = sqlx::query!(
+            r#"
+            SELECT code, label_i18n, swatch_type, swatch_value
+            FROM attribute_options
+            WHERE attribute_id = $1 AND code = $2
+            "#,
+            ax.attribute_id,
+            opt_code,
+        )
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db_err)?;
+
+        let attr_label = pick_i18n_label(&ax.label_i18n, locale, &ax.code);
+        if let Some(opt) = opt {
+            let opt_label = pick_i18n_label(&opt.label_i18n, locale, &opt.code);
+            out.push(SelectedVariantOption {
+                attribute_code: ax.code,
+                attribute_label: attr_label,
+                option_code: opt.code,
+                option_label: opt_label,
+                swatch_type: opt.swatch_type,
+                swatch_value: opt.swatch_value,
+            });
+        } else {
+            out.push(SelectedVariantOption {
+                attribute_code: ax.code,
+                attribute_label: attr_label,
+                option_code: opt_code.to_owned(),
+                option_label: opt_code.to_owned(),
+                swatch_type: "text".to_owned(),
+                swatch_value: None,
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn pick_i18n_label(raw: &serde_json::Value, locale: &str, fallback: &str) -> String {
+    if let Some(map) = raw.as_object() {
+        if let Some(s) = map.get(locale).and_then(|v| v.as_str()) {
+            return s.to_owned();
+        }
+        if let Some(prefix) = locale.split('-').next()
+            && let Some(s) = map.get(prefix).and_then(|v| v.as_str())
+        {
+            return s.to_owned();
+        }
+        if let Some(s) = map
+            .get(gelyan_types::DEFAULT_DISPLAY_LOCALE)
+            .and_then(|v| v.as_str())
+        {
+            return s.to_owned();
+        }
+        if let Some(s) = map.values().find_map(|v| v.as_str()) {
+            return s.to_owned();
+        }
+    }
+    fallback.to_owned()
 }
 
 /// Recalculate a locked cart inside an open transaction using the EN 16931 VAT engine,
@@ -1881,6 +2012,9 @@ pub(crate) async fn recalculate_cart_tx(
         cross_border_policy: tax_settings.cross_border_policy,
     };
 
+    let swatch_settings =
+        load_store_swatch_settings_tx(tx, header.channel_id, header.store_id).await?;
+
     // Load cart items deterministically ordered by (created_at, id), checking product availability.
     let item_rows = sqlx::query!(
         r#"
@@ -1890,6 +2024,8 @@ pub(crate) async fn recalculate_cart_tx(
             ci.qty,
             ci.custom_options,
             p.product_type,
+            p.parent_id,
+            p.attributes,
             p.status AS product_status,
             p.sku,
             p.tax_class_id,
@@ -1898,7 +2034,12 @@ pub(crate) async fn recalculate_cart_tx(
             pc.is_enabled AS "channel_is_enabled?",
             pt.name AS product_name,
             pt.slug AS slug,
-            media.storage_key AS "image_key?"
+            media.storage_key AS "image_key?",
+            par_pt.name AS "parent_name?",
+            COALESCE(par_ra.path, par_pt.slug) AS "parent_path?",
+            par.is_withdrawal_excluded AS "parent_is_withdrawal_excluded?",
+            par.withdrawal_exclusion_reason AS "parent_withdrawal_exclusion_reason?",
+            par_media.storage_key AS "parent_image_key?"
         FROM cart_items ci
         JOIN products p ON p.id = ci.product_id
         LEFT JOIN product_channels pc
@@ -1914,6 +2055,22 @@ pub(crate) async fn recalculate_cart_tx(
             ORDER BY CASE WHEN role = 'main' THEN 0 ELSE 1 END ASC, position ASC, created_at ASC
             LIMIT 1
         ) media ON TRUE
+        LEFT JOIN products par ON par.id = p.parent_id
+        LEFT JOIN product_translations par_pt
+          ON par_pt.product_id = par.id
+         AND par_pt.store_id = $2
+        LEFT JOIN route_aliases par_ra
+          ON par_ra.store_id = $2
+         AND par_ra.target_type = 'product'
+         AND par_ra.target_id = par.id
+         AND par_ra.http_status = 200
+        LEFT JOIN LATERAL (
+            SELECT storage_key
+            FROM product_media
+            WHERE product_id = par.id
+            ORDER BY CASE WHEN role = 'main' THEN 0 ELSE 1 END ASC, position ASC, created_at ASC
+            LIMIT 1
+        ) par_media ON par.id IS NOT NULL
         WHERE ci.cart_id = $1
         ORDER BY ci.created_at ASC, ci.id ASC
         "#,
@@ -1941,6 +2098,23 @@ pub(crate) async fn recalculate_cart_tx(
     let mut cart_net_eur = Decimal::ZERO;
 
     for row in item_rows {
+        let effective_is_withdrawal_excluded =
+            row.is_withdrawal_excluded || row.parent_is_withdrawal_excluded.unwrap_or(false);
+        let effective_withdrawal_exclusion_reason = if row.is_withdrawal_excluded {
+            row.withdrawal_exclusion_reason
+        } else {
+            row.parent_withdrawal_exclusion_reason
+        };
+        let resolved_image_key = match swatch_settings.cart_thumbnail_source {
+            CartThumbnailSource::Variant => row.image_key.or(row.parent_image_key),
+            CartThumbnailSource::Parent => row.parent_image_key.or(row.image_key),
+        };
+        let selected_options = if let Some(pid) = row.parent_id {
+            load_variant_selected_options_tx(tx, pid, &row.attributes, &header.store_locale).await?
+        } else {
+            Vec::new()
+        };
+
         let is_available = row.product_status == "active" && row.channel_is_enabled == Some(true);
         if !is_available {
             if strict_availability {
@@ -1961,6 +2135,10 @@ pub(crate) async fn recalculate_cart_tx(
             items_meta.push(CartItemMeta {
                 cart_item_id: row.id,
                 product_id: row.product_id,
+                parent_product_id: row.parent_id,
+                parent_name: row.parent_name,
+                parent_path: row.parent_path,
+                selected_options,
                 product_type: row.product_type,
                 sku: row.sku,
                 product_name: row.product_name,
@@ -1968,9 +2146,9 @@ pub(crate) async fn recalculate_cart_tx(
                 qty: row.qty,
                 is_available: false,
                 custom_options: row.custom_options,
-                is_withdrawal_excluded: row.is_withdrawal_excluded,
-                withdrawal_exclusion_reason: row.withdrawal_exclusion_reason,
-                image_key: row.image_key,
+                is_withdrawal_excluded: effective_is_withdrawal_excluded,
+                withdrawal_exclusion_reason: effective_withdrawal_exclusion_reason,
+                image_key: resolved_image_key,
             });
             continue;
         }
@@ -2082,6 +2260,10 @@ pub(crate) async fn recalculate_cart_tx(
         items_meta.push(CartItemMeta {
             cart_item_id: row.id,
             product_id: row.product_id,
+            parent_product_id: row.parent_id,
+            parent_name: row.parent_name,
+            parent_path: row.parent_path,
+            selected_options,
             product_type: row.product_type,
             sku: row.sku,
             product_name: row.product_name,
@@ -2089,9 +2271,9 @@ pub(crate) async fn recalculate_cart_tx(
             qty: row.qty,
             is_available: true,
             custom_options: row.custom_options,
-            is_withdrawal_excluded: row.is_withdrawal_excluded,
-            withdrawal_exclusion_reason: row.withdrawal_exclusion_reason,
-            image_key: row.image_key,
+            is_withdrawal_excluded: effective_is_withdrawal_excluded,
+            withdrawal_exclusion_reason: effective_withdrawal_exclusion_reason,
+            image_key: resolved_image_key,
         });
     }
 
@@ -2431,6 +2613,10 @@ pub(crate) async fn recalculate_cart_tx(
                 CartItemView {
                     id: meta.cart_item_id,
                     product_id: meta.product_id,
+                    parent_product_id: meta.parent_product_id,
+                    parent_name: meta.parent_name.clone(),
+                    parent_path: meta.parent_path.clone(),
+                    selected_options: meta.selected_options.clone(),
                     sku: meta.sku.clone(),
                     product_name: meta.product_name.clone(),
                     slug: meta.slug.clone(),
@@ -2460,6 +2646,10 @@ pub(crate) async fn recalculate_cart_tx(
             None => CartItemView {
                 id: meta.cart_item_id,
                 product_id: meta.product_id,
+                parent_product_id: meta.parent_product_id,
+                parent_name: meta.parent_name.clone(),
+                parent_path: meta.parent_path.clone(),
+                selected_options: meta.selected_options.clone(),
                 sku: meta.sku.clone(),
                 product_name: meta.product_name.clone(),
                 slug: meta.slug.clone(),

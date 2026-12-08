@@ -732,6 +732,7 @@ async fn products_completeness_stock_filters_lowest_30d_and_tier_discount(pool: 
     let draft = create_admin_product(
         &app,
         &CreateAdminProductInput {
+            product_type: None,
             sku: "S5-INCOMPLETE-LOW".to_owned(),
             attribute_set_id: attr_set_id,
             tax_class_id,

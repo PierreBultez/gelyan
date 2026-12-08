@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                    INSERT INTO product_prices (\n                        product_id, channel_id, customer_group_id, min_qty,\n                        currency_code, tax_included, price, valid_period\n                    )\n                    VALUES ($1, $2, NULL, 1, $3, $4, $5, tstzrange(now(), NULL, '[)'))\n                    ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Bpchar",
+        "Bool",
+        "Numeric"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "76cc58b23813c44cd3dfe645a9e766718699943b7a8eb0e6122672b30f324c09"
+}

@@ -217,6 +217,7 @@ async fn hybrid_attributes_validation_draft_deletion_and_slug_301(migrator_pool:
             is_variant_axis: true,
             is_required: true,
             sort_order: 1,
+            ..Default::default()
         },
     )
     .await
@@ -248,6 +249,7 @@ async fn hybrid_attributes_validation_draft_deletion_and_slug_301(migrator_pool:
             is_variant_axis: false,
             is_required: true,
             sort_order: 2,
+            ..Default::default()
         },
     )
     .await
@@ -279,6 +281,7 @@ async fn hybrid_attributes_validation_draft_deletion_and_slug_301(migrator_pool:
     let invalid = create_admin_product(
         &pool,
         &CreateAdminProductInput {
+            product_type: None,
             sku: "SKU-DRAFT-1".to_owned(),
             attribute_set_id: set.id,
             tax_class_id,
@@ -327,6 +330,7 @@ async fn hybrid_attributes_validation_draft_deletion_and_slug_301(migrator_pool:
     let draft = create_admin_product(
         &pool,
         &CreateAdminProductInput {
+            product_type: None,
             sku: "SKU-REUSABLE".to_owned(),
             attribute_set_id: set.id,
             tax_class_id,
@@ -396,6 +400,7 @@ async fn hybrid_attributes_validation_draft_deletion_and_slug_301(migrator_pool:
     let active = create_admin_product(
         &pool,
         &CreateAdminProductInput {
+            product_type: None,
             sku: "SKU-REUSABLE".to_owned(),
             attribute_set_id: set.id,
             tax_class_id,
@@ -529,6 +534,7 @@ async fn omnibus_direct_db_isolated_vs_chained_and_infinity_rejected(migrator_po
     let prod = create_admin_product(
         &pool,
         &CreateAdminProductInput {
+            product_type: None,
             sku: "SKU-OMNIBUS-1".to_owned(),
             attribute_set_id: seed.default_attribute_set_id,
             tax_class_id,
@@ -689,6 +695,7 @@ async fn omnibus_direct_db_isolated_vs_chained_and_infinity_rejected(migrator_po
     let prod2 = create_admin_product(
         &pool,
         &CreateAdminProductInput {
+            product_type: None,
             sku: "SKU-OMNIBUS-2".to_owned(),
             attribute_set_id: seed.default_attribute_set_id,
             tax_class_id,

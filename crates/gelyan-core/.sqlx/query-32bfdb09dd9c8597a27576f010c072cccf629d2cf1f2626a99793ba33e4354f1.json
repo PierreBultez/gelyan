@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                INSERT INTO product_media\n                    (id, product_id, storage_key, mime_type, alt_i18n, role, position, width, height, variants)\n                VALUES ($1, $2, $3, $4, $5, 'main', 0, $6, $7, $8)\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Jsonb",
+        "Int4",
+        "Int4",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "32bfdb09dd9c8597a27576f010c072cccf629d2cf1f2626a99793ba33e4354f1"
+}

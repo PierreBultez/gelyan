@@ -10,11 +10,16 @@ import type { CreateAdminAttributeRequestDtoLabelI18n } from './createAdminAttri
 export interface CreateAdminAttributeRequestDto {
   code: string;
   data_type: string;
+  /** @nullable */
+  display_mode?: string | null;
   is_filterable?: boolean;
   is_required?: boolean;
   is_searchable?: boolean;
   is_translatable?: boolean;
   is_variant_axis?: boolean;
   label_i18n: CreateAdminAttributeRequestDtoLabelI18n;
+  show_in_product_list?: boolean;
   sort_order?: number;
+  update_preview_image?: boolean;
+  use_product_image_for_swatch?: boolean;
 }

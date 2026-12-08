@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO product_variant_axes (product_id, attribute_id, position)\n            VALUES ($1, $2, $3)\n            ON CONFLICT (product_id, attribute_id) DO UPDATE SET position = EXCLUDED.position\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ebb7c4db6bad02e62ab6332a2e21e6dd9ab3f83dc2ea7f2705cb732f7e6e7cbf"
+}

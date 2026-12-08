@@ -9,6 +9,8 @@ import type { UpdateAdminAttributeRequestDtoLabelI18n } from './updateAdminAttri
 
 export interface UpdateAdminAttributeRequestDto {
   /** @nullable */
+  display_mode?: string | null;
+  /** @nullable */
   is_filterable?: boolean | null;
   /** @nullable */
   is_required?: boolean | null;
@@ -19,5 +21,11 @@ export interface UpdateAdminAttributeRequestDto {
   /** @nullable */
   label_i18n?: UpdateAdminAttributeRequestDtoLabelI18n;
   /** @nullable */
+  show_in_product_list?: boolean | null;
+  /** @nullable */
   sort_order?: number | null;
+  /** @nullable */
+  update_preview_image?: boolean | null;
+  /** @nullable */
+  use_product_image_for_swatch?: boolean | null;
 }

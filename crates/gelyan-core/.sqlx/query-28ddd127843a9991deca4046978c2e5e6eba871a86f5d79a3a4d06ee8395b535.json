@@ -1,0 +1,85 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            p.id,\n            p.sku,\n            p.product_type,\n            p.status,\n            p.attributes,\n            COALESCE(tr.name, p.sku) AS \"name!\"\n        FROM products p\n        LEFT JOIN LATERAL (\n            SELECT pt.name\n            FROM product_translations pt\n            JOIN stores s ON s.id = pt.store_id\n            WHERE pt.product_id = p.id\n            ORDER BY s.is_active DESC, s.is_default DESC, s.created_at, s.id\n            LIMIT 1\n        ) tr ON TRUE\n        WHERE p.parent_id IS NULL\n          AND p.product_type IN ('simple', 'virtual')\n          AND p.attribute_set_id = $1\n          AND p.status <> 'archived'\n          AND ($2::text IS NULL OR p.sku ILIKE $2 ESCAPE '\\' OR COALESCE(tr.name, p.sku) ILIKE $2 ESCAPE '\\')\n        ORDER BY p.sku ASC\n        LIMIT $3\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "sku",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "sku"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "product_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "product_type"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "attributes",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "attributes"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "28ddd127843a9991deca4046978c2e5e6eba871a86f5d79a3a4d06ee8395b535"
+}
