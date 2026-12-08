@@ -144,6 +144,8 @@ Every sprint follows the **Clean Room Spec-First** process defined in [AGENTS.md
 
 > **Owner decision (2026-12-07)**: the mockups drawn in a dedicated design session are validated. The Admin uses the **provisional Gelyan palette** (regal navy `#0d3b66`, lemon chiffon `#faf0ca`, royal gold `#f4d35e`, sandy brown `#ee964b`, tomato `#f95738`); Kopang « Granite » stays reserved for the storefront. Source of truth: [`docs/design/gelyan-admin/README.md`](design/gelyan-admin/README.md) (handoff), [`gelyan-admin-theme.css`](design/gelyan-admin/gelyan-admin-theme.css) (tokens) and [`mockups/`](design/gelyan-admin/mockups/index.html) (static exports of the 11 screens).
 
+> **Status (2026-12-08)**: delivered — Sprint 5a (Lots A–B: Admin UX backend contracts, `@gelyan/admin-sdk`), Sprint 5b Lots C–F (theme + shell, Sales, Catalog, Settings & Tax) and Lot G (QA & accessibility closure: Vitest audit of every Admin page, the 4 Playwright Admin journeys in `e2e/tests/09-admin-journeys.spec.ts`, axe WCAG 2.1 AA + reflow on every remaining Admin page and open state at 375 / 1280 px in `e2e/tests/10-admin-accessibility.spec.ts`). Walkthrough: `docs/manual-testing/sprint-5.md`. P0 `v0.3.1` is complete.
+
 - **Sprint 5 SQL Migration**: no new tables. The migration adds the settlement date and dated-receipts index, outbox completion time, history actor provenance, and two shared Admin catalog read views.
 - **Deliverables**:
   - **Backend contract (additive, OpenAPI + Orval regenerated)** — handoff §10:

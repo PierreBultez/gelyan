@@ -1,3 +1,4 @@
+import { BreakpointObserver } from '@angular/cdk/layout';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { Component, signal } from '@angular/core';
@@ -5,9 +6,11 @@ import { TestBed } from '@angular/core/testing';
 import { MatDialog } from '@angular/material/dialog';
 import { provideRouter, Router } from '@angular/router';
 import { ADMIN_NAV_ROUTES, type AdminNavRouteExtension } from '@gelyan/admin-sdk';
+import { of } from 'rxjs';
 
 import { AdminAuthService } from '../core/admin-auth.service';
 import { AdminOrderUpdatesService } from '../core/admin-order-updates.service';
+import { AdminScopeService } from '../core/admin-scope.service';
 import { AdminCommandPaletteComponent } from './admin-command-palette.component';
 import { AdminShellComponent, buildShellNav } from './admin-shell.component';
 
@@ -40,9 +43,11 @@ const EXTENSIONS: AdminNavRouteExtension[] = [
 describe('AdminShellComponent (README §4)', () => {
   let httpMock: HttpTestingController;
   let dialogOpen: ReturnType<typeof vi.fn>;
+  let logout: ReturnType<typeof vi.fn>;
 
-  async function render(stores: ReturnType<typeof STORE>[]) {
+  async function render(stores: ReturnType<typeof STORE>[], desktop = true) {
     dialogOpen = vi.fn();
+    logout = vi.fn(async () => undefined);
     await TestBed.configureTestingModule({
       imports: [AdminShellComponent],
       providers: [
@@ -58,8 +63,12 @@ describe('AdminShellComponent (README §4)', () => {
           useValue: {
             admin: signal({ first_name: 'Ada', last_name: 'Lovelace', role_code: 'admin' }),
             isAuthenticated: signal(true),
-            logout: vi.fn(),
+            logout,
           },
+        },
+        {
+          provide: BreakpointObserver,
+          useValue: { observe: () => of({ matches: desktop, breakpoints: {} }) },
         },
         { provide: MatDialog, useValue: { open: dialogOpen, openDialogs: [] } },
       ],
@@ -180,5 +189,74 @@ describe('AdminShellComponent (README §4)', () => {
   it('builds groups from extensions only when they have entries', () => {
     const groups = buildShellNav([]);
     expect(groups.map((g) => g.id)).toEqual(['home', 'sales', 'catalog', 'settings']);
+  });
+  it('keeps a persistent side navigation from 1024 px, without the mobile top bar', async () => {
+    const fixture = await render([STORE('fr', 'Boutique France', true)], true);
+    const host = fixture.nativeElement as HTMLElement;
+    const sidenav = host.querySelector('mat-sidenav') as HTMLElement;
+    expect(sidenav.classList).toContain('mat-drawer-side');
+    expect(sidenav.classList).toContain('mat-drawer-opened');
+    expect(host.querySelector('button[aria-label="Ouvrir la navigation"]')).toBeNull();
+    expect(host.querySelector('main')).not.toBeNull();
+  });
+
+  it('turns the navigation into an over drawer below 1024 px, opened from the top bar and closed on navigation', async () => {
+    const fixture = await render([STORE('fr', 'Boutique France', true)], false);
+    const host = fixture.nativeElement as HTMLElement;
+    const sidenav = host.querySelector('mat-sidenav') as HTMLElement;
+    expect(sidenav.classList).toContain('mat-drawer-over');
+    expect(sidenav.classList).not.toContain('mat-drawer-opened');
+    const open = host.querySelector('button[aria-label="Ouvrir la navigation"]') as HTMLButtonElement;
+    open.click();
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(sidenav.classList).toContain('mat-drawer-opened'));
+
+    const link = host.querySelector('a[href="/orders"]') as HTMLAnchorElement;
+    link.click();
+    await vi.waitFor(() => {
+      TestBed.tick();
+      const pending = httpMock.match((req) => req.url === '/api/admin/v1/orders/view-counts');
+      expect(pending.length).toBeGreaterThan(0);
+      pending.forEach((req) =>
+        req.flush({ all: 5, needs_action: 3, awaiting_payment: 1, to_ship: 2, on_hold: 0, canceled: 0 }),
+      );
+    });
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(sidenav.classList).not.toContain('mat-drawer-opened');
+    });
+  });
+
+  it('shows the signed-in admin with a French role and signs out, clearing the working store', async () => {
+    const fixture = await render([STORE('fr', 'Boutique France', true)]);
+    const scope = TestBed.inject(AdminScopeService);
+    const reset = vi.spyOn(scope, 'reset');
+    const host = fixture.nativeElement as HTMLElement;
+    expect(host.textContent).toContain('Ada Lovelace');
+    expect(host.textContent).toContain('Administrateur');
+    (host.querySelector('button[aria-label="Se déconnecter"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(logout).toHaveBeenCalledTimes(1));
+    expect(reset).toHaveBeenCalledTimes(1);
+    // The stubbed session stays signed in, so the shell reloads the (now empty) scopes.
+    TestBed.tick();
+    httpMock.match('/api/admin/v1/scopes').forEach((req) => req.flush({ channels: [] }));
+  });
+
+  it('opens the palette from the sidebar button and never twice', async () => {
+    const fixture = await render([STORE('fr', 'Boutique France', true)]);
+    const button = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Rechercher…'),
+    )!;
+    expect(button.getAttribute('aria-keyshortcuts')).toBe('Control+K Meta+K');
+    button.click();
+    expect(dialogOpen).toHaveBeenCalledWith(
+      AdminCommandPaletteComponent,
+      expect.objectContaining({ restoreFocus: true, ariaLabel: 'Recherche globale' }),
+    );
+    const dialog = TestBed.inject(MatDialog) as unknown as { openDialogs: unknown[] };
+    dialog.openDialogs.push({ componentInstance: Object.create(AdminCommandPaletteComponent.prototype) });
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'K', ctrlKey: true }));
+    expect(dialogOpen).toHaveBeenCalledTimes(1);
+    fixture.destroy();
   });
 });

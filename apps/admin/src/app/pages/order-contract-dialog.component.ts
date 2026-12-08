@@ -7,7 +7,8 @@ import { MAT_DIALOG_DATA, MatDialogModule } from '@angular/material/dialog';
   imports: [MatButtonModule, MatDialogModule],
   template: `
     <h2 mat-dialog-title>Instantané contractuel</h2>
-    <mat-dialog-content>
+    <!-- Scrollable at narrow widths: keyboard users must be able to reach and scroll it (WCAG 2.1.1). -->
+    <mat-dialog-content tabindex="0" role="region" aria-label="Détail de l'instantané contractuel">
       <dl class="space-y-2">
         @for (field of fields; track $index) {
           <div class="grid gap-1 border-b border-line py-2 sm:grid-cols-2">

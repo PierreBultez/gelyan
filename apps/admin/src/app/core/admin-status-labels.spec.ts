@@ -2,21 +2,34 @@ import {
   AdminProductStockStateDto,
   FulfillmentStatus,
   OrderNextAction,
+  OrderPaymentStatus,
   OrderStatus,
   OssAlertLevelDto,
+  PaymentAlertReasonDto,
   PaymentStatus,
+  ProductCompletenessIssueDto,
+  SearchServiceStatusDto,
+  StripeServiceModeDto,
+  WorkerServiceStatusDto,
 } from '@gelyan/sdk-angular';
+
+import { PAYMENT_ALERT_REASON_LABELS } from './payment-alerts-panel.component';
 
 import {
   BANK_TRANSFER_PENDING_LABEL,
+  COMPLETENESS_LABELS,
   FULFILLMENT_STATUS_LABELS,
   NEXT_ACTION_LABELS,
   ORDER_STATUS_LABELS,
   OSS_ALERT_LABELS,
+  PAYMENT_ATTEMPT_LABELS,
   PAYMENT_STATUS_LABELS,
   PRODUCT_STATUS_LABELS,
   PRODUCT_VISIBILITY_LABELS,
+  SEARCH_SERVICE_LABELS,
   STOCK_STATE_LABELS,
+  STRIPE_MODE_LABELS,
+  WORKER_SERVICE_LABELS,
   fulfillmentStatusLabel,
   orderStatusLabel,
   paymentStatusLabel,
@@ -32,6 +45,12 @@ describe('admin-status-labels (README §5.1)', () => {
     ['FulfillmentStatus', FulfillmentStatus, FULFILLMENT_STATUS_LABELS],
     ['OrderNextAction', OrderNextAction, NEXT_ACTION_LABELS],
     ['AdminProductStockStateDto', AdminProductStockStateDto, STOCK_STATE_LABELS],
+    ['OrderPaymentStatus', OrderPaymentStatus, PAYMENT_ATTEMPT_LABELS],
+    ['SearchServiceStatusDto', SearchServiceStatusDto, SEARCH_SERVICE_LABELS],
+    ['WorkerServiceStatusDto', WorkerServiceStatusDto, WORKER_SERVICE_LABELS],
+    ['StripeServiceModeDto', StripeServiceModeDto, STRIPE_MODE_LABELS],
+    ['ProductCompletenessIssueDto', ProductCompletenessIssueDto, COMPLETENESS_LABELS],
+    ['PaymentAlertReasonDto', PaymentAlertReasonDto, PAYMENT_ALERT_REASON_LABELS],
   ];
 
   for (const [name, sdkEnum, labels] of cases) {

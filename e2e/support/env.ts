@@ -86,6 +86,17 @@ export async function dismissCookieNotice(page: Page): Promise<void> {
 
 /** axe-core with the WCAG 2.0 / 2.1 A + AA rule set: zero violation allowed. */
 export async function expectNoAxeViolations(page: Page, label: string): Promise<void> {
+  // Dialogs and menus fade in: measuring colour contrast mid-transition reports false positives.
+  // Endless animations (spinners, indeterminate bars) are ignored.
+  await page.waitForFunction(() =>
+    document
+      .getAnimations()
+      .every(
+        (animation) =>
+          animation.playState !== 'running' ||
+          animation.effect?.getComputedTiming().iterations === Infinity,
+      ),
+  );
   const results = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
     .analyze();

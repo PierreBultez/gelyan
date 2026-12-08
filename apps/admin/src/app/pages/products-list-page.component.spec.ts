@@ -20,14 +20,16 @@ describe('ProductsListPageComponent', () => {
     active_promotion: { price_display: '20,00 €', compliance_warning: 'Prix de référence indisponible.' },
   };
   let http: HttpTestingController;
+  let queryParamMap: BehaviorSubject<ReturnType<typeof convertToParamMap>>;
 
   async function render() {
     const initial = convertToParamMap({ view: 'needs_completion', q: 'bonnet', category_id: 'category-id', stock_state: 'low', on_sale: 'true' });
+    queryParamMap = new BehaviorSubject(initial);
     await TestBed.configureTestingModule({
       imports: [ProductsListPageComponent],
       providers: [
         provideRouter([]), provideHttpClient(), provideHttpClientTesting(),
-        { provide: ActivatedRoute, useValue: { queryParamMap: new BehaviorSubject(initial), snapshot: { queryParamMap: initial }, url: new BehaviorSubject([]), params: new BehaviorSubject({}) } },
+        { provide: ActivatedRoute, useValue: { queryParamMap, snapshot: { queryParamMap: initial }, url: new BehaviorSubject([]), params: new BehaviorSubject({}) } },
         { provide: AdminScopeService, useValue: { workingStore: signal({ id: 'store', base_url: 'https://store.example.test' }) } },
         { provide: ConfirmActionService, useValue: { confirm: vi.fn(async () => false) } },
         provideTableExtraColumns({ table: 'products', columnId: 'ref', header: 'Référence externe', cell: () => 'EXT-1' }),
@@ -99,5 +101,49 @@ describe('ProductsListPageComponent', () => {
       fixture.detectChanges();
       await fixture.whenStable();
     }
+  });
+  it('shows active filters as removable chips and « Effacer les filtres » clears them all but the view', async () => {
+    const { fixture, router, root } = await render();
+    const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+    const chips = root.textContent ?? '';
+    expect(chips).toContain('Recherche · bonnet');
+    expect(chips).toContain('Vêtements');
+    expect(chips).toContain('Stock bas');
+    expect(root.querySelector('button[aria-pressed="true"]')?.textContent).toContain('En promotion');
+
+    root.querySelector<HTMLButtonElement>('button[aria-label="Retirer le filtre de stock"]')!.click();
+    expect(navigate).toHaveBeenLastCalledWith([], expect.objectContaining({
+      queryParams: { stock_state: null, offset: null }, queryParamsHandling: 'merge',
+    }));
+    root.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')!.click();
+    expect(navigate).toHaveBeenLastCalledWith([], expect.objectContaining({
+      queryParams: { on_sale: null, offset: null },
+    }));
+
+    const clear = [...root.querySelectorAll('button')].find((b) => b.textContent?.includes('Effacer les filtres'))!;
+    clear.click();
+    fixture.detectChanges();
+    expect(navigate).toHaveBeenLastCalledWith([], expect.objectContaining({
+      queryParams: { q: null, category_id: null, stock_state: null, on_sale: null, offset: null },
+      queryParamsHandling: 'merge',
+    }));
+    expect(root.querySelector<HTMLInputElement>('input[type=search]')!.value).toBe('');
+  });
+
+  it('follows the URL on history navigation (back / forward) and refetches with the new filters', async () => {
+    const { fixture, root } = await render();
+    queryParamMap.next(convertToParamMap({ view: 'archived' }));
+    fixture.detectChanges();
+    TestBed.tick();
+    const list = http.expectOne((request) => request.url === '/api/admin/v1/products');
+    expect(list.request.params.get('view')).toBe('archived');
+    for (const key of ['q', 'category_id', 'stock_state', 'on_sale']) expect(list.request.params.has(key)).toBe(false);
+    list.flush({ items: [], total: 0 });
+    http.match((request) => request.url.endsWith('/view-counts')).forEach((r) => r.flush({ all: 9, active: 6, draft: 1, archived: 2, needs_completion: 3 }));
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(root.querySelector('[aria-selected="true"]')?.textContent).toContain('Archivés');
+    expect(root.querySelector<HTMLInputElement>('input[type=search]')!.value).toBe('');
+    expect(root.textContent).not.toContain('Effacer les filtres');
   });
 });
