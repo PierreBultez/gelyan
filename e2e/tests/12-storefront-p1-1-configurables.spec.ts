@@ -109,23 +109,27 @@ test('Storefront P1.1: category card swatches preview & deep-link, cross-filteri
   await expect(page.getByTestId('summary-line-options')).toContainText('Couleur : Noir profond · Taille : M');
 });
 
-// The Admin step shares the loopback IP quota with the preceding specs: `adminTest` honors the
-// API's Retry-After (up to a full window), so the test and its sign-in assertion wait past it.
+// The Admin step shares the loopback IP quota with the preceding specs: `adminTest` holds any
+// throttled admin API call (sign-in or read) until Retry-After, up to a full 60 s window, then
+// retries it. Every assertion that waits on the Admin API must therefore outlast that window.
+const ADMIN_RATE_LIMIT_WAIT = 75_000;
+
 adminTest('Admin order detail displays configurable variant selected options', async ({ page }) => {
-  adminTest.setTimeout(180_000);
+  adminTest.setTimeout(240_000);
+  const adminExpect = expect.configure({ timeout: ADMIN_RATE_LIMIT_WAIT });
   expect(variantOrderNumber).not.toBe('');
   await page.goto(`${E2E.apiUrl}/admin/`);
   await page.locator('#admin-email').fill(E2E.owner.email);
   await page.locator('#admin-password').fill(E2E.owner.password);
   await page.getByRole('button', { name: 'Se connecter' }).click();
-  await expect(page).not.toHaveURL(/login/, { timeout: 75_000 });
+  await adminExpect(page).not.toHaveURL(/login/);
 
   await page.goto(`${E2E.apiUrl}/admin/orders`);
   const row = page.getByRole('row', { name: new RegExp(variantOrderNumber) });
-  await expect(row).toBeVisible();
+  await adminExpect(row).toBeVisible();
   await row.getByRole('link', { name: variantOrderNumber }).click();
-  await expect(page.getByRole('main')).toContainText('Noir profond');
-  await expect(page.getByRole('main')).toContainText('KPG-HOODIE-CFG-NOIR-M');
+  await adminExpect(page.getByRole('main')).toContainText('Noir profond');
+  await adminExpect(page.getByRole('main')).toContainText('KPG-HOODIE-CFG-NOIR-M');
 });
 
 test('Storefront P1.1: 100% virtual product checkout skips shipping sections and places order', async ({
