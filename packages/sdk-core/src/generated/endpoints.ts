@@ -550,6 +550,11 @@ export type uploadAdminAttributeOptionSwatchImageResponse200 = {
   status: 200
 }
 
+export type uploadAdminAttributeOptionSwatchImageResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type uploadAdminAttributeOptionSwatchImageResponse401 = {
   data: ProblemDetails
   status: 401
@@ -565,15 +570,30 @@ export type uploadAdminAttributeOptionSwatchImageResponse404 = {
   status: 404
 }
 
+export type uploadAdminAttributeOptionSwatchImageResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
 export type uploadAdminAttributeOptionSwatchImageResponse422 = {
   data: ProblemDetails
   status: 422
 }
 
+export type uploadAdminAttributeOptionSwatchImageResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type uploadAdminAttributeOptionSwatchImageResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
 export type uploadAdminAttributeOptionSwatchImageResponseSuccess = (uploadAdminAttributeOptionSwatchImageResponse200) & {
   headers: Headers;
 };
-export type uploadAdminAttributeOptionSwatchImageResponseError = (uploadAdminAttributeOptionSwatchImageResponse401 | uploadAdminAttributeOptionSwatchImageResponse403 | uploadAdminAttributeOptionSwatchImageResponse404 | uploadAdminAttributeOptionSwatchImageResponse422) & {
+export type uploadAdminAttributeOptionSwatchImageResponseError = (uploadAdminAttributeOptionSwatchImageResponse400 | uploadAdminAttributeOptionSwatchImageResponse401 | uploadAdminAttributeOptionSwatchImageResponse403 | uploadAdminAttributeOptionSwatchImageResponse404 | uploadAdminAttributeOptionSwatchImageResponse413 | uploadAdminAttributeOptionSwatchImageResponse422 | uploadAdminAttributeOptionSwatchImageResponse429 | uploadAdminAttributeOptionSwatchImageResponse503) & {
   headers: Headers;
 };
 
@@ -620,6 +640,11 @@ export type deleteAdminAttributeOptionSwatchImageResponse200 = {
   status: 200
 }
 
+export type deleteAdminAttributeOptionSwatchImageResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type deleteAdminAttributeOptionSwatchImageResponse401 = {
   data: ProblemDetails
   status: 401
@@ -635,10 +660,20 @@ export type deleteAdminAttributeOptionSwatchImageResponse404 = {
   status: 404
 }
 
+export type deleteAdminAttributeOptionSwatchImageResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type deleteAdminAttributeOptionSwatchImageResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
 export type deleteAdminAttributeOptionSwatchImageResponseSuccess = (deleteAdminAttributeOptionSwatchImageResponse200) & {
   headers: Headers;
 };
-export type deleteAdminAttributeOptionSwatchImageResponseError = (deleteAdminAttributeOptionSwatchImageResponse401 | deleteAdminAttributeOptionSwatchImageResponse403 | deleteAdminAttributeOptionSwatchImageResponse404) & {
+export type deleteAdminAttributeOptionSwatchImageResponseError = (deleteAdminAttributeOptionSwatchImageResponse400 | deleteAdminAttributeOptionSwatchImageResponse401 | deleteAdminAttributeOptionSwatchImageResponse403 | deleteAdminAttributeOptionSwatchImageResponse404 | deleteAdminAttributeOptionSwatchImageResponse429 | deleteAdminAttributeOptionSwatchImageResponse503) & {
   headers: Headers;
 };
 
@@ -3306,6 +3341,11 @@ export type listAdminAttachableVariantCandidatesResponse200 = {
   status: 200
 }
 
+export type listAdminAttachableVariantCandidatesResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type listAdminAttachableVariantCandidatesResponse401 = {
   data: ProblemDetails
   status: 401
@@ -3316,10 +3356,20 @@ export type listAdminAttachableVariantCandidatesResponse404 = {
   status: 404
 }
 
+export type listAdminAttachableVariantCandidatesResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type listAdminAttachableVariantCandidatesResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type listAdminAttachableVariantCandidatesResponseSuccess = (listAdminAttachableVariantCandidatesResponse200) & {
   headers: Headers;
 };
-export type listAdminAttachableVariantCandidatesResponseError = (listAdminAttachableVariantCandidatesResponse401 | listAdminAttachableVariantCandidatesResponse404) & {
+export type listAdminAttachableVariantCandidatesResponseError = (listAdminAttachableVariantCandidatesResponse400 | listAdminAttachableVariantCandidatesResponse401 | listAdminAttachableVariantCandidatesResponse404 | listAdminAttachableVariantCandidatesResponse422 | listAdminAttachableVariantCandidatesResponse429) & {
   headers: Headers;
 };
 
@@ -3875,9 +3925,19 @@ export type setAdminProductVariantAxesResponse200 = {
   status: 200
 }
 
+export type setAdminProductVariantAxesResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type setAdminProductVariantAxesResponse401 = {
   data: ProblemDetails
   status: 401
+}
+
+export type setAdminProductVariantAxesResponse403 = {
+  data: ProblemDetails
+  status: 403
 }
 
 export type setAdminProductVariantAxesResponse404 = {
@@ -3890,15 +3950,30 @@ export type setAdminProductVariantAxesResponse409 = {
   status: 409
 }
 
+export type setAdminProductVariantAxesResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type setAdminProductVariantAxesResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
 export type setAdminProductVariantAxesResponse422 = {
   data: ProblemDetails
   status: 422
 }
 
+export type setAdminProductVariantAxesResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type setAdminProductVariantAxesResponseSuccess = (setAdminProductVariantAxesResponse200) & {
   headers: Headers;
 };
-export type setAdminProductVariantAxesResponseError = (setAdminProductVariantAxesResponse401 | setAdminProductVariantAxesResponse404 | setAdminProductVariantAxesResponse409 | setAdminProductVariantAxesResponse422) & {
+export type setAdminProductVariantAxesResponseError = (setAdminProductVariantAxesResponse400 | setAdminProductVariantAxesResponse401 | setAdminProductVariantAxesResponse403 | setAdminProductVariantAxesResponse404 | setAdminProductVariantAxesResponse409 | setAdminProductVariantAxesResponse413 | setAdminProductVariantAxesResponse415 | setAdminProductVariantAxesResponse422 | setAdminProductVariantAxesResponse429) & {
   headers: Headers;
 };
 
@@ -3941,6 +4016,11 @@ export type listAdminProductVariantsResponse200 = {
   status: 200
 }
 
+export type listAdminProductVariantsResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type listAdminProductVariantsResponse401 = {
   data: ProblemDetails
   status: 401
@@ -3956,10 +4036,15 @@ export type listAdminProductVariantsResponse422 = {
   status: 422
 }
 
+export type listAdminProductVariantsResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type listAdminProductVariantsResponseSuccess = (listAdminProductVariantsResponse200) & {
   headers: Headers;
 };
-export type listAdminProductVariantsResponseError = (listAdminProductVariantsResponse401 | listAdminProductVariantsResponse404 | listAdminProductVariantsResponse422) & {
+export type listAdminProductVariantsResponseError = (listAdminProductVariantsResponse400 | listAdminProductVariantsResponse401 | listAdminProductVariantsResponse404 | listAdminProductVariantsResponse422 | listAdminProductVariantsResponse429) & {
   headers: Headers;
 };
 
@@ -4001,9 +4086,19 @@ export type attachAdminProductVariantsResponse200 = {
   status: 200
 }
 
+export type attachAdminProductVariantsResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type attachAdminProductVariantsResponse401 = {
   data: ProblemDetails
   status: 401
+}
+
+export type attachAdminProductVariantsResponse403 = {
+  data: ProblemDetails
+  status: 403
 }
 
 export type attachAdminProductVariantsResponse404 = {
@@ -4016,15 +4111,30 @@ export type attachAdminProductVariantsResponse409 = {
   status: 409
 }
 
+export type attachAdminProductVariantsResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type attachAdminProductVariantsResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
 export type attachAdminProductVariantsResponse422 = {
   data: ProblemDetails
   status: 422
 }
 
+export type attachAdminProductVariantsResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type attachAdminProductVariantsResponseSuccess = (attachAdminProductVariantsResponse200) & {
   headers: Headers;
 };
-export type attachAdminProductVariantsResponseError = (attachAdminProductVariantsResponse401 | attachAdminProductVariantsResponse404 | attachAdminProductVariantsResponse409 | attachAdminProductVariantsResponse422) & {
+export type attachAdminProductVariantsResponseError = (attachAdminProductVariantsResponse400 | attachAdminProductVariantsResponse401 | attachAdminProductVariantsResponse403 | attachAdminProductVariantsResponse404 | attachAdminProductVariantsResponse409 | attachAdminProductVariantsResponse413 | attachAdminProductVariantsResponse415 | attachAdminProductVariantsResponse422 | attachAdminProductVariantsResponse429) & {
   headers: Headers;
 };
 
@@ -4067,9 +4177,19 @@ export type generateAdminProductVariantsResponse201 = {
   status: 201
 }
 
+export type generateAdminProductVariantsResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type generateAdminProductVariantsResponse401 = {
   data: ProblemDetails
   status: 401
+}
+
+export type generateAdminProductVariantsResponse403 = {
+  data: ProblemDetails
+  status: 403
 }
 
 export type generateAdminProductVariantsResponse404 = {
@@ -4082,15 +4202,35 @@ export type generateAdminProductVariantsResponse409 = {
   status: 409
 }
 
+export type generateAdminProductVariantsResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type generateAdminProductVariantsResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
 export type generateAdminProductVariantsResponse422 = {
   data: ProblemDetails
   status: 422
 }
 
+export type generateAdminProductVariantsResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type generateAdminProductVariantsResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
 export type generateAdminProductVariantsResponseSuccess = (generateAdminProductVariantsResponse201) & {
   headers: Headers;
 };
-export type generateAdminProductVariantsResponseError = (generateAdminProductVariantsResponse401 | generateAdminProductVariantsResponse404 | generateAdminProductVariantsResponse409 | generateAdminProductVariantsResponse422) & {
+export type generateAdminProductVariantsResponseError = (generateAdminProductVariantsResponse400 | generateAdminProductVariantsResponse401 | generateAdminProductVariantsResponse403 | generateAdminProductVariantsResponse404 | generateAdminProductVariantsResponse409 | generateAdminProductVariantsResponse413 | generateAdminProductVariantsResponse415 | generateAdminProductVariantsResponse422 | generateAdminProductVariantsResponse429 | generateAdminProductVariantsResponse503) & {
   headers: Headers;
 };
 
@@ -4133,9 +4273,19 @@ export type detachAdminProductVariantResponse204 = {
   status: 204
 }
 
+export type detachAdminProductVariantResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type detachAdminProductVariantResponse401 = {
   data: ProblemDetails
   status: 401
+}
+
+export type detachAdminProductVariantResponse403 = {
+  data: ProblemDetails
+  status: 403
 }
 
 export type detachAdminProductVariantResponse404 = {
@@ -4143,10 +4293,20 @@ export type detachAdminProductVariantResponse404 = {
   status: 404
 }
 
+export type detachAdminProductVariantResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type detachAdminProductVariantResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type detachAdminProductVariantResponseSuccess = (detachAdminProductVariantResponse204) & {
   headers: Headers;
 };
-export type detachAdminProductVariantResponseError = (detachAdminProductVariantResponse401 | detachAdminProductVariantResponse404) & {
+export type detachAdminProductVariantResponseError = (detachAdminProductVariantResponse400 | detachAdminProductVariantResponse401 | detachAdminProductVariantResponse403 | detachAdminProductVariantResponse404 | detachAdminProductVariantResponse422 | detachAdminProductVariantResponse429) & {
   headers: Headers;
 };
 
@@ -5388,6 +5548,11 @@ export type searchStorefrontProductsResponse200 = {
   status: 200
 }
 
+export type searchStorefrontProductsResponse304 = {
+  data: void
+  status: 304
+}
+
 export type searchStorefrontProductsResponse503 = {
   data: ProblemDetails
   status: 503
@@ -5396,7 +5561,7 @@ export type searchStorefrontProductsResponse503 = {
 export type searchStorefrontProductsResponseSuccess = (searchStorefrontProductsResponse200) & {
   headers: Headers;
 };
-export type searchStorefrontProductsResponseError = (searchStorefrontProductsResponse503) & {
+export type searchStorefrontProductsResponseError = (searchStorefrontProductsResponse304 | searchStorefrontProductsResponse503) & {
   headers: Headers;
 };
 

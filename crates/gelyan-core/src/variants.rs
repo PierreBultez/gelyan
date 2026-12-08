@@ -12,12 +12,15 @@ use serde_json::json;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::media::{clone_product_media_blobs, delete_blobs};
+use crate::media::clone_product_media_blobs;
 use crate::pricing::{
     JOB_TYPE_SEARCH_UPSERT_PRODUCT, enqueue_search_product_job_tx,
     snapshot_active_prices_to_history_tx,
 };
-use crate::products::{ALLOWED_PRODUCT_VISIBILITIES, ProductInventoryInput};
+use crate::products::{
+    ALLOWED_PRODUCT_VISIBILITIES, ProductInventoryInput, ensure_admin_product_required_attributes,
+    map_slug_conflict, validate_inventory_input, validate_sku,
+};
 use crate::routing::sync_canonical_route_alias_tx;
 
 /// Supported P1.1 `products.product_type` values.
@@ -480,7 +483,7 @@ pub async fn set_product_variant_axes(
         FROM products
         WHERE parent_id = $1
         ORDER BY id ASC
-        FOR UPDATE
+        FOR NO KEY UPDATE
         "#,
         product_id,
     )
@@ -676,6 +679,10 @@ pub async fn generate_product_variants(
         }
     }
 
+    let initial_keys = load_variant_keys(pool, product_id).await?;
+    let staged_media =
+        stage_variant_media(pool, storage, product_id, &input.axes, &input.image_rule).await?;
+
     let mut tx = pool.begin().await.map_err(db_err)?;
     let parent = lock_configurable_parent_tx(&mut tx, product_id).await?;
     let resolved_axes =
@@ -765,23 +772,16 @@ pub async fn generate_product_variants(
     }
 
     // Load existing combination keys for idempotent skipping.
-    let existing_keys: BTreeSet<String> = sqlx::query_scalar!(
-        r#"
-        SELECT variant_combination_key AS "key!"
-        FROM products
-        WHERE parent_id = $1 AND variant_combination_key IS NOT NULL
-        "#,
-        product_id,
-    )
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(db_err)?
-    .into_iter()
-    .collect();
+    let existing_keys = load_variant_keys(&mut *tx, product_id).await?;
 
     // Load parent channels & translations to inherit onto generated children.
     let parent_channels = sqlx::query!(
-        "SELECT channel_id, is_enabled FROM product_channels WHERE product_id = $1",
+        r#"
+        SELECT pc.channel_id, pc.is_enabled, c.base_currency, c.default_tax_included, c.is_active, cur.minor_units
+        FROM product_channels pc JOIN channels c ON c.id = pc.channel_id
+        JOIN currencies cur ON cur.code = c.base_currency
+        WHERE pc.product_id = $1 ORDER BY c.id
+        "#,
         product_id,
     )
     .fetch_all(&mut *tx)
@@ -790,7 +790,7 @@ pub async fn generate_product_variants(
 
     let parent_translations = sqlx::query!(
         r#"
-        SELECT pt.store_id, s.locale, pt.name, pt.slug
+        SELECT pt.store_id, s.locale, pt.name, pt.slug, pt.attributes_i18n, s.channel_id, s.is_active
         FROM product_translations pt
         JOIN stores s ON s.id = pt.store_id
         WHERE pt.product_id = $1
@@ -802,10 +802,53 @@ pub async fn generate_product_variants(
     .map_err(db_err)?;
 
     // Resolve currency minor units if a price rule is provided.
-    let price_currency_minor: Option<(CurrencyCode, i16)> = match &input.price_rule {
+    let price_currency_minor = match &input.price_rule {
+        VariantPriceRule::None
+            if input
+                .overrides
+                .iter()
+                .any(|entry| entry.price.is_some() && !entry.skip) =>
+        {
+            let enabled = parent_channels.iter().filter(|channel| channel.is_enabled);
+            let mut contexts = enabled.map(|channel| {
+                (
+                    channel.base_currency.trim(),
+                    channel.default_tax_included,
+                    channel.minor_units,
+                )
+            });
+            let Some((code, tax_included, minor)) = contexts.next() else {
+                return Err(invalid_generation_field(
+                    "overrides.price",
+                    "a price override requires an enabled channel",
+                ));
+            };
+            if contexts.any(|other| other != (code, tax_included, minor)) {
+                return Err(invalid_generation_field(
+                    "overrides.price",
+                    "a price override without a price rule requires a common currency and tax basis",
+                ));
+            }
+            Some((
+                code.parse::<CurrencyCode>()
+                    .map_err(|error| GelyanError::Internal {
+                        message: format!("invalid channel currency: {error}"),
+                    })?,
+                minor,
+                tax_included,
+            ))
+        }
         VariantPriceRule::None => None,
-        VariantPriceRule::Single { currency_code, .. }
-        | VariantPriceRule::ByAttribute { currency_code, .. } => {
+        VariantPriceRule::Single {
+            currency_code,
+            tax_included,
+            ..
+        }
+        | VariantPriceRule::ByAttribute {
+            currency_code,
+            tax_included,
+            ..
+        } => {
             let minor: i16 = sqlx::query_scalar!(
                 "SELECT minor_units FROM currencies WHERE code = $1",
                 currency_code.as_str(),
@@ -825,77 +868,73 @@ pub async fn generate_product_variants(
                     fields: f,
                 }
             })?;
-            Some((*currency_code, minor))
+            Some((*currency_code, minor, *tax_included))
         }
     };
 
-    // Preload any source media rows referenced by `image_rule`.
-    let source_media_ids: BTreeSet<Uuid> = match &input.image_rule {
-        VariantImageRule::None => BTreeSet::new(),
-        VariantImageRule::Single { source_media_id } => BTreeSet::from([*source_media_id]),
-        VariantImageRule::ByAttribute { values, .. } => values.values().copied().collect(),
-    };
-    let mut source_media_map: BTreeMap<Uuid, SourceMediaRow> = BTreeMap::new();
-    if !source_media_ids.is_empty() {
-        let ids_vec: Vec<Uuid> = source_media_ids.iter().copied().collect();
-        let media_rows = sqlx::query!(
-            r#"
-            SELECT id, storage_key, mime_type, alt_i18n, width, height, variants
-            FROM product_media
-            WHERE id = ANY($1) AND product_id = $2
-            "#,
-            &ids_vec,
-            product_id,
-        )
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(db_err)?;
-        for m in media_rows {
-            source_media_map.insert(
-                m.id,
-                SourceMediaRow {
-                    storage_key: m.storage_key,
-                    mime_type: m.mime_type,
-                    alt_i18n: m.alt_i18n,
-                    width: m.width,
-                    height: m.height,
-                    variants: m.variants,
-                },
-            );
-        }
-        for &mid in &source_media_ids {
-            if !source_media_map.contains_key(&mid) {
-                let mut f = BTreeMap::new();
-                f.insert(
-                    "image_rule".to_owned(),
-                    vec![format!(
-                        "source_media_id {mid} does not belong to parent product {product_id}"
-                    )],
-                );
-                return Err(GelyanError::Validation {
-                    code: "validation_failed".to_owned(),
-                    message: "invalid image_rule source media".to_owned(),
-                    fields: f,
-                });
-            }
-        }
+    if let VariantPriceRule::ByAttribute {
+        attribute_id,
+        values,
+        ..
+    } = &input.price_rule
+    {
+        validate_generation_rule_axis(&axis_selected_codes, *attribute_id, values, "price_rule")?;
+    }
+    if let VariantStockRule::ByAttribute {
+        attribute_id,
+        values,
+        ..
+    } = &input.stock_rule
+    {
+        validate_generation_rule_axis(&axis_selected_codes, *attribute_id, values, "stock_rule")?;
+    }
+    if let VariantWeightRule::ByAttribute {
+        attribute_id,
+        values,
+    } = &input.weight_rule
+    {
+        validate_generation_rule_axis(&axis_selected_codes, *attribute_id, values, "weight_rule")?;
+    }
+    if let VariantImageRule::ByAttribute {
+        attribute_id,
+        values,
+    } = &input.image_rule
+    {
+        validate_generation_rule_axis(&axis_selected_codes, *attribute_id, values, "image_rule")?;
     }
 
     // Index overrides by canonical combination key.
     let mut overrides_by_key: BTreeMap<String, &VariantGenerationOverride> = BTreeMap::new();
     for ov in &input.overrides {
-        let mut pairs = Vec::with_capacity(resolved_axes.len());
-        let mut complete = true;
-        for ax in &resolved_axes {
-            if let Some(code) = ov.combination.get(&ax.code) {
-                pairs.push((ax.attribute_id, code.as_str()));
-            } else {
-                complete = false;
-                break;
-            }
+        let pairs = axis_selected_codes
+            .iter()
+            .map(|(axis, selected)| {
+                ov.combination
+                    .get(&axis.code)
+                    .filter(|code| selected.contains(code))
+                    .map(|code| (axis.attribute_id, code.as_str()))
+                    .ok_or_else(|| {
+                        invalid_generation_field(
+                            "overrides.combination",
+                            "each override must identify a requested combination",
+                        )
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if ov.combination.len() != pairs.len() {
+            return Err(invalid_generation_field(
+                "overrides.combination",
+                "the override contains an extra axis",
+            ));
         }
-        if complete {
-            overrides_by_key.insert(compute_variant_combination_key(&pairs), ov);
+        if overrides_by_key
+            .insert(compute_variant_combination_key(&pairs), ov)
+            .is_some()
+        {
+            return Err(invalid_generation_field(
+                "overrides.combination",
+                "a combination has more than one override",
+            ));
         }
     }
 
@@ -904,7 +943,6 @@ pub async fn generate_product_variants(
 
     let mut skipped_existing_count: usize = 0;
     let mut created_ids: Vec<Uuid> = Vec::new();
-    let mut cloned_blob_keys: Vec<String> = Vec::new();
 
     for combo in combinations {
         let pairs: Vec<(Uuid, &str)> = combo
@@ -914,6 +952,14 @@ pub async fn generate_product_variants(
         let combo_key = compute_variant_combination_key(&pairs);
 
         if existing_keys.contains(&combo_key) {
+            if !initial_keys.contains(&combo_key) {
+                return Err(GelyanError::Conflict {
+                    code: "variant_combination_conflict".to_owned(),
+                    message:
+                        "another request attached this combination while generation was starting"
+                            .to_owned(),
+                });
+            }
             skipped_existing_count += 1;
             continue;
         }
@@ -938,6 +984,19 @@ pub async fn generate_product_variants(
                 .join("-");
             sanitize_sku(&format!("{}-{suffix}", parent.sku))
         };
+        let mut fields = BTreeMap::new();
+        if let Some(sku) = ov.and_then(|override_| override_.sku.as_deref()) {
+            validate_sku(sku.trim(), &mut fields);
+        }
+        if ov
+            .and_then(|override_| override_.name.as_deref())
+            .is_some_and(|name| name.trim().is_empty())
+        {
+            fields.insert(
+                "overrides.name".to_owned(),
+                vec!["must not be empty".to_owned()],
+            );
+        }
         let unique_sku = ensure_unique_sku_tx(&mut tx, &base_sku).await?;
 
         // Resolve weight (for simple only).
@@ -978,6 +1037,74 @@ pub async fn generate_product_variants(
             });
         }
 
+        let inv = resolve_stock_rule(&input.stock_rule, &combo, variant_type, ov);
+        validate_inventory_input(&inv, Decimal::ZERO, &mut fields);
+        let stock_limit = Decimal::from(1_000_000_000_000_i64);
+        if inv.quantity < Decimal::ZERO || inv.quantity >= stock_limit {
+            fields.insert(
+                "stock_rule.quantity".to_owned(),
+                vec!["quantity is out of range".to_owned()],
+            );
+        }
+        if inv
+            .low_stock_threshold
+            .is_some_and(|threshold| threshold >= stock_limit)
+        {
+            fields.insert(
+                "stock_rule.low_stock_threshold".to_owned(),
+                vec!["stock threshold is out of range".to_owned()],
+            );
+        }
+        if weight_grams.is_some_and(|weight| weight < 0) {
+            fields.insert(
+                "weight_rule".to_owned(),
+                vec!["weight must be non-negative".to_owned()],
+            );
+        }
+        let price = resolve_price_rule(&input.price_rule, &combo, ov, price_currency_minor);
+        if let Some((amount, _, _, minor)) = price
+            && (amount < Decimal::ZERO
+                || round_currency(amount, minor as u32) >= Decimal::from(1_000_000_000_000_000_i64))
+        {
+            fields.insert(
+                "price_rule.price".to_owned(),
+                vec!["price is out of range".to_owned()],
+            );
+        }
+        let enabled_channels = parent_channels
+            .iter()
+            .filter(|channel| channel.is_enabled && channel.is_active);
+        if default_status == "active" {
+            let has_channels = enabled_channels.clone().next().is_some();
+            let all_channels_priced = price.is_some_and(|(_, _, currency, _)| {
+                enabled_channels
+                    .clone()
+                    .all(|channel| channel.base_currency.trim() == currency.as_str())
+            });
+            if !has_channels || !all_channels_priced {
+                fields.insert("price_rule".to_owned(), vec!["active variants require a public price in every enabled channel's currency".to_owned()]);
+            }
+            if !enabled_channels.clone().all(|channel| {
+                parent_translations.iter().any(|translation| {
+                    translation.is_active && translation.channel_id == channel.channel_id
+                })
+            }) {
+                fields.insert(
+                    "default_status".to_owned(),
+                    vec![
+                        "active variants require a translation on each enabled channel".to_owned(),
+                    ],
+                );
+            }
+        }
+        if !fields.is_empty() {
+            return Err(GelyanError::Validation {
+                code: "validation_failed".to_owned(),
+                message: "invalid generated variant".to_owned(),
+                fields,
+            });
+        }
+
         // Build child global attributes JSON (start from parent non-axis attributes + combo axes).
         let mut child_attrs = parent.attributes.as_object().cloned().unwrap_or_default();
         for (ax, code) in &combo {
@@ -986,16 +1113,18 @@ pub async fn generate_product_variants(
         let child_attrs_json = serde_json::Value::Object(child_attrs);
 
         // Insert child product row.
-        let child_id: Uuid = match sqlx::query_scalar!(
+        let staged = staged_media.get(&combo_key);
+        let child_id = staged.map_or_else(Uuid::now_v7, |media| media.product_id);
+        sqlx::query!(
             r#"
             INSERT INTO products (
-                sku, product_type, parent_id, variant_combination_key,
+                id, sku, product_type, parent_id, variant_combination_key,
                 attribute_set_id, tax_class_id, status, visibility,
                 weight_grams, attributes
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-            RETURNING id
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             "#,
+            child_id,
             unique_sku,
             variant_type,
             product_id,
@@ -1007,17 +1136,9 @@ pub async fn generate_product_variants(
             weight_grams,
             child_attrs_json,
         )
-        .fetch_one(&mut *tx)
+        .execute(&mut *tx)
         .await
-        {
-            Ok(id) => id,
-            Err(err) => {
-                if let Some(store) = storage {
-                    delete_blobs(store, &cloned_blob_keys).await;
-                }
-                return Err(map_variant_insert_err(err, &unique_sku));
-            }
-        };
+        .map_err(|error| map_variant_insert_err(error, &unique_sku))?;
 
         // Copy parent channels.
         for ch in &parent_channels {
@@ -1065,16 +1186,17 @@ pub async fn generate_product_variants(
                 INSERT INTO product_translations (
                     product_id, store_id, name, slug, attributes_i18n
                 )
-                VALUES ($1, $2, $3, $4, '{}'::jsonb)
+                VALUES ($1, $2, $3, $4, $5)
                 "#,
                 child_id,
                 pt.store_id,
                 name,
                 unique_slug,
+                pt.attributes_i18n,
             )
             .execute(&mut *tx)
             .await
-            .map_err(db_err)?;
+            .map_err(|error| map_slug_conflict(error, &unique_slug))?;
 
             if default_visibility != "not_visible" {
                 let _ = sync_canonical_route_alias_tx(
@@ -1089,7 +1211,6 @@ pub async fn generate_product_variants(
         }
 
         // Insert inventory row (default `manage_stock = false` for `virtual`).
-        let inv = resolve_stock_rule(&input.stock_rule, &combo, variant_type, ov);
         sqlx::query!(
             r#"
             INSERT INTO inventory_items (
@@ -1109,12 +1230,10 @@ pub async fn generate_product_variants(
         .map_err(db_err)?;
 
         // Insert price rows across enabled parent channels if price_rule / override supplies a price.
-        if let Some((price_val, tax_included, currency_code, minor_units)) =
-            resolve_price_rule(&input.price_rule, &combo, ov, price_currency_minor)
-        {
+        if let Some((price_val, tax_included, currency_code, minor_units)) = price {
             let rounded = round_currency(price_val, minor_units as u32);
             for ch in &parent_channels {
-                if !ch.is_enabled {
+                if !ch.is_enabled || ch.base_currency.trim() != currency_code.as_str() {
                     continue;
                 }
                 sqlx::query!(
@@ -1137,49 +1256,35 @@ pub async fn generate_product_variants(
             }
         }
 
-        // Clone media blob cleanly if `image_rule` matches this combination.
-        if let Some(src_media_id) = resolve_image_rule(&input.image_rule, &combo)
-            && let Some(src) = source_media_map.get(&src_media_id)
-            && let Some(store) = storage
-        {
-            let dst_media_id = Uuid::now_v7();
-            let (dst_key, dst_variants, written) = clone_product_media_blobs(
-                store,
-                &src.storage_key,
-                &src.mime_type,
-                &src.variants,
-                child_id,
-                dst_media_id,
-            )
-            .await?;
-            cloned_blob_keys.extend(written);
-
-            if let Err(err) = sqlx::query!(
+        if let Some(media) = staged {
+            sqlx::query!(
                 r#"
                 INSERT INTO product_media
                     (id, product_id, storage_key, mime_type, alt_i18n, role, position, width, height, variants)
                 VALUES ($1, $2, $3, $4, $5, 'main', 0, $6, $7, $8)
                 "#,
-                dst_media_id,
+                media.media_id,
                 child_id,
-                dst_key,
-                src.mime_type,
-                src.alt_i18n,
-                src.width,
-                src.height,
-                dst_variants,
+                media.storage_key,
+                media.source.mime_type,
+                media.source.alt_i18n,
+                media.source.width,
+                media.source.height,
+                media.variants,
             )
             .execute(&mut *tx)
             .await
-            {
-                delete_blobs(store, &cloned_blob_keys).await;
-                return Err(db_err(err));
-            }
+            .map_err(db_err)?;
         }
 
         // Snapshot `price_history` ONLY when `default_status == "active"`.
         if default_status == "active" {
+            ensure_admin_product_required_attributes(&mut tx, child_id).await?;
             snapshot_active_prices_to_history_tx(&mut tx, child_id).await?;
+            if matches!(default_visibility, "catalog_search" | "search") {
+                enqueue_search_product_job_tx(&mut tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, child_id)
+                    .await?;
+            }
         }
 
         created_ids.push(child_id);
@@ -1195,12 +1300,7 @@ pub async fn generate_product_variants(
         .filter(|v| created_set.contains(&v.id))
         .collect();
 
-    if let Err(err) = tx.commit().await {
-        if let Some(store) = storage {
-            delete_blobs(store, &cloned_blob_keys).await;
-        }
-        return Err(db_err(err));
-    }
+    tx.commit().await.map_err(db_err)?;
 
     Ok(GenerateVariantsOutput {
         created_variants,
@@ -1257,7 +1357,7 @@ pub async fn attach_product_variants(
 
     let axis_ids: Vec<Uuid> = axes_rows.iter().map(|a| a.attribute_id).collect();
     let valid_opts = sqlx::query!(
-        "SELECT attribute_id, code FROM attribute_options WHERE attribute_id = ANY($1)",
+        "SELECT attribute_id, code FROM attribute_options WHERE attribute_id = ANY($1) ORDER BY attribute_id, id FOR KEY SHARE",
         &axis_ids,
     )
     .fetch_all(&mut *tx)
@@ -1681,6 +1781,7 @@ impl ResolvedAxis {
     }
 }
 
+#[derive(Clone)]
 struct SourceMediaRow {
     storage_key: String,
     mime_type: String,
@@ -1789,7 +1890,8 @@ async fn validate_axes_for_set_tx(
         SELECT attribute_id, code, label_i18n
         FROM attribute_options
         WHERE attribute_id = ANY($1)
-        ORDER BY sort_order ASC, code ASC
+        ORDER BY attribute_id, id
+        FOR KEY SHARE
         "#,
         &attr_ids,
     )
@@ -1841,11 +1943,13 @@ fn resolve_price_rule(
     rule: &VariantPriceRule,
     combo: &[(&ResolvedAxis, String)],
     ov: Option<&VariantGenerationOverride>,
-    currency_minor: Option<(CurrencyCode, i16)>,
+    currency_minor: Option<(CurrencyCode, i16, bool)>,
 ) -> Option<(Decimal, bool, CurrencyCode, i16)> {
-    let (currency, minor) = currency_minor?;
+    let (currency, minor, default_tax_included) = currency_minor?;
     match rule {
-        VariantPriceRule::None => None,
+        VariantPriceRule::None => ov
+            .and_then(|entry| entry.price)
+            .map(|price| (price, default_tax_included, currency, minor)),
         VariantPriceRule::Single {
             price,
             tax_included,
@@ -1936,19 +2040,171 @@ fn resolve_weight_rule(rule: &VariantWeightRule, combo: &[(&ResolvedAxis, String
     }
 }
 
-fn resolve_image_rule(rule: &VariantImageRule, combo: &[(&ResolvedAxis, String)]) -> Option<Uuid> {
-    match rule {
-        VariantImageRule::None => None,
-        VariantImageRule::Single { source_media_id } => Some(*source_media_id),
+struct StagedVariantMedia {
+    product_id: Uuid,
+    media_id: Uuid,
+    storage_key: String,
+    variants: serde_json::Value,
+    source: SourceMediaRow,
+}
+
+async fn load_variant_keys<'e>(
+    db: impl sqlx::Executor<'e, Database = Postgres>,
+    parent_id: Uuid,
+) -> Result<BTreeSet<String>, GelyanError> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT variant_combination_key AS "key!" FROM products WHERE parent_id = $1 AND variant_combination_key IS NOT NULL"#,
+        parent_id,
+    ).fetch_all(db).await.map_err(db_err)?.into_iter().collect())
+}
+
+async fn stage_variant_media(
+    pool: &PgPool,
+    storage: Option<&dyn MediaStorage>,
+    parent_id: Uuid,
+    axes: &[GenerateVariantAxisInput],
+    rule: &VariantImageRule,
+) -> Result<BTreeMap<String, StagedVariantMedia>, GelyanError> {
+    let source_ids: Vec<Uuid> = match rule {
+        VariantImageRule::None => return Ok(BTreeMap::new()),
+        VariantImageRule::Single { source_media_id } => vec![*source_media_id],
         VariantImageRule::ByAttribute {
             attribute_id,
             values,
-        } => combo
-            .iter()
-            .find(|(ax, _)| ax.attribute_id == *attribute_id)
-            .and_then(|(_, code)| values.get(code))
-            .copied(),
+        } => {
+            if !axes.iter().any(|axis| axis.attribute_id == *attribute_id) {
+                return Err(invalid_generation_field(
+                    "image_rule",
+                    "the image rule must refer to a requested axis",
+                ));
+            }
+            values.values().copied().collect()
+        }
+    };
+    let storage = storage.ok_or_else(|| GelyanError::ServiceUnavailable {
+        message: "variant image generation requires media storage".to_owned(),
+    })?;
+    let rows = sqlx::query!(
+        "SELECT id, storage_key, mime_type, alt_i18n, width, height, variants FROM product_media WHERE id = ANY($1) AND product_id = $2",
+        &source_ids,
+        parent_id,
+    ).fetch_all(pool).await.map_err(db_err)?;
+    let sources: BTreeMap<Uuid, SourceMediaRow> = rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.id,
+                SourceMediaRow {
+                    storage_key: row.storage_key,
+                    mime_type: row.mime_type,
+                    alt_i18n: row.alt_i18n,
+                    width: row.width,
+                    height: row.height,
+                    variants: row.variants,
+                },
+            )
+        })
+        .collect();
+    if source_ids.iter().any(|id| !sources.contains_key(id)) {
+        return Err(invalid_generation_field(
+            "image_rule",
+            "each source media must belong to the parent product",
+        ));
     }
+    let mut combinations: Vec<Vec<(Uuid, &str)>> = vec![vec![]];
+    for axis in axes {
+        let codes: BTreeSet<_> = axis
+            .option_codes
+            .iter()
+            .map(|code| code.trim())
+            .filter(|code| !code.is_empty())
+            .collect();
+        combinations = combinations
+            .iter()
+            .flat_map(|prefix| {
+                codes.iter().map(|code| {
+                    let mut combination = prefix.clone();
+                    combination.push((axis.attribute_id, *code));
+                    combination
+                })
+            })
+            .collect();
+    }
+    let mut staged = BTreeMap::new();
+    for combination in combinations {
+        let key = compute_variant_combination_key(&combination);
+        let source = match rule {
+            VariantImageRule::None => None,
+            VariantImageRule::Single { source_media_id } => sources.get(source_media_id),
+            VariantImageRule::ByAttribute {
+                attribute_id,
+                values,
+            } => combination
+                .iter()
+                .find(|(axis, _)| axis == attribute_id)
+                .and_then(|(_, code)| values.get(*code))
+                .and_then(|id| sources.get(id)),
+        };
+        if let Some(source) = source {
+            let product_id = Uuid::now_v7();
+            let media_id = Uuid::now_v7();
+            let (storage_key, variants) = clone_product_media_blobs(
+                pool,
+                storage,
+                &source.storage_key,
+                &source.mime_type,
+                &source.variants,
+                product_id,
+                media_id,
+            )
+            .await?;
+            staged.insert(
+                key,
+                StagedVariantMedia {
+                    product_id,
+                    media_id,
+                    storage_key,
+                    variants,
+                    source: source.clone(),
+                },
+            );
+        }
+    }
+    Ok(staged)
+}
+
+fn invalid_generation_field(field: &str, message: &str) -> GelyanError {
+    GelyanError::Validation {
+        code: "validation_failed".to_owned(),
+        message: "invalid variant generation request".to_owned(),
+        fields: BTreeMap::from([(field.to_owned(), vec![message.to_owned()])]),
+    }
+}
+
+fn validate_generation_rule_axis<T>(
+    axes: &[(&ResolvedAxis, Vec<String>)],
+    attribute_id: Uuid,
+    values: &BTreeMap<String, T>,
+    field: &str,
+) -> Result<(), GelyanError> {
+    let axis = axes
+        .iter()
+        .find(|(axis, _)| axis.attribute_id == attribute_id)
+        .map(|(axis, _)| axis)
+        .ok_or_else(|| {
+            invalid_generation_field(field, "the rule must refer to a requested axis")
+        })?;
+    if values.is_empty()
+        || values
+            .keys()
+            .any(|code| !axis.valid_options.contains_key(code))
+    {
+        return Err(invalid_generation_field(
+            field,
+            "the rule must supply registered option codes",
+        ));
+    }
+    Ok(())
 }
 
 fn sanitize_sku(raw: &str) -> String {

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT pt.store_id, s.locale, pt.name, pt.slug\n        FROM product_translations pt\n        JOIN stores s ON s.id = pt.store_id\n        WHERE pt.product_id = $1\n        ",
+  "query": "\n        SELECT pt.store_id, s.locale, pt.name, pt.slug, pt.attributes_i18n, s.channel_id, s.is_active\n        FROM product_translations pt\n        JOIN stores s ON s.id = pt.store_id\n        WHERE pt.product_id = $1\n        ",
   "describe": {
     "columns": [
       {
@@ -46,6 +46,39 @@
             "name": "slug"
           }
         }
+      },
+      {
+        "ordinal": 4,
+        "name": "attributes_i18n",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "product_translations",
+            "name": "attributes_i18n"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "channel_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "stores",
+            "name": "channel_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "is_active",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "stores",
+            "name": "is_active"
+          }
+        }
       }
     ],
     "parameters": {
@@ -57,8 +90,11 @@
       false,
       false,
       false,
+      false,
+      false,
+      false,
       false
     ]
   },
-  "hash": "bf28acea6369461e2b7c426ed62fe003299621b21d43eee2e7596e5cc1c0cf4c"
+  "hash": "05e4640c4d9a439e33099cfa1e9334f092c62574684416ee6f0f687e367ae78b"
 }

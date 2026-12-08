@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            p.id,\n            p.sku,\n            p.product_type,\n            p.tax_class_id,\n            p.weight_grams,\n            p.unit_measure,\n            p.unit_quantity,\n            p.is_withdrawal_excluded,\n            p.withdrawal_exclusion_reason,\n            p.gpsr_manufacturer,\n            p.gpsr_eu_responsible,\n            p.gpsr_safety_warnings_i18n,\n            p.attributes,\n            pt.name,\n            pt.slug,\n            pt.short_description,\n            pt.description,\n            pt.meta_title,\n            pt.meta_description,\n            pt.attributes_i18n,\n            pp.price AS \"price?\",\n            pp.tax_included AS \"tax_included?\",\n            promo.promotional_price AS \"promo_price?\",\n            promo.tax_included AS \"promo_tax_included?\",\n            inv.quantity AS \"quantity?\",\n            inv.reserved_qty AS \"reserved_qty?\",\n            inv.manage_stock AS \"manage_stock?\",\n            inv.allow_backorder AS \"allow_backorder?\"\n        FROM products p\n        JOIN product_channels pc\n          ON pc.product_id = p.id\n         AND pc.channel_id = $1\n         AND pc.is_enabled = TRUE\n        JOIN product_translations pt\n          ON pt.product_id = p.id\n         AND pt.store_id = $2\n        LEFT JOIN LATERAL (\n            SELECT price, tax_included\n            FROM product_prices\n            WHERE product_id = p.id\n              AND channel_id = $1\n              AND customer_group_id IS NULL\n              AND currency_code = $3\n              AND min_qty = 1\n              AND valid_period @> now()\n            ORDER BY updated_at DESC\n            LIMIT 1\n        ) pp ON p.product_type <> 'configurable'\n        LEFT JOIN LATERAL (\n            SELECT promotional_price, tax_included\n            FROM product_promotions\n            WHERE product_id = p.id\n              AND channel_id = $1\n              AND customer_group_id IS NULL\n              AND currency_code = $3\n              AND valid_period @> now()\n            ORDER BY promotional_price ASC\n            LIMIT 1\n        ) promo ON p.product_type <> 'configurable'\n        LEFT JOIN inventory_items inv\n          ON inv.product_id = p.id\n         AND inv.source_code = 'default'\n        WHERE p.id = $4\n          AND p.status = 'active'\n          AND p.visibility <> 'not_visible'\n          AND (p.product_type = 'configurable' OR pp.price IS NOT NULL)\n        ",
+  "query": "\n        SELECT\n            p.id,\n            p.sku,\n            p.product_type,\n            p.tax_class_id,\n            p.weight_grams,\n            p.unit_measure,\n            p.unit_quantity,\n            (p.is_withdrawal_excluded OR COALESCE(parent.is_withdrawal_excluded, FALSE)) AS \"is_withdrawal_excluded!\",\n            CASE WHEN p.is_withdrawal_excluded THEN p.withdrawal_exclusion_reason\n                 ELSE parent.withdrawal_exclusion_reason END AS withdrawal_exclusion_reason,\n            COALESCE(p.gpsr_manufacturer, parent.gpsr_manufacturer) AS gpsr_manufacturer,\n            COALESCE(p.gpsr_eu_responsible, parent.gpsr_eu_responsible) AS gpsr_eu_responsible,\n            COALESCE(p.gpsr_safety_warnings_i18n, parent.gpsr_safety_warnings_i18n) AS gpsr_safety_warnings_i18n,\n            p.attributes,\n            pt.name,\n            pt.slug,\n            pt.short_description,\n            pt.description,\n            pt.meta_title,\n            pt.meta_description,\n            pt.attributes_i18n,\n            pp.price AS \"price?\",\n            pp.tax_included AS \"tax_included?\",\n            promo.promotional_price AS \"promo_price?\",\n            promo.tax_included AS \"promo_tax_included?\",\n            inv.quantity AS \"quantity?\",\n            inv.reserved_qty AS \"reserved_qty?\",\n            inv.manage_stock AS \"manage_stock?\",\n            inv.allow_backorder AS \"allow_backorder?\"\n        FROM products p\n        LEFT JOIN products parent ON parent.id = p.parent_id\n        JOIN product_channels pc\n          ON pc.product_id = p.id\n         AND pc.channel_id = $1\n         AND pc.is_enabled = TRUE\n        JOIN product_translations pt\n          ON pt.product_id = p.id\n         AND pt.store_id = $2\n        LEFT JOIN LATERAL (\n            SELECT price, tax_included\n            FROM product_prices\n            WHERE product_id = p.id\n              AND channel_id = $1\n              AND customer_group_id IS NULL\n              AND currency_code = $3\n              AND min_qty = 1\n              AND valid_period @> now()\n            ORDER BY updated_at DESC\n            LIMIT 1\n        ) pp ON p.product_type <> 'configurable'\n        LEFT JOIN LATERAL (\n            SELECT promotional_price, tax_included\n            FROM product_promotions\n            WHERE product_id = p.id\n              AND channel_id = $1\n              AND customer_group_id IS NULL\n              AND currency_code = $3\n              AND valid_period @> now()\n            ORDER BY promotional_price ASC\n            LIMIT 1\n        ) promo ON p.product_type <> 'configurable'\n        LEFT JOIN inventory_items inv\n          ON inv.product_id = p.id\n         AND inv.source_code = 'default'\n        WHERE p.id = $4\n          AND p.status = 'active'\n          AND p.visibility <> 'not_visible'\n          AND (p.product_type = 'configurable' OR pp.price IS NOT NULL)\n        ",
   "describe": {
     "columns": [
       {
@@ -82,58 +82,33 @@
       },
       {
         "ordinal": 7,
-        "name": "is_withdrawal_excluded",
+        "name": "is_withdrawal_excluded!",
         "type_info": "Bool",
-        "origin": {
-          "Table": {
-            "table": "products",
-            "name": "is_withdrawal_excluded"
-          }
-        }
+        "origin": "Expression"
       },
       {
         "ordinal": 8,
         "name": "withdrawal_exclusion_reason",
         "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "products",
-            "name": "withdrawal_exclusion_reason"
-          }
-        }
+        "origin": "Expression"
       },
       {
         "ordinal": 9,
         "name": "gpsr_manufacturer",
         "type_info": "Jsonb",
-        "origin": {
-          "Table": {
-            "table": "products",
-            "name": "gpsr_manufacturer"
-          }
-        }
+        "origin": "Expression"
       },
       {
         "ordinal": 10,
         "name": "gpsr_eu_responsible",
         "type_info": "Jsonb",
-        "origin": {
-          "Table": {
-            "table": "products",
-            "name": "gpsr_eu_responsible"
-          }
-        }
+        "origin": "Expression"
       },
       {
         "ordinal": 11,
         "name": "gpsr_safety_warnings_i18n",
         "type_info": "Jsonb",
-        "origin": {
-          "Table": {
-            "table": "products",
-            "name": "gpsr_safety_warnings_i18n"
-          }
-        }
+        "origin": "Expression"
       },
       {
         "ordinal": 12,
@@ -328,11 +303,11 @@
       true,
       true,
       true,
-      false,
-      true,
-      true,
-      true,
-      true,
+      null,
+      null,
+      null,
+      null,
+      null,
       false,
       false,
       false,
@@ -351,5 +326,5 @@
       true
     ]
   },
-  "hash": "c1a12a2cfd96cd31349fe26550d4dcf9e09b08db549a4e7a644e76ad029566d5"
+  "hash": "0339c0b03601de70e979fc4b8b61858d3c342a11223aaa7bad643865d0ceee39"
 }

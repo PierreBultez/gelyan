@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            ci.id,\n            ci.product_id,\n            ci.qty,\n            ci.custom_options,\n            p.product_type,\n            p.weight_grams\n        FROM cart_items ci\n        JOIN products p ON p.id = ci.product_id\n        JOIN product_channels pc ON pc.product_id = p.id AND pc.channel_id = $2\n        WHERE ci.cart_id = $1\n          AND p.status = 'active'\n          AND pc.is_enabled = TRUE\n        ",
+  "query": "\n        SELECT\n            ci.id,\n            ci.product_id,\n            ci.qty,\n            ci.custom_options,\n            p.product_type,\n            p.weight_grams\n        FROM cart_items ci\n        JOIN products p ON p.id = ci.product_id\n        WHERE ci.cart_id = $1\n          AND storefront_product_is_available(p.id, $2, $3)\n        ",
   "describe": {
     "columns": [
       {
@@ -73,6 +73,7 @@
     "parameters": {
       "Left": [
         "Uuid",
+        "Uuid",
         "Uuid"
       ]
     },
@@ -85,5 +86,5 @@
       true
     ]
   },
-  "hash": "40a656df9357bbf42c74db445eb7e25fc851418634b1272e1cd4136896c4f141"
+  "hash": "08750c96b74ad2a6b2202d46522fc507279f9e0f319a7eb52df65c1d514a4d2a"
 }

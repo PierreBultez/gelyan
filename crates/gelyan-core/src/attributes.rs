@@ -15,7 +15,7 @@ use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::media::{
-    StoredMediaVariant, delete_blobs, media_image_variants, media_storage_keys,
+    MediaCleanup, StoredMediaVariant, delete_blobs, media_image_variants, media_storage_keys,
     process_swatch_image_set_off_runtime, variant_storage_key,
 };
 use crate::swatches::normalize_swatch_option_value;
@@ -238,6 +238,39 @@ fn validate_label_i18n(
     }
 }
 
+fn swatch_cleanup(
+    attribute_id: Uuid,
+    option_id: Uuid,
+    primary: Option<&str>,
+    variants: &serde_json::Value,
+) -> Option<MediaCleanup> {
+    let primary = primary?;
+    let option_prefix = format!("swatches/{attribute_id}/{option_id}");
+    let owned = primary == format!("{option_prefix}.webp")
+        || primary
+            .strip_prefix(&format!("{option_prefix}/"))
+            .and_then(|name| name.strip_suffix(".webp"))
+            .and_then(|version| Uuid::parse_str(version).ok())
+            .is_some();
+    if !owned {
+        return None;
+    }
+    let mut allowed = BTreeSet::from([primary.to_owned()]);
+    for width in crate::media::SWATCH_IMAGE_WIDTHS {
+        for format in ["webp", "avif"] {
+            allowed.insert(variant_storage_key(primary, *width, format));
+        }
+    }
+    let keys = media_storage_keys(primary, variants)
+        .into_iter()
+        .filter(|key| allowed.contains(key))
+        .collect();
+    Some(MediaCleanup {
+        primary: primary.to_owned(),
+        keys,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_option_view(
     id: Uuid,
@@ -326,6 +359,43 @@ fn attribute_used_as_variant_axis_err(message: &str) -> GelyanError {
         code: "attribute_used_as_variant_axis".to_owned(),
         message: message.to_owned(),
     }
+}
+
+async fn enqueue_attribute_product_refreshes_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    attribute_id: Uuid,
+) -> Result<(), GelyanError> {
+    sqlx::query!(
+        r#"
+        INSERT INTO async_jobs (queue, job_type, payload, max_attempts)
+        SELECT 'default', $2, jsonb_build_object('product_id', affected.product_id), 5
+        FROM (
+            SELECT pva.product_id
+            FROM product_variant_axes pva WHERE pva.attribute_id = $1
+            UNION
+            SELECT p.id
+            FROM products p, attribute_definitions ad
+            WHERE ad.id = $1 AND p.status = 'active' AND p.attributes ? ad.code
+            UNION
+            SELECT p.parent_id
+            FROM products p, attribute_definitions ad
+            WHERE ad.id = $1 AND p.status = 'active' AND p.parent_id IS NOT NULL AND p.attributes ? ad.code
+            UNION
+            SELECT affected.product_id
+            FROM product_translations pt
+            JOIN products p ON p.id = pt.product_id AND p.status = 'active'
+            CROSS JOIN LATERAL (VALUES (p.id), (p.parent_id)) affected(product_id)
+            JOIN attribute_definitions ad ON ad.id = $1 AND pt.attributes_i18n ? ad.code
+            WHERE affected.product_id IS NOT NULL
+        ) affected
+        "#,
+        attribute_id,
+        crate::pricing::JOB_TYPE_SEARCH_UPSERT_PRODUCT,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    Ok(())
 }
 
 async fn enqueue_search_sync_settings_tx(
@@ -794,6 +864,8 @@ pub async fn update_attribute_definition(
         enqueue_search_sync_settings_tx(&mut tx).await?;
     }
 
+    enqueue_attribute_product_refreshes_tx(&mut tx, id).await?;
+
     tx.commit().await.map_err(db_err)?;
     get_attribute_definition(pool, id).await
 }
@@ -843,6 +915,23 @@ pub async fn delete_attribute_definition(pool: &PgPool, id: Uuid) -> Result<(), 
         return Err(attribute_in_use_err(&format!(
             "attribute '{code}' still has values on {usage} product(s); clear them before deleting it"
         )));
+    }
+    let images = sqlx::query!(
+        "SELECT id, swatch_value, swatch_image_variants FROM attribute_options WHERE attribute_id = $1 AND swatch_type = 'image' ORDER BY id FOR UPDATE",
+        id,
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    for image in images {
+        if let Some(cleanup) = swatch_cleanup(
+            id,
+            image.id,
+            image.swatch_value.as_deref(),
+            &image.swatch_image_variants,
+        ) {
+            cleanup.enqueue(&mut *tx, 0).await?;
+        }
     }
     let deleted = sqlx::query!(
         r#"
@@ -919,6 +1008,12 @@ pub async fn create_attribute_option(
                 "must be one of: {}",
                 ALLOWED_SWATCH_TYPES.join(", ")
             )],
+        );
+    }
+    if swatch_type == "image" && input.swatch_value.is_some() {
+        fields.insert(
+            "swatch_value".to_owned(),
+            vec!["use the swatch image upload endpoint to assign a file".to_owned()],
         );
     }
     let swatch_value = if ALLOWED_SWATCH_TYPES.contains(&swatch_type) {
@@ -1045,9 +1140,16 @@ pub async fn update_attribute_option_with_storage(
             )],
         );
     }
+    if swatch_type == "image" && input.swatch_value.as_ref().is_some_and(Option::is_some) {
+        fields.insert(
+            "swatch_value".to_owned(),
+            vec!["use the swatch image upload endpoint to assign a file".to_owned()],
+        );
+    }
     let raw_swatch_value = match &input.swatch_value {
         Some(opt) => opt.as_deref(),
-        None => existing.swatch_value.as_deref(),
+        None if swatch_type == existing.swatch_type => existing.swatch_value.as_deref(),
+        None => None,
     };
     let swatch_value = if ALLOWED_SWATCH_TYPES.contains(&swatch_type.as_str()) {
         match normalize_swatch_option_value(&swatch_type, raw_swatch_value) {
@@ -1075,21 +1177,26 @@ pub async fn update_attribute_option_with_storage(
         });
     }
 
-    let clearing_image = existing.swatch_type == "image" && swatch_type != "image";
-    let blobs_to_delete = if clearing_image {
-        existing
-            .swatch_value
-            .as_deref()
-            .map(|k| media_storage_keys(k, &existing.swatch_image_variants))
-            .unwrap_or_default()
+    let clearing_image =
+        existing.swatch_type == "image" && (swatch_type != "image" || swatch_value.is_none());
+    let cleanup = if clearing_image {
+        swatch_cleanup(
+            attribute_id,
+            option_id,
+            existing.swatch_value.as_deref(),
+            &existing.swatch_image_variants,
+        )
     } else {
-        Vec::new()
+        None
     };
     let next_variants = if clearing_image {
         json!([])
     } else {
         existing.swatch_image_variants
     };
+    if let Some(cleanup) = &cleanup {
+        cleanup.enqueue(&mut *tx, 0).await?;
+    }
 
     let row = sqlx::query!(
         r#"
@@ -1115,12 +1222,13 @@ pub async fn update_attribute_option_with_storage(
     .await
     .map_err(db_err)?;
 
+    enqueue_attribute_product_refreshes_tx(&mut tx, attribute_id).await?;
     tx.commit().await.map_err(db_err)?;
 
-    if !blobs_to_delete.is_empty()
-        && let Some(store) = storage
+    if let (Some(cleanup), Some(store)) = (cleanup, storage)
+        && let Err(error) = cleanup.run(pool, store).await
     {
-        delete_blobs(store, &blobs_to_delete).await;
+        tracing::warn!(%error, "swatch cleanup will retry in the worker");
     }
 
     Ok(build_option_view(
@@ -1144,25 +1252,20 @@ pub async fn upload_attribute_option_swatch_image(
     option_id: Uuid,
     raw_bytes: Vec<u8>,
 ) -> Result<AttributeOptionView, GelyanError> {
-    let existing_opt = sqlx::query!(
-        r#"
-        SELECT id, swatch_type, swatch_value, swatch_image_variants
-        FROM attribute_options
-        WHERE id = $1 AND attribute_id = $2
-        "#,
-        option_id,
-        attribute_id,
-    )
-    .fetch_optional(pool)
-    .await
-    .map_err(db_err)?
-    .ok_or_else(|| GelyanError::NotFound {
-        resource: format!("attribute option {option_id}"),
-    })?;
-
     let encoded = process_swatch_image_set_off_runtime(raw_bytes).await?;
-
-    let primary_key = format!("swatches/{attribute_id}/{option_id}.webp");
+    let version = Uuid::now_v7();
+    let primary_key = format!("swatches/{attribute_id}/{option_id}/{version}.webp");
+    let staged =
+        MediaCleanup {
+            primary: primary_key.clone(),
+            keys: std::iter::once(primary_key.clone())
+                .chain(encoded.variants.iter().map(|variant| {
+                    variant_storage_key(&primary_key, variant.width, variant.format)
+                }))
+                .collect(),
+        };
+    // Persist recovery before writing blobs, including cancellation or an ambiguous SQL commit.
+    staged.enqueue(pool, 60).await?;
     let mut written_keys: Vec<String> = Vec::with_capacity(1 + encoded.variants.len());
     let mut stored_variants: Vec<StoredMediaVariant> = Vec::with_capacity(4);
 
@@ -1208,7 +1311,30 @@ pub async fn upload_attribute_option_swatch_image(
             message: format!("failed to serialize swatch image variants: {err}"),
         })?;
 
-    let row = match sqlx::query!(
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let previous = sqlx::query!(
+        "SELECT swatch_type, swatch_value, swatch_image_variants FROM attribute_options WHERE id = $1 AND attribute_id = $2 FOR UPDATE",
+        option_id,
+        attribute_id,
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| GelyanError::NotFound { resource: format!("attribute option {option_id}") })?;
+    let cleanup = if previous.swatch_type == "image" {
+        swatch_cleanup(
+            attribute_id,
+            option_id,
+            previous.swatch_value.as_deref(),
+            &previous.swatch_image_variants,
+        )
+    } else {
+        None
+    };
+    if let Some(cleanup) = &cleanup {
+        cleanup.enqueue(&mut *tx, 0).await?;
+    }
+    let row = sqlx::query!(
         r#"
         UPDATE attribute_options
         SET swatch_type = 'image',
@@ -1223,33 +1349,15 @@ pub async fn upload_attribute_option_swatch_image(
         primary_key,
         variants_json,
     )
-    .fetch_optional(pool)
+    .fetch_one(&mut *tx)
     .await
+    .map_err(db_err)?;
+    enqueue_attribute_product_refreshes_tx(&mut tx, attribute_id).await?;
+    tx.commit().await.map_err(db_err)?;
+    if let Some(cleanup) = cleanup
+        && let Err(error) = cleanup.run(pool, storage).await
     {
-        Ok(Some(r)) => r,
-        Ok(None) => {
-            delete_blobs(storage, &written_keys).await;
-            return Err(GelyanError::NotFound {
-                resource: format!("attribute option {option_id}"),
-            });
-        }
-        Err(err) => {
-            delete_blobs(storage, &written_keys).await;
-            return Err(db_err(err));
-        }
-    };
-
-    if existing_opt.swatch_type == "image"
-        && let Some(prev_key) = existing_opt.swatch_value.as_deref()
-    {
-        let new_set: BTreeSet<&str> = written_keys.iter().map(String::as_str).collect();
-        let stale: Vec<String> = media_storage_keys(prev_key, &existing_opt.swatch_image_variants)
-            .into_iter()
-            .filter(|k| !new_set.contains(k.as_str()))
-            .collect();
-        if !stale.is_empty() {
-            delete_blobs(storage, &stale).await;
-        }
+        tracing::warn!(%error, "swatch cleanup will retry in the worker");
     }
 
     Ok(build_option_view(
@@ -1275,7 +1383,7 @@ pub async fn delete_attribute_option_swatch_image(
     let mut tx = pool.begin().await.map_err(db_err)?;
     let existing = sqlx::query!(
         r#"
-        SELECT id, swatch_type, swatch_value, swatch_image_variants
+        SELECT id, attribute_id, code, label_i18n, swatch_type, swatch_value, swatch_image_variants, sort_order
         FROM attribute_options
         WHERE id = $1 AND attribute_id = $2
         FOR UPDATE
@@ -1290,16 +1398,27 @@ pub async fn delete_attribute_option_swatch_image(
         resource: format!("attribute option {option_id}"),
     })?;
 
-    let blobs_to_delete = if existing.swatch_type == "image" {
-        existing
-            .swatch_value
-            .as_deref()
-            .map(|k| media_storage_keys(k, &existing.swatch_image_variants))
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-
+    if existing.swatch_type != "image" {
+        return Ok(build_option_view(
+            existing.id,
+            existing.attribute_id,
+            existing.code,
+            existing.label_i18n,
+            existing.swatch_type,
+            existing.swatch_value,
+            &existing.swatch_image_variants,
+            existing.sort_order,
+        ));
+    }
+    let cleanup = swatch_cleanup(
+        attribute_id,
+        option_id,
+        existing.swatch_value.as_deref(),
+        &existing.swatch_image_variants,
+    );
+    if let Some(cleanup) = &cleanup {
+        cleanup.enqueue(&mut *tx, 0).await?;
+    }
     let row = sqlx::query!(
         r#"
         UPDATE attribute_options
@@ -1317,10 +1436,13 @@ pub async fn delete_attribute_option_swatch_image(
     .await
     .map_err(db_err)?;
 
+    enqueue_attribute_product_refreshes_tx(&mut tx, attribute_id).await?;
     tx.commit().await.map_err(db_err)?;
 
-    if !blobs_to_delete.is_empty() {
-        delete_blobs(storage, &blobs_to_delete).await;
+    if let Some(cleanup) = cleanup
+        && let Err(error) = cleanup.run(pool, storage).await
+    {
+        tracing::warn!(%error, "swatch cleanup will retry in the worker");
     }
 
     Ok(build_option_view(
@@ -1374,6 +1496,27 @@ pub async fn delete_attribute_option_with_storage(
         resource: format!("attribute option {option_id}"),
     })?;
 
+    let used_by_variants = sqlx::query_scalar!(
+        r#"
+        SELECT EXISTS (
+            SELECT 1 FROM products p
+            JOIN product_variant_axes pva ON pva.product_id = p.parent_id AND pva.attribute_id = $1
+            WHERE p.status = 'active' AND p.attributes ->> $2::text = $3
+        ) AS "used!"
+        "#,
+        attribute_id,
+        row.attr_code,
+        row.opt_code,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    if used_by_variants {
+        return Err(attribute_used_as_variant_axis_err(
+            "the option is selected on an active variant",
+        ));
+    }
+
     let usage: i64 = sqlx::query_scalar!(
         r#"
         SELECT (
@@ -1398,14 +1541,19 @@ pub async fn delete_attribute_option_with_storage(
         )));
     }
 
-    let blobs_to_delete = if row.swatch_type == "image" {
-        row.swatch_value
-            .as_deref()
-            .map(|k| media_storage_keys(k, &row.swatch_image_variants))
-            .unwrap_or_default()
+    let cleanup = if row.swatch_type == "image" {
+        swatch_cleanup(
+            attribute_id,
+            option_id,
+            row.swatch_value.as_deref(),
+            &row.swatch_image_variants,
+        )
     } else {
-        Vec::new()
+        None
     };
+    if let Some(cleanup) = &cleanup {
+        cleanup.enqueue(&mut *tx, 0).await?;
+    }
 
     sqlx::query!(
         "DELETE FROM attribute_options WHERE id = $1 AND attribute_id = $2",
@@ -1415,12 +1563,13 @@ pub async fn delete_attribute_option_with_storage(
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
+    enqueue_attribute_product_refreshes_tx(&mut tx, attribute_id).await?;
     tx.commit().await.map_err(db_err)?;
 
-    if !blobs_to_delete.is_empty()
-        && let Some(store) = storage
+    if let (Some(cleanup), Some(store)) = (cleanup, storage)
+        && let Err(error) = cleanup.run(pool, store).await
     {
-        delete_blobs(store, &blobs_to_delete).await;
+        tracing::warn!(%error, "swatch cleanup will retry in the worker");
     }
     Ok(())
 }
@@ -1745,6 +1894,8 @@ pub async fn update_attribute_set(
                OR EXISTS(SELECT 1 FROM product_translations pt
                          JOIN products p ON p.id = pt.product_id
                          WHERE p.attribute_set_id = $1 AND pt.attributes_i18n ? ad.code)
+               OR EXISTS(SELECT 1 FROM product_variant_axes pva
+                         WHERE pva.attribute_set_id = $1 AND pva.attribute_id = ad.id)
               )
             ORDER BY ad.code
             "#,
@@ -1811,9 +1962,11 @@ async fn replace_attribute_set_items_tx(
     set_id: Uuid,
     items: &[AttributeSetItemInput],
 ) -> Result<(), GelyanError> {
+    let keep: Vec<Uuid> = items.iter().map(|item| item.attribute_id).collect();
     sqlx::query!(
-        "DELETE FROM attribute_set_items WHERE attribute_set_id = $1",
+        "DELETE FROM attribute_set_items WHERE attribute_set_id = $1 AND NOT (attribute_id = ANY($2))",
         set_id,
+        &keep,
     )
     .execute(&mut **tx)
     .await
@@ -1824,6 +1977,8 @@ async fn replace_attribute_set_items_tx(
             r#"
             INSERT INTO attribute_set_items (attribute_set_id, attribute_id, group_name, sort_order)
             VALUES ($1, $2, $3, $4)
+            ON CONFLICT (attribute_set_id, attribute_id) DO UPDATE
+            SET group_name = EXCLUDED.group_name, sort_order = EXCLUDED.sort_order
             "#,
             set_id,
             item.attribute_id,

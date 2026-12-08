@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT price, tax_included,\n                   catalog_amount_on_tax_basis(price, tax_included, $5, $6) AS \"comparison_price!\"\n            FROM product_prices\n            WHERE product_id = $1\n              AND channel_id = $2\n              AND customer_group_id IS NULL\n              AND currency_code = $3\n              AND min_qty <= $4\n              AND valid_period @> now()\n            -- Degressive pricing: among every reached break (incl. the base `min_qty = 1` row)\n            -- the LOWEST unit price wins, so buying more never costs more per unit even if a\n            -- higher break was entered above a lower one. Mirrored by the storefront\n            -- `tier_prices` (`catalog::effective_tier_prices`).\n            ORDER BY catalog_amount_on_tax_basis(price, tax_included, $5, $6), min_qty DESC, updated_at DESC, id\n            LIMIT 1\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "price",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "product_prices",
+            "name": "price"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "tax_included",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "product_prices",
+            "name": "tax_included"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "comparison_price!",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Bpchar",
+        "Numeric",
+        "Bool",
+        "Numeric"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "e549bb42a5fd8f93b3a752c01e0648cc959aba7536be822d3f41b18bf9762370"
+}

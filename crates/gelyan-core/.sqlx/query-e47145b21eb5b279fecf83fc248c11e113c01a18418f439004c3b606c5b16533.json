@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT ao.attribute_id\n            FROM product_variant_axes pva\n            JOIN attribute_definitions ad ON ad.id = pva.attribute_id\n            JOIN attribute_options ao ON ao.attribute_id = ad.id AND ao.code = $2::jsonb ->> ad.code\n            WHERE pva.product_id = $1\n            ORDER BY ao.attribute_id, ao.id\n            FOR KEY SHARE OF ao\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "attribute_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "attribute_options",
+            "name": "attribute_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e47145b21eb5b279fecf83fc248c11e113c01a18418f439004c3b606c5b16533"
+}

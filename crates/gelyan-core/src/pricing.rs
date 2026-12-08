@@ -1367,7 +1367,11 @@ pub(crate) async fn enqueue_search_product_job_at_tx(
     product_id: Uuid,
     run_at: Option<OffsetDateTime>,
 ) -> Result<(), GelyanError> {
-    let payload = json!({ "product_id": product_id });
+    let payload = if run_at.is_some() {
+        json!({ "product_id": product_id, "refresh_current_parent": true })
+    } else {
+        json!({ "product_id": product_id })
+    };
     sqlx::query!(
         r#"
         INSERT INTO async_jobs (queue, job_type, payload, max_attempts, run_at)

@@ -1,5 +1,9 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
+use std::sync::{
+    Arc,
+    atomic::{AtomicI64, AtomicUsize, Ordering},
+};
 
 use gelyan_core::{
     AttributeSetItemInput, CreateAdminProductInput, CreateAttributeDefinitionInput,
@@ -15,10 +19,11 @@ use gelyan_core::{
     create_attribute_option, create_attribute_set, create_product_price, create_product_promotion,
     delete_attribute_definition, delete_attribute_option_swatch_image, delete_draft_product,
     detach_product_variant, generate_product_variants, get_admin_product, get_storefront_bootstrap,
-    place_order, resolve_storefront_path, seed_baseline, set_product_variant_axes,
-    update_admin_product, update_attribute_definition, upload_attribute_option_swatch_image,
+    place_order, quote_cart_shipping_rates, resolve_storefront_path, seed_baseline,
+    set_product_variant_axes, update_admin_product, update_attribute_definition,
+    upload_attribute_option_swatch_image,
 };
-use gelyan_ext::MediaStorage;
+use gelyan_ext::{MediaStorage, ShippingCarrier, ShippingRateQuote, ShippingRateRequest};
 use gelyan_payment_bank_transfer::BankTransferProvider;
 use gelyan_types::{Address, CurrencyCode, GelyanError, Money};
 use image::{ImageFormat, Rgb, RgbImage};
@@ -759,6 +764,29 @@ async fn concurrent_attach_and_idempotent_generate(migrator_pool: PgPool) {
     );
 }
 
+struct FailingStorage<'a> {
+    storage: &'a LocalMediaStorage,
+    writes: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl MediaStorage for FailingStorage<'_> {
+    async fn put(&self, key: &str, bytes: Vec<u8>, mime_type: &str) -> Result<(), GelyanError> {
+        if self.writes.fetch_add(1, Ordering::Relaxed) == 1 {
+            return Err(GelyanError::Internal {
+                message: "injected test write failure".to_owned(),
+            });
+        }
+        self.storage.put(key, bytes, mime_type).await
+    }
+    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, GelyanError> {
+        self.storage.get(key).await
+    }
+    async fn delete(&self, key: &str) -> Result<(), GelyanError> {
+        self.storage.delete(key).await
+    }
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn swatch_image_upload_generates_64w_128w_webp_avif_and_cleans_up(migrator_pool: PgPool) {
     let pool = connect_as_gelyan_app(&migrator_pool).await;
@@ -810,7 +838,52 @@ async fn swatch_image_upload_generates_64w_128w_webp_avif_and_cleans_up(migrator
         assert!(storage.get(rel).await.expect("get variant").is_some());
     }
 
-    // Delete removes all blobs cleanly
+    let failing = FailingStorage {
+        storage: &storage,
+        writes: AtomicUsize::new(0),
+    };
+    assert!(
+        upload_attribute_option_swatch_image(
+            &pool,
+            &failing,
+            ctx.color_attr_id,
+            ctx.noir_opt_id,
+            synthetic_png_bytes(140, 180, [3, 5, 6]),
+        )
+        .await
+        .is_err()
+    );
+    let saved: Option<String> =
+        sqlx::query_scalar("SELECT swatch_value FROM attribute_options WHERE id = $1")
+            .bind(ctx.noir_opt_id)
+            .fetch_one(&pool)
+            .await
+            .expect("saved swatch");
+    assert_eq!(saved.as_deref(), Some(key.as_str()));
+    assert!(
+        storage
+            .get(&key)
+            .await
+            .expect("published primary remains readable")
+            .is_some()
+    );
+
+    let replaced = upload_attribute_option_swatch_image(
+        &pool,
+        &storage,
+        ctx.color_attr_id,
+        ctx.noir_opt_id,
+        synthetic_png_bytes(200, 300, [80, 40, 20]),
+    )
+    .await
+    .expect("replace image");
+    assert_ne!(replaced.swatch_value.as_deref(), Some(key.as_str()));
+    assert!(storage.get(&key).await.expect("old primary").is_none());
+    for candidate in opt.swatch_image_variants {
+        let key = candidate.url.trim_start_matches("/media/");
+        assert!(storage.get(key).await.expect("old blob").is_none());
+    }
+
     let cleared =
         delete_attribute_option_swatch_image(&pool, &storage, ctx.color_attr_id, ctx.noir_opt_id)
             .await
@@ -818,9 +891,31 @@ async fn swatch_image_upload_generates_64w_128w_webp_avif_and_cleans_up(migrator
     assert_eq!(cleared.swatch_type, "text");
     assert!(cleared.swatch_value.is_none());
     assert!(cleared.swatch_image_variants.is_empty());
-    assert!(storage.get(&key).await.expect("check deleted").is_none());
-
+    for candidate in replaced.swatch_image_variants {
+        let key = candidate.url.trim_start_matches("/media/");
+        assert!(storage.get(key).await.expect("new blob").is_none());
+    }
     let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+}
+
+struct RecordingCarrier(AtomicI64);
+
+#[async_trait::async_trait]
+impl ShippingCarrier for RecordingCarrier {
+    fn code(&self) -> &'static str {
+        "recording"
+    }
+    fn title(&self) -> &'static str {
+        "Recording test carrier"
+    }
+
+    async fn quote_rates(
+        &self,
+        request: &ShippingRateRequest,
+    ) -> Result<Vec<ShippingRateQuote>, GelyanError> {
+        self.0.store(request.total_weight_grams, Ordering::Relaxed);
+        Ok(Vec::new())
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -1107,6 +1202,14 @@ async fn end_to_end_configurable_pricing_omnibus_gpsr_cart_virtual_checkout_and_
 
     let bank = BankTransferProvider::demo();
     let token = cart_res.cart_token.expect("cart token");
+    let jobs_before: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM async_jobs WHERE job_type = $1 AND payload->>'product_id' = $2",
+    )
+    .bind(JOB_TYPE_SEARCH_UPSERT_PRODUCT)
+    .bind(parent.id.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("parent jobs before checkout");
     let placed = place_order(
         &pool,
         &PlaceOrderInput {
@@ -1160,7 +1263,7 @@ async fn end_to_end_configurable_pricing_omnibus_gpsr_cart_virtual_checkout_and_
     .fetch_one(&pool)
     .await
     .expect("count parent jobs");
-    assert!(parent_jobs >= 1);
+    assert_eq!(parent_jobs, jobs_before + 1);
 
     // Cancel order & dissociate archived variant -> frees combination while preserving order history!
     cancel_order(&pool, placed.order_id, Some("Test cancel"), None)
@@ -1224,6 +1327,14 @@ async fn end_to_end_configurable_pricing_omnibus_gpsr_cart_virtual_checkout_and_
         .await
         .expect("attach replacement to freed combination");
 
+    let persisted_after_detach: serde_json::Value =
+        sqlx::query_scalar("SELECT attributes_snapshot FROM order_items WHERE order_id = $1")
+            .bind(placed.order_id)
+            .fetch_one(&pool)
+            .await
+            .expect("immutable snapshot after detach");
+    assert_eq!(persisted_after_detach, snapshot);
+
     // 8. 100% virtual checkout without shipping_address or shipping_method_code
     let virt = create_admin_product(
         &pool,
@@ -1279,33 +1390,92 @@ async fn end_to_end_configurable_pricing_omnibus_gpsr_cart_virtual_checkout_and_
         .await
         .expect("add virtual to cart");
     assert!(!virt_cart.cart.requires_shipping);
+    let recorder = Arc::new(RecordingCarrier(AtomicI64::new(-1)));
+    let carriers: [Arc<dyn ShippingCarrier>; 1] = [recorder.clone()];
+    let token = virt_cart.cart_token.as_deref().expect("virtual cart token");
+    assert!(
+        quote_cart_shipping_rates(&pool, token, &carriers)
+            .await
+            .expect("virtual quotes")
+            .is_empty()
+    );
+    assert_eq!(
+        recorder.0.load(Ordering::Relaxed),
+        -1,
+        "virtual checkout does not call a carrier"
+    );
+
+    let mixed = add_cart_item(&pool, None, None, virt.id, Decimal::from(3), json!({}))
+        .await
+        .expect("virtual line in mixed cart");
+    let mixed_token = mixed.cart_token.expect("mixed token");
+    let mixed = add_cart_item(
+        &pool,
+        Some(&mixed_token),
+        None,
+        granit_v.id,
+        Decimal::TWO,
+        json!({}),
+    )
+    .await
+    .expect("physical line in mixed cart");
+    assert!(mixed.cart.requires_shipping);
+    quote_cart_shipping_rates(&pool, &mixed_token, &carriers)
+        .await
+        .expect("mixed quotes");
+    assert_eq!(
+        recorder.0.load(Ordering::Relaxed),
+        i64::from(granit_v.weight_grams.expect("physical weight")) * 2
+    );
+
+    let virtual_checkout = PlaceOrderInput {
+        cart_token: virt_cart.cart_token.expect("token"),
+        customer_email: "virtual@example.fr".to_owned(),
+        customer_first_name: "Alice".to_owned(),
+        customer_last_name: "Martin".to_owned(),
+        billing_address: fr_addr("Alice", "Martin"),
+        shipping_address: None,
+        buyer_company_name: None,
+        buyer_siren: None,
+        buyer_vat_number: None,
+        payment_provider_code: "bank_transfer".to_owned(),
+        expected_grand_total: Money::new(
+            Decimal::from_str("45.00").expect("dec"),
+            CurrencyCode::EUR,
+        ),
+        terms_accepted: true,
+        terms_version: "2026-v1".to_owned(),
+    };
+    let virt_order = place_order(&pool, &virtual_checkout, &bank)
+        .await
+        .expect("100% virtual order without shipping must succeed");
+    assert_eq!(
+        virt_order.grand_total.amount,
+        Decimal::from_str("45.00").expect("dec")
+    );
+    let virt_cart = add_cart_item(&pool, None, None, virt.id, Decimal::ONE, json!({}))
+        .await
+        .expect("new virtual cart");
+    let mut stale_shipping = fr_addr("Alice", "Martin");
+    stale_shipping.country_code = "BE".to_owned();
+    stale_shipping.postcode = "1000".to_owned();
     let virt_order = place_order(
         &pool,
         &PlaceOrderInput {
             cart_token: virt_cart.cart_token.expect("token"),
-            customer_email: "virtual@example.fr".to_owned(),
-            customer_first_name: "Alice".to_owned(),
-            customer_last_name: "Martin".to_owned(),
-            billing_address: fr_addr("Alice", "Martin"),
-            shipping_address: None,
-            buyer_company_name: None,
-            buyer_siren: None,
-            buyer_vat_number: None,
-            payment_provider_code: "bank_transfer".to_owned(),
-            expected_grand_total: Money::new(
-                Decimal::from_str("45.00").expect("dec"),
-                CurrencyCode::EUR,
-            ),
-            terms_accepted: true,
-            terms_version: "2026-v1".to_owned(),
+            shipping_address: Some(stale_shipping),
+            ..virtual_checkout
         },
         &bank,
     )
     .await
-    .expect("100% virtual order without shipping must succeed");
+    .expect("virtual checkout ignores a persisted opposite destination");
+    let destination: (Option<String>, Option<serde_json::Value>, Option<String>, Decimal) = sqlx::query_as(
+        "SELECT vat_destination_country, shipping_address_snapshot, shipping_method_code, shipping_incl_tax FROM orders WHERE id = $1"
+    ).bind(virt_order.order_id).fetch_one(&pool).await.expect("stored virtual destination");
     assert_eq!(
-        virt_order.grand_total.amount,
-        Decimal::from_str("45.00").expect("dec")
+        destination,
+        (Some("FR".to_owned()), None, None, Decimal::ZERO)
     );
 }
 
@@ -1316,19 +1486,20 @@ async fn end_to_end_configurable_pricing_omnibus_gpsr_cart_virtual_checkout_and_
 proptest! {
     #[test]
     fn prop_variant_combination_key_order_invariant_and_injective(
-        entries in prop::collection::btree_map(any::<u128>(), "[a-z0-9][a-z0-9_-]{0,12}", 1..=4),
-        other_entries in prop::collection::btree_map(any::<u128>(), "[a-z0-9][a-z0-9_-]{0,12}", 1..=4),
+        entries in prop::collection::btree_map(any::<u128>(), "[a-z0-9][a-z0-9_-]{0,63}", 1..=4),
+        other_entries in prop::collection::btree_map(any::<u128>(), "[a-z0-9][a-z0-9_-]{0,63}", 1..=4),
+        order in any::<[u32; 4]>(),
     ) {
         let forward: Vec<(Uuid, &str)> = entries
             .iter()
             .map(|(k, v)| (Uuid::from_u128(*k), v.as_str()))
             .collect();
-        let mut reversed = forward.clone();
-        reversed.reverse();
+        let mut indices: Vec<_> = (0..forward.len()).collect();
+        indices.sort_by_key(|index| order[*index]);
+        let reordered: Vec<_> = indices.into_iter().map(|index| forward[index]).collect();
 
         let key_fwd = compute_variant_combination_key(&forward);
-        let key_rev = compute_variant_combination_key(&reversed);
-        prop_assert_eq!(&key_fwd, &key_rev);
+        prop_assert_eq!(&key_fwd, &compute_variant_combination_key(&reordered));
 
         let other: Vec<(Uuid, &str)> = other_entries
             .iter()
@@ -1344,19 +1515,24 @@ proptest! {
 
     #[test]
     fn prop_configurable_price_pool_invariants(
-        raw in prop::collection::vec((1_i64..=100_000_i64, any::<bool>()), 1..=20)
+        raw in prop::collection::vec((0_i64..=100_000_i64, prop::option::of(0_i64..=100_000_i64), any::<bool>()), 0..=20)
     ) {
         let candidates: Vec<PricedVariantCandidate> = raw
             .into_iter()
             .enumerate()
-            .map(|(i, (cents, in_stock))| PricedVariantCandidate {
+            .map(|(i, (base, promotion, in_stock))| PricedVariantCandidate {
                 id: Uuid::from_u128(i as u128 + 1),
-                effective_price: Decimal::new(cents, 2),
+                effective_price: Decimal::new(promotion.unwrap_or(base).min(base), 2),
                 in_stock,
             })
             .collect();
 
-        let agg = aggregate_configurable_price_pool(&candidates).expect("non-empty pool");
+        let actual = aggregate_configurable_price_pool(&candidates);
+        if candidates.is_empty() {
+            prop_assert!(actual.is_none());
+            return Ok(());
+        }
+        let agg = actual.expect("non-empty pool");
         let any_in_stock = candidates.iter().any(|c| c.in_stock);
         prop_assert_eq!(agg.in_stock, any_in_stock);
 
@@ -1369,6 +1545,8 @@ proptest! {
         let expected_max = pool.iter().map(|c| c.effective_price).max().expect("max");
         prop_assert_eq!(agg.min_effective_price, expected_min);
         prop_assert_eq!(agg.max_effective_price, expected_max);
+        let expected_id = pool.iter().filter(|c| c.effective_price == expected_min).map(|c| c.id).min();
+        prop_assert_eq!(Some(agg.min_variant_id), expected_id);
         prop_assert_eq!(agg.has_price_range, expected_min < expected_max);
     }
 }

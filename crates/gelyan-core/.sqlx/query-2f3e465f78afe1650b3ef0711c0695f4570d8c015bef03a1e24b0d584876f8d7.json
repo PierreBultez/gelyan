@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM attribute_set_items WHERE attribute_set_id = $1 AND NOT (attribute_id = ANY($2))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2f3e465f78afe1650b3ef0711c0695f4570d8c015bef03a1e24b0d584876f8d7"
+}

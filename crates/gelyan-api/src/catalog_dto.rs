@@ -1421,8 +1421,8 @@ fn empty_json_object() -> serde_json::Value {
 pub struct AdminProductInventoryInputDto {
     /// Decimal string (e.g. `"25"`).
     pub quantity: String,
-    #[serde(default = "default_true")]
-    pub manage_stock: bool,
+    #[serde(default)]
+    pub manage_stock: Option<bool>,
     #[serde(default)]
     pub allow_backorder: bool,
     #[serde(default)]
@@ -1530,6 +1530,7 @@ fn default_visibility() -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateAdminProductRequestDto {
     /// SKU can change only on a deletable, never-published draft.
     #[serde(default)]
@@ -1686,8 +1687,8 @@ pub enum VariantStockRuleDto {
     None,
     Single {
         quantity: String,
-        #[serde(default = "default_true")]
-        manage_stock: bool,
+        #[serde(default)]
+        manage_stock: Option<bool>,
         #[serde(default)]
         allow_backorder: bool,
         #[serde(default)]
@@ -1696,8 +1697,8 @@ pub enum VariantStockRuleDto {
     ByAttribute {
         attribute_id: Uuid,
         values: BTreeMap<String, String>,
-        #[serde(default = "default_true")]
-        manage_stock: bool,
+        #[serde(default)]
+        manage_stock: Option<bool>,
         #[serde(default)]
         allow_backorder: bool,
         #[serde(default)]

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT (\n                EXISTS (SELECT 1 FROM product_media WHERE storage_key = $1)\n                OR EXISTS (SELECT 1 FROM attribute_options WHERE swatch_type = 'image' AND swatch_value = $1)\n            ) AS \"referenced!\"\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "referenced!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "8591b58f1830a608a1e87e51c4366b8030f612c23b8a203e2f7502b1e76e84f8"
+}

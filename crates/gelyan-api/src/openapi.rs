@@ -106,6 +106,89 @@ impl utoipa::Modify for AdminHttpContract {
         };
 
         for (path, item) in &mut document.paths.paths {
+            let swatch = path.ends_with("/swatch-image");
+            let variants = path.ends_with("/variant-axes")
+                || path.ends_with("/variants")
+                || path.ends_with("/variants/generate")
+                || path.ends_with("/variants/attach")
+                || path.ends_with("/variants/{variant_id}")
+                || path.ends_with("/attachable-candidates");
+            if swatch || variants {
+                for (operation, mutation, json_body, multipart) in [
+                    (item.get.as_mut(), false, false, false),
+                    (item.post.as_mut(), true, !swatch, swatch),
+                    (item.put.as_mut(), true, true, false),
+                    (item.delete.as_mut(), true, false, false),
+                ] {
+                    let Some(operation) = operation else { continue };
+                    operation.security = Some(vec![SecurityRequirement::new(
+                        "adminSession",
+                        [] as [&str; 0],
+                    )]);
+                    if mutation {
+                        operation.parameters.get_or_insert_with(Vec::new).push(
+                            ParameterBuilder::new()
+                                .name("X-Gelyan-Client")
+                                .parameter_in(ParameterIn::Header)
+                                .required(utoipa::openapi::Required::True)
+                                .schema(Some(ObjectBuilder::new().schema_type(Type::String)))
+                                .description(Some("Client identifier required for Admin mutations"))
+                                .build()
+                                .into(),
+                        );
+                    }
+                    let responses = &mut operation.responses.responses;
+                    responses
+                        .entry("400".to_owned())
+                        .or_insert_with(|| problem("Malformed request").build().into());
+                    responses.entry("429".to_owned()).or_insert_with(|| {
+                        problem("Request rate limit exceeded")
+                            .header("Retry-After", header("Seconds until retry", Type::Integer))
+                            .build()
+                            .into()
+                    });
+                    if mutation {
+                        responses.entry("403".to_owned()).or_insert_with(|| {
+                            problem("Missing CSRF header or insufficient role")
+                                .build()
+                                .into()
+                        });
+                    }
+                    if variants {
+                        responses.entry("422".to_owned()).or_insert_with(|| {
+                            problem("Product is not configurable or input is invalid")
+                                .build()
+                                .into()
+                        });
+                    }
+                    if json_body {
+                        responses
+                            .entry("415".to_owned())
+                            .or_insert_with(|| problem("Expected application/json").build().into());
+                    }
+                    if json_body || multipart {
+                        responses.entry("413".to_owned()).or_insert_with(|| {
+                            problem("Request body exceeds the allowed size")
+                                .build()
+                                .into()
+                        });
+                    }
+                    if swatch || path.ends_with("/variants/generate") {
+                        responses.entry("503".to_owned()).or_insert_with(|| {
+                            problem("Media storage is unavailable").build().into()
+                        });
+                    }
+                    for response in responses.values_mut() {
+                        if let RefOr::T(response) = response {
+                            response.headers.insert(
+                                "Cache-Control".to_owned(),
+                                header("no-store", Type::String).into(),
+                            );
+                        }
+                    }
+                }
+                continue;
+            }
             let operation = match path.as_str() {
                 "/api/admin/v1/dashboard"
                 | "/api/admin/v1/orders"

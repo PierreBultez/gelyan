@@ -174,7 +174,7 @@ export class ProductEditPageComponent {
   });
   /** Weight is mandatory for an active physical (non virtual / downloadable) product. */
   protected readonly weightRequired = computed(() => this.model().status === 'active'
-    && !['virtual', 'downloadable'].includes(this.product()?.product_type ?? 'simple'));
+    && !['virtual', 'downloadable', 'configurable'].includes(this.product()?.product_type ?? 'simple'));
   protected readonly isCreateMode = computed(() => !this.id());
   protected readonly taxClasses = signal<readonly AdminTaxClassDto[]>([]);
   protected readonly allAttributes = signal<readonly AdminAttributeDefinitionDto[]>([]);

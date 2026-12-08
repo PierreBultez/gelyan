@@ -533,8 +533,7 @@ pub fn normalize_swatch_option_value(
     swatch_type: &str,
     swatch_value: Option<&str>,
 ) -> Result<Option<String>, GelyanError> {
-    let trimmed = swatch_value.map(str::trim).filter(|s| !s.is_empty());
-    let Some(val) = trimmed else {
+    let Some(val) = swatch_value.map(str::trim) else {
         return Ok(None);
     };
 

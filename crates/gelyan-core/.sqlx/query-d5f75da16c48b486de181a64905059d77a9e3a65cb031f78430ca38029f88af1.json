@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, swatch_type, swatch_value, swatch_image_variants\n        FROM attribute_options\n        WHERE id = $1 AND attribute_id = $2\n        FOR UPDATE\n        ",
+  "query": "SELECT id, swatch_value, swatch_image_variants FROM attribute_options WHERE attribute_id = $1 AND swatch_type = 'image' ORDER BY id FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -16,17 +16,6 @@
       },
       {
         "ordinal": 1,
-        "name": "swatch_type",
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "attribute_options",
-            "name": "swatch_type"
-          }
-        }
-      },
-      {
-        "ordinal": 2,
         "name": "swatch_value",
         "type_info": "Text",
         "origin": {
@@ -37,7 +26,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 2,
         "name": "swatch_image_variants",
         "type_info": "Jsonb",
         "origin": {
@@ -50,16 +39,14 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid",
         "Uuid"
       ]
     },
     "nullable": [
       false,
-      false,
       true,
       false
     ]
   },
-  "hash": "32bdc63bde887447d7ecc5fc75f05ae9787c1ce1241ab893a78d5461deb2b569"
+  "hash": "d5f75da16c48b486de181a64905059d77a9e3a65cb031f78430ca38029f88af1"
 }

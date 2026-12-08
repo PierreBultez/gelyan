@@ -17,6 +17,7 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::attributes::JOB_TYPE_SEARCH_SYNC_SETTINGS;
+use crate::media::{JOB_TYPE_MEDIA_CLEANUP, MediaCleanupJobHandler};
 use crate::orders::{ExpireOrderOutcome, expire_unpaid_order};
 use crate::pricing::{JOB_TYPE_SEARCH_DELETE_PRODUCT, JOB_TYPE_SEARCH_UPSERT_PRODUCT};
 use crate::search::SearchAsyncJobHandler;
@@ -599,6 +600,15 @@ impl AsyncWorker {
                 search_handler.clone(),
             );
             handlers.insert(JOB_TYPE_SEARCH_SYNC_SETTINGS.to_owned(), search_handler);
+        }
+        if let Some(storage) = registry.media_storage() {
+            handlers.insert(
+                JOB_TYPE_MEDIA_CLEANUP.to_owned(),
+                Arc::new(MediaCleanupJobHandler {
+                    pool: pool.clone(),
+                    storage,
+                }),
+            );
         }
         Self {
             pool,

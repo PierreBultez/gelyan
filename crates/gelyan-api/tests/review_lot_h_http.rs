@@ -5,15 +5,14 @@
 //!   `422 payment_provider_not_retryable` for a bank-transfer order (Stripe retries are covered
 //!   end-to-end by `gelyan-payment-stripe/tests/stripe_t8_t9_t10.rs`).
 
-use std::sync::Arc;
+mod shipping_fixture;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
+use gelyan_api::build_storefront_router;
 use gelyan_api::dto::{CartResponseDto, PlaceOrderResponseDto};
-use gelyan_api::{AppState, build_storefront_router};
 use gelyan_core::install_demo_data;
-use gelyan_payment_bank_transfer::BankTransferProvider;
 use gelyan_types::ProblemDetails;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -71,11 +70,7 @@ fn problem(bytes: &[u8]) -> ProblemDetails {
 async fn m6_and_m10_http_contract(pool: PgPool) {
     let report = install_demo_data(&pool).await.expect("demo install");
     let app_pool = connect_as_gelyan_app(&pool).await;
-    let app = build_storefront_router(AppState::with_payment_provider(
-        app_pool,
-        true,
-        Arc::new(BankTransferProvider::demo()),
-    ));
+    let app = build_storefront_router(shipping_fixture::checkout_state(app_pool));
 
     // m6: non-empty custom options are rejected before any cart is created.
     let (status, body) = post(
@@ -155,6 +150,8 @@ async fn m6_and_m10_http_contract(pool: PgPool) {
             "customer_last_name": "Martin",
             "billing_address": address,
             "shipping_address": address,
+            "shipping_carrier_code": "test_shipping",
+            "shipping_method_code": "standard",
             "payment_provider_code": "bank_transfer",
             "terms_accepted": true,
             "terms_version": "v1.0-fr",

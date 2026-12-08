@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
-use crate::error::{AdminPath, AdminQuery};
+use crate::error::{AdminJson, AdminMultipart, AdminPath, AdminQuery, admin_multipart_error};
 use axum::Json;
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::StatusCode;
@@ -1186,10 +1186,11 @@ pub async fn post_product(
         None => None,
     };
 
+    let default_manage_stock = body.product_type.as_deref().map(str::trim) != Some("virtual");
     let inventory = match body.inventory {
         Some(inv) => Some(ProductInventoryInput {
             quantity: parse_decimal_field(&inv.quantity, "inventory.quantity")?,
-            manage_stock: inv.manage_stock,
+            manage_stock: inv.manage_stock.unwrap_or(default_manage_stock),
             allow_backorder: inv.allow_backorder,
             low_stock_threshold: match inv
                 .low_stock_threshold
@@ -1286,7 +1287,7 @@ pub async fn patch_product(
     State(state): State<AppState>,
     auth: AuthenticatedAdmin,
     Path(id): Path<Uuid>,
-    Json(body): Json<UpdateAdminProductRequestDto>,
+    AdminJson(body): AdminJson<UpdateAdminProductRequestDto>,
 ) -> Result<Json<AdminProductDetailDto>, ApiError> {
     let inst = format!("/api/admin/v1/products/{id}");
 
@@ -1367,7 +1368,7 @@ pub async fn patch_product(
     let inventory = match body.inventory {
         Some(inv) => Some(ProductInventoryInput {
             quantity: parse_decimal_field(&inv.quantity, "inventory.quantity")?,
-            manage_stock: inv.manage_stock,
+            manage_stock: inv.manage_stock.unwrap_or(true),
             allow_backorder: inv.allow_backorder,
             low_stock_threshold: match inv
                 .low_stock_threshold
@@ -2009,8 +2010,8 @@ pub async fn delete_product_media_handler(
 pub async fn post_attribute_option_swatch_image(
     State(state): State<AppState>,
     auth: AuthenticatedAdmin,
-    Path((attribute_id, option_id)): Path<(Uuid, Uuid)>,
-    mut multipart: Multipart,
+    AdminPath((attribute_id, option_id)): AdminPath<(Uuid, Uuid)>,
+    AdminMultipart(mut multipart): AdminMultipart,
 ) -> Result<Json<AdminAttributeOptionDto>, ApiError> {
     let inst = format!("/api/admin/v1/attributes/{attribute_id}/options/{option_id}/swatch-image");
     ensure_can_write_catalog_schema(&auth, &inst, "upload_swatch_image")?;
@@ -2022,23 +2023,24 @@ pub async fn post_attribute_option_swatch_image(
     })?;
 
     let mut file_bytes: Option<Vec<u8>> = None;
-    while let Some(field) = multipart.next_field().await.map_err(|err| {
-        ApiError::from(GelyanError::Validation {
-            code: "invalid_multipart".to_owned(),
-            message: format!("invalid multipart payload: {err}"),
-            fields: BTreeMap::new(),
-        })
-        .with_instance(&inst)
-    })? {
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|error| admin_multipart_error(error, &inst))?
+    {
         if field.name() == Some("file") {
-            let bytes = field.bytes().await.map_err(|err| {
-                ApiError::from(GelyanError::Validation {
+            if file_bytes.is_some() {
+                return Err(ApiError::from(GelyanError::Validation {
                     code: "invalid_multipart".to_owned(),
-                    message: format!("failed to read file field: {err}"),
+                    message: "expected exactly one file field".to_owned(),
                     fields: BTreeMap::new(),
                 })
-                .with_instance(&inst)
-            })?;
+                .with_instance(&inst));
+            }
+            let bytes = field
+                .bytes()
+                .await
+                .map_err(|error| admin_multipart_error(error, &inst))?;
             if bytes.len() > MAX_MEDIA_UPLOAD_BYTES {
                 return Err(ApiError::from(GelyanError::Validation {
                     code: "media_too_large".to_owned(),
@@ -2104,7 +2106,7 @@ pub async fn post_attribute_option_swatch_image(
 pub async fn delete_attribute_option_swatch_image_handler(
     State(state): State<AppState>,
     auth: AuthenticatedAdmin,
-    Path((attribute_id, option_id)): Path<(Uuid, Uuid)>,
+    AdminPath((attribute_id, option_id)): AdminPath<(Uuid, Uuid)>,
 ) -> Result<Json<AdminAttributeOptionDto>, ApiError> {
     let inst = format!("/api/admin/v1/attributes/{attribute_id}/options/{option_id}/swatch-image");
     ensure_can_write_catalog_schema(&auth, &inst, "delete_swatch_image")?;
@@ -2151,7 +2153,7 @@ pub async fn delete_attribute_option_swatch_image_handler(
 pub async fn get_product_variants(
     State(state): State<AppState>,
     _auth: AuthenticatedAdmin,
-    Path(id): Path<Uuid>,
+    AdminPath(id): AdminPath<Uuid>,
 ) -> Result<Json<AdminProductVariantsResponseDto>, ApiError> {
     let inst = format!("/api/admin/v1/products/{id}/variants");
     let items = list_product_variants(&state.db, id)
@@ -2181,8 +2183,8 @@ pub async fn get_product_variants(
 pub async fn put_product_variant_axes(
     State(state): State<AppState>,
     auth: AuthenticatedAdmin,
-    Path(id): Path<Uuid>,
-    Json(body): Json<SetProductVariantAxesRequestDto>,
+    AdminPath(id): AdminPath<Uuid>,
+    AdminJson(body): AdminJson<SetProductVariantAxesRequestDto>,
 ) -> Result<Json<AdminVariantAxesResponseDto>, ApiError> {
     let inst = format!("/api/admin/v1/products/{id}/variant-axes");
     let axes: Vec<VariantAxisInput> = body
@@ -2227,8 +2229,8 @@ pub async fn put_product_variant_axes(
 pub async fn post_generate_product_variants(
     State(state): State<AppState>,
     auth: AuthenticatedAdmin,
-    Path(id): Path<Uuid>,
-    Json(body): Json<GenerateVariantsRequestDto>,
+    AdminPath(id): AdminPath<Uuid>,
+    AdminJson(body): AdminJson<GenerateVariantsRequestDto>,
 ) -> Result<(StatusCode, Json<GenerateVariantsResponseDto>), ApiError> {
     let inst = format!("/api/admin/v1/products/{id}/variants/generate");
 
@@ -2267,6 +2269,7 @@ pub async fn post_generate_product_variants(
         }
     };
 
+    let default_manage_stock = body.variant_product_type.trim() != "virtual";
     let stock_rule = match body.stock_rule {
         VariantStockRuleDto::None => VariantStockRule::None,
         VariantStockRuleDto::Single {
@@ -2277,7 +2280,7 @@ pub async fn post_generate_product_variants(
         } => VariantStockRule::Single {
             quantity: parse_decimal_field(&quantity, "stock_rule.quantity")
                 .map_err(|e| e.with_instance(&inst))?,
-            manage_stock,
+            manage_stock: manage_stock.unwrap_or(default_manage_stock),
             allow_backorder,
             low_stock_threshold: match low_stock_threshold
                 .as_deref()
@@ -2309,7 +2312,7 @@ pub async fn post_generate_product_variants(
             VariantStockRule::ByAttribute {
                 attribute_id,
                 values: parsed,
-                manage_stock,
+                manage_stock: manage_stock.unwrap_or(default_manage_stock),
                 allow_backorder,
                 low_stock_threshold: match low_stock_threshold
                     .as_deref()
@@ -2441,8 +2444,8 @@ pub async fn post_generate_product_variants(
 pub async fn post_attach_product_variants(
     State(state): State<AppState>,
     auth: AuthenticatedAdmin,
-    Path(id): Path<Uuid>,
-    Json(body): Json<AttachProductVariantsRequestDto>,
+    AdminPath(id): AdminPath<Uuid>,
+    AdminJson(body): AdminJson<AttachProductVariantsRequestDto>,
 ) -> Result<Json<AdminProductVariantsResponseDto>, ApiError> {
     let inst = format!("/api/admin/v1/products/{id}/variants/attach");
     let variants = attach_product_variants(&state.db, id, &body.product_ids)
@@ -2479,7 +2482,7 @@ pub async fn post_attach_product_variants(
 pub async fn delete_product_variant_handler(
     State(state): State<AppState>,
     auth: AuthenticatedAdmin,
-    Path((id, variant_id)): Path<(Uuid, Uuid)>,
+    AdminPath((id, variant_id)): AdminPath<(Uuid, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
     let inst = format!("/api/admin/v1/products/{id}/variants/{variant_id}");
     detach_product_variant(&state.db, id, variant_id)
@@ -2521,7 +2524,7 @@ pub struct AttachableCandidatesQuery {
 pub async fn get_attachable_variant_candidates(
     State(state): State<AppState>,
     _auth: AuthenticatedAdmin,
-    Path(id): Path<Uuid>,
+    AdminPath(id): AdminPath<Uuid>,
     AdminQuery(query): AdminQuery<AttachableCandidatesQuery>,
 ) -> Result<Json<AttachableVariantCandidatesResponseDto>, ApiError> {
     let inst = format!("/api/admin/v1/products/{id}/attachable-candidates");

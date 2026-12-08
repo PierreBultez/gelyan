@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                    SELECT p.product_type, p.weight_grams\n                    FROM products p\n                    JOIN product_channels pc ON pc.product_id = p.id\n                    WHERE p.id = $1\n                      AND p.status = 'active'\n                      AND pc.channel_id = $2\n                      AND pc.is_enabled = TRUE\n                    ",
+  "query": "\n                    SELECT p.product_type, p.weight_grams\n                    FROM products p\n                    WHERE p.id = $1\n                      AND storefront_product_is_available(p.id, $2, $3)\n                    ",
   "describe": {
     "columns": [
       {
@@ -29,6 +29,7 @@
     "parameters": {
       "Left": [
         "Uuid",
+        "Uuid",
         "Uuid"
       ]
     },
@@ -37,5 +38,5 @@
       true
     ]
   },
-  "hash": "fe9b830cfa67287292ee23159ba9f64d376a870981cd09357683806c9d4d057e"
+  "hash": "830449fa68955de496fa6f92bfcf595843276fbc64f19e91c720ee7520183ffa"
 }

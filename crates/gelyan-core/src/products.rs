@@ -618,6 +618,19 @@ pub async fn list_admin_products(
     pool: &PgPool,
     filter: &AdminProductListFilter,
 ) -> Result<(Vec<AdminProductSummary>, i64), GelyanError> {
+    if let Some(kind) = filter.product_type.as_deref()
+        && !ALLOWED_PRODUCT_TYPES.contains(&kind.trim())
+    {
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "unsupported product type filter".to_owned(),
+            fields: BTreeMap::from([(
+                "product_type".to_owned(),
+                vec!["expected simple, virtual, or configurable".to_owned()],
+            )]),
+        });
+    }
+
     let mut tx = begin_admin_read(pool).await?;
     let limit = filter.limit.clamp(1, 100);
     let offset = filter.offset.max(0);
@@ -770,6 +783,19 @@ pub async fn count_admin_product_views(
     pool: &PgPool,
     filter: &AdminProductListFilter,
 ) -> Result<AdminProductViewCounts, GelyanError> {
+    if let Some(kind) = filter.product_type.as_deref()
+        && !ALLOWED_PRODUCT_TYPES.contains(&kind.trim())
+    {
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "unsupported product type filter".to_owned(),
+            fields: BTreeMap::from([(
+                "product_type".to_owned(),
+                vec!["expected simple, virtual, or configurable".to_owned()],
+            )]),
+        });
+    }
+
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new("");
     push_products_base_cte(&mut qb, filter);
     qb.push(
@@ -1027,7 +1053,7 @@ pub async fn get_admin_product_for_store(
             quantity: "0".to_owned(),
             reserved_qty: "0".to_owned(),
             available_qty: "0".to_owned(),
-            manage_stock: true,
+            manage_stock: !matches!(p.product_type.as_str(), "virtual" | "configurable"),
             allow_backorder: false,
             low_stock_threshold: None,
         },
@@ -1252,7 +1278,6 @@ pub async fn create_admin_product(
         .product_type
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
         .unwrap_or(CREATED_PRODUCT_TYPE);
     let status = input.status.trim();
     let visibility = input.visibility.trim();
@@ -1625,6 +1650,22 @@ pub async fn update_admin_product(
 ) -> Result<AdminProductDetail, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
 
+    let locked_parent =
+        sqlx::query_scalar!("SELECT parent_id FROM products WHERE id = $1", product_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?
+            .flatten();
+    if let Some(parent_id) = locked_parent {
+        sqlx::query_scalar!(
+            "SELECT id FROM products WHERE id = $1 FOR UPDATE",
+            parent_id
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    }
+
     let existing = sqlx::query!(
         r#"
         SELECT
@@ -1648,6 +1689,13 @@ pub async fn update_admin_product(
     .ok_or_else(|| GelyanError::NotFound {
         resource: format!("product {product_id}"),
     })?;
+
+    if locked_parent != existing.parent_id {
+        return Err(GelyanError::Conflict {
+            code: "variant_parent_changed".to_owned(),
+            message: "variant attachment changed; reload the product and retry".to_owned(),
+        });
+    }
 
     if existing.product_type == "configurable" && input.inventory.is_some() {
         return Err(GelyanError::Validation {
@@ -1908,14 +1956,30 @@ pub async fn update_admin_product(
     let updated_combination_key: Option<String> = if let Some(parent_id) = existing.parent_id
         && input.attributes.is_some()
     {
-        sqlx::query_scalar!(
-            "SELECT id FROM products WHERE id = $1 FOR UPDATE",
-            parent_id
+        let parent_axes = load_product_variant_axes_tx(&mut tx, parent_id).await?;
+        let locked_options = sqlx::query_scalar!(
+            r#"
+            SELECT ao.attribute_id
+            FROM product_variant_axes pva
+            JOIN attribute_definitions ad ON ad.id = pva.attribute_id
+            JOIN attribute_options ao ON ao.attribute_id = ad.id AND ao.code = $2::jsonb ->> ad.code
+            WHERE pva.product_id = $1
+            ORDER BY ao.attribute_id, ao.id
+            FOR KEY SHARE OF ao
+            "#,
+            parent_id,
+            new_attributes,
         )
-        .fetch_optional(&mut *tx)
+        .fetch_all(&mut *tx)
         .await
         .map_err(db_err)?;
-        let parent_axes = load_product_variant_axes_tx(&mut tx, parent_id).await?;
+        if locked_options.len() != parent_axes.len() {
+            return Err(GelyanError::Validation {
+                code: "variant_missing_axis_value".to_owned(),
+                message: "each parent axis requires a registered option".to_owned(),
+                fields: BTreeMap::new(),
+            });
+        }
         let mut pairs: Vec<(Uuid, &str)> = Vec::with_capacity(parent_axes.len());
         for ax in &parent_axes {
             let Some(opt_code) = new_attributes
@@ -2075,7 +2139,7 @@ pub async fn update_admin_product(
 
     if new_visibility == "not_visible" {
         delete_canonical_200_routes_tx(&mut tx, "product", product_id).await?;
-    } else if existing.visibility == "not_visible" && input.translations.is_none() {
+    } else if existing.visibility == "not_visible" {
         let existing_tr = sqlx::query!(
             "SELECT store_id, slug FROM product_translations WHERE product_id = $1",
             product_id,
@@ -2381,7 +2445,7 @@ async fn replace_product_categories_tx(
     Ok(())
 }
 
-async fn ensure_admin_product_required_attributes(
+pub(crate) async fn ensure_admin_product_required_attributes(
     tx: &mut Transaction<'_, Postgres>,
     product_id: Uuid,
 ) -> Result<(), GelyanError> {
@@ -2402,7 +2466,7 @@ async fn ensure_admin_product_required_attributes(
     Ok(())
 }
 
-fn validate_sku(sku: &str, fields: &mut BTreeMap<String, Vec<String>>) {
+pub(crate) fn validate_sku(sku: &str, fields: &mut BTreeMap<String, Vec<String>>) {
     if sku.is_empty()
         || sku.len() > 64
         || !sku
@@ -2610,7 +2674,7 @@ fn validate_translations_shape(
     }
 }
 
-fn validate_inventory_input(
+pub(crate) fn validate_inventory_input(
     inv: &ProductInventoryInput,
     current_reserved: Decimal,
     fields: &mut BTreeMap<String, Vec<String>>,
@@ -2646,7 +2710,7 @@ fn map_product_conflict(err: sqlx::Error, sku: &str) -> GelyanError {
     db_err(err)
 }
 
-fn map_slug_conflict(err: sqlx::Error, slug: &str) -> GelyanError {
+pub(crate) fn map_slug_conflict(err: sqlx::Error, slug: &str) -> GelyanError {
     if let sqlx::Error::Database(ref db_info) = err
         && db_info.code().as_deref() == Some("23505")
     {

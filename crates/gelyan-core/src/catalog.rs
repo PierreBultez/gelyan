@@ -11,13 +11,13 @@ use gelyan_types::{
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::pricing::{
     OmnibusReferenceView, UnitPriceDisplay, compute_omnibus_reference_for_locale,
-    compute_unit_price_for_locale,
+    compute_unit_price_for_locale, convert_tax_basis,
 };
 use crate::products::{ProductMediaView, list_product_media_rows};
 use crate::swatches::{
@@ -829,11 +829,12 @@ pub async fn resolve_storefront_path_page(
             p.weight_grams,
             p.unit_measure,
             p.unit_quantity,
-            p.is_withdrawal_excluded,
-            p.withdrawal_exclusion_reason,
-            p.gpsr_manufacturer,
-            p.gpsr_eu_responsible,
-            p.gpsr_safety_warnings_i18n,
+            (p.is_withdrawal_excluded OR COALESCE(parent.is_withdrawal_excluded, FALSE)) AS "is_withdrawal_excluded!",
+            CASE WHEN p.is_withdrawal_excluded THEN p.withdrawal_exclusion_reason
+                 ELSE parent.withdrawal_exclusion_reason END AS withdrawal_exclusion_reason,
+            COALESCE(p.gpsr_manufacturer, parent.gpsr_manufacturer) AS gpsr_manufacturer,
+            COALESCE(p.gpsr_eu_responsible, parent.gpsr_eu_responsible) AS gpsr_eu_responsible,
+            COALESCE(p.gpsr_safety_warnings_i18n, parent.gpsr_safety_warnings_i18n) AS gpsr_safety_warnings_i18n,
             p.attributes,
             pt.name,
             pt.slug,
@@ -851,6 +852,7 @@ pub async fn resolve_storefront_path_page(
             inv.manage_stock AS "manage_stock?",
             inv.allow_backorder AS "allow_backorder?"
         FROM products p
+        LEFT JOIN products parent ON parent.id = p.parent_id
         JOIN product_channels pc
           ON pc.product_id = p.id
          AND pc.channel_id = $1
@@ -1520,7 +1522,11 @@ async fn resolve_storefront_tax_rate(
     })
 }
 
-fn localized_i18n_label(raw: &serde_json::Value, locale: &str, fallback: &str) -> String {
+pub(crate) fn localized_i18n_label(
+    raw: &serde_json::Value,
+    locale: &str,
+    fallback: &str,
+) -> String {
     if let Some(map) = raw.as_object() {
         if let Some(s) = map.get(locale).and_then(|v| v.as_str()) {
             return s.to_owned();
@@ -1560,7 +1566,7 @@ struct LoadedConfigurableAxisOption {
 }
 
 async fn load_configurable_axes(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     parent_id: Uuid,
 ) -> Result<Vec<LoadedConfigurableAxis>, GelyanError> {
     let axes_rows = sqlx::query!(
@@ -1580,7 +1586,7 @@ async fn load_configurable_axes(
         "#,
         parent_id,
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await
     .map_err(db_err)?;
 
@@ -1597,7 +1603,7 @@ async fn load_configurable_axes(
             "#,
             &attr_ids,
         )
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await
         .map_err(db_err)?
     };
@@ -1645,7 +1651,7 @@ struct ActivePricedChildRow {
     id: Uuid,
     sku: String,
     product_type: String,
-    tax_class_id: Uuid,
+    tax_rate: Option<Decimal>,
     weight_grams: Option<i32>,
     unit_measure: Option<String>,
     unit_quantity: Option<Decimal>,
@@ -1655,6 +1661,7 @@ struct ActivePricedChildRow {
     gpsr_eu_responsible: Option<serde_json::Value>,
     gpsr_safety_warnings_i18n: Option<serde_json::Value>,
     attributes: serde_json::Value,
+    attributes_i18n: serde_json::Value,
     base_price: Decimal,
     base_tax_included: bool,
     promo_price: Option<Decimal>,
@@ -1669,7 +1676,7 @@ struct ActivePricedChildRow {
 }
 
 async fn load_active_priced_children(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     store: &ActiveStoreRow,
     parent_id: Uuid,
 ) -> Result<Vec<ActivePricedChildRow>, GelyanError> {
@@ -1679,7 +1686,7 @@ async fn load_active_priced_children(
             ch.id,
             ch.sku,
             ch.product_type,
-            ch.tax_class_id,
+            tax.rate AS "tax_rate?",
             ch.weight_grams,
             ch.unit_measure,
             ch.unit_quantity,
@@ -1689,6 +1696,7 @@ async fn load_active_priced_children(
             ch.gpsr_eu_responsible,
             ch.gpsr_safety_warnings_i18n,
             ch.attributes,
+            COALESCE(child_tr.attributes_i18n, '{}'::jsonb) AS "attributes_i18n!",
             pp.price,
             pp.tax_included,
             promo.promotional_price AS "promo_price?",
@@ -1702,10 +1710,22 @@ async fn load_active_priced_children(
             media.height AS "image_height?",
             media.variants AS "image_variants?"
         FROM products ch
+        LEFT JOIN product_translations child_tr ON child_tr.product_id = ch.id AND child_tr.store_id = $4
         JOIN product_channels ch_pc
           ON ch_pc.product_id = ch.id
          AND ch_pc.channel_id = $2
          AND ch_pc.is_enabled = TRUE
+        LEFT JOIN LATERAL (
+            SELECT CASE WHEN $5::boolean THEN 0::numeric ELSE (
+                SELECT tr.rate
+                FROM tax_rules tr JOIN tax_classes tc ON tc.id = tr.customer_tax_class_id
+                WHERE tr.product_tax_class_id = ch.tax_class_id AND tc.code = 'customer_retail'
+                  AND tr.country_code = $6 AND tr.region_code = '' AND tr.postcode_pattern = ''
+                  AND tr.valid_period @> now()
+                ORDER BY tr.priority DESC, tr.id
+                LIMIT 1
+            ) END AS rate
+        ) tax ON TRUE
         JOIN LATERAL (
             SELECT price, tax_included
             FROM product_prices
@@ -1715,7 +1735,7 @@ async fn load_active_priced_children(
               AND currency_code = $3
               AND min_qty = 1
               AND valid_period @> now()
-            ORDER BY updated_at DESC
+            ORDER BY catalog_amount_on_tax_basis(price, tax_included, $7, COALESCE(tax.rate, 0)), updated_at DESC, id
             LIMIT 1
         ) pp ON TRUE
         LEFT JOIN LATERAL (
@@ -1726,7 +1746,7 @@ async fn load_active_priced_children(
               AND customer_group_id IS NULL
               AND currency_code = $3
               AND valid_period @> now()
-            ORDER BY promotional_price ASC
+            ORDER BY catalog_amount_on_tax_basis(promotional_price, tax_included, $7, COALESCE(tax.rate, 0)), id
             LIMIT 1
         ) promo ON TRUE
         LEFT JOIN inventory_items inv
@@ -1746,20 +1766,39 @@ async fn load_active_priced_children(
         parent_id,
         store.channel_id,
         store.currency_code.trim(),
+        store.store_id,
+        store.is_vat_exempt,
+        store.default_country.trim(),
+        store.default_tax_included,
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await
     .map_err(db_err)?;
 
-    Ok(rows
-        .into_iter()
+    rows.into_iter()
         .map(|r| {
-            let (effective_price, tax_included) = resolve_effective_catalog_price(
-                r.price,
-                r.tax_included,
-                r.promo_price,
-                r.promo_tax_included,
-            );
+            let tax_included = store.default_tax_included;
+            let convert = |price, input_basis| {
+                if input_basis == tax_included {
+                    return Ok(price);
+                }
+                let rate = r.tax_rate.ok_or_else(|| GelyanError::Internal {
+                    message: format!("missing active tax rule for configurable variant {}", r.sku),
+                })?;
+                Ok(convert_tax_basis(
+                    price,
+                    tax_included,
+                    rate,
+                    store.currency_minor_units as u32,
+                ))
+            };
+            let base_price = convert(r.price, r.tax_included)?;
+            let promo_price = r
+                .promo_price
+                .zip(r.promo_tax_included)
+                .map(|(price, basis)| convert(price, basis))
+                .transpose()?;
+            let effective_price = promo_price.map_or(base_price, |promo| promo.min(base_price));
             let manage_stock = r.manage_stock.unwrap_or(true);
             let allow_backorder = r.allow_backorder.unwrap_or(false);
             let available = match (r.quantity, r.reserved_qty) {
@@ -1778,11 +1817,11 @@ async fn load_active_priced_children(
                 )
             });
             let main_image_url = r.image_key.map(|k| format!("/media/{k}"));
-            ActivePricedChildRow {
+            Ok(ActivePricedChildRow {
                 id: r.id,
                 sku: r.sku,
                 product_type: r.product_type,
-                tax_class_id: r.tax_class_id,
+                tax_rate: r.tax_rate,
                 weight_grams: r.weight_grams,
                 unit_measure: r.unit_measure,
                 unit_quantity: r.unit_quantity,
@@ -1792,10 +1831,11 @@ async fn load_active_priced_children(
                 gpsr_eu_responsible: r.gpsr_eu_responsible,
                 gpsr_safety_warnings_i18n: r.gpsr_safety_warnings_i18n,
                 attributes: r.attributes,
-                base_price: r.price,
-                base_tax_included: r.tax_included,
-                promo_price: r.promo_price,
-                promo_tax_included: r.promo_tax_included,
+                attributes_i18n: r.attributes_i18n,
+                base_price,
+                base_tax_included: tax_included,
+                promo_price,
+                promo_tax_included: promo_price.map(|_| tax_included),
                 effective_price,
                 tax_included,
                 manage_stock,
@@ -1803,9 +1843,9 @@ async fn load_active_priced_children(
                 in_stock,
                 main_image_url,
                 main_image_variants,
-            }
+            })
         })
-        .collect())
+        .collect()
 }
 
 fn find_matching_variant_image<'a>(
@@ -1903,6 +1943,26 @@ fn build_list_swatches(
     })
 }
 
+async fn load_configurable_catalog(
+    pool: &PgPool,
+    store: &ActiveStoreRow,
+    parent_id: Uuid,
+) -> Result<(Vec<ActivePricedChildRow>, Vec<LoadedConfigurableAxis>), GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    let children = load_active_priced_children(&mut tx, store, parent_id).await?;
+    let axes = if children.is_empty() {
+        Vec::new()
+    } else {
+        load_configurable_axes(&mut tx, parent_id).await?
+    };
+    tx.commit().await.map_err(db_err)?;
+    Ok((children, axes))
+}
+
 /// Compute aggregated summary for a configurable parent (used by home, category, and Meilisearch).
 pub(crate) async fn load_configurable_card_summary(
     pool: &PgPool,
@@ -1913,7 +1973,7 @@ pub(crate) async fn load_configurable_card_summary(
     swatch_settings: &StoreSwatchSettings,
     eval_ts: OffsetDateTime,
 ) -> Result<Option<ConfigurableCardSummary>, GelyanError> {
-    let children = load_active_priced_children(pool, store, parent_id).await?;
+    let (children, axes) = load_configurable_catalog(pool, store, parent_id).await?;
     let candidates: Vec<PricedVariantCandidate> = children
         .iter()
         .map(|c| PricedVariantCandidate {
@@ -1962,19 +2022,23 @@ pub(crate) async fn load_configurable_card_summary(
         }
     }
 
-    let axes = load_configurable_axes(pool, parent_id).await?;
     let list_swatches = build_list_swatches(&axes, &children, &store.locale, swatch_settings);
 
-    let fallback_img = children
-        .iter()
-        .find(|c| c.in_stock && c.main_image_url.is_some())
-        .or_else(|| children.iter().find(|c| c.main_image_url.is_some()));
+    let fallback_img = children.iter().find(|c| c.main_image_url.is_some());
 
     let mut variant_skus: Vec<String> = children.iter().map(|c| c.sku.clone()).collect();
     variant_skus.sort();
     variant_skus.dedup();
-    let variant_attributes: Vec<serde_json::Value> =
-        children.iter().map(|c| c.attributes.clone()).collect();
+    let variant_attributes: Vec<serde_json::Value> = children
+        .iter()
+        .map(|child| {
+            let mut merged = child.attributes.as_object().cloned().unwrap_or_default();
+            if let Some(localized) = child.attributes_i18n.as_object() {
+                merged.extend(localized.clone());
+            }
+            serde_json::Value::Object(merged)
+        })
+        .collect();
 
     Ok(Some(ConfigurableCardSummary {
         price: money,
@@ -1993,6 +2057,15 @@ pub(crate) async fn load_configurable_card_summary(
     }))
 }
 
+fn configurable_variant_tax_rate(child: &ActivePricedChildRow) -> Result<Decimal, GelyanError> {
+    child.tax_rate.ok_or_else(|| GelyanError::Internal {
+        message: format!(
+            "missing active tax rule for configurable variant {}",
+            child.sku
+        ),
+    })
+}
+
 async fn load_configurable_detail_bundle(
     pool: &PgPool,
     store: &ActiveStoreRow,
@@ -2002,7 +2075,7 @@ async fn load_configurable_detail_bundle(
     swatch_settings: &StoreSwatchSettings,
     eval_ts: OffsetDateTime,
 ) -> Result<Option<ConfigurableDetailBundle>, GelyanError> {
-    let all_children = load_active_priced_children(pool, store, parent.id).await?;
+    let (all_children, loaded_axes) = load_configurable_catalog(pool, store, parent.id).await?;
     let candidates: Vec<PricedVariantCandidate> = all_children
         .iter()
         .map(|c| PricedVariantCandidate {
@@ -2025,10 +2098,7 @@ async fn load_configurable_detail_bundle(
     );
     let parent_price_display =
         parent_money.display_for_locale_with_minor_units(&store.locale, minor_units);
-    let parent_tax_rate =
-        resolve_storefront_tax_rate(pool, store, min_child.tax_class_id, &min_child.sku).await?;
-
-    let loaded_axes = load_configurable_axes(pool, parent.id).await?;
+    let parent_tax_rate = configurable_variant_tax_rate(min_child)?;
 
     let visible_children: Vec<&ActivePricedChildRow> = all_children
         .iter()
@@ -2093,7 +2163,7 @@ async fn load_configurable_detail_bundle(
                 option_values.insert(ax.code.clone(), val.to_owned());
             }
         }
-        let v_tax_rate = resolve_storefront_tax_rate(pool, store, ch.tax_class_id, &ch.sku).await?;
+        let v_tax_rate = configurable_variant_tax_rate(ch)?;
         let v_money = Money::new(round_currency(ch.effective_price, minor_units), currency);
         let v_price_display =
             v_money.display_for_locale_with_minor_units(&store.locale, minor_units);
@@ -2145,8 +2215,12 @@ async fn load_configurable_detail_bundle(
         .into_iter()
         .map(|r| TierPriceRow {
             min_qty: r.min_qty,
-            price: r.price,
-            tax_included: r.tax_included,
+            price: if r.tax_included == ch.tax_included {
+                r.price
+            } else {
+                convert_tax_basis(r.price, ch.tax_included, v_tax_rate, minor_units)
+            },
+            tax_included: ch.tax_included,
         })
         .collect();
         let v_tier_prices = effective_tier_prices(

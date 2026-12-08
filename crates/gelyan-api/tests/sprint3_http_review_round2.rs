@@ -58,6 +58,10 @@ struct TestApp {
 }
 
 async fn setup(pool: &PgPool) -> TestApp {
+    setup_with_role(pool, "operator").await
+}
+
+async fn setup_with_role(pool: &PgPool, role: &str) -> TestApp {
     let seed = seed_baseline(pool).await.expect("seed");
     create_admin_user(
         pool,
@@ -66,7 +70,7 @@ async fn setup(pool: &PgPool) -> TestApp {
             password: "OperatorPassword!2026".to_owned(),
             first_name: "Ops".to_owned(),
             last_name: "R2".to_owned(),
-            role_code: "operator".to_owned(),
+            role_code: role.to_owned(),
         },
     )
     .await
@@ -397,4 +401,145 @@ async fn resolve_redirect_exposes_target_type(migrator_pool: PgPool) {
     assert_eq!(body["http_status"], 301);
     assert_eq!(body["redirect_to"], "nouveau-nom");
     assert_eq!(body["redirect_target_type"], "product");
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn configurable_admin_routes_and_public_cache_use_their_http_contracts(
+    migrator_pool: PgPool,
+) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
+    let TestApp { app, cookie, seed } = setup_with_role(&pool, "super_admin").await;
+    let product = post_json(&TestApp { app: app.clone(), cookie: cookie.clone(), seed: seed.clone() },
+        "/api/admin/v1/products", json!({
+            "sku": "HTTP-CFG", "product_type": "configurable",
+            "attribute_set_id": seed.default_attribute_set_id,
+            "tax_class_id": sqlx::query_scalar::<_, Uuid>("SELECT id FROM tax_classes WHERE code = 'product_standard'")
+                .fetch_one(&pool).await.expect("tax class"),
+        })).await;
+    assert_eq!(product.status(), StatusCode::CREATED);
+    let id = json_body(product).await["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    let client = |method: Method, path: String, csrf: bool, body: Option<serde_json::Value>| {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::COOKIE, &cookie);
+        if csrf {
+            builder = builder.header(CSRF_CLIENT_HEADER, "gelyan-admin-test");
+        }
+        if body.is_some() {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+        }
+        app.clone().oneshot(
+            builder
+                .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
+                .expect("request"),
+        )
+    };
+
+    let axes = format!("/api/admin/v1/products/{id}/variant-axes");
+    let forbidden = client(Method::PUT, axes.clone(), false, Some(json!({"axes":[]})))
+        .await
+        .expect("CSRF response");
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+    let invalid = client(Method::PUT, axes, true, Some(json!({"axes":[]})))
+        .await
+        .expect("axes response");
+    assert_eq!(invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(invalid.headers()[header::CACHE_CONTROL], "no-store");
+    let invalid_problem = problem(invalid).await;
+    assert_eq!(invalid_problem.status, 422);
+
+    for suffix in ["variants", "attachable-candidates"] {
+        let listed = client(
+            Method::GET,
+            format!("/api/admin/v1/products/{id}/{suffix}"),
+            false,
+            None,
+        )
+        .await
+        .expect("list response");
+        assert_eq!(listed.status(), StatusCode::OK);
+        assert!(
+            json_body(listed).await["items"]
+                .as_array()
+                .expect("items")
+                .is_empty()
+        );
+    }
+    let generated = client(
+        Method::POST,
+        format!("/api/admin/v1/products/{id}/variants/generate"),
+        true,
+        Some(json!({"axes":[]})),
+    )
+    .await
+    .expect("generate response");
+    assert_eq!(generated.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let attached = client(
+        Method::POST,
+        format!("/api/admin/v1/products/{id}/variants/attach"),
+        true,
+        Some(json!({"product_ids":[]})),
+    )
+    .await
+    .expect("attach response");
+    assert_eq!(attached.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let detached = client(
+        Method::DELETE,
+        format!("/api/admin/v1/products/{id}/variants/{}", Uuid::now_v7()),
+        true,
+        None,
+    )
+    .await
+    .expect("detach response");
+    assert_eq!(detached.status(), StatusCode::NOT_FOUND);
+
+    let invalid_path = client(
+        Method::GET,
+        "/api/admin/v1/products/bad-id/variants".to_owned(),
+        false,
+        None,
+    )
+    .await
+    .expect("path response");
+    assert_eq!(invalid_path.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        invalid_path.headers()[header::CONTENT_TYPE],
+        ProblemDetails::CONTENT_TYPE
+    );
+
+    for path in [
+        "/api/store/v1/bootstrap",
+        "/api/store/v1/search?q=configurable",
+    ] {
+        let first = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("public response");
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(first.headers()[header::CACHE_CONTROL], "public, max-age=60");
+        assert!(first.headers().get(header::SET_COOKIE).is_none());
+        let tag = first.headers()[header::ETAG].clone();
+        let repeated = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header(header::IF_NONE_MATCH, tag)
+                    .body(Body::empty())
+                    .expect("conditional request"),
+            )
+            .await
+            .expect("304 response");
+        assert_eq!(repeated.status(), StatusCode::NOT_MODIFIED);
+    }
 }

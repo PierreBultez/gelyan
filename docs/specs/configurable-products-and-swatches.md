@@ -53,7 +53,7 @@ This specification defines the **normative data model, SQL invariants, domain ru
    - **Draft Deletion**: A `configurable` product in `status = 'draft'` that has never been activated MAY be physically deleted **only if** it has zero attached children (`409 urn:gelyan:error:configurable_has_variants` otherwise; the Admin UI offers dissociating or deleting draft children first).
    - **Soft Archival**: Archiving a `configurable` parent (`status = 'archived'`) removes it from the storefront and search index without altering the status or order history of its children. Children that were `not_visible` remain unreachable on the storefront because their parent is archived.
 7. **Variant Archival & Replacement**:
-   - A variant that has been activated or ordered cannot be physically deleted (protected by `ON DELETE RESTRICT` on `price_history` and `order_items`), and its `variant_combination_key` remains reserved while attached to its parent.
+   - A variant that has been activated or ordered cannot be physically deleted (protected by the product deletion service, `price_history` and the reservation ledger. The nullable order-item product link preserves the snapshot when an authorized catalog link is cleared), and its `variant_combination_key` remains reserved while attached to its parent.
    - To replace an archived variant (e.g., new SKU for `Noir + M`), the merchant **dissociates** (`DELETE /api/admin/v1/products/{parent_id}/variants/{variant_id}`) the archived variant — setting `parent_id = NULL` and `variant_combination_key = NULL` while preserving its SKU and order history — and then attaches or generates the replacement variant.
 
 ---
@@ -69,7 +69,10 @@ CREATE TABLE product_variant_axes (
     product_id   UUID NOT NULL REFERENCES products(id) ON DELETE CASCADE,
     attribute_id UUID NOT NULL REFERENCES attribute_definitions(id) ON DELETE RESTRICT,
     position     INT NOT NULL DEFAULT 0 CHECK (position >= 0),
-    PRIMARY KEY (product_id, attribute_id)
+    attribute_set_id UUID NOT NULL, -- stamped by the axis trigger from the parent
+    PRIMARY KEY (product_id, attribute_id),
+    FOREIGN KEY (attribute_set_id, attribute_id)
+        REFERENCES attribute_set_items(attribute_set_id, attribute_id) ON DELETE RESTRICT
 );
 
 CREATE INDEX idx_product_variant_axes_attr ON product_variant_axes (attribute_id);
@@ -105,13 +108,13 @@ ALTER TABLE attribute_options
 
 **Option Swatch Validation Rules** (enforced in `gelyan-core::attributes`):
 - `swatch_type = 'color'`: `swatch_value` MAY be `NULL` (allows fallback via `use_product_image_for_swatch` or label); when present, MUST be a valid hex color (`#RGB` or `#RRGGBB`), normalized to lowercase 6-digit `#rrggbb` on write.
-- `swatch_type = 'image'`: `swatch_value` MAY be `NULL` before image upload; when present, MUST be a validated `MediaStorage` key (`swatches/{attribute_id}/{option_id}.webp`). Setting `swatch_type` away from `'image'` clears `swatch_image_variants` to `[]` and deletes the stored swatch blobs after commit.
+- `swatch_type = 'image'`: `swatch_value` MAY be `NULL` before image upload. Only the upload endpoint assigns an owned `MediaStorage` key. Changing type or clearing the image resets `swatch_image_variants` to `[]` and schedules cleanup after commit.
 - `swatch_type = 'text'`: `swatch_value` MAY be `NULL` (storefront falls back to localized `label_i18n`); when present, trimmed length MUST be `1..=16` characters (e.g., `"XS"`, `"2XL"`, `"500 ml"`).
 
 **Swatch Image Pipeline** (reusing `gelyan-core::media` bounded `spawn_blocking` semaphore & `MediaStorage`):
 - Accepts the same safe image formats and `MAX_MEDIA_UPLOAD_BYTES` / `MAX_INPUT_IMAGE_DIMENSION` decompression-bomb guards as `product_media`.
 - Center-crops to a **1:1 square** and encodes deterministic lossy WebP (q82) + AVIF (q70, speed 8) siblings at **64×64** (swatch button @2×) and **128×128** (hover/focus tooltip preview @2×):
-  - Primary key: `swatches/{attribute_id}/{option_id}.webp` (128×128)
+  - Primary key: `swatches/{attribute_id}/{option_id}/{version}.webp` (128×128). A replacement writes a new set of immutable URLs and publishes their references in one transaction.
   - Siblings recorded in `swatch_image_variants`: `64w` WebP, `64w` AVIF, `128w` WebP, `128w` AVIF.
 - Deleting an `attribute_option` or uploading a replacement image removes prior blobs cleanly.
 
@@ -144,14 +147,14 @@ CREATE UNIQUE INDEX idx_products_parent_variant_combination
 1. **`trg_products_parent_hierarchy`** (`BEFORE INSERT OR UPDATE OF parent_id, product_type, attribute_set_id ON products`):
    - Rejects `NEW.parent_id = NEW.id`.
    - When `NEW.parent_id IS NOT NULL`: verifies `NEW.product_type IN ('simple', 'virtual')` AND parent exists with `product_type = 'configurable'` AND `parent.attribute_set_id = NEW.attribute_set_id`.
-   - When `TG_OP = 'UPDATE'` and `OLD.product_type = 'configurable'` and `NEW.product_type <> 'configurable'`: rejects if any child (`parent_id = NEW.id`) or `product_variant_axes` row exists.
+   - When `TG_OP = 'UPDATE'` and `NEW.product_type IS DISTINCT FROM OLD.product_type`: rejects the change.
    - When `TG_OP = 'UPDATE'` and `NEW.attribute_set_id IS DISTINCT FROM OLD.attribute_set_id`: rejects if `NEW.product_type = 'configurable'` and any child or axis exists, OR if `NEW.parent_id IS NOT NULL` (must detach first or match parent).
 2. **`trg_product_variant_axes_validate`** (`BEFORE INSERT OR UPDATE ON product_variant_axes`):
    - Verifies parent product exists with `product_type = 'configurable'`.
    - Verifies referenced `attribute_definitions` row has `data_type = 'select' AND is_translatable = FALSE AND is_variant_axis = TRUE`.
-   - Verifies referenced attribute belongs to `parent.attribute_set_id` via `attribute_set_items`.
+   - Verifies referenced attribute belongs to `parent.attribute_set_id` via `attribute_set_items` and enforces the four-axis cap under the parent lock. The foreign key preserves membership after later attribute-set edits.
 3. **Direct Price/Promo/Inventory Guard on `configurable`**:
-   - Enforced in Rust services (`products.rs`, `pricing.rs`) AND backed by `BEFORE INSERT` triggers on `product_prices`, `product_promotions`, and `inventory_items` rejecting writes where the target product has `product_type = 'configurable'`.
+   - Enforced in Rust services (`products.rs`, `pricing.rs`) AND backed by `BEFORE INSERT OR UPDATE` triggers on `product_prices`, `product_promotions`, `inventory_items`, and `price_history` rejecting writes where the target product has `product_type = 'configurable'`.
 
 ### 2.4. Updated Admin Read Views (`admin_product_health` & `admin_catalog_public_price`)
 
@@ -201,7 +204,7 @@ All labels, descriptions, and select options in `core_catalog_swatches` MUST shi
 For each option `(attribute, option)` exposed on a configurable product, `gelyan-core` computes a resolved `StorefrontSwatchVisual`:
 
 1. If `attribute.display_mode == "dropdown"` → `kind = "dropdown"` (renders localized `label` inside a `<select>` / `mat-select`).
-2. If `attribute.display_mode == "text_swatch"` → `kind = "text"`, `text = option.swatch_value.unwrap_or(localized_label)`.
+2. If `attribute.display_mode == "text_swatch"` → `kind = "text"`. Use the explicit text value for a `text` option, with the localized label as the fallback for an absent value or a visual option.
 3. If `attribute.display_mode == "visual_swatch"`:
    a. If `option.swatch_type == "image"` and `option.swatch_value` is `Some(key)` → `kind = "image"`, `image_url = "/media/" + key`, `image_variants = option.swatch_image_variants`.
    b. Else if `option.swatch_type == "color"` and `option.swatch_value` is `Some(hex)` → `kind = "color"`, `hex = hex`.
@@ -268,7 +271,7 @@ All endpoints obey existing Admin auth, CSRF (`X-Gelyan-Client`), `Cache-Control
 
 - `POST /api/admin/v1/products`:
   - Accepts optional `product_type: "simple" | "virtual" | "configurable"` (default `"simple"`).
-  - For `configurable`: `weight_grams` MUST be `None`, `initial_price` and `initial_inventory` MUST be `None` (rejected with `422 configurable_managed_by_variants` if provided).
+  - For `configurable`: `weight_grams` MUST be `None`, `initial_price` and `inventory` MUST be `None` (rejected with `422 configurable_managed_by_variants` if provided).
   - For `virtual`: `weight_grams` MUST be `None`; default `inventory_items.manage_stock` is `false` unless explicitly passed.
 - `GET /api/admin/v1/products` & `GET /api/admin/v1/products/view-counts`:
   - `AdminProductSummaryDto` adds: `parent_id: Option<Uuid>`, `parent_name: Option<String>`, `variant_count: i64`, `active_variant_count: i64`, `has_price_range: bool`.
@@ -300,9 +303,9 @@ All endpoints obey existing Admin auth, CSRF (`X-Gelyan-Client`), `Cache-Control
      - `overrides: Vec<{ combination: Map<attribute_code, option_code>, sku?, name?, price?, quantity?, weight_grams?, skip?: bool }>` (lets Step 4 preview customize individual SKUs/prices/quantities or skip specific invalid combinations!).
    - Transactionally:
      - Locks parent `FOR UPDATE`, syncs `product_variant_axes` (adding new axes/values without deleting existing attached variants).
-     - Skips any combination that already exists on the parent (reports `skipped_existing_count`) so the wizard can be re-run safely to add a new color or size (e.g., adding `XXL` to an existing configurable)!
+     - Skips combinations that already exist when the request starts (reports `skipped_existing_count`). A combination written by a different request between the initial read and the parent lock produces `409 variant_combination_conflict`. Retrying then skips that now-existing combination.
      - Auto-generates default SKUs (`{parent.sku}-{opt1_upper}-{opt2_upper}`, sanitized & uniqueness-checked) and localized names (`{parent.name} — {opt1_label} / {opt2_label}`) + unique slugs (`{parent.slug}-{opt1}-{opt2}`).
-     - Copies parent's `product_channels`, `attribute_set_id`, and `tax_class_id` to generated children.
+     - Copies parent's `product_channels`, `attribute_set_id`, `tax_class_id`, and localized attribute values to generated children. An active variant requires a public price in every enabled active channel's currency. A price override without a bulk rule uses the channel defaults when they agree.
      - Writes `price_history` only if `default_status == "active"`.
      - Enqueues `search.upsert_product` for the parent.
    - Returns `{ created_variants: Vec<AdminProductVariantSummaryDto>, skipped_existing_count: usize }`.
@@ -509,6 +512,7 @@ When `build_search_document_for_store(pool, store_id, product_id)` runs for a `p
 
 Every mutation on a child product (`parent_id IS NOT NULL`) that affects price, promotion, stock (including `PlaceOrder` reservation, order cancellation/expiration, and Admin stock edit), status, visibility, attributes, media, channel enablement, or parent attachment/detachment MUST enqueue `search.upsert_product` for `parent_id` inside the same SQL transaction!
 - If a child's `visibility == 'not_visible'`, `build_search_document_for_store` returns `Ok(None)` for the child itself, ensuring hidden variants never appear as duplicate search hits.
+- Reservation and release enqueue parent updates for attached variants. For standalone products, a reservation or release can leave the search document's `in_stock` value stale until the next product reindex. The cart and checkout read current inventory from PostgreSQL.
 
 ---
 

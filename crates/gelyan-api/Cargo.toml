@@ -28,6 +28,7 @@ utoipa.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
 gelyan-payment-bank-transfer.workspace = true
 gelyan-search-meilisearch.workspace = true
 image.workspace = true

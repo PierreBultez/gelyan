@@ -702,6 +702,33 @@ impl ConfigService {
             }
         }
 
+        if updates.iter().any(|item| {
+            item.module_id == crate::swatches::SWATCHES_MODULE_ID
+                && matches!(
+                    item.path.as_str(),
+                    crate::swatches::CONFIG_SWATCH_SHOW_OOS
+                        | crate::swatches::CONFIG_SWATCH_SHOW_IN_LIST
+                        | crate::swatches::CONFIG_SWATCH_PER_PRODUCT
+                )
+        }) {
+            sqlx::query!(
+                r#"
+                INSERT INTO async_jobs (queue, job_type, payload, max_attempts)
+                SELECT 'default', $1, jsonb_build_object('product_id', p.id), 5
+                FROM products p
+                WHERE p.product_type = 'configurable' AND p.status = 'active'
+                  AND ($2::uuid IS NULL OR EXISTS (
+                      SELECT 1 FROM product_channels pc WHERE pc.product_id = p.id AND pc.channel_id = $2
+                  ))
+                "#,
+                crate::pricing::JOB_TYPE_SEARCH_UPSERT_PRODUCT,
+                channel_id,
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        }
+
         tx.commit().await.map_err(db_err)?;
         self.get_resolved_values(scope).await
     }

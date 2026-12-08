@@ -12,7 +12,8 @@ export type VariantStockRuleDto = {
   allow_backorder?: boolean;
   /** @nullable */
   low_stock_threshold?: string | null;
-  manage_stock?: boolean;
+  /** @nullable */
+  manage_stock?: boolean | null;
   mode: 'single';
   quantity: string;
 } | {
@@ -20,7 +21,8 @@ export type VariantStockRuleDto = {
   attribute_id: string;
   /** @nullable */
   low_stock_threshold?: string | null;
-  manage_stock?: boolean;
+  /** @nullable */
+  manage_stock?: boolean | null;
   mode: 'by_attribute';
   values: {[key: string]: string};
 };

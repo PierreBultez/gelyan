@@ -4,7 +4,7 @@
 //!
 //! Search engine HTTP calls NEVER execute inside an open PostgreSQL transaction.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -226,7 +226,7 @@ pub async fn build_search_document_for_store(
         )
     });
 
-    let (money, has_price_range, in_stock, variant_skus, list_swatches, effective_global_attrs) =
+    let (money, has_price_range, in_stock, variant_skus, list_swatches, effective_attrs) =
         if row.product_type == "configurable" {
             let active_store = ActiveStoreRow {
                 store_id: store.id,
@@ -264,8 +264,9 @@ pub async fn build_search_document_for_store(
                 image_url = cfg.fallback_image_url;
                 image_variants = cfg.fallback_image_variants;
             }
+            let parent_attrs = merge_localized_attributes(&row.attributes, &row.attributes_i18n);
             let merged_attrs =
-                merge_parent_and_variant_attributes(&row.attributes, &cfg.variant_attributes);
+                merge_parent_and_variant_attributes(parent_attrs, &cfg.variant_attributes);
             let swatches_json = cfg
                 .list_swatches
                 .as_ref()
@@ -298,7 +299,8 @@ pub async fn build_search_document_for_store(
                 (Some(true), Some(false), Some(qty), Some(res)) => (qty - res) > Decimal::ZERO,
                 _ => false,
             };
-            (m, false, stock, Vec::new(), None, row.attributes)
+            let attrs = merge_localized_attributes(&row.attributes, &row.attributes_i18n);
+            (m, false, stock, Vec::new(), None, attrs)
         };
 
     let (price_minor, price_display) =
@@ -333,15 +335,7 @@ pub async fn build_search_document_for_store(
         .collect();
 
     // Merge global `attributes` + localized `attributes_i18n` and enrich select/multiselect option labels.
-    let lang = store
-        .locale
-        .split('-')
-        .next()
-        .unwrap_or("fr")
-        .to_ascii_lowercase();
-    let flattened_attrs =
-        flatten_and_enrich_attributes(pool, &effective_global_attrs, &row.attributes_i18n, &lang)
-            .await?;
+    let flattened_attrs = enrich_attribute_labels(pool, effective_attrs, &store.locale).await?;
 
     Ok(Some(SearchDocument {
         product_id: row.id,
@@ -367,81 +361,56 @@ pub async fn build_search_document_for_store(
 }
 
 fn merge_parent_and_variant_attributes(
-    parent_attrs: &serde_json::Value,
+    mut merged: serde_json::Map<String, serde_json::Value>,
     variant_attrs: &[serde_json::Value],
-) -> serde_json::Value {
-    let mut merged = parent_attrs.as_object().cloned().unwrap_or_default();
-    let mut string_unions: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+) -> serde_json::Map<String, serde_json::Value> {
+    use serde_json::Value;
 
-    for (k, v) in &merged {
-        if let Some(s) = v.as_str() {
-            string_unions
-                .entry(k.clone())
-                .or_default()
-                .insert(s.to_owned());
-        } else if let Some(arr) = v.as_array() {
-            for elem in arr {
-                if let Some(s) = elem.as_str() {
-                    string_unions
-                        .entry(k.clone())
-                        .or_default()
-                        .insert(s.to_owned());
+    let mut unions: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for child in variant_attrs.iter().filter_map(Value::as_object) {
+        for (code, value) in child {
+            let values = unions
+                .entry(code.clone())
+                .or_insert_with(|| match merged.remove(code) {
+                    Some(Value::Array(values)) => values,
+                    Some(value) => vec![value],
+                    None => Vec::new(),
+                });
+            for value in value
+                .as_array()
+                .map_or_else(|| std::slice::from_ref(value), Vec::as_slice)
+            {
+                if !value.is_null() && !values.contains(value) {
+                    values.push(value.clone());
                 }
             }
         }
     }
-
-    for child in variant_attrs {
-        let Some(obj) = child.as_object() else {
-            continue;
-        };
-        for (k, v) in obj {
-            if let Some(s) = v.as_str() {
-                string_unions
-                    .entry(k.clone())
-                    .or_default()
-                    .insert(s.to_owned());
-            } else if let Some(arr) = v.as_array() {
-                for elem in arr {
-                    if let Some(s) = elem.as_str() {
-                        string_unions
-                            .entry(k.clone())
-                            .or_default()
-                            .insert(s.to_owned());
-                    }
-                }
-            } else if !merged.contains_key(k) {
-                merged.insert(k.clone(), v.clone());
-            }
+    for (code, mut values) in unions {
+        if values.iter().all(Value::is_string) {
+            values.sort_by(|left, right| left.as_str().cmp(&right.as_str()));
         }
+        merged.insert(code, Value::Array(values));
     }
-
-    for (k, vals) in string_unions {
-        let arr: Vec<serde_json::Value> = vals.into_iter().map(serde_json::Value::String).collect();
-        merged.insert(k, serde_json::Value::Array(arr));
-    }
-
-    serde_json::Value::Object(merged)
+    merged
 }
 
-async fn flatten_and_enrich_attributes(
-    pool: &PgPool,
+fn merge_localized_attributes(
     global_attrs: &serde_json::Value,
     i18n_attrs: &serde_json::Value,
-    lang: &str,
-) -> Result<serde_json::Value, GelyanError> {
-    let mut merged = serde_json::Map::new();
-    if let Some(obj) = global_attrs.as_object() {
-        for (k, v) in obj {
-            merged.insert(k.clone(), v.clone());
-        }
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut merged = global_attrs.as_object().cloned().unwrap_or_default();
+    if let Some(localized) = i18n_attrs.as_object() {
+        merged.extend(localized.clone());
     }
-    if let Some(obj) = i18n_attrs.as_object() {
-        for (k, v) in obj {
-            merged.insert(k.clone(), v.clone());
-        }
-    }
+    merged
+}
 
+async fn enrich_attribute_labels(
+    pool: &PgPool,
+    mut merged: serde_json::Map<String, serde_json::Value>,
+    locale: &str,
+) -> Result<serde_json::Value, GelyanError> {
     if merged.is_empty() {
         return Ok(serde_json::Value::Object(merged));
     }
@@ -460,14 +429,7 @@ async fn flatten_and_enrich_attributes(
 
     let mut option_labels: HashMap<(String, String), String> = HashMap::new();
     for r in opt_rows {
-        let label = r
-            .label_i18n
-            .get(lang)
-            .and_then(|v| v.as_str())
-            .or_else(|| r.label_i18n.get("fr").and_then(|v| v.as_str()))
-            .or_else(|| r.label_i18n.get("en").and_then(|v| v.as_str()))
-            .unwrap_or(r.opt_code.as_str())
-            .to_owned();
+        let label = crate::catalog::localized_i18n_label(&r.label_i18n, locale, &r.opt_code);
         option_labels.insert((r.attr_code, r.opt_code), label);
     }
 
@@ -707,7 +669,26 @@ impl AsyncJobHandler for SearchAsyncJobHandler {
         match job.job_type.as_str() {
             JOB_TYPE_SEARCH_UPSERT_PRODUCT => {
                 let product_id = parse_product_id_payload(&job.payload, &job.job_type)?;
-                sync_product_in_search(&self.pool, self.engine.as_ref(), product_id).await
+                sync_product_in_search(&self.pool, self.engine.as_ref(), product_id).await?;
+                if job
+                    .payload
+                    .get("refresh_current_parent")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+                {
+                    let parent = sqlx::query_scalar!(
+                        "SELECT parent_id FROM products WHERE id = $1",
+                        product_id
+                    )
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(db_err)?
+                    .flatten();
+                    if let Some(parent) = parent {
+                        sync_product_in_search(&self.pool, self.engine.as_ref(), parent).await?;
+                    }
+                }
+                Ok(())
             }
             JOB_TYPE_SEARCH_DELETE_PRODUCT => {
                 let product_id = parse_product_id_payload(&job.payload, &job.job_type)?;

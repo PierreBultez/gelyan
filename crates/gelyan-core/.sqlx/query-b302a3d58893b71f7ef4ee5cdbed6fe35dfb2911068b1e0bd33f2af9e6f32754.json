@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT attribute_id, code, label_i18n\n        FROM attribute_options\n        WHERE attribute_id = ANY($1)\n        ORDER BY sort_order ASC, code ASC\n        ",
+  "query": "\n        SELECT attribute_id, code, label_i18n\n        FROM attribute_options\n        WHERE attribute_id = ANY($1)\n        ORDER BY attribute_id, id\n        FOR KEY SHARE\n        ",
   "describe": {
     "columns": [
       {
@@ -48,5 +48,5 @@
       false
     ]
   },
-  "hash": "4ace8ede57b068a4c9f40c6a982e486f544618cecd24b9ea5eec939154a208b6"
+  "hash": "b302a3d58893b71f7ef4ee5cdbed6fe35dfb2911068b1e0bd33f2af9e6f32754"
 }

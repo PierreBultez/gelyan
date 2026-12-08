@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT pc.channel_id, pc.is_enabled, c.base_currency, c.default_tax_included, c.is_active, cur.minor_units\n        FROM product_channels pc JOIN channels c ON c.id = pc.channel_id\n        JOIN currencies cur ON cur.code = c.base_currency\n        WHERE pc.product_id = $1 ORDER BY c.id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "channel_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "product_channels",
+            "name": "channel_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "is_enabled",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "product_channels",
+            "name": "is_enabled"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "base_currency",
+        "type_info": "Bpchar",
+        "origin": {
+          "Table": {
+            "table": "channels",
+            "name": "base_currency"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "default_tax_included",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "channels",
+            "name": "default_tax_included"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "is_active",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "channels",
+            "name": "is_active"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "minor_units",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "currencies",
+            "name": "minor_units"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "0ad8a37b65ea041c18a76a316be48d730acf035ab55fdb68731b6f0d3ccccae0"
+}

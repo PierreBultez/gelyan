@@ -1,0 +1,252 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            ci.id,\n            ci.product_id,\n            ci.qty,\n            ci.custom_options,\n            p.product_type,\n            p.parent_id,\n            storefront_product_is_available(p.id, $3, $2) AS \"is_available!\",\n            p.sku,\n            p.tax_class_id,\n            p.is_withdrawal_excluded,\n            p.withdrawal_exclusion_reason,\n            COALESCE(pt.name, par_pt.name, p.sku) AS \"product_name!\",\n            COALESCE(pt.slug, par_pt.slug, '') AS \"slug!\",\n            media.storage_key AS \"image_key?\",\n            COALESCE(par_pt.name, par.sku) AS \"parent_name?\",\n            par_ra.path AS \"parent_path?\",\n            par.sku AS \"parent_sku?\",\n            jsonb_build_object(\n                'manufacturer', COALESCE(p.gpsr_manufacturer, par.gpsr_manufacturer),\n                'eu_responsible', COALESCE(p.gpsr_eu_responsible, par.gpsr_eu_responsible),\n                'safety_warnings_i18n', COALESCE(p.gpsr_safety_warnings_i18n, par.gpsr_safety_warnings_i18n)\n            ) AS \"effective_gpsr!\",\n            COALESCE(axis_options.values, '[]'::jsonb) AS \"selected_options!\",\n            par.is_withdrawal_excluded AS \"parent_is_withdrawal_excluded?\",\n            par.withdrawal_exclusion_reason AS \"parent_withdrawal_exclusion_reason?\",\n            par_media.storage_key AS \"parent_image_key?\"\n        FROM cart_items ci\n        JOIN products p ON p.id = ci.product_id\n        LEFT JOIN product_translations pt\n          ON pt.product_id = p.id\n         AND pt.store_id = $2\n        LEFT JOIN LATERAL (\n            SELECT storage_key\n            FROM product_media\n            WHERE product_id = p.id\n            ORDER BY CASE WHEN role = 'main' THEN 0 ELSE 1 END ASC, position ASC, created_at ASC\n            LIMIT 1\n        ) media ON TRUE\n        LEFT JOIN products par ON par.id = p.parent_id\n        LEFT JOIN product_translations par_pt\n          ON par_pt.product_id = par.id\n         AND par_pt.store_id = $2\n        LEFT JOIN route_aliases par_ra\n          ON par_ra.store_id = $2\n         AND par_ra.target_type = 'product'\n         AND par_ra.target_id = par.id\n         AND par_ra.http_status = 200\n        LEFT JOIN LATERAL (\n            SELECT storage_key\n            FROM product_media\n            WHERE product_id = par.id\n            ORDER BY CASE WHEN role = 'main' THEN 0 ELSE 1 END ASC, position ASC, created_at ASC\n            LIMIT 1\n        ) par_media ON par.id IS NOT NULL\n        LEFT JOIN LATERAL (\n            SELECT jsonb_agg(jsonb_build_object(\n                'attribute_code', ad.code,\n                'attribute_label_i18n', ad.label_i18n,\n                'option_code', p.attributes->>ad.code,\n                'option_label_i18n', COALESCE(ao.label_i18n, '{}'::jsonb),\n                'swatch_type', COALESCE(ao.swatch_type, 'text'),\n                'swatch_value', ao.swatch_value\n            ) ORDER BY pva.position, ad.sort_order, ad.code) AS values\n            FROM product_variant_axes pva\n            JOIN attribute_definitions ad ON ad.id = pva.attribute_id\n            LEFT JOIN attribute_options ao ON ao.attribute_id = ad.id AND ao.code = p.attributes->>ad.code\n            WHERE pva.product_id = par.id AND jsonb_typeof(p.attributes->ad.code) = 'string'\n        ) axis_options ON par.id IS NOT NULL\n        WHERE ci.cart_id = $1\n        ORDER BY ci.created_at ASC, ci.id ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "cart_items",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "product_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "cart_items",
+            "name": "product_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "qty",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "cart_items",
+            "name": "qty"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "custom_options",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "cart_items",
+            "name": "custom_options"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "product_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "product_type"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "parent_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "parent_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "is_available!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "sku",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "sku"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "tax_class_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "tax_class_id"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "is_withdrawal_excluded",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "is_withdrawal_excluded"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "withdrawal_exclusion_reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "withdrawal_exclusion_reason"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "product_name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "slug!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 13,
+        "name": "image_key?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "product_media",
+            "name": "storage_key"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "parent_name?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 15,
+        "name": "parent_path?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "route_aliases",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "parent_sku?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "sku"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "effective_gpsr!",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 18,
+        "name": "selected_options!",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 19,
+        "name": "parent_is_withdrawal_excluded?",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "is_withdrawal_excluded"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "parent_withdrawal_exclusion_reason?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "withdrawal_exclusion_reason"
+          }
+        }
+      },
+      {
+        "ordinal": 21,
+        "name": "parent_image_key?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "product_media",
+            "name": "storage_key"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      null,
+      false,
+      false,
+      false,
+      true,
+      null,
+      null,
+      false,
+      null,
+      false,
+      false,
+      null,
+      null,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "2a10944ec813801e6072153f07b29c12ca3c624912f4e552f3faf8fa83a6510d"
+}

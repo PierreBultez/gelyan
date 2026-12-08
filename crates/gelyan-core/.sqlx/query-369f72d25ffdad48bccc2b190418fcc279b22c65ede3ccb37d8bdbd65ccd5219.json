@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT id, storage_key, mime_type, alt_i18n, width, height, variants\n            FROM product_media\n            WHERE id = ANY($1) AND product_id = $2\n            ",
+  "query": "SELECT id, storage_key, mime_type, alt_i18n, width, height, variants FROM product_media WHERE id = ANY($1) AND product_id = $2",
   "describe": {
     "columns": [
       {
@@ -97,5 +97,5 @@
       false
     ]
   },
-  "hash": "b0623ccf77d347a97776b56b8dc8648c8b9102ff62bc3a5ed38576a3711c7dea"
+  "hash": "369f72d25ffdad48bccc2b190418fcc279b22c65ede3ccb37d8bdbd65ccd5219"
 }

@@ -314,6 +314,20 @@ async fn housekeeping_purges_aged_carts_and_detaches_orders(pool: PgPool) {
         .execute(&mut *fixture)
         .await
         .expect("restore guard");
+    sqlx::query("ALTER TABLE order_items DISABLE TRIGGER trg_order_items_immutability")
+        .execute(&mut *fixture)
+        .await
+        .expect("lift snapshot guard for fixture");
+    sqlx::query("UPDATE order_items SET attributes_snapshot = $2 WHERE order_id = $1")
+        .bind(anonymized_order)
+        .bind(json!({"selected_options": [{"option_label": "Private engraving"}]}))
+        .execute(&mut *fixture)
+        .await
+        .expect("seed historical snapshot");
+    sqlx::query("ALTER TABLE order_items ENABLE TRIGGER trg_order_items_immutability")
+        .execute(&mut *fixture)
+        .await
+        .expect("restore snapshot guard");
     fixture.commit().await.expect("commit fixture");
     sqlx::query(
         r#"
@@ -338,6 +352,13 @@ async fn housekeeping_purges_aged_carts_and_detaches_orders(pool: PgPool) {
     .execute(&app_pool)
     .await
     .expect("anonymize order as gelyan_app");
+    let scrubbed: serde_json::Value =
+        sqlx::query_scalar("SELECT attributes_snapshot FROM order_items WHERE order_id = $1")
+            .bind(anonymized_order)
+            .fetch_one(&app_pool)
+            .await
+            .expect("scrubbed snapshot");
+    assert_eq!(scrubbed, json!({}));
 
     let housekeeping = purge_housekeeping(&app_pool, Duration::from_secs(7 * 86_400))
         .await

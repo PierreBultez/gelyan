@@ -3,7 +3,8 @@
 //! and loopback-only Admin guard).
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+
+mod shipping_fixture;
 
 use axum::body::{Body, to_bytes};
 use axum::extract::ConnectInfo;
@@ -12,9 +13,8 @@ use gelyan_api::dto::{
     AdminOrderDetailDto, AdminOrderListResponseDto, CartResponseDto, PlaceOrderResponseDto,
     ResolveRouteResponseDto, StorefrontBootstrapDto,
 };
-use gelyan_api::{AppState, CSRF_CLIENT_HEADER, build_admin_router, build_storefront_router};
+use gelyan_api::{CSRF_CLIENT_HEADER, build_admin_router, build_storefront_router};
 use gelyan_core::{CreateAdminInput, DEMO_PRODUCT_SLUG, create_admin_user, install_demo_data};
-use gelyan_payment_bank_transfer::BankTransferProvider;
 use gelyan_types::{FulfillmentStatus, OrderStatus, PaymentStatus, ProblemDetails};
 use serde_json::json;
 use sqlx::PgPool;
@@ -46,11 +46,7 @@ fn with_peer(mut req: Request<Body>, ip: IpAddr) -> Request<Body> {
 async fn full_http_vertical_slice_and_ssr_cache_headers_and_isolated_admin_router(pool: PgPool) {
     let report = install_demo_data(&pool).await.expect("demo install");
     let app_pool = connect_as_gelyan_app(&pool).await;
-    let state = AppState::with_payment_provider(
-        app_pool.clone(),
-        true,
-        Arc::new(BankTransferProvider::demo()),
-    );
+    let state = shipping_fixture::checkout_state(app_pool.clone());
     let storefront_app = build_storefront_router(state.clone());
     let admin_app = build_admin_router(state);
 
@@ -257,6 +253,8 @@ async fn full_http_vertical_slice_and_ssr_cache_headers_and_isolated_admin_route
             "postcode": "75001",
             "country_code": "FR"
         },
+        "shipping_carrier_code": "test_shipping",
+        "shipping_method_code": "standard",
         "payment_provider_code": "bank_transfer",
         "terms_accepted": true,
         "terms_version": "v1.0-fr",
