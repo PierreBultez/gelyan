@@ -154,7 +154,29 @@ describe('DashboardPageComponent', () => {
   it('shows an empty queue and omits the demo and payment alerts', async () => {
     const host = await render(EMPTY);
     expect(host.textContent).toContain('Rien à traiter. Les nouvelles commandes apparaîtront ici.');
+    expect(host.textContent).toContain('0 article par commande');
     expect(host.textContent).not.toContain('Mode démo actif');
     expect(host.querySelector('gelyan-admin-payment-alerts-panel')).toBeNull();
+  });
+
+  it('agrees « article(s) par commande » for zero, one, decimal and plural averages', async () => {
+    for (const [display, expected] of [
+      ['0', '0 article par commande'],
+      ['1', '1 article par commande'],
+      ['1,5', '1,5 article par commande'],
+      ['2', '2 articles par commande'],
+      ['2,5', '2,5 articles par commande'],
+    ] as const) {
+      TestBed.resetTestingModule();
+      const host = await render({
+        ...EMPTY,
+        activity_7d: {
+          ...EMPTY.activity_7d,
+          items_per_order: display.replace(',', '.'),
+          items_per_order_display: display,
+        },
+      });
+      expect(host.textContent).toContain(expected);
+    }
   });
 });

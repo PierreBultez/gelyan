@@ -355,4 +355,150 @@ describe('CategoriesPageComponent', () => {
     expect(root.querySelector('p.sr-only[aria-live="polite"]')?.textContent).toContain('déplacée');
   });
 
+  it('confirms unsaved category draft on store switch, reverts on cancel, and switches immediately when clean', async () => {
+    const storeBId = '0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8b11';
+    const rootBId = '0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8b30';
+    const storeA = {
+      id: storeId,
+      channel_id: '0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8b09',
+      code: 'default_fr',
+      name: 'Boutique France',
+      locale: 'fr-FR',
+      is_default: true,
+      is_active: true,
+    };
+    const storeB = {
+      id: storeBId,
+      channel_id: '0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8b09',
+      code: 'default_be',
+      name: 'Boutique Belgique',
+      locale: 'fr-BE',
+      is_default: false,
+      is_active: true,
+    };
+    const working = signal(storeA);
+    let confirmCalls = 0;
+    confirmAnswer = false;
+    TestBed.resetTestingModule();
+    await TestBed.configureTestingModule({
+      imports: [CategoriesPageComponent],
+      providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        {
+          provide: ConfirmActionService,
+          useValue: {
+            confirm: async () => {
+              confirmCalls += 1;
+              return confirmAnswer;
+            },
+          },
+        },
+        {
+          provide: AdminAuthService,
+          useValue: {
+            admin: signal({ role_code: 'admin' }).asReadonly(),
+            canWriteCatalogSchema: () => true,
+          },
+        },
+        {
+          provide: AdminScopeService,
+          useValue: {
+            allStores: signal([storeA, storeB]).asReadonly(),
+            workingStore: working.asReadonly(),
+            selectWorkingStore: (id: string) => working.set(id === storeBId ? storeB : storeA),
+          },
+        },
+      ],
+    }).compileComponents();
+    httpMock = TestBed.inject(HttpTestingController);
+
+    const fixture = TestBed.createComponent(CategoriesPageComponent);
+    fixture.detectChanges();
+    httpMock.expectOne(`/api/admin/v1/categories/tree?store_id=${storeId}`).flush({
+      store_id: storeId,
+      root_category_id: rootId,
+      roots: [
+        {
+          id: rootId,
+          parent_id: null,
+          ltree_path: '0193c9d18f5a7a329b1c4d5e6f7a8b20',
+          depth: 0,
+          position: 0,
+          is_active: true,
+          include_in_menu: true,
+          is_store_root: true,
+          name: 'Catalogue FR',
+          slug: 'catalogue-fr',
+          canonical_path: null,
+          product_count: 0,
+          children: [],
+        },
+      ],
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    // Dirty the category name, then switch to store B and cancel
+    const nameInput = fixture.nativeElement.querySelector('#edit-cat-name') as HTMLInputElement;
+    nameInput.value = 'Brouillon FR';
+    nameInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    working.set(storeB);
+    fixture.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fixture.detectChanges();
+
+    expect(confirmCalls).toBe(1);
+    expect(working().id).toBe(storeId);
+    expect((fixture.nativeElement.querySelector('#edit-cat-name') as HTMLInputElement).value).toBe('Brouillon FR');
+    httpMock.expectNone(`/api/admin/v1/categories/tree?store_id=${storeBId}`);
+
+    // Now switch to store B and confirm
+    confirmAnswer = true;
+    working.set(storeB);
+    fixture.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    httpMock.expectOne(`/api/admin/v1/categories/tree?store_id=${storeBId}`).flush({
+      store_id: storeBId,
+      root_category_id: rootBId,
+      roots: [
+        {
+          id: rootBId,
+          parent_id: null,
+          ltree_path: '0193c9d18f5a7a329b1c4d5e6f7a8b30',
+          depth: 0,
+          position: 0,
+          is_active: true,
+          include_in_menu: true,
+          is_store_root: true,
+          name: 'Catalogue BE',
+          slug: 'catalogue-be',
+          canonical_path: null,
+          product_count: 0,
+          children: [],
+        },
+      ],
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(confirmCalls).toBe(2);
+    expect(working().id).toBe(storeBId);
+    expect((fixture.nativeElement.querySelector('#edit-cat-name') as HTMLInputElement).value).toBe('Catalogue BE');
+
+    // Switching back to store A with no unsaved edits must not ask for confirmation
+    working.set(storeA);
+    fixture.detectChanges();
+    httpMock.expectOne(`/api/admin/v1/categories/tree?store_id=${storeId}`).flush({
+      store_id: storeId,
+      root_category_id: rootId,
+      roots: [],
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(confirmCalls).toBe(2);
+  });
 });

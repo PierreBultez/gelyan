@@ -3980,10 +3980,15 @@ export type deleteAdminTaxRuleResponse404 = {
   status: 404
 }
 
+export type deleteAdminTaxRuleResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
 export type deleteAdminTaxRuleResponseSuccess = (deleteAdminTaxRuleResponse204) & {
   headers: Headers;
 };
-export type deleteAdminTaxRuleResponseError = (deleteAdminTaxRuleResponse401 | deleteAdminTaxRuleResponse403 | deleteAdminTaxRuleResponse404) & {
+export type deleteAdminTaxRuleResponseError = (deleteAdminTaxRuleResponse401 | deleteAdminTaxRuleResponse403 | deleteAdminTaxRuleResponse404 | deleteAdminTaxRuleResponse409) & {
   headers: Headers;
 };
 

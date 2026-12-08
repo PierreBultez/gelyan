@@ -581,4 +581,48 @@ describe('OrderDetailPageComponent', () => {
       }),
     );
   });
+
+  it('hides « Clôturer la commande » for shipped orders and allows it for delivered or returned orders', async () => {
+    await setup();
+    const fixture = TestBed.createComponent(OrderDetailPageComponent);
+    const component = fixture.componentInstance as unknown as {
+      canComplete: (order: unknown) => boolean;
+    };
+
+    const shipped = makeOrder('order-shipped', 'ORD-SHIP', '50,00\u202F€', {
+      order_status: 'confirmed',
+      payment_status: 'paid',
+      fulfillment_status: 'shipped',
+      next_action: 'none',
+    });
+    const delivered = makeOrder('order-delivered', 'ORD-DELIV', '50,00\u202F€', {
+      order_status: 'confirmed',
+      payment_status: 'paid',
+      fulfillment_status: 'delivered',
+      next_action: 'none',
+    });
+    const returned = makeOrder('order-returned', 'ORD-RET', '50,00\u202F€', {
+      order_status: 'confirmed',
+      payment_status: 'refunded',
+      fulfillment_status: 'returned',
+      next_action: 'none',
+    });
+
+    expect(component.canComplete(shipped)).toBe(false);
+    expect(component.canComplete(delivered)).toBe(true);
+    expect(component.canComplete(returned)).toBe(true);
+
+    // Also verify the « Autres actions » menu for the shipped order does not include « Clôturer la commande »
+    fixture.componentRef.setInput('id', 'order-shipped');
+    fixture.detectChanges();
+    httpMock.expectOne('/api/admin/v1/orders/order-shipped').flush(shipped);
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    host.querySelector<HTMLButtonElement>('#order-more-actions')!.click();
+    fixture.detectChanges();
+    const overlay = TestBed.inject(OverlayContainer).getContainerElement();
+    expect(overlay.textContent).toContain('Suspendre la commande');
+    expect(overlay.textContent).not.toContain('Clôturer la commande');
+  });
 });

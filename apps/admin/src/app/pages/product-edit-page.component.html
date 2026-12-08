@@ -26,7 +26,7 @@
     }
     @if (product(); as detail) {
       @if (detail.can_delete || detail.status !== 'archived') {
-        <button matButton="outlined" type="button" [matMenuTriggerFor]="actions" [disabled]="busy()">Autres actions ▾</button>
+        <button matButton="outlined" type="button" [matMenuTriggerFor]="actions" [disabled]="busy() || !contextReady()">Autres actions ▾</button>
         <mat-menu #actions="matMenu">
           @if (detail.can_delete) {
             <button mat-menu-item type="button" (click)="deleteDraft()">Supprimer le brouillon…</button>
@@ -42,7 +42,7 @@
 @if (statusMessage(); as message) { <gelyan-admin-alert family="done" class="mb-4">{{ message }}</gelyan-admin-alert> }
 @if (loading()) {
   <p role="status">Chargement de la fiche produit…</p>
-} @else if (isCreateMode() || product()) {
+} @else if (loadedContext()) {
   <form class="editor-grid" (submit)="$event.preventDefault(); saveProduct()">
     <nav class="section-nav" aria-label="Sections de la fiche produit">
       @for (section of sections; track section.id) {
@@ -166,7 +166,7 @@
           <gelyan-product-media [product]="detail" (changed)="syncMedia($event)" />
         } @else {
           <p class="mb-2 text-text-muted">Enregistrez le brouillon pour ajouter des images</p>
-          <button matButton="outlined" type="button" [disabled]="busy() || !!draftError()" (click)="saveProduct(true)">Enregistrer le brouillon</button>
+          <button matButton="outlined" type="button" [disabled]="busy() || !contextReady() || !!draftError()" (click)="saveProduct(true)">Enregistrer le brouillon</button>
         }
       </section>
 
@@ -287,10 +287,10 @@
     </div>
     @if (isCreateMode() && !unsavedChangesCount()) {
       <div class="editor-submit">
-        <button matButton="filled" type="submit" [disabled]="busy() || !!invalidReason()">Enregistrer</button>
+        <button matButton="filled" type="submit" [disabled]="busy() || !contextReady() || !!invalidReason()">Enregistrer</button>
       </div>
     }
   </form>
-  <gelyan-admin-save-bar [count]="unsavedChangesCount()" [sections]="modifiedSections()" [disabledReason]="invalidReason()"
+  <gelyan-admin-save-bar [count]="unsavedChangesCount()" [sections]="modifiedSections()" [disabledReason]="contextReady() ? invalidReason() : 'Chargement en cours…'"
     [saving]="busy()" (save)="saveProduct()" (discard)="discard()" />
 }

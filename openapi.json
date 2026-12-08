@@ -4626,6 +4626,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Deleting this rule would remove the last active rule or leave a VAT continuity gap",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
           }
         }
       },

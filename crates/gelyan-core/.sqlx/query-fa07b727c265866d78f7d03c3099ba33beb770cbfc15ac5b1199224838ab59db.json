@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT id\n        FROM tax_rules\n        WHERE id <> $1\n          AND product_tax_class_id = $2\n          AND customer_tax_class_id = $3\n          AND country_code = $4\n          AND region_code = $5\n          AND postcode_pattern = $6\n          AND NOT upper_inf(valid_period)\n          AND upper(valid_period) = $7\n        FOR SHARE\n        LIMIT 1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "tax_rules",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Bpchar",
+        "Text",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "fa07b727c265866d78f7d03c3099ba33beb770cbfc15ac5b1199224838ab59db"
+}

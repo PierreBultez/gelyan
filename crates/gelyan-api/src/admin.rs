@@ -1463,6 +1463,7 @@ pub async fn patch_tax_rule(
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "Insufficient role or missing CSRF header", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Tax rule not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Deleting this rule would remove the last active rule or leave a VAT continuity gap", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
 pub async fn delete_tax_rule_handler(

@@ -50,17 +50,22 @@ Lot E:
    carts but has no UPDATE right on `orders.cart_id`: the `ON DELETE SET NULL` runs as the owner).
 
 4. **M6 — Checkout leaves no personal data on the cart; a replay is still refused** (Terminal B):
+   Uses a standard public cart (`custom_options` is rejected with `422` on the public endpoint
+   since PR #33), then injects a historical `custom_options` SQL fixture on the disposable DB to
+   also verify that legacy personalisations survive on `order_items.attributes_snapshot` while
+   `cart_items` are deleted on conversion.
    ```bash
    ( set -e
      DB='postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_dev'
      PID=$(psql "$DB" -Atqc "SELECT id FROM products WHERE sku='KPG-HOODIE-001'")
      ADDR='{"first_name":"Claire","last_name":"Moreau","street_line1":"8 Place Bellecour","city":"Lyon","postcode":"69002","country_code":"FR"}'
-     T=$(curl -s -X POST -H 'Content-Type: application/json' -d "{\"product_id\":\"${PID}\",\"qty\":\"1\",\"custom_options\":{\"engraving\":\"Pour Claire Moreau\"}}" http://127.0.0.1:8090/api/store/v1/cart/items | python3 -c 'import sys,json; print(json.load(sys.stdin)["cart_token"])')
-     curl -s -o /dev/null -w 'destination: %{http_code}\n' -X PATCH -H 'Content-Type: application/json' -H "X-Cart-Token: ${T}" -d '{"country_code":"FR","postcode":"69002"}' http://127.0.0.1:8090/api/store/v1/cart/destination
+     T=$(curl -sf -X POST -H 'Content-Type: application/json' -d "{\"product_id\":\"${PID}\",\"qty\":\"1\"}" http://127.0.0.1:8090/api/store/v1/cart/items | python3 -c 'import sys,json; print(json.load(sys.stdin)["cart_token"])')
+     psql "$DB" -Atqc "UPDATE cart_items SET custom_options = '{\"engraving\":\"Pour Claire Moreau\"}'::jsonb WHERE cart_id = (SELECT id FROM carts ORDER BY created_at DESC LIMIT 1)"
+     curl -sf -o /dev/null -w 'destination: %{http_code}\n' -X PATCH -H 'Content-Type: application/json' -H "X-Cart-Token: ${T}" -d '{"country_code":"FR","postcode":"69002"}' http://127.0.0.1:8090/api/store/v1/cart/destination
      psql "$DB" -Atqc "SELECT 'before checkout: ' || status || ' shipping_address=' || shipping_address::text || ' lines=' || (SELECT count(*) FROM cart_items i WHERE i.cart_id = c.id) FROM carts c ORDER BY created_at DESC LIMIT 1"
-     GT=$(curl -s -X PATCH -H 'Content-Type: application/json' -H "X-Cart-Token: ${T}" -d '{"carrier_code":"standard","method_code":"fr_colis_suivi"}' http://127.0.0.1:8090/api/store/v1/cart/shipping | python3 -c 'import sys,json; print(json.load(sys.stdin)["cart"]["grand_total"]["amount"])')
+     GT=$(curl -sf -X PATCH -H 'Content-Type: application/json' -H "X-Cart-Token: ${T}" -d '{"carrier_code":"standard","method_code":"fr_colis_suivi"}' http://127.0.0.1:8090/api/store/v1/cart/shipping | python3 -c 'import sys,json; print(json.load(sys.stdin)["cart"]["grand_total"]["amount"])')
      BODY="{\"customer_email\":\"lote@example.test\",\"customer_first_name\":\"Claire\",\"customer_last_name\":\"Moreau\",\"billing_address\":${ADDR},\"shipping_address\":${ADDR},\"payment_provider_code\":\"bank_transfer\",\"terms_accepted\":true,\"terms_version\":\"demo-v1.0-fr\",\"expected_grand_total\":{\"amount\":\"${GT}\",\"currency\":\"EUR\"}}"
-     curl -s -X POST -H 'Content-Type: application/json' -H "X-Cart-Token: ${T}" -d "$BODY" http://127.0.0.1:8090/api/store/v1/checkout/place-order | python3 -c 'import sys,json; d=json.load(sys.stdin); print("order:", d["order_number"])'
+     curl -sf -X POST -H 'Content-Type: application/json' -H "X-Cart-Token: ${T}" -d "$BODY" http://127.0.0.1:8090/api/store/v1/checkout/place-order | python3 -c 'import sys,json; d=json.load(sys.stdin); print("order:", d["order_number"])'
      psql "$DB" -Atqc "SELECT 'after checkout: ' || c.status || ' email=' || coalesce(c.customer_email,'NULL') || ' billing=' || coalesce(c.billing_address::text,'NULL') || ' shipping=' || coalesce(c.shipping_address::text,'NULL') || ' pickup=' || coalesce(c.pickup_point_snapshot::text,'NULL') || ' ext=' || c.extension_data::text || ' lines=' || (SELECT count(*) FROM cart_items i WHERE i.cart_id = c.id) || ' token_kept=' || (c.guest_token_hash IS NOT NULL) FROM carts c ORDER BY created_at DESC LIMIT 1"
      psql "$DB" -Atqc "SELECT 'order keeps: ' || o.customer_email || ' / ' || (o.billing_address_snapshot->>'street_line1') || ' / ' || i.attributes_snapshot::text FROM orders o JOIN order_items i ON i.order_id = o.id WHERE o.customer_email = 'lote@example.test'"
      curl -s -X POST -H 'Content-Type: application/json' -H "X-Cart-Token: ${T}" -d "$BODY" http://127.0.0.1:8090/api/store/v1/checkout/place-order | python3 -c 'import sys,json; d=json.load(sys.stdin); print("replay:", d["status"], d["type"])'
@@ -75,15 +80,19 @@ Lot E:
    `replay: 409 urn:gelyan:error:cart_already_converted` and
    `write PII back: ERROR:  new row for relation "carts" violates check constraint "chk_carts_converted_no_pii"`.
 
-5. **M6 — Age carts past the 7-day window** (Terminal B): one more converted cart (pending order),
-   an active cart expired 8 days ago and an active cart expired 1 hour ago (grace window, kept).
+5. **M6 — Age carts past the 7-day window** (Terminal B): one converted cart (pending order),
+   an active cart expired 8 days ago (`stale`, to purge) and an active cart expired 1 hour ago
+   (`grace`, kept within the 7-day window).
    ```bash
    ( set -e
      DB='postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_dev'
      PID=$(psql "$DB" -Atqc "SELECT id FROM products WHERE sku='KPG-HOODIE-001'")
-     for N in stale grace; do curl -s -o /dev/null -X POST -H 'Content-Type: application/json' -d "{\"product_id\":\"${PID}\",\"qty\":\"1\",\"custom_options\":{\"lote\":\"${N}\"}}" http://127.0.0.1:8090/api/store/v1/cart/items; done
-     psql "$DB" -Atqc "UPDATE carts c SET expires_at = now() - interval '8 days' FROM cart_items i WHERE i.cart_id = c.id AND i.custom_options->>'lote' = 'stale'"
-     psql "$DB" -Atqc "UPDATE carts c SET expires_at = now() - interval '1 hour' FROM cart_items i WHERE i.cart_id = c.id AND i.custom_options->>'lote' = 'grace'"
+     curl -sf -o /dev/null -X POST -H 'Content-Type: application/json' -d "{\"product_id\":\"${PID}\",\"qty\":\"1\"}" http://127.0.0.1:8090/api/store/v1/cart/items
+     STALE_ID=$(psql "$DB" -Atqc "SELECT id FROM carts WHERE status = 'active' ORDER BY created_at DESC LIMIT 1")
+     psql "$DB" -Atqc "UPDATE carts SET expires_at = now() - interval '8 days' WHERE id = '${STALE_ID}'"
+     curl -sf -o /dev/null -X POST -H 'Content-Type: application/json' -d "{\"product_id\":\"${PID}\",\"qty\":\"1\"}" http://127.0.0.1:8090/api/store/v1/cart/items
+     GRACE_ID=$(psql "$DB" -Atqc "SELECT id FROM carts WHERE status = 'active' AND id <> '${STALE_ID}' ORDER BY created_at DESC LIMIT 1")
+     psql "$DB" -Atqc "UPDATE carts SET expires_at = now() - interval '1 hour' WHERE id = '${GRACE_ID}'"
      psql "$DB" -Atqc "UPDATE carts SET updated_at = now() - interval '8 days' WHERE id = (SELECT cart_id FROM orders WHERE customer_email = 'lote@example.test')"
      psql "$DB" -Atqc "SELECT 'carts: ' || count(*) FILTER (WHERE status = 'converted') || ' converted, ' || count(*) FILTER (WHERE status = 'active') || ' active; to purge: ' || count(*) FILTER (WHERE (status = 'converted' AND updated_at < now() - interval '7 days') OR (status = 'active' AND expires_at < now() - interval '7 days')) FROM carts"
    )
@@ -100,10 +109,10 @@ Lot E:
 
 7. **M6 — The purge detached the order and kept the rest** (Terminal B):
    ```bash
-   psql 'postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_dev' -Atc "SELECT 'order kept, cart_id=' || coalesce(cart_id::text,'NULL') || ', status=' || order_status FROM orders WHERE customer_email = 'lote@example.test'" -c "SELECT 'stale cart lines left: ' || count(*) FROM cart_items WHERE custom_options->>'lote' = 'stale'" -c "SELECT 'grace cart kept: ' || count(*) FROM cart_items WHERE custom_options->>'lote' = 'grace'"
+   psql 'postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_dev' -Atc "SELECT 'order kept, cart_id=' || coalesce(cart_id::text,'NULL') || ', status=' || order_status FROM orders WHERE customer_email = 'lote@example.test'" -c "SELECT 'expired >7d carts left: ' || count(*) FROM carts WHERE expires_at < now() - interval '7 days'" -c "SELECT 'grace active cart kept: ' || count(*) FROM carts WHERE status = 'active' AND expires_at >= now() - interval '7 days'"
    ```
-   ✅ `order kept, cart_id=NULL, status=pending`, `stale cart lines left: 0`,
-   `grace cart kept: 1`.
+   ✅ `order kept, cart_id=NULL, status=pending`, `expired >7d carts left: 0`,
+   `grace active cart kept: 1`.
 
 8. **m25 — A real store refuses to start without a withdrawal function** (Terminal B):
    ```bash

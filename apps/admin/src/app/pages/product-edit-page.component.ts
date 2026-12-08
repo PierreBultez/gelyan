@@ -158,12 +158,19 @@ export class ProductEditPageComponent {
   private readonly document = inject(DOCUMENT);
   protected readonly scopeService = inject(AdminScopeService);
   protected readonly loadedStore = signal<AdminScopeStoreDto | null>(null);
+  protected readonly loadedContext = signal<{ id: string | undefined; storeId: string } | null>(null);
   protected readonly channel = computed(() => this.scopeService.channels().find(({ id }) => id === this.loadedStore()?.channel_id));
   protected readonly loading = signal(true);
   protected readonly busy = signal(false);
   protected readonly errorMessage = signal<string | null>(null);
   protected readonly statusMessage = signal<string | null>(null);
   protected readonly product = signal<AdminProductDetailDto | null>(null);
+  protected readonly contextReady = computed(() => {
+    const ctx = this.loadedContext();
+    const storeId = this.scopeService.workingStore()?.id;
+    return !!ctx && !this.loading() && ctx.id === this.id() && ctx.storeId === storeId
+      && (ctx.id === undefined || this.product()?.id === ctx.id);
+  });
   /** Weight is mandatory for an active physical (non virtual / downloadable) product. */
   protected readonly weightRequired = computed(() => this.model().status === 'active'
     && !['virtual', 'downloadable'].includes(this.product()?.product_type ?? 'simple'));
@@ -359,6 +366,7 @@ export class ProductEditPageComponent {
   }
 
   protected syncMedia(media: readonly ProductMediaDto[]): void {
+    if (!this.contextReady()) return;
     this.product.update((current) => current ? {
       ...current, media: [...media],
       completeness_issues: media.length ? current.completeness_issues.filter((issue) => issue !== 'missing_image')
@@ -367,25 +375,46 @@ export class ProductEditPageComponent {
   }
 
   protected async refreshPricing(): Promise<void> {
-    const id = this.id();
-    const storeId = this.loadedStore()?.id;
-    if (!id || !storeId) return;
+    const ctx = this.loadedContext();
+    const seq = this.loadSequence;
+    if (!ctx?.id || !this.contextReady()) return;
     try {
-      const fresh = await firstValueFrom(this.api.getAdminProduct(id, { store_id: storeId }));
-      if (id !== this.id() || storeId !== this.loadedStore()?.id) return;
-      this.product.update((current) => current ? {
+      const fresh = await firstValueFrom(this.api.getAdminProduct(ctx.id, { store_id: ctx.storeId }));
+      if (!this.isCurrentContext(seq, ctx.id, ctx.storeId)) return;
+      this.product.update((current) => current && current.id === ctx.id ? {
         ...current, prices: fresh.prices, promotions: fresh.promotions, price_history: fresh.price_history,
         omnibus: fresh.omnibus, lowest_price_30d_display: fresh.lowest_price_30d_display,
         unit_price: fresh.unit_price, can_delete: fresh.can_delete,
       } : current);
     } catch {
-      this.errorMessage.set("Impossible d'actualiser les prix. Rechargez la fiche.");
+      if (this.isCurrentContext(seq, ctx.id, ctx.storeId)) {
+        this.errorMessage.set("Impossible d'actualiser les prix. Rechargez la fiche.");
+      }
     }
+  }
+
+  private isCurrentContext(seq: number, expectedId: string | undefined, expectedStoreId: string): boolean {
+    return seq === this.loadSequence
+      && expectedId === this.id()
+      && expectedStoreId === this.scopeService.workingStore()?.id;
+  }
+
+  private clearLoadedState(): void {
+    this.loadedContext.set(null);
+    this.product.set(null);
+    this.snapshot.set(null);
+    this.baseline.set(EMPTY_PRODUCT);
+    this.fields().reset(EMPTY_PRODUCT);
+    this.globalAttributes.set({});
+    this.i18nAttributes.set({});
+    this.selectedCategoryIds.set(new Set());
+    this.setChannels([]);
   }
 
   private async openStore(id: string | undefined, store: AdminScopeStoreDto): Promise<void> {
     const previous = this.loadedStore();
-    if (previous && previous.id !== store.id && this.unsavedChangesCount()) {
+    const previousCtx = this.loadedContext();
+    if (previous && previousCtx && previousCtx.id === id && previous.id !== store.id && this.unsavedChangesCount()) {
       const count = this.unsavedChangesCount();
       if (!await this.confirmAction.confirm({
         title: 'Quitter sans enregistrer ?',
@@ -398,9 +427,11 @@ export class ProductEditPageComponent {
     }
     if (store.id !== this.scopeService.workingStore()?.id || id !== this.id()) return;
     this.loadedStore.set(store);
+    this.clearLoadedState();
     const seq = ++this.loadSequence;
     this.loading.set(true);
     this.errorMessage.set(null);
+    this.statusMessage.set(null);
     try {
       const [taxes, attributes, sets, tree, product] = await Promise.all([
         firstValueFrom(this.api.listAdminTaxClasses({ class_type: 'product' })),
@@ -409,7 +440,7 @@ export class ProductEditPageComponent {
         firstValueFrom(this.api.getAdminCategoryTree({ store_id: store.id })),
         id ? firstValueFrom(this.api.getAdminProduct(id, { store_id: store.id })) : null,
       ]);
-      if (seq !== this.loadSequence) return;
+      if (!this.isCurrentContext(seq, id, store.id)) return;
       this.taxClasses.set(taxes.items);
       this.allAttributes.set(attributes.items);
       this.attributeSets.set(sets.items);
@@ -421,8 +452,12 @@ export class ProductEditPageComponent {
         this.discard();
         this.snapshot.set(this.currentSnapshot(true));
       }
+      this.loadedContext.set({ id, storeId: store.id });
     } catch {
-      if (seq === this.loadSequence) this.errorMessage.set('Impossible de charger la fiche produit.');
+      if (seq === this.loadSequence) {
+        this.clearLoadedState();
+        this.errorMessage.set('Impossible de charger la fiche produit.');
+      }
     } finally {
       if (seq === this.loadSequence) this.loading.set(false);
     }
@@ -535,9 +570,11 @@ export class ProductEditPageComponent {
   }
 
   protected async saveProduct(media = false): Promise<void> {
+    const ctx = this.loadedContext();
     const store = this.loadedStore();
     const channel = this.channel();
-    if (!store || this.busy() || (media ? this.draftError() : this.invalidReason())) return;
+    const seq = this.loadSequence;
+    if (!ctx || !store || !this.contextReady() || this.busy() || (media ? this.draftError() : this.invalidReason())) return;
 
     this.busy.set(true);
     this.errorMessage.set(null);
@@ -610,6 +647,7 @@ export class ProductEditPageComponent {
                 : null,
           }),
         );
+        if (!this.isCurrentContext(seq, ctx.id, ctx.storeId)) return;
         this.baseline.set(this.model());
         this.snapshot.set(this.currentSnapshot(true));
         await this.router.navigate(['/products', created.id], { fragment: media ? 'media' : undefined });
@@ -618,7 +656,7 @@ export class ProductEditPageComponent {
 
       const snap = this.snapshot();
       const prod = this.product();
-      if (!snap || !prod || !this.unsavedChangesCount()) return;
+      if (!snap || !prod || prod.id !== ctx.id || !this.unsavedChangesCount()) return;
 
       const cur = this.currentSnapshot();
       const patch: UpdateAdminProductRequestDto = {};
@@ -718,46 +756,58 @@ export class ProductEditPageComponent {
       }
 
       const updated = await firstValueFrom(this.api.updateAdminProduct(prod.id, patch));
+      if (!this.isCurrentContext(seq, ctx.id, ctx.storeId)) return;
       this.hydrateFromProduct({ ...updated, omnibus: null, lowest_price_30d_display: null, unit_price: null });
       await this.refreshPricing();
+      if (!this.isCurrentContext(seq, ctx.id, ctx.storeId)) return;
       this.statusMessage.set('Produit enregistré.');
     } catch (err) {
-      this.errorMessage.set(productSaveError(err));
+      if (this.isCurrentContext(seq, ctx.id, ctx.storeId)) {
+        this.errorMessage.set(productSaveError(err));
+      }
     } finally {
       this.busy.set(false);
     }
   }
 
   protected async archiveProduct(): Promise<void> {
+    const ctx = this.loadedContext();
     const prod = this.product();
-    if (!prod || this.busy()) return;
+    const seq = this.loadSequence;
+    if (!ctx || !prod || prod.id !== ctx.id || !this.contextReady() || this.busy()) return;
     const confirmed = await this.confirmAction.confirm({
       title: `Archiver « ${prod.sku} » ?`,
       message:
         "Le produit disparaît de la boutique et de la recherche. Son historique de prix et de commandes est conservé ; il pourra être réactivé.",
       confirmLabel: 'Archiver',
     });
-    if (!confirmed) return;
+    if (!confirmed || !this.isCurrentContext(seq, ctx.id, ctx.storeId)) return;
     this.busy.set(true);
     this.errorMessage.set(null);
     try {
       const archived = await firstValueFrom(this.api.archiveAdminProduct(prod.id));
-      this.product.update((current) => current ? { ...current, status: archived.status, can_delete: archived.can_delete } : current);
+      if (!this.isCurrentContext(seq, ctx.id, ctx.storeId)) return;
+      this.product.update((current) => current && current.id === prod.id ? { ...current, status: archived.status, can_delete: archived.can_delete } : current);
       this.fields.status().value.set(archived.status);
       this.baseline.update((baseline) => ({ ...baseline, status: archived.status }));
       this.snapshot.update((baseline) => baseline ? { ...baseline, status: archived.status } : baseline);
       await this.refreshPricing();
+      if (!this.isCurrentContext(seq, ctx.id, ctx.storeId)) return;
       this.statusMessage.set('Produit archivé.');
     } catch (err) {
-      this.errorMessage.set(productSaveError(err));
+      if (this.isCurrentContext(seq, ctx.id, ctx.storeId)) {
+        this.errorMessage.set(productSaveError(err));
+      }
     } finally {
       this.busy.set(false);
     }
   }
 
   protected async deleteDraft(): Promise<void> {
+    const ctx = this.loadedContext();
     const prod = this.product();
-    if (!prod || this.busy()) return;
+    const seq = this.loadSequence;
+    if (!ctx || !prod || prod.id !== ctx.id || !this.contextReady() || this.busy()) return;
     const confirmed = await this.confirmAction.confirm({
       title: `Supprimer le brouillon « ${prod.sku} » ?`,
       message:
@@ -765,16 +815,19 @@ export class ProductEditPageComponent {
       confirmLabel: 'Supprimer définitivement',
       destructive: true,
     });
-    if (!confirmed) return;
+    if (!confirmed || !this.isCurrentContext(seq, ctx.id, ctx.storeId)) return;
     this.busy.set(true);
     this.errorMessage.set(null);
     try {
       await firstValueFrom(this.api.deleteAdminDraftProduct(prod.id));
+      if (!this.isCurrentContext(seq, ctx.id, ctx.storeId)) return;
       this.baseline.set(this.model());
       this.snapshot.set(this.currentSnapshot(true));
       await this.router.navigate(['/products']);
     } catch (err) {
-      this.errorMessage.set(productSaveError(err));
+      if (this.isCurrentContext(seq, ctx.id, ctx.storeId)) {
+        this.errorMessage.set(productSaveError(err));
+      }
     } finally {
       this.busy.set(false);
     }

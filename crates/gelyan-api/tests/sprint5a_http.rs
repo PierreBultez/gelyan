@@ -475,4 +475,104 @@ async fn sprint5a_http_dashboard_orders_csv_products_tax_and_schema(pool: PgPool
         sched_body["scheduled_rule"]["valid_from"]
     );
     assert_eq!(sched_body["scheduled_rule"]["rate_display"], "7\u{202F}%");
+
+    // 8. DELETE /api/admin/v1/tax-rules/{scheduled_id} must refuse with 409 tax_rule_continuity_gap
+    let scheduled_id = sched_body["scheduled_rule"]["id"].as_str().unwrap();
+    let delete_successor = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/admin/v1/tax-rules/{scheduled_id}"))
+                .header(header::COOKIE, &admin_cookie)
+                .header(CSRF_CLIENT_HEADER, "gelyan-admin-test")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(delete_successor.status(), StatusCode::CONFLICT);
+    let gap_problem: Value =
+        serde_json::from_slice(&to_bytes(delete_successor.into_body(), 4096).await.unwrap())
+            .unwrap();
+    assert_eq!(
+        gap_problem["type"],
+        "urn:gelyan:error:tax_rule_continuity_gap"
+    );
+
+    // Re-read FR rules and verify both contiguous rules are still present and unchanged
+    let after_rules_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/admin/v1/tax-rules?country_code=FR")
+                .header(header::COOKIE, &admin_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let after_rules: Value = serde_json::from_slice(
+        &to_bytes(after_rules_resp.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let items = after_rules["items"].as_array().unwrap();
+    let closed_after = items.iter().find(|r| r["id"] == rule_id).unwrap();
+    let sched_after = items.iter().find(|r| r["id"] == scheduled_id).unwrap();
+    assert_eq!(closed_after["valid_to"], sched_after["valid_from"]);
+
+    // 9. An independent future tax rule (no contiguous predecessor) can still be deleted -> 204
+    let create_independent = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/admin/v1/tax-rules")
+                .header(header::COOKIE, &admin_cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(CSRF_CLIENT_HEADER, "gelyan-admin-test")
+                .body(Body::from(
+                    json!({
+                        "product_tax_class_id": fr_rule["product_tax_class_id"],
+                        "customer_tax_class_id": fr_rule["customer_tax_class_id"],
+                        "country_code": "FR",
+                        "region_code": "20",
+                        "postcode_pattern": "20*",
+                        "rate": "2.1000",
+                        "name": "FR Corse future",
+                        "priority": 10,
+                        "valid_from": sched_body["scheduled_rule"]["valid_from"]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_independent.status(), StatusCode::CREATED);
+    let independent_body: Value = serde_json::from_slice(
+        &to_bytes(create_independent.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let independent_id = independent_body["id"].as_str().unwrap();
+
+    let delete_independent = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/admin/v1/tax-rules/{independent_id}"))
+                .header(header::COOKIE, &admin_cookie)
+                .header(CSRF_CLIENT_HEADER, "gelyan-admin-test")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(delete_independent.status(), StatusCode::NO_CONTENT);
 }
