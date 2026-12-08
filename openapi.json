@@ -8592,6 +8592,12 @@
             "type": "string",
             "example": "79,90 €"
           },
+          "selected_options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SelectedVariantOptionDto"
+            }
+          },
           "sku": {
             "type": "string"
           },

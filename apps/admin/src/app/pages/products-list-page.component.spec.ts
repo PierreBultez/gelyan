@@ -23,7 +23,7 @@ describe('ProductsListPageComponent', () => {
   let http: HttpTestingController;
   let queryParamMap: BehaviorSubject<ReturnType<typeof convertToParamMap>>;
 
-  async function render() {
+  async function render(customItems?: unknown[]) {
     const initial = convertToParamMap({ view: 'needs_completion', q: 'bonnet', category_id: 'category-id', stock_state: 'low', on_sale: 'true' });
     queryParamMap = new BehaviorSubject(initial);
     await TestBed.configureTestingModule({
@@ -46,10 +46,11 @@ describe('ProductsListPageComponent', () => {
     expect(list.request.params.get('category_id')).toBe('category-id');
     expect(list.request.params.get('stock_state')).toBe('low');
     expect(list.request.params.get('on_sale')).toBe('true');
-    list.flush({ items: [product, {
+    const items = customItems ?? [product, {
       ...product, id: 'active-id', name: 'Écharpe', status: 'active', can_delete: false, slug: 'echarpe',
       completeness_issues: [], active_promotion: { price_display: '20,00 €', reference_price_display: '35,00 €', ends_at: '2026-12-18T10:00:00Z' },
-    }], total: 2 });
+    }];
+    list.flush({ items, total: items.length });
     const counts = http.expectOne((request) => request.url.endsWith('/view-counts'));
     expect(counts.request.params.has('view')).toBe(false);
     counts.flush({ all: 9, active: 6, draft: 1, archived: 2, needs_completion: 3 });
@@ -125,7 +126,10 @@ describe('ProductsListPageComponent', () => {
     clear.click();
     fixture.detectChanges();
     expect(navigate).toHaveBeenLastCalledWith([], expect.objectContaining({
-      queryParams: { q: null, category_id: null, stock_state: null, on_sale: null, offset: null },
+      queryParams: {
+        q: null, category_id: null, stock_state: null, on_sale: null,
+        product_type: null, include_variants: null, offset: null,
+      },
       queryParamsHandling: 'merge',
     }));
     expect(root.querySelector<HTMLInputElement>('input[type=search]')!.value).toBe('');
@@ -146,5 +150,52 @@ describe('ProductsListPageComponent', () => {
     expect(root.querySelector('[aria-selected="true"]')?.textContent).toContain('Archivés');
     expect(root.querySelector<HTMLInputElement>('input[type=search]')!.value).toBe('');
     expect(root.textContent).not.toContain('Effacer les filtres');
+  });
+
+  it('displays product type badges, variant counts, and « À partir de » for configurable price ranges', async () => {
+    const { root } = await render([
+      {
+        id: 'p-cfg',
+        sku: 'KPG-HOODIE-CFG',
+        name: 'Hoodie Essentiel',
+        product_type: 'configurable',
+        status: 'active',
+        visibility: 'catalog_search',
+        price_display: '69,90\u202F€',
+        has_price_range: true,
+        variant_count: 8,
+        active_variant_count: 7,
+        manage_stock: false,
+        available_qty: null,
+        is_low_stock: false,
+        is_on_sale: false,
+        can_delete: false,
+        completeness_issues: [],
+        updated_at: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 'p-virt',
+        sku: 'KPG-ATELIER',
+        name: 'Atelier Cuir',
+        product_type: 'virtual',
+        status: 'active',
+        visibility: 'catalog_search',
+        price_display: '35,00\u202F€',
+        has_price_range: false,
+        variant_count: 0,
+        active_variant_count: 0,
+        manage_stock: false,
+        available_qty: null,
+        is_low_stock: false,
+        is_on_sale: false,
+        can_delete: false,
+        completeness_issues: [],
+        updated_at: '2026-01-01T00:00:00Z',
+      },
+    ]);
+    expect(root.textContent).toContain('Configurable');
+    expect(root.textContent).toContain('8 variantes');
+    expect(root.textContent).toContain('À partir de 69,90\u202F€');
+    expect(root.textContent).toContain('Virtuel');
   });
 });

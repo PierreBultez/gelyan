@@ -267,4 +267,34 @@ describe('Configuration by topic', () => {
     expect(root.querySelector('button[role="switch"]')?.hasAttribute('disabled')).toBe(true);
     expect(root.querySelector('[aria-label="Remplacer « Clé API »"]')).toBeNull();
   });
+
+  it('renders store-scoped declarative sections like core_catalog_swatches with scope selector on /settings/stores', async () => {
+    await loadScopes();
+    const storeSections = [
+      ...schema.sections,
+      {
+        module_id: 'core_catalog_swatches',
+        section_id: 'swatches',
+        category: 'store',
+        order: 10,
+        scope_level: 'store',
+        label: 'Swatches',
+        i18n: { 'fr-FR': { label: 'Pastilles et variantes', description: 'Comportement des pastilles en boutique.' } },
+        fields: [
+          { path: 'swatches_per_product', field_type: 'integer', label: 'Swatches per product', default_value: 16, min: 1, max: 32, i18n: { 'fr-FR': { label: 'Pastilles par carte produit' } } },
+        ],
+      },
+    ];
+    const fixture = TestBed.createComponent(SettingsPageComponent);
+    fixture.componentRef.setInput('category', 'store');
+    fixture.detectChanges();
+    http.expectOne('/api/admin/v1/config/schema').flush({ sections: storeSections });
+    http.expectOne('/api/admin/v1/config/values?scope_type=global').flush({ scope_type: 'global', values: [] });
+    http.expectOne('/api/admin/v1/categories/tree?store_id=shop&include_all=true').flush({ roots: [] });
+    await render(fixture);
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.textContent).toContain('Pastilles et variantes');
+    expect(root.textContent).toContain('Pastilles par carte produit');
+    expect(root.querySelector('gelyan-settings-scope')).not.toBeNull();
+  });
 });

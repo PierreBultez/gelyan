@@ -11,6 +11,7 @@ import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
 import { MatMenuModule } from '@angular/material/menu';
 import { MatPaginatorIntl, MatPaginatorModule, type PageEvent } from '@angular/material/paginator';
+import { MatSlideToggleModule } from '@angular/material/slide-toggle';
 import { MatTableModule } from '@angular/material/table';
 import { MatTabsModule } from '@angular/material/tabs';
 import { ActivatedRoute, type Params, Router, RouterLink } from '@angular/router';
@@ -21,6 +22,7 @@ import {
   type AdminProductSummaryDto,
   type AdminProductViewDto,
   type ProductCompletenessIssueDto,
+  type ProductTypeDto,
   GelyanAPIService,
   type GetAdminProductViewCountsParams,
   getAdminCategoryTreeResource,
@@ -31,7 +33,13 @@ import { debounceTime, firstValueFrom } from 'rxjs';
 
 import { formatAdminDate } from '../core/admin-dates';
 import { AdminScopeService } from '../core/admin-scope.service';
-import { COMPLETENESS_LABELS, productStatusLabel, STOCK_STATE_LABELS } from '../core/admin-status-labels';
+import {
+  COMPLETENESS_LABELS,
+  PRODUCT_TYPE_LABELS,
+  productStatusLabel,
+  productTypeLabel,
+  STOCK_STATE_LABELS,
+} from '../core/admin-status-labels';
 import { ConfirmActionService } from '../core/confirm-action.service';
 import { AdminAlertComponent } from '../ui/admin-alert.component';
 import { AdminIconComponent } from '../ui/admin-icon.component';
@@ -46,8 +54,11 @@ const VIEWS = [
 ] as const;
 
 const STOCK_OPTIONS = Object.entries(STOCK_STATE_LABELS) as [AdminProductStockStateDto, (typeof STOCK_STATE_LABELS)[AdminProductStockStateDto]][];
+const TYPE_OPTIONS = Object.entries(PRODUCT_TYPE_LABELS) as [ProductTypeDto, (typeof PRODUCT_TYPE_LABELS)[ProductTypeDto]][];
 const PAGE_SIZES = [25, 50, 100];
-const CLEARED_FILTERS = { q: null, category_id: null, stock_state: null, on_sale: null };
+const CLEARED_FILTERS = {
+  q: null, category_id: null, stock_state: null, on_sale: null, product_type: null, include_variants: null,
+};
 
 function productPaginator(): MatPaginatorIntl {
   const intl = new MatPaginatorIntl();
@@ -71,7 +82,7 @@ function categoryOptions(nodes: readonly AdminCategoryTreeNodeDto[], path = ''):
   imports: [NgOptimizedImage,
     AdminAlertComponent, AdminIconComponent, AdminStatusBadgeComponent, FormField, MatButtonModule,
     MatCheckboxModule, MatChipsModule, MatDividerModule, MatFormFieldModule, MatInputModule,
-    MatMenuModule, MatPaginatorModule, MatTableModule, MatTabsModule, RouterLink,
+    MatMenuModule, MatPaginatorModule, MatSlideToggleModule, MatTableModule, MatTabsModule, RouterLink,
   ],
   providers: [{ provide: MatPaginatorIntl, useFactory: productPaginator }],
   templateUrl: './products-list-page.component.html',
@@ -94,6 +105,9 @@ export class ProductsListPageComponent {
   protected readonly pageSizes = PAGE_SIZES;
   protected readonly stockOptions = STOCK_OPTIONS;
   protected readonly stockLabels = STOCK_STATE_LABELS;
+  protected readonly typeOptions = TYPE_OPTIONS;
+  protected readonly typeLabels = PRODUCT_TYPE_LABELS;
+  protected readonly typeLabel = productTypeLabel;
   protected completenessLabel(issue: ProductCompletenessIssueDto): string {
     return COMPLETENESS_LABELS[issue];
   }
@@ -101,15 +115,19 @@ export class ProductsListPageComponent {
   protected readonly displayDate = formatAdminDate;
 
   protected readonly view = computed(() => VIEWS.find(({ id }) => id === this.query().get('view'))?.id ?? 'all');
+  protected readonly includeVariants = computed(() => this.query().get('include_variants') !== 'false');
   protected readonly filters = computed<GetAdminProductViewCountsParams>(() => {
     const query = this.query();
     const q = query.get('q')?.trim().slice(0, 100);
     const categoryId = query.get('category_id');
     const stockState = STOCK_OPTIONS.find(([key]) => key === query.get('stock_state'))?.[0];
+    const productType = TYPE_OPTIONS.find(([key]) => key === query.get('product_type'))?.[0];
     return {
       ...(q && { q }),
       ...(categoryId && { category_id: categoryId }),
       ...(stockState && { stock_state: stockState }),
+      ...(productType && { product_type: productType }),
+      ...(query.get('include_variants') === 'false' && { include_variants: false }),
       ...(query.get('on_sale') === 'true' && { on_sale: true }),
     };
   }, { equal: (a, b) => JSON.stringify(a) === JSON.stringify(b) });

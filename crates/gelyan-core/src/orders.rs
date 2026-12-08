@@ -25,8 +25,9 @@ use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::cart::{
-    ShippingResolution, generate_opaque_token, hash_opaque_token, lock_active_cart_by_token,
-    recalculate_cart_tx, resolve_selected_shipping_outside_tx, validate_active_country_tx,
+    SelectedVariantOption, ShippingResolution, generate_opaque_token, hash_opaque_token,
+    lock_active_cart_by_token, recalculate_cart_tx, resolve_selected_shipping_outside_tx,
+    validate_active_country_tx,
 };
 use crate::catalog::parse_currency;
 use crate::payments::{
@@ -319,6 +320,7 @@ pub struct AdminOrderItemView {
     pub row_total_excl_tax: Money,
     pub row_total_incl_tax: Money,
     pub row_total_incl_tax_display: String,
+    pub selected_options: Vec<SelectedVariantOption>,
 }
 
 /// Payment attempt row returned in Admin order detail.
@@ -3509,6 +3511,14 @@ impl AdminOrderExport {
     }
 }
 
+fn parse_snapshot_selected_options(snapshot: &serde_json::Value) -> Vec<SelectedVariantOption> {
+    snapshot
+        .get("selected_options")
+        .cloned()
+        .and_then(|v| serde_json::from_value::<Vec<SelectedVariantOption>>(v).ok())
+        .unwrap_or_default()
+}
+
 /// Fetch full Admin order detail (header, items, payment attempts, status history, snapshots).
 pub async fn get_admin_order_detail(
     pool: &PgPool,
@@ -3582,7 +3592,8 @@ pub async fn get_admin_order_detail(
             id, product_id, product_type, sku, product_name,
             qty_ordered, qty_invoiced, qty_shipped, qty_refunded, qty_canceled,
             unit_price_excl_tax, unit_price_incl_tax, tax_rate,
-            row_discount_amount, row_tax_amount, row_total_excl_tax, row_total_incl_tax
+            row_discount_amount, row_tax_amount, row_total_excl_tax, row_total_incl_tax,
+            attributes_snapshot
         FROM order_items
         WHERE order_id = $1
         ORDER BY id ASC
@@ -3598,6 +3609,7 @@ pub async fn get_admin_order_detail(
         .map(|it| {
             let unit_incl = Money::rounded(it.unit_price_incl_tax, currency, minor_units);
             let row_incl = Money::rounded(it.row_total_incl_tax, currency, minor_units);
+            let selected_options = parse_snapshot_selected_options(&it.attributes_snapshot);
             AdminOrderItemView {
                 id: it.id,
                 product_id: it.product_id,
@@ -3619,6 +3631,7 @@ pub async fn get_admin_order_detail(
                 row_total_excl_tax: Money::rounded(it.row_total_excl_tax, currency, minor_units),
                 row_total_incl_tax: row_incl,
                 row_total_incl_tax_display: fmt(row_incl),
+                selected_options,
             }
         })
         .collect();
@@ -4743,5 +4756,46 @@ mod order_axes_proptest {
                 );
             }
         }
+    }
+
+    #[test]
+    fn parse_snapshot_selected_options_reads_variant_snapshot_and_ignores_non_variant() {
+        let variant_snapshot = serde_json::json!({
+            "parent_product_id": "01900000-0000-7000-8000-000000000001",
+            "parent_sku": "KPG-HOODIE-CFG",
+            "parent_name": "Hoodie Essentiel Kopang",
+            "selected_options": [
+                {
+                    "attribute_code": "color",
+                    "attribute_label": "Couleur",
+                    "option_code": "noir",
+                    "option_label": "Noir",
+                    "swatch_type": "color",
+                    "swatch_value": "#111111"
+                },
+                {
+                    "attribute_code": "size",
+                    "attribute_label": "Taille",
+                    "option_code": "l",
+                    "option_label": "L",
+                    "swatch_type": "text",
+                    "swatch_value": "L"
+                }
+            ]
+        });
+        let parsed = super::parse_snapshot_selected_options(&variant_snapshot);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].attribute_label, "Couleur");
+        assert_eq!(parsed[0].option_label, "Noir");
+        assert_eq!(parsed[1].attribute_label, "Taille");
+        assert_eq!(parsed[1].option_label, "L");
+
+        assert!(super::parse_snapshot_selected_options(&serde_json::json!({})).is_empty());
+        assert!(
+            super::parse_snapshot_selected_options(
+                &serde_json::json!({"selected_options": "invalid"})
+            )
+            .is_empty()
+        );
     }
 }

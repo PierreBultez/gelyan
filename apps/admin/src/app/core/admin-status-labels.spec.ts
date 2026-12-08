@@ -8,8 +8,10 @@ import {
   PaymentAlertReasonDto,
   PaymentStatus,
   ProductCompletenessIssueDto,
+  ProductTypeDto,
   SearchServiceStatusDto,
   StripeServiceModeDto,
+  SwatchDisplayModeDto,
   WorkerServiceStatusDto,
 } from '@gelyan/sdk-angular';
 
@@ -25,10 +27,13 @@ import {
   PAYMENT_ATTEMPT_LABELS,
   PAYMENT_STATUS_LABELS,
   PRODUCT_STATUS_LABELS,
+  PRODUCT_TYPE_FULL_LABELS,
+  PRODUCT_TYPE_LABELS,
   PRODUCT_VISIBILITY_LABELS,
   SEARCH_SERVICE_LABELS,
   STOCK_STATE_LABELS,
   STRIPE_MODE_LABELS,
+  SWATCH_DISPLAY_MODE_LABELS,
   WORKER_SERVICE_LABELS,
   fulfillmentStatusLabel,
   orderStatusLabel,
@@ -50,6 +55,9 @@ describe('admin-status-labels (README §5.1)', () => {
     ['WorkerServiceStatusDto', WorkerServiceStatusDto, WORKER_SERVICE_LABELS],
     ['StripeServiceModeDto', StripeServiceModeDto, STRIPE_MODE_LABELS],
     ['ProductCompletenessIssueDto', ProductCompletenessIssueDto, COMPLETENESS_LABELS],
+    ['ProductTypeDto', ProductTypeDto, PRODUCT_TYPE_LABELS],
+    ['ProductTypeDto (full)', ProductTypeDto, PRODUCT_TYPE_FULL_LABELS],
+    ['SwatchDisplayModeDto', SwatchDisplayModeDto, SWATCH_DISPLAY_MODE_LABELS],
     ['PaymentAlertReasonDto', PaymentAlertReasonDto, PAYMENT_ALERT_REASON_LABELS],
   ];
 
@@ -67,7 +75,9 @@ describe('admin-status-labels (README §5.1)', () => {
     expect(NEXT_ACTION_LABELS.confirm_bank_transfer?.label).toBe('Confirmer le virement');
     expect(NEXT_ACTION_LABELS.none).toBeNull();
     expect(PRODUCT_STATUS_LABELS.active.label).toBe('En ligne');
-    expect(PRODUCT_VISIBILITY_LABELS.not_visible).toBe('Nulle part (lien direct)');
+    expect(PRODUCT_VISIBILITY_LABELS.not_visible).toBe('Uniquement via le produit parent');
+    expect(COMPLETENESS_LABELS.missing_active_variants).toBe('Aucune variante en ligne');
+    expect(SWATCH_DISPLAY_MODE_LABELS.visual_swatch).toBe('Pastilles visuelles');
   });
 
   it('never leaks a raw code, even for an unknown value', () => {

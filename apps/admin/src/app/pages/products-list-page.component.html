@@ -36,9 +36,18 @@
           <gelyan-admin-icon name="search" matPrefix class="ml-3" />
           <input matInput type="search" [formField]="searchForm.q" placeholder="Nom, SKU ou adresse de page" />
         </mat-form-field>
+        <button matButton="outlined" [matMenuTriggerFor]="typeMenu">Type</button>
         <button matButton="outlined" [matMenuTriggerFor]="categoryMenu" [disabled]="!categories().length">Catégorie</button>
         <button matButton="outlined" [matMenuTriggerFor]="stockMenu">Stock</button>
         <button matButton="outlined" [attr.aria-pressed]="!!filters().on_sale" (click)="changeFilter({ on_sale: filters().on_sale ? null : true })">En promotion</button>
+        <mat-slide-toggle [checked]="includeVariants()" (change)="changeFilter({ include_variants: $event.checked ? null : false })">
+          Afficher les variantes
+        </mat-slide-toggle>
+        <mat-menu #typeMenu="matMenu">
+          @for (option of typeOptions; track option[0]) {
+            <button mat-menu-item (click)="changeFilter({ product_type: option[0] })">{{ option[1].label }}</button>
+          }
+        </mat-menu>
         <mat-menu #categoryMenu="matMenu">
           @for (category of categories(); track category.id) {
             <button mat-menu-item (click)="changeFilter({ category_id: category.id })">{{ category.label }}</button>
@@ -57,6 +66,16 @@
             @if (active.q) {
               <mat-chip-row (removed)="changeFilter({ q: null })">Recherche · {{ active.q }}
                 <button type="button" matChipRemove aria-label="Retirer la recherche"><gelyan-admin-icon name="close" [size]="14" /></button>
+              </mat-chip-row>
+            }
+            @if (active.product_type; as ptype) {
+              <mat-chip-row (removed)="changeFilter({ product_type: null })">Type · {{ typeLabels[ptype].label }}
+                <button type="button" matChipRemove aria-label="Retirer le filtre de type"><gelyan-admin-icon name="close" [size]="14" /></button>
+              </mat-chip-row>
+            }
+            @if (active.include_variants === false) {
+              <mat-chip-row (removed)="changeFilter({ include_variants: null })">Variantes masquées
+                <button type="button" matChipRemove aria-label="Réafficher les variantes"><gelyan-admin-icon name="close" [size]="14" /></button>
               </mat-chip-row>
             }
             @if (active.category_id) {
@@ -121,8 +140,17 @@
                   <span class="grid h-10 w-10 shrink-0 place-items-center rounded bg-surface-2 text-text-muted"><gelyan-admin-icon name="products" /></span>
                 }
                 <div>
-                  <a [routerLink]="['/products', product.id]" class="font-semibold text-link hover:underline">{{ product.name }}</a>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <a [routerLink]="['/products', product.id]" class="font-semibold text-link hover:underline">{{ product.name }}</a>
+                    @let typeBadge = typeLabel(product.product_type);
+                    <gelyan-admin-status-badge [family]="typeBadge.family" [label]="typeBadge.label" />
+                  </div>
                   <p class="font-mono text-xs text-text-muted">{{ product.sku }}</p>
+                  @if (product.product_type === 'configurable') {
+                    <p class="text-xs text-text-muted">{{ product.variant_count }} {{ product.variant_count === 1 ? 'variante' : 'variantes' }}</p>
+                  } @else if (product.parent_name) {
+                    <p class="text-xs text-text-muted">Variante de {{ product.parent_name }}</p>
+                  }
                 </div>
               </div>
             </td>
@@ -152,7 +180,9 @@
             <th mat-header-cell *matHeaderCellDef scope="col">Prix</th>
             <td mat-cell *matCellDef="let product" class="py-2!">
               @if (product.price_display; as price) {
-                <span class="font-semibold">{{ price }}{{ product.price_tax_included === false ? ' HT' : '' }}</span>
+                <span class="font-semibold">
+                  @if (product.has_price_range) { À partir de }{{ price }}{{ product.price_tax_included === false ? ' HT' : '' }}
+                </span>
               } @else {
                 <span class="text-text-muted">—</span>
               }

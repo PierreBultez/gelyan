@@ -44,7 +44,9 @@ export class SettingsPageComponent implements HasUnsavedChanges {
   protected readonly scope = inject(AdminScopeService);
   protected readonly canWrite = inject(AdminAuthService).canWriteConfig;
   protected readonly page = computed(() => PAGES[this.category()] ?? PAGES['extensions']);
-  protected readonly selected = computed(() => this.category() === 'store' ? GLOBAL_SCOPE : this.scope.selectedScope());
+  protected readonly selected = computed(() =>
+    this.category() === 'store' && !this.sections().length ? GLOBAL_SCOPE : this.scope.selectedScope(),
+  );
   protected readonly schema = getAdminConfigSchemaResource();
   protected readonly values = getAdminConfigValuesResource(computed(() => {
     const selected = this.selected();

@@ -109,7 +109,7 @@ describe('AttributesPageComponent', () => {
     expect(drawer.querySelector<HTMLButtonElement>('footer button')?.disabled).toBe(true);
     drawer.querySelector<HTMLButtonElement>('[aria-label="Monter Rouge"]')!.click();
     fixture.detectChanges();
-    expect(drawer.querySelector('[aria-live="polite"]')?.textContent).toContain('« Rouge » déplacée en position 1.');
+    expect(drawer.querySelector('[aria-live="polite"]')?.textContent).toContain('Valeur « Rouge » déplacée en position 1 sur 2.');
     expect(Array.from(drawer.querySelectorAll('li input[matinput]')).map((input) => (input as HTMLInputElement).value)).toEqual(['Rouge', 'Noir']);
   });
 
@@ -140,6 +140,52 @@ describe('AttributesPageComponent', () => {
     http.match((request) => request.method === 'GET').forEach((request) =>
       request.flush({ items: request.request.url.endsWith('/attributes') ? [source] : [] }));
     await fixture.whenStable();
+  });
+
+  it('translates 409 attribute_used_as_variant_axis and uploads/removes swatch images', async () => {
+    const visualAttr = {
+      ...attribute,
+      display_mode: 'visual_swatch',
+      is_variant_axis: true,
+      update_preview_image: true,
+      use_product_image_for_swatch: false,
+      show_in_product_list: true,
+      options: [
+        { ...attribute.options[0], swatch_type: 'image', swatch_value: 'swatches/color/black/v1.webp', swatch_image_url: '/media/swatches/color/black/v1.webp' },
+        attribute.options[1],
+      ],
+    };
+    const { fixture, root } = await render('super_admin', visualAttr);
+    expect(root.textContent).toContain('Pastilles visuelles');
+    root.querySelector<HTMLButtonElement>('td button')!.click();
+    fixture.detectChanges();
+    const drawer = root.querySelector('mat-sidenav')!;
+
+    // Remove existing swatch image via DELETE endpoint
+    const removeBtn = drawer.querySelector<HTMLButtonElement>('[aria-label="Retirer l’image de Noir"]')!;
+    expect(removeBtn).toBeTruthy();
+    removeBtn.click();
+    const delReq = http.expectOne('/api/admin/v1/attributes/color/options/black/swatch-image');
+    expect(delReq.request.method).toBe('DELETE');
+    delReq.flush({ ...visualAttr.options[0], swatch_type: 'text', swatch_value: null, swatch_image_url: null });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    // Save fails with 409 attribute_used_as_variant_axis -> French error
+    button(drawer, 'Enregistrer').click();
+    const patchReq = http.expectOne('/api/admin/v1/attributes/color');
+    patchReq.flush(
+      { type: 'urn:gelyan:error:attribute_used_as_variant_axis', title: 'Conflict' },
+      { status: 409, statusText: 'Conflict' },
+    );
+    await Promise.resolve();
+    fixture.detectChanges();
+    TestBed.tick();
+    http.match((request) => request.method === 'GET').forEach((request) =>
+      request.flush({ items: request.request.url.endsWith('/attributes') ? [visualAttr] : [] }));
+    await Promise.resolve();
+    fixture.detectChanges();
+    expect(drawer.textContent).toContain('Cet attribut est utilisé comme axe de variante');
   });
 
 });

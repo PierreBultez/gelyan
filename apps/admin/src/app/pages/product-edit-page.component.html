@@ -1,13 +1,43 @@
 <nav aria-label="Fil d'Ariane" class="mb-4 flex flex-wrap items-baseline gap-2 text-sm text-text-muted">
   <span>Catalogue</span><span aria-hidden="true">/</span><a routerLink="/products" class="text-link underline">Produits</a>
+  @if (product(); as detail) {
+    @if (detail.parent_id && detail.parent_name) {
+      <span aria-hidden="true">/</span>
+      <a [routerLink]="['/products', detail.parent_id]" class="text-link underline">{{ detail.parent_name }}</a>
+    }
+  }
   <span aria-hidden="true">/</span><span aria-current="page">{{ isCreateMode() ? 'Nouveau produit' : model().name || 'Fiche produit' }}</span>
 </nav>
+
+@if (product(); as detail) {
+  @if (detail.parent_id) {
+    <div role="note" class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-info-border bg-info-surface px-4 py-2.5 text-sm text-info-ink">
+      <span class="flex flex-wrap items-center gap-2">
+        <gelyan-admin-icon name="layers" [size]="18" />
+        <span>
+          Variante de
+          <a [routerLink]="['/products', detail.parent_id]" class="font-semibold underline">{{ detail.parent_name || 'Produit parent' }}</a>
+          @if (detail.parent_sku) {
+            <span class="font-mono text-xs">({{ detail.parent_sku }})</span>
+          }
+        </span>
+      </span>
+      <a [routerLink]="['/products', detail.parent_id]" class="inline-flex items-center gap-1 font-semibold underline">
+        <gelyan-admin-icon name="arrow-left" [size]="16" />
+        Retour au produit parent
+      </a>
+    </div>
+  }
+}
+
 <header class="mb-5 flex flex-wrap items-start justify-between gap-3">
   <div class="flex min-w-0 items-center gap-3">
     @if (thumbnail(); as media) {
       <span class="relative size-14 shrink-0 overflow-hidden rounded"><img [ngSrc]="media.url" fill disableOptimizedSrcset alt="" class="object-cover" /></span>
     } @else {
-      <span class="grid size-14 shrink-0 place-items-center rounded bg-surface-2 text-text-muted"><gelyan-admin-icon name="products" [size]="24" /></span>
+      <span class="grid size-14 shrink-0 place-items-center rounded bg-surface-2 text-text-muted">
+        <gelyan-admin-icon [name]="isConfigurable() ? 'layers' : isVirtual() ? 'mail' : 'products'" [size]="24" />
+      </span>
     }
     <div class="min-w-0">
       <h1 class="break-words text-xl font-semibold">{{ isCreateMode() ? 'Nouveau produit' : model().name || 'Fiche produit' }}</h1>
@@ -15,6 +45,8 @@
         @let label = statusLabel(detail.status);
         <div class="mt-1 flex flex-wrap items-center gap-2">
           <gelyan-admin-status-badge [family]="label.family" [label]="label.label" />
+          <gelyan-admin-status-badge [family]="detail.product_type === 'configurable' ? 'info' : 'neutral'"
+            [label]="detail.parent_id ? 'Variante · ' + typeFullLabel(detail.product_type) : typeFullLabel(detail.product_type)" />
           <span class="break-all font-mono text-xs text-text-muted">SKU {{ detail.sku }}</span>
         </div>
       }
@@ -38,14 +70,24 @@
     }
   </div>
 </header>
+
+@if (product(); as detail) {
+  @if (detail.product_type === 'configurable' && detail.completeness_issues.includes('missing_active_variants')) {
+    <gelyan-admin-alert family="todo" title="Aucune variante en ligne" class="mb-4">
+      Ce produit configurable n'a pas encore de variante publiée. Créez des variantes ou associez un produit existant pour le rendre achetable en boutique.
+    </gelyan-admin-alert>
+  }
+}
+
 @if (errorMessage(); as message) { <gelyan-admin-alert family="danger" class="mb-4">{{ message }}</gelyan-admin-alert> }
 @if (statusMessage(); as message) { <gelyan-admin-alert family="done" class="mb-4">{{ message }}</gelyan-admin-alert> }
+
 @if (loading()) {
   <p role="status">Chargement de la fiche produit…</p>
 } @else if (loadedContext()) {
   <form class="editor-grid" (submit)="$event.preventDefault(); saveProduct()">
     <nav class="section-nav" aria-label="Sections de la fiche produit">
-      @for (section of sections; track section.id) {
+      @for (section of sections(); track section.id) {
         <a [routerLink]="[]" [fragment]="section.id" [attr.aria-current]="activeSection() === section.id ? 'true' : null"
           (click)="jumpTo(section.id)" class="section-link">
           {{ section.label }}
@@ -71,6 +113,9 @@
             @for (item of visibilityOptions; track item[0]) { <option [value]="item[0]">{{ item[1] }}</option> }
           </select>
         </mat-form-field>
+        @if (isAttachedVariant() && model().visibility === 'not_visible') {
+          <p class="mb-2 text-xs text-text-muted">Pas de page propre : en boutique, la variante se choisit sur la fiche du parent.</p>
+        }
         @if (channelOptions().length) {
           <fieldset>
             <legend class="text-sm font-semibold">Canaux de vente</legend>
@@ -108,35 +153,92 @@
             @for (option of taxOptions(); track option.id) { <option [value]="option.id">{{ option.label }}</option> }
           </select>
         </mat-form-field>
-        <mat-form-field appearance="outline">
-          <mat-label>Poids</mat-label><input matInput id="prod-weight" inputmode="numeric" [formField]="fields.weightGrams" /><span matTextSuffix>g</span>
-        </mat-form-field>
+        @if (isVirtual()) {
+          <div class="mb-3 rounded-md bg-surface-2 p-2.5 text-sm">
+            <p class="font-medium">Poids d'expédition</p>
+            <p class="text-xs text-text-muted">Produit immatériel (aucune livraison requise).</p>
+          </div>
+        } @else if (isConfigurable()) {
+          <div class="mb-3 rounded-md bg-surface-2 p-2.5 text-sm">
+            <p class="font-medium">Poids et prix</p>
+            <p class="text-xs text-text-muted">Portés par chaque variante.</p>
+          </div>
+        } @else {
+          <mat-form-field appearance="outline">
+            <mat-label>Poids</mat-label><input matInput id="prod-weight" inputmode="numeric" [formField]="fields.weightGrams" /><span matTextSuffix>g</span>
+          </mat-form-field>
+        }
         <mat-form-field appearance="outline">
           <mat-label>Jeu d'attributs</mat-label>
           <select matNativeControl [formField]="fields.attributeSetId">
             @for (set of attributeSets(); track set.id) { <option [value]="set.id">{{ set.name }}</option> }
           </select>
+          @if (attributeSetLocked()) {
+            <mat-hint>Verrouillé : {{ isAttachedVariant() ? 'identique au produit parent.' : 'partagé par les variantes.' }}</mat-hint>
+          }
         </mat-form-field>
       </section>
 
       <section class="editor-card" aria-labelledby="preview-title">
         <h2 id="preview-title">Aperçu en boutique</h2>
         @if (product(); as detail) {
-          <p class="text-lg font-semibold">{{ detail.omnibus?.current_price_display ?? '—' }}</p>
-          @if (detail.unit_price; as unit) { <p class="text-sm text-text-muted">{{ unit.unit_price_display }}</p> }
-          <p class="mt-1 text-sm">{{ stockLabel() }}</p>
-          <ul class="mt-1 space-y-1">
-            @for (tier of previewTiers(); track tier.id) {
-              <li class="text-sm">Dès {{ tier.min_qty }} : {{ tier.price_display }} {{ tier.discount_display ?? '' }}</li>
-            }
-          </ul>
+          @if (isConfigurable()) {
+            <p class="text-sm text-text-muted">{{ detail.variants?.length ?? 0 }} variante(s) associée(s)</p>
+          } @else {
+            <p class="text-lg font-semibold">{{ detail.omnibus?.current_price_display ?? '—' }}</p>
+            @if (detail.unit_price; as unit) { <p class="text-sm text-text-muted">{{ unit.unit_price_display }}</p> }
+            <p class="mt-1 text-sm">{{ stockLabel() }}</p>
+            <ul class="mt-1 space-y-1">
+              @for (tier of previewTiers(); track tier.id) {
+                <li class="text-sm">Dès {{ tier.min_qty }} : {{ tier.price_display }} {{ tier.discount_display ?? '' }}</li>
+              }
+            </ul>
+          }
         } @else { <p class="text-sm text-text-muted">L'aperçu sera disponible après l'enregistrement.</p> }
       </section>
     </aside>
 
     <div class="editor-main">
+      @if (isCreateMode()) {
+        <section class="editor-card" aria-labelledby="product-type-title">
+          <h2 id="product-type-title">Type de produit</h2>
+          <fieldset class="mb-3">
+            <legend class="sr-only">Choisir le type de produit</legend>
+            <div class="grid gap-3 sm:grid-cols-3">
+              @for (card of productTypeCards; track card.type) {
+                @let selected = model().productType === card.type;
+                <label class="type-card" [attr.data-selected]="selected">
+                  <span class="flex items-center gap-2">
+                    <input type="radio" name="product_type" [value]="card.type" [checked]="selected"
+                      [disabled]="busy()" (change)="selectProductType(card.type)" />
+                    <gelyan-admin-icon [name]="card.icon" [size]="18" />
+                    <span class="font-semibold">{{ card.title }}</span>
+                  </span>
+                  <span class="text-xs text-text-muted">{{ card.description }}</span>
+                  <span class="text-xs italic text-text-muted">{{ card.example }}</span>
+                </label>
+              }
+            </div>
+          </fieldset>
+          <gelyan-admin-alert family="info">
+            Le type ne pourra plus être modifié après la création. Pour en changer, supprimez le brouillon et créez un nouveau produit.
+          </gelyan-admin-alert>
+          @if (isConfigurable()) {
+            <p class="mt-2 text-xs text-text-muted">
+              Ni prix ni stock à cette étape : un produit configurable les reçoit de ses variantes. Étape suivante après création : <strong>Créer des variantes</strong>.
+            </p>
+          }
+        </section>
+      }
+
       <section #productSection id="general" class="editor-card" aria-labelledby="general-title">
         <h2 id="general-title">Général</h2>
+        @if (!isCreateMode()) {
+          <div class="mb-3 flex items-center gap-2 rounded-md bg-surface-2 px-3 py-2 text-sm text-text-muted">
+            <gelyan-admin-icon name="lock" [size]="16" />
+            <span>Type : <strong class="text-text">{{ typeFullLabel(currentProductType()) }}</strong> (verrouillé après création).</span>
+          </div>
+        }
         @if (scopeService.allStores().length > 1) {
           <p class="mb-3 text-sm text-text-muted">Boutique : {{ loadedStore()?.name }}. Changez de boutique depuis la navigation principale.</p>
         }
@@ -170,55 +272,77 @@
         }
       </section>
 
-      <section #productSection id="pricing" class="editor-card" aria-labelledby="pricing-title">
-        <h2 id="pricing-title">Prix</h2>
+      @if (isConfigurable()) {
         @if (product(); as detail) {
-          <gelyan-product-pricing [product]="detail" [channelId]="channel()?.id ?? ''" [currency]="channel()?.base_currency ?? ''" (changed)="refreshPricing()" />
-        } @else {
-          <mat-form-field appearance="outline">
-            <mat-label>Prix initial TTC</mat-label><input matInput id="init-price" inputmode="decimal" [formField]="fields.initialPrice" />
-            <span matTextSuffix>{{ channel()?.base_currency }}</span>
-            <mat-hint>Vous pourrez modifier ce prix après la création.</mat-hint>
-          </mat-form-field>
+          <section #productSection id="variants" class="editor-card" aria-labelledby="variants-title">
+            <gelyan-product-variants-section
+              [product]="detail"
+              [allAttributes]="allAttributes()"
+              [attributeSetName]="attributeSetName()"
+              (changed)="reloadCurrentProduct()" />
+          </section>
         }
-        <h3 class="my-3 font-semibold">Prix à l'unité</h3>
-        <div class="grid gap-2 sm:grid-cols-2">
-          <mat-form-field appearance="outline">
-            <mat-label>Unité</mat-label>
-            <select matNativeControl [formField]="fields.unitMeasure">
-              @for (unit of unitMeasures; track unit.id) { <option [value]="unit.id">{{ unit.label }}</option> }
-            </select>
-          </mat-form-field>
-          <mat-form-field appearance="outline">
-            <mat-label>Contenance</mat-label><input matInput inputmode="decimal" [formField]="fields.unitQuantity" />
-            <span matTextSuffix>{{ model().unitMeasure === 'piece' ? 'pièce' : model().unitMeasure }}</span>
-          </mat-form-field>
-        </div>
-        <p class="text-sm text-text-muted">Prix à l'unité affiché : {{ product()?.unit_price?.unit_price_display ?? '—' }}</p>
-      </section>
-
-      <section #productSection id="stock" class="editor-card" aria-labelledby="stock-title">
-        <h2 id="stock-title">Stock</h2>
-        @if (product(); as detail) {
-          <div class="mb-3 rounded bg-surface-2 p-3">
-            <span class="text-sm text-text-muted">Disponible à la vente</span>
-            <p class="text-xl font-semibold">{{ detail.inventory.manage_stock ? detail.inventory.available_qty : '—' }}</p>
-            <p class="text-sm text-text-muted">{{ detail.inventory.reserved_qty }} réservé par des commandes non expédiées</p>
+      } @else {
+        <section #productSection id="pricing" class="editor-card" aria-labelledby="pricing-title">
+          <h2 id="pricing-title">Prix</h2>
+          @if (product(); as detail) {
+            <gelyan-product-pricing [product]="detail" [channelId]="channel()?.id ?? ''" [currency]="channel()?.base_currency ?? ''" (changed)="refreshPricing()" />
+          } @else {
+            <mat-form-field appearance="outline">
+              <mat-label>Prix initial TTC</mat-label><input matInput id="init-price" inputmode="decimal" [formField]="fields.initialPrice" />
+              <span matTextSuffix>{{ channel()?.base_currency }}</span>
+              <mat-hint>Vous pourrez modifier ce prix après la création.</mat-hint>
+            </mat-form-field>
+          }
+          <h3 class="my-3 font-semibold">Prix à l'unité</h3>
+          <div class="grid gap-2 sm:grid-cols-2">
+            <mat-form-field appearance="outline">
+              <mat-label>Unité</mat-label>
+              <select matNativeControl [formField]="fields.unitMeasure">
+                @for (unit of unitMeasures; track unit.id) { <option [value]="unit.id">{{ unit.label }}</option> }
+              </select>
+            </mat-form-field>
+            <mat-form-field appearance="outline">
+              <mat-label>Contenance</mat-label><input matInput inputmode="decimal" [formField]="fields.unitQuantity" />
+              <span matTextSuffix>{{ model().unitMeasure === 'piece' ? 'pièce' : model().unitMeasure }}</span>
+            </mat-form-field>
           </div>
-        }
-        <div class="grid gap-2 sm:grid-cols-2">
-          <mat-form-field appearance="outline">
-            <mat-label>Quantité en stock</mat-label><input matInput id="inv-qty" inputmode="decimal" [formField]="fields.inventoryQty" /><span matTextSuffix>unités</span>
-          </mat-form-field>
-          <mat-form-field appearance="outline">
-            <mat-label>Seuil d'alerte stock bas</mat-label><input matInput inputmode="decimal" [formField]="fields.lowStockThreshold" /><span matTextSuffix>unités</span>
-          </mat-form-field>
-        </div>
-        <div class="grid gap-3">
-          <mat-slide-toggle [formField]="fields.manageStock">Suivre le stock</mat-slide-toggle>
-          <mat-slide-toggle [formField]="fields.allowBackorder">Accepter les commandes en rupture (précommande)</mat-slide-toggle>
-        </div>
-      </section>
+          <p class="text-sm text-text-muted">Prix à l'unité affiché : {{ product()?.unit_price?.unit_price_display ?? '—' }}</p>
+        </section>
+
+        <section #productSection id="stock" class="editor-card" aria-labelledby="stock-title">
+          <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 id="stock-title" class="m-0!">{{ isVirtual() ? 'Disponibilité' : 'Stock' }}</h2>
+            @if (isVirtual() && !model().manageStock) {
+              <gelyan-admin-status-badge family="neutral" label="Stock non suivi" />
+            }
+          </div>
+          @if (isVirtual()) {
+            <gelyan-admin-alert family="info" title="Produit immatériel (aucune livraison requise)" class="mb-3">
+              Un panier qui ne contient que des produits virtuels se commande sans adresse ni mode de livraison. Dans un panier mixte, ce produit compte pour 0 g.
+            </gelyan-admin-alert>
+          }
+          @if (product(); as detail) {
+            <div class="mb-3 rounded bg-surface-2 p-3">
+              <span class="text-sm text-text-muted">Disponible à la vente</span>
+              <p class="text-xl font-semibold">{{ detail.inventory.manage_stock ? detail.inventory.available_qty : '—' }}</p>
+              <p class="text-sm text-text-muted">{{ detail.inventory.reserved_qty }} réservé par des commandes non expédiées</p>
+            </div>
+          }
+          <div class="grid gap-2 sm:grid-cols-2">
+            <mat-form-field appearance="outline">
+              <mat-label>Quantité en stock</mat-label><input matInput id="inv-qty" inputmode="decimal" [formField]="fields.inventoryQty" /><span matTextSuffix>unités</span>
+            </mat-form-field>
+            <mat-form-field appearance="outline">
+              <mat-label>Seuil d'alerte stock bas</mat-label><input matInput inputmode="decimal" [formField]="fields.lowStockThreshold" /><span matTextSuffix>unités</span>
+            </mat-form-field>
+          </div>
+          <div class="grid gap-3">
+            <mat-slide-toggle [formField]="fields.manageStock">Suivre le stock</mat-slide-toggle>
+            <mat-slide-toggle [formField]="fields.allowBackorder">Accepter les commandes en rupture (précommande)</mat-slide-toggle>
+          </div>
+        </section>
+      }
 
       <section #productSection id="characteristics" class="editor-card" aria-labelledby="attributes-title">
         <h2 id="attributes-title">Caractéristiques</h2>
@@ -227,18 +351,62 @@
       </section>
 
       <section #productSection id="compliance" class="editor-card" aria-labelledby="compliance-title">
-        <h2 id="compliance-title">Conformité</h2>
+        <div class="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+          <h2 id="compliance-title" class="m-0!">Conformité</h2>
+          @if (isAttachedVariant()) {
+            <span class="text-xs text-text-muted">Les champs vides reprennent ceux du produit parent</span>
+          } @else if (isConfigurable()) {
+            <span class="text-xs text-text-muted">Reprise par les variantes qui ne la renseignent pas</span>
+          }
+        </div>
         <h3 class="mb-2 font-semibold">Sécurité des produits (GPSR)</h3>
         @if (sectionWarnings().has('compliance')) { <p class="mb-2 text-sm text-warn-ink">{{ completenessLabels.missing_gpsr_manufacturer }}</p> }
-        <mat-form-field appearance="outline"><mat-label>Fabricant *</mat-label><input matInput [formField]="fields.gpsrMfrName" /></mat-form-field>
-        <mat-form-field appearance="outline"><mat-label>Adresse du fabricant</mat-label><input matInput [formField]="fields.gpsrMfrAddress" /></mat-form-field>
-        <mat-form-field appearance="outline"><mat-label>E-mail du fabricant</mat-label><input matInput type="email" [formField]="fields.gpsrMfrEmail" /></mat-form-field>
-        <mat-form-field appearance="outline"><mat-label>Personne responsable dans l'UE</mat-label><input matInput [formField]="fields.gpsrEuName" />
-          <mat-hint>Seulement si le fabricant est établi hors UE.</mat-hint>
-        </mat-form-field>
-        <mat-form-field appearance="outline"><mat-label>Adresse de la personne responsable</mat-label><input matInput [formField]="fields.gpsrEuAddress" /></mat-form-field>
-        <mat-form-field appearance="outline"><mat-label>E-mail de la personne responsable</mat-label><input matInput type="email" [formField]="fields.gpsrEuEmail" /></mat-form-field>
-        <mat-form-field appearance="outline"><mat-label>Consignes de sécurité</mat-label><textarea matInput rows="3" [formField]="fields.gpsrWarningFr"></textarea></mat-form-field>
+
+        @if (isAttachedVariant() && !hasOwnGpsrMfr() && !overrideGpsrMfr() && inheritedMfrText()) {
+          <div class="inherited-box mb-3 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-sm font-medium">Fabricant</span>
+              <gelyan-admin-status-badge family="info" label="Hérité du produit parent" />
+            </div>
+            <p class="text-sm">{{ inheritedMfrText() }}</p>
+            <button matButton type="button" (click)="overrideGpsrMfr.set(true)">Personnaliser pour cette variante</button>
+          </div>
+        } @else {
+          <mat-form-field appearance="outline"><mat-label>Fabricant *</mat-label><input matInput [formField]="fields.gpsrMfrName" /></mat-form-field>
+          <mat-form-field appearance="outline"><mat-label>Adresse du fabricant</mat-label><input matInput [formField]="fields.gpsrMfrAddress" /></mat-form-field>
+          <mat-form-field appearance="outline"><mat-label>E-mail du fabricant</mat-label><input matInput type="email" [formField]="fields.gpsrMfrEmail" /></mat-form-field>
+        }
+
+        @if (isAttachedVariant() && !hasOwnGpsrEu() && !overrideGpsrEu() && inheritedEuText()) {
+          <div class="inherited-box mb-3 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-sm font-medium">Personne responsable dans l'UE</span>
+              <gelyan-admin-status-badge family="info" label="Hérité du produit parent" />
+            </div>
+            <p class="text-sm">{{ inheritedEuText() }}</p>
+            <button matButton type="button" (click)="overrideGpsrEu.set(true)">Personnaliser pour cette variante</button>
+          </div>
+        } @else {
+          <mat-form-field appearance="outline"><mat-label>Personne responsable dans l'UE</mat-label><input matInput [formField]="fields.gpsrEuName" />
+            <mat-hint>Seulement si le fabricant est établi hors UE.</mat-hint>
+          </mat-form-field>
+          <mat-form-field appearance="outline"><mat-label>Adresse de la personne responsable</mat-label><input matInput [formField]="fields.gpsrEuAddress" /></mat-form-field>
+          <mat-form-field appearance="outline"><mat-label>E-mail de la personne responsable</mat-label><input matInput type="email" [formField]="fields.gpsrEuEmail" /></mat-form-field>
+        }
+
+        @if (isAttachedVariant() && !hasOwnGpsrWarning() && !overrideGpsrWarning() && inheritedWarningText()) {
+          <div class="inherited-box mb-3 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-sm font-medium">Consignes de sécurité</span>
+              <gelyan-admin-status-badge family="info" label="Hérité du produit parent" />
+            </div>
+            <p class="text-sm">{{ inheritedWarningText() }}</p>
+            <button matButton type="button" (click)="overrideGpsrWarning.set(true)">Personnaliser pour cette variante</button>
+          </div>
+        } @else {
+          <mat-form-field appearance="outline"><mat-label>Consignes de sécurité</mat-label><textarea matInput rows="3" [formField]="fields.gpsrWarningFr"></textarea></mat-form-field>
+        }
+
         <h3 class="mt-3 font-semibold">Droit de rétractation</h3>
         <p class="mb-3 text-sm text-text-muted">Par défaut, le client dispose de 14 jours. N'excluez un produit que dans les cas prévus à l'article L221-28.</p>
         <mat-slide-toggle [formField]="fields.isWithdrawalExcluded">Exclure ce produit du droit de rétractation</mat-slide-toggle>
