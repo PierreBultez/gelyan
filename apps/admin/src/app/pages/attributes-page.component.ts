@@ -1,6 +1,6 @@
 import { InteractivityChecker } from '@angular/cdk/a11y';
 import { CdkDrag, CdkDragHandle, CdkDropList, type CdkDragDrop, moveItemInArray } from '@angular/cdk/drag-drop';
-import { Component, computed, DOCUMENT, inject, signal, viewChild, type ElementRef } from '@angular/core';
+import { Component, computed, DestroyRef, DOCUMENT, inject, signal, viewChild, type ElementRef } from '@angular/core';
 import { FormField, applyEach, form, disabled, maxLength, pattern, required } from '@angular/forms/signals';
 import { MatButtonModule } from '@angular/material/button';
 import { MatCheckboxModule } from '@angular/material/checkbox';
@@ -20,7 +20,8 @@ import {
 import { firstValueFrom, take } from 'rxjs';
 
 import { AdminAuthService } from '../core/admin-auth.service';
-import { adminProblemCode, formatAdminApiError } from '../core/admin-error';
+import { attributeCatalogCode, OPTION_CODE_PATTERN, optionCatalogCode } from '../core/admin-catalog-code';
+import { translateAdminApiError } from '../core/admin-error';
 import {
   ATTRIBUTE_TYPE_LABELS,
   frenchCatalogLabel,
@@ -66,16 +67,6 @@ const EMPTY_OPTION = { code: '', label: '', swatchHex: '#111111', swatchText: ''
 const HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
 const FULL_HEX_RE = /^#[0-9a-f]{6}$/i;
 
-export function catalogCode(label: string): string {
-  return label
-    .normalize('NFD')
-    .replace(/\p{Diacritic}/gu, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^[^a-z]+|_+$/g, '')
-    .slice(0, 64);
-}
-
 function normalizeHex(raw: string): string | null {
   const trimmed = raw.trim().toLowerCase();
   if (!HEX_COLOR_RE.test(trimmed)) return null;
@@ -101,6 +92,7 @@ export class AttributesPageComponent {
   private readonly confirm = inject(ConfirmActionService);
   private readonly snack = inject(MatSnackBar);
   private readonly document = inject(DOCUMENT);
+  private readonly destroyRef = inject(DestroyRef);
   protected readonly canEditSchema = this.auth.canWriteCatalogSchema;
   private readonly interactivity = inject(InteractivityChecker);
   protected readonly attributesResource = listAdminAttributesResource();
@@ -127,9 +119,10 @@ export class AttributesPageComponent {
   protected readonly editorError = signal('');
   protected readonly announcement = signal('');
   protected readonly options = signal<AttributeOptionDraft[]>([]);
+  protected readonly anyOptionUploading = computed(() => this.options().some((o) => o.uploading));
   protected readonly optionsForm = form(this.options, (path) => applyEach(path, (option) => {
-    disabled(option.label, () => !this.canEditSchema() || this.busy());
-    disabled(option.swatchValue, () => !this.canEditSchema() || this.busy());
+    disabled(option.label, () => !this.canEditSchema() || this.busy() || this.anyOptionUploading());
+    disabled(option.swatchValue, () => !this.canEditSchema() || this.busy() || this.anyOptionUploading());
     maxLength(option.swatchValue, 64);
   }));
   protected readonly members = signal<{ id: string; chosen: boolean }[]>([]);
@@ -169,9 +162,13 @@ export class AttributesPageComponent {
     disabled(path.name, () => !this.canEditSchema());
   });
   protected readonly optionForm = form(this.optionModel, (path) => {
-    pattern(path.code, /^[a-z][a-z0-9_-]{0,63}$/);
+    pattern(path.code, OPTION_CODE_PATTERN);
     maxLength(path.swatchText, 16);
   });
+
+  constructor() {
+    this.destroyRef.onDestroy(() => this.revokePendingObjectUrls());
+  }
 
   protected typeLabel(type: string): string {
     return ATTRIBUTE_TYPE_LABELS[type] ?? 'Autre';
@@ -241,7 +238,7 @@ export class AttributesPageComponent {
   }
 
   protected closeEditor(): void {
-    if (this.busy() || !this.editorKind()) return;
+    if (this.busy() || this.anyOptionUploading() || !this.editorKind()) return;
     this.revokePendingObjectUrls();
     this.editorKind.set(null);
     const target = this.opener;
@@ -279,7 +276,7 @@ export class AttributesPageComponent {
 
   protected autoCode(event: Event, kind: EditorKind): void {
     if (this.codeEdited || (kind === 'attribute' ? this.selectedAttribute() : this.selectedSet())) return;
-    const code = catalogCode((event.target as HTMLInputElement).value);
+    const code = attributeCatalogCode((event.target as HTMLInputElement).value);
     if (kind === 'attribute') this.attrForm.code().value.set(code);
     else this.setForm.code().value.set(code);
   }
@@ -369,8 +366,16 @@ export class AttributesPageComponent {
     return normalizeHex(option.swatchValue) ?? '#111111';
   }
 
+  protected optionHexInvalid(option: AttributeOptionDraft): boolean {
+    return option.swatchType === 'color' && !!option.swatchValue.trim() && !normalizeHex(option.swatchValue);
+  }
+
+  protected optionTextTooLong(option: AttributeOptionDraft): boolean {
+    return option.swatchType === 'text' && option.swatchValue.trim().length > 16;
+  }
+
   protected setOptionSwatchType(index: number, type: OptionSwatchTypeDto): void {
-    if (!this.canEditSchema() || this.busy()) return;
+    if (!this.canEditSchema() || this.busy() || this.anyOptionUploading()) return;
     this.options.update((list) => list.map((item, idx) => {
       if (idx !== index) return item;
       const swatchValue = type === 'color'
@@ -401,27 +406,33 @@ export class AttributesPageComponent {
 
     // Existing saved option: upload immediately via dedicated endpoint (two-save model).
     if (attr && option.id) {
+      const targetAttrId = attr.id;
+      const targetOptionId = option.id;
       this.editorError.set('');
-      this.setOptionUploading(index, true);
+      this.setOptionUploadingById(targetOptionId, true);
       try {
         const updated = await firstValueFrom(
-          this.api.uploadAdminAttributeOptionSwatchImage(attr.id, option.id, { file }),
+          this.api.uploadAdminAttributeOptionSwatchImage(targetAttrId, targetOptionId, { file }),
         );
-        this.options.update((list) => list.map((item, idx) =>
-          idx === index ? {
-            ...item,
-            swatchType: updated.swatch_type,
-            swatchValue: updated.swatch_value ?? '',
-            swatchImageUrl: updated.swatch_image_url ?? null,
-            pendingFile: null,
-            uploading: false,
-          } : item,
-        ));
-        this.syncOptionInResources(attr.id, updated);
+        if (this.selectedAttribute()?.id === targetAttrId) {
+          this.options.update((list) => list.map((item) =>
+            item.id === targetOptionId ? {
+              ...item,
+              swatchType: updated.swatch_type,
+              swatchValue: updated.swatch_value ?? '',
+              swatchImageUrl: updated.swatch_image_url ?? null,
+              pendingFile: null,
+              uploading: false,
+            } : item,
+          ));
+        }
+        this.syncOptionInResources(targetAttrId, updated);
         this.snack.open(`Image de pastille mise à jour pour « ${option.label} ».`, undefined, { duration: 4000 });
       } catch (err) {
-        this.editorError.set(formatAdminApiError(err, "Impossible d'envoyer l'image de pastille."));
-        this.setOptionUploading(index, false);
+        if (this.selectedAttribute()?.id === targetAttrId) {
+          this.editorError.set(translateAdminApiError(err, "Impossible d'envoyer l'image de pastille."));
+          this.setOptionUploadingById(targetOptionId, false);
+        }
       }
       return;
     }
@@ -443,27 +454,33 @@ export class AttributesPageComponent {
     if (!option) return;
 
     if (attr && option.id && !option.pendingFile) {
+      const targetAttrId = attr.id;
+      const targetOptionId = option.id;
       this.editorError.set('');
-      this.setOptionUploading(index, true);
+      this.setOptionUploadingById(targetOptionId, true);
       try {
         const updated = await firstValueFrom(
-          this.api.deleteAdminAttributeOptionSwatchImage(attr.id, option.id),
+          this.api.deleteAdminAttributeOptionSwatchImage(targetAttrId, targetOptionId),
         );
-        this.options.update((list) => list.map((item, idx) =>
-          idx === index ? {
-            ...item,
-            swatchType: updated.swatch_type,
-            swatchValue: updated.swatch_value ?? '',
-            swatchImageUrl: updated.swatch_image_url ?? null,
-            pendingFile: null,
-            uploading: false,
-          } : item,
-        ));
-        this.syncOptionInResources(attr.id, updated);
+        if (this.selectedAttribute()?.id === targetAttrId) {
+          this.options.update((list) => list.map((item) =>
+            item.id === targetOptionId ? {
+              ...item,
+              swatchType: updated.swatch_type,
+              swatchValue: updated.swatch_value ?? '',
+              swatchImageUrl: updated.swatch_image_url ?? null,
+              pendingFile: null,
+              uploading: false,
+            } : item,
+          ));
+        }
+        this.syncOptionInResources(targetAttrId, updated);
         this.snack.open(`Image retirée pour « ${option.label} ».`, undefined, { duration: 3500 });
       } catch (err) {
-        this.editorError.set(formatAdminApiError(err, "Impossible de retirer l'image de pastille."));
-        this.setOptionUploading(index, false);
+        if (this.selectedAttribute()?.id === targetAttrId) {
+          this.editorError.set(translateAdminApiError(err, "Impossible de retirer l'image de pastille."));
+          this.setOptionUploadingById(targetOptionId, false);
+        }
       }
       return;
     }
@@ -476,9 +493,9 @@ export class AttributesPageComponent {
     ));
   }
 
-  private setOptionUploading(index: number, uploading: boolean): void {
-    this.options.update((list) => list.map((item, idx) =>
-      idx === index ? { ...item, uploading } : item,
+  private setOptionUploadingById(optionId: string, uploading: boolean): void {
+    this.options.update((list) => list.map((item) =>
+      item.id === optionId ? { ...item, uploading } : item,
     ));
   }
 
@@ -498,10 +515,10 @@ export class AttributesPageComponent {
   }
 
   protected addOption(): void {
-    if (!this.canEditSchema() || !this.supportsOptions()) return;
+    if (!this.canEditSchema() || !this.supportsOptions() || this.anyOptionUploading()) return;
     const option = this.optionModel();
     const label = option.label.trim();
-    const code = option.code.trim() || catalogCode(label);
+    const code = option.code.trim() || optionCatalogCode(label);
     if (!label || !code || this.optionForm().invalid()) return;
     if (this.options().some((entry) => entry.code === code)) {
       this.editorError.set('Ce code de valeur est déjà utilisé.');
@@ -528,7 +545,7 @@ export class AttributesPageComponent {
   }
 
   protected async removeOption(index: number): Promise<void> {
-    if (!this.canEditSchema()) return;
+    if (!this.canEditSchema() || this.anyOptionUploading()) return;
     const option = this.options()[index];
     if (!option) return;
     if (!await this.confirm.confirm({
@@ -549,7 +566,7 @@ export class AttributesPageComponent {
   }
 
   protected reorderOptions(from: number, to: number): void {
-    if (!this.canEditSchema() || from === to || to < 0 || to >= this.options().length) return;
+    if (!this.canEditSchema() || this.anyOptionUploading() || from === to || to < 0 || to >= this.options().length) return;
     const copy = [...this.options()];
     moveItemInArray(copy, from, to);
     this.options.set(copy);
@@ -558,20 +575,27 @@ export class AttributesPageComponent {
 
   protected async saveAttribute(event: Event): Promise<void> {
     event.preventDefault();
-    if (!this.canEditSchema() || this.busy() || this.attrForm().invalid()) return;
+    if (!this.canEditSchema() || this.busy() || this.anyOptionUploading() || this.attrForm().invalid()) return;
     const draft = this.attrModel();
     if (!draft.label.trim() || this.options().some(({ label }) => !label.trim())) {
       this.editorError.set('Renseignez le libellé et le nom de chaque valeur.');
       return;
     }
     for (const option of this.options()) {
-      if (option.swatchType === 'color' && option.swatchValue.trim() && !normalizeHex(option.swatchValue)) {
+      if (this.optionHexInvalid(option)) {
         this.editorError.set(`Code couleur invalide pour « ${option.label} » (format attendu : #rrggbb).`);
         return;
       }
-      if (option.swatchType === 'text' && option.swatchValue.trim().length > 16) {
+      if (this.optionTextTooLong(option)) {
         this.editorError.set(`Le libellé court de « ${option.label} » ne peut pas dépasser 16 caractères.`);
         return;
+      }
+      if (option.swatchType === 'image' && !option.swatchImageUrl && !option.pendingFile) {
+        const existingOpt = this.selectedAttribute()?.options.find((o) => o.code === option.code);
+        if (existingOpt?.swatch_type !== 'image' || !existingOpt.swatch_value) {
+          this.editorError.set(`Choisissez une image pour « ${option.label} » ou revenez à Couleur / Texte.`);
+          return;
+        }
       }
     }
     this.busy.set(true);
@@ -599,34 +623,33 @@ export class AttributesPageComponent {
           is_translatable: draft.translatable,
         }));
       this.selectedAttribute.set({ ...attribute, product_count: selected?.product_count ?? 0 });
-      await this.saveOptions(attribute);
+      const uploadWarning = await this.saveOptions(attribute);
       this.attributesResource.reload();
       this.setsResource.reload();
+      if (uploadWarning) {
+        this.editorError.set(uploadWarning);
+        return;
+      }
       this.snack.open(`« ${draft.label} » enregistré.`, undefined, { duration: 4500 });
       this.busy.set(false);
       this.closeEditor();
     } catch (err) {
-      if (adminProblemCode(err) === 'attribute_used_as_variant_axis') {
-        this.editorError.set(
-          'Cet attribut est utilisé comme axe de variante sur au moins un produit configurable et ne peut pas être désactivé.',
-        );
-      } else {
-        this.editorError.set(
-          formatAdminApiError(
-            err,
-            "Impossible d’enregistrer toutes les valeurs. Vérifiez leurs libellés et les produits qui les utilisent, puis réessayez.",
-          ),
-        );
-      }
+      this.editorError.set(
+        translateAdminApiError(
+          err,
+          "Impossible d’enregistrer toutes les valeurs. Vérifiez leurs libellés et les produits qui les utilisent, puis réessayez.",
+        ),
+      );
       this.attributesResource.reload();
     } finally {
       this.busy.set(false);
     }
   }
 
-  private async saveOptions(attribute: AdminAttributeDefinitionDto): Promise<void> {
-    if (!this.supportsOptions()) return;
+  private async saveOptions(attribute: AdminAttributeDefinitionDto): Promise<string | null> {
+    if (!this.supportsOptions()) return null;
     const existing = new Map(attribute.options.map((option) => [option.code, option]));
+    const failedUploads: string[] = [];
     for (const [index, option] of this.options().entries()) {
       const current = existing.get(option.code);
       const label = option.label.trim();
@@ -671,15 +694,23 @@ export class AttributesPageComponent {
       }
 
       if (option.pendingFile && savedId) {
-        await firstValueFrom(
-          this.api.uploadAdminAttributeOptionSwatchImage(attribute.id, savedId, { file: option.pendingFile }),
-        );
+        try {
+          await firstValueFrom(
+            this.api.uploadAdminAttributeOptionSwatchImage(attribute.id, savedId, { file: option.pendingFile }),
+          );
+        } catch {
+          failedUploads.push(label);
+        }
       }
       existing.delete(option.code);
     }
     for (const { id } of existing.values()) {
       await firstValueFrom(this.api.deleteAdminAttributeOption(attribute.id, id));
     }
+    if (failedUploads.length) {
+      return `L'attribut et ses valeurs sont enregistrés, mais l'image n'a pas pu être envoyée pour : ${failedUploads.join(', ')}.`;
+    }
+    return null;
   }
 
   protected async saveSet(event: Event): Promise<void> {

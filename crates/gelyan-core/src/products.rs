@@ -1139,7 +1139,9 @@ pub async fn get_admin_product_for_store(
                 COALESCE(pt_p.name, par.sku) AS "name!",
                 par.gpsr_manufacturer,
                 par.gpsr_eu_responsible,
-                par.gpsr_safety_warnings_i18n
+                par.gpsr_safety_warnings_i18n,
+                par.is_withdrawal_excluded,
+                par.withdrawal_exclusion_reason
             FROM products par
             LEFT JOIN LATERAL (
                 SELECT t2.name
@@ -1164,6 +1166,8 @@ pub async fn get_admin_product_for_store(
                     .gpsr_safety_warnings_i18n
                     .clone()
                     .or(par.gpsr_safety_warnings_i18n),
+                is_withdrawal_excluded: par.is_withdrawal_excluded,
+                withdrawal_exclusion_reason: par.withdrawal_exclusion_reason,
             };
             (Some(par.name), Some(par.sku), Some(gpsr))
         } else {
@@ -1179,6 +1183,11 @@ pub async fn get_admin_product_for_store(
         let vars = load_product_variants_tx(&mut vtx, product_id, &axes).await?;
         vtx.commit().await.map_err(db_err)?;
         (axes, vars)
+    } else if let Some(pid) = p.parent_id {
+        let mut vtx = pool.begin().await.map_err(db_err)?;
+        let axes = load_product_variant_axes_tx(&mut vtx, pid).await?;
+        vtx.commit().await.map_err(db_err)?;
+        (axes, Vec::new())
     } else {
         (Vec::new(), Vec::new())
     };

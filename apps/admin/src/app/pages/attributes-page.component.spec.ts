@@ -188,4 +188,57 @@ describe('AttributesPageComponent', () => {
     expect(drawer.textContent).toContain('Cet attribut est utilisé comme axe de variante');
   });
 
+  it('uploads a swatch image, blocks saving an image option without a file (M5), and guards text_swatch on color options (M6)', async () => {
+    const visualAttr = {
+      ...attribute,
+      display_mode: 'visual_swatch',
+      is_variant_axis: true,
+      options: [
+        { ...attribute.options[0], swatch_type: 'color', swatch_value: '#000000' },
+        attribute.options[1],
+      ],
+    };
+    const { fixture, root } = await render('super_admin', visualAttr);
+    root.querySelector<HTMLButtonElement>('td button')!.click();
+    fixture.detectChanges();
+    const drawer = root.querySelector('mat-sidenav')!;
+
+    // Switch option 1 from Couleur to Image -> saving without file must be blocked (M5)
+    const imageBtn = Array.from(drawer.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent?.trim() === 'Image',
+    )!;
+    imageBtn.click();
+    fixture.detectChanges();
+    button(drawer, 'Enregistrer').click();
+    fixture.detectChanges();
+    expect(drawer.textContent).toContain('Choisissez une image pour « Noir »');
+    http.expectNone('/api/admin/v1/attributes/color');
+
+    // Upload a real file on the existing option -> triggers POST .../swatch-image immediately
+    const fileInput = drawer.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const file = new File(['fake-webp'], 'velours.webp', { type: 'image/webp' });
+    Object.defineProperty(fileInput, 'files', { value: [file], configurable: true });
+    fileInput.dispatchEvent(new Event('change'));
+    const uploadReq = http.expectOne('/api/admin/v1/attributes/color/options/black/swatch-image');
+    expect(uploadReq.request.method).toBe('POST');
+    expect(uploadReq.request.body instanceof FormData).toBe(true);
+    uploadReq.flush({
+      ...visualAttr.options[0],
+      swatch_type: 'image',
+      swatch_value: 'swatches/color/black/velours.webp',
+      swatch_image_url: '/media/swatches/color/black/velours.webp',
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(drawer.querySelector('img[src="/media/swatches/color/black/velours.webp"]')).not.toBeNull();
+
+    // Switch display_mode to text_swatch -> color option (#ff0000) shows conversion button instead of leaking hex (M6)
+    const textSwatchRadio = drawer.querySelector<HTMLInputElement>('input[type="radio"][value="text_swatch"]')!;
+    textSwatchRadio.click();
+    fixture.detectChanges();
+    expect(drawer.textContent).toContain('Définir un libellé court');
+    const shortInputs = Array.from(drawer.querySelectorAll<HTMLInputElement>('input[aria-label^="Libellé court"]'));
+    expect(shortInputs.some((i) => i.value === '#ff0000')).toBe(false);
+  });
+
 });

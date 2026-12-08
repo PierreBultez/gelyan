@@ -96,6 +96,33 @@ npm run dev -- --fresh
 2. Go to **Catalogue › Produits**: verify type badges (`Simple`, `Configurable`, `Virtuel`), **Type** filter, **Afficher les variantes** toggle, variant counts on configurables, and `À partir de …` when prices vary.
 3. Go to **Configuration › Boutiques & canaux** (`/admin/settings/stores`): verify the declarative `core_catalog_swatches` section renders with the scope selector (`Réglages pour :`) so store overrides can be saved.
 
+### Scenario 8 — Order Detail Variant Options Snapshot (`/admin/orders/:id`)
+1. Place or inspect an order containing a variant of a configurable product, then open it in **Commandes › Commande** (`/admin/orders/:id`).
+
+- ✅ Expected:
+  - Under the ordered line item, the frozen variant options (`selected_options`, e.g. `Couleur : Noir · Taille : M`) render as chips directly below the product name/SKU, even if the product or options are later modified.
+
+---
+
+## Retest after fix
+
+The following checks verify the PR #40 code review fixes:
+
+1. **Preserve unsaved parent edits during variant operations (`B1`)**:
+   - Open a configurable product with at least one variant, modify the **Nom** field (the save bar shows `1 modification non enregistrée`), then save axis order or dissociate/attach a variant.
+   - ✅ Expected: the **Variantes** section refreshes while the unsaved **Nom** edit and save bar counter remain intact.
+2. **Wizard 200-combination cap, add-mode axis locking, Step 3 validation & numeric option codes (`M1`, `M2`, `M4`, `M11`)**:
+   - Open **Ajouter des variantes** on a configurable product that already has variants: verify unused axes in Step 1 are disabled with an explanation (`Les variantes existantes n'ont pas de valeur pour cet axe…`).
+   - In Step 2, add an inline option with a numeric label (e.g. `38` or `2XL`): verify the generated code is `38` / `2xl` (leading digits preserved).
+   - Verify selecting > 200 total combinations (including existing ones) blocks progression with `Plafond dépassé : maximum 200 combinaisons par génération, variantes existantes comprises.`.
+   - In Step 3, enter an invalid price (`abc`) or select `En ligne` without a price: verify **Voir l'aperçu** is disabled with a clear French error alert.
+3. **Swatch editor safety (`M5`, `M6`, `M7`)**:
+   - In **Catalogue › Attributs**, open a `Pastilles visuelles` attribute, switch a color option to **Image** without uploading a file, and click **Enregistrer**: verify save is blocked with `Choisissez une image pour « … » ou revenez à Couleur / Texte.`.
+   - Switch display mode to **Pastilles texte** on an attribute containing color options: verify no `#rrggbb` hex value leaks into a short-text input (a **Définir un libellé court** button is shown instead).
+4. **Attached variant locked Combination & inherited withdrawal exclusion (`M9`, `M10`)**:
+   - Enable **Exclure ce produit du droit de rétractation** with a legal reason on the configurable parent and save, then open an attached variant.
+   - ✅ Expected: the **Combinaison** card displays the locked axis values with the dissociate-then-attach guidance, axis attributes are read-only in **Caractéristiques**, and **Conformité › Droit de rétractation** displays the inherited exclusion badge and French reason label.
+
 ---
 
 ## 4. Cleanup

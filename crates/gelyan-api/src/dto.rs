@@ -1341,7 +1341,6 @@ pub struct AdminOrderItemDto {
     pub row_total_incl_tax: Money,
     #[schema(example = "79,90\u{202F}€")]
     pub row_total_incl_tax_display: String,
-    #[serde(default)]
     pub selected_options: Vec<SelectedVariantOptionDto>,
 }
 

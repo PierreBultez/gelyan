@@ -1,5 +1,5 @@
 import { CdkDrag, CdkDragHandle, CdkDropList, type CdkDragDrop, moveItemInArray } from '@angular/cdk/drag-drop';
-import { Component, computed, inject, input, linkedSignal, output, signal } from '@angular/core';
+import { Component, computed, effect, inject, input, linkedSignal, output, signal, untracked } from '@angular/core';
 import { FormField, form } from '@angular/forms/signals';
 import { MatButtonModule } from '@angular/material/button';
 import { MatDialog } from '@angular/material/dialog';
@@ -18,7 +18,7 @@ import {
 } from '@gelyan/sdk-angular';
 import { firstValueFrom } from 'rxjs';
 
-import { formatAdminApiError } from '../../core/admin-error';
+import { translateAdminApiError } from '../../core/admin-error';
 import {
   frenchCatalogLabel,
   productStatusLabel,
@@ -166,7 +166,7 @@ const PAGE_SIZE = 10;
                   <td class="px-3 py-2.5">
                     <div class="flex items-center gap-2.5">
                       @if (variant.thumbnail_url) {
-                        <img [src]="variant.thumbnail_url" alt="" class="size-9 shrink-0 rounded border border-line object-cover" />
+                        <img [src]="variant.thumbnail_url" alt="" width="36" height="36" class="size-9 shrink-0 rounded border border-line object-cover" />
                       } @else {
                         <span class="grid size-9 shrink-0 place-items-center rounded bg-surface-2 text-text-muted">
                           <gelyan-admin-icon name="products" [size]="16" />
@@ -253,8 +253,8 @@ const PAGE_SIZE = 10;
           </span>
           @if (totalPages() > 1) {
             <div class="flex gap-2">
-              <button matButton="outlined" type="button" [disabled]="page() === 0" (click)="page.set(page() - 1)">Précédent</button>
-              <button matButton="outlined" type="button" [disabled]="page() >= totalPages() - 1" (click)="page.set(page() + 1)">Suivant</button>
+              <button matButton="outlined" type="button" [disabled]="currentPage() === 0" (click)="page.set(currentPage() - 1)">Précédent</button>
+              <button matButton="outlined" type="button" [disabled]="currentPage() >= totalPages() - 1" (click)="page.set(currentPage() + 1)">Suivant</button>
             </div>
           }
         </div>
@@ -321,16 +321,24 @@ export class ProductVariantsSectionComponent {
   });
 
   protected readonly totalPages = computed(() => Math.max(1, Math.ceil(this.filteredVariants().length / PAGE_SIZE)));
+  protected readonly currentPage = computed(() => Math.min(this.page(), this.totalPages() - 1));
   protected readonly pagedVariants = computed(() => {
-    const start = Math.min(this.page(), this.totalPages() - 1) * PAGE_SIZE;
+    const start = this.currentPage() * PAGE_SIZE;
     return this.filteredVariants().slice(start, start + PAGE_SIZE);
   });
   protected readonly pageStart = computed(() =>
-    this.filteredVariants().length ? Math.min(this.page(), this.totalPages() - 1) * PAGE_SIZE + 1 : 0,
+    this.filteredVariants().length ? this.currentPage() * PAGE_SIZE + 1 : 0,
   );
   protected readonly pageEnd = computed(() =>
-    Math.min((Math.min(this.page(), this.totalPages() - 1) + 1) * PAGE_SIZE, this.filteredVariants().length),
+    Math.min((this.currentPage() + 1) * PAGE_SIZE, this.filteredVariants().length),
   );
+
+  constructor() {
+    effect(() => {
+      this.filterModel();
+      untracked(() => this.page.set(0));
+    });
+  }
 
   protected axisName(axis: AdminVariantAxisDto): string {
     return frenchCatalogLabel(axis.label_i18n, axis.attribute_code);
@@ -418,7 +426,7 @@ export class ProductVariantsSectionComponent {
       this.snack.open('Ordre des axes enregistré.', undefined, { duration: 4000 });
       this.changed.emit();
     } catch (err) {
-      this.error.set(formatAdminApiError(err, "Impossible d'enregistrer l'ordre des axes."));
+      this.error.set(translateAdminApiError(err, "Impossible d'enregistrer l'ordre des axes."));
     } finally {
       this.busy.set(false);
     }
@@ -450,7 +458,7 @@ export class ProductVariantsSectionComponent {
     if (this.busy()) return;
     const confirmed = await this.confirm.confirm({
       title: `Dissocier « ${variant.sku} » ?`,
-      message: `Dissocier « ${variant.sku} » de ce produit ? La variante restera enregistrée comme produit ${variant.product_type === 'virtual' ? 'virtuel' : 'simple'} indépendant et son historique de commandes sera conservé.`,
+      message: `La variante restera enregistrée comme produit ${variant.product_type === 'virtual' ? 'virtuel' : 'simple'} indépendant et son historique de commandes sera conservé.`,
       confirmLabel: 'Dissocier',
     });
     if (!confirmed) return;
@@ -461,7 +469,7 @@ export class ProductVariantsSectionComponent {
       this.snack.open(`Variante « ${variant.sku} » dissociée.`, undefined, { duration: 4000 });
       this.changed.emit();
     } catch (err) {
-      this.error.set(formatAdminApiError(err, 'Impossible de dissocier cette variante.'));
+      this.error.set(translateAdminApiError(err, 'Impossible de dissocier cette variante.'));
     } finally {
       this.busy.set(false);
     }
@@ -482,7 +490,7 @@ export class ProductVariantsSectionComponent {
       this.snack.open(`Variante « ${variant.sku} » archivée.`, undefined, { duration: 4000 });
       this.changed.emit();
     } catch (err) {
-      this.error.set(formatAdminApiError(err, "Impossible d'archiver cette variante."));
+      this.error.set(translateAdminApiError(err, "Impossible d'archiver cette variante."));
     } finally {
       this.busy.set(false);
     }
@@ -504,7 +512,7 @@ export class ProductVariantsSectionComponent {
       this.snack.open(`Brouillon « ${variant.sku} » supprimé.`, undefined, { duration: 4000 });
       this.changed.emit();
     } catch (err) {
-      this.error.set(formatAdminApiError(err, 'Impossible de supprimer ce brouillon.'));
+      this.error.set(translateAdminApiError(err, 'Impossible de supprimer ce brouillon.'));
     } finally {
       this.busy.set(false);
     }

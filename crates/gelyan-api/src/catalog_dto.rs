@@ -1345,6 +1345,9 @@ pub struct AdminInheritedGpsrDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<Object>)]
     pub gpsr_safety_warnings_i18n: Option<serde_json::Value>,
+    pub is_withdrawal_excluded: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub withdrawal_exclusion_reason: Option<String>,
 }
 
 impl From<AdminInheritedGpsrView> for AdminInheritedGpsrDto {
@@ -1353,6 +1356,8 @@ impl From<AdminInheritedGpsrView> for AdminInheritedGpsrDto {
             gpsr_manufacturer: v.gpsr_manufacturer,
             gpsr_eu_responsible: v.gpsr_eu_responsible,
             gpsr_safety_warnings_i18n: v.gpsr_safety_warnings_i18n,
+            is_withdrawal_excluded: v.is_withdrawal_excluded,
+            withdrawal_exclusion_reason: v.withdrawal_exclusion_reason,
         }
     }
 }

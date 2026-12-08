@@ -26,7 +26,10 @@
       { n: 4, title: 'Aperçu' }
     ]; track item.n) {
       <li class="wizard-step" [attr.aria-current]="step() === item.n ? 'step' : null" [attr.data-done]="step() > item.n">
-        <span class="text-xs font-medium text-text-muted">Étape {{ item.n }} / 4</span>
+        <span class="text-xs font-medium text-text-muted">
+          Étape {{ item.n }} / 4
+          @if (step() > item.n) { <span class="sr-only"> (fait)</span> }
+        </span>
         <span class="step-title font-semibold">{{ item.title }}</span>
       </li>
     }
@@ -40,9 +43,9 @@
   } @else if (product(); as detail) {
     <!-- STEP 1: AXES -->
     @if (step() === 1) {
-      <section class="space-y-4 rounded-lg border border-line bg-surface p-5" aria-labelledby="wiz-step1-h">
+      <section class="space-y-4 rounded-lg border border-line bg-surface p-5" aria-labelledby="wiz-step-heading">
         <div>
-          <h2 id="wiz-step1-h" class="text-lg font-semibold">1. Choisissez les axes de variantes (1 à {{ maxAxes }})</h2>
+          <h2 id="wiz-step-heading" tabindex="-1" class="text-lg font-semibold">1. Choisissez les axes de variantes (1 à {{ maxAxes }})</h2>
           <p class="mt-1 text-sm text-text-muted">
             Sélectionnez les attributs qui distinguent vos variantes (par exemple Couleur et Taille), puis ordonnez-les tels qu'ils apparaîtront en boutique.
           </p>
@@ -58,18 +61,22 @@
             @for (attr of eligibleAxes(); track attr.id) {
               @let selected = isAxisSelected(attr.id);
               @let locked = lockedAxisIds().has(attr.id);
+              @let disabledAxis = isAxisDisabledInStep1(attr.id);
               <li class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line p-3"
                 [class.bg-info-surface]="selected">
                 <mat-checkbox
                   [checked]="selected"
-                  [disabled]="locked || (!selected && selectedAxes().length >= maxAxes)"
+                  [disabled]="disabledAxis"
+                  [aria-describedby]="isAddMode() ? 'axis-reason-' + attr.id : ''"
                   (change)="toggleAxis(attr.id, $event.checked)">
                   <span class="font-semibold">{{ attrLabel(attr) }}</span>
                   <span class="ml-2 text-xs text-text-muted">{{ displayModeLabel(attr.display_mode) }} · {{ attr.options.length }} valeur(s)</span>
                 </mat-checkbox>
                 <div class="flex items-center gap-2">
                   @if (locked) {
-                    <span class="text-xs text-text-muted">Utilisé par les {{ existingVariantCount() }} variante(s)</span>
+                    <span [id]="'axis-reason-' + attr.id" class="text-xs text-text-muted">Utilisé par les {{ existingVariantCount() }} variante(s)</span>
+                  } @else if (isAddMode()) {
+                    <span [id]="'axis-reason-' + attr.id" class="text-xs text-text-muted">Les variantes existantes n'ont pas de valeur pour cet axe ; modifiez les axes depuis la fiche produit.</span>
                   }
                   @if (selected) {
                     <span class="rounded-full bg-primary px-2 py-0.5 text-xs font-medium text-on-primary">
@@ -81,7 +88,7 @@
             }
           </ul>
 
-          @if (selectedAxes().length > 1) {
+          @if (selectedAxes().length > 1 && !isAddMode()) {
             <div class="space-y-2 rounded-lg border border-line bg-surface-2 p-3">
               <p class="text-sm font-semibold">Ordre des axes en boutique</p>
               <ul cdkDropList [cdkDropListData]="selectedAxes()" (cdkDropListDropped)="dropSelectedAxis($event)" class="grid gap-2">
@@ -124,11 +131,12 @@
 
     <!-- STEP 2: VALUES -->
     @if (step() === 2) {
+      <h2 id="wiz-step-heading" tabindex="-1" class="sr-only">2. Sélectionnez les valeurs par axe</h2>
       @for (axis of selectedAxes(); track axis.id) {
         @let chosenCount = (selectedOptionsByAttr()[axis.id] ?? []).length;
         <section class="space-y-4 rounded-lg border border-line bg-surface p-5" [attr.aria-labelledby]="'wiz-axis-' + axis.id">
           <div class="flex flex-wrap items-baseline justify-between gap-2">
-            <h2 class="text-lg font-semibold" [id]="'wiz-axis-' + axis.id">{{ attrLabel(axis) }}</h2>
+            <h3 class="text-lg font-semibold" [id]="'wiz-axis-' + axis.id">{{ attrLabel(axis) }}</h3>
             <span class="text-sm text-text-muted">{{ chosenCount }} sur {{ axis.options.length }} cochée(s)</span>
           </div>
 
@@ -140,7 +148,7 @@
                 <label class="option-pill" [attr.data-selected]="checked">
                   <input type="checkbox" [checked]="checked" (change)="toggleOption(axis.id, opt.code, $any($event.target).checked)" />
                   @if (opt.swatch_type === 'image' && opt.swatch_image_url) {
-                    <img [src]="opt.swatch_image_url" alt="" class="swatch-sm rounded border border-control object-cover" />
+                    <img [src]="opt.swatch_image_url" alt="" width="20" height="20" class="swatch-sm rounded border border-control object-cover" />
                   } @else if (optionColor(opt); as color) {
                     <span class="swatch-sm rounded border border-control" [style.background-color]="color" aria-hidden="true"></span>
                   }
@@ -157,12 +165,12 @@
 
           @if (inlineOptionDrafts()[axis.id]; as draft) {
             <form class="space-y-3 rounded-lg border border-line bg-surface-2 p-4" (submit)="createInlineOption(axis, $event)">
-              <h3 class="font-semibold">Nouvelle option pour « {{ attrLabel(axis) }} »</h3>
+              <h4 class="font-semibold">Nouvelle option pour « {{ attrLabel(axis) }} »</h4>
               @if (draft.error) { <gelyan-admin-alert family="danger">{{ draft.error }}</gelyan-admin-alert> }
               <div class="grid gap-3 sm:grid-cols-3">
                 <mat-form-field appearance="outline" subscriptSizing="dynamic">
                   <mat-label>Libellé *</mat-label>
-                  <input matInput [value]="draft.label" (input)="updateInlineOption(axis.id, { label: $any($event.target).value })" />
+                  <input matInput required aria-required="true" [value]="draft.label" (input)="updateInlineOption(axis.id, { label: $any($event.target).value })" />
                 </mat-form-field>
                 <mat-form-field appearance="outline" subscriptSizing="dynamic">
                   <mat-label>Code</mat-label>
@@ -174,11 +182,14 @@
                     <input type="color" [value]="draft.swatchHex" aria-label="Couleur de la nouvelle option"
                       class="h-10 w-10 rounded border border-control bg-surface p-0.5"
                       (input)="updateInlineOption(axis.id, { swatchType: 'color', swatchHex: $any($event.target).value })" />
-                    <input #inlineFile type="file" accept="image/jpeg,image/png,image/webp,image/gif" class="hidden"
+                    <input #inlineFile type="file" accept="image/jpeg,image/png,image/webp" class="hidden"
                       (change)="onInlineOptionFile(axis.id, $event)" />
                     <button matButton="outlined" type="button" (click)="inlineFile.click()">
                       {{ draft.imageFile ? draft.imageFile.name : 'Texture image' }}
                     </button>
+                    @if (draft.imageFile) {
+                      <button matButton type="button" class="text-danger-ink!" (click)="clearInlineOptionFile(axis.id)">Retirer</button>
+                    }
                   </div>
                 } @else if (axis.display_mode === 'text_swatch') {
                   <mat-form-field appearance="outline" subscriptSizing="dynamic">
@@ -202,14 +213,14 @@
         </section>
       }
 
-      <gelyan-admin-alert [family]="newPreviewRows().length > maxVariants ? 'warn' : 'info'">
+      <gelyan-admin-alert [family]="overVariantLimit() ? 'warn' : 'info'">
         <strong>{{ totalCombinations() }} combinaison(s) au total</strong> —
         @if (existingPreviewRows().length) {
           {{ existingPreviewRows().length }} existent déjà (ignorées automatiquement) ·
         }
         {{ newPreviewRows().length }} nouvelle(s) variante(s).
-        @if (newPreviewRows().length > maxVariants) {
-          Attention : le plafond est de {{ maxVariants }} nouvelles variantes par génération.
+        @if (overVariantLimit()) {
+          Plafond dépassé : maximum {{ maxVariants }} combinaisons par génération, variantes existantes comprises.
         }
       </gelyan-admin-alert>
 
@@ -221,9 +232,18 @@
 
     <!-- STEP 3: RULES -->
     @if (step() === 3) {
+      <h2 id="wiz-step-heading" tabindex="-1" class="sr-only">3. Définissez les règles en masse</h2>
       <p class="text-sm text-text-muted">
         Ces règles s'appliquent aux <strong>{{ newPreviewRows().length }} nouvelle(s) variante(s)</strong>. Vous pourrez ajuster chaque ligne à l'étape suivante ; les variantes existantes ne sont pas modifiées.
       </p>
+
+      @if (step3Errors().length) {
+        <gelyan-admin-alert family="danger" title="Corrigez les règles avant de continuer">
+          <ul class="list-disc pl-4">
+            @for (msg of step3Errors(); track msg) { <li>{{ msg }}</li> }
+          </ul>
+        </gelyan-admin-alert>
+      }
 
       <!-- Images -->
       <details open class="rounded-lg border border-line bg-surface p-4">
@@ -254,7 +274,7 @@
                 <select matNativeControl [value]="imageSingleMediaId()" (change)="imageSingleMediaId.set($any($event.target).value); dirty.set(true)">
                   <option value="">Choisissez une image</option>
                   @for (media of detail.media; track media.id; let idx = $index) {
-                    <option [value]="media.id">Image {{ idx + 1 }} ({{ media.role }})</option>
+                    <option [value]="media.id">Image {{ idx + 1 }} — {{ mediaRoleLabel(media.role) }}</option>
                   }
                 </select>
               </mat-form-field>
@@ -271,10 +291,10 @@
                     @for (opt of selectedOptionsForAxis(axis); track opt.code) {
                       <mat-form-field appearance="outline" subscriptSizing="dynamic">
                         <mat-label>Image pour {{ optLabel(opt) }}</mat-label>
-                        <select matNativeControl [value]="imageByOption()[opt.code] ?? ''" (change)="setImageByOption(opt.code, $any($event.target).value)">
+                        <select matNativeControl [value]="imageByOptionValue(axis.id, opt.code)" (change)="setImageByOption(axis.id, opt.code, $any($event.target).value)">
                           <option value="">Aucune</option>
                           @for (media of detail.media; track media.id; let idx = $index) {
-                            <option [value]="media.id">Image {{ idx + 1 }} ({{ media.role }})</option>
+                            <option [value]="media.id">Image {{ idx + 1 }} — {{ mediaRoleLabel(media.role) }}</option>
                           }
                         </select>
                       </mat-form-field>
@@ -311,7 +331,7 @@
             <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-full max-w-xs">
               <mat-label>Prix de vente TTC</mat-label>
               <input matInput inputmode="decimal" [value]="priceSingle()" (input)="priceSingle.set($any($event.target).value); dirty.set(true)" placeholder="79,90" />
-              <span matTextSuffix>{{ currencyCode() }}</span>
+              @if (currencyCode()) { <span matTextSuffix>{{ currencyCode() }}</span> }
             </mat-form-field>
           } @else if (priceMode() === 'by_attribute') {
             <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-full max-w-xs">
@@ -326,8 +346,8 @@
                   @for (opt of selectedOptionsForAxis(axis); track opt.code) {
                     <mat-form-field appearance="outline" subscriptSizing="dynamic">
                       <mat-label>Prix TTC pour {{ optLabel(opt) }}</mat-label>
-                      <input matInput inputmode="decimal" [value]="priceByOption()[opt.code] ?? ''" (input)="setPriceByOption(opt.code, $any($event.target).value)" />
-                      <span matTextSuffix>{{ currencyCode() }}</span>
+                      <input matInput inputmode="decimal" [value]="priceByOptionValue(axis.id, opt.code)" (input)="setPriceByOption(axis.id, opt.code, $any($event.target).value)" />
+                      @if (currencyCode()) { <span matTextSuffix>{{ currencyCode() }}</span> }
                     </mat-form-field>
                   }
                 </div>
@@ -376,7 +396,7 @@
                   @for (opt of selectedOptionsForAxis(axis); track opt.code) {
                     <mat-form-field appearance="outline" subscriptSizing="dynamic">
                       <mat-label>Quantité pour {{ optLabel(opt) }}</mat-label>
-                      <input matInput inputmode="decimal" [value]="stockByOption()[opt.code] ?? ''" (input)="setStockByOption(opt.code, $any($event.target).value)" />
+                      <input matInput inputmode="decimal" [value]="stockByOptionValue(axis.id, opt.code)" (input)="setStockByOption(axis.id, opt.code, $any($event.target).value)" />
                       <span matTextSuffix>unités</span>
                     </mat-form-field>
                   }
@@ -385,6 +405,11 @@
             }
           }
           @if (stockMode() !== 'none') {
+            <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-full max-w-xs">
+              <mat-label>Seuil d'alerte stock bas (facultatif)</mat-label>
+              <input matInput inputmode="decimal" [value]="stockLowThreshold()" (input)="stockLowThreshold.set($any($event.target).value); dirty.set(true)" placeholder="5" />
+              <span matTextSuffix>unités</span>
+            </mat-form-field>
             <div class="flex flex-wrap gap-4">
               <mat-slide-toggle [checked]="stockManage()" (change)="stockManage.set($event.checked); dirty.set(true)">Suivre le stock</mat-slide-toggle>
               <mat-slide-toggle [checked]="stockAllowBackorder()" (change)="stockAllowBackorder.set($event.checked); dirty.set(true)">Accepter les précommandes</mat-slide-toggle>
@@ -403,12 +428,12 @@
           <div class="grid gap-2 sm:grid-cols-2">
             <label class="rule-radio" [attr.data-selected]="variantProductType() === 'simple'">
               <input type="radio" name="variant_type" value="simple" [checked]="variantProductType() === 'simple'"
-                (change)="variantProductType.set('simple'); dirty.set(true)" />
+                (change)="setVariantProductType('simple')" />
               <span class="text-sm font-medium">Produit simple (expédié)</span>
             </label>
             <label class="rule-radio" [attr.data-selected]="variantProductType() === 'virtual'">
               <input type="radio" name="variant_type" value="virtual" [checked]="variantProductType() === 'virtual'"
-                (change)="variantProductType.set('virtual'); stockManage.set(false); dirty.set(true)" />
+                (change)="setVariantProductType('virtual')" />
               <span class="text-sm font-medium">Produit virtuel (sans livraison)</span>
             </label>
           </div>
@@ -445,7 +470,7 @@
                     @for (opt of selectedOptionsForAxis(axis); track opt.code) {
                       <mat-form-field appearance="outline" subscriptSizing="dynamic">
                         <mat-label>Poids (g) pour {{ optLabel(opt) }}</mat-label>
-                        <input matInput inputmode="numeric" [value]="weightByOption()[opt.code] ?? ''" (input)="setWeightByOption(opt.code, $any($event.target).value)" />
+                        <input matInput inputmode="numeric" [value]="weightByOptionValue(axis.id, opt.code)" (input)="setWeightByOption(axis.id, opt.code, $any($event.target).value)" />
                         <span matTextSuffix>g</span>
                       </mat-form-field>
                     }
@@ -484,22 +509,29 @@
 
       <footer class="flex justify-between gap-2">
         <button matButton type="button" (click)="goToStep(2)">Retour</button>
-        <button matButton="filled" type="button" (click)="goToStep(4)">Voir l'aperçu</button>
+        <button matButton="filled" type="button" [disabled]="step3Errors().length > 0" (click)="goToStep(4)">Voir l'aperçu</button>
       </footer>
     }
 
     <!-- STEP 4: PREVIEW & GENERATE -->
     @if (step() === 4) {
       @if (overVariantLimit()) {
-        <gelyan-admin-alert family="danger" title="Plafond de 200 variantes dépassé">
-          Vous tentez de générer {{ toCreateRows().length }} variantes (maximum {{ maxVariants }} par opération). Cochez « Ignorer » sur certaines lignes ou réduisez le nombre de valeurs à l'étape 2.
+        <gelyan-admin-alert family="danger" title="Plafond de 200 combinaisons dépassé">
+          {{ totalCombinations() }} combinaisons sélectionnées au total (maximum {{ maxVariants }} par génération, variantes existantes comprises). Revenez à l'étape 2 pour décocher des valeurs.
+        </gelyan-admin-alert>
+      }
+      @if (step4Errors().length) {
+        <gelyan-admin-alert family="danger" title="Corrigez les lignes signalées">
+          <ul class="list-disc pl-4">
+            @for (msg of step4Errors(); track msg) { <li>{{ msg }}</li> }
+          </ul>
         </gelyan-admin-alert>
       }
 
-      <section class="overflow-hidden rounded-lg border border-line bg-surface" aria-labelledby="wiz-step4-h">
+      <section class="overflow-hidden rounded-lg border border-line bg-surface" aria-labelledby="wiz-step-heading">
         <div class="border-b border-line p-4">
-          <h2 id="wiz-step4-h" class="text-lg font-semibold">Aperçu des variantes ({{ toCreateRows().length }} à créer)</h2>
-          <p class="text-sm text-text-muted">Modifiez une ligne ou cochez « Ignorer » pour exclure une combinaison.</p>
+          <h2 id="wiz-step-heading" tabindex="-1" class="text-lg font-semibold">Aperçu des variantes ({{ toCreateRows().length }} à créer)</h2>
+          <p class="text-sm text-text-muted">Modifiez une ligne ou cochez « Ignorer » pour exclure une combinaison. Les SKU proposés sont ajustés automatiquement en cas de doublon.</p>
         </div>
 
         @if (newPreviewRows().length) {
@@ -509,7 +541,7 @@
                 <tr>
                   <th scope="col" class="px-3 py-2.5">Ignorer</th>
                   <th scope="col" class="px-3 py-2.5">Combinaison</th>
-                  <th scope="col" class="px-3 py-2.5">SKU</th>
+                  <th scope="col" class="px-3 py-2.5">SKU proposé</th>
                   <th scope="col" class="px-3 py-2.5">Nom</th>
                   <th scope="col" class="px-3 py-2.5 text-right">Prix TTC</th>
                   <th scope="col" class="px-3 py-2.5 text-right">Stock</th>
@@ -530,7 +562,7 @@
                           @if (opt) {
                             <span class="inline-flex items-center gap-1 rounded bg-surface-2 px-2 py-0.5 text-xs">
                               @if (opt.swatch_type === 'image' && opt.swatch_image_url) {
-                                <img [src]="opt.swatch_image_url" alt="" class="size-4 rounded border border-control object-cover" />
+                                <img [src]="opt.swatch_image_url" alt="" width="16" height="16" class="size-4 rounded border border-control object-cover" />
                               } @else if (optionColor(opt); as color) {
                                 <span class="size-4 rounded border border-control" [style.background-color]="color" aria-hidden="true"></span>
                               }
@@ -612,7 +644,7 @@
       <footer class="flex flex-wrap items-center justify-between gap-2">
         <button matButton type="button" [disabled]="submitting()" (click)="goToStep(3)">Retour</button>
         <button matButton="filled" type="button"
-          [disabled]="submitting() || overVariantLimit() || !toCreateRows().length"
+          [disabled]="submitting() || overVariantLimit() || !toCreateRows().length || step3Errors().length > 0 || step4Errors().length > 0"
           (click)="submitGeneration()">
           {{ submitting() ? 'Génération…' : 'Générer ' + toCreateRows().length + (toCreateRows().length > 1 ? ' variantes' : ' variante') }}
         </button>

@@ -1,5 +1,5 @@
 import { CdkDrag, CdkDragHandle, CdkDropList, type CdkDragDrop, moveItemInArray } from '@angular/cdk/drag-drop';
-import { Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
+import { Component, computed, DOCUMENT, effect, inject, input, signal, untracked } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
 import { MatCheckboxModule } from '@angular/material/checkbox';
 import { MatFormFieldModule } from '@angular/material/form-field';
@@ -12,6 +12,7 @@ import {
   type AdminAttributeOptionDto,
   type AdminAttributeSetDto,
   type AdminProductDetailDto,
+  type AdminScopeStoreDto,
   type GenerateVariantsRequestDto,
   type GeneratedVariantStatusDto,
   type OptionSwatchTypeDto,
@@ -26,22 +27,29 @@ import {
 } from '@gelyan/sdk-angular';
 import { firstValueFrom } from 'rxjs';
 
+import { optionCatalogCode } from '../core/admin-catalog-code';
 import { normalizeAdminDecimal } from '../core/admin-decimal';
-import { adminProblemCode, formatAdminApiError } from '../core/admin-error';
+import { adminProblemCode, translateAdminApiError } from '../core/admin-error';
 import { AdminScopeService } from '../core/admin-scope.service';
 import {
   frenchCatalogLabel,
   PRODUCT_VISIBILITY_LABELS,
   swatchDisplayModeLabel,
 } from '../core/admin-status-labels';
+import { ConfirmActionService } from '../core/confirm-action.service';
 import type { HasUnsavedChanges } from '../core/unsaved-changes.guard';
 import { AdminAlertComponent } from '../ui/admin-alert.component';
 import { AdminIconComponent } from '../ui/admin-icon.component';
 import { AdminStatusBadgeComponent } from '../ui/admin-status-badge.component';
-import { catalogCode } from './attributes-page.component';
 
 const MAX_AXES = 4;
 const MAX_VARIANTS = 200;
+
+const MEDIA_ROLE_LABELS: Readonly<Record<string, string>> = {
+  main: 'Image principale',
+  gallery: 'Galerie',
+  thumbnail: 'Miniature',
+};
 
 interface PreviewRow {
   readonly key: string;
@@ -85,6 +93,29 @@ function combinationKey(combination: Readonly<Record<string, string>>, axes: rea
     .join('|');
 }
 
+function ruleOptionKey(axisId: string, optionCode: string): string {
+  return `${axisId}:${optionCode}`;
+}
+
+function parsePositiveDecimal(raw: string): string | null {
+  const normalized = normalizeAdminDecimal(raw, { maxFractionDigits: 4 });
+  if (!normalized || !/[1-9]/.test(normalized) || normalized.startsWith('-')) return null;
+  return normalized;
+}
+
+function parseNonNegativeDecimal(raw: string): string | null {
+  const normalized = normalizeAdminDecimal(raw, { maxFractionDigits: 4 });
+  if (!normalized || normalized.startsWith('-')) return null;
+  return normalized;
+}
+
+function parsePositiveInt(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  return parsed > 0 ? parsed : null;
+}
+
 function cartesian<T>(arrays: readonly (readonly T[])[]): T[][] {
   if (!arrays.length) return [];
   return arrays.reduce<T[][]>(
@@ -110,6 +141,8 @@ export class VariantWizardPageComponent implements HasUnsavedChanges {
   private readonly api = inject(GelyanAPIService);
   private readonly router = inject(Router);
   private readonly snack = inject(MatSnackBar);
+  private readonly confirmAction = inject(ConfirmActionService);
+  private readonly document = inject(DOCUMENT);
   protected readonly scopeService = inject(AdminScopeService);
 
   protected readonly maxAxes = MAX_AXES;
@@ -124,6 +157,9 @@ export class VariantWizardPageComponent implements HasUnsavedChanges {
   protected readonly dirty = signal(false);
   protected readonly step = signal<1 | 2 | 3 | 4>(1);
 
+  private readonly loadedStore = signal<AdminScopeStoreDto | null>(null);
+  private loadSequence = 0;
+
   protected readonly product = signal<AdminProductDetailDto | null>(null);
   protected readonly allAttributes = signal<readonly AdminAttributeDefinitionDto[]>([]);
   protected readonly attributeSet = signal<AdminAttributeSetDto | null>(null);
@@ -135,7 +171,7 @@ export class VariantWizardPageComponent implements HasUnsavedChanges {
   // Step 2: inline "+ Nouvelle option" drafts keyed by attribute ID
   protected readonly inlineOptionDrafts = signal<Readonly<Record<string, InlineOptionDraft>>>({});
 
-  // Step 3: bulk rules
+  // Step 3: bulk rules (maps keyed by `${axisId}:${optionCode}` to prevent stale cross-axis codes)
   protected readonly imageMode = signal<'none' | 'single' | 'by_attribute'>('none');
   protected readonly imageSingleMediaId = signal('');
   protected readonly imageAxisId = signal('');
@@ -167,13 +203,13 @@ export class VariantWizardPageComponent implements HasUnsavedChanges {
   protected readonly rowEdits = signal<Readonly<Record<string, RowEdit>>>({});
 
   protected readonly channel = computed(() => {
-    const store = this.scopeService.workingStore();
+    const store = this.loadedStore() ?? this.scopeService.workingStore();
     return this.scopeService.channels().find(({ id }) => id === store?.channel_id);
   });
-  protected readonly currencyCode = computed(() => this.channel()?.base_currency ?? 'EUR');
+  protected readonly currencyCode = computed(() => this.channel()?.base_currency ?? '');
   protected readonly parentName = computed(() => {
     const detail = this.product();
-    const storeId = this.scopeService.workingStore()?.id;
+    const storeId = (this.loadedStore() ?? this.scopeService.workingStore())?.id;
     const tr = detail?.translations.find((t) => t.store_id === storeId) ?? detail?.translations[0];
     return tr?.name || detail?.sku || 'Produit configurable';
   });
@@ -254,7 +290,8 @@ export class VariantWizardPageComponent implements HasUnsavedChanges {
     this.newPreviewRows().filter((row) => !this.rowEdits()[row.key]?.skip),
   );
   protected readonly totalCombinations = computed(() => this.previewRows().length);
-  protected readonly overVariantLimit = computed(() => this.toCreateRows().length > MAX_VARIANTS);
+  /** Backend enforces the 200-variant cap on the total Cartesian product (existing + skipped included). */
+  protected readonly overVariantLimit = computed(() => this.totalCombinations() > MAX_VARIANTS);
 
   protected readonly canAdvanceStep1 = computed(() =>
     this.selectedAxes().length >= 1 && this.selectedAxes().length <= MAX_AXES,
@@ -264,18 +301,120 @@ export class VariantWizardPageComponent implements HasUnsavedChanges {
       && this.selectedAxes().every((axis) => (this.selectedOptionsByAttr()[axis.id]?.length ?? 0) > 0),
   );
 
+  protected readonly step3Errors = computed<readonly string[]>(() => {
+    const errors: string[] = [];
+    const active = this.defaultStatus() === 'active';
+
+    // Price validation
+    if (this.priceMode() === 'single') {
+      const raw = this.priceSingle().trim();
+      if (raw && !parsePositiveDecimal(raw)) {
+        errors.push('Saisissez un prix TTC valide supérieur à 0 (ex. 79,90).');
+      } else if (active && !raw) {
+        errors.push('Pour publier les variantes directement « En ligne », renseignez un prix TTC.');
+      }
+    } else if (this.priceMode() === 'by_attribute') {
+      const axis = this.selectedAxes().find((a) => a.id === this.priceAxisId());
+      if (axis) {
+        for (const opt of this.selectedOptionsForAxis(axis)) {
+          const raw = (this.priceByOption()[ruleOptionKey(axis.id, opt.code)] ?? '').trim();
+          if (raw && !parsePositiveDecimal(raw)) {
+            errors.push(`Prix invalide pour « ${this.optLabel(opt)} » (ex. 79,90).`);
+          } else if (active && !raw) {
+            errors.push(`Renseignez un prix TTC pour « ${this.optLabel(opt)} » ou choisissez le statut « Brouillon ».`);
+          }
+        }
+      }
+    } else if (active) {
+      errors.push('Pour créer des variantes directement « En ligne », choisissez une règle de prix (ou passez en « Brouillon »).');
+    }
+
+    // Stock validation
+    if (this.stockMode() === 'single') {
+      const raw = this.stockSingle().trim();
+      if (raw && !parseNonNegativeDecimal(raw)) {
+        errors.push('Saisissez une quantité de stock valide (nombre positif ou nul).');
+      }
+    } else if (this.stockMode() === 'by_attribute') {
+      const axis = this.selectedAxes().find((a) => a.id === this.stockAxisId());
+      if (axis) {
+        for (const opt of this.selectedOptionsForAxis(axis)) {
+          const raw = (this.stockByOption()[ruleOptionKey(axis.id, opt.code)] ?? '').trim();
+          if (raw && !parseNonNegativeDecimal(raw)) {
+            errors.push(`Quantité de stock invalide pour « ${this.optLabel(opt)} ».`);
+          }
+        }
+      }
+    }
+    const low = this.stockLowThreshold().trim();
+    if (this.stockMode() !== 'none' && low && !parseNonNegativeDecimal(low)) {
+      errors.push("Le seuil d'alerte stock bas doit être un nombre positif ou nul.");
+    }
+
+    // Weight validation (simple variants only)
+    if (this.variantProductType() === 'simple') {
+      if (this.weightMode() === 'single') {
+        const raw = this.weightSingle().trim();
+        if (raw && !parsePositiveInt(raw)) {
+          errors.push("Saisissez un poids entier en grammes supérieur à 0 (ex. 600).");
+        } else if (active && !raw) {
+          errors.push("Pour publier des variantes simples directement « En ligne », renseignez un poids en grammes.");
+        }
+      } else if (this.weightMode() === 'by_attribute') {
+        const axis = this.selectedAxes().find((a) => a.id === this.weightAxisId());
+        if (axis) {
+          for (const opt of this.selectedOptionsForAxis(axis)) {
+            const raw = (this.weightByOption()[ruleOptionKey(axis.id, opt.code)] ?? '').trim();
+            if (raw && !parsePositiveInt(raw)) {
+              errors.push(`Poids invalide pour « ${this.optLabel(opt)} » (entier en grammes supérieur à 0).`);
+            } else if (active && !raw) {
+              errors.push(`Renseignez un poids en grammes pour « ${this.optLabel(opt)} » ou choisissez « Brouillon ».`);
+            }
+          }
+        }
+      } else if (active) {
+        errors.push("Pour créer des variantes simples directement « En ligne », renseignez un poids (ou passez en « Brouillon »).");
+      }
+    }
+
+    return errors;
+  });
+
+  protected readonly step4Errors = computed<readonly string[]>(() => {
+    const errors: string[] = [];
+    for (const row of this.toCreateRows()) {
+      const sku = this.rowValue(row, 'sku').trim();
+      if (!sku) {
+        errors.push(`Le SKU est obligatoire pour ${row.defaultName}.`);
+      }
+      const price = this.rowValue(row, 'price').trim();
+      if (price && !parsePositiveDecimal(price)) {
+        errors.push(`Prix invalide pour ${sku || row.defaultSku} (ex. 79,90).`);
+      }
+      const stock = this.rowValue(row, 'stock').trim();
+      if (stock && !parseNonNegativeDecimal(stock)) {
+        errors.push(`Stock invalide pour ${sku || row.defaultSku}.`);
+      }
+    }
+    return errors;
+  });
+
   constructor() {
     effect(() => {
       const id = this.id();
       const store = this.scopeService.workingStore();
       if (id && store) {
-        untracked(() => void this.load(id, store.id));
+        untracked(() => void this.openStore(id, store));
       }
     });
   }
 
   unsavedChangesCount(): number {
     return this.dirty() ? 1 : 0;
+  }
+
+  protected mediaRoleLabel(role: string): string {
+    return MEDIA_ROLE_LABELS[role] ?? 'Image';
   }
 
   protected attrLabel(attr: AdminAttributeDefinitionDto): string {
@@ -309,8 +448,13 @@ export class VariantWizardPageComponent implements HasUnsavedChanges {
     return this.selectedAxisIds().indexOf(attrId);
   }
 
+  protected isAxisDisabledInStep1(attrId: string): boolean {
+    if (this.isAddMode()) return true;
+    return !this.isAxisSelected(attrId) && this.selectedAxes().length >= MAX_AXES;
+  }
+
   protected toggleAxis(attrId: string, checked: boolean): void {
-    if (this.lockedAxisIds().has(attrId)) return;
+    if (this.isAddMode() || this.lockedAxisIds().has(attrId)) return;
     this.dirty.set(true);
     if (checked) {
       if (this.selectedAxisIds().length >= MAX_AXES || this.selectedAxisIds().includes(attrId)) return;
@@ -326,6 +470,7 @@ export class VariantWizardPageComponent implements HasUnsavedChanges {
   }
 
   protected moveSelectedAxis(from: number, to: number): void {
+    if (this.isAddMode()) return;
     const ids = [...this.selectedAxisIds()];
     if (from === to || to < 0 || to >= ids.length) return;
     moveItemInArray(ids, from, to);
@@ -384,7 +529,7 @@ export class VariantWizardPageComponent implements HasUnsavedChanges {
       if (!existing) return current;
       const updated = { ...existing, ...patch };
       if (patch.label !== undefined && !updated.codeEdited) {
-        updated.code = catalogCode(patch.label);
+        updated.code = optionCatalogCode(patch.label);
       }
       return { ...current, [attrId]: updated };
     });
@@ -399,14 +544,22 @@ export class VariantWizardPageComponent implements HasUnsavedChanges {
     }
   }
 
+  protected clearInlineOptionFile(attrId: string): void {
+    this.updateInlineOption(attrId, { imageFile: null });
+  }
+
   protected async createInlineOption(attr: AdminAttributeDefinitionDto, event: Event): Promise<void> {
     event.preventDefault();
     const draft = this.inlineOptionDrafts()[attr.id];
     if (!draft || draft.saving) return;
     const label = draft.label.trim();
-    const code = (draft.code.trim() || catalogCode(label)).toLowerCase();
-    if (!label || !code) {
+    if (!label) {
       this.updateInlineOption(attr.id, { error: 'Renseignez le libellé de la nouvelle option.' });
+      return;
+    }
+    const code = (draft.code.trim() || optionCatalogCode(label)).toLowerCase();
+    if (!code) {
+      this.updateInlineOption(attr.id, { error: 'Renseignez un code technique valide (lettres ou chiffres).' });
       return;
     }
     this.updateInlineOption(attr.id, { saving: true, error: '' });
@@ -424,43 +577,76 @@ export class VariantWizardPageComponent implements HasUnsavedChanges {
           sort_order: attr.options.length * 10,
         }),
       );
+      let imageFailed = false;
       if (draft.swatchType === 'image' && draft.imageFile) {
-        created = await firstValueFrom(
-          this.api.uploadAdminAttributeOptionSwatchImage(attr.id, created.id, { file: draft.imageFile }),
-        );
+        try {
+          created = await firstValueFrom(
+            this.api.uploadAdminAttributeOptionSwatchImage(attr.id, created.id, { file: draft.imageFile }),
+          );
+        } catch {
+          imageFailed = true;
+        }
       }
       this.allAttributes.update((list) => list.map((item) =>
         item.id === attr.id ? { ...item, options: [...item.options, created] } : item,
       ));
       this.toggleOption(attr.id, created.code, true);
       this.closeInlineOption(attr.id);
-      this.snack.open(`Option « ${label} » créée et sélectionnée.`, undefined, { duration: 4000 });
+      this.snack.open(
+        imageFailed
+          ? `Option « ${label} » créée et cochée ; l'image n'a pas pu être envoyée.`
+          : `Option « ${label} » créée et sélectionnée.`,
+        undefined,
+        { duration: 4500 },
+      );
     } catch (err) {
       this.updateInlineOption(attr.id, {
         saving: false,
-        error: formatAdminApiError(err, "Impossible de créer cette option."),
+        error: translateAdminApiError(err, "Impossible de créer cette option."),
       });
     }
   }
 
-  protected setImageByOption(optionCode: string, mediaId: string): void {
+  protected setVariantProductType(type: VariantProductTypeDto): void {
+    this.variantProductType.set(type);
+    this.stockManage.set(type === 'simple');
     this.dirty.set(true);
-    this.imageByOption.update((map) => ({ ...map, [optionCode]: mediaId }));
   }
 
-  protected setPriceByOption(optionCode: string, value: string): void {
-    this.dirty.set(true);
-    this.priceByOption.update((map) => ({ ...map, [optionCode]: value }));
+  protected imageByOptionValue(axisId: string, optionCode: string): string {
+    return this.imageByOption()[ruleOptionKey(axisId, optionCode)] ?? '';
   }
 
-  protected setStockByOption(optionCode: string, value: string): void {
+  protected setImageByOption(axisId: string, optionCode: string, mediaId: string): void {
     this.dirty.set(true);
-    this.stockByOption.update((map) => ({ ...map, [optionCode]: value }));
+    this.imageByOption.update((map) => ({ ...map, [ruleOptionKey(axisId, optionCode)]: mediaId }));
   }
 
-  protected setWeightByOption(optionCode: string, value: string): void {
+  protected priceByOptionValue(axisId: string, optionCode: string): string {
+    return this.priceByOption()[ruleOptionKey(axisId, optionCode)] ?? '';
+  }
+
+  protected setPriceByOption(axisId: string, optionCode: string, value: string): void {
     this.dirty.set(true);
-    this.weightByOption.update((map) => ({ ...map, [optionCode]: value }));
+    this.priceByOption.update((map) => ({ ...map, [ruleOptionKey(axisId, optionCode)]: value }));
+  }
+
+  protected stockByOptionValue(axisId: string, optionCode: string): string {
+    return this.stockByOption()[ruleOptionKey(axisId, optionCode)] ?? '';
+  }
+
+  protected setStockByOption(axisId: string, optionCode: string, value: string): void {
+    this.dirty.set(true);
+    this.stockByOption.update((map) => ({ ...map, [ruleOptionKey(axisId, optionCode)]: value }));
+  }
+
+  protected weightByOptionValue(axisId: string, optionCode: string): string {
+    return this.weightByOption()[ruleOptionKey(axisId, optionCode)] ?? '';
+  }
+
+  protected setWeightByOption(axisId: string, optionCode: string, value: string): void {
+    this.dirty.set(true);
+    this.weightByOption.update((map) => ({ ...map, [ruleOptionKey(axisId, optionCode)]: value }));
   }
 
   protected rowValue(row: PreviewRow, field: 'sku' | 'name' | 'price' | 'stock'): string {
@@ -490,8 +676,12 @@ export class VariantWizardPageComponent implements HasUnsavedChanges {
     this.error.set('');
     if (target >= 2 && !this.canAdvanceStep1()) return;
     if (target >= 3 && !this.canAdvanceStep2()) return;
+    if (target === 4 && this.step3Errors().length > 0) return;
     if (target === 3) this.syncRuleAxes();
     this.step.set(target);
+    this.document.defaultView?.requestAnimationFrame(() => {
+      this.document.getElementById('wiz-step-heading')?.focus();
+    });
   }
 
   protected imageRuleSummary(): string {
@@ -504,7 +694,9 @@ export class VariantWizardPageComponent implements HasUnsavedChanges {
   protected priceRuleSummary(): string {
     if (this.priceMode() === 'none') return 'Aucun (brouillon)';
     if (this.priceMode() === 'single') {
-      return this.priceSingle().trim() ? `${this.priceSingle().trim()} ${this.currencyCode()} TTC pour toutes` : 'Un prix pour toutes';
+      return this.priceSingle().trim()
+        ? `${this.priceSingle().trim()} ${this.currencyCode()} TTC pour toutes`.trim()
+        : 'Un prix pour toutes';
     }
     const axis = this.selectedAxes().find((a) => a.id === this.priceAxisId());
     return axis ? `Par ${this.attrLabel(axis)}` : 'Par attribut';
@@ -528,7 +720,16 @@ export class VariantWizardPageComponent implements HasUnsavedChanges {
 
   protected async submitGeneration(): Promise<void> {
     const detail = this.product();
-    if (!detail || this.submitting() || this.overVariantLimit() || !this.toCreateRows().length) return;
+    if (
+      !detail
+      || this.submitting()
+      || this.overVariantLimit()
+      || !this.toCreateRows().length
+      || this.step3Errors().length > 0
+      || this.step4Errors().length > 0
+    ) {
+      return;
+    }
     this.submitting.set(true);
     this.error.set('');
     try {
@@ -543,10 +744,24 @@ export class VariantWizardPageComponent implements HasUnsavedChanges {
       this.snack.open(msg, undefined, { duration: 5000 });
       await this.router.navigate(['/products', detail.id], { fragment: 'variants' });
     } catch (err) {
-      if (adminProblemCode(err) === 'variant_generation_limit_exceeded') {
-        this.error.set(`Plafond de ${MAX_VARIANTS} variantes par génération dépassé. Réduisez le nombre de combinaisons.`);
+      const code = adminProblemCode(err);
+      if (code === 'variant_combination_conflict') {
+        const store = this.loadedStore() ?? this.scopeService.workingStore();
+        if (store) {
+          try {
+            const fresh = await firstValueFrom(this.api.getAdminProduct(detail.id, { store_id: store.id }));
+            this.product.set(fresh);
+          } catch {
+            // Keep existing preview if refresh fails
+          }
+        }
+        this.error.set(
+          "Une autre opération vient de créer certaines combinaisons ; l'aperçu a été actualisé, relancez la génération.",
+        );
       } else {
-        this.error.set(formatAdminApiError(err, 'Impossible de générer les variantes. Vérifiez les champs et réessayez.'));
+        this.error.set(
+          translateAdminApiError(err, 'Impossible de générer les variantes. Vérifiez les champs et réessayez.'),
+        );
       }
       this.submitting.set(false);
     }
@@ -560,26 +775,29 @@ export class VariantWizardPageComponent implements HasUnsavedChanges {
       option_codes: this.selectedOptionsByAttr()[axis.id] ?? [],
     }));
 
-    const currency = this.currencyCode();
+    const currency = this.currencyCode() || 'EUR';
     let price_rule: VariantPriceRuleDto = { mode: 'none' };
     if (this.priceMode() === 'single') {
-      const price = normalizeAdminDecimal(this.priceSingle(), { maxFractionDigits: 4 });
+      const price = parsePositiveDecimal(this.priceSingle());
       if (price) price_rule = { mode: 'single', price, currency_code: currency, tax_included: true };
-    } else if (this.priceMode() === 'by_attribute' && this.priceAxisId()) {
-      const values: Record<string, string> = {};
-      for (const [code, raw] of Object.entries(this.priceByOption())) {
-        const parsed = normalizeAdminDecimal(raw, { maxFractionDigits: 4 });
-        if (parsed) values[code] = parsed;
-      }
-      if (Object.keys(values).length) {
-        price_rule = { mode: 'by_attribute', attribute_id: this.priceAxisId(), currency_code: currency, tax_included: true, values };
+    } else if (this.priceMode() === 'by_attribute') {
+      const axis = axes.find((a) => a.id === this.priceAxisId());
+      if (axis) {
+        const values: Record<string, string> = {};
+        for (const opt of this.selectedOptionsForAxis(axis)) {
+          const parsed = parsePositiveDecimal(this.priceByOptionValue(axis.id, opt.code));
+          if (parsed) values[opt.code] = parsed;
+        }
+        if (Object.keys(values).length) {
+          price_rule = { mode: 'by_attribute', attribute_id: axis.id, currency_code: currency, tax_included: true, values };
+        }
       }
     }
 
     let stock_rule: VariantStockRuleDto = { mode: 'none' };
-    const lowThreshold = normalizeAdminDecimal(this.stockLowThreshold(), { maxFractionDigits: 4 });
+    const lowThreshold = parseNonNegativeDecimal(this.stockLowThreshold());
     if (this.stockMode() === 'single') {
-      const qty = normalizeAdminDecimal(this.stockSingle(), { maxFractionDigits: 4 }) ?? '0';
+      const qty = parseNonNegativeDecimal(this.stockSingle()) ?? '0';
       stock_rule = {
         mode: 'single',
         quantity: qty,
@@ -587,35 +805,43 @@ export class VariantWizardPageComponent implements HasUnsavedChanges {
         allow_backorder: this.stockAllowBackorder(),
         low_stock_threshold: lowThreshold,
       };
-    } else if (this.stockMode() === 'by_attribute' && this.stockAxisId()) {
-      const values: Record<string, string> = {};
-      for (const [code, raw] of Object.entries(this.stockByOption())) {
-        const parsed = normalizeAdminDecimal(raw, { maxFractionDigits: 4 });
-        if (parsed) values[code] = parsed;
-      }
-      if (Object.keys(values).length) {
-        stock_rule = {
-          mode: 'by_attribute',
-          attribute_id: this.stockAxisId(),
-          manage_stock: this.stockManage(),
-          allow_backorder: this.stockAllowBackorder(),
-          low_stock_threshold: lowThreshold,
-          values,
-        };
+    } else if (this.stockMode() === 'by_attribute') {
+      const axis = axes.find((a) => a.id === this.stockAxisId());
+      if (axis) {
+        const values: Record<string, string> = {};
+        for (const opt of this.selectedOptionsForAxis(axis)) {
+          const parsed = parseNonNegativeDecimal(this.stockByOptionValue(axis.id, opt.code));
+          if (parsed) values[opt.code] = parsed;
+        }
+        if (Object.keys(values).length) {
+          stock_rule = {
+            mode: 'by_attribute',
+            attribute_id: axis.id,
+            manage_stock: this.stockManage(),
+            allow_backorder: this.stockAllowBackorder(),
+            low_stock_threshold: lowThreshold,
+            values,
+          };
+        }
       }
     }
 
     let weight_rule: VariantWeightRuleDto = { mode: 'none' };
     if (this.variantProductType() === 'simple') {
-      if (this.weightMode() === 'single' && /^\d+$/.test(this.weightSingle().trim())) {
-        weight_rule = { mode: 'single', weight_grams: Number.parseInt(this.weightSingle().trim(), 10) };
-      } else if (this.weightMode() === 'by_attribute' && this.weightAxisId()) {
-        const values: Record<string, number> = {};
-        for (const [code, raw] of Object.entries(this.weightByOption())) {
-          if (/^\d+$/.test(raw.trim())) values[code] = Number.parseInt(raw.trim(), 10);
-        }
-        if (Object.keys(values).length) {
-          weight_rule = { mode: 'by_attribute', attribute_id: this.weightAxisId(), values };
+      if (this.weightMode() === 'single') {
+        const grams = parsePositiveInt(this.weightSingle());
+        if (grams) weight_rule = { mode: 'single', weight_grams: grams };
+      } else if (this.weightMode() === 'by_attribute') {
+        const axis = axes.find((a) => a.id === this.weightAxisId());
+        if (axis) {
+          const values: Record<string, number> = {};
+          for (const opt of this.selectedOptionsForAxis(axis)) {
+            const grams = parsePositiveInt(this.weightByOptionValue(axis.id, opt.code));
+            if (grams) values[opt.code] = grams;
+          }
+          if (Object.keys(values).length) {
+            weight_rule = { mode: 'by_attribute', attribute_id: axis.id, values };
+          }
         }
       }
     }
@@ -623,13 +849,17 @@ export class VariantWizardPageComponent implements HasUnsavedChanges {
     let image_rule: VariantImageRuleDto = { mode: 'none' };
     if (this.imageMode() === 'single' && this.imageSingleMediaId()) {
       image_rule = { mode: 'single', source_media_id: this.imageSingleMediaId() };
-    } else if (this.imageMode() === 'by_attribute' && this.imageAxisId()) {
-      const values: Record<string, string> = {};
-      for (const [code, mediaId] of Object.entries(this.imageByOption())) {
-        if (mediaId) values[code] = mediaId;
-      }
-      if (Object.keys(values).length) {
-        image_rule = { mode: 'by_attribute', attribute_id: this.imageAxisId(), values };
+    } else if (this.imageMode() === 'by_attribute') {
+      const axis = axes.find((a) => a.id === this.imageAxisId());
+      if (axis) {
+        const values: Record<string, string> = {};
+        for (const opt of this.selectedOptionsForAxis(axis)) {
+          const mediaId = this.imageByOptionValue(axis.id, opt.code);
+          if (mediaId) values[opt.code] = mediaId;
+        }
+        if (Object.keys(values).length) {
+          image_rule = { mode: 'by_attribute', attribute_id: axis.id, values };
+        }
       }
     }
 
@@ -652,14 +882,14 @@ export class VariantWizardPageComponent implements HasUnsavedChanges {
           hasChange = true;
         }
         if (edit.price !== undefined && edit.price.trim() !== row.defaultPrice) {
-          const parsed = normalizeAdminDecimal(edit.price, { maxFractionDigits: 4 });
+          const parsed = parsePositiveDecimal(edit.price);
           if (parsed) {
             override.price = parsed;
             hasChange = true;
           }
         }
         if (edit.stock !== undefined && edit.stock.trim() !== row.defaultStock) {
-          const parsed = normalizeAdminDecimal(edit.stock, { maxFractionDigits: 4 });
+          const parsed = parseNonNegativeDecimal(edit.stock);
           if (parsed) {
             override.quantity = parsed;
             hasChange = true;
@@ -686,7 +916,7 @@ export class VariantWizardPageComponent implements HasUnsavedChanges {
     if (this.priceMode() === 'single') return this.priceSingle().trim();
     if (this.priceMode() === 'by_attribute') {
       const idx = axes.findIndex((a) => a.id === this.priceAxisId());
-      if (idx >= 0) return this.priceByOption()[tuple[idx].code]?.trim() ?? '';
+      if (idx >= 0) return this.priceByOptionValue(axes[idx].id, tuple[idx].code).trim();
     }
     return '';
   }
@@ -695,7 +925,7 @@ export class VariantWizardPageComponent implements HasUnsavedChanges {
     if (this.stockMode() === 'single') return this.stockSingle().trim();
     if (this.stockMode() === 'by_attribute') {
       const idx = axes.findIndex((a) => a.id === this.stockAxisId());
-      if (idx >= 0) return this.stockByOption()[tuple[idx].code]?.trim() ?? '';
+      if (idx >= 0) return this.stockByOptionValue(axes[idx].id, tuple[idx].code).trim();
     }
     return '';
   }
@@ -708,15 +938,67 @@ export class VariantWizardPageComponent implements HasUnsavedChanges {
     if (!this.selectedAxisIds().includes(this.weightAxisId())) this.weightAxisId.set(firstId);
   }
 
+  private resetWizardState(): void {
+    this.step.set(1);
+    this.inlineOptionDrafts.set({});
+    this.imageMode.set('none');
+    this.imageSingleMediaId.set('');
+    this.imageByOption.set({});
+    this.priceMode.set('single');
+    this.priceSingle.set('');
+    this.priceByOption.set({});
+    this.stockMode.set('single');
+    this.stockSingle.set('10');
+    this.stockManage.set(true);
+    this.stockAllowBackorder.set(false);
+    this.stockLowThreshold.set('');
+    this.stockByOption.set({});
+    this.variantProductType.set('simple');
+    this.weightMode.set('single');
+    this.weightSingle.set('');
+    this.weightByOption.set({});
+    this.defaultStatus.set('draft');
+    this.defaultVisibility.set('not_visible');
+    this.rowEdits.set({});
+    this.dirty.set(false);
+  }
+
+  private async openStore(productId: string, store: AdminScopeStoreDto): Promise<void> {
+    const previous = this.loadedStore();
+    if (previous && previous.id !== store.id && this.dirty()) {
+      const confirmed = await this.confirmAction.confirm({
+        title: 'Changer de boutique sans enregistrer ?',
+        message: "Votre saisie en cours dans l'assistant sera perdue.",
+        confirmLabel: 'Changer de boutique',
+        cancelLabel: "Rester dans l'assistant",
+        destructive: true,
+      });
+      if (!confirmed) {
+        if (store.id === this.scopeService.workingStore()?.id) {
+          this.scopeService.selectWorkingStore(previous.id);
+        }
+        return;
+      }
+    }
+    if (store.id !== this.scopeService.workingStore()?.id || productId !== this.id()) return;
+    this.loadedStore.set(store);
+    await this.load(productId, store.id);
+  }
+
   private async load(productId: string, storeId: string): Promise<void> {
+    const seq = ++this.loadSequence;
     this.loading.set(true);
     this.error.set('');
+    this.resetWizardState();
     try {
       const [detail, attributesRes, setsRes] = await Promise.all([
         firstValueFrom(this.api.getAdminProduct(productId, { store_id: storeId })),
         firstValueFrom(this.api.listAdminAttributes()),
         firstValueFrom(this.api.listAdminAttributeSets()),
       ]);
+      if (seq !== this.loadSequence || productId !== this.id() || storeId !== this.scopeService.workingStore()?.id) {
+        return;
+      }
       if (detail.product_type !== 'configurable') {
         await this.router.navigate(['/products', productId]);
         return;
@@ -748,9 +1030,11 @@ export class VariantWizardPageComponent implements HasUnsavedChanges {
       this.syncRuleAxes();
       this.dirty.set(false);
     } catch (err) {
-      this.error.set(formatAdminApiError(err, "Impossible de charger l'assistant de variantes."));
+      if (seq === this.loadSequence) {
+        this.error.set(translateAdminApiError(err, "Impossible de charger l'assistant de variantes."));
+      }
     } finally {
-      this.loading.set(false);
+      if (seq === this.loadSequence) this.loading.set(false);
     }
   }
 }

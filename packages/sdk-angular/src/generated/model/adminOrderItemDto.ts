@@ -26,7 +26,7 @@ export interface AdminOrderItemDto {
   row_total_excl_tax: Money;
   row_total_incl_tax: Money;
   row_total_incl_tax_display: string;
-  selected_options?: SelectedVariantOptionDto[];
+  selected_options: SelectedVariantOptionDto[];
   sku: string;
   tax_rate_percent: string;
   unit_price_excl_tax: Money;

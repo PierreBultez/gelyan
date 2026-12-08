@@ -254,6 +254,37 @@ export class ProductEditPageComponent {
     !!(this.model().gpsrEuName.trim() || this.model().gpsrEuAddress.trim() || this.model().gpsrEuEmail.trim()),
   );
   protected readonly hasOwnGpsrWarning = computed(() => !!this.model().gpsrWarningFr.trim());
+  protected readonly parentWithdrawalExcluded = computed(() => !!this.product()?.inherited_gpsr?.is_withdrawal_excluded);
+  protected readonly parentWithdrawalReason = computed(() => {
+    const raw = this.product()?.inherited_gpsr?.withdrawal_exclusion_reason?.trim() ?? '';
+    if (!raw) return '';
+    return this.withdrawalReasons().find((r) => String(r.article_paragraph) === raw || r.label === raw)?.label ?? raw;
+  });
+  protected readonly attachedVariantAxes = computed(() => {
+    const detail = this.product();
+    if (!detail?.parent_id || !detail.variant_axes?.length) return [];
+    const attrs = new Map(this.allAttributes().map((a) => [a.code, a]));
+    const values = detail.attributes as Record<string, unknown>;
+    return [...detail.variant_axes]
+      .sort((a, b) => a.position - b.position)
+      .map((axis) => {
+        const raw = values[axis.attribute_code];
+        const code = typeof raw === 'string' ? raw : '';
+        const attr = attrs.get(axis.attribute_code);
+        const opt = attr?.options.find((o) => o.code === code);
+        return {
+          attributeId: axis.attribute_id,
+          attributeCode: axis.attribute_code,
+          axisLabel: frenchCatalogLabel(axis.label_i18n, axis.attribute_code),
+          optionLabel: opt ? frenchCatalogLabel(opt.label_i18n, opt.code) : code || '—',
+          color: opt?.swatch_type === 'color' && /^#[\da-f]{6}$/i.test(opt.swatch_value ?? '') ? opt.swatch_value ?? null : null,
+          imageUrl: opt?.swatch_type === 'image' ? opt.swatch_image_url ?? null : null,
+        };
+      });
+  });
+  protected readonly readonlyCharacteristicCodes = computed<ReadonlySet<string>>(() =>
+    new Set(this.attachedVariantAxes().map((axis) => axis.attributeCode)),
+  );
   protected readonly isCreateMode = computed(() => !this.id());
   protected readonly taxClasses = signal<readonly AdminTaxClassDto[]>([]);
   protected readonly allAttributes = signal<readonly AdminAttributeDefinitionDto[]>([]);
@@ -333,6 +364,7 @@ export class ProductEditPageComponent {
     }
     return [
       { id: 'general', label: 'Général' },
+      ...(this.attachedVariantAxes().length ? [{ id: 'combination', label: 'Combinaison' }] : []),
       { id: 'media', label: 'Médias' },
       { id: 'pricing', label: 'Prix' },
       { id: 'stock', label: type === 'virtual' ? 'Disponibilité' : 'Stock' },
@@ -461,22 +493,62 @@ export class ProductEditPageComponent {
     } else if (type === 'configurable') {
       this.fields.weightGrams().value.set('');
       this.fields.initialPrice().value.set('');
+      this.fields.unitMeasure().value.set('');
+      this.fields.unitQuantity().value.set('');
+      this.fields.inventoryQty().value.set('0');
+      this.fields.lowStockThreshold().value.set('');
     } else if (!this.model().manageStock) {
       this.fields.manageStock().value.set(true);
     }
   }
 
+  protected startGpsrOverride(section: 'mfr' | 'eu' | 'warning', inputId: string): void {
+    if (section === 'mfr') this.overrideGpsrMfr.set(true);
+    else if (section === 'eu') this.overrideGpsrEu.set(true);
+    else this.overrideGpsrWarning.set(true);
+    this.document.defaultView?.requestAnimationFrame(() => {
+      this.document.getElementById(inputId)?.focus();
+    });
+  }
+
+  protected revertGpsrOverride(section: 'mfr' | 'eu' | 'warning'): void {
+    if (section === 'mfr') {
+      this.fields.gpsrMfrName().value.set('');
+      this.fields.gpsrMfrAddress().value.set('');
+      this.fields.gpsrMfrEmail().value.set('');
+      this.overrideGpsrMfr.set(false);
+    } else if (section === 'eu') {
+      this.fields.gpsrEuName().value.set('');
+      this.fields.gpsrEuAddress().value.set('');
+      this.fields.gpsrEuEmail().value.set('');
+      this.overrideGpsrEu.set(false);
+    } else {
+      this.fields.gpsrWarningFr().value.set('');
+      this.overrideGpsrWarning.set(false);
+    }
+  }
+
+  /**
+   * Merge only server-side variant/axis updates without touching editable form state or the dirty
+   * snapshot (preserves README §2.5 two-save model).
+   */
   protected async reloadCurrentProduct(): Promise<void> {
     const ctx = this.loadedContext();
     const seq = this.loadSequence;
-    if (!ctx?.id) return;
+    if (!ctx?.id || !this.contextReady()) return;
     try {
       const fresh = await firstValueFrom(this.api.getAdminProduct(ctx.id, { store_id: ctx.storeId }));
       if (!this.isCurrentContext(seq, ctx.id, ctx.storeId)) return;
-      this.hydrateFromProduct(fresh);
+      this.product.update((current) => current && current.id === ctx.id ? {
+        ...current,
+        variants: fresh.variants,
+        variant_axes: fresh.variant_axes,
+        completeness_issues: fresh.completeness_issues,
+        can_delete: fresh.can_delete,
+      } : current);
     } catch {
       if (this.isCurrentContext(seq, ctx.id, ctx.storeId)) {
-        this.errorMessage.set('Impossible d’actualiser la fiche produit.');
+        this.errorMessage.set('Impossible d’actualiser les variantes. Rechargez la fiche.');
       }
     }
   }

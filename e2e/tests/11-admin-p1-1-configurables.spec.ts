@@ -23,6 +23,16 @@ const ONE_PX_PNG = Buffer.from(
   'base64',
 );
 
+const RUN_ID = Date.now().toString(36).slice(-5);
+const COLOR_CODE = `p11_color_${RUN_ID}`;
+const SIZE_CODE = `p11_size_${RUN_ID}`;
+const VESTE_SKU = `KPG-P11-VESTE-${RUN_ID}`;
+const VESTE_SLUG = `veste-p11-configurable-${RUN_ID}`;
+const STANDALONE_SKU = `KPG-P11-STANDALONE-${RUN_ID}`;
+const STANDALONE_SLUG = `veste-granit-s-autonome-${RUN_ID}`;
+const VIRT_SKU = `KPG-P11-VIRT-${RUN_ID}`;
+const VIRT_SLUG = `atelier-p11-virtuel-${RUN_ID}`;
+
 let signedIn: Awaited<ReturnType<BrowserContext['storageState']>>;
 let colorAttrId = '';
 let sizeAttrId = '';
@@ -61,7 +71,7 @@ test.beforeAll(async () => {
 
     const createColor = await api.post('/api/admin/v1/attributes', {
       data: {
-        code: 'p11_color',
+        code: COLOR_CODE,
         data_type: 'select',
         label_i18n: { fr: 'Teinte P11', 'fr-FR': 'Teinte P11' },
         is_variant_axis: true,
@@ -87,7 +97,7 @@ test.beforeAll(async () => {
 
     const createSize = await api.post('/api/admin/v1/attributes', {
       data: {
-        code: 'p11_size',
+        code: SIZE_CODE,
         data_type: 'select',
         label_i18n: { fr: 'Format P11', 'fr-FR': 'Format P11' },
         is_variant_axis: true,
@@ -151,8 +161,8 @@ test('Journey P1.1b — Swatch editor, configurable creation, 4-step wizard (+ N
   await page.locator('input[name="product_type"][value="configurable"]').check();
   await expect(page.getByText('Le type ne pourra plus être modifié après la création.')).toBeVisible();
   await page.locator('#prod-name').fill('Veste P11 Configurable');
-  await page.locator('#prod-sku').fill('KPG-P11-VESTE');
-  await page.locator('#prod-slug').fill('veste-p11-configurable');
+  await page.locator('#prod-sku').fill(VESTE_SKU);
+  await page.locator('#prod-slug').fill(VESTE_SLUG);
   await page.locator('gelyan-admin-save-bar').getByRole('button', { name: 'Enregistrer' }).click();
   await expect(page).toHaveURL(/\/admin\/products\/[0-9a-f-]{36}$/);
   configurableId = page.url().split('/').pop()!;
@@ -214,9 +224,17 @@ test('Journey P1.1b — Swatch editor, configurable creation, 4-step wizard (+ N
   await expect(page).toHaveURL(new RegExp(`/admin/products/${configurableId}#variants$`));
   await expect(page.getByRole('heading', { name: 'Variantes (6)' })).toBeVisible();
 
-  // Grab one attached variant ID for a11y audit later
+  // Grab one attached variant ID, verify locked Combinaison card and mark it out-of-stock (Rupture)
   const firstVariantHref = await page.locator('#variants tbody a').first().getAttribute('href');
   attachedVariantId = firstVariantHref!.split('/').pop()!;
+  await page.goto(admin(`/products/${attachedVariantId}`));
+  await expect(page.locator('#combination')).toBeVisible();
+  await expect(page.getByText('Retour au produit parent')).toBeVisible();
+  await page.locator('#inv-qty').fill('0');
+  await page.locator('gelyan-admin-save-bar').getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(page.locator('gelyan-admin-save-bar').getByRole('button', { name: 'Enregistrer' })).toBeHidden();
+  await page.getByRole('link', { name: 'Retour au produit parent' }).click();
+  await expect(page.locator('#variants')).toContainText('Rupture');
 
   // 5. Create a standalone simple product with Granit + S, attach it via modal, then dissociate it
   const api = await adminApi();
@@ -228,14 +246,14 @@ test('Journey P1.1b — Swatch editor, configurable creation, 4-step wizard (+ N
     const standaloneRes = await api.post('/api/admin/v1/products', {
       data: {
         product_type: 'simple',
-        sku: 'KPG-P11-STANDALONE',
+        sku: STANDALONE_SKU,
         attribute_set_id: defaultSetId,
         tax_class_id: taxId,
         status: 'draft',
         visibility: 'not_visible',
         weight_grams: 500,
-        attributes: { p11_color: 'granit', p11_size: 's' },
-        translations: [{ store_id: storeId, name: 'Veste Granit S Autonome', slug: 'veste-granit-s-autonome', attributes_i18n: {} }],
+        attributes: { [COLOR_CODE]: 'granit', [SIZE_CODE]: 's' },
+        translations: [{ store_id: storeId, name: 'Veste Granit S Autonome', slug: STANDALONE_SLUG, attributes_i18n: {} }],
       },
     });
     expect(standaloneRes.ok()).toBe(true);
@@ -251,11 +269,11 @@ test('Journey P1.1b — Swatch editor, configurable creation, 4-step wizard (+ N
   await attachDialog.getByRole('button', { name: 'Associer 1 produit' }).click();
   await expect(page.getByRole('heading', { name: 'Variantes (7)' })).toBeVisible();
 
-  // Dissociate KPG-P11-STANDALONE
-  await page.getByRole('button', { name: 'Actions pour KPG-P11-STANDALONE' }).click();
+  // Dissociate standalone product
+  await page.getByRole('button', { name: `Actions pour ${STANDALONE_SKU}` }).click();
   await page.getByRole('menuitem', { name: 'Dissocier…' }).click();
   const confirmDialog = page.getByRole('dialog');
-  await expect(confirmDialog).toContainText('KPG-P11-STANDALONE');
+  await expect(confirmDialog).toContainText(STANDALONE_SKU);
   await confirmDialog.getByRole('button', { name: 'Dissocier' }).click();
   await expect(page.getByRole('heading', { name: 'Variantes (6)' })).toBeVisible();
 
@@ -265,8 +283,8 @@ test('Journey P1.1b — Swatch editor, configurable creation, 4-step wizard (+ N
   await expect(page.locator('#prod-weight')).toHaveCount(0);
   await expect(page.getByText('Produit immatériel (aucune livraison requise)').first()).toBeVisible();
   await page.locator('#prod-name').fill('Atelier P11 Virtuel');
-  await page.locator('#prod-sku').fill('KPG-P11-VIRT');
-  await page.locator('#prod-slug').fill('atelier-p11-virtuel');
+  await page.locator('#prod-sku').fill(VIRT_SKU);
+  await page.locator('#prod-slug').fill(VIRT_SLUG);
   await page.locator('gelyan-admin-save-bar').getByRole('button', { name: 'Enregistrer' }).click();
   await expect(page).toHaveURL(/\/admin\/products\/[0-9a-f-]{36}$/);
   virtualProductId = page.url().split('/').pop()!;

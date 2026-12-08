@@ -145,7 +145,7 @@ The mockups show P1 entries with a dashed « P1 » tag to prove the IA scales; *
 | Expédition | `delivered` | Livrée | info |
 | Expédition | `returned` | Retournée | warn |
 | Produit | `active` / `draft` / `archived` | En ligne / Brouillon / Archivé | info / neutral / neutral |
-| Visibilité | catalog+search / catalog / search / none | Catalogue et recherche / Catalogue uniquement / Recherche uniquement / Nulle part (lien direct) | — |
+| Visibilité | catalog+search / catalog / search / none | Catalogue et recherche / Catalogue uniquement / Recherche uniquement / Uniquement via le produit parent | — |
 
 Payment method titles come from the API (`method_title`); « Carte (Stripe) » and « Virement bancaire » are the module titles.
 
@@ -367,7 +367,7 @@ Screens: [`mockups-p1-1/`](mockups-p1-1/index.html). Behaviour and API stay norm
 - **Visibility label fix**: the Sprint 5 option « Nulle part (lien direct) » contradicts spec §6.5.3 (a `not_visible` product has no route and resolves to 404). Rename it « Uniquement via un produit configurable » (and « Uniquement via le produit parent » on an attached variant).
 
 **Variant wizard** (`wizard-1-axes.html` … `wizard-4-preview.html`)
-- Full page at `/products/:id/variants/new` inside the 896 px container (`--wizard-max-width`), not a dialog: it needs room for the matrix and must survive a reload. Stepper (`<ol>`, `aria-current="step"`, done steps marked « fait »; only the current step title stays visible below 640 px), « Quitter l'assistant » top-right, sticky footer Retour / Continuer. Nothing is written before « Générer », **except** « + Nouvelle option », which calls the attribute-option API immediately (spec §0.1 decision 4) and says so.
+- Full page at `/products/:id/variants/wizard` inside the 896 px container (`--wizard-max-width`), not a dialog: it needs room for the matrix and must survive a reload. Stepper (`<ol>`, `aria-current="step"`, done steps marked « fait »; only the current step title stays visible below 640 px), « Quitter l'assistant » top-right, sticky footer Retour / Continuer. Nothing is written before « Générer », **except** « + Nouvelle option », which calls the attribute-option API immediately (spec §0.1 decision 4) and says so.
 - Step 1 Axes: checkbox rows with position pill and Monter / Descendre; on a product that already has variants, used axes are locked (« Utilisé par les 28 variantes ») and an axis the existing variants lack is disabled with that reason; a disclosure explains why other attributes are absent.
 - Step 2 Valeurs: one card per axis with pill checkboxes (swatch + label + check), counts « 7 sur 8 cochées », dashed « + Nouvelle option » that expands an inline form (libellé, code suggested, pastille Couleur / Image / Texte) ending with « Créer et cocher « {valeur} » »; a status alert keeps the arithmetic visible (« 8 couleurs × 4 tailles = 32 combinaisons · 28 existent déjà · 4 nouvelles »).
 - Step 3 Règles: one `<details>` per rule (Images, Prix, Stock, Poids et type de variante, Publication) with the chosen value in the summary; inside, compact radio cards (Aucun / Unique / Par attribut) and per-value inputs; reminder that rules only touch new variants.

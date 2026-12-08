@@ -139,12 +139,14 @@ pub struct AdminProductVariantSummaryView {
     pub thumbnail_url: Option<String>,
 }
 
-/// Inherited GPSR fields resolved from a variant's parent configurable product.
+/// Inherited GPSR & Art. L221-28 fields resolved from a variant's parent configurable product.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminInheritedGpsrView {
     pub gpsr_manufacturer: Option<serde_json::Value>,
     pub gpsr_eu_responsible: Option<serde_json::Value>,
     pub gpsr_safety_warnings_i18n: Option<serde_json::Value>,
+    pub is_withdrawal_excluded: bool,
+    pub withdrawal_exclusion_reason: Option<String>,
 }
 
 /// Standalone product candidate returned by `GET /products/{id}/attachable-candidates`.

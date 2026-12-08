@@ -12,13 +12,15 @@ import {
   type AttachableVariantCandidateDto,
   GelyanAPIService,
 } from '@gelyan/sdk-angular';
-import { debounceTime, distinctUntilChanged, firstValueFrom, map, startWith } from 'rxjs';
+import { catchError, debounceTime, distinctUntilChanged, firstValueFrom, map, of, skip, startWith, switchMap, tap } from 'rxjs';
 
-import { adminProblemCode, formatAdminApiError } from '../../core/admin-error';
+import { translateAdminApiError } from '../../core/admin-error';
 import { frenchCatalogLabel, productTypeFullLabel } from '../../core/admin-status-labels';
 import { AdminAlertComponent } from '../../ui/admin-alert.component';
 import { AdminIconComponent } from '../../ui/admin-icon.component';
 import { AdminStatusBadgeComponent } from '../../ui/admin-status-badge.component';
+
+const CANDIDATE_LIMIT = 30;
 
 export interface AttachVariantDialogData {
   productId: string;
@@ -58,7 +60,7 @@ export interface AttachVariantDialogData {
       <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-full">
         <mat-label>Rechercher un produit</mat-label>
         <gelyan-admin-icon name="search" matPrefix class="ml-3" />
-        <input matInput type="search" [formField]="searchForm.q" placeholder="Nom ou SKU…" />
+        <input matInput type="search" cdkFocusInitial [formField]="searchForm.q" placeholder="Nom ou SKU…" />
       </mat-form-field>
 
       <p role="status" class="text-sm text-text-muted">
@@ -67,6 +69,9 @@ export interface AttachVariantDialogData {
         } @else {
           {{ candidates().length }} {{ candidates().length === 1 ? 'produit trouvé' : 'produits trouvés' }} ·
           {{ compatibleCount() }} {{ compatibleCount() === 1 ? 'compatible' : 'compatibles' }}
+          @if (candidates().length >= candidateLimit) {
+            · Affichage limité aux {{ candidateLimit }} premiers résultats ; affinez votre recherche.
+          }
         }
       </p>
 
@@ -101,7 +106,7 @@ export interface AttachVariantDialogData {
                       @if (opt) {
                         <span class="inline-flex items-center gap-1 rounded bg-surface-2 px-2 py-0.5 text-xs">
                           @if (opt.imageUrl) {
-                            <img [src]="opt.imageUrl" alt="" class="size-4 rounded border border-control object-cover" />
+                            <img [src]="opt.imageUrl" alt="" width="16" height="16" class="size-4 rounded border border-control object-cover" />
                           } @else if (opt.color) {
                             <span class="size-4 rounded border border-control" [style.background-color]="opt.color" aria-hidden="true"></span>
                           }
@@ -159,6 +164,7 @@ export class AttachVariantDialogComponent {
   protected readonly dialogRef = inject(MatDialogRef<AttachVariantDialogComponent, boolean>);
   private readonly api = inject(GelyanAPIService);
 
+  protected readonly candidateLimit = CANDIDATE_LIMIT;
   protected readonly typeFullLabel = productTypeFullLabel;
   protected readonly searchModel = signal({ q: '' });
   protected readonly searchForm = form(this.searchModel);
@@ -178,13 +184,35 @@ export class AttachVariantDialogComponent {
   constructor() {
     toObservable(this.searchModel)
       .pipe(
+        skip(1),
         map(({ q }) => q.trim()),
         debounceTime(250),
-        distinctUntilChanged(),
         startWith(''),
+        distinctUntilChanged(),
+        tap(() => {
+          this.loading.set(true);
+          this.error.set('');
+          this.selectedIds.set(new Set());
+        }),
+        switchMap((q) =>
+          this.api
+            .listAdminAttachableVariantCandidates(this.data.productId, {
+              ...(q && { q }),
+              limit: CANDIDATE_LIMIT,
+            })
+            .pipe(
+              catchError((err) => {
+                this.error.set(translateAdminApiError(err, 'Impossible de charger les produits compatibles.'));
+                return of({ items: [] as AttachableVariantCandidateDto[] });
+              }),
+            ),
+        ),
         takeUntilDestroyed(),
       )
-      .subscribe((q) => void this.loadCandidates(q));
+      .subscribe((response) => {
+        this.candidates.set(response.items);
+        this.loading.set(false);
+      });
   }
 
   protected axisName(axis: AdminVariantAxisDto): string {
@@ -230,39 +258,21 @@ export class AttachVariantDialogComponent {
     this.selectedIds.set(next);
   }
 
-  private async loadCandidates(q: string): Promise<void> {
-    this.loading.set(true);
-    this.error.set('');
-    try {
-      const response = await firstValueFrom(
-        this.api.listAdminAttachableVariantCandidates(this.data.productId, {
-          ...(q && { q }),
-          limit: 30,
-        }),
-      );
-      this.candidates.set(response.items);
-    } catch (err) {
-      this.error.set(formatAdminApiError(err, 'Impossible de charger les produits compatibles.'));
-    } finally {
-      this.loading.set(false);
-    }
-  }
-
   protected async attach(): Promise<void> {
     const ids = Array.from(this.selectedIds());
     if (!ids.length || this.submitting()) return;
     this.submitting.set(true);
+    this.dialogRef.disableClose = true;
     this.error.set('');
     try {
       await firstValueFrom(this.api.attachAdminProductVariants(this.data.productId, { product_ids: ids }));
       this.dialogRef.close(true);
     } catch (err) {
-      if (adminProblemCode(err) === 'variant_combination_conflict') {
-        this.error.set('Deux produits sélectionnés partagent la même combinaison ou entrent en conflit avec une variante existante.');
-      } else {
-        this.error.set(formatAdminApiError(err, "Impossible d'associer les produits sélectionnés."));
-      }
+      this.error.set(
+        translateAdminApiError(err, "Impossible d'associer les produits sélectionnés."),
+      );
       this.submitting.set(false);
+      this.dialogRef.disableClose = false;
     }
   }
 }

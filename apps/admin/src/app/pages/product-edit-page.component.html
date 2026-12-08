@@ -262,6 +262,31 @@
         }
       </section>
 
+      @if (attachedVariantAxes().length) {
+        <section #productSection id="combination" class="editor-card" aria-labelledby="combination-title">
+          <div class="mb-3 flex items-center justify-between gap-2">
+            <h2 id="combination-title" class="m-0!">Combinaison</h2>
+            <gelyan-admin-icon name="lock" [size]="16" class="text-text-muted" />
+          </div>
+          <dl class="grid gap-2 text-sm sm:grid-cols-[8rem_1fr]">
+            @for (axis of attachedVariantAxes(); track axis.attributeId) {
+              <dt class="font-medium text-text-muted">{{ axis.axisLabel }}</dt>
+              <dd class="flex items-center gap-1.5">
+                @if (axis.imageUrl) {
+                  <img [src]="axis.imageUrl" alt="" width="20" height="20" class="size-5 rounded border border-control object-cover" />
+                } @else if (axis.color) {
+                  <span class="size-5 rounded border border-control" [style.background-color]="axis.color" aria-hidden="true"></span>
+                }
+                <span>{{ axis.optionLabel }}</span>
+              </dd>
+            }
+          </dl>
+          <p class="mt-3 text-xs text-text-muted">
+            Pour changer de combinaison, dissociez cette variante depuis le produit parent puis associez la bonne. L'historique de commandes est conservé.
+          </p>
+        </section>
+      }
+
       <section #productSection id="media" class="editor-card" aria-labelledby="media-title">
         <h2 id="media-title">Médias</h2>
         @if (product(); as detail) {
@@ -347,7 +372,11 @@
       <section #productSection id="characteristics" class="editor-card" aria-labelledby="attributes-title">
         <h2 id="attributes-title">Caractéristiques</h2>
         @if (sectionWarnings().has('characteristics')) { <p class="mb-3 text-sm text-warn-ink">{{ completenessLabels.missing_required_attribute }}</p> }
-        <gelyan-product-characteristics [definitions]="activeSetAttributes()" [global]="globalAttributes()" [translated]="i18nAttributes()" />
+        <gelyan-product-characteristics
+          [definitions]="activeSetAttributes()"
+          [global]="globalAttributes()"
+          [translated]="i18nAttributes()"
+          [readonlyCodes]="readonlyCharacteristicCodes()" />
       </section>
 
       <section #productSection id="compliance" class="editor-card" aria-labelledby="compliance-title">
@@ -369,10 +398,15 @@
               <gelyan-admin-status-badge family="info" label="Hérité du produit parent" />
             </div>
             <p class="text-sm">{{ inheritedMfrText() }}</p>
-            <button matButton type="button" (click)="overrideGpsrMfr.set(true)">Personnaliser pour cette variante</button>
+            <button matButton type="button" (click)="startGpsrOverride('mfr', 'gpsr-mfr-name')">Personnaliser pour cette variante</button>
           </div>
         } @else {
-          <mat-form-field appearance="outline"><mat-label>Fabricant *</mat-label><input matInput [formField]="fields.gpsrMfrName" /></mat-form-field>
+          @if (isAttachedVariant() && inheritedMfrText()) {
+            <div class="mb-2 flex justify-end">
+              <button matButton type="button" (click)="revertGpsrOverride('mfr')">Revenir à la valeur héritée</button>
+            </div>
+          }
+          <mat-form-field appearance="outline"><mat-label>Fabricant *</mat-label><input matInput id="gpsr-mfr-name" [formField]="fields.gpsrMfrName" /></mat-form-field>
           <mat-form-field appearance="outline"><mat-label>Adresse du fabricant</mat-label><input matInput [formField]="fields.gpsrMfrAddress" /></mat-form-field>
           <mat-form-field appearance="outline"><mat-label>E-mail du fabricant</mat-label><input matInput type="email" [formField]="fields.gpsrMfrEmail" /></mat-form-field>
         }
@@ -384,10 +418,15 @@
               <gelyan-admin-status-badge family="info" label="Hérité du produit parent" />
             </div>
             <p class="text-sm">{{ inheritedEuText() }}</p>
-            <button matButton type="button" (click)="overrideGpsrEu.set(true)">Personnaliser pour cette variante</button>
+            <button matButton type="button" (click)="startGpsrOverride('eu', 'gpsr-eu-name')">Personnaliser pour cette variante</button>
           </div>
         } @else {
-          <mat-form-field appearance="outline"><mat-label>Personne responsable dans l'UE</mat-label><input matInput [formField]="fields.gpsrEuName" />
+          @if (isAttachedVariant() && inheritedEuText()) {
+            <div class="mb-2 flex justify-end">
+              <button matButton type="button" (click)="revertGpsrOverride('eu')">Revenir à la valeur héritée</button>
+            </div>
+          }
+          <mat-form-field appearance="outline"><mat-label>Personne responsable dans l'UE</mat-label><input matInput id="gpsr-eu-name" [formField]="fields.gpsrEuName" />
             <mat-hint>Seulement si le fabricant est établi hors UE.</mat-hint>
           </mat-form-field>
           <mat-form-field appearance="outline"><mat-label>Adresse de la personne responsable</mat-label><input matInput [formField]="fields.gpsrEuAddress" /></mat-form-field>
@@ -401,13 +440,36 @@
               <gelyan-admin-status-badge family="info" label="Hérité du produit parent" />
             </div>
             <p class="text-sm">{{ inheritedWarningText() }}</p>
-            <button matButton type="button" (click)="overrideGpsrWarning.set(true)">Personnaliser pour cette variante</button>
+            <button matButton type="button" (click)="startGpsrOverride('warning', 'gpsr-warning-fr')">Personnaliser pour cette variante</button>
           </div>
         } @else {
-          <mat-form-field appearance="outline"><mat-label>Consignes de sécurité</mat-label><textarea matInput rows="3" [formField]="fields.gpsrWarningFr"></textarea></mat-form-field>
+          @if (isAttachedVariant() && inheritedWarningText()) {
+            <div class="mb-2 flex justify-end">
+              <button matButton type="button" (click)="revertGpsrOverride('warning')">Revenir à la valeur héritée</button>
+            </div>
+          }
+          <mat-form-field appearance="outline"><mat-label>Consignes de sécurité</mat-label><textarea matInput id="gpsr-warning-fr" rows="3" [formField]="fields.gpsrWarningFr"></textarea></mat-form-field>
         }
 
-        <h3 class="mt-3 font-semibold">Droit de rétractation</h3>
+        <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="font-semibold">Droit de rétractation</h3>
+          @if (isAttachedVariant()) {
+            @if (parentWithdrawalExcluded()) {
+              <gelyan-admin-status-badge family="warn" label="Hérité du produit parent : exclu" />
+            } @else {
+              <gelyan-admin-status-badge family="neutral" label="Hérité : non exclu" />
+            }
+          }
+        </div>
+        @if (isAttachedVariant() && parentWithdrawalExcluded()) {
+          <div class="inherited-box my-2 text-sm">
+            <p class="font-medium">Exclusion héritée du produit parent (art. L221-28)</p>
+            @if (parentWithdrawalReason()) {
+              <p class="mt-1 text-text-muted">Motif : {{ parentWithdrawalReason() }}</p>
+            }
+            <p class="mt-1 text-xs text-text-muted">L'exclusion s'applique dès que le produit parent OU la variante est exclu.</p>
+          </div>
+        }
         <p class="mb-3 text-sm text-text-muted">Par défaut, le client dispose de 14 jours. N'excluez un produit que dans les cas prévus à l'article L221-28.</p>
         <mat-slide-toggle [formField]="fields.isWithdrawalExcluded">Exclure ce produit du droit de rétractation</mat-slide-toggle>
         @if (model().isWithdrawalExcluded) {

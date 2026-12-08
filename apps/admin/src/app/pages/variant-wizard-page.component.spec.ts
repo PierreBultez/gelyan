@@ -257,4 +257,163 @@ describe('VariantWizardPageComponent', () => {
     expect(root.textContent).toContain('Déjà existante (ignorée)');
     expect(root.textContent).toContain('Générer 1 variante');
   });
+
+  it('enforces the 200 total combination limit (M1), locks unused axes in add mode (M2), validates Step 3 (M4), translates 409 (M8) and accepts numeric option codes (M11)', async () => {
+    // M1: 15 options x 14 options = 210 combinations > 200 -> blocks generation
+    const manyColors = Array.from({ length: 15 }, (_, i) => ({
+      id: `opt-c-${i}`,
+      attribute_id: 'attr-color',
+      code: `c${i}`,
+      label_i18n: { 'fr-FR': `Couleur ${i}` },
+      sort_order: i * 10,
+      swatch_type: 'color',
+      swatch_value: '#112233',
+    }));
+    const manySizes = Array.from({ length: 14 }, (_, i) => ({
+      id: `opt-s-${i}`,
+      attribute_id: 'attr-size',
+      code: `${30 + i}`,
+      label_i18n: { 'fr-FR': `${30 + i}` },
+      sort_order: i * 10,
+      swatch_type: 'text',
+      swatch_value: `${30 + i}`,
+    }));
+    const bigAttrs = [
+      { ...attributesFixture[0], options: manyColors },
+      { ...attributesFixture[1], options: manySizes },
+      {
+        ...attributesFixture[1],
+        id: 'attr-mat',
+        code: 'material',
+        label_i18n: { 'fr-FR': 'Matière' },
+        options: [{ id: 'opt-coton', attribute_id: 'attr-mat', code: 'coton', label_i18n: { 'fr-FR': 'Coton' }, sort_order: 10, swatch_type: 'text', swatch_value: 'Coton' }],
+      },
+    ];
+    const bigSets = [
+      {
+        ...setsFixture[0],
+        items: [
+          ...setsFixture[0].items,
+          { attribute_id: 'attr-mat', group_name: 'general', sort_order: 30 },
+        ],
+      },
+    ];
+
+    const fixture = TestBed.createComponent(VariantWizardPageComponent);
+    fixture.componentRef.setInput('id', 'prod-cfg');
+    fixture.detectChanges();
+    http.expectOne('/api/admin/v1/products/prod-cfg?store_id=store-fr').flush(
+      configurableProduct(
+        [
+          {
+            id: 'v-1',
+            sku: 'KPG-HOODIE-CFG-C0-30',
+            name: 'Hoodie — Couleur 0 / 30',
+            product_type: 'simple',
+            status: 'active',
+            visibility: 'not_visible',
+            option_values: { color: 'c0', size: '30' },
+            in_stock: true,
+            is_on_sale: false,
+            manage_stock: true,
+          },
+        ],
+        [
+          { attribute_id: 'attr-color', attribute_code: 'color', display_mode: 'visual_swatch', label_i18n: { 'fr-FR': 'Couleur' }, position: 0 },
+          { attribute_id: 'attr-size', attribute_code: 'size', display_mode: 'text_swatch', label_i18n: { 'fr-FR': 'Taille' }, position: 1 },
+        ],
+      ),
+    );
+    http.expectOne('/api/admin/v1/attributes').flush({ items: bigAttrs });
+    http.expectOne('/api/admin/v1/attribute-sets').flush({ items: bigSets });
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+
+    // M2: Unused 3rd axis "Matière" is disabled in add mode with aria-describedby reason
+    const matCheckbox = Array.from(root.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')).find(
+      (cb) => cb.closest('li')?.textContent?.includes('Matière'),
+    )!;
+    expect(matCheckbox.disabled).toBe(true);
+    expect(matCheckbox.getAttribute('aria-describedby')).toBeTruthy();
+
+    // Step 1 -> Step 2: check all 15 colors and 14 sizes -> 210 total combinations (> 200)
+    clickButton(root, 'Continuer');
+    fixture.detectChanges();
+    Array.from(root.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'))
+      .filter((cb) => !cb.checked)
+      .forEach((cb) => cb.click());
+    fixture.detectChanges();
+    expect(root.textContent).toContain('Plafond dépassé : maximum 200 combinaisons');
+
+    // M11: Open inline option on Taille and type numeric "44" -> code is "44"
+    const addButtons = Array.from(root.querySelectorAll<HTMLButtonElement>('button')).filter((b) =>
+      b.textContent?.includes('+ Nouvelle option'),
+    );
+    addButtons[1].click();
+    fixture.detectChanges();
+    const inlineInput = root.querySelector<HTMLInputElement>('form input[matinput]')!;
+    inlineInput.value = '44';
+    inlineInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    clickButton(root, 'Créer et cocher « 44 »');
+    const optReq = http.expectOne('/api/admin/v1/attributes/attr-size/options');
+    expect(optReq.request.body.code).toBe('44');
+    optReq.flush({
+      id: 'opt-44',
+      attribute_id: 'attr-size',
+      code: '44',
+      label_i18n: { 'fr-FR': '44' },
+      sort_order: 200,
+      swatch_type: 'text',
+      swatch_value: '44',
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    // Uncheck most options to get back under 200 (keep 1 color + 2 sizes = 2 combinations)
+    const cbs = Array.from(root.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
+    cbs.forEach((cb) => { if (cb.checked) cb.click(); });
+    cbs[0].click(); // color c0
+    cbs[15].click(); // size 30 (existing)
+    cbs[16].click(); // size 31 (new)
+    fixture.detectChanges();
+
+    // Step 2 -> Step 3 -> choose single price mode and enter invalid price -> "Voir l'aperçu" is disabled (M4)
+    clickButton(root, 'Continuer');
+    fixture.detectChanges();
+    const singlePriceRadio = root.querySelector<HTMLInputElement>('input[name="price_mode"][value="single"]')!;
+    singlePriceRadio.click();
+    fixture.detectChanges();
+    const priceInput = root.querySelector<HTMLInputElement>('input[placeholder="79,90"]')!;
+    priceInput.value = 'abc';
+    priceInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    const previewBtn = Array.from(root.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.includes("Voir l'aperçu"),
+    )!;
+    expect(previewBtn.disabled).toBe(true);
+    expect(root.textContent).toContain('Saisissez un prix TTC valide supérieur à 0');
+
+    // Fix price -> Step 4 -> submit returns 409 variant_combination_conflict -> translated + reloads parent (M8)
+    priceInput.value = '49,90';
+    priceInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    previewBtn.click();
+    fixture.detectChanges();
+    clickButton(root, 'Générer');
+    const genReq = http.expectOne('/api/admin/v1/products/prod-cfg/variants/generate');
+    genReq.flush(
+      { type: 'urn:gelyan:error:variant_combination_conflict', title: 'Conflict', detail: 'duplicate combo' },
+      { status: 409, statusText: 'Conflict' },
+    );
+    await Promise.resolve();
+    const reloadReq = http.expectOne('/api/admin/v1/products/prod-cfg?store_id=store-fr');
+    reloadReq.flush(configurableProduct());
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(root.textContent).toContain("l'aperçu a été actualisé, relancez la génération");
+    expect(root.textContent).not.toContain('duplicate combo');
+  });
 });

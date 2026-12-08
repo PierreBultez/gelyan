@@ -3512,11 +3512,23 @@ impl AdminOrderExport {
 }
 
 fn parse_snapshot_selected_options(snapshot: &serde_json::Value) -> Vec<SelectedVariantOption> {
-    snapshot
-        .get("selected_options")
-        .cloned()
-        .and_then(|v| serde_json::from_value::<Vec<SelectedVariantOption>>(v).ok())
-        .unwrap_or_default()
+    let Some(items) = snapshot.get("selected_options").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        match serde_json::from_value::<SelectedVariantOption>(item.clone()) {
+            Ok(option) => out.push(option),
+            Err(err) => {
+                tracing::warn!(
+                    index = idx,
+                    error = %err,
+                    "ignoring malformed selected_options entry in order_items.attributes_snapshot"
+                );
+            }
+        }
+    }
+    out
 }
 
 /// Fetch full Admin order detail (header, items, payment attempts, status history, snapshots).
@@ -4757,9 +4769,14 @@ mod order_axes_proptest {
             }
         }
     }
+}
+
+#[cfg(test)]
+mod snapshot_option_tests {
+    use super::parse_snapshot_selected_options;
 
     #[test]
-    fn parse_snapshot_selected_options_reads_variant_snapshot_and_ignores_non_variant() {
+    fn parse_snapshot_selected_options_reads_valid_entries_and_skips_malformed() {
         let variant_snapshot = serde_json::json!({
             "parent_product_id": "01900000-0000-7000-8000-000000000001",
             "parent_sku": "KPG-HOODIE-CFG",
@@ -4773,6 +4790,7 @@ mod order_axes_proptest {
                     "swatch_type": "color",
                     "swatch_value": "#111111"
                 },
+                {"malformed": true},
                 {
                     "attribute_code": "size",
                     "attribute_label": "Taille",
@@ -4783,19 +4801,17 @@ mod order_axes_proptest {
                 }
             ]
         });
-        let parsed = super::parse_snapshot_selected_options(&variant_snapshot);
+        let parsed = parse_snapshot_selected_options(&variant_snapshot);
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].attribute_label, "Couleur");
         assert_eq!(parsed[0].option_label, "Noir");
         assert_eq!(parsed[1].attribute_label, "Taille");
         assert_eq!(parsed[1].option_label, "L");
 
-        assert!(super::parse_snapshot_selected_options(&serde_json::json!({})).is_empty());
+        assert!(parse_snapshot_selected_options(&serde_json::json!({})).is_empty());
         assert!(
-            super::parse_snapshot_selected_options(
-                &serde_json::json!({"selected_options": "invalid"})
-            )
-            .is_empty()
+            parse_snapshot_selected_options(&serde_json::json!({"selected_options": "invalid"}))
+                .is_empty()
         );
     }
 }

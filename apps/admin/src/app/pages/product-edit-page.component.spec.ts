@@ -555,5 +555,74 @@ describe('ProductEditPageComponent', () => {
     button(varRoot, 'Personnaliser pour cette variante').click();
     varFix.detectChanges();
     expect(varRoot.querySelector('#compliance input[matinput]')).not.toBeNull();
+    varFix.destroy();
+  });
+
+  it('preserves unsaved parent edits when variants are updated (B1) and shows locked combination + inherited withdrawal (M9/M10)', async () => {
+    // B1: Edit name on configurable product, then dissociate a variant -> unsaved name & dirty count remain intact
+    const cfgDetail = productDetail({
+      product_type: 'configurable',
+      weight_grams: null,
+      variant_axes: [
+        { attribute_id: 'attr-color', attribute_code: 'color', display_mode: 'visual_swatch', label_i18n: { 'fr-FR': 'Couleur' }, position: 0 },
+      ],
+      variants: [
+        {
+          id: 'var-1',
+          sku: 'KPG-TEST-001-NOIR',
+          name: 'Produit — Noir',
+          product_type: 'simple',
+          status: 'active',
+          visibility: 'not_visible',
+          option_values: { color: 'noir' },
+          in_stock: true,
+          is_on_sale: false,
+          manage_stock: true,
+        },
+      ],
+    });
+    const cfgFix = await openProduct(cfgDetail);
+    const cfgRoot = cfgFix.nativeElement as HTMLElement;
+    const nameInput = cfgRoot.querySelector<HTMLInputElement>('#prod-name')!;
+    inputValue(nameInput, 'Nom parent non enregistré');
+    cfgFix.detectChanges();
+    expect(cfgFix.componentInstance.unsavedChangesCount()).toBe(1);
+
+    // Trigger reloadCurrentProduct() (as emitted by (changed) after variant action)
+    (cfgFix.componentInstance as unknown as { reloadCurrentProduct: () => Promise<void> }).reloadCurrentProduct();
+    const reloadReq = httpMock.expectOne((r) => r.method === 'GET' && r.url === `/api/admin/v1/products/${productId}`);
+    reloadReq.flush({ ...cfgDetail, variants: [], completeness_issues: ['missing_active_variants'] });
+    await cfgFix.whenStable();
+    cfgFix.detectChanges();
+    expect(cfgRoot.querySelector<HTMLInputElement>('#prod-name')!.value).toBe('Nom parent non enregistré');
+    expect(cfgFix.componentInstance.unsavedChangesCount()).toBe(1);
+    expect(cfgRoot.textContent).toContain('Aucune variante en ligne');
+    cfgFix.destroy();
+
+    // M9 & M10: Attached variant shows locked Combinaison section and inherited Art. L221-28 withdrawal exclusion
+    const varFix = await openProduct(productDetail({
+      parent_id: 'parent-1',
+      parent_name: 'Hoodie Essentiel Kopang',
+      parent_sku: 'KPG-HOODIE-CFG',
+      visibility: 'not_visible',
+      attributes: { color: 'noir' },
+      variant_axes: [
+        { attribute_id: 'attr-color', attribute_code: 'color', display_mode: 'visual_swatch', label_i18n: { 'fr-FR': 'Couleur' }, position: 0 },
+      ],
+      inherited_gpsr: {
+        gpsr_manufacturer: { name: 'Kopang SAS' },
+        gpsr_eu_responsible: null,
+        gpsr_safety_warnings_i18n: null,
+        is_withdrawal_excluded: true,
+        withdrawal_exclusion_reason: 'Bien réalisé sur mesure',
+      },
+    }));
+    const varRoot = varFix.nativeElement as HTMLElement;
+    expect(varRoot.querySelector('#combination')).not.toBeNull();
+    expect(varRoot.textContent).toContain('Combinaison');
+    expect(varRoot.textContent).toContain('Pour changer de combinaison, dissociez cette variante');
+    expect(varRoot.textContent).toContain('Exclusion héritée du produit parent (art. L221-28)');
+    expect(varRoot.textContent).toContain('Bien réalisé sur mesure');
+    varFix.destroy();
   });
 });

@@ -3,7 +3,7 @@
   @if (!canWrite()) {
     <gelyan-admin-alert family="info" title="Lecture seule" data-testid="settings-read-only">Votre rôle vous permet de consulter la configuration.</gelyan-admin-alert>
   }
-  @if (category() !== 'store' || modules().length) {
+  @if (category() !== 'store' || hasStoreSections()) {
     <gelyan-settings-scope [changes]="changeCount()" [saving]="saving()" (scopeChanged)="discard()" />
   }
   @if (message()) { <gelyan-admin-alert family="done">{{ message() }}</gelyan-admin-alert> }
