@@ -126,4 +126,82 @@ describe('AdminCommandPaletteComponent (README §4.3)', () => {
     expect(host.querySelector('#admin-palette-option-1')?.getAttribute('aria-selected')).toBe('true');
     http.verify();
   });
+
+  it('invalidates in-flight searches on clear and ignores out-of-order responses before Enter', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const close = vi.fn();
+      await TestBed.configureTestingModule({
+        imports: [AdminCommandPaletteComponent],
+        providers: [
+          provideRouter([]),
+          provideHttpClient(),
+          provideHttpClientTesting(),
+          { provide: MatDialogRef, useValue: { close } },
+        ],
+      }).compileComponents();
+      const http = TestBed.inject(HttpTestingController);
+      const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+      const fixture = TestBed.createComponent(AdminCommandPaletteComponent);
+      fixture.detectChanges();
+      const host = fixture.nativeElement as HTMLElement;
+      const input = host.querySelector('input[role="combobox"]') as HTMLInputElement;
+
+      // 1. Type "hoodie", let debounce fire, then clear input while request is in flight
+      input.value = 'hoodie';
+      input.dispatchEvent(new Event('input'));
+      vi.advanceTimersByTime(250);
+      const staleOrders = http.expectOne((req) => req.url === '/api/admin/v1/orders' && req.params.get('q') === 'hoodie');
+      const staleProducts = http.expectOne((req) => req.url === '/api/admin/v1/products' && req.params.get('q') === 'hoodie');
+
+      input.value = '';
+      input.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+
+      // Delayed response arrives after the input was cleared
+      staleOrders.flush({ total: 0, items: [] });
+      staleProducts.flush({ total: 1, items: [{ id: 'p-stale', name: 'Hoodie périmé', sku: 'OLD' }] });
+      await Promise.resolve();
+      await Promise.resolve();
+      fixture.detectChanges();
+
+      expect(host.querySelectorAll('[role="option"]').length).toBe(0);
+      expect(host.textContent).not.toContain('Hoodie périmé');
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      expect(navigate).not.toHaveBeenCalled();
+      expect(close).not.toHaveBeenCalled();
+
+      // 2. Two searches whose responses arrive out of order: only the second populates and opens on Enter
+      input.value = 'bonnet';
+      input.dispatchEvent(new Event('input'));
+      vi.advanceTimersByTime(250);
+      const firstOrders = http.expectOne((req) => req.url === '/api/admin/v1/orders' && req.params.get('q') === 'bonnet');
+      const firstProducts = http.expectOne((req) => req.url === '/api/admin/v1/products' && req.params.get('q') === 'bonnet');
+
+      input.value = 'echarpe';
+      input.dispatchEvent(new Event('input'));
+      vi.advanceTimersByTime(250);
+      const secondOrders = http.expectOne((req) => req.url === '/api/admin/v1/orders' && req.params.get('q') === 'echarpe');
+      const secondProducts = http.expectOne((req) => req.url === '/api/admin/v1/products' && req.params.get('q') === 'echarpe');
+
+      secondOrders.flush({ total: 0, items: [] });
+      secondProducts.flush({ total: 1, items: [{ id: 'p-echarpe', name: 'Écharpe laine', sku: 'ECH-1' }] });
+      await Promise.resolve();
+      await Promise.resolve();
+      firstOrders.flush({ total: 0, items: [] });
+      firstProducts.flush({ total: 1, items: [{ id: 'p-bonnet', name: 'Bonnet ancien', sku: 'BON-1' }] });
+      await Promise.resolve();
+      await Promise.resolve();
+      fixture.detectChanges();
+
+      expect(host.textContent).toContain('Écharpe laine');
+      expect(host.textContent).not.toContain('Bonnet ancien');
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(navigate).toHaveBeenCalledWith(['/products', 'p-echarpe']);
+      http.verify();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

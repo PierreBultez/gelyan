@@ -1,5 +1,5 @@
 import { FormField, form } from '@angular/forms/signals';
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, computed, DestroyRef, inject, signal } from '@angular/core';
 import { MatDialogContent, MatDialogRef } from '@angular/material/dialog';
 import { Router } from '@angular/router';
 import {
@@ -110,6 +110,16 @@ export class AdminCommandPaletteComponent {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private generation = 0;
 
+  constructor() {
+    inject(DestroyRef).onDestroy(() => {
+      if (this.timer) {
+        clearTimeout(this.timer);
+        this.timer = null;
+      }
+      this.generation += 1;
+    });
+  }
+
   protected optionId(index: number): string {
     return `admin-palette-option-${index}`;
   }
@@ -117,13 +127,21 @@ export class AdminCommandPaletteComponent {
   protected onInput(value: string): void {
     if (this.timer) {
       clearTimeout(this.timer);
+      this.timer = null;
     }
+    this.generation += 1;
+    this.failed.set(false);
+    this.results.set([]);
+    this.activeIndex.set(0);
+    this.loading.set(false);
     const q = value.trim();
     if (q.length === 0) {
-      this.results.set([]);
       return;
     }
-    this.timer = setTimeout(() => void this.search(q), DEBOUNCE_MS);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      void this.search(q);
+    }, DEBOUNCE_MS);
   }
 
   protected onKeydown(event: KeyboardEvent): void {

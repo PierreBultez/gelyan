@@ -4,16 +4,17 @@ use gelyan_core::{
     AdminOrderListFilter, AdminOrderSort, AdminOrderView, AdminProductListFilter,
     AdminProductStockState, AdminProductView, ConfirmBankTransferInput, CreateAdminInput,
     CreateAdminProductInput, CreateProductPriceInput, CreateProductPromotionInput,
-    DashboardContext, PlaceOrderInput, ProductChannelInput, ProductCompletenessIssue,
-    ProductInventoryInput, ProductTranslationInput, RecordLateWireRefundInput,
-    ScheduleTaxRateChangeInput, SearchServiceStatus, StripeServiceMode, TaxRuleListFilter,
-    UpdateAdminProductInput, WorkerHeartbeat, WorkerServiceStatus, add_cart_item,
-    add_order_comment, cancel_order, confirm_bank_transfer, count_admin_order_views,
+    CreateTaxRuleInput, DashboardContext, PlaceOrderInput, ProductChannelInput,
+    ProductCompletenessIssue, ProductInventoryInput, ProductTranslationInput,
+    RecordLateWireRefundInput, ScheduleTaxRateChangeInput, SearchServiceStatus, StripeServiceMode,
+    TaxRuleListFilter, UpdateAdminProductInput, WorkerHeartbeat, WorkerServiceStatus,
+    add_cart_item, add_order_comment, cancel_order, confirm_bank_transfer, count_admin_order_views,
     count_admin_product_views, create_admin_product, create_admin_user, create_product_price,
-    create_product_promotion, get_admin_dashboard, get_admin_order_detail, get_admin_product,
-    get_admin_product_for_store, hold_order, install_demo_data, list_admin_orders,
-    list_admin_products, list_admin_scopes, list_tax_rules, place_order,
-    record_late_bank_transfer_refund, schedule_tax_rate_change, unhold_order, update_admin_product,
+    create_product_promotion, create_tax_rule, delete_tax_rule, get_admin_dashboard,
+    get_admin_order_detail, get_admin_product, get_admin_product_for_store, hold_order,
+    install_demo_data, list_admin_orders, list_admin_products, list_admin_scopes, list_tax_classes,
+    list_tax_rules, place_order, record_late_bank_transfer_refund, schedule_tax_rate_change,
+    unhold_order, update_admin_product,
 };
 use gelyan_payment_bank_transfer::BankTransferProvider;
 use gelyan_types::{Address, CurrencyCode, GelyanError, OrderNextAction};
@@ -1155,4 +1156,70 @@ async fn schedule_tax_rate_change_is_atomic_dst_safe_and_guards_overlaps(pool: P
     assert_eq!(summer.scheduled_rule.valid_from.day(), 30);
     assert_eq!(summer.scheduled_rule.valid_from.hour(), 22);
     assert_eq!(summer.scheduled_rule.rate_display, "6,5\u{202F}%");
+
+    // 5. Deleting a contiguous scheduled successor must fail with 409 tax_rule_continuity_gap
+    for successor_id in [scheduled.scheduled_rule.id, summer.scheduled_rule.id] {
+        let gap_err = delete_tax_rule(&app, successor_id)
+            .await
+            .expect_err("deleting contiguous scheduled successor must fail");
+        assert!(
+            matches!(gap_err, GelyanError::Conflict { ref code, .. } if code == "tax_rule_continuity_gap"),
+            "expected tax_rule_continuity_gap, got {gap_err:?}"
+        );
+    }
+
+    // Both contiguous boundaries remain intact after the refused deletions
+    let after_refusal = list_tax_rules(
+        &app,
+        &TaxRuleListFilter {
+            country_code: Some("FR".to_owned()),
+            ..TaxRuleListFilter::default()
+        },
+    )
+    .await
+    .expect("list FR rules after refused delete");
+    let r_orig = after_refusal
+        .iter()
+        .find(|r| r.id == reduced.id)
+        .expect("original rule intact");
+    let r_winter = after_refusal
+        .iter()
+        .find(|r| r.id == scheduled.scheduled_rule.id)
+        .expect("winter successor intact");
+    let r_summer = after_refusal
+        .iter()
+        .find(|r| r.id == summer.scheduled_rule.id)
+        .expect("summer successor intact");
+    assert_eq!(r_orig.valid_to, Some(r_winter.valid_from));
+    assert_eq!(r_winter.valid_to, Some(r_summer.valid_from));
+    assert!(r_summer.valid_to.is_none());
+
+    // 6. An independent future rule (no contiguous predecessor in the same zone) remains deletable
+    let classes = list_tax_classes(&app, None)
+        .await
+        .expect("list tax classes");
+    let customer_retail = classes
+        .iter()
+        .find(|c| c.code == "customer_retail")
+        .expect("customer_retail class");
+    let independent = create_tax_rule(
+        &app,
+        &CreateTaxRuleInput {
+            product_tax_class_id: reduced.product_tax_class_id,
+            customer_tax_class_id: customer_retail.id,
+            country_code: "FR".to_owned(),
+            region_code: "20".to_owned(),
+            postcode_pattern: "20*".to_owned(),
+            rate: Decimal::from_str("2.1000").unwrap(),
+            name: "FR Corse future test".to_owned(),
+            priority: 10,
+            valid_from: summer.scheduled_rule.valid_from,
+            valid_to: None,
+        },
+    )
+    .await
+    .expect("create independent future rule");
+    delete_tax_rule(&app, independent.id)
+        .await
+        .expect("independent future rule remains deletable");
 }

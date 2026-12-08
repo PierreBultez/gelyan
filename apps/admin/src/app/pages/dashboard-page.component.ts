@@ -98,6 +98,12 @@ export class DashboardPageComponent {
     return [...products.values()].slice(0, 5);
   });
 
+  protected itemsPerOrderLabel(display: string): string {
+    const numeric = Number(display.replace(',', '.'));
+    const unit = Number.isFinite(numeric) && Math.abs(numeric) < 2 ? 'article' : 'articles';
+    return `${display} ${unit} par commande`;
+  }
+
   protected ossPercent(status: AdminOssLegalEntityStatusDto): number {
     return Number(status.percent_of_threshold);
   }

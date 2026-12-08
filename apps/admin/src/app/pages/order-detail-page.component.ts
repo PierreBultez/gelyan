@@ -308,7 +308,7 @@ export class OrderDetailPageComponent {
     return (
       order.order_status === 'confirmed' &&
       ['paid', 'partially_refunded', 'refunded'].includes(order.payment_status) &&
-      ['shipped', 'delivered', 'returned'].includes(order.fulfillment_status)
+      ['delivered', 'returned'].includes(order.fulfillment_status)
     );
   }
 

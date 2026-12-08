@@ -96,6 +96,7 @@ export class CategoriesPageComponent {
   }
 
   protected readonly storeId = computed(() => this.scopeService.workingStore()?.id ?? '');
+  private readonly loadedStoreId = signal<string | null>(null);
   protected readonly roots = signal<AdminCategoryTreeNodeDto[]>([]);
   private readonly rootCategoryId = signal<string | null>(null);
   protected readonly selectedCategoryId = signal<string | null>(null);
@@ -199,23 +200,38 @@ export class CategoriesPageComponent {
   constructor() {
     effect(() => {
       const id = this.storeId();
-      untracked(() => {
-        this.creating.set(false);
-        this.selectedCategoryId.set(null);
-        this.roots.set([]);
-        if (id) void this.loadTree(id);
-      });
+      if (id) untracked(() => void this.openStore(id));
     });
     let expandedStore = '';
     effect(() => {
       const tree = this.tree();
       const roots = this.roots();
-      const store = this.storeId();
+      const store = this.loadedStoreId() ?? '';
       if (tree && roots.length && store !== expandedStore) {
         roots.forEach((root) => tree.expand(root));
         expandedStore = store;
       }
     });
+  }
+
+  private async openStore(nextStoreId: string): Promise<void> {
+    const previous = this.loadedStoreId();
+    if (previous === nextStoreId) return;
+    if (previous && this.unsavedChangesCount() > 0) {
+      if (!await this.canDiscard()) {
+        if (nextStoreId === this.storeId()) {
+          this.scopeService.selectWorkingStore(previous);
+        }
+        return;
+      }
+    }
+    if (nextStoreId !== this.storeId()) return;
+    this.loadedStoreId.set(nextStoreId);
+    this.creating.set(false);
+    this.selectedCategoryId.set(null);
+    this.roots.set([]);
+    this.resetEditor(EMPTY_CATEGORY);
+    await this.loadTree(nextStoreId);
   }
 
   unsavedChangesCount(): number {

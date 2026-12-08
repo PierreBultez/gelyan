@@ -393,4 +393,108 @@ describe('ProductEditPageComponent', () => {
     fixture.detectChanges();
     expect(media.querySelector('.sr-only[aria-live="polite"]')?.textContent).toContain('position 1 sur 3');
   });
+
+  it('clears the previous product on a 503 load failure so A cannot be patched from B, then patches B once loaded', async () => {
+    const productBId = '0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8caa';
+    const fixture = await openProduct(productDetail({ id: productId, sku: 'KPG-A' }));
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector<HTMLInputElement>('#prod-name')?.value).toBe('Produit test');
+
+    // Switch to product B and fail its GET with 503
+    fixture.componentRef.setInput('id', productBId);
+    fixture.detectChanges();
+    httpMock
+      .expectOne((r) => r.url === '/api/admin/v1/tax-classes')
+      .flush({ items: [{ id: 'tc-1', code: 'product_standard', name: 'Standard', class_type: 'product' }] });
+    httpMock.expectOne('/api/admin/v1/attributes').flush({ items: [] });
+    httpMock
+      .expectOne('/api/admin/v1/attribute-sets')
+      .flush({ items: [{ id: 'set-1', code: 'default', name: 'Default', items: [] }] });
+    httpMock
+      .expectOne((r) => r.url === '/api/admin/v1/categories/tree')
+      .flush({ store_id: storeId, root_category_id: null, roots: [] });
+    httpMock
+      .expectOne((r) => r.method === 'GET' && r.url === `/api/admin/v1/products/${productBId}`)
+      .flush(null, { status: 503, statusText: 'Service Unavailable' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fixture.detectChanges();
+
+    // Form and actions for A must be completely gone, and direct save/archive calls must be no-ops
+    expect(root.textContent).toContain('Impossible de charger la fiche produit.');
+    expect(root.querySelector('form')).toBeNull();
+    expect(root.querySelector('gelyan-admin-save-bar')).toBeNull();
+    expect(root.textContent).not.toContain('KPG-A');
+    await (fixture.componentInstance as unknown as { saveProduct: () => Promise<void> }).saveProduct();
+    await (fixture.componentInstance as unknown as { archiveProduct: () => Promise<void> }).archiveProduct();
+    httpMock.expectNone((req) => req.method === 'PATCH' || req.method === 'POST' || req.method === 'DELETE');
+
+    // Now simulate a rapid switch to product C while B's retry/load is still in flight
+    const productCId = '0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8cbb';
+    fixture.componentRef.setInput('id', productCId);
+    fixture.detectChanges();
+    const cTax = httpMock.expectOne((r) => r.url === '/api/admin/v1/tax-classes');
+    const cAttr = httpMock.expectOne('/api/admin/v1/attributes');
+    const cSets = httpMock.expectOne('/api/admin/v1/attribute-sets');
+    const cTree = httpMock.expectOne((r) => r.url === '/api/admin/v1/categories/tree');
+    const cProd = httpMock.expectOne((r) => r.method === 'GET' && r.url === `/api/admin/v1/products/${productCId}`);
+
+    // Switch immediately back to B before C resolves
+    fixture.componentRef.setInput('id', productBId);
+    fixture.detectChanges();
+    httpMock
+      .expectOne((r) => r.url === '/api/admin/v1/tax-classes')
+      .flush({ items: [{ id: 'tc-1', code: 'product_standard', name: 'Standard', class_type: 'product' }] });
+    httpMock.expectOne('/api/admin/v1/attributes').flush({ items: [] });
+    httpMock
+      .expectOne('/api/admin/v1/attribute-sets')
+      .flush({ items: [{ id: 'set-1', code: 'default', name: 'Default', items: [] }] });
+    httpMock
+      .expectOne((r) => r.url === '/api/admin/v1/categories/tree')
+      .flush({ store_id: storeId, root_category_id: null, roots: [] });
+    httpMock
+      .expectOne((r) => r.method === 'GET' && r.url === `/api/admin/v1/products/${productBId}`)
+      .flush(productDetail({
+        id: productBId,
+        sku: 'KPG-B',
+        translations: [{ store_id: storeId, store_code: 'default_fr', name: 'Produit B', slug: 'produit-b', attributes_i18n: {} }],
+      }));
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    // Late response for C arrives afterwards and must be ignored
+    cTax.flush({ items: [{ id: 'tc-1', code: 'product_standard', name: 'Standard', class_type: 'product' }] });
+    cAttr.flush({ items: [] });
+    cSets.flush({ items: [{ id: 'set-1', code: 'default', name: 'Default', items: [] }] });
+    cTree.flush({ store_id: storeId, root_category_id: null, roots: [] });
+    cProd.flush(productDetail({
+      id: productCId,
+      sku: 'KPG-C',
+      translations: [{ store_id: storeId, store_code: 'default_fr', name: 'Produit C', slug: 'produit-c', attributes_i18n: {} }],
+    }));
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const nameInput = root.querySelector<HTMLInputElement>('#prod-name')!;
+    expect(nameInput.value).toBe('Produit B');
+    inputValue(nameInput, 'Produit B modifié');
+    fixture.detectChanges();
+    button(root.querySelector('gelyan-admin-save-bar')!, 'Enregistrer').click();
+    const patch = httpMock.expectOne((req) => req.method === 'PATCH');
+    expect(patch.request.url).toBe(`/api/admin/v1/products/${productBId}`);
+    patch.flush(productDetail({
+      id: productBId,
+      sku: 'KPG-B',
+      translations: [{ store_id: storeId, store_code: 'default_fr', name: 'Produit B modifié', slug: 'produit-b', attributes_i18n: {} }],
+    }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    httpMock
+      .expectOne((r) => r.method === 'GET' && r.url === `/api/admin/v1/products/${productBId}`)
+      .flush(productDetail({
+        id: productBId,
+        sku: 'KPG-B',
+        translations: [{ store_id: storeId, store_code: 'default_fr', name: 'Produit B modifié', slug: 'produit-b', attributes_i18n: {} }],
+      }));
+    await fixture.whenStable();
+    fixture.detectChanges();
+  });
 });

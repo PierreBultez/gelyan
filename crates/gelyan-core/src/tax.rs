@@ -2253,6 +2253,11 @@ pub async fn schedule_tax_rate_change(
 /// covering a `(product_tax_class_id, customer_tax_class_id, country_code)` tuple so active
 /// storefront checkouts are never broken abruptly (`m14`); admins should close `valid_to` via
 /// `PATCH` instead.
+///
+/// Also refuses (`409 Conflict`, `tax_rule_continuity_gap`) to delete a contiguous scheduled
+/// successor whose `valid_from` matches the `valid_to` of a predecessor in the exact same tax
+/// zone `(product_tax_class_id, customer_tax_class_id, country_code, region_code, postcode_pattern)`,
+/// because deleting it alone would leave the predecessor bounded and create a VAT coverage gap.
 pub async fn delete_tax_rule(pool: &PgPool, id: Uuid) -> Result<(), GelyanError> {
     let mut tx = pool.begin().await.map_err(tax_db_err)?;
     let target = sqlx::query!(
@@ -2262,6 +2267,9 @@ pub async fn delete_tax_rule(pool: &PgPool, id: Uuid) -> Result<(), GelyanError>
             product_tax_class_id,
             customer_tax_class_id,
             country_code,
+            region_code,
+            postcode_pattern,
+            lower(valid_period) AS "valid_from!",
             (valid_period @> now()) AS "is_currently_active!"
         FROM tax_rules
         WHERE id = $1
@@ -2305,6 +2313,43 @@ pub async fn delete_tax_rule(pool: &PgPool, id: Uuid) -> Result<(), GelyanError>
                 ),
             });
         }
+    }
+
+    let contiguous_predecessor = sqlx::query_scalar!(
+        r#"
+        SELECT id
+        FROM tax_rules
+        WHERE id <> $1
+          AND product_tax_class_id = $2
+          AND customer_tax_class_id = $3
+          AND country_code = $4
+          AND region_code = $5
+          AND postcode_pattern = $6
+          AND NOT upper_inf(valid_period)
+          AND upper(valid_period) = $7
+        FOR SHARE
+        LIMIT 1
+        "#,
+        id,
+        target.product_tax_class_id,
+        target.customer_tax_class_id,
+        target.country_code,
+        target.region_code,
+        target.postcode_pattern,
+        target.valid_from,
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(tax_db_err)?;
+
+    if contiguous_predecessor.is_some() {
+        return Err(GelyanError::Conflict {
+            code: "tax_rule_continuity_gap".to_owned(),
+            message: format!(
+                "cannot delete scheduled successor tax rule for country '{}': deleting it would leave a continuity gap after its predecessor",
+                target.country_code.trim()
+            ),
+        });
     }
 
     sqlx::query!("DELETE FROM tax_rules WHERE id = $1", id)

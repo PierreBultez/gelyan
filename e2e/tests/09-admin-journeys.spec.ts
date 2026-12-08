@@ -119,7 +119,7 @@ test('Journey 1 — sign in, read the dashboard and jump to the order with the C
   for (const tile of ["Chiffre d'affaires TTC", 'Panier moyen', 'Paiements en attente']) {
     await expect(activity.getByRole('heading', { level: 3, name: tile })).toBeVisible();
   }
-  await expect(activity).toContainText(/\d+(,\d+)? articles par commande/);
+  await expect(activity).toContainText(/\d+(,\d+)? articles? par commande/);
 
   const side = page.getByRole('complementary', { name: 'Indicateurs boutique' });
   await expect(side.getByRole('heading', { name: `Seuil OSS UE ${new Date().getFullYear()}` })).toBeVisible();
@@ -305,5 +305,84 @@ test('Journey 4 — schedule a reduced VAT rate change, then hit the overlap gua
   // The scheduled successor stays: an atomic successor cannot be deleted alone (it would leave a
   // gap), it only applies from a future month and the `gelyan_e2e` database is dropped every run.
   await expect(scheduled.getByRole('listitem').filter({ hasText: /8\u202F%/ })).toHaveCount(0);
+  await context.close();
+});
+
+test('Journey 5 — product edit blocks stale writes after 503 via Ctrl+K and palette ignores cleared in-flight search', async ({ browser }) => {
+  const context = await browser.newContext({ storageState });
+  const page = await context.newPage();
+  await respectAdminReadRateLimit(page);
+
+  // Discover two distinct products from the Admin API
+  await page.goto(admin('/products'));
+  const productsRes = await page.request.get(`${page.url().split('/admin')[0]}/api/admin/v1/products?limit=5`);
+  expect(productsRes.ok()).toBe(true);
+  const productsPayload = (await productsRes.json()) as { items: { id: string; sku: string; name: string }[] };
+  expect(productsPayload.items.length).toBeGreaterThanOrEqual(2);
+  const [prodA, prodB] = productsPayload.items;
+
+  // Open product A
+  await page.goto(admin(`/products/${prodA.id}`));
+  const main = page.getByRole('main');
+  await expect(main.getByRole('heading', { level: 1 })).toContainText(prodA.name);
+
+  // 1. Ctrl+K: delay a search response, clear the input before it resolves, verify Enter does not navigate
+  let releaseDelayed: (() => void) | null = null;
+  const delayedSearch = new Promise<void>((resolve) => { releaseDelayed = resolve; });
+  await page.route(`**/api/admin/v1/products?*q=${encodeURIComponent(prodB.sku)}*`, async (route) => {
+    await delayedSearch;
+    await route.continue();
+  });
+  await page.keyboard.press('Control+k');
+  const palette = page.getByRole('dialog');
+  const combobox = palette.getByRole('combobox');
+  await expect(combobox).toBeFocused();
+  await combobox.fill(prodB.sku);
+  await page.waitForTimeout(300);
+  await combobox.fill('');
+  releaseDelayed!();
+  await page.waitForTimeout(200);
+  await expect(palette.getByRole('option')).toHaveCount(0);
+  await combobox.press('Enter');
+  await expect(page).toHaveURL(new RegExp(`/admin/products/${prodA.id}$`));
+  await page.unroute(`**/api/admin/v1/products?*q=${encodeURIComponent(prodB.sku)}*`);
+
+  // 2. Open product B via Ctrl+K while simulating a 503 on GET /api/admin/v1/products/<B>
+  await page.route(`**/api/admin/v1/products/${prodB.id}*`, async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({ status: 503, contentType: 'application/json', body: '{}' });
+      return;
+    }
+    await route.continue();
+  });
+  let patchedA = false;
+  await page.route(`**/api/admin/v1/products/${prodA.id}*`, async (route) => {
+    if (route.request().method() === 'PATCH') patchedA = true;
+    await route.continue();
+  });
+
+  await combobox.fill(prodB.sku);
+  const optionB = palette.getByRole('option').filter({ hasText: prodB.sku }).first();
+  await expect(optionB).toBeVisible();
+  await combobox.press('Enter');
+  await expect(page).toHaveURL(new RegExp(`/admin/products/${prodB.id}$`));
+  await expect(main.getByRole('alert')).toContainText('Impossible de charger la fiche produit.');
+  await expect(main.locator('form')).toHaveCount(0);
+  await expect(main).not.toContainText(prodA.sku);
+  expect(patchedA).toBe(false);
+
+  // 3. Unblock B, reload it, verify saving sends PATCH strictly to B
+  await page.unroute(`**/api/admin/v1/products/${prodB.id}*`);
+  await page.reload();
+  await expect(main.getByRole('heading', { level: 1 })).toContainText(prodB.name);
+  const patchPromise = page.waitForRequest((req) => req.method() === 'PATCH' && req.url().includes('/api/admin/v1/products/'));
+  const shortDesc = main.getByLabel('Description courte');
+  const previousDesc = await shortDesc.inputValue();
+  await shortDesc.fill(`${previousDesc} (revue)`.trim());
+  await page.getByRole('region', { name: 'Modifications non enregistrées' }).getByRole('button', { name: 'Enregistrer' }).click();
+  const patchReq = await patchPromise;
+  expect(patchReq.url()).toContain(`/api/admin/v1/products/${prodB.id}`);
+  expect(patchedA).toBe(false);
+
   await context.close();
 });
