@@ -20,9 +20,9 @@ interface AdminLoginModel {
     <section aria-labelledby="login-heading" class="mx-auto mt-12 max-w-md">
       <mat-card appearance="outlined">
         <mat-card-header>
-          <mat-card-title id="login-heading" class="text-xl font-bold text-slate-950">
+          <h1 mat-card-title id="login-heading" class="text-xl font-bold text-slate-950">
             Connexion Gelyan Admin
-          </mat-card-title>
+          </h1>
           <mat-card-subtitle>
             Authentification sécurisée par session PostgreSQL HttpOnly et protection anti-CSRF.
           </mat-card-subtitle>

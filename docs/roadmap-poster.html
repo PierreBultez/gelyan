@@ -358,7 +358,7 @@
             <li><input type="checkbox" data-id="s5-3" checked /><span>Commandes : vues, recherche, export CSV, détail « prochaine étape »</span></li>
             <li><input type="checkbox" data-id="s5-4" checked /><span>Fiche produit en page unique + barre d'enregistrement</span></li>
             <li><input type="checkbox" data-id="s5-5" checked /><span>Fiscalité unifiée, réglages par sujet en français</span></li>
-            <li><input type="checkbox" data-id="s5-6" /><span>Thème Gelyan provisoire + axe WCAG 2.1 AA Admin</span></li>
+            <li><input type="checkbox" data-id="s5-6" checked /><span>Thème Gelyan provisoire + axe WCAG 2.1 AA Admin</span></li>
           </ul>
         </div>
         <div class="outcome">Sortie : Admin lisible &amp; prêt pour P1</div>
@@ -456,18 +456,18 @@
     <section class="inventory" aria-labelledby="inventory-title">
       <div class="inventory-head">
         <div>
-          <h2 id="inventory-title">Ce qui est intégré et fonctionnel aujourd'hui — Phase 0 (v0.3)</h2>
+          <h2 id="inventory-title">Ce qui est intégré et fonctionnel aujourd'hui — Phase 0 (v0.3.1)</h2>
           <p>
-            Inventaire vérifié dans le code de <code>master</code> (0c337ed) et par exécution de
-            <code>./scripts/check-all.sh</code> le 7 décembre 2026. ✓ = câblé de bout en bout ·
+            Inventaire vérifié dans le code de <code>master</code> (2457767) + branche Sprint 5 Lot G et par exécution de
+            <code>./scripts/check-all.sh</code> le 8 décembre 2026. ✓ = câblé de bout en bout ·
             ◐ = partiel, limite indiquée · ○ = pas encore livré (P1+).
           </p>
         </div>
         <div class="proof" aria-label="Preuves d'exécution">
           <span>check-all.sh : 13 étapes vertes</span>
-          <span>178 tests Rust (PG 18)</span>
-          <span>128 tests Vitest</span>
-          <span>18 E2E Playwright + axe</span>
+          <span>252 tests Rust (PG 18)</span>
+          <span>244 tests Vitest</span>
+          <span>53 E2E Playwright + axe</span>
           <span>OpenAPI ↔ SDK sans dérive</span>
         </div>
       </div>
@@ -557,11 +557,11 @@
 
         <div class="card feat-card">
           <div>
-            <div class="card-top"><span class="live">Actif</span><span class="phase-tag">S2 · S3 · S4b</span></div>
-            <h3>Admin Material &amp; Storefront Kopang SSR</h3>
+            <div class="card-top"><span class="live">Actif</span><span class="phase-tag">S4b · S5</span></div>
+            <h3>Admin Gelyan &amp; Storefront Kopang SSR</h3>
             <ul class="feat">
-              <li>Admin : connexion, sélecteur de scope, réglages déclaratifs générés depuis le schéma</li>
-              <li>Admin : attributs, catégories, produits (prix, promos, médias), commandes, TVA / OSS</li>
+              <li>Admin refondu (S5) : tableau de bord « À traiter », navigation groupée, recherche Ctrl K, thème Gelyan provisoire</li>
+              <li>Admin : commandes (vues, export CSV, prochaine étape), fiche produit unique, fiscalité, réglages par sujet</li>
               <li>Storefront SSR : accueil, catégorie, produit (JSON-LD, Omnibus, GPSR, garantie légale)</li>
               <li>Recherche, panier, destination + livraison, checkout virement / Stripe, B2B SIREN / TVA</li>
               <li>Bouton « Commande avec obligation de paiement », confirmation, retry Stripe, 404</li>
@@ -581,7 +581,7 @@
               <li>Worker <code>SKIP LOCKED</code> : backoff, file morte, reprise des tâches bloquées, purge</li>
               <li>OpenAPI 3.1 → Orval 8 : <code>sdk-core</code> + <code>sdk-angular</code> (TS 6.0)</li>
               <li>CLI : migrate, seed, admin create, demo install, search reindex, openapi export</li>
-              <li>CI GitHub Actions native, Playwright + axe WCAG 2.1 AA à 375 et 1280 px</li>
+              <li>CI GitHub Actions native, Playwright + axe WCAG 2.1 AA à 375 et 1280 px (storefront + toutes les pages Admin)</li>
             </ul>
           </div>
         </div>
@@ -589,13 +589,12 @@
         <div class="card feat-card not-yet">
           <div>
             <div class="card-top"><span class="pill warn">PAS ENCORE</span><span class="phase-tag">P1 et au-delà</span></div>
-            <h3>Volontairement hors v0.3</h3>
+            <h3>Volontairement hors v0.3.1</h3>
             <ul class="feat">
               <li>Factures et avoirs Factur-X, expéditions, mouvements de stock physique</li>
               <li>Rétractation en ligne (le lien du pied de page mène à une page d'attente)</li>
               <li>Comptes clients, suivi de commande invité, emails transactionnels</li>
               <li>Validation VIES, codes promo, facettes de recherche, CMS légal</li>
-              <li>Alertes Admin d'anomalie de paiement : journalisées seulement</li>
               <li>Effacement RGPD et export JSON, 2FA Admin, journal d'audit</li>
             </ul>
           </div>

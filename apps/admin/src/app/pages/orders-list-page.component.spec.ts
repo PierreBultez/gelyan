@@ -225,4 +225,76 @@ describe('OrdersListPageComponent', () => {
     countsRequest().flush(COUNTS);
     listRequest().flush(EMPTY);
   });
+  it('clears every filter but keeps the view, and removes one chip at a time', async () => {
+    await navigate(
+      '/orders?view=all&q=Martin&payment_status=paid&fulfillment_status=shipped&created_from=2026-03-28T23:00:00Z&created_to=2026-03-29T22:00:00Z',
+    );
+    countsRequest().flush(COUNTS);
+    listRequest().flush(EMPTY);
+    await settle();
+    const search = host().querySelector<HTMLInputElement>('input[type="search"]')!;
+    expect(search.value).toBe('Martin');
+
+    host().querySelector<HTMLButtonElement>('button[aria-label="Retirer le filtre Période"]')!.click();
+    await vi.waitFor(() => expect(router.url).not.toContain('created_from'));
+    expect(router.url).toContain('payment_status=paid');
+    TestBed.tick();
+    countsRequest().flush(COUNTS);
+    listRequest().flush(EMPTY);
+    await settle();
+
+    const clear = [...host().querySelectorAll('button')].find((b) => b.textContent?.includes('Effacer les filtres'))!;
+    clear.click();
+    await vi.waitFor(() => expect(router.url).toBe('/orders?view=all'));
+    TestBed.tick();
+    const request = listRequest();
+    for (const key of ['q', 'payment_status', 'fulfillment_status', 'created_from', 'created_to'])
+      expect(request.request.params.has(key)).toBe(false);
+    countsRequest().flush(COUNTS);
+    request.flush(EMPTY);
+    await settle();
+    expect(search.value).toBe('');
+    expect(host().textContent).not.toContain('Effacer les filtres');
+  });
+
+  it('turns a period preset into half-open Paris midnight bounds in the URL', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-07-15T10:00:00Z'));
+    await navigate('/orders?view=all');
+    countsRequest().flush(COUNTS);
+    listRequest().flush(EMPTY);
+    await settle();
+    (harness.routeDebugElement!.componentInstance as { presetDays(days: number): void }).presetDays(7);
+    await vi.waitFor(() => expect(router.url).toContain('created_from'));
+    const url = new URL(router.url, 'http://admin.test');
+    // Summer time (UTC+2): 9 → 15 July in Paris = [8 July 22:00Z, 15 July 22:00Z).
+    expect(url.searchParams.get('created_from')).toBe('2026-07-08T22:00:00.000Z');
+    expect(url.searchParams.get('created_to')).toBe('2026-07-15T22:00:00.000Z');
+    TestBed.tick();
+    countsRequest().flush(COUNTS);
+    listRequest().flush(EMPTY);
+    await settle();
+    expect(host().textContent).toContain('Effacer les filtres');
+  });
+
+  it('switches view from the tabs and resets the custom sort to the view default', async () => {
+    await navigate('/orders?view=all&sort=total_desc');
+    countsRequest().flush(COUNTS);
+    listRequest().flush(EMPTY);
+    await settle();
+    const tab = [...host().querySelectorAll<HTMLAnchorElement>('a[mat-tab-link]')].find((a) =>
+      a.textContent?.includes('À traiter'),
+    )!;
+    expect(tab.textContent).toContain('1');
+    expect(tab.getAttribute('href')).toBe('/orders?view=needs_action');
+    await navigate(tab.getAttribute('href')!);
+    const request = listRequest();
+    expect(request.request.params.get('sort')).toBe('oldest');
+    expect(request.request.params.get('offset')).toBe('0');
+    // Counts only depend on the search and date filters: switching view does not refetch them.
+    http.expectNone((req) => req.url === '/api/admin/v1/orders/view-counts');
+    request.flush(EMPTY);
+    await settle();
+    expect(host().querySelector('[aria-selected="true"]')?.textContent).toContain('À traiter');
+  });
 });

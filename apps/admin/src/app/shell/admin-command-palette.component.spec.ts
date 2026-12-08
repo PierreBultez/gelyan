@@ -64,4 +64,66 @@ describe('AdminCommandPaletteComponent (README §4.3)', () => {
     expect(navigate).toHaveBeenCalledWith(['/products', 'p-1']);
     http.verify();
   });
+  it('announces empty, no-result and failed searches, ignores stale answers and wraps with ArrowUp', async () => {
+    await TestBed.configureTestingModule({
+      imports: [AdminCommandPaletteComponent],
+      providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: MatDialogRef, useValue: { close: vi.fn() } },
+      ],
+    }).compileComponents();
+    const http = TestBed.inject(HttpTestingController);
+    const fixture = TestBed.createComponent(AdminCommandPaletteComponent);
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    const status = () => host.querySelector('[role="status"]')?.textContent?.trim();
+    const input = host.querySelector('input[role="combobox"]') as HTMLInputElement;
+    expect(status()).toBe('Saisissez au moins un caractère.');
+    expect(input.getAttribute('aria-expanded')).toBe('false');
+
+    // The debounced search is driven by hand below: freeze its timer so it never fires.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    input.value = 'zz';
+    input.dispatchEvent(new Event('input'));
+    vi.useRealTimers();
+    const stale = fixture.componentInstance.search('z');
+    const staleOrders = http.expectOne((req) => req.url === '/api/admin/v1/orders' && req.params.get('q') === 'z');
+    const staleProducts = http.expectOne((req) => req.url === '/api/admin/v1/products' && req.params.get('q') === 'z');
+    const fresh = fixture.componentInstance.search('zz');
+    fixture.detectChanges();
+    expect(status()).toBe('Recherche…');
+    http.expectOne((req) => req.url === '/api/admin/v1/orders' && req.params.get('q') === 'zz').flush({ total: 0, items: [] });
+    http.expectOne((req) => req.url === '/api/admin/v1/products' && req.params.get('q') === 'zz').flush({ total: 0, items: [] });
+    await fresh;
+    staleOrders.flush({ total: 1, items: [{ id: 'o', order_number: 'ORD-STALE', customer_first_name: 'A', customer_last_name: 'B', customer_email: 'a@b', grand_total_display: '1 €' }] });
+    staleProducts.flush({ total: 0, items: [] });
+    await stale;
+    fixture.detectChanges();
+    expect(host.textContent).not.toContain('ORD-STALE');
+    expect(status()).toBe('Aucun résultat.');
+
+    const failing = fixture.componentInstance.search('panne');
+    http.expectOne((req) => req.url === '/api/admin/v1/orders').flush(null, { status: 500, statusText: 'Error' });
+    http.match((req) => req.url === '/api/admin/v1/products').forEach((req) => req.flush({ total: 0, items: [] }));
+    await failing;
+    fixture.detectChanges();
+    expect(status()).toBe('La recherche a échoué. Réessayez.');
+
+    const wrap = fixture.componentInstance.search('kopang');
+    http.expectOne((req) => req.url === '/api/admin/v1/orders').flush({ total: 0, items: [] });
+    http.expectOne((req) => req.url === '/api/admin/v1/products').flush({
+      total: 2,
+      items: [{ id: 'p-1', name: 'Hoodie', sku: 'H' }, { id: 'p-2', name: 'Bonnet', sku: 'B' }],
+    });
+    await wrap;
+    fixture.detectChanges();
+    expect(status()).toBe('2 résultats.');
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp' }));
+    fixture.detectChanges();
+    expect(input.getAttribute('aria-activedescendant')).toBe('admin-palette-option-1');
+    expect(host.querySelector('#admin-palette-option-1')?.getAttribute('aria-selected')).toBe('true');
+    http.verify();
+  });
 });

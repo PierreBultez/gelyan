@@ -48,20 +48,20 @@ export class ProductPricingComponent {
     return promotion?.valid_from ?? this.currentBase()?.valid_from;
   });
 
+  /**
+   * The modal dialog itself prevents a second opening: the trigger stays enabled so that MatDialog
+   * can give the focus back to it on close (README §9), which a disabled button cannot receive.
+   */
   protected async open(kind: PriceChange): Promise<void> {
     if (this.busy() || !this.channelId()) return;
-    this.busy.set(true);
     this.error.set('');
-    try {
-      if (await firstValueFrom(this.dialog.open<ProductPriceDialogComponent, PriceDialogData, boolean>(
-        ProductPriceDialogComponent, {
-          data: { kind, productId: this.product().id, channelId: this.channelId(), currency: this.currency() },
-          width: '34rem',
-        },
-      ).afterClosed())) this.changed.emit();
-    } finally {
-      this.busy.set(false);
-    }
+    const ref = this.dialog.open<ProductPriceDialogComponent, PriceDialogData, boolean>(
+      ProductPriceDialogComponent, {
+        data: { kind, productId: this.product().id, channelId: this.channelId(), currency: this.currency() },
+        width: '34rem',
+      },
+    );
+    if (await firstValueFrom(ref.afterClosed())) this.changed.emit();
   }
 
   protected removalLabel(period: { valid_from: string; valid_to?: string | null }): string | null {
