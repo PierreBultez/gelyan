@@ -452,29 +452,41 @@ CREATE TRIGGER trg_categories_propagate_parent
     AFTER UPDATE OF parent_id ON categories
     FOR EACH ROW EXECUTE FUNCTION propagate_category_parent_change();
 
--- [S0 / S3] Typed Attribute Registry & Normalized Options
+-- [S0 / S3 / P1.1] Typed Attribute Registry & Normalized Options (with Swatch display metadata)
 CREATE TABLE attribute_definitions (
-    id              UUID PRIMARY KEY DEFAULT uuidv7(),
-    code            TEXT NOT NULL UNIQUE,
-    label_i18n      JSONB NOT NULL DEFAULT '{}'::jsonb,
-    data_type       TEXT NOT NULL CHECK (data_type IN ('text', 'integer', 'decimal', 'boolean', 'select', 'multiselect', 'date')),
-    is_translatable BOOLEAN NOT NULL DEFAULT FALSE, -- TRUE -> product_translations.attributes_i18n
-    is_filterable   BOOLEAN NOT NULL DEFAULT FALSE,
-    is_searchable   BOOLEAN NOT NULL DEFAULT FALSE,
-    is_variant_axis BOOLEAN NOT NULL DEFAULT FALSE,
-    is_required     BOOLEAN NOT NULL DEFAULT FALSE,
-    sort_order      INT NOT NULL DEFAULT 0,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+    id                           UUID PRIMARY KEY DEFAULT uuidv7(),
+    code                         TEXT NOT NULL UNIQUE,
+    label_i18n                   JSONB NOT NULL DEFAULT '{}'::jsonb,
+    data_type                    TEXT NOT NULL CHECK (data_type IN ('text', 'integer', 'decimal', 'boolean', 'select', 'multiselect', 'date')),
+    is_translatable              BOOLEAN NOT NULL DEFAULT FALSE, -- TRUE -> product_translations.attributes_i18n
+    is_filterable                BOOLEAN NOT NULL DEFAULT FALSE,
+    is_searchable                BOOLEAN NOT NULL DEFAULT FALSE,
+    is_variant_axis              BOOLEAN NOT NULL DEFAULT FALSE,
+    is_required                  BOOLEAN NOT NULL DEFAULT FALSE,
+    -- [P1.1] Per-attribute swatch rendering & listing flags (see docs/specs/configurable-products-and-swatches.md)
+    display_mode                 TEXT NOT NULL DEFAULT 'dropdown'
+                                 CHECK (display_mode IN ('dropdown', 'text_swatch', 'visual_swatch')),
+    update_preview_image         BOOLEAN NOT NULL DEFAULT FALSE,
+    use_product_image_for_swatch BOOLEAN NOT NULL DEFAULT FALSE,
+    show_in_product_list         BOOLEAN NOT NULL DEFAULT FALSE,
+    sort_order                   INT NOT NULL DEFAULT 0,
+    created_at                   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CHECK (display_mode = 'dropdown' OR data_type = 'select'),
+    CHECK (NOT is_variant_axis OR (data_type = 'select' AND NOT is_translatable)),
+    CHECK ((NOT update_preview_image AND NOT use_product_image_for_swatch AND NOT show_in_product_list) OR data_type = 'select')
 );
 
 CREATE TABLE attribute_options (
-    id           UUID PRIMARY KEY DEFAULT uuidv7(),
-    attribute_id UUID NOT NULL REFERENCES attribute_definitions(id) ON DELETE CASCADE,
-    code         TEXT NOT NULL,
-    label_i18n   JSONB NOT NULL DEFAULT '{}'::jsonb,
-    swatch_type  TEXT NOT NULL DEFAULT 'text' CHECK (swatch_type IN ('text', 'color', 'image')),
-    swatch_value TEXT NULL,
-    sort_order   INT NOT NULL DEFAULT 0,
+    id                    UUID PRIMARY KEY DEFAULT uuidv7(),
+    attribute_id          UUID NOT NULL REFERENCES attribute_definitions(id) ON DELETE CASCADE,
+    code                  TEXT NOT NULL,
+    label_i18n            JSONB NOT NULL DEFAULT '{}'::jsonb,
+    swatch_type           TEXT NOT NULL DEFAULT 'text' CHECK (swatch_type IN ('text', 'color', 'image')),
+    swatch_value          TEXT NULL,
+    -- [P1.1] Responsive 64w/128w WebP+AVIF swatch thumbnail variants (when swatch_type = 'image')
+    swatch_image_variants JSONB NOT NULL DEFAULT '[]'::jsonb
+                          CHECK (jsonb_typeof(swatch_image_variants) = 'array' AND jsonb_array_length(swatch_image_variants) <= 8),
+    sort_order            INT NOT NULL DEFAULT 0,
     UNIQUE (attribute_id, code)
 );
 
@@ -552,30 +564,37 @@ CREATE INDEX idx_tax_rules_lookup ON tax_rules (product_tax_class_id, customer_t
 CREATE TABLE products (
     id                          UUID PRIMARY KEY DEFAULT uuidv7(),
     sku                         TEXT NOT NULL UNIQUE,
-    product_type                TEXT NOT NULL DEFAULT 'simple' CHECK (product_type ~ '^[a-z][a-z0-9_]{0,63}$'), -- Open TEXT validated in Rust registry
-    parent_id                   UUID NULL REFERENCES products(id) ON DELETE SET NULL,
+    product_type                TEXT NOT NULL DEFAULT 'simple' CHECK (product_type ~ '^[a-z][a-z0-9_]{0,63}$'), -- Open TEXT validated in Rust registry ('simple', 'virtual', 'configurable' in P1.1)
+    parent_id                   UUID NULL REFERENCES products(id) ON DELETE SET NULL, -- [P1.1] 1:N variant -> configurable parent (depth <= 1 enforced by trigger)
+    variant_combination_key     TEXT NULL,                      -- [P1.1] Canonical sorted '<attr_id>=<opt_code>|...' enforcing unique combinations per parent
     attribute_set_id            UUID NOT NULL REFERENCES attribute_sets(id) ON DELETE RESTRICT,
     tax_class_id                UUID NOT NULL REFERENCES tax_classes(id) ON DELETE RESTRICT,
     status                      TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'active', 'archived')),
     visibility                  TEXT NOT NULL DEFAULT 'catalog_search'
                                 CHECK (visibility IN ('catalog_search', 'catalog', 'search', 'not_visible')),
-    weight_grams                INT NULL CHECK (weight_grams >= 0), -- Rust (P0 review Lot H, `m17`): required and > 0 when status = 'active' and product_type NOT IN ('virtual', 'downloadable'); a legacy weightless physical line fails shipping quotes with 409 product_weight_missing
+    weight_grams                INT NULL CHECK (weight_grams >= 0), -- Rust (P0 review Lot H, `m17`): required and > 0 when status = 'active' and product_type NOT IN ('virtual', 'downloadable', 'configurable'); NULL enforced on 'virtual' and 'configurable' in P1.1
     unit_measure                TEXT NULL,                      -- Optional French/EU unit price measure ('kg', 'g', 'l', 'ml', 'm', 'piece')
     unit_quantity               NUMERIC(12, 4) NULL CHECK (unit_quantity IS NULL OR unit_quantity > 0),
     is_withdrawal_excluded      BOOLEAN NOT NULL DEFAULT FALSE, -- Art. L221-28 Code de la consommation (custom, hygiene, perishable...)
     withdrawal_exclusion_reason TEXT NULL,
-    gpsr_manufacturer           JSONB NULL,                     -- { name, address, email, url }
-    gpsr_eu_responsible         JSONB NULL,                     -- { name, address, email, url }
-    gpsr_safety_warnings_i18n   JSONB NULL,
+    gpsr_manufacturer           JSONB NULL,                     -- { name, address, email, url } (inherits parent when NULL on variant)
+    gpsr_eu_responsible         JSONB NULL,                     -- { name, address, email, url } (inherits parent when NULL on variant)
+    gpsr_safety_warnings_i18n   JSONB NULL,                     -- inherits parent when NULL on variant
     attributes                  JSONB NOT NULL DEFAULT '{}'::jsonb,
     extension_data              JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at                  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at                  TIMESTAMPTZ NOT NULL DEFAULT now(),
     CHECK ((unit_measure IS NULL) = (unit_quantity IS NULL)),
-    CHECK (NOT is_withdrawal_excluded OR NULLIF(BTRIM(withdrawal_exclusion_reason), '') IS NOT NULL)
+    CHECK (NOT is_withdrawal_excluded OR NULLIF(BTRIM(withdrawal_exclusion_reason), '') IS NOT NULL),
+    CHECK ((parent_id IS NULL) = (variant_combination_key IS NULL)),
+    CHECK (product_type <> 'configurable' OR (parent_id IS NULL AND weight_grams IS NULL)),
+    CHECK (product_type <> 'virtual' OR weight_grams IS NULL)
 );
 
 CREATE INDEX idx_products_parent ON products (parent_id);
+CREATE UNIQUE INDEX idx_products_parent_variant_combination
+    ON products (parent_id, variant_combination_key)
+    WHERE parent_id IS NOT NULL;
 CREATE INDEX idx_products_attribute_set ON products (attribute_set_id);
 CREATE INDEX idx_products_tax_class ON products (tax_class_id);
 CREATE INDEX idx_products_status_visibility ON products (status, visibility);
@@ -591,11 +610,11 @@ CREATE TABLE product_channels (
 
 CREATE INDEX idx_product_channels_channel ON product_channels (channel_id);
 
--- [P1] Variant Axes for Configurable Parent Products
+-- [P1.1] Variant Axes for Configurable Parent Products (validated by triggers; see docs/specs/configurable-products-and-swatches.md)
 CREATE TABLE product_variant_axes (
     product_id   UUID NOT NULL REFERENCES products(id) ON DELETE CASCADE,
     attribute_id UUID NOT NULL REFERENCES attribute_definitions(id) ON DELETE RESTRICT,
-    position     INT NOT NULL DEFAULT 0,
+    position     INT NOT NULL DEFAULT 0 CHECK (position >= 0),
     PRIMARY KEY (product_id, attribute_id)
 );
 
@@ -1857,4 +1876,5 @@ Order history backfills known portal/admin origins when the legacy row contains 
 | **P0 review (Lot D)** | `payment_alerts` + settlement CHECKs and immutability triggers on `orders`, `order_items`, `order_payments`; one-way `payment_refunds` transitions; per-order bank reference index; column-scoped `gelyan_app` UPDATE grants (no DELETE) on the three order tables | Makes recorded amounts, captures and refunds tamper-proof at the database level (L123-22 retention), allows one bank reference on several orders, and persists payment anomaly alerts the Admin acknowledges. |
 | **P0 review (Lot C)** | `orders.vat_destination_country` (+ one-time backfill with the corrected territory rules, frozen by `trg_orders_financial_immutability`), OSS partial index now covering `on_hold`, `sequences.fiscal_year` renamed `calendar_year` | The EU OSS counter reads the destination computed once at checkout (no SQL copy of the territory rules) and counts paid orders put on hold; the sequence column says what it really is. |
 | **P0 review (Lot E)** | One-time scrub of converted carts (PII columns, `extension_data`, `cart_items`), `chk_carts_converted_no_pii`, partial indexes `idx_carts_closed_updated` / `idx_carts_active_expires` (no new table) | GDPR Tier 1: a converted cart is never a second copy of the order's personal data, and `purge_housekeeping` deletes aged converted / abandoned / long-expired carts under `gelyan_app` (`orders.cart_id` set to NULL without tripping the order guards). |
-| **P1 (after specs)** | `product_variant_axes`, `customer_addresses`, `shipments`, `shipment_items`, `shipment_tracks`, `invoices`, `invoice_items`, `credit_memos`, `credit_memo_items` (+ FK `payment_refunds.credit_memo_id`), `withdrawal_requests`, `sales_rules`, `sales_rule_coupons`, `sales_rule_usages`, `cms_pages`, `cms_page_translations`, `admin_audit_logs` | Every P1 table is introduced **only after** its dedicated Clean Room spec in `docs/specs/` is approved. |
+| **P1.1 (after spec)** | `product_variant_axes` + `ALTER TABLE attribute_definitions` (`display_mode`, `update_preview_image`, `use_product_image_for_swatch`, `show_in_product_list`) + `ALTER TABLE attribute_options` (`swatch_image_variants`) + `ALTER TABLE products` (`variant_combination_key`, unique parent combination index, hierarchy & configurable guards) + updated views `admin_product_health` & `admin_catalog_public_price` | Spec `docs/specs/configurable-products-and-swatches.md` approved before Sprint P1.1a. Enforces 1:N parent-variant hierarchy, combination uniqueness, GPSR inheritance, and parent price/stock aggregation. |
+| **P1.2 → P1.6 (after specs)** | `customer_addresses`, `shipments`, `shipment_items`, `shipment_tracks`, `invoices`, `invoice_items`, `credit_memos`, `credit_memo_items` (+ FK `payment_refunds.credit_memo_id`), `withdrawal_requests`, `sales_rules`, `sales_rule_coupons`, `sales_rule_usages`, `cms_pages`, `cms_page_translations`, `admin_audit_logs` | Every remaining P1 table is introduced **only after** its dedicated Clean Room spec in `docs/specs/` is approved. |

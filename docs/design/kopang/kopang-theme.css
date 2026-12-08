@@ -186,6 +186,11 @@
   --focus-ring-offset: 3px;
   --target-min: 2.75rem;    /* 44 px minimum touch target */
   --header-height: 4rem;    /* 64 px mobile, 5rem desktop */
+  /* P1.1 Swatches & variant selectors */
+  --swatch-size: 2.75rem;       /* 44 px product-page swatch button (touch target >= 44 px) */
+  --swatch-size-card: 1.5rem;   /* 24 px visual swatch on product cards */
+  --swatch-tooltip-size: 5rem;  /* 80 px enlarged texture/color preview tooltip */
+  --swatch-gap: 0.5rem;         /* 8 px gap between swatch options */
   --z-header: 30;
   --z-overlay: 40;
   --z-dialog: 50;

@@ -163,6 +163,10 @@
   --duration-base: 200ms;
   --sidebar-width: 16.5rem;   /* 264 px */
   --target-min: 2.25rem;      /* 36 px in dense tables, 44 px on touch (< 1024 px) */
+  /* P1.1 Swatches & variant configuration wizard */
+  --swatch-size-sm: 1.25rem;  /* 20 px inline swatch chip in tables */
+  --swatch-size-md: 2rem;     /* 32 px swatch preview in attribute editor & wizard */
+  --wizard-max-width: 56rem;  /* 896 px configuration wizard container */
   --z-sidebar: 30;
   --z-savebar: 35;
   --z-overlay: 40;
