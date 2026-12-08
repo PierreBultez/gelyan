@@ -72,7 +72,7 @@ All tokens are in `gelyan-admin-theme.css`. Ratios are WCAG 2.1 contrast ratios,
 
 **Typography**: Inter 400/500/600 only, self-hosted (`apps/admin/src/styles/fonts/inter-latin-wght-400-600.woff2`, copied from the storefront subset — record it in `docs/third-party-assets.md`). Scale: 12/16 meta · 13/18 labels & breadcrumbs · 14/20 body/tables/inputs · 16/24 card titles · 24/32 page title (`tracking-tight`) · 28/36 KPI values. Tabular figures on every amount, quantity and order number. Monospace for SKU, order number, codes.
 
-**Shape & elevation**: radius 8 px (buttons, fields), 12 px (cards, dialogs, save bar), full (badges, counters, switches). Shadows only on floating layers (menu, dialog, drawer, save bar). Spacing on a 4 px grid; page padding 32 px (16 px < 640 px); card padding 20 px; section gap 24 px.
+**Shape & elevation**: radius 8 px (buttons, fields), 12 px (cards, dialogs, save bar), full (badges, counters, switches). Shadows only on floating layers (menu, dialog, drawer, save bar). Spacing on a 4 px grid; page padding 32 px (16 px < 640 px); card padding 20 px; section gap 24 px. P1.1 swatch & configuration wizard constants in `gelyan-admin-theme.css`: `--swatch-size-sm` (20 px inline table chip), `--swatch-size-md` (32 px attribute option editor & wizard preview), `--wizard-max-width` (896 px 4-step configuration wizard container); see `docs/specs/configurable-products-and-swatches.md §9.2`.
 
 ---
 
