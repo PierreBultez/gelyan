@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE attribute_definitions\n        SET label_i18n = $2,\n            is_filterable = $3,\n            is_searchable = $4,\n            is_variant_axis = $5,\n            is_required = $6,\n            display_mode = $7,\n            update_preview_image = $8,\n            use_product_image_for_swatch = $9,\n            show_in_product_list = $10,\n            sort_order = $11\n        WHERE id = $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb",
+        "Bool",
+        "Bool",
+        "Bool",
+        "Bool",
+        "Text",
+        "Bool",
+        "Bool",
+        "Bool",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1f0d874a755c270db65c2a4d365eaf7a60be09f6df5436e3f0fa117bd408069a"
+}

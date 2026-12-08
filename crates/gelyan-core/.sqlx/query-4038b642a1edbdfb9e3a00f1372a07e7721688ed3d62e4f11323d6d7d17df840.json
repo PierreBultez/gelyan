@@ -1,0 +1,184 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            id, code, label_i18n, data_type, is_translatable,\n            is_filterable, is_searchable, is_variant_axis, is_required,\n            display_mode, update_preview_image, use_product_image_for_swatch,\n            show_in_product_list, sort_order\n        FROM attribute_definitions\n        WHERE id = $1\n        FOR UPDATE\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "code"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "label_i18n",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "label_i18n"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "data_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "data_type"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "is_translatable",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "is_translatable"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "is_filterable",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "is_filterable"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "is_searchable",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "is_searchable"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "is_variant_axis",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "is_variant_axis"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "is_required",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "is_required"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "display_mode",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "display_mode"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "update_preview_image",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "update_preview_image"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "use_product_image_for_swatch",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "use_product_image_for_swatch"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "show_in_product_list",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "show_in_product_list"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "sort_order",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "sort_order"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "4038b642a1edbdfb9e3a00f1372a07e7721688ed3d62e4f11323d6d7d17df840"
+}

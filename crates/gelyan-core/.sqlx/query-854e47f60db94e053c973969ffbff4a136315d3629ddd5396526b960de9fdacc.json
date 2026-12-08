@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE products SET variant_combination_key = '__rekey_' || id::text WHERE parent_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "854e47f60db94e053c973969ffbff4a136315d3629ddd5396526b960de9fdacc"
+}

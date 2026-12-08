@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT scope_type, path, value_json\n        FROM config_values\n        WHERE module_id = 'core_catalog_swatches'\n          AND (\n              (scope_type = 'global' AND scope_id IS NULL)\n              OR (scope_type = 'channel' AND scope_id = $1)\n              OR (scope_type = 'store' AND scope_id = $2)\n          )\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "scope_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "config_values",
+            "name": "scope_type"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "path",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "config_values",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "value_json",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "config_values",
+            "name": "value_json"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "29daecfbc9260eeca3147776592853c452160ca87300419bcae47b24fc483dd4"
+}

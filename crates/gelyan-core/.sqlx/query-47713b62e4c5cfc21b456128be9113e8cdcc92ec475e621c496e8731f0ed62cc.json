@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM route_aliases WHERE target_type = $1 AND target_id = $2 AND http_status = 200",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "47713b62e4c5cfc21b456128be9113e8cdcc92ec475e621c496e8731f0ed62cc"
+}

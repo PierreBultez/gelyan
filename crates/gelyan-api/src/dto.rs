@@ -13,8 +13,11 @@ use gelyan_core::{
     ConfigValueSource, ConfigValueUpdate, LegalEntityTaxRegimeView, OssAlertLevel,
     OssLegalEntityStatusView, PaymentAlertReason, PaymentAlertStatusFilter, PaymentAttemptOutput,
     PlaceOrderOutput, ResolvedConfigEntry, ResolvedStorefrontRoute, ScheduledTaxRateChangeView,
-    SearchServiceStatus, ShippingRateOptionView, StorefrontBootstrap, StorefrontCountry,
-    StorefrontProductDetail, StorefrontProductSummary, StripeServiceMode, TaxBreakdownEntry,
+    SearchServiceStatus, SelectedVariantOption, ShippingRateOptionView, StorefrontBootstrap,
+    StorefrontCardSwatchOption, StorefrontConfigurableData, StorefrontCountry,
+    StorefrontProductCardSwatches, StorefrontProductDetail, StorefrontProductSummary,
+    StorefrontProductVariant, StorefrontSwatchConfig, StorefrontSwatchVisual,
+    StorefrontVariantAxis, StorefrontVariantAxisOption, StripeServiceMode, TaxBreakdownEntry,
     TaxRuleView, WorkerServiceStatus,
 };
 use gelyan_ext::BankTransferInstructions;
@@ -42,10 +45,113 @@ pub(crate) fn format_rfc3339(ts: OffsetDateTime) -> String {
 // Storefront DTOs
 // ============================================================================
 
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StorefrontSwatchConfigDto {
+    pub show_out_of_stock_variants: bool,
+    pub show_swatches_in_product_list: bool,
+    pub swatches_per_product: u32,
+    pub show_swatch_tooltip: bool,
+    #[schema(example = "replace")]
+    pub gallery_switch_strategy: String,
+}
+
+impl From<StorefrontSwatchConfig> for StorefrontSwatchConfigDto {
+    fn from(v: StorefrontSwatchConfig) -> Self {
+        Self {
+            show_out_of_stock_variants: v.show_out_of_stock_variants,
+            show_swatches_in_product_list: v.show_swatches_in_product_list,
+            swatches_per_product: v.swatches_per_product,
+            show_swatch_tooltip: v.show_swatch_tooltip,
+            gallery_switch_strategy: v.gallery_switch_strategy,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StorefrontSwatchVisualDto {
+    /// `"dropdown" | "text" | "color" | "image" | "product_image"`
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hex: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_url: Option<String>,
+    #[serde(default)]
+    pub image_variants: Vec<crate::catalog_dto::ProductMediaVariantDto>,
+}
+
+impl From<StorefrontSwatchVisual> for StorefrontSwatchVisualDto {
+    fn from(v: StorefrontSwatchVisual) -> Self {
+        Self {
+            kind: v.kind,
+            text: v.text,
+            hex: v.hex,
+            image_url: v.image_url,
+            image_variants: v.image_variants.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StorefrontCardSwatchOptionDto {
+    pub code: String,
+    pub label: String,
+    pub visual: StorefrontSwatchVisualDto,
+    pub in_stock: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_image_url: Option<String>,
+    #[serde(default)]
+    pub preview_image_variants: Vec<crate::catalog_dto::ProductMediaVariantDto>,
+    pub target_query: String,
+}
+
+impl From<StorefrontCardSwatchOption> for StorefrontCardSwatchOptionDto {
+    fn from(v: StorefrontCardSwatchOption) -> Self {
+        Self {
+            code: v.code,
+            label: v.label,
+            visual: v.visual.into(),
+            in_stock: v.in_stock,
+            preview_image_url: v.preview_image_url,
+            preview_image_variants: v
+                .preview_image_variants
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+            target_query: v.target_query,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StorefrontProductCardSwatchesDto {
+    pub attribute_code: String,
+    pub attribute_label: String,
+    pub display_mode: String,
+    pub options: Vec<StorefrontCardSwatchOptionDto>,
+    pub overflow_count: u32,
+}
+
+impl From<StorefrontProductCardSwatches> for StorefrontProductCardSwatchesDto {
+    fn from(v: StorefrontProductCardSwatches) -> Self {
+        Self {
+            attribute_code: v.attribute_code,
+            attribute_label: v.attribute_label,
+            display_mode: v.display_mode,
+            options: v.options.into_iter().map(Into::into).collect(),
+            overflow_count: v.overflow_count,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct StorefrontProductSummaryDto {
     pub id: Uuid,
     pub sku: String,
+    pub product_type: String,
     pub name: String,
     pub slug: String,
     pub path: String,
@@ -54,6 +160,7 @@ pub struct StorefrontProductSummaryDto {
     pub price: Money,
     #[schema(example = "79,90\u{202F}€")]
     pub price_display: String,
+    pub has_price_range: bool,
     pub tax_included: bool,
     pub in_stock: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -63,6 +170,8 @@ pub struct StorefrontProductSummaryDto {
     pub image_variants: Vec<crate::catalog_dto::ProductMediaVariantDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub omnibus: Option<OmnibusReferenceDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub list_swatches: Option<StorefrontProductCardSwatchesDto>,
 }
 
 impl From<StorefrontProductSummary> for StorefrontProductSummaryDto {
@@ -70,17 +179,20 @@ impl From<StorefrontProductSummary> for StorefrontProductSummaryDto {
         Self {
             id: v.id,
             sku: v.sku,
+            product_type: v.product_type,
             name: v.name,
             slug: v.slug,
             path: v.path,
             short_description: v.short_description,
             price: v.price,
             price_display: v.price_display,
+            has_price_range: v.has_price_range,
             tax_included: v.tax_included,
             in_stock: v.in_stock,
             image_url: v.image_url,
             image_variants: v.image_variants.into_iter().map(Into::into).collect(),
             omnibus: v.omnibus.map(Into::into),
+            list_swatches: v.list_swatches.map(Into::into),
         }
     }
 }
@@ -139,6 +251,7 @@ pub struct StorefrontBootstrapDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "https://boutique.example.fr/retractation-en-ligne")]
     pub withdrawal_url: Option<String>,
+    pub swatch_config: StorefrontSwatchConfigDto,
     pub featured_products: Vec<StorefrontProductSummaryDto>,
     pub countries: Vec<StorefrontCountryDto>,
 }
@@ -181,6 +294,7 @@ impl StorefrontBootstrapDto {
             payment_methods,
             terms_version,
             withdrawal_url,
+            swatch_config: v.swatch_config.into(),
             featured_products: v.featured_products.into_iter().map(Into::into).collect(),
             countries: v.countries.into_iter().map(Into::into).collect(),
         }
@@ -247,6 +361,141 @@ pub struct StorefrontProductDetailDto {
     /// the cart charges from that quantity.
     #[serde(default)]
     pub tier_prices: Vec<StorefrontTierPriceDto>,
+    /// Present iff `product_type == "configurable"` (Spec §6.3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub configurable: Option<StorefrontConfigurableDataDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StorefrontVariantAxisOptionDto {
+    pub code: String,
+    pub label: String,
+    pub visual: StorefrontSwatchVisualDto,
+    pub has_in_stock_variant: bool,
+}
+
+impl From<StorefrontVariantAxisOption> for StorefrontVariantAxisOptionDto {
+    fn from(v: StorefrontVariantAxisOption) -> Self {
+        Self {
+            code: v.code,
+            label: v.label,
+            visual: v.visual.into(),
+            has_in_stock_variant: v.has_in_stock_variant,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StorefrontVariantAxisDto {
+    pub attribute_id: Uuid,
+    pub code: String,
+    pub label: String,
+    pub display_mode: String,
+    pub update_preview_image: bool,
+    pub use_product_image_for_swatch: bool,
+    pub options: Vec<StorefrontVariantAxisOptionDto>,
+}
+
+impl From<StorefrontVariantAxis> for StorefrontVariantAxisDto {
+    fn from(v: StorefrontVariantAxis) -> Self {
+        Self {
+            attribute_id: v.attribute_id,
+            code: v.code,
+            label: v.label,
+            display_mode: v.display_mode,
+            update_preview_image: v.update_preview_image,
+            use_product_image_for_swatch: v.use_product_image_for_swatch,
+            options: v.options.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StorefrontProductVariantDto {
+    pub id: Uuid,
+    pub sku: String,
+    pub product_type: String,
+    pub option_values: BTreeMap<String, String>,
+    pub price: Money,
+    pub price_display: String,
+    pub tax_included: bool,
+    pub tax_rate_percent: String,
+    pub in_stock: bool,
+    pub manage_stock: bool,
+    pub allow_backorder: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weight_grams: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit_measure: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit_quantity: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit_price: Option<UnitPriceDisplayDto>,
+    pub is_withdrawal_excluded: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub withdrawal_exclusion_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub gpsr_manufacturer: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub gpsr_eu_responsible: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub gpsr_safety_warnings_i18n: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub omnibus: Option<OmnibusReferenceDto>,
+    #[serde(default)]
+    pub tier_prices: Vec<StorefrontTierPriceDto>,
+    #[serde(default)]
+    pub media: Vec<ProductMediaDto>,
+}
+
+impl From<StorefrontProductVariant> for StorefrontProductVariantDto {
+    fn from(v: StorefrontProductVariant) -> Self {
+        Self {
+            id: v.id,
+            sku: v.sku,
+            product_type: v.product_type,
+            option_values: v.option_values,
+            price: v.price,
+            price_display: v.price_display,
+            tax_included: v.tax_included,
+            tax_rate_percent: v.tax_rate_percent,
+            in_stock: v.in_stock,
+            manage_stock: v.manage_stock,
+            allow_backorder: v.allow_backorder,
+            weight_grams: v.weight_grams,
+            unit_measure: v.unit_measure,
+            unit_quantity: v.unit_quantity,
+            unit_price: v.unit_price.map(Into::into),
+            is_withdrawal_excluded: v.is_withdrawal_excluded,
+            withdrawal_exclusion_reason: v.withdrawal_exclusion_reason,
+            gpsr_manufacturer: v.gpsr_manufacturer,
+            gpsr_eu_responsible: v.gpsr_eu_responsible,
+            gpsr_safety_warnings_i18n: v.gpsr_safety_warnings_i18n,
+            omnibus: v.omnibus.map(Into::into),
+            tier_prices: v.tier_prices.into_iter().map(Into::into).collect(),
+            media: v.media.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StorefrontConfigurableDataDto {
+    pub has_price_range: bool,
+    pub axes: Vec<StorefrontVariantAxisDto>,
+    pub variants: Vec<StorefrontProductVariantDto>,
+}
+
+impl From<StorefrontConfigurableData> for StorefrontConfigurableDataDto {
+    fn from(v: StorefrontConfigurableData) -> Self {
+        Self {
+            has_price_range: v.has_price_range,
+            axes: v.axes.into_iter().map(Into::into).collect(),
+            variants: v.variants.into_iter().map(Into::into).collect(),
+        }
+    }
 }
 
 /// "From `min_qty` units: `unit_price_display` each".
@@ -310,6 +559,7 @@ impl From<StorefrontProductDetail> for StorefrontProductDetailDto {
             omnibus: v.omnibus.map(Into::into),
             media: v.media.into_iter().map(Into::into).collect(),
             tier_prices: v.tier_prices.into_iter().map(Into::into).collect(),
+            configurable: v.configurable.map(Into::into),
         }
     }
 }
@@ -450,9 +700,41 @@ impl From<gelyan_core::orders::AdminOrderTaxBreakdownEntry> for AdminOrderTaxBre
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SelectedVariantOptionDto {
+    pub attribute_code: String,
+    pub attribute_label: String,
+    pub option_code: String,
+    pub option_label: String,
+    pub swatch_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swatch_value: Option<String>,
+}
+
+impl From<SelectedVariantOption> for SelectedVariantOptionDto {
+    fn from(v: SelectedVariantOption) -> Self {
+        Self {
+            attribute_code: v.attribute_code,
+            attribute_label: v.attribute_label,
+            option_code: v.option_code,
+            option_label: v.option_label,
+            swatch_type: v.swatch_type,
+            swatch_value: v.swatch_value,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CartItemDto {
     pub id: Uuid,
     pub product_id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_product_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_path: Option<String>,
+    #[serde(default)]
+    pub selected_options: Vec<SelectedVariantOptionDto>,
     pub sku: String,
     pub product_name: String,
     pub slug: String,
@@ -500,6 +782,10 @@ impl From<CartItemView> for CartItemDto {
         Self {
             id: v.id,
             product_id: v.product_id,
+            parent_product_id: v.parent_product_id,
+            parent_name: v.parent_name,
+            parent_path: v.parent_path,
+            selected_options: v.selected_options.into_iter().map(Into::into).collect(),
             sku: v.sku,
             product_name: v.product_name,
             slug: v.slug,

@@ -10,12 +10,14 @@ import type { ProductCompletenessIssueDto } from './productCompletenessIssueDto'
 
 export interface AdminProductSummaryDto {
   active_promotion?: AdminProductActivePromotionDto | null;
+  active_variant_count: number;
   /** @nullable */
   available_qty?: string | null;
   can_delete: boolean;
   completeness_issues: ProductCompletenessIssueDto[];
   /** @nullable */
   currency_code?: string | null;
+  has_price_range: boolean;
   id: string;
   is_low_stock: boolean;
   is_on_sale: boolean;
@@ -23,6 +25,10 @@ export interface AdminProductSummaryDto {
   low_stock_threshold?: string | null;
   manage_stock: boolean;
   name: string;
+  /** @nullable */
+  parent_id?: string | null;
+  /** @nullable */
+  parent_name?: string | null;
   /** @nullable */
   price_display?: string | null;
   /**
@@ -42,5 +48,6 @@ export interface AdminProductSummaryDto {
   /** @nullable */
   unit_price_display?: string | null;
   updated_at: string;
+  variant_count: number;
   visibility: string;
 }

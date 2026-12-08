@@ -4,7 +4,7 @@
 //!
 //! Search engine HTTP calls NEVER execute inside an open PostgreSQL transaction.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -16,11 +16,15 @@ use gelyan_types::{GelyanError, Money, round_currency};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::attributes::JOB_TYPE_SEARCH_SYNC_SETTINGS;
-use crate::catalog::{parse_currency, resolve_active_store};
+use crate::catalog::{
+    ActiveStoreRow, load_configurable_card_summary, parse_currency, resolve_active_store,
+};
 use crate::pricing::{JOB_TYPE_SEARCH_DELETE_PRODUCT, JOB_TYPE_SEARCH_UPSERT_PRODUCT};
+use crate::swatches::load_store_swatch_settings;
 use crate::worker::{AsyncJobHandler, ClaimedAsyncJob};
 
 /// Summary returned by [`reindex_search`] (`gelyan-cli search reindex`).
@@ -56,6 +60,7 @@ pub async fn build_search_index_settings(
     let mut searchable = vec![
         "name".to_owned(),
         "sku".to_owned(),
+        "variant_skus".to_owned(),
         "short_description".to_owned(),
         "category_names".to_owned(),
     ];
@@ -63,6 +68,7 @@ pub async fn build_search_index_settings(
         "price_minor".to_owned(),
         "in_stock".to_owned(),
         "category_ids".to_owned(),
+        "product_type".to_owned(),
     ];
 
     for r in rows {
@@ -95,10 +101,16 @@ pub async fn build_search_document_for_store(
 ) -> Result<Option<SearchDocument>, GelyanError> {
     let store = sqlx::query!(
         r#"
-        SELECT s.id, s.locale, s.channel_id, c.base_currency, cur.minor_units
+        SELECT
+            s.id, s.code AS store_code, s.name AS store_name, s.locale, s.base_url,
+            s.channel_id, c.code AS channel_code, c.base_currency,
+            cur.symbol AS currency_symbol, cur.minor_units,
+            c.default_country, c.default_tax_included,
+            le.legal_name AS legal_entity_name, le.is_vat_exempt, le.vat_exemption_mention
         FROM stores s
         JOIN channels c ON c.id = s.channel_id
         JOIN currencies cur ON cur.code = c.base_currency
+        JOIN legal_entities le ON le.id = c.legal_entity_id
         WHERE s.id = $1 AND s.is_active = TRUE AND c.is_active = TRUE
         "#,
         store_id,
@@ -116,14 +128,15 @@ pub async fn build_search_document_for_store(
         SELECT
             p.id,
             p.sku,
+            p.product_type,
             p.attributes,
             pt.name,
             pt.slug,
             pt.short_description,
             pt.attributes_i18n,
             COALESCE(ra.path, pt.slug) AS "path!",
-            pp.price,
-            pp.tax_included,
+            pp.price AS "price?",
+            pp.tax_included AS "tax_included?",
             promo.promotional_price AS "promo_price?",
             promo.tax_included AS "promo_tax_included?",
             inv.quantity AS "quantity?",
@@ -142,7 +155,7 @@ pub async fn build_search_document_for_store(
         JOIN product_translations pt
           ON pt.product_id = p.id
          AND pt.store_id = $2
-        JOIN LATERAL (
+        LEFT JOIN LATERAL (
             SELECT price, tax_included
             FROM product_prices
             WHERE product_id = p.id
@@ -153,7 +166,7 @@ pub async fn build_search_document_for_store(
               AND valid_period @> now()
             ORDER BY updated_at DESC
             LIMIT 1
-        ) pp ON TRUE
+        ) pp ON p.product_type <> 'configurable'
         LEFT JOIN LATERAL (
             SELECT promotional_price, tax_included
             FROM product_promotions
@@ -164,7 +177,7 @@ pub async fn build_search_document_for_store(
               AND valid_period @> now()
             ORDER BY promotional_price ASC
             LIMIT 1
-        ) promo ON TRUE
+        ) promo ON p.product_type <> 'configurable'
         LEFT JOIN route_aliases ra
           ON ra.store_id = $2
          AND ra.target_type = 'product'
@@ -183,6 +196,7 @@ pub async fn build_search_document_for_store(
         WHERE p.id = $4
           AND p.status = 'active'
           AND p.visibility IN ('catalog_search', 'search')
+          AND (p.product_type = 'configurable' OR pp.price IS NOT NULL)
         "#,
         store.channel_id,
         store.id,
@@ -199,29 +213,100 @@ pub async fn build_search_document_for_store(
 
     let currency = parse_currency(&store.base_currency)?;
     let minor_units = store.minor_units as u32;
-    let effective_price = match (row.promo_price, row.promo_tax_included) {
-        (Some(p), Some(p_inc)) if p_inc == row.tax_included && p < row.price => p,
-        _ => row.price,
-    };
-    let rounded = round_currency(effective_price, minor_units);
-    let money = Money::new(rounded, currency);
+
+    let mut image_url = row.image_key.as_ref().map(|k| format!("/media/{k}"));
+    let mut image_variants = row.image_key.as_deref().map_or_else(Vec::new, |k| {
+        crate::media::media_image_variants(
+            k,
+            row.image_width,
+            row.image_height,
+            row.image_variants
+                .as_ref()
+                .unwrap_or(&serde_json::Value::Null),
+        )
+    });
+
+    let (money, has_price_range, in_stock, variant_skus, list_swatches, effective_global_attrs) =
+        if row.product_type == "configurable" {
+            let active_store = ActiveStoreRow {
+                store_id: store.id,
+                store_code: store.store_code.clone(),
+                store_name: store.store_name.clone(),
+                locale: store.locale.clone(),
+                base_url: store.base_url.clone(),
+                channel_id: store.channel_id,
+                channel_code: store.channel_code.clone(),
+                currency_code: store.base_currency.clone(),
+                currency_symbol: store.currency_symbol.clone(),
+                currency_minor_units: store.minor_units,
+                default_country: store.default_country.clone(),
+                default_tax_included: store.default_tax_included,
+                legal_entity_name: store.legal_entity_name.clone(),
+                is_vat_exempt: store.is_vat_exempt,
+                vat_exemption_mention: store.vat_exemption_mention.clone(),
+            };
+            let swatch_settings =
+                load_store_swatch_settings(pool, store.channel_id, store.id).await?;
+            let Some(cfg) = load_configurable_card_summary(
+                pool,
+                &active_store,
+                currency,
+                minor_units,
+                row.id,
+                &swatch_settings,
+                OffsetDateTime::now_utc(),
+            )
+            .await?
+            else {
+                return Ok(None);
+            };
+            if image_url.is_none() {
+                image_url = cfg.fallback_image_url;
+                image_variants = cfg.fallback_image_variants;
+            }
+            let merged_attrs =
+                merge_parent_and_variant_attributes(&row.attributes, &cfg.variant_attributes);
+            let swatches_json = cfg
+                .list_swatches
+                .as_ref()
+                .and_then(|s| serde_json::to_value(s).ok());
+            (
+                cfg.price,
+                cfg.has_price_range,
+                cfg.in_stock,
+                cfg.variant_skus,
+                swatches_json,
+                merged_attrs,
+            )
+        } else {
+            let (Some(base_price), Some(base_tax_included)) = (row.price, row.tax_included) else {
+                return Ok(None);
+            };
+            let effective_price = match (row.promo_price, row.promo_tax_included) {
+                (Some(p), Some(p_inc)) if p_inc == base_tax_included && p < base_price => p,
+                _ => base_price,
+            };
+            let rounded = round_currency(effective_price, minor_units);
+            let m = Money::new(rounded, currency);
+            let stock = match (
+                row.manage_stock,
+                row.allow_backorder,
+                row.quantity,
+                row.reserved_qty,
+            ) {
+                (Some(false), _, _, _) | (_, Some(true), _, _) => true,
+                (Some(true), Some(false), Some(qty), Some(res)) => (qty - res) > Decimal::ZERO,
+                _ => false,
+            };
+            (m, false, stock, Vec::new(), None, row.attributes)
+        };
+
     let (price_minor, price_display) =
         money_to_search_price_for_locale(money, minor_units, &store.locale).ok_or_else(|| {
             GelyanError::Internal {
                 message: format!("price out of i64 minor units range for product {}", row.sku),
             }
         })?;
-
-    let in_stock = match (
-        row.manage_stock,
-        row.allow_backorder,
-        row.quantity,
-        row.reserved_qty,
-    ) {
-        (Some(false), _, _, _) | (_, Some(true), _, _) => true,
-        (Some(true), Some(false), Some(qty), Some(res)) => (qty - res) > Decimal::ZERO,
-        _ => false,
-    };
 
     let cat_rows = sqlx::query!(
         r#"
@@ -255,34 +340,88 @@ pub async fn build_search_document_for_store(
         .unwrap_or("fr")
         .to_ascii_lowercase();
     let flattened_attrs =
-        flatten_and_enrich_attributes(pool, &row.attributes, &row.attributes_i18n, &lang).await?;
+        flatten_and_enrich_attributes(pool, &effective_global_attrs, &row.attributes_i18n, &lang)
+            .await?;
 
     Ok(Some(SearchDocument {
         product_id: row.id,
         sku: row.sku,
+        product_type: row.product_type,
         name: row.name,
         slug: row.slug,
         path: row.path,
         short_description: row.short_description,
         price_minor,
         price_display,
+        has_price_range,
         currency: currency.as_str().to_owned(),
         in_stock,
+        variant_skus,
         category_ids,
         category_names,
-        image_variants: row.image_key.as_deref().map_or_else(Vec::new, |k| {
-            crate::media::media_image_variants(
-                k,
-                row.image_width,
-                row.image_height,
-                row.image_variants
-                    .as_ref()
-                    .unwrap_or(&serde_json::Value::Null),
-            )
-        }),
-        image_url: row.image_key.map(|k| format!("/media/{k}")),
+        image_variants,
+        image_url,
+        list_swatches,
         attributes: flattened_attrs,
     }))
+}
+
+fn merge_parent_and_variant_attributes(
+    parent_attrs: &serde_json::Value,
+    variant_attrs: &[serde_json::Value],
+) -> serde_json::Value {
+    let mut merged = parent_attrs.as_object().cloned().unwrap_or_default();
+    let mut string_unions: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+
+    for (k, v) in &merged {
+        if let Some(s) = v.as_str() {
+            string_unions
+                .entry(k.clone())
+                .or_default()
+                .insert(s.to_owned());
+        } else if let Some(arr) = v.as_array() {
+            for elem in arr {
+                if let Some(s) = elem.as_str() {
+                    string_unions
+                        .entry(k.clone())
+                        .or_default()
+                        .insert(s.to_owned());
+                }
+            }
+        }
+    }
+
+    for child in variant_attrs {
+        let Some(obj) = child.as_object() else {
+            continue;
+        };
+        for (k, v) in obj {
+            if let Some(s) = v.as_str() {
+                string_unions
+                    .entry(k.clone())
+                    .or_default()
+                    .insert(s.to_owned());
+            } else if let Some(arr) = v.as_array() {
+                for elem in arr {
+                    if let Some(s) = elem.as_str() {
+                        string_unions
+                            .entry(k.clone())
+                            .or_default()
+                            .insert(s.to_owned());
+                    }
+                }
+            } else if !merged.contains_key(k) {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+    }
+
+    for (k, vals) in string_unions {
+        let arr: Vec<serde_json::Value> = vals.into_iter().map(serde_json::Value::String).collect();
+        merged.insert(k, serde_json::Value::Array(arr));
+    }
+
+    serde_json::Value::Object(merged)
 }
 
 async fn flatten_and_enrich_attributes(

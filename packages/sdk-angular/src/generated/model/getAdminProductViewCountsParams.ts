@@ -10,6 +10,8 @@ import type { AdminProductStockStateDto } from './adminProductStockStateDto';
 export type GetAdminProductViewCountsParams = {
   q?: string;
   status?: string;
+  product_type?: string;
+  include_variants?: boolean;
   needs_completion?: boolean;
   category_id?: string;
   stock_state?: AdminProductStockStateDto;

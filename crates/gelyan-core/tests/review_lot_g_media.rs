@@ -270,6 +270,7 @@ async fn m21_deleting_a_draft_product_removes_every_variant(migrator_pool: PgPoo
     let product_id = create_admin_product(
         &pool,
         &CreateAdminProductInput {
+            product_type: None,
             sku: "SKU-LOTG-DRAFT".to_owned(),
             attribute_set_id: seed.default_attribute_set_id,
             tax_class_id,

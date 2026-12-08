@@ -137,6 +137,7 @@ async fn active_product(pool: &PgPool, seed: &SeedSummary, sku: &str, slug: &str
         pool,
         &CreateAdminProductInput {
             sku: sku.to_owned(),
+            product_type: None,
             attribute_set_id: seed.default_attribute_set_id,
             tax_class_id,
             status: "active".to_owned(),

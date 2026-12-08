@@ -25,19 +25,23 @@ pub mod products;
 pub mod routing;
 pub mod search;
 pub mod seed;
+pub mod swatches;
 pub mod tax;
+pub mod variants;
 pub mod worker;
 
 pub use attributes::{
-    ALLOWED_ATTRIBUTE_DATA_TYPES, ALLOWED_SWATCH_TYPES, AttributeDefinitionView,
-    AttributeOptionView, AttributeSetItemInput, AttributeSetItemView, AttributeSetView,
-    CreateAttributeDefinitionInput, CreateAttributeOptionInput, CreateAttributeSetInput,
-    JOB_TYPE_SEARCH_SYNC_SETTINGS, UpdateAttributeDefinitionInput, UpdateAttributeOptionInput,
-    UpdateAttributeSetInput, create_attribute_definition, create_attribute_option,
-    create_attribute_set, delete_attribute_definition, delete_attribute_option,
-    delete_attribute_set, get_attribute_definition, get_attribute_set, list_attribute_definitions,
-    list_attribute_sets, update_attribute_definition, update_attribute_option,
-    update_attribute_set, validate_product_attributes,
+    ALLOWED_ATTRIBUTE_DATA_TYPES, ALLOWED_DISPLAY_MODES, ALLOWED_SWATCH_TYPES,
+    AttributeDefinitionView, AttributeOptionView, AttributeSetItemInput, AttributeSetItemView,
+    AttributeSetView, CreateAttributeDefinitionInput, CreateAttributeOptionInput,
+    CreateAttributeSetInput, JOB_TYPE_SEARCH_SYNC_SETTINGS, UpdateAttributeDefinitionInput,
+    UpdateAttributeOptionInput, UpdateAttributeSetInput, create_attribute_definition,
+    create_attribute_option, create_attribute_set, delete_attribute_definition,
+    delete_attribute_option, delete_attribute_option_swatch_image,
+    delete_attribute_option_with_storage, delete_attribute_set, get_attribute_definition,
+    get_attribute_set, list_attribute_definitions, list_attribute_sets,
+    update_attribute_definition, update_attribute_option, update_attribute_option_with_storage,
+    update_attribute_set, upload_attribute_option_swatch_image, validate_product_attributes,
 };
 pub use auth::{
     ALLOWED_ADMIN_ROLES, AdminLoginResult, AdminUserView, AuthenticatedAdminSession,
@@ -49,19 +53,23 @@ pub use auth::{
     verify_password_off_runtime,
 };
 pub use cart::{
-    CartItemView, CartView, CartWithToken, MAX_CART_ITEM_QTY, ShippingRateOptionView,
-    add_cart_item, add_cart_item_with_hooks, add_cart_item_with_services, create_guest_cart,
-    generate_opaque_token, get_guest_cart, get_guest_cart_with_hooks, get_guest_cart_with_services,
-    hash_opaque_token, quote_cart_shipping_rates, remove_cart_item, remove_cart_item_with_hooks,
-    remove_cart_item_with_services, select_cart_shipping_method, update_cart_destination,
-    update_cart_destination_with_hooks, update_cart_destination_with_services, update_cart_item,
-    update_cart_item_with_hooks, update_cart_item_with_services,
+    CartItemView, CartView, CartWithToken, MAX_CART_ITEM_QTY, SelectedVariantOption,
+    ShippingRateOptionView, add_cart_item, add_cart_item_with_hooks, add_cart_item_with_services,
+    create_guest_cart, generate_opaque_token, get_guest_cart, get_guest_cart_with_hooks,
+    get_guest_cart_with_services, hash_opaque_token, quote_cart_shipping_rates, remove_cart_item,
+    remove_cart_item_with_hooks, remove_cart_item_with_services, select_cart_shipping_method,
+    update_cart_destination, update_cart_destination_with_hooks,
+    update_cart_destination_with_services, update_cart_item, update_cart_item_with_hooks,
+    update_cart_item_with_services,
 };
 pub use catalog::{
     CATEGORY_PAGE_SIZE, ResolvedStorefrontRoute, StorefrontBootstrap, StorefrontBreadcrumb,
-    StorefrontCategoryDetail, StorefrontCountry, StorefrontProductDetail, StorefrontProductSummary,
-    StorefrontTierPrice, TierPriceRow, effective_tier_prices, get_storefront_bootstrap,
-    normalize_route_path, resolve_storefront_path, resolve_storefront_path_page,
+    StorefrontCardSwatchOption, StorefrontCategoryDetail, StorefrontConfigurableData,
+    StorefrontCountry, StorefrontProductCardSwatches, StorefrontProductDetail,
+    StorefrontProductSummary, StorefrontProductVariant, StorefrontSwatchConfig,
+    StorefrontTierPrice, StorefrontVariantAxis, StorefrontVariantAxisOption, TierPriceRow,
+    effective_tier_prices, get_storefront_bootstrap, normalize_route_path, resolve_storefront_path,
+    resolve_storefront_path_page,
 };
 pub use categories::{
     CategoryDetailView, CategoryTreeNode, CategoryTreeResponse, CreateCategoryInput,
@@ -90,11 +98,12 @@ pub use media::{
     ALLOWED_MEDIA_ROLES, DEFAULT_AVIF_QUALITY, DEFAULT_AVIF_SPEED, DEFAULT_MAX_OUTPUT_EDGE,
     DEFAULT_WEBP_QUALITY, EncodedMediaImage, EncodedMediaSet, EncodedMediaVariant,
     LocalMediaStorage, MAX_INPUT_IMAGE_DIMENSION, MAX_MEDIA_UPLOAD_BYTES, MediaEncodingOptions,
-    RESPONSIVE_MEDIA_WIDTHS, StoredMediaVariant, delete_product_media, media_image_variants,
-    media_storage_keys, process_uploaded_image, process_uploaded_image_off_runtime,
-    process_uploaded_image_set, process_uploaded_image_set_off_runtime, reorder_product_media,
-    responsive_widths, update_product_media, upload_product_media, validate_storage_key,
-    variant_storage_key,
+    RESPONSIVE_MEDIA_WIDTHS, SWATCH_IMAGE_WIDTHS, StoredMediaVariant, delete_product_media,
+    media_image_variants, media_storage_keys, process_swatch_image_set,
+    process_swatch_image_set_off_runtime, process_uploaded_image,
+    process_uploaded_image_off_runtime, process_uploaded_image_set,
+    process_uploaded_image_set_off_runtime, reorder_product_media, responsive_widths,
+    update_product_media, upload_product_media, validate_storage_key, variant_storage_key,
 };
 pub use orders::{
     AdminOrderDetail, AdminOrderExport, AdminOrderItemView, AdminOrderListFilter,
@@ -152,6 +161,15 @@ pub use search::{
     search_storefront_products, sync_product_in_search, sync_search_settings_all_stores,
 };
 pub use seed::{SeedSummary, seed_baseline};
+pub use swatches::{
+    CONFIG_SWATCH_CART_THUMBNAIL_SOURCE, CONFIG_SWATCH_GALLERY_STRATEGY, CONFIG_SWATCH_PER_PRODUCT,
+    CONFIG_SWATCH_SHOW_IN_LIST, CONFIG_SWATCH_SHOW_OOS, CONFIG_SWATCH_SHOW_TOOLTIP,
+    CartThumbnailSource, GallerySwitchStrategy, SWATCHES_MODULE_ID, StoreSwatchSettings,
+    StorefrontSwatchVisual, core_catalog_swatches_config_section,
+    core_catalog_swatches_config_section_with_metadata, load_store_swatch_settings,
+    load_store_swatch_settings_tx, normalize_swatch_hex_color, normalize_swatch_option_value,
+    resolve_swatch_visual,
+};
 pub use tax::{
     AllocationEntry, CONFIG_TAX_EU_CROSS_BORDER_POLICY, CONFIG_TAX_OSS_OPTED_IN, CORE_MODULE_ID,
     CalculatedLine, CalculationLineInput, CalculationShippingInput, CartCalculationInput,
@@ -165,6 +183,16 @@ pub use tax::{
     create_tax_rule, delete_tax_rule, list_oss_status, list_tax_rules, postcode_matches_pattern,
     resolve_tax_rate_with_short_circuits, resolve_vat_territory, schedule_tax_rate_change,
     update_legal_entity_tax_regime, update_tax_rule,
+};
+pub use variants::{
+    ALLOWED_PRODUCT_TYPES, AdminInheritedGpsrView, AdminProductVariantSummaryView,
+    AdminVariantAxisView, AggregatedParentPrice, AttachableVariantCandidateView,
+    GenerateVariantAxisInput, GenerateVariantsInput, GenerateVariantsOutput,
+    MAX_GENERATED_VARIANTS_PER_REQUEST, MAX_VARIANT_AXES, PricedVariantCandidate, VariantAxisInput,
+    VariantGenerationOverride, VariantImageRule, VariantPriceRule, VariantStockRule,
+    VariantWeightRule, aggregate_configurable_price_pool, attach_product_variants,
+    compute_variant_combination_key, detach_product_variant, generate_product_variants,
+    list_attachable_variant_candidates, list_product_variants, set_product_variant_axes,
 };
 pub use worker::{
     AsyncJobHandler, AsyncWorker, ClaimedAsyncJob, ExpireSweepReport, HousekeepingReport,

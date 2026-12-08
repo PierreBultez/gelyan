@@ -1,0 +1,84 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            ad.id,\n            ad.code,\n            ad.data_type,\n            ad.is_translatable,\n            ad.is_variant_axis,\n            EXISTS(\n                SELECT 1 FROM attribute_set_items asi\n                 WHERE asi.attribute_set_id = $2 AND asi.attribute_id = ad.id\n            ) AS \"in_set!\"\n        FROM attribute_definitions ad\n        WHERE ad.id = ANY($1)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "code"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "data_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "data_type"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "is_translatable",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "is_translatable"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "is_variant_axis",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "is_variant_axis"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "in_set!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "edfe7fdd188e5d54aa47a8290a35db75c9e3b12742a66c2013262fdba24c2e5e"
+}

@@ -386,11 +386,17 @@ pub struct MediaImageVariant {
     pub url: String,
 }
 
+fn default_search_product_type() -> String {
+    "simple".to_owned()
+}
+
 /// Indexed catalog document for store-scoped search engines (e.g. Meilisearch CE).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchDocument {
     pub product_id: Uuid,
     pub sku: String,
+    #[serde(default = "default_search_product_type")]
+    pub product_type: String,
     pub name: String,
     pub slug: String,
     /// Canonical storefront path (e.g. `hoodie-essentiel-kopang-noir`).
@@ -403,11 +409,17 @@ pub struct SearchDocument {
     pub price_minor: i64,
     /// Pre-formatted commercial price string produced by `Money::display()`.
     pub price_display: String,
+    /// `true` for configurable parents whose active priced variants span multiple effective prices.
+    #[serde(default)]
+    pub has_price_range: bool,
     /// ISO 4217 currency code.
     pub currency: String,
     /// Stock availability flag (never exposes exact warehouse quantity).
     #[serde(default)]
     pub in_stock: bool,
+    /// Deduplicated sorted list of active variant SKUs for configurable parents.
+    #[serde(default)]
+    pub variant_skus: Vec<String>,
     /// Assigned category UUIDs for filtering.
     #[serde(default)]
     pub category_ids: Vec<Uuid>,
@@ -421,6 +433,9 @@ pub struct SearchDocument {
     /// before variants existed or for media without variants.
     #[serde(default)]
     pub image_variants: Vec<MediaImageVariant>,
+    /// Optional compact card swatch strip for configurable parents (`StorefrontProductCardSwatches`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_swatches: Option<serde_json::Value>,
     /// Flattened filterable & searchable attributes.
     pub attributes: serde_json::Value,
 }

@@ -3,14 +3,18 @@
 //!
 //! All monetary amounts remain strictly JSON strings (`Money` / `String`), never JSON numbers.
 
+use std::collections::BTreeMap;
+
 use gelyan_core::{
-    AdminProductActivePromotion, AdminProductDetail, AdminProductStockState, AdminProductSummary,
-    AdminProductView, AdminProductViewCounts, AttributeDefinitionView, AttributeOptionView,
-    AttributeSetItemView, AttributeSetView, CategoryDetailView, CategoryTreeNode,
-    CategoryTreeResponse, OmnibusReferenceView, PriceHistoryView, ProductCategoryLinkView,
-    ProductChannelView, ProductCompletenessIssue, ProductInventoryView, ProductMediaView,
-    ProductPriceView, ProductPromotionView, ProductTranslationView, StorefrontBreadcrumb,
-    StorefrontCategoryDetail, TaxClassView, UnitPriceDisplay,
+    AdminInheritedGpsrView, AdminProductActivePromotion, AdminProductDetail,
+    AdminProductStockState, AdminProductSummary, AdminProductVariantSummaryView, AdminProductView,
+    AdminProductViewCounts, AdminVariantAxisView, AttachableVariantCandidateView,
+    AttributeDefinitionView, AttributeOptionView, AttributeSetItemView, AttributeSetView,
+    CategoryDetailView, CategoryTreeNode, CategoryTreeResponse, GenerateVariantsOutput,
+    OmnibusReferenceView, PriceHistoryView, ProductCategoryLinkView, ProductChannelView,
+    ProductCompletenessIssue, ProductInventoryView, ProductMediaView, ProductPriceView,
+    ProductPromotionView, ProductTranslationView, StorefrontBreadcrumb, StorefrontCategoryDetail,
+    TaxClassView, UnitPriceDisplay,
 };
 use gelyan_ext::{SearchDocument, SearchResults};
 use gelyan_types::{CurrencyCode, Money};
@@ -18,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::dto::{StorefrontProductSummaryDto, format_rfc3339};
+use crate::dto::{StorefrontProductCardSwatchesDto, StorefrontProductSummaryDto, format_rfc3339};
 
 // ============================================================================
 // Shared Omnibus, Unit Price, Media & Search DTOs
@@ -214,6 +218,7 @@ impl From<StorefrontCategoryDetail> for StorefrontCategoryDetailDto {
 pub struct StorefrontSearchHitDto {
     pub product_id: Uuid,
     pub sku: String,
+    pub product_type: String,
     pub name: String,
     pub slug: String,
     pub path: String,
@@ -224,6 +229,7 @@ pub struct StorefrontSearchHitDto {
     /// Locale-formatted server-side display price (e.g. `79,90\u{202F}€`).
     #[schema(example = "79,90\u{202F}€")]
     pub price_display: String,
+    pub has_price_range: bool,
     pub currency: String,
     pub in_stock: bool,
     pub category_ids: Vec<Uuid>,
@@ -233,15 +239,24 @@ pub struct StorefrontSearchHitDto {
     /// Responsive WebP + AVIF candidates of `image_url` (empty for legacy media / documents).
     #[serde(default)]
     pub image_variants: Vec<ProductMediaVariantDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub list_swatches: Option<StorefrontProductCardSwatchesDto>,
     #[schema(value_type = Object)]
     pub attributes: serde_json::Value,
 }
 
 impl From<SearchDocument> for StorefrontSearchHitDto {
     fn from(v: SearchDocument) -> Self {
+        let list_swatches = v
+            .list_swatches
+            .and_then(|val| {
+                serde_json::from_value::<gelyan_core::StorefrontProductCardSwatches>(val).ok()
+            })
+            .map(Into::into);
         Self {
             product_id: v.product_id,
             sku: v.sku,
+            product_type: v.product_type,
             name: v.name,
             path: if v.path.is_empty() {
                 v.slug.clone()
@@ -252,12 +267,14 @@ impl From<SearchDocument> for StorefrontSearchHitDto {
             short_description: v.short_description,
             price_minor: v.price_minor,
             price_display: v.price_display,
+            has_price_range: v.has_price_range,
             currency: v.currency,
             in_stock: v.in_stock,
             category_ids: v.category_ids,
             category_names: v.category_names,
             image_url: v.image_url,
             image_variants: v.image_variants.into_iter().map(Into::into).collect(),
+            list_swatches,
             attributes: v.attributes,
         }
     }
@@ -332,6 +349,10 @@ pub struct AdminAttributeOptionDto {
     pub swatch_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub swatch_value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swatch_image_url: Option<String>,
+    #[serde(default)]
+    pub swatch_image_variants: Vec<ProductMediaVariantDto>,
     pub sort_order: i32,
 }
 
@@ -344,6 +365,12 @@ impl From<AttributeOptionView> for AdminAttributeOptionDto {
             label_i18n: v.label_i18n,
             swatch_type: v.swatch_type,
             swatch_value: v.swatch_value,
+            swatch_image_url: v.swatch_image_url,
+            swatch_image_variants: v
+                .swatch_image_variants
+                .into_iter()
+                .map(Into::into)
+                .collect(),
             sort_order: v.sort_order,
         }
     }
@@ -364,6 +391,10 @@ pub struct AdminAttributeDefinitionDto {
     pub is_searchable: bool,
     pub is_variant_axis: bool,
     pub is_required: bool,
+    pub display_mode: String,
+    pub update_preview_image: bool,
+    pub use_product_image_for_swatch: bool,
+    pub show_in_product_list: bool,
     pub sort_order: i32,
     pub created_at: String,
     pub options: Vec<AdminAttributeOptionDto>,
@@ -382,6 +413,10 @@ impl From<AttributeDefinitionView> for AdminAttributeDefinitionDto {
             is_searchable: v.is_searchable,
             is_variant_axis: v.is_variant_axis,
             is_required: v.is_required,
+            display_mode: v.display_mode,
+            update_preview_image: v.update_preview_image,
+            use_product_image_for_swatch: v.use_product_image_for_swatch,
+            show_in_product_list: v.show_in_product_list,
             sort_order: v.sort_order,
             created_at: format_rfc3339(v.created_at),
             options: v.options.into_iter().map(Into::into).collect(),
@@ -411,6 +446,14 @@ pub struct CreateAdminAttributeRequestDto {
     #[serde(default)]
     pub is_required: bool,
     #[serde(default)]
+    pub display_mode: Option<String>,
+    #[serde(default)]
+    pub update_preview_image: bool,
+    #[serde(default)]
+    pub use_product_image_for_swatch: bool,
+    #[serde(default)]
+    pub show_in_product_list: bool,
+    #[serde(default)]
     pub sort_order: i32,
 }
 
@@ -427,6 +470,14 @@ pub struct UpdateAdminAttributeRequestDto {
     pub is_variant_axis: Option<bool>,
     #[serde(default)]
     pub is_required: Option<bool>,
+    #[serde(default)]
+    pub display_mode: Option<String>,
+    #[serde(default)]
+    pub update_preview_image: Option<bool>,
+    #[serde(default)]
+    pub use_product_image_for_swatch: Option<bool>,
+    #[serde(default)]
+    pub show_in_product_list: Option<bool>,
     #[serde(default)]
     pub sort_order: Option<i32>,
 }
@@ -939,6 +990,7 @@ pub enum ProductCompletenessIssueDto {
     MissingGpsrManufacturer,
     MissingCategory,
     MissingRequiredAttribute,
+    MissingActiveVariants,
 }
 
 impl From<ProductCompletenessIssue> for ProductCompletenessIssueDto {
@@ -948,6 +1000,7 @@ impl From<ProductCompletenessIssue> for ProductCompletenessIssueDto {
             ProductCompletenessIssue::MissingGpsrManufacturer => Self::MissingGpsrManufacturer,
             ProductCompletenessIssue::MissingCategory => Self::MissingCategory,
             ProductCompletenessIssue::MissingRequiredAttribute => Self::MissingRequiredAttribute,
+            ProductCompletenessIssue::MissingActiveVariants => Self::MissingActiveVariants,
         }
     }
 }
@@ -1049,6 +1102,13 @@ pub struct AdminProductSummaryDto {
     #[schema(example = "HOODIE-ESS-NOIR")]
     pub sku: String,
     pub product_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_name: Option<String>,
+    pub variant_count: i64,
+    pub active_variant_count: i64,
+    pub has_price_range: bool,
     #[schema(example = "active")]
     pub status: String,
     pub visibility: String,
@@ -1096,6 +1156,11 @@ impl From<AdminProductSummary> for AdminProductSummaryDto {
             id: v.id,
             sku: v.sku,
             product_type: v.product_type,
+            parent_id: v.parent_id,
+            parent_name: v.parent_name,
+            variant_count: v.variant_count,
+            active_variant_count: v.active_variant_count,
+            has_price_range: v.has_price_range,
             status: v.status,
             visibility: v.visibility,
             name: v.name,
@@ -1126,10 +1191,113 @@ pub struct AdminProductListResponseDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminVariantAxisDto {
+    pub attribute_id: Uuid,
+    pub attribute_code: String,
+    #[schema(value_type = Object)]
+    pub label_i18n: serde_json::Value,
+    pub display_mode: String,
+    pub position: i32,
+}
+
+impl From<AdminVariantAxisView> for AdminVariantAxisDto {
+    fn from(v: AdminVariantAxisView) -> Self {
+        Self {
+            attribute_id: v.attribute_id,
+            attribute_code: v.attribute_code,
+            label_i18n: v.label_i18n,
+            display_mode: v.display_mode,
+            position: v.position,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminProductVariantSummaryDto {
+    pub id: Uuid,
+    pub sku: String,
+    pub product_type: String,
+    pub name: String,
+    pub status: String,
+    pub visibility: String,
+    pub option_values: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price_display: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub currency_code: Option<String>,
+    pub is_on_sale: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available_qty: Option<String>,
+    pub manage_stock: bool,
+    pub in_stock: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weight_grams: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumbnail_url: Option<String>,
+}
+
+impl From<AdminProductVariantSummaryView> for AdminProductVariantSummaryDto {
+    fn from(v: AdminProductVariantSummaryView) -> Self {
+        Self {
+            id: v.id,
+            sku: v.sku,
+            product_type: v.product_type,
+            name: v.name,
+            status: v.status,
+            visibility: v.visibility,
+            option_values: v.option_values,
+            price_display: v.price_display,
+            currency_code: v.currency_code,
+            is_on_sale: v.is_on_sale,
+            available_qty: v.available_qty,
+            manage_stock: v.manage_stock,
+            in_stock: v.in_stock,
+            weight_grams: v.weight_grams,
+            thumbnail_url: v.thumbnail_url,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminInheritedGpsrDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub gpsr_manufacturer: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub gpsr_eu_responsible: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub gpsr_safety_warnings_i18n: Option<serde_json::Value>,
+}
+
+impl From<AdminInheritedGpsrView> for AdminInheritedGpsrDto {
+    fn from(v: AdminInheritedGpsrView) -> Self {
+        Self {
+            gpsr_manufacturer: v.gpsr_manufacturer,
+            gpsr_eu_responsible: v.gpsr_eu_responsible,
+            gpsr_safety_warnings_i18n: v.gpsr_safety_warnings_i18n,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AdminProductDetailDto {
     pub id: Uuid,
     pub sku: String,
     pub product_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_sku: Option<String>,
+    #[serde(default)]
+    pub variant_axes: Vec<AdminVariantAxisDto>,
+    #[serde(default)]
+    pub variants: Vec<AdminProductVariantSummaryDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inherited_gpsr: Option<AdminInheritedGpsrDto>,
     pub attribute_set_id: Uuid,
     pub tax_class_id: Uuid,
     pub status: String,
@@ -1183,6 +1351,12 @@ impl From<AdminProductDetail> for AdminProductDetailDto {
             id: v.id,
             sku: v.sku,
             product_type: v.product_type,
+            parent_id: v.parent_id,
+            parent_name: v.parent_name,
+            parent_sku: v.parent_sku,
+            variant_axes: v.variant_axes.into_iter().map(Into::into).collect(),
+            variants: v.variants.into_iter().map(Into::into).collect(),
+            inherited_gpsr: v.inherited_gpsr.map(Into::into),
             attribute_set_id: v.attribute_set_id,
             tax_class_id: v.tax_class_id,
             status: v.status,
@@ -1304,6 +1478,9 @@ pub struct CreateAdminProductPromotionRequestDto {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CreateAdminProductRequestDto {
     pub sku: String,
+    /// Product type (`simple`, `virtual`, or `configurable`; defaults to `simple`).
+    #[serde(default)]
+    pub product_type: Option<String>,
     pub attribute_set_id: Uuid,
     pub tax_class_id: Uuid,
     #[serde(default = "default_draft_status")]
@@ -1439,4 +1616,219 @@ pub struct UploadAdminProductMediaFormDto {
     pub alt_i18n: Option<String>,
     /// Optional French alt text shortcut.
     pub alt_fr: Option<String>,
+}
+
+#[derive(Debug, ToSchema)]
+pub struct UploadSwatchImageFormDto {
+    /// Swatch texture image binary (PNG, JPEG, WebP, or GIF; center-cropped 1:1 to 64w & 128w WebP + AVIF).
+    #[schema(format = Binary, value_type = String)]
+    pub file: Vec<u8>,
+}
+
+// ============================================================================
+// Admin Configurable Products & Variants DTOs (Spec §5.3)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminProductVariantsResponseDto {
+    pub items: Vec<AdminProductVariantSummaryDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminVariantAxesResponseDto {
+    pub items: Vec<AdminVariantAxisDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct VariantAxisInputDto {
+    pub attribute_id: Uuid,
+    #[serde(default)]
+    pub position: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SetProductVariantAxesRequestDto {
+    pub axes: Vec<VariantAxisInputDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct GenerateVariantAxisInputDto {
+    pub attribute_id: Uuid,
+    #[serde(default)]
+    pub position: i32,
+    pub option_codes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum VariantPriceRuleDto {
+    #[default]
+    None,
+    Single {
+        price: String,
+        #[serde(default = "default_true")]
+        tax_included: bool,
+        currency_code: CurrencyCode,
+    },
+    ByAttribute {
+        attribute_id: Uuid,
+        values: BTreeMap<String, String>,
+        #[serde(default = "default_true")]
+        tax_included: bool,
+        currency_code: CurrencyCode,
+    },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum VariantStockRuleDto {
+    #[default]
+    None,
+    Single {
+        quantity: String,
+        #[serde(default = "default_true")]
+        manage_stock: bool,
+        #[serde(default)]
+        allow_backorder: bool,
+        #[serde(default)]
+        low_stock_threshold: Option<String>,
+    },
+    ByAttribute {
+        attribute_id: Uuid,
+        values: BTreeMap<String, String>,
+        #[serde(default = "default_true")]
+        manage_stock: bool,
+        #[serde(default)]
+        allow_backorder: bool,
+        #[serde(default)]
+        low_stock_threshold: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum VariantWeightRuleDto {
+    #[default]
+    None,
+    Single {
+        weight_grams: i32,
+    },
+    ByAttribute {
+        attribute_id: Uuid,
+        values: BTreeMap<String, i32>,
+    },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum VariantImageRuleDto {
+    #[default]
+    None,
+    Single {
+        source_media_id: Uuid,
+    },
+    ByAttribute {
+        attribute_id: Uuid,
+        values: BTreeMap<String, Uuid>,
+    },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct VariantGenerationOverrideDto {
+    pub combination: BTreeMap<String, String>,
+    #[serde(default)]
+    pub sku: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub price: Option<String>,
+    #[serde(default)]
+    pub quantity: Option<String>,
+    #[serde(default)]
+    pub weight_grams: Option<i32>,
+    #[serde(default)]
+    pub skip: bool,
+}
+
+fn default_variant_product_type() -> String {
+    "simple".to_owned()
+}
+
+fn default_not_visible() -> String {
+    "not_visible".to_owned()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct GenerateVariantsRequestDto {
+    pub axes: Vec<GenerateVariantAxisInputDto>,
+    #[serde(default = "default_variant_product_type")]
+    pub variant_product_type: String,
+    #[serde(default = "default_draft_status")]
+    pub default_status: String,
+    #[serde(default = "default_not_visible")]
+    pub default_visibility: String,
+    #[serde(default)]
+    pub price_rule: VariantPriceRuleDto,
+    #[serde(default)]
+    pub stock_rule: VariantStockRuleDto,
+    #[serde(default)]
+    pub weight_rule: VariantWeightRuleDto,
+    #[serde(default)]
+    pub image_rule: VariantImageRuleDto,
+    #[serde(default)]
+    pub overrides: Vec<VariantGenerationOverrideDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct GenerateVariantsResponseDto {
+    pub created_variants: Vec<AdminProductVariantSummaryDto>,
+    pub skipped_existing_count: usize,
+}
+
+impl From<GenerateVariantsOutput> for GenerateVariantsResponseDto {
+    fn from(v: GenerateVariantsOutput) -> Self {
+        Self {
+            created_variants: v.created_variants.into_iter().map(Into::into).collect(),
+            skipped_existing_count: v.skipped_existing_count,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AttachProductVariantsRequestDto {
+    pub product_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AttachableVariantCandidateDto {
+    pub id: Uuid,
+    pub sku: String,
+    pub product_type: String,
+    pub name: String,
+    pub status: String,
+    pub has_all_axis_values: bool,
+    pub missing_axis_codes: Vec<String>,
+    pub combination_available: bool,
+    pub option_values: BTreeMap<String, String>,
+}
+
+impl From<AttachableVariantCandidateView> for AttachableVariantCandidateDto {
+    fn from(v: AttachableVariantCandidateView) -> Self {
+        Self {
+            id: v.id,
+            sku: v.sku,
+            product_type: v.product_type,
+            name: v.name,
+            status: v.status,
+            has_all_axis_values: v.has_all_axis_values,
+            missing_axis_codes: v.missing_axis_codes,
+            combination_available: v.combination_available,
+            option_values: v.option_values,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AttachableVariantCandidatesResponseDto {
+    pub items: Vec<AttachableVariantCandidateDto>,
 }

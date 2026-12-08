@@ -19,20 +19,25 @@ use gelyan_core::{
     AdminProductListFilter, AttributeSetItemInput, CATALOG_SCHEMA_WRITE_ROLES,
     CreateAdminProductInput, CreateAttributeDefinitionInput, CreateAttributeOptionInput,
     CreateAttributeSetInput, CreateCategoryInput, CreateProductPriceInput,
-    CreateProductPromotionInput, MAX_MEDIA_UPLOAD_BYTES, MoveCategoryInput, ProductChannelInput,
-    ProductInventoryInput, ProductTranslationInput, UpdateAdminProductInput,
-    UpdateAttributeDefinitionInput, UpdateAttributeOptionInput, UpdateAttributeSetInput,
-    UpdateCategoryInput, archive_admin_product, can_write_catalog_schema,
+    CreateProductPromotionInput, GenerateVariantAxisInput, GenerateVariantsInput,
+    MAX_MEDIA_UPLOAD_BYTES, MoveCategoryInput, ProductChannelInput, ProductInventoryInput,
+    ProductTranslationInput, UpdateAdminProductInput, UpdateAttributeDefinitionInput,
+    UpdateAttributeOptionInput, UpdateAttributeSetInput, UpdateCategoryInput, VariantAxisInput,
+    VariantGenerationOverride, VariantImageRule, VariantPriceRule, VariantStockRule,
+    VariantWeightRule, archive_admin_product, attach_product_variants, can_write_catalog_schema,
     count_admin_product_views, create_admin_product, create_attribute_definition,
     create_attribute_option, create_attribute_set, create_category, create_product_price,
-    create_product_promotion, delete_attribute_definition, delete_attribute_option,
-    delete_attribute_set, delete_category, delete_draft_product, delete_product_media,
-    delete_product_price, delete_product_promotion, get_admin_product_for_store,
+    create_product_promotion, delete_attribute_definition, delete_attribute_option_swatch_image,
+    delete_attribute_option_with_storage, delete_attribute_set, delete_category,
+    delete_draft_product, delete_product_media, delete_product_price, delete_product_promotion,
+    detach_product_variant, generate_product_variants, get_admin_product_for_store,
     get_attribute_definition, get_attribute_set, get_category_tree, get_full_category_tree,
-    list_admin_products, list_attribute_definitions, list_attribute_sets, list_tax_classes,
-    move_category, reorder_product_media, set_store_root_category, update_admin_product,
-    update_attribute_definition, update_attribute_option, update_attribute_set, update_category,
-    update_product_media, upload_product_media,
+    list_admin_products, list_attachable_variant_candidates, list_attribute_definitions,
+    list_attribute_sets, list_product_variants, list_tax_classes, move_category,
+    reorder_product_media, set_product_variant_axes, set_store_root_category, update_admin_product,
+    update_attribute_definition, update_attribute_option_with_storage, update_attribute_set,
+    update_category, update_product_media, upload_attribute_option_swatch_image,
+    upload_product_media,
 };
 use gelyan_types::{GelyanError, ProblemDetails};
 use rust_decimal::Decimal;
@@ -47,16 +52,20 @@ use crate::catalog_dto::{
     AdminAttributeSetDto, AdminAttributeSetListResponseDto, AdminCategoryDetailDto,
     AdminCategoryTreeResponseDto, AdminProductDetailDto, AdminProductListResponseDto,
     AdminProductMediaListResponseDto, AdminProductPriceDto, AdminProductPromotionDto,
-    AdminProductStockStateDto, AdminProductViewCountsDto, AdminProductViewDto,
-    AdminTaxClassesResponseDto, CreateAdminAttributeOptionRequestDto,
-    CreateAdminAttributeRequestDto, CreateAdminAttributeSetRequestDto,
-    CreateAdminCategoryRequestDto, CreateAdminProductPriceRequestDto,
-    CreateAdminProductPromotionRequestDto, CreateAdminProductRequestDto,
+    AdminProductStockStateDto, AdminProductVariantsResponseDto, AdminProductViewCountsDto,
+    AdminProductViewDto, AdminTaxClassesResponseDto, AdminVariantAxesResponseDto,
+    AttachProductVariantsRequestDto, AttachableVariantCandidatesResponseDto,
+    CreateAdminAttributeOptionRequestDto, CreateAdminAttributeRequestDto,
+    CreateAdminAttributeSetRequestDto, CreateAdminCategoryRequestDto,
+    CreateAdminProductPriceRequestDto, CreateAdminProductPromotionRequestDto,
+    CreateAdminProductRequestDto, GenerateVariantsRequestDto, GenerateVariantsResponseDto,
     MoveAdminCategoryRequestDto, ProductMediaDto, ReorderAdminProductMediaRequestDto,
-    SetStoreRootCategoryRequestDto, UpdateAdminAttributeOptionRequestDto,
-    UpdateAdminAttributeRequestDto, UpdateAdminAttributeSetRequestDto,
-    UpdateAdminCategoryRequestDto, UpdateAdminProductMediaRequestDto, UpdateAdminProductRequestDto,
-    UploadAdminProductMediaFormDto,
+    SetProductVariantAxesRequestDto, SetStoreRootCategoryRequestDto,
+    UpdateAdminAttributeOptionRequestDto, UpdateAdminAttributeRequestDto,
+    UpdateAdminAttributeSetRequestDto, UpdateAdminCategoryRequestDto,
+    UpdateAdminProductMediaRequestDto, UpdateAdminProductRequestDto,
+    UploadAdminProductMediaFormDto, UploadSwatchImageFormDto, VariantImageRuleDto,
+    VariantPriceRuleDto, VariantStockRuleDto, VariantWeightRuleDto,
 };
 use crate::security::AuthenticatedAdmin;
 use crate::{ApiError, AppState};
@@ -282,6 +291,10 @@ pub async fn post_attribute(
         is_searchable: body.is_searchable,
         is_variant_axis: body.is_variant_axis,
         is_required: body.is_required,
+        display_mode: body.display_mode,
+        update_preview_image: body.update_preview_image,
+        use_product_image_for_swatch: body.use_product_image_for_swatch,
+        show_in_product_list: body.show_in_product_list,
         sort_order: body.sort_order,
     };
     let created = create_attribute_definition(&state.db, &input)
@@ -327,6 +340,10 @@ pub async fn patch_attribute(
         is_searchable: body.is_searchable,
         is_variant_axis: body.is_variant_axis,
         is_required: body.is_required,
+        display_mode: body.display_mode,
+        update_preview_image: body.update_preview_image,
+        use_product_image_for_swatch: body.use_product_image_for_swatch,
+        show_in_product_list: body.show_in_product_list,
         sort_order: body.sort_order,
     };
     let updated = update_attribute_definition(&state.db, id, &input)
@@ -457,9 +474,15 @@ pub async fn patch_attribute_option(
         swatch_value,
         sort_order: body.sort_order,
     };
-    let updated = update_attribute_option(&state.db, id, option_id, &input)
-        .await
-        .map_err(|err| ApiError::from(err).with_instance(&inst))?;
+    let updated = update_attribute_option_with_storage(
+        &state.db,
+        state.registry.media_storage().as_deref(),
+        id,
+        option_id,
+        &input,
+    )
+    .await
+    .map_err(|err| ApiError::from(err).with_instance(&inst))?;
     tracing::info!(
         target: "gelyan::audit",
         admin_id = %auth.session.admin.id,
@@ -494,9 +517,14 @@ pub async fn delete_attribute_option_handler(
 ) -> Result<StatusCode, ApiError> {
     let inst = format!("/api/admin/v1/attributes/{id}/options/{option_id}");
     ensure_can_write_catalog_schema(&auth, &inst, "delete_attribute_option")?;
-    delete_attribute_option(&state.db, id, option_id)
-        .await
-        .map_err(|err| ApiError::from(err).with_instance(&inst))?;
+    delete_attribute_option_with_storage(
+        &state.db,
+        state.registry.media_storage().as_deref(),
+        id,
+        option_id,
+    )
+    .await
+    .map_err(|err| ApiError::from(err).with_instance(&inst))?;
     tracing::info!(
         target: "gelyan::audit",
         admin_id = %auth.session.admin.id,
@@ -959,6 +987,10 @@ pub async fn put_store_root_category(
 pub struct ListAdminProductsQuery {
     pub q: Option<String>,
     pub status: Option<String>,
+    /// Filter by product type (`simple`, `virtual`, `configurable`).
+    pub product_type: Option<String>,
+    /// Include attached variants (`parent_id IS NOT NULL`) in results (default `true`).
+    pub include_variants: Option<bool>,
     pub category_id: Option<Uuid>,
     /// Stock availability filter (`in`, `low`, `out`).
     pub stock_state: Option<AdminProductStockStateDto>,
@@ -977,6 +1009,8 @@ pub struct ListAdminProductsQuery {
 pub struct AdminProductViewCountsQuery {
     pub q: Option<String>,
     pub status: Option<String>,
+    pub product_type: Option<String>,
+    pub include_variants: Option<bool>,
     pub needs_completion: Option<bool>,
     pub category_id: Option<Uuid>,
     pub stock_state: Option<AdminProductStockStateDto>,
@@ -1004,6 +1038,8 @@ pub async fn list_products(
     let filter = AdminProductListFilter {
         q: query.q,
         status: query.status,
+        product_type: query.product_type,
+        include_variants: query.include_variants,
         category_id: query.category_id,
         stock_state: query.stock_state.map(Into::into),
         on_sale: query.on_sale,
@@ -1042,6 +1078,8 @@ pub async fn get_product_view_counts(
     let filter = AdminProductListFilter {
         q: query.q,
         status: query.status,
+        product_type: query.product_type,
+        include_variants: query.include_variants,
         needs_completion: query.needs_completion,
         category_id: query.category_id,
         stock_state: query.stock_state.map(Into::into),
@@ -1173,6 +1211,7 @@ pub async fn post_product(
 
     let input = CreateAdminProductInput {
         sku: body.sku,
+        product_type: body.product_type,
         attribute_set_id: body.attribute_set_id,
         tax_class_id: body.tax_class_id,
         status: body.status,
@@ -1942,4 +1981,559 @@ pub async fn delete_product_media_handler(
         "admin deleted product media"
     );
     Ok(StatusCode::NO_CONTENT)
+}
+
+// ============================================================================
+// Attribute Option Swatch Images (Spec §5.1)
+// ============================================================================
+
+/// Upload a visual swatch image for an attribute option (`super_admin` / `admin` only).
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/attributes/{attribute_id}/options/{option_id}/swatch-image",
+    operation_id = "uploadAdminAttributeOptionSwatchImage",
+    tag = "admin",
+    params(
+        ("attribute_id" = Uuid, Path, description = "Attribute definition UUID"),
+        ("option_id" = Uuid, Path, description = "Attribute option UUID"),
+    ),
+    request_body(content = UploadSwatchImageFormDto, content_type = "multipart/form-data"),
+    responses(
+        (status = 200, description = "Swatch image uploaded and resized to 64w & 128w WebP/AVIF", body = AdminAttributeOptionDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Insufficient role or missing CSRF header", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Attribute option not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Invalid image payload", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn post_attribute_option_swatch_image(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    Path((attribute_id, option_id)): Path<(Uuid, Uuid)>,
+    mut multipart: Multipart,
+) -> Result<Json<AdminAttributeOptionDto>, ApiError> {
+    let inst = format!("/api/admin/v1/attributes/{attribute_id}/options/{option_id}/swatch-image");
+    ensure_can_write_catalog_schema(&auth, &inst, "upload_swatch_image")?;
+    let storage = state.registry.media_storage().ok_or_else(|| {
+        ApiError::from(GelyanError::ServiceUnavailable {
+            message: "no MediaStorage backend is configured".to_owned(),
+        })
+        .with_instance(&inst)
+    })?;
+
+    let mut file_bytes: Option<Vec<u8>> = None;
+    while let Some(field) = multipart.next_field().await.map_err(|err| {
+        ApiError::from(GelyanError::Validation {
+            code: "invalid_multipart".to_owned(),
+            message: format!("invalid multipart payload: {err}"),
+            fields: BTreeMap::new(),
+        })
+        .with_instance(&inst)
+    })? {
+        if field.name() == Some("file") {
+            let bytes = field.bytes().await.map_err(|err| {
+                ApiError::from(GelyanError::Validation {
+                    code: "invalid_multipart".to_owned(),
+                    message: format!("failed to read file field: {err}"),
+                    fields: BTreeMap::new(),
+                })
+                .with_instance(&inst)
+            })?;
+            if bytes.len() > MAX_MEDIA_UPLOAD_BYTES {
+                return Err(ApiError::from(GelyanError::Validation {
+                    code: "media_too_large".to_owned(),
+                    message: format!(
+                        "uploaded image exceeds maximum size of {MAX_MEDIA_UPLOAD_BYTES} bytes"
+                    ),
+                    fields: BTreeMap::new(),
+                })
+                .with_instance(&inst));
+            }
+            file_bytes = Some(bytes.to_vec());
+        }
+    }
+
+    let raw_bytes = file_bytes.ok_or_else(|| {
+        let mut f = BTreeMap::new();
+        f.insert("file".to_owned(), vec!["file field is required".to_owned()]);
+        ApiError::from(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "missing swatch image file".to_owned(),
+            fields: f,
+        })
+        .with_instance(&inst)
+    })?;
+
+    let updated = upload_attribute_option_swatch_image(
+        &state.db,
+        storage.as_ref(),
+        attribute_id,
+        option_id,
+        raw_bytes,
+    )
+    .await
+    .map_err(|err| ApiError::from(err).with_instance(&inst))?;
+
+    tracing::info!(
+        target: "gelyan::audit",
+        admin_id = %auth.session.admin.id,
+        attribute_id = %attribute_id,
+        option_id = %option_id,
+        "admin uploaded attribute option swatch image"
+    );
+    Ok(Json(updated.into()))
+}
+
+/// Remove the uploaded visual swatch image from an attribute option (`super_admin` / `admin` only).
+#[utoipa::path(
+    delete,
+    path = "/api/admin/v1/attributes/{attribute_id}/options/{option_id}/swatch-image",
+    operation_id = "deleteAdminAttributeOptionSwatchImage",
+    tag = "admin",
+    params(
+        ("attribute_id" = Uuid, Path, description = "Attribute definition UUID"),
+        ("option_id" = Uuid, Path, description = "Attribute option UUID"),
+    ),
+    responses(
+        (status = 200, description = "Swatch image removed", body = AdminAttributeOptionDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Insufficient role or missing CSRF header", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Attribute option not found", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn delete_attribute_option_swatch_image_handler(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    Path((attribute_id, option_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<AdminAttributeOptionDto>, ApiError> {
+    let inst = format!("/api/admin/v1/attributes/{attribute_id}/options/{option_id}/swatch-image");
+    ensure_can_write_catalog_schema(&auth, &inst, "delete_swatch_image")?;
+    let storage = state.registry.media_storage().ok_or_else(|| {
+        ApiError::from(GelyanError::ServiceUnavailable {
+            message: "no MediaStorage backend is configured".to_owned(),
+        })
+        .with_instance(&inst)
+    })?;
+
+    let updated =
+        delete_attribute_option_swatch_image(&state.db, storage.as_ref(), attribute_id, option_id)
+            .await
+            .map_err(|err| ApiError::from(err).with_instance(&inst))?;
+
+    tracing::info!(
+        target: "gelyan::audit",
+        admin_id = %auth.session.admin.id,
+        attribute_id = %attribute_id,
+        option_id = %option_id,
+        "admin deleted attribute option swatch image"
+    );
+    Ok(Json(updated.into()))
+}
+
+// ============================================================================
+// Configurable Products Axes & Variants Management (Spec §5.3)
+// ============================================================================
+
+/// List all concrete variants attached to a configurable product.
+#[utoipa::path(
+    get,
+    path = "/api/admin/v1/products/{id}/variants",
+    operation_id = "listAdminProductVariants",
+    tag = "admin",
+    params(("id" = Uuid, Path, description = "Configurable product UUID")),
+    responses(
+        (status = 200, description = "Attached variants", body = AdminProductVariantsResponseDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Product not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Product is not configurable", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn get_product_variants(
+    State(state): State<AppState>,
+    _auth: AuthenticatedAdmin,
+    Path(id): Path<Uuid>,
+) -> Result<Json<AdminProductVariantsResponseDto>, ApiError> {
+    let inst = format!("/api/admin/v1/products/{id}/variants");
+    let items = list_product_variants(&state.db, id)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(&inst))?;
+    Ok(Json(AdminProductVariantsResponseDto {
+        items: items.into_iter().map(Into::into).collect(),
+    }))
+}
+
+/// Set or reorder the variant axes (1..=4) of a configurable product.
+#[utoipa::path(
+    put,
+    path = "/api/admin/v1/products/{id}/variant-axes",
+    operation_id = "setAdminProductVariantAxes",
+    tag = "admin",
+    params(("id" = Uuid, Path, description = "Configurable product UUID")),
+    request_body = SetProductVariantAxesRequestDto,
+    responses(
+        (status = 200, description = "Updated variant axes", body = AdminVariantAxesResponseDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Product not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Axis update causes duplicate variant combinations", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Invalid axes or missing axis value on existing child", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn put_product_variant_axes(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    Path(id): Path<Uuid>,
+    Json(body): Json<SetProductVariantAxesRequestDto>,
+) -> Result<Json<AdminVariantAxesResponseDto>, ApiError> {
+    let inst = format!("/api/admin/v1/products/{id}/variant-axes");
+    let axes: Vec<VariantAxisInput> = body
+        .axes
+        .into_iter()
+        .map(|a| VariantAxisInput {
+            attribute_id: a.attribute_id,
+            position: a.position,
+        })
+        .collect();
+    let updated = set_product_variant_axes(&state.db, id, &axes)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(&inst))?;
+    tracing::info!(
+        target: "gelyan::audit",
+        admin_id = %auth.session.admin.id,
+        product_id = %id,
+        axes_count = updated.len(),
+        "admin updated product variant axes"
+    );
+    Ok(Json(AdminVariantAxesResponseDto {
+        items: updated.into_iter().map(Into::into).collect(),
+    }))
+}
+
+/// Atomically generate cartesian-product variants for a configurable product (cap 200/request).
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/products/{id}/variants/generate",
+    operation_id = "generateAdminProductVariants",
+    tag = "admin",
+    params(("id" = Uuid, Path, description = "Configurable product UUID")),
+    request_body = GenerateVariantsRequestDto,
+    responses(
+        (status = 201, description = "Variants generated", body = GenerateVariantsResponseDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Product not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Combination or SKU conflict", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Validation error or limit exceeded (>200)", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn post_generate_product_variants(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    Path(id): Path<Uuid>,
+    Json(body): Json<GenerateVariantsRequestDto>,
+) -> Result<(StatusCode, Json<GenerateVariantsResponseDto>), ApiError> {
+    let inst = format!("/api/admin/v1/products/{id}/variants/generate");
+
+    let price_rule = match body.price_rule {
+        VariantPriceRuleDto::None => VariantPriceRule::None,
+        VariantPriceRuleDto::Single {
+            price,
+            tax_included,
+            currency_code,
+        } => VariantPriceRule::Single {
+            price: parse_decimal_field(&price, "price_rule.price")
+                .map_err(|e| e.with_instance(&inst))?,
+            tax_included,
+            currency_code,
+        },
+        VariantPriceRuleDto::ByAttribute {
+            attribute_id,
+            values,
+            tax_included,
+            currency_code,
+        } => {
+            let mut parsed = BTreeMap::new();
+            for (k, v) in values {
+                parsed.insert(
+                    k.clone(),
+                    parse_decimal_field(&v, &format!("price_rule.values.{k}"))
+                        .map_err(|e| e.with_instance(&inst))?,
+                );
+            }
+            VariantPriceRule::ByAttribute {
+                attribute_id,
+                values: parsed,
+                tax_included,
+                currency_code,
+            }
+        }
+    };
+
+    let stock_rule = match body.stock_rule {
+        VariantStockRuleDto::None => VariantStockRule::None,
+        VariantStockRuleDto::Single {
+            quantity,
+            manage_stock,
+            allow_backorder,
+            low_stock_threshold,
+        } => VariantStockRule::Single {
+            quantity: parse_decimal_field(&quantity, "stock_rule.quantity")
+                .map_err(|e| e.with_instance(&inst))?,
+            manage_stock,
+            allow_backorder,
+            low_stock_threshold: match low_stock_threshold
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(raw) => Some(
+                    parse_decimal_field(raw, "stock_rule.low_stock_threshold")
+                        .map_err(|e| e.with_instance(&inst))?,
+                ),
+                None => None,
+            },
+        },
+        VariantStockRuleDto::ByAttribute {
+            attribute_id,
+            values,
+            manage_stock,
+            allow_backorder,
+            low_stock_threshold,
+        } => {
+            let mut parsed = BTreeMap::new();
+            for (k, v) in values {
+                parsed.insert(
+                    k.clone(),
+                    parse_decimal_field(&v, &format!("stock_rule.values.{k}"))
+                        .map_err(|e| e.with_instance(&inst))?,
+                );
+            }
+            VariantStockRule::ByAttribute {
+                attribute_id,
+                values: parsed,
+                manage_stock,
+                allow_backorder,
+                low_stock_threshold: match low_stock_threshold
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(raw) => Some(
+                        parse_decimal_field(raw, "stock_rule.low_stock_threshold")
+                            .map_err(|e| e.with_instance(&inst))?,
+                    ),
+                    None => None,
+                },
+            }
+        }
+    };
+
+    let weight_rule = match body.weight_rule {
+        VariantWeightRuleDto::None => VariantWeightRule::None,
+        VariantWeightRuleDto::Single { weight_grams } => VariantWeightRule::Single { weight_grams },
+        VariantWeightRuleDto::ByAttribute {
+            attribute_id,
+            values,
+        } => VariantWeightRule::ByAttribute {
+            attribute_id,
+            values,
+        },
+    };
+
+    let image_rule = match body.image_rule {
+        VariantImageRuleDto::None => VariantImageRule::None,
+        VariantImageRuleDto::Single { source_media_id } => {
+            VariantImageRule::Single { source_media_id }
+        }
+        VariantImageRuleDto::ByAttribute {
+            attribute_id,
+            values,
+        } => VariantImageRule::ByAttribute {
+            attribute_id,
+            values,
+        },
+    };
+
+    let mut overrides = Vec::with_capacity(body.overrides.len());
+    for (idx, ov) in body.overrides.into_iter().enumerate() {
+        overrides.push(VariantGenerationOverride {
+            combination: ov.combination,
+            sku: ov.sku,
+            name: ov.name,
+            price: match ov.price.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) => Some(
+                    parse_decimal_field(raw, &format!("overrides[{idx}].price"))
+                        .map_err(|e| e.with_instance(&inst))?,
+                ),
+                None => None,
+            },
+            quantity: match ov
+                .quantity
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(raw) => Some(
+                    parse_decimal_field(raw, &format!("overrides[{idx}].quantity"))
+                        .map_err(|e| e.with_instance(&inst))?,
+                ),
+                None => None,
+            },
+            weight_grams: ov.weight_grams,
+            skip: ov.skip,
+        });
+    }
+
+    let input = GenerateVariantsInput {
+        axes: body
+            .axes
+            .into_iter()
+            .map(|a| GenerateVariantAxisInput {
+                attribute_id: a.attribute_id,
+                position: a.position,
+                option_codes: a.option_codes,
+            })
+            .collect(),
+        variant_product_type: body.variant_product_type,
+        default_status: body.default_status,
+        default_visibility: body.default_visibility,
+        price_rule,
+        stock_rule,
+        weight_rule,
+        image_rule,
+        overrides,
+    };
+
+    let output = generate_product_variants(
+        &state.db,
+        state.registry.media_storage().as_deref(),
+        id,
+        &input,
+    )
+    .await
+    .map_err(|err| ApiError::from(err).with_instance(&inst))?;
+
+    tracing::info!(
+        target: "gelyan::audit",
+        admin_id = %auth.session.admin.id,
+        product_id = %id,
+        created = output.created_variants.len(),
+        skipped = output.skipped_existing_count,
+        "admin generated product variants"
+    );
+    Ok((StatusCode::CREATED, Json(output.into())))
+}
+
+/// Attach existing standalone `simple` or `virtual` products as variants of a configurable parent.
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/products/{id}/variants/attach",
+    operation_id = "attachAdminProductVariants",
+    tag = "admin",
+    params(("id" = Uuid, Path, description = "Configurable product UUID")),
+    request_body = AttachProductVariantsRequestDto,
+    responses(
+        (status = 200, description = "Updated list of attached variants", body = AdminProductVariantsResponseDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Product not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Variant already attached, attribute set mismatch, or combination conflict", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Validation error or missing axis value", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn post_attach_product_variants(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    Path(id): Path<Uuid>,
+    Json(body): Json<AttachProductVariantsRequestDto>,
+) -> Result<Json<AdminProductVariantsResponseDto>, ApiError> {
+    let inst = format!("/api/admin/v1/products/{id}/variants/attach");
+    let variants = attach_product_variants(&state.db, id, &body.product_ids)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(&inst))?;
+    tracing::info!(
+        target: "gelyan::audit",
+        admin_id = %auth.session.admin.id,
+        product_id = %id,
+        attached = body.product_ids.len(),
+        "admin attached existing products as variants"
+    );
+    Ok(Json(AdminProductVariantsResponseDto {
+        items: variants.into_iter().map(Into::into).collect(),
+    }))
+}
+
+/// Dissociate a variant from its configurable parent (preserving SKU, stock, prices, and order history).
+#[utoipa::path(
+    delete,
+    path = "/api/admin/v1/products/{id}/variants/{variant_id}",
+    operation_id = "detachAdminProductVariant",
+    tag = "admin",
+    params(
+        ("id" = Uuid, Path, description = "Configurable product UUID"),
+        ("variant_id" = Uuid, Path, description = "Variant product UUID"),
+    ),
+    responses(
+        (status = 204, description = "Variant dissociated"),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Variant not found on parent", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn delete_product_variant_handler(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    Path((id, variant_id)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    let inst = format!("/api/admin/v1/products/{id}/variants/{variant_id}");
+    detach_product_variant(&state.db, id, variant_id)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(&inst))?;
+    tracing::info!(
+        target: "gelyan::audit",
+        admin_id = %auth.session.admin.id,
+        product_id = %id,
+        variant_id = %variant_id,
+        "admin dissociated variant from configurable product"
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct AttachableCandidatesQuery {
+    pub q: Option<String>,
+    pub limit: Option<i64>,
+}
+
+/// Search standalone `simple` / `virtual` products eligible to be attached as variants of a configurable parent.
+#[utoipa::path(
+    get,
+    path = "/api/admin/v1/products/{id}/attachable-candidates",
+    operation_id = "listAdminAttachableVariantCandidates",
+    tag = "admin",
+    params(
+        ("id" = Uuid, Path, description = "Configurable product UUID"),
+        AttachableCandidatesQuery,
+    ),
+    responses(
+        (status = 200, description = "Attachable standalone product candidates", body = AttachableVariantCandidatesResponseDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Product not found", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn get_attachable_variant_candidates(
+    State(state): State<AppState>,
+    _auth: AuthenticatedAdmin,
+    Path(id): Path<Uuid>,
+    AdminQuery(query): AdminQuery<AttachableCandidatesQuery>,
+) -> Result<Json<AttachableVariantCandidatesResponseDto>, ApiError> {
+    let inst = format!("/api/admin/v1/products/{id}/attachable-candidates");
+    let items = list_attachable_variant_candidates(
+        &state.db,
+        id,
+        query.q.as_deref(),
+        query.limit.unwrap_or(25),
+    )
+    .await
+    .map_err(|err| ApiError::from(err).with_instance(&inst))?;
+    Ok(Json(AttachableVariantCandidatesResponseDto {
+        items: items.into_iter().map(Into::into).collect(),
+    }))
 }
