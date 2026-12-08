@@ -82,7 +82,7 @@ fn product_input(
         tax_class_id,
         status: status.to_owned(),
         visibility: "catalog_search".to_owned(),
-        weight_grams: None,
+        weight_grams: Some(400),
         unit_measure: None,
         unit_quantity: None,
         is_withdrawal_excluded: false,

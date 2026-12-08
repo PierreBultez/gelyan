@@ -1413,8 +1413,11 @@ async fn m2_m3_retry_rejects_foreign_redirect_and_cross_provider_before_touching
     )
     .await
     .expect_err("cross-provider retry must be refused");
+    // Since `m10` (Lot H) an offline provider is refused even earlier, before the order is read:
+    // bank transfer has no hosted session to retry. The `M3` mismatch guard between two hosted
+    // providers stays covered in `gelyan-core/tests/review_lot_h_robustness.rs`.
     assert!(
-        matches!(err, GelyanError::Conflict { ref code, .. } if code == "payment_provider_mismatch"),
+        matches!(err, GelyanError::Validation { ref code, .. } if code == "payment_provider_not_retryable"),
         "got {err:?}"
     );
 

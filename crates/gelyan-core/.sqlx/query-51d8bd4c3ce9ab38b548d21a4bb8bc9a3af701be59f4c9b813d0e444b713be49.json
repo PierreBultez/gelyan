@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                    UPDATE payment_refunds pr\n                    SET status = $2, updated_at = now()\n                    FROM order_payments op\n                    JOIN orders o ON o.id = op.order_id,\n                    currencies cur\n                    WHERE pr.provider_code = 'stripe'\n                      AND pr.provider_refund_id = $1\n                      AND pr.status = 'pending'\n                      AND pr.order_payment_id = op.id\n                      AND cur.code = pr.currency_code\n                    RETURNING\n                        pr.id AS payment_refund_id,\n                        o.legal_entity_id,\n                        o.id AS order_id,\n                        pr.order_payment_id,\n                        pr.amount,\n                        pr.currency_code,\n                        cur.minor_units\n                    ",
+  "query": "\n                    UPDATE payment_refunds pr\n                    SET status = $2, updated_at = now()\n                    FROM order_payments op\n                    JOIN orders o ON o.id = op.order_id,\n                    currencies cur\n                    WHERE pr.provider_code = 'stripe'\n                      AND pr.provider_refund_id = $1\n                      AND pr.status = 'pending'\n                      AND pr.order_payment_id = op.id\n                      AND cur.code = pr.currency_code\n                    RETURNING\n                        pr.id AS payment_refund_id,\n                        o.legal_entity_id,\n                        o.id AS order_id,\n                        pr.order_payment_id,\n                        pr.amount,\n                        pr.currency_code,\n                        cur.minor_units,\n                        now() AS \"settled_at!\"\n                    ",
   "describe": {
     "columns": [
       {
@@ -79,6 +79,12 @@
             "name": "minor_units"
           }
         }
+      },
+      {
+        "ordinal": 7,
+        "name": "settled_at!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -94,8 +100,9 @@
       false,
       false,
       false,
-      false
+      false,
+      null
     ]
   },
-  "hash": "5606c2f04f67d85f23b029bad1bbc0ab206fafcb8981e5e5e8b4cddef3840841"
+  "hash": "51d8bd4c3ce9ab38b548d21a4bb8bc9a3af701be59f4c9b813d0e444b713be49"
 }

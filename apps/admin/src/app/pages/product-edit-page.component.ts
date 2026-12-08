@@ -164,6 +164,9 @@ export class ProductEditPageComponent {
   protected readonly errorMessage = signal<string | null>(null);
   protected readonly statusMessage = signal<string | null>(null);
   protected readonly product = signal<AdminProductDetailDto | null>(null);
+  /** Weight is mandatory for an active physical (non virtual / downloadable) product. */
+  protected readonly weightRequired = computed(() => this.model().status === 'active'
+    && !['virtual', 'downloadable'].includes(this.product()?.product_type ?? 'simple'));
   protected readonly isCreateMode = computed(() => !this.id());
   protected readonly taxClasses = signal<readonly AdminTaxClassDto[]>([]);
   protected readonly allAttributes = signal<readonly AdminAttributeDefinitionDto[]>([]);
@@ -218,6 +221,9 @@ export class ProductEditPageComponent {
     required(path.withdrawalExclusionReason, { when: () => this.model().isWithdrawalExcluded });
     disabled(path.withdrawalExclusionReason, () => !this.model().isWithdrawalExcluded);
     pattern(path.weightGrams, /^\d+$/);
+    // An active physical product must weigh > 0 g, otherwise it falls into the cheapest shipping band.
+    validate(path.weightGrams, ({ value }) => this.weightRequired() && !(Number.parseInt(value().trim() || '0', 10) > 0)
+      ? { kind: 'required', message: 'Renseignez un poids supérieur à 0 g pour un produit physique en ligne.' } : null);
     for (const field of [path.inventoryQty, path.lowStockThreshold, path.unitQuantity, path.initialPrice]) {
       validate(field, ({ value }) => value().trim() && decimalValue(value()) === null
         ? { kind: 'decimal', message: 'Saisissez un nombre décimal valide.' } : null);
@@ -279,6 +285,7 @@ export class ProductEditPageComponent {
     if (!!values.unitMeasure !== !!values.unitQuantity.trim() || (values.unitQuantity.trim() && !/[1-9]/.test(decimalValue(values.unitQuantity) ?? ''))) {
       return 'Choisissez une unité et renseignez une contenance supérieure à zéro.';
     }
+    if (this.fields.weightGrams().invalid()) return 'Renseignez un poids supérieur à 0 g pour un produit physique en ligne.';
     if (publishing) {
       const missing = this.activeSetAttributes().find((attribute) => {
         if (!attribute.is_required) return false;

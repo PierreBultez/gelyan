@@ -753,6 +753,23 @@ async fn place_order_at(
     .await
 }
 
+/// VAT / shipping destination `(country, region, postcode)` of a checkout (`m7`).
+///
+/// Every field is read from the SAME address: the shipping address when present, otherwise the
+/// billing address. A shipping address without region yields `region = None` — it never inherits
+/// the billing region (e.g. shipping to `ES` billed in Île-de-France resolves `(ES, None)`).
+pub(crate) fn tax_destination(input: &PlaceOrderInput) -> (&str, Option<&str>, &str) {
+    let dest = input
+        .shipping_address
+        .as_ref()
+        .unwrap_or(&input.billing_address);
+    (
+        dest.country_code.as_str(),
+        dest.region.as_deref(),
+        dest.postcode.as_str(),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn place_order_inner(
     pool: &PgPool,
@@ -766,21 +783,7 @@ async fn place_order_inner(
 ) -> Result<PlaceOrderOutput, GelyanError> {
     validate_place_order_input(input, payment_provider)?;
 
-    let dest_country = input
-        .shipping_address
-        .as_ref()
-        .map(|a| a.country_code.as_str())
-        .unwrap_or(input.billing_address.country_code.as_str());
-    let dest_region = input
-        .shipping_address
-        .as_ref()
-        .and_then(|a| a.region.as_deref())
-        .or(input.billing_address.region.as_deref());
-    let dest_postcode = input
-        .shipping_address
-        .as_ref()
-        .map(|a| a.postcode.as_str())
-        .unwrap_or(input.billing_address.postcode.as_str());
+    let (dest_country, dest_region, dest_postcode) = tax_destination(input);
 
     // Resolve shipping rate AND payment/carrier scope config strictly OUTSIDE any SQL
     // transaction (`AGENTS.md` §3.4, `M7`, `M8`).
@@ -3834,6 +3837,53 @@ fn db_err(err: sqlx::Error) -> GelyanError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn m7_address(country: &str, region: Option<&str>, postcode: &str) -> Address {
+        Address {
+            first_name: "Camille".to_owned(),
+            last_name: "Laurent".to_owned(),
+            company: None,
+            street_line1: "1 rue de test".to_owned(),
+            street_line2: None,
+            city: "Ville".to_owned(),
+            region: region.map(str::to_owned),
+            postcode: postcode.to_owned(),
+            country_code: country.to_owned(),
+            phone: None,
+        }
+    }
+
+    fn m7_input(billing: Address, shipping: Option<Address>) -> PlaceOrderInput {
+        PlaceOrderInput {
+            cart_token: "token".to_owned(),
+            customer_email: "camille@example.invalid".to_owned(),
+            customer_first_name: "Camille".to_owned(),
+            customer_last_name: "Laurent".to_owned(),
+            billing_address: billing,
+            shipping_address: shipping,
+            buyer_company_name: None,
+            buyer_siren: None,
+            buyer_vat_number: None,
+            payment_provider_code: "bank_transfer".to_owned(),
+            terms_accepted: true,
+            terms_version: "v1.0-fr".to_owned(),
+            expected_grand_total: Money::new(Decimal::ONE, CurrencyCode::EUR),
+        }
+    }
+
+    #[test]
+    fn m7_tax_destination_never_mixes_billing_region_with_shipping_country() {
+        let billing = m7_address("FR", Some("IDF"), "75009");
+        let input = m7_input(billing.clone(), Some(m7_address("ES", None, "28001")));
+        assert_eq!(tax_destination(&input), ("ES", None, "28001"));
+
+        let input = m7_input(billing.clone(), Some(m7_address("ES", Some("MD"), "28001")));
+        assert_eq!(tax_destination(&input), ("ES", Some("MD"), "28001"));
+
+        // No shipping address: the billing address is the single destination.
+        let input = m7_input(billing, None);
+        assert_eq!(tax_destination(&input), ("FR", Some("IDF"), "75009"));
+    }
 
     #[test]
     fn sequence_number_formats_with_zero_padding() {

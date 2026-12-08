@@ -42,6 +42,116 @@ pub const MAX_EXPIRATION_DAYS: i64 = 30;
 const SECONDS_PER_DAY: i64 = 86_400;
 const DEMO_IBAN: &str = "FR0000000000000000000000000";
 
+/// Shortest / longest IBAN allowed by ISO 13616 (`NO` = 15, longest national format = 34).
+const IBAN_MIN_LEN: usize = 15;
+const IBAN_MAX_LEN: usize = 34;
+
+/// Exact IBAN length of SEPA / EU countries (ISO 13616 registry). Other countries are only
+/// checked against the generic 15..=34 bound.
+const IBAN_COUNTRY_LENGTHS: &[(&str, usize)] = &[
+    ("AD", 24),
+    ("AT", 20),
+    ("BE", 16),
+    ("BG", 22),
+    ("CH", 21),
+    ("CY", 28),
+    ("CZ", 24),
+    ("DE", 22),
+    ("DK", 18),
+    ("EE", 20),
+    ("ES", 24),
+    ("FI", 18),
+    ("FR", 27),
+    ("GB", 22),
+    ("GI", 23),
+    ("GR", 27),
+    ("HR", 21),
+    ("HU", 28),
+    ("IE", 22),
+    ("IS", 26),
+    ("IT", 27),
+    ("LI", 21),
+    ("LT", 20),
+    ("LU", 20),
+    ("LV", 21),
+    ("MC", 27),
+    ("MT", 31),
+    ("NL", 18),
+    ("NO", 15),
+    ("PL", 28),
+    ("PT", 25),
+    ("RO", 24),
+    ("SE", 24),
+    ("SI", 19),
+    ("SK", 24),
+    ("SM", 27),
+    ("VA", 22),
+];
+
+/// Validate and normalize an IBAN (ISO 13616): whitespace removed, upper-cased, 2-letter country
+/// code + 2 check digits + alphanumeric BBAN, exact length for SEPA / EU countries, and the
+/// `mod 97 == 1` checksum computed digit by digit (never overflows, whatever the length).
+///
+/// Returns the compact upper-case form (e.g. `FR7630001007941234567890185`).
+pub fn validate_iban(raw: &str) -> Result<String, GelyanError> {
+    let iban: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    let invalid = |reason: String| GelyanError::Validation {
+        code: "invalid_iban".to_owned(),
+        message: format!("invalid IBAN: {reason}"),
+        fields: BTreeMap::from([("iban".to_owned(), vec![reason])]),
+    };
+
+    if !iban.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(invalid(
+            "must only contain letters A-Z, digits and spaces".to_owned(),
+        ));
+    }
+    if !(IBAN_MIN_LEN..=IBAN_MAX_LEN).contains(&iban.len()) {
+        return Err(invalid(format!(
+            "must be {IBAN_MIN_LEN} to {IBAN_MAX_LEN} characters long"
+        )));
+    }
+    let bytes = iban.as_bytes();
+    if !bytes[..2].iter().all(u8::is_ascii_uppercase) || !bytes[2..4].iter().all(u8::is_ascii_digit)
+    {
+        return Err(invalid(
+            "must start with a 2-letter country code and 2 check digits".to_owned(),
+        ));
+    }
+    let country = &iban[..2];
+    if let Some((_, expected)) = IBAN_COUNTRY_LENGTHS.iter().find(|(c, _)| *c == country)
+        && iban.len() != *expected
+    {
+        return Err(invalid(format!(
+            "a {country} IBAN must be exactly {expected} characters long"
+        )));
+    }
+
+    // ISO 13616 / ISO 7064 MOD 97-10: move the first 4 characters to the end, map letters to
+    // 10..=35, and reduce modulo 97 incrementally.
+    let mut remainder: u32 = 0;
+    for c in iban[4..].chars().chain(iban[..4].chars()) {
+        let Some(value) = c.to_digit(36) else {
+            return Err(invalid("must only contain letters and digits".to_owned()));
+        };
+        remainder = if value < 10 {
+            (remainder * 10 + value) % 97
+        } else {
+            (remainder * 100 + value) % 97
+        };
+    }
+    if remainder != 1 {
+        return Err(invalid(
+            "check digits do not match (ISO 13616 mod 97); please re-check the IBAN".to_owned(),
+        ));
+    }
+    Ok(iban)
+}
+
 /// Runtime configuration for [`BankTransferProvider`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BankTransferConfig {
@@ -91,8 +201,15 @@ impl BankTransferConfig {
         }
     }
 
-    /// Validate configuration invariants defined in `docs/specs/checkout-and-payment-state-machine.md §5.1`.
+    /// Validate configuration invariants defined in `docs/specs/checkout-and-payment-state-machine.md §5.1`
+    /// for a live (non-demo) installation: a configured IBAN must pass [`validate_iban`].
     pub fn validate(&self) -> Result<(), GelyanError> {
+        self.validate_for_mode(false)
+    }
+
+    /// Same as [`Self::validate`]; in `demo_mode` the IBAN must instead be the synthetic demo IBAN
+    /// (whose `00` check digits deliberately fail ISO 13616 so it can never receive real funds).
+    pub fn validate_for_mode(&self, demo_mode: bool) -> Result<(), GelyanError> {
         let mut fields = BTreeMap::new();
 
         if !(MIN_EXPIRATION_DAYS..=MAX_EXPIRATION_DAYS).contains(&self.expiration_days) {
@@ -125,6 +242,15 @@ impl BankTransferConfig {
                     vec!["required when bank_transfer is enabled".to_owned()],
                 );
             }
+        }
+
+        if !self.iban.trim().is_empty()
+            && let Err(GelyanError::Validation {
+                fields: iban_fields,
+                ..
+            }) = BankTransferProvider::validate_iban_for_mode(demo_mode, &self.iban)
+        {
+            fields.extend(iban_fields);
         }
 
         if !fields.is_empty() {
@@ -166,8 +292,11 @@ impl BankTransferProvider {
         config: BankTransferConfig,
         demo_mode: bool,
     ) -> Result<Self, GelyanError> {
-        Self::validate_demo_iban(demo_mode, &config.iban)?;
-        config.validate()?;
+        let mut config = config;
+        if !config.iban.trim().is_empty() {
+            config.iban = Self::validate_iban_for_mode(demo_mode, &config.iban)?;
+        }
+        config.validate_for_mode(demo_mode)?;
         Ok(Self {
             config,
             resolver: None,
@@ -185,6 +314,18 @@ impl BankTransferProvider {
             });
         }
         Ok(())
+    }
+
+    /// Validate a merchant IBAN for the installation mode (`m27`) and return its normalized form:
+    /// demo installations only accept the synthetic [`DEMO_IBAN`]; live installations require an
+    /// ISO 13616 IBAN passing the `mod 97` checksum ([`validate_iban`]).
+    pub fn validate_iban_for_mode(demo_mode: bool, iban: &str) -> Result<String, GelyanError> {
+        if demo_mode {
+            Self::validate_demo_iban(true, iban)?;
+            Ok(DEMO_IBAN.to_owned())
+        } else {
+            validate_iban(iban)
+        }
     }
 
     /// Attach a dynamic multi-scope [`ConfigResolver`] so runtime overrides stored in
@@ -257,9 +398,10 @@ impl BankTransferProvider {
             cfg.bank_name = v.to_owned();
         }
         if let Some(iban) = explicit.get("iban").and_then(serde_json::Value::as_str) {
-            Self::validate_demo_iban(self.demo_mode, iban)?;
-            if let Some(v) = text("iban") {
-                cfg.iban = v;
+            if iban.trim().is_empty() {
+                Self::validate_demo_iban(self.demo_mode, iban)?;
+            } else {
+                cfg.iban = Self::validate_iban_for_mode(self.demo_mode, iban)?;
             }
         }
         if let Some(v) = text("bic") {
@@ -275,7 +417,7 @@ impl BankTransferProvider {
             cfg.expiration_days = days;
         }
 
-        cfg.validate()?;
+        cfg.validate_for_mode(self.demo_mode)?;
         Ok(cfg)
     }
 
@@ -520,7 +662,11 @@ impl GelyanModule for BankTransferProvider {
             .get("iban")
             .and_then(serde_json::Value::as_str)
             .unwrap_or(&self.config.iban);
-        Self::validate_demo_iban(self.demo_mode, iban)
+        if iban.trim().is_empty() {
+            // Clearing the override falls back to the (already validated) startup IBAN.
+            return Self::validate_demo_iban(self.demo_mode, iban);
+        }
+        Self::validate_iban_for_mode(self.demo_mode, iban).map(|_| ())
     }
 }
 
@@ -540,6 +686,12 @@ impl PaymentProvider for BankTransferProvider {
 
     fn order_expiration_seconds(&self) -> i64 {
         self.config.expiration_days * SECONDS_PER_DAY
+    }
+
+    /// Offline payment: the wire instructions never change and there is no hosted session to
+    /// re-open, so `POST /orders/{id}/payment-attempts` is rejected (`m10`).
+    fn supports_hosted_session_retry(&self) -> bool {
+        false
     }
 
     async fn is_enabled_for_scope(
@@ -688,19 +840,142 @@ mod tests {
         assert!(BankTransferProvider::new(disabled).is_ok());
     }
 
+    /// Live (non-demo) configuration with a real, checksum-valid IBAN.
+    fn live_config() -> BankTransferConfig {
+        BankTransferConfig {
+            iban: "FR76 3000 1007 9412 3456 7890 185".to_owned(),
+            ..BankTransferConfig::demo_defaults()
+        }
+    }
+
     #[test]
     fn config_rejects_out_of_range_expiration_days() {
+        assert!(BankTransferProvider::new(live_config()).is_ok());
         let too_low = BankTransferConfig {
             expiration_days: 0,
-            ..BankTransferConfig::demo_defaults()
+            ..live_config()
         };
-        assert!(BankTransferProvider::new(too_low).is_err());
+        assert!(matches!(
+            BankTransferProvider::new(too_low),
+            Err(GelyanError::Validation { fields, .. }) if fields.contains_key("expiration_days")
+        ));
 
         let too_high = BankTransferConfig {
             expiration_days: 31,
-            ..BankTransferConfig::demo_defaults()
+            ..live_config()
         };
         assert!(BankTransferProvider::new(too_high).is_err());
+    }
+
+    #[test]
+    fn m27_validate_iban_accepts_real_ibans_with_spaces_and_lowercase() {
+        for (raw, compact) in [
+            ("FR7630001007941234567890185", "FR7630001007941234567890185"),
+            (
+                "fr76 3000 1007 9412 3456 7890 185",
+                "FR7630001007941234567890185",
+            ),
+            ("DE89 3704 0044 0532 0130 00", "DE89370400440532013000"),
+            ("be68539007547034", "BE68539007547034"),
+            ("ES91 2100 0418 4502 0005 1332", "ES9121000418450200051332"),
+            (
+                "IT60 X054 2811 1010 0000 0123 456",
+                "IT60X0542811101000000123456",
+            ),
+            ("LU28 0019 4006 4475 0000", "LU280019400644750000"),
+            ("NL91 ABNA 0417 1643 00", "NL91ABNA0417164300"),
+            ("CH93 0076 2011 6238 5295 7", "CH9300762011623852957"),
+        ] {
+            assert_eq!(validate_iban(raw).unwrap(), compact, "{raw}");
+        }
+    }
+
+    #[test]
+    fn m27_validate_iban_rejects_typos_lengths_and_garbage() {
+        let rejected = |raw: &str| {
+            matches!(
+                validate_iban(raw),
+                Err(GelyanError::Validation { code, fields, .. })
+                    if code == "invalid_iban" && fields.contains_key("iban")
+            )
+        };
+        // One mistyped digit breaks the mod 97 checksum.
+        assert!(rejected("FR7630001007941234567890186"));
+        assert!(rejected("DE89370400440532013001"));
+        // Wrong country length (FR = 27, DE = 22), even with a plausible checksum shape.
+        assert!(rejected("FR763000100794123456789018"));
+        assert!(rejected("DE8937040044053201300"));
+        // Generic bounds and structure.
+        assert!(rejected(""));
+        assert!(rejected("FR76"));
+        assert!(rejected(&format!("XX00{}", "1".repeat(40))));
+        assert!(rejected("7630001007941234567890185FR"));
+        assert!(rejected("FR76-3000-1007-9412-3456-7890-185"));
+        // The synthetic demo IBAN deliberately fails ISO 13616.
+        assert!(rejected(DEMO_IBAN));
+        assert!(rejected("FR1111111111111111111111111"));
+    }
+
+    #[tokio::test]
+    async fn m27_demo_iban_is_only_accepted_in_demo_mode() {
+        assert!(
+            BankTransferProvider::new_with_demo_mode(BankTransferConfig::demo_defaults(), true)
+                .is_ok()
+        );
+        assert!(matches!(
+            BankTransferProvider::new(BankTransferConfig::demo_defaults()),
+            Err(GelyanError::Validation { fields, .. }) if fields.contains_key("iban")
+        ));
+
+        // Live installations validate both saved overrides and the effective resolution.
+        let live = BankTransferProvider::new(live_config()).unwrap();
+        assert_eq!(live.config().iban, "FR7630001007941234567890185");
+        let typo = json!("FR7630001007941234567890186");
+        assert!(
+            live.validate_config(
+                Scope::Global,
+                &BTreeMap::from([("iban".to_owned(), typo.clone())])
+            )
+            .is_err()
+        );
+        assert!(
+            live.validate_config(
+                Scope::Global,
+                &BTreeMap::from([("iban".to_owned(), json!("de89 3704 0044 0532 0130 00"))])
+            )
+            .is_ok()
+        );
+        let resolving = BankTransferProvider::new(live_config())
+            .unwrap()
+            .with_config_resolver(Arc::new(MapConfigResolver(BTreeMap::from([(
+                ("bank_transfer", "iban"),
+                typo,
+            )]))));
+        assert!(
+            resolving
+                .resolve_config_for_channel(Uuid::now_v7())
+                .await
+                .is_err()
+        );
+        let normalized = BankTransferProvider::new(live_config())
+            .unwrap()
+            .with_config_resolver(Arc::new(MapConfigResolver(BTreeMap::from([(
+                ("bank_transfer", "iban"),
+                json!("de89 3704 0044 0532 0130 00"),
+            )]))));
+        assert_eq!(
+            normalized
+                .resolve_config_for_channel(Uuid::now_v7())
+                .await
+                .unwrap()
+                .iban,
+            "DE89370400440532013000"
+        );
+    }
+
+    #[test]
+    fn m10_bank_transfer_has_no_hosted_session_to_retry() {
+        assert!(!BankTransferProvider::demo().supports_hosted_session_retry());
     }
 
     #[tokio::test]
@@ -742,7 +1017,7 @@ mod tests {
             json!("FR7630001007941234567890185"),
         );
         overrides.insert(("bank_transfer", "expiration_days"), json!(10));
-        let provider = BankTransferProvider::new(BankTransferConfig::demo_defaults())
+        let provider = BankTransferProvider::new(live_config())
             .unwrap()
             .with_config_resolver(Arc::new(MapConfigResolver(overrides)));
 
@@ -788,7 +1063,7 @@ mod tests {
 
     #[tokio::test]
     async fn startup_config_wins_over_schema_defaults_without_explicit_overrides() {
-        let mut startup = BankTransferConfig::demo_defaults();
+        let mut startup = live_config();
         startup.expiration_days = 14;
         let provider = BankTransferProvider::new(startup.clone())
             .unwrap()

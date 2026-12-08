@@ -26,7 +26,7 @@ function productDetail(overrides: Record<string, unknown> = {}): Record<string, 
     tax_class_id: 'tc-1',
     status: 'active',
     visibility: 'catalog_search',
-    weight_grams: null,
+    weight_grams: 250,
     unit_measure: null,
     unit_quantity: null,
     is_withdrawal_excluded: false,
@@ -212,6 +212,32 @@ describe('ProductEditPageComponent', () => {
       position, storage_key: `${id}.webp`, created_at: '2026-01-01T10:00:00Z',
     };
   }
+
+  it('requires a positive weight before an active physical product can be saved', async () => {
+    type WeightProbe = { fields: { weightGrams: () => { invalid: () => boolean } } };
+    const weightInvalid = (fixture: ComponentFixture<ProductEditPageComponent>) =>
+      (fixture.componentInstance as unknown as WeightProbe).fields.weightGrams().invalid();
+
+    const weightless = await openProduct(productDetail({ weight_grams: null }));
+    expect(weightInvalid(weightless)).toBe(true);
+    expect((weightless.componentInstance as unknown as { invalidReason: () => string }).invalidReason())
+      .toBe('Renseignez un poids supérieur à 0 g pour un produit physique en ligne.');
+    const weightInput = (weightless.nativeElement as HTMLElement).querySelector<HTMLInputElement>('#prod-weight')!;
+    inputValue(weightInput, '0');
+    weightless.detectChanges();
+    expect(weightInvalid(weightless)).toBe(true);
+    inputValue(weightInput, '350');
+    weightless.detectChanges();
+    expect(weightInvalid(weightless)).toBe(false);
+    weightless.destroy();
+
+    const virtual = await openProduct(productDetail({ weight_grams: null, product_type: 'virtual' }));
+    expect(weightInvalid(virtual)).toBe(false);
+    virtual.destroy();
+
+    const draft = await openProduct(productDetail({ weight_grams: null, status: 'draft' }));
+    expect(weightInvalid(draft)).toBe(false);
+  });
 
   it('only checks enabled channels and PATCHes a dirty channel without re-sending other fields', async () => {
     const fixture = await openProduct();

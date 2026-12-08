@@ -7,7 +7,8 @@
  */
 
 /**
- * Optional custom options JSON object (deduplicated via SHA-256 `custom_options_hash`).
+ * Optional custom options JSON object. P0 only accepts `{}` (or `null`); product options
+ * arrive with a declarative schema in P1.
  * @nullable
  */
 export type AddCartItemRequestDtoCustomOptions = { [key: string]: unknown } | null;

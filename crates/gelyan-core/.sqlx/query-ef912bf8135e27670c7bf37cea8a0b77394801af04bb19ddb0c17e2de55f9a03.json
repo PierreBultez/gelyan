@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        UPDATE payment_refunds pr\n        SET provider_refund_id = COALESCE($2, pr.provider_refund_id),\n            status = 'succeeded',\n            updated_at = now()\n        FROM order_payments op\n        JOIN orders o ON o.id = op.order_id,\n        currencies cur\n        WHERE pr.id = $1\n          AND pr.status = 'pending'\n          AND pr.order_payment_id = op.id\n          AND cur.code = pr.currency_code\n        RETURNING\n            o.legal_entity_id,\n            o.id AS order_id,\n            pr.order_payment_id,\n            pr.amount,\n            pr.currency_code,\n            cur.minor_units\n        ",
+  "query": "\n        UPDATE payment_refunds pr\n        SET provider_refund_id = COALESCE($2, pr.provider_refund_id),\n            status = 'succeeded',\n            updated_at = now()\n        FROM order_payments op\n        JOIN orders o ON o.id = op.order_id,\n        currencies cur\n        WHERE pr.id = $1\n          AND pr.status = 'pending'\n          AND pr.order_payment_id = op.id\n          AND cur.code = pr.currency_code\n        RETURNING\n            o.legal_entity_id,\n            o.id AS order_id,\n            pr.order_payment_id,\n            pr.amount,\n            pr.currency_code,\n            cur.minor_units,\n            now() AS \"settled_at!\"\n        ",
   "describe": {
     "columns": [
       {
@@ -68,6 +68,12 @@
             "name": "minor_units"
           }
         }
+      },
+      {
+        "ordinal": 6,
+        "name": "settled_at!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -82,8 +88,9 @@
       false,
       false,
       false,
-      false
+      false,
+      null
     ]
   },
-  "hash": "71545599c9a786068eca6f50e94d2239efb73f77ea0da834903f6458ea96ca73"
+  "hash": "ef912bf8135e27670c7bf37cea8a0b77394801af04bb19ddb0c17e2de55f9a03"
 }

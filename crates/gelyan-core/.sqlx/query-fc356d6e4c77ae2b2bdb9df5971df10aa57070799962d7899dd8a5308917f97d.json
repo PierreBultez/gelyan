@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT order_status, payment_status, expires_at FROM orders WHERE id = $1 FOR UPDATE",
+  "query": "\n            SELECT order_status, payment_status, expires_at, now() AS \"db_now!\"\n            FROM orders\n            WHERE id = $1\n            FOR UPDATE\n            ",
   "describe": {
     "columns": [
       {
@@ -35,6 +35,12 @@
             "name": "expires_at"
           }
         }
+      },
+      {
+        "ordinal": 3,
+        "name": "db_now!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -45,8 +51,9 @@
     "nullable": [
       false,
       false,
-      true
+      true,
+      null
     ]
   },
-  "hash": "f5d74b48e4e01e6806fb77746f9e7f87bef95d23e5ef07ee03ac6aa41f90e0a2"
+  "hash": "fc356d6e4c77ae2b2bdb9df5971df10aa57070799962d7899dd8a5308917f97d"
 }

@@ -49,8 +49,8 @@ pub use auth::{
     verify_password_off_runtime,
 };
 pub use cart::{
-    CartItemView, CartView, CartWithToken, ShippingRateOptionView, add_cart_item,
-    add_cart_item_with_hooks, add_cart_item_with_services, create_guest_cart,
+    CartItemView, CartView, CartWithToken, MAX_CART_ITEM_QTY, ShippingRateOptionView,
+    add_cart_item, add_cart_item_with_hooks, add_cart_item_with_services, create_guest_cart,
     generate_opaque_token, get_guest_cart, get_guest_cart_with_hooks, get_guest_cart_with_services,
     hash_opaque_token, quote_cart_shipping_rates, remove_cart_item, remove_cart_item_with_hooks,
     remove_cart_item_with_services, select_cart_shipping_method, update_cart_destination,
@@ -89,8 +89,8 @@ pub use demo::{
 pub use media::{
     ALLOWED_MEDIA_ROLES, DEFAULT_MAX_OUTPUT_EDGE, DEFAULT_WEBP_QUALITY, EncodedMediaImage,
     LocalMediaStorage, MAX_INPUT_IMAGE_DIMENSION, MAX_MEDIA_UPLOAD_BYTES, delete_product_media,
-    process_uploaded_image, reorder_product_media, update_product_media, upload_product_media,
-    validate_storage_key,
+    process_uploaded_image, process_uploaded_image_off_runtime, reorder_product_media,
+    update_product_media, upload_product_media, validate_storage_key,
 };
 pub use orders::{
     AdminOrderDetail, AdminOrderExport, AdminOrderItemView, AdminOrderListFilter,
@@ -126,10 +126,10 @@ pub use pricing::{
     PriceHistoryPoint, PriceHistoryView, PriceInterval, ProductPriceView, ProductPromotionView,
     UnitPriceDisplay, compute_floor_discount_percent, compute_lowest_price_30d_display,
     compute_omnibus_reference, compute_omnibus_reference_for_locale, compute_unit_price,
-    compute_unit_price_for_locale, create_product_price, create_product_promotion,
-    delete_product_price, delete_product_promotion, evaluate_omnibus_timeline,
-    evaluate_omnibus_timeline_for_locale, list_product_price_history, list_product_prices,
-    list_product_promotions, lowest_effective_price_in_window,
+    compute_unit_price_for_locale, convert_tax_basis, create_product_price,
+    create_product_promotion, delete_product_price, delete_product_promotion,
+    evaluate_omnibus_timeline, evaluate_omnibus_timeline_for_locale, list_product_price_history,
+    list_product_prices, list_product_promotions, lowest_effective_price_in_window,
 };
 pub use products::{
     ALLOWED_PRODUCT_STATUSES, ALLOWED_PRODUCT_VISIBILITIES, AdminProductActivePromotion,

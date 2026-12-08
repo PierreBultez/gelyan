@@ -21,6 +21,8 @@ test('Admin: create an active product in the Angular back-office', async ({ page
   await page.locator('#prod-name').fill(NAME);
   await page.locator('#prod-short-desc').fill('Bonnet côtelé, laine mérinos.');
   await page.locator('#prod-status').selectOption('active');
+  // An active physical product must carry a shipping weight (> 0 g).
+  await page.locator('#prod-weight').fill('180');
   await page.getByRole('button', { name: 'Ajouter une catégorie' }).click();
   await page.getByRole('menuitem', { name: 'Vêtements', exact: true }).click();
 

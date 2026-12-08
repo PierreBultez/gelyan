@@ -215,6 +215,17 @@ pub trait PaymentProvider: Send + Sync {
     /// Default order expiration window in seconds applied during Phase 1 (`orders.expires_at`).
     fn order_expiration_seconds(&self) -> i64;
 
+    /// Whether the provider opens a hosted, expirable payment session (e.g. a PSP Checkout
+    /// Session) that a shopper can re-open through `POST /api/store/v1/orders/{id}/payment-attempts`
+    /// (`checkout-and-payment-state-machine.md §6.3`).
+    ///
+    /// Defaults to `false`: offline methods (bank transfer) have no session to retry, so a retry
+    /// request is rejected with `422 urn:gelyan:error:payment_provider_not_retryable` instead of
+    /// allocating a useless new attempt.
+    fn supports_hosted_session_retry(&self) -> bool {
+        false
+    }
+
     /// Scope-aware enabled check (defaults to [`Self::is_enabled`]).
     async fn is_enabled_for_scope(
         &self,

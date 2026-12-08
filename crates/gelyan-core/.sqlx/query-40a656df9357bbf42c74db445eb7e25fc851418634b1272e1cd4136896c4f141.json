@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            ci.id,\n            ci.product_id,\n            ci.qty,\n            ci.custom_options,\n            COALESCE(p.weight_grams, 0) AS \"weight_grams!\"\n        FROM cart_items ci\n        JOIN products p ON p.id = ci.product_id\n        JOIN product_channels pc ON pc.product_id = p.id AND pc.channel_id = $2\n        WHERE ci.cart_id = $1\n          AND p.status = 'active'\n          AND pc.is_enabled = TRUE\n        ",
+  "query": "\n        SELECT\n            ci.id,\n            ci.product_id,\n            ci.qty,\n            ci.custom_options,\n            p.product_type,\n            p.weight_grams\n        FROM cart_items ci\n        JOIN products p ON p.id = ci.product_id\n        JOIN product_channels pc ON pc.product_id = p.id AND pc.channel_id = $2\n        WHERE ci.cart_id = $1\n          AND p.status = 'active'\n          AND pc.is_enabled = TRUE\n        ",
   "describe": {
     "columns": [
       {
@@ -49,9 +49,25 @@
       },
       {
         "ordinal": 4,
-        "name": "weight_grams!",
+        "name": "product_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "product_type"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "weight_grams",
         "type_info": "Int4",
-        "origin": "Expression"
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "weight_grams"
+          }
+        }
       }
     ],
     "parameters": {
@@ -65,8 +81,9 @@
       false,
       false,
       false,
-      null
+      false,
+      true
     ]
   },
-  "hash": "af1b4600170808e94a2fb76a8aa1add7604458fd2a47e1c98829462cee5350db"
+  "hash": "40a656df9357bbf42c74db445eb7e25fc851418634b1272e1cd4136896c4f141"
 }

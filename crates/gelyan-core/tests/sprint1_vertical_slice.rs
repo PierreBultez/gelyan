@@ -331,9 +331,13 @@ async fn t2_crossed_multi_product_orders_zero_deadlocks(pool: PgPool) {
     }
 }
 
-/// T3: Double-click cart add (> 4 KB custom_options) & double-click checkout.
+/// T3: Double-click cart add & double-click checkout.
+///
+/// P0 rejects non-empty `custom_options` (`m6`), so the concurrent merge is exercised with the
+/// canonical `{}` options; the SHA-256 hash trigger on > 4 KB payloads stays covered directly in
+/// `sprint0_schema.rs` for P1 product options.
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn t3_double_click_cart_add_over_4kb_and_double_click_checkout(pool: PgPool) {
+async fn t3_double_click_cart_add_and_double_click_checkout(pool: PgPool) {
     let seeded = seed_baseline(&pool).await.expect("seed");
     let product_id =
         insert_test_product(&pool, &seeded, "DBL-CLICK-1", "dbl-click-1", "25.00", 10).await;
@@ -345,18 +349,15 @@ async fn t3_double_click_cart_add_over_4kb_and_double_click_checkout(pool: PgPoo
         .await
         .expect("create cart");
     let initial_token = initial.cart_token.expect("initial cart token");
-    let large_opts = json!({
-        "monogram": "X".repeat(5_000),
-        "gift_box": true
-    });
+    let empty_opts = json!({});
 
-    // (a) Concurrent double-click add_cart_item with identical 5 KB custom_options
+    // (a) Concurrent double-click add_cart_item with identical (empty) custom_options
     let b_add = Arc::new(Barrier::new(2));
     let mut add_handles = Vec::new();
     for _ in 0..2 {
         let p = app_pool.clone();
         let tok = initial_token.clone();
-        let opts = large_opts.clone();
+        let opts = empty_opts.clone();
         let b = Arc::clone(&b_add);
         add_handles.push(tokio::spawn(async move {
             b.wait().await;

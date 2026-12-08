@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                o.id,\n                o.order_number,\n                o.channel_id,\n                o.store_id,\n                o.tracking_token_hash,\n                o.customer_email,\n                o.order_status,\n                o.payment_status,\n                o.expires_at,\n                o.currency_code,\n                o.grand_total,\n                cur.minor_units,\n                s.locale AS store_locale,\n                s.base_url AS store_base_url\n            FROM orders o\n            JOIN currencies cur ON cur.code = o.currency_code\n            JOIN stores s ON s.id = o.store_id\n            WHERE o.id = $1\n            FOR UPDATE OF o\n            ",
+  "query": "\n            SELECT\n                o.id,\n                o.order_number,\n                o.channel_id,\n                o.store_id,\n                o.tracking_token_hash,\n                o.customer_email,\n                o.order_status,\n                o.payment_status,\n                o.expires_at,\n                o.currency_code,\n                o.grand_total,\n                cur.minor_units,\n                s.locale AS store_locale,\n                s.base_url AS store_base_url,\n                now() AS \"db_now!\"\n            FROM orders o\n            JOIN currencies cur ON cur.code = o.currency_code\n            JOIN stores s ON s.id = o.store_id\n            WHERE o.id = $1\n            FOR UPDATE OF o\n            ",
   "describe": {
     "columns": [
       {
@@ -156,6 +156,12 @@
             "name": "base_url"
           }
         }
+      },
+      {
+        "ordinal": 14,
+        "name": "db_now!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -177,8 +183,9 @@
       false,
       false,
       false,
-      false
+      false,
+      null
     ]
   },
-  "hash": "58267264cdb73b0f973fd493e87107c30be122c79056ce862fc7c8ec319111e7"
+  "hash": "a961c5f5675da1c6bb7b40280fe1f456e67831302e489b7000177177525fe9f8"
 }

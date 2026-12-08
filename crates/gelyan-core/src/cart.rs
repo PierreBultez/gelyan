@@ -695,18 +695,7 @@ async fn add_cart_item_inner(
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
     validate_positive_qty(qty)?;
-    if !custom_options.is_object() {
-        let mut fields = BTreeMap::new();
-        fields.insert(
-            "custom_options".to_owned(),
-            vec!["must be a JSON object".to_owned()],
-        );
-        return Err(GelyanError::Validation {
-            code: "validation_failed".to_owned(),
-            message: "custom_options must be a JSON object".to_owned(),
-            fields,
-        });
-    }
+    let custom_options = validate_p0_custom_options(custom_options)?;
 
     let (token, cart_id) = resolve_or_create_active_cart(pool, cart_token, store_code).await?;
 
@@ -778,7 +767,7 @@ async fn add_cart_item_inner(
     // Trigger `trg_cart_items_hash_options` computes SHA-256 of canonical `custom_options::text`
     // BEFORE PostgreSQL checks `UNIQUE (cart_id, product_id, custom_options_hash)`.
     let empty_hash: Vec<u8> = Vec::new();
-    sqlx::query!(
+    let upserted = sqlx::query_scalar!(
         r#"
         INSERT INTO cart_items (cart_id, product_id, qty, custom_options, custom_options_hash)
         VALUES ($1, $2, $3, $4, $5)
@@ -786,16 +775,27 @@ async fn add_cart_item_inner(
         DO UPDATE SET
             qty = cart_items.qty + EXCLUDED.qty,
             updated_at = now()
+        -- `m6`: the MERGED line quantity can never exceed `MAX_CART_ITEM_QTY`. The guard is part
+        -- of the atomic upsert itself, so it holds even under concurrent double-clicks.
+        WHERE cart_items.qty + EXCLUDED.qty <= $6
+        RETURNING id
         "#,
         cart_id,
         product_id,
         qty,
         custom_options,
         empty_hash,
+        Decimal::from(MAX_CART_ITEM_QTY),
     )
-    .execute(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?;
+
+    if upserted.is_none() {
+        // `ON CONFLICT ... DO UPDATE ... WHERE` skipped the merge: the cumulative quantity would
+        // exceed the per-line cap. The transaction is dropped (rolled back) on return.
+        return Err(cart_line_qty_cap_err());
+    }
 
     let (cart, _) = recalculate_cart_tx(
         &mut tx,
@@ -1224,32 +1224,19 @@ async fn quote_raw_shipping_rates_projected_outside_tx(
         | CartShippingProjection::RemoveItem { .. } => (None, None),
     };
 
-    let saved_country = header
-        .shipping_address
-        .as_ref()
-        .and_then(|v| v.get("country_code"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let saved_postcode = header
-        .shipping_address
-        .as_ref()
-        .and_then(|v| v.get("postcode"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let dest_country = dest_country_override
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(saved_country)
+    // `m7`: country and postcode always come from ONE address (explicit override OR saved cart
+    // destination), never one field from each.
+    let picked = DestinationFields::pick(
+        dest_country_override,
+        None,
+        dest_postcode_override,
+        header.shipping_address.as_ref(),
+    );
+    let dest_country = picked
+        .country
         .unwrap_or(header.default_country.trim())
         .to_ascii_uppercase();
-    let dest_postcode = dest_postcode_override
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(saved_postcode)
-        .map(str::to_owned);
+    let dest_postcode = picked.postcode.map(str::to_owned);
 
     let country_flags = sqlx::query!(
         "SELECT eu_member, is_eu_vat_territory FROM countries WHERE code = $1 AND is_active = TRUE",
@@ -1288,7 +1275,8 @@ async fn quote_raw_shipping_rates_projected_outside_tx(
             ci.product_id,
             ci.qty,
             ci.custom_options,
-            COALESCE(p.weight_grams, 0) AS "weight_grams!"
+            p.product_type,
+            p.weight_grams
         FROM cart_items ci
         JOIN products p ON p.id = ci.product_id
         JOIN product_channels pc ON pc.product_id = p.id AND pc.channel_id = $2
@@ -1309,66 +1297,72 @@ async fn quote_raw_shipping_rates_projected_outside_tx(
         weight_grams: i32,
     }
 
+    let existing_lines = existing_lines
+        .into_iter()
+        .map(|row| {
+            let weight =
+                shipping_weight_grams(row.product_id, &row.product_type, row.weight_grams)?;
+            Ok((row.id, row.product_id, row.qty, row.custom_options, weight))
+        })
+        .collect::<Result<Vec<_>, GelyanError>>()?;
+
     let mut projected_lines: Vec<ProjectedLine> = Vec::with_capacity(existing_lines.len() + 1);
     match &projection {
         CartShippingProjection::Current { .. } | CartShippingProjection::Destination { .. } => {
-            for row in existing_lines {
+            for (_, product_id, qty, _, weight_grams) in existing_lines {
                 projected_lines.push(ProjectedLine {
-                    product_id: row.product_id,
-                    qty: row.qty,
-                    weight_grams: row.weight_grams,
+                    product_id,
+                    qty,
+                    weight_grams,
                 });
             }
         }
         CartShippingProjection::UpdateItem { item_id, qty } => {
-            for row in existing_lines {
+            for (id, product_id, row_qty, _, weight_grams) in existing_lines {
                 projected_lines.push(ProjectedLine {
-                    product_id: row.product_id,
-                    qty: if row.id == *item_id { *qty } else { row.qty },
-                    weight_grams: row.weight_grams,
+                    product_id,
+                    qty: if id == *item_id { *qty } else { row_qty },
+                    weight_grams,
                 });
             }
         }
         CartShippingProjection::RemoveItem { item_id } => {
-            for row in existing_lines {
-                if row.id != *item_id {
+            for (id, product_id, qty, _, weight_grams) in existing_lines {
+                if id != *item_id {
                     projected_lines.push(ProjectedLine {
-                        product_id: row.product_id,
-                        qty: row.qty,
-                        weight_grams: row.weight_grams,
+                        product_id,
+                        qty,
+                        weight_grams,
                     });
                 }
             }
         }
         CartShippingProjection::AddItem {
-            product_id,
-            qty,
+            product_id: added_product_id,
+            qty: added_qty,
             custom_options,
         } => {
             let mut merged = false;
-            for row in existing_lines {
-                if !merged
-                    && row.product_id == *product_id
-                    && row.custom_options == **custom_options
-                {
+            for (_, product_id, qty, row_options, weight_grams) in existing_lines {
+                if !merged && product_id == *added_product_id && row_options == **custom_options {
                     merged = true;
                     projected_lines.push(ProjectedLine {
-                        product_id: row.product_id,
-                        qty: row.qty + *qty,
-                        weight_grams: row.weight_grams,
+                        product_id,
+                        qty: qty + *added_qty,
+                        weight_grams,
                     });
                 } else {
                     projected_lines.push(ProjectedLine {
-                        product_id: row.product_id,
-                        qty: row.qty,
-                        weight_grams: row.weight_grams,
+                        product_id,
+                        qty,
+                        weight_grams,
                     });
                 }
             }
             if !merged {
-                let added_weight: Option<i32> = sqlx::query_scalar!(
+                let added = sqlx::query!(
                     r#"
-                    SELECT COALESCE(p.weight_grams, 0) AS "weight_grams!"
+                    SELECT p.product_type, p.weight_grams
                     FROM products p
                     JOIN product_channels pc ON pc.product_id = p.id
                     WHERE p.id = $1
@@ -1376,18 +1370,22 @@ async fn quote_raw_shipping_rates_projected_outside_tx(
                       AND pc.channel_id = $2
                       AND pc.is_enabled = TRUE
                     "#,
-                    *product_id,
+                    *added_product_id,
                     header.channel_id,
                 )
                 .fetch_optional(pool)
                 .await
                 .map_err(db_err)?;
 
-                if let Some(w) = added_weight {
+                if let Some(row) = added {
                     projected_lines.push(ProjectedLine {
-                        product_id: *product_id,
-                        qty: *qty,
-                        weight_grams: w,
+                        product_id: *added_product_id,
+                        qty: *added_qty,
+                        weight_grams: shipping_weight_grams(
+                            *added_product_id,
+                            &row.product_type,
+                            row.weight_grams,
+                        )?,
                     });
                 }
             }
@@ -1682,6 +1680,35 @@ pub(crate) struct RecalculatedCartContext {
     pub vat_destination_country: Option<String>,
 }
 
+/// Shipping weight of one unit (`m17`): `virtual` / `downloadable` products weigh 0 g; an active
+/// physical product MUST carry `weight_grams > 0` (enforced on Admin create / update). Legacy rows
+/// without a weight fail closed instead of silently weighing 0 g and landing in the cheapest
+/// weight band.
+fn shipping_weight_grams(
+    product_id: Uuid,
+    product_type: &str,
+    weight_grams: Option<i32>,
+) -> Result<i32, GelyanError> {
+    if !product_requires_shipping(product_type) {
+        return Ok(weight_grams.unwrap_or(0).max(0));
+    }
+    match weight_grams {
+        Some(w) if w > 0 => Ok(w),
+        _ => {
+            tracing::warn!(
+                %product_id,
+                "active physical product has no positive weight_grams; shipping cannot be quoted"
+            );
+            Err(GelyanError::Conflict {
+                code: "product_weight_missing".to_owned(),
+                message: format!(
+                    "product {product_id} has no shipping weight; the merchant must set weight_grams"
+                ),
+            })
+        }
+    }
+}
+
 /// Physical goods need a shipping method; `virtual` / `downloadable` products do not.
 pub(crate) fn product_requires_shipping(product_type: &str) -> bool {
     !matches!(product_type, "virtual" | "downloadable")
@@ -1825,47 +1852,21 @@ pub(crate) async fn recalculate_cart_tx(
     let origin_country = header.default_country.trim().to_ascii_uppercase();
     let customer_tax_class_code = header.customer_tax_class_code.as_str();
 
-    let saved_dest_country = header
-        .shipping_address
-        .as_ref()
-        .and_then(|v| v.get("country_code"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let saved_dest_region = header
-        .shipping_address
-        .as_ref()
-        .and_then(|v| v.get("region"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let saved_dest_postcode = header
-        .shipping_address
-        .as_ref()
-        .and_then(|v| v.get("postcode"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let raw_dest_country = dest_country_override
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(saved_dest_country)
-        .unwrap_or(origin_country.as_str());
+    // `m7`: the VAT destination `(country, region, postcode)` is read from ONE address — the
+    // explicit checkout destination when given, otherwise the saved cart destination — so a
+    // region / postcode of one address is never paired with the country of another.
+    let picked = DestinationFields::pick(
+        dest_country_override,
+        dest_region_override,
+        dest_postcode_override,
+        header.shipping_address.as_ref(),
+    );
+    let raw_dest_country = picked.country.unwrap_or(origin_country.as_str());
     let (dest_country, dest_is_eu_vat) =
         validate_active_country_tx(tx, raw_dest_country, "shipping_address.country_code").await?;
 
-    let dest_region = dest_region_override
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(saved_dest_region)
-        .unwrap_or("");
-
-    let dest_postcode_opt = dest_postcode_override
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(saved_dest_postcode)
-        .map(str::to_owned);
+    let dest_region = picked.region.unwrap_or("");
+    let dest_postcode_opt = picked.postcode.map(str::to_owned);
     let dest_postcode = dest_postcode_opt.as_deref().unwrap_or("");
 
     let dest_territory = resolve_vat_territory(&dest_country, dest_postcode, true, dest_is_eu_vat);
@@ -2561,12 +2562,89 @@ pub(crate) async fn recalculate_cart_tx(
     Ok((view, ctx))
 }
 
+/// VAT / shipping destination fields taken from a SINGLE address (`m7`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DestinationFields<'a> {
+    pub(crate) country: Option<&'a str>,
+    pub(crate) region: Option<&'a str>,
+    pub(crate) postcode: Option<&'a str>,
+}
+
+impl<'a> DestinationFields<'a> {
+    /// Use the explicit destination as a whole whenever any of its fields is set; otherwise use
+    /// the saved cart `shipping_address` as a whole. Fields are never mixed across addresses
+    /// (e.g. an `ES` checkout destination without region never inherits a French saved region).
+    pub(crate) fn pick(
+        country_override: Option<&'a str>,
+        region_override: Option<&'a str>,
+        postcode_override: Option<&'a str>,
+        saved_address: Option<&'a serde_json::Value>,
+    ) -> Self {
+        fn non_empty(v: Option<&str>) -> Option<&str> {
+            v.map(str::trim).filter(|s| !s.is_empty())
+        }
+        let explicit = Self {
+            country: non_empty(country_override),
+            region: non_empty(region_override),
+            postcode: non_empty(postcode_override),
+        };
+        if explicit.country.is_some() || explicit.region.is_some() || explicit.postcode.is_some() {
+            return explicit;
+        }
+        let saved = |key: &str| non_empty(saved_address.and_then(|v| v.get(key)?.as_str()));
+        Self {
+            country: saved("country_code"),
+            region: saved("region"),
+            postcode: saved("postcode"),
+        }
+    }
+}
+
+/// Maximum quantity of a single cart line, both per request and cumulatively after an
+/// `ON CONFLICT` merge of identical lines (`m6`).
+pub const MAX_CART_ITEM_QTY: i64 = 10_000;
+
+/// P0 carts accept no custom options (`m6`): an anonymous visitor must not be able to persist an
+/// arbitrary JSON document (copied verbatim into `order_items`). Only `{}` (or `null`, normalized to
+/// `{}`) is accepted until a declarative product-options schema exists.
+fn validate_p0_custom_options(
+    custom_options: serde_json::Value,
+) -> Result<serde_json::Value, GelyanError> {
+    match custom_options {
+        serde_json::Value::Null => Ok(serde_json::Value::Object(serde_json::Map::new())),
+        serde_json::Value::Object(map) if map.is_empty() => Ok(serde_json::Value::Object(map)),
+        _ => Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "custom_options are not supported yet; send an empty object".to_owned(),
+            fields: BTreeMap::from([(
+                "custom_options".to_owned(),
+                vec!["must be an empty JSON object".to_owned()],
+            )]),
+        }),
+    }
+}
+
+fn cart_line_qty_cap_err() -> GelyanError {
+    GelyanError::Validation {
+        code: "validation_failed".to_owned(),
+        message: format!("a cart line cannot exceed {MAX_CART_ITEM_QTY} units"),
+        fields: BTreeMap::from([(
+            "qty".to_owned(),
+            vec![format!(
+                "cumulative quantity for this line must be at most {MAX_CART_ITEM_QTY}"
+            )],
+        )]),
+    }
+}
+
 fn validate_positive_qty(qty: Decimal) -> Result<(), GelyanError> {
-    if qty <= Decimal::ZERO || qty > Decimal::from(10_000) {
+    if qty <= Decimal::ZERO || qty > Decimal::from(MAX_CART_ITEM_QTY) {
         let mut fields = BTreeMap::new();
         fields.insert(
             "qty".to_owned(),
-            vec!["must be strictly positive and at most 10000".to_owned()],
+            vec![format!(
+                "must be strictly positive and at most {MAX_CART_ITEM_QTY}"
+            )],
         );
         return Err(GelyanError::Validation {
             code: "validation_failed".to_owned(),
@@ -2590,5 +2668,63 @@ fn validate_positive_qty(qty: Decimal) -> Result<(), GelyanError> {
 fn db_err(err: sqlx::Error) -> GelyanError {
     GelyanError::Internal {
         message: format!("cart database error: {err}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn m7_destination_fields_come_from_a_single_address() {
+        let saved = json!({"country_code": "FR", "region": "IDF", "postcode": "75009"});
+
+        // Explicit `ES` destination without region never inherits the saved French region/postcode.
+        let picked = DestinationFields::pick(Some("ES"), None, None, Some(&saved));
+        assert_eq!(
+            picked,
+            DestinationFields {
+                country: Some("ES"),
+                region: None,
+                postcode: None
+            }
+        );
+
+        // No explicit destination: the saved address is used as a whole.
+        let picked = DestinationFields::pick(None, Some("  "), None, Some(&saved));
+        assert_eq!(
+            picked,
+            DestinationFields {
+                country: Some("FR"),
+                region: Some("IDF"),
+                postcode: Some("75009")
+            }
+        );
+
+        // Nothing at all: callers fall back to the channel origin country.
+        assert_eq!(
+            DestinationFields::pick(None, None, None, None),
+            DestinationFields {
+                country: None,
+                region: None,
+                postcode: None
+            }
+        );
+    }
+
+    #[test]
+    fn m6_only_empty_custom_options_are_accepted_in_p0() {
+        assert_eq!(validate_p0_custom_options(json!({})).unwrap(), json!({}));
+        assert_eq!(
+            validate_p0_custom_options(serde_json::Value::Null).unwrap(),
+            json!({})
+        );
+        for rejected in [json!({"gift": "hi"}), json!([]), json!("x"), json!(1)] {
+            assert!(matches!(
+                validate_p0_custom_options(rejected),
+                Err(GelyanError::Validation { ref fields, .. }) if fields.contains_key("custom_options")
+            ));
+        }
     }
 }

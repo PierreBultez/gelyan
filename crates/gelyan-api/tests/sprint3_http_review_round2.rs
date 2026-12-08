@@ -141,7 +141,7 @@ async fn active_product(pool: &PgPool, seed: &SeedSummary, sku: &str, slug: &str
             tax_class_id,
             status: "active".to_owned(),
             visibility: "catalog_search".to_owned(),
-            weight_grams: None,
+            weight_grams: Some(400),
             unit_measure: None,
             unit_quantity: None,
             is_withdrawal_excluded: false,

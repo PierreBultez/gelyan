@@ -1136,6 +1136,13 @@ pub async fn create_admin_product(
         input.gpsr_safety_warnings_i18n.as_ref(),
         &mut fields,
     );
+    // Admin-created products are always `simple` (physical) in P0.
+    validate_active_physical_weight(
+        status,
+        CREATED_PRODUCT_TYPE,
+        input.weight_grams,
+        &mut fields,
+    );
     validate_translations_shape(&input.translations, &mut fields);
     if let Some(ref inv) = input.inventory {
         validate_inventory_input(inv, Decimal::ZERO, &mut fields);
@@ -1234,7 +1241,7 @@ pub async fn create_admin_product(
             attributes
         )
         VALUES (
-            $1, 'simple', $2, $3,
+            $1, $15, $2, $3,
             $4, $5, $6,
             $7, $8,
             $9, $10,
@@ -1257,6 +1264,7 @@ pub async fn create_admin_product(
         input.gpsr_eu_responsible,
         input.gpsr_safety_warnings_i18n,
         input.attributes,
+        CREATED_PRODUCT_TYPE,
     )
     .fetch_one(&mut *tx)
     .await
@@ -1442,7 +1450,7 @@ pub async fn update_admin_product(
     let existing = sqlx::query!(
         r#"
         SELECT
-            id, sku, attribute_set_id, tax_class_id, status, visibility,
+            id, sku, product_type, attribute_set_id, tax_class_id, status, visibility,
             weight_grams, unit_measure, unit_quantity,
             is_withdrawal_excluded, withdrawal_exclusion_reason,
             gpsr_manufacturer, gpsr_eu_responsible, gpsr_safety_warnings_i18n,
@@ -1589,6 +1597,12 @@ pub async fn update_admin_product(
         new_gpsr_manufacturer.as_ref(),
         new_gpsr_eu_responsible.as_ref(),
         new_gpsr_warnings.as_ref(),
+        &mut fields,
+    );
+    validate_active_physical_weight(
+        &new_status,
+        &existing.product_type,
+        new_weight_grams,
         &mut fields,
     );
     if let Some(ref translations) = input.translations {
@@ -2050,6 +2064,29 @@ fn validate_sku(sku: &str, fields: &mut BTreeMap<String, Vec<String>>) {
             "sku".to_owned(),
             vec!["must be 1..=64 ASCII characters in [A-Za-z0-9._-]".to_owned()],
         );
+    }
+}
+
+/// `product_type` of every product created through the Admin API in P0 (physical goods).
+const CREATED_PRODUCT_TYPE: &str = "simple";
+
+/// `m17`: an `active` physical product must carry a strictly positive `weight_grams`, otherwise it
+/// would weigh 0 g and silently fall into the cheapest weight-based shipping band. `draft` and
+/// `archived` products, and `virtual` / `downloadable` ones, may omit the weight.
+fn validate_active_physical_weight(
+    status: &str,
+    product_type: &str,
+    weight_grams: Option<i32>,
+    fields: &mut BTreeMap<String, Vec<String>>,
+) {
+    if status == "active"
+        && crate::cart::product_requires_shipping(product_type)
+        && weight_grams.is_none_or(|w| w <= 0)
+    {
+        fields
+            .entry("weight_grams".to_owned())
+            .or_default()
+            .push("required and must be > 0 for an active physical product".to_owned());
     }
 }
 
