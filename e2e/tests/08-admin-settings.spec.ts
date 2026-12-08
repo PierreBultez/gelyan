@@ -1,5 +1,5 @@
-import { expect as baseExpect, test, type APIRequestContext } from '@playwright/test';
-import { adminApi, E2E, expectNoAxeViolations, respectAdminReadRateLimit, VIEWPORTS } from '../support/env';
+import { expect as baseExpect, type APIRequestContext } from '@playwright/test';
+import { adminApi, E2E, expectNoAxeViolations, adminTest as test, VIEWPORTS } from '../support/env';
 
 test.describe.configure({ timeout: 120_000 });
 const expect = baseExpect.configure({ timeout: 65_000 });
@@ -24,7 +24,6 @@ for (const viewport of VIEWPORTS) {
   for (const settings of pages) {
     test(`Settings ${settings.path} passes axe and reflows · ${viewport.name}`, async ({ context, page }) => {
       await context.addCookies(signedIn.cookies);
-      await respectAdminReadRateLimit(page);
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
       await page.goto(`${E2E.apiUrl}/admin/settings/${settings.path}`);
       await expect(page.getByRole('heading', { level: 1, name: settings.title })).toBeVisible();

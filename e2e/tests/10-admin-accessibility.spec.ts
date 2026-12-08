@@ -1,4 +1,4 @@
-import { type BrowserContext, expect as baseExpect, type Locator, type Page, test } from '@playwright/test';
+import { type BrowserContext, expect as baseExpect, type Locator, type Page } from '@playwright/test';
 
 import {
   E2E,
@@ -9,7 +9,7 @@ import {
   dismissCookieNotice,
   expectNoAxeViolations,
   fillCheckoutForm,
-  respectAdminReadRateLimit,
+  adminTest as test,
 } from '../support/env';
 
 /**
@@ -20,7 +20,7 @@ import {
  * « Modifier le prix… » dialog and the README §9 landmarks. Never disable an axe rule: fix the source.
  */
 test.describe.configure({ timeout: 120_000 });
-const expect = baseExpect.configure({ timeout: 20_000 });
+const expect = baseExpect.configure({ timeout: 65_000 });
 
 const CUSTOMER_EMAIL = 'a11y-admin-s5g@example.test';
 let signedIn: Awaited<ReturnType<BrowserContext['storageState']>>;
@@ -53,7 +53,6 @@ async function expectLandmarks(page: Page, current: string, aside?: string): Pro
 
 async function signedInPage(context: BrowserContext, page: Page, viewport: (typeof VIEWPORTS)[number]): Promise<void> {
   await context.addCookies(signedIn.cookies);
-  await respectAdminReadRateLimit(page);
   await page.setViewportSize({ width: viewport.width, height: viewport.height });
 }
 

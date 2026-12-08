@@ -281,3 +281,9 @@ Repeat steps 3–7 on a freshly seeded database to check media replacement throu
 the Admin API, aggregate variants in search, and complete a virtual checkout.
 The HTTP integration suite covers the checkout delivery selection, variant Admin
 routes, and public search cache headers.
+
+The Admin browser suite also verifies invalid login and Ctrl+K on both viewports.
+Its shared fixture honors `Retry-After` on Admin reads and sign-in, so a preceding
+test using the same loopback IP can delay these requests without changing the
+application's rate limits. Step 1 runs the full browser suite with test retries
+disabled.
