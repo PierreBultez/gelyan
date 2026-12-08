@@ -91,8 +91,10 @@ pub use dashboard::{
 };
 pub use db::{MIGRATOR, check_database_readiness, connect_pool, run_migrations};
 pub use demo::{
-    DEMO_LOOKBOOK_SKU, DEMO_LOOKBOOK_SLUG, DEMO_PRODUCT_SKU, DEMO_PRODUCT_SLUG, DEMO_SHOE_SKU,
-    DEMO_SHOE_SLUG, DEMO_SOAP_SKU, DEMO_SOAP_SLUG, DemoInstallReport, install_demo_data,
+    DEMO_CONFIGURABLE_SKU, DEMO_CONFIGURABLE_SLUG, DEMO_LOOKBOOK_SKU, DEMO_LOOKBOOK_SLUG,
+    DEMO_PRODUCT_SKU, DEMO_PRODUCT_SLUG, DEMO_SHOE_SKU, DEMO_SHOE_SLUG, DEMO_SOAP_SKU,
+    DEMO_SOAP_SLUG, DEMO_VIRTUAL_SKU, DEMO_VIRTUAL_SLUG, DemoInstallReport, install_demo_data,
+    install_demo_data_with_media,
 };
 pub use media::{
     ALLOWED_MEDIA_ROLES, DEFAULT_AVIF_QUALITY, DEFAULT_AVIF_SPEED, DEFAULT_MAX_OUTPUT_EDGE,

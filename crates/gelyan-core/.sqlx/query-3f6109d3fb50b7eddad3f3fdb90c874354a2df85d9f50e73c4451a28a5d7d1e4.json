@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                INSERT INTO product_translations (\n                    product_id, store_id, name, slug,\n                    short_description, description, attributes_i18n\n                )\n                VALUES (\n                    $1, $2, $3, $4,\n                    'Molleton épais 420 g/m² en coton biologique.',\n                    'Variante du Hoodie Essentiel Kopang.',\n                    '{\"care_instructions\": \"Lavage à 30 °C sur l''envers\"}'::jsonb\n                )\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3f6109d3fb50b7eddad3f3fdb90c874354a2df85d9f50e73c4451a28a5d7d1e4"
+}

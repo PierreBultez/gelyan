@@ -54,7 +54,8 @@ for (const viewport of VIEWPORTS) {
     await checkPage(page, 'products/new', 'Nouveau produit', viewport.width);
 
     await catalogBreadcrumb(page).getByRole('link', { name: 'Produits' }).click();
-    await productTable.getByRole('link', { name: product.name }).click();
+    await page.getByRole('searchbox', { name: 'Rechercher un produit' }).fill('KPG-HOODIE-001');
+    await productTable.getByRole('link', { name: product.name, exact: true }).click();
     await expect(page.getByText('Historique des prix', { exact: true })).toBeVisible();
     await checkPage(page, `products/${product.id}`, product.name, viewport.width);
     await page.locator('#stock').evaluate((section) => section.scrollIntoView({ block: 'start' }));

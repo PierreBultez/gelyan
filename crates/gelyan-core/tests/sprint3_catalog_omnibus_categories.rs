@@ -972,9 +972,10 @@ async fn media_lossy_webp_reorder_and_async_search_worker_and_demo(migrator_pool
     let pool = connect_as_gelyan_app(&migrator_pool).await;
     // 1. Demo install enriched fixtures
     let report = install_demo_data(&pool).await.expect("demo install");
-    assert_eq!(report.products_created, 4);
+    assert_eq!(report.products_created, 6);
+    assert_eq!(report.variants_created, 24);
     assert_eq!(report.categories_created, 5);
-    assert_eq!(report.attributes_created, 4);
+    assert_eq!(report.attributes_created, 5);
 
     // Verify all 4 demo products resolve cleanly via cookieless /resolve
     for slug in [
@@ -1071,12 +1072,13 @@ async fn media_lossy_webp_reorder_and_async_search_worker_and_demo(migrator_pool
         "SpySearchEngine must have received upsert_documents"
     );
 
-    // 4. Full reindex via NoopSearchEngine succeeds cleanly with 4 demo products.
+    // 4. Full reindex via NoopSearchEngine succeeds cleanly with 6 demo products
+    //    (4 P0 + 1 P1.1 configurable parent + 1 P1.1 virtual; 24 hidden variants excluded).
     let reindex_report = reindex_search(&pool, &NoopSearchEngine, None)
         .await
         .expect("reindex");
     assert_eq!(reindex_report.stores.len(), 1);
-    assert_eq!(reindex_report.stores[0].documents_indexed, 4);
+    assert_eq!(reindex_report.stores[0].documents_indexed, 6);
 
     // Cleanup media
     delete_product_media(&pool, &storage, report.demo_product_id, m1.id)
@@ -1087,5 +1089,56 @@ async fn media_lossy_webp_reorder_and_async_search_worker_and_demo(migrator_pool
         .await
         .expect("detail");
     assert_eq!(detail.media.len(), 1);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn demo_install_with_media_populates_swatch_texture_and_variant_search_skus(
+    migrator_pool: PgPool,
+) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
+    let tmp_dir = std::env::temp_dir().join(format!("gelyan-demo-media-{}", Uuid::now_v7()));
+    let storage = LocalMediaStorage::new(&tmp_dir);
+
+    let report = gelyan_core::install_demo_data_with_media(&pool, Some(&storage))
+        .await
+        .expect("demo install with media");
+    assert_eq!(report.products_created, 6);
+    assert_eq!(report.variants_created, 24);
+
+    // Verify configurable parent resolves with granite texture swatch image & variant media
+    let resolved = resolve_storefront_path(&pool, gelyan_core::DEMO_CONFIGURABLE_SLUG, None)
+        .await
+        .expect("resolve configurable");
+    let ResolvedStorefrontRoute::Product { product, .. } = resolved else {
+        panic!("expected configurable Product route");
+    };
+    assert!(
+        !product.media.is_empty(),
+        "parent configurable must have main media"
+    );
+    let cfg = product.configurable.expect("configurable data");
+    let granite_opt = cfg.axes[0]
+        .options
+        .iter()
+        .find(|o| o.code == "laine-granit")
+        .expect("laine-granit option");
+    assert_eq!(granite_opt.visual.kind, "image");
+    assert!(granite_opt.visual.image_url.is_some());
+
+    // Verify aggregated search document includes variant SKUs (e.g. KPG-HOODIE-CFG-NOIR-M)
+    let doc =
+        gelyan_core::build_search_document_for_store(&pool, report.baseline.store_id, product.id)
+            .await
+            .expect("build search doc")
+            .expect("configurable parent must be indexed");
+    assert!(
+        doc.variant_skus
+            .iter()
+            .any(|sku| sku == "KPG-HOODIE-CFG-NOIR-M"),
+        "configurable parent search doc must include variant SKU KPG-HOODIE-CFG-NOIR-M, got: {:?}",
+        doc.variant_skus
+    );
+
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

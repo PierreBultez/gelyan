@@ -93,7 +93,12 @@ const DEBOUNCE_MS = 200;
                         }
                       }
                     </span>
-                    <span class="price shrink-0 kp-sm">{{ hit.price_display }}</span>
+                    <span class="price shrink-0 kp-sm">
+                      @if (hit.has_price_range) {
+                        <span class="kp-muted font-normal">À partir de </span>
+                      }
+                      {{ hit.price_display }}
+                    </span>
                   </a>
                 </li>
               }

@@ -27,6 +27,7 @@ const ICONS = {
   card: ['M2 5h20v14H2z', 'M2 10h20M6 15h4'],
   bank: ['M3 10h18L12 4 3 10zM5 10v8M9 10v8M15 10v8M19 10v8M3 20h18'],
   user: ['M12 4a4 4 0 1 0 0 8a4 4 0 1 0 0-8z', 'M4 21c1-4 4-6 8-6s7 2 8 6'],
+  mail: ['M3 5h18v14H3z', 'm3 7 9 6 9-6'],
 } as const;
 
 export type IconName = keyof typeof ICONS;

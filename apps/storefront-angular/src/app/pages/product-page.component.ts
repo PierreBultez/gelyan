@@ -1,9 +1,24 @@
 import { CdkAccordionModule } from '@angular/cdk/accordion';
-import { Component, DestroyRef, computed, effect, inject, input, signal } from '@angular/core';
-import { Router } from '@angular/router';
+import { Location, isPlatformBrowser } from '@angular/common';
+import {
+  Component,
+  DestroyRef,
+  PLATFORM_ID,
+  computed,
+  effect,
+  inject,
+  input,
+  signal,
+  viewChild,
+} from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { ActivatedRoute, Router } from '@angular/router';
 import {
   type ProductMediaDto,
+  type StorefrontConfigurableDataDto,
   type StorefrontProductDetailDto,
+  type StorefrontProductVariantDto,
+  type StorefrontVariantAxisDto,
   resolveStorefrontPathResource,
 } from '@gelyan/sdk-angular';
 
@@ -21,6 +36,17 @@ import { IconComponent } from '../ui/icon.component';
 import { MediaImageComponent } from '../ui/media-image.component';
 import { PriceBlockComponent } from '../ui/price-block.component';
 import { QuantityComponent } from '../ui/quantity.component';
+import {
+  type VariantSelection,
+  applyOptionToggle,
+  buildSelectionQueryString,
+  computeOosAlternatives,
+  formatFrenchList,
+  parseSelectionFromQueryParams,
+  resolvePreviewGallery,
+  resolveSelectedVariant,
+} from '../ui/variant-selection';
+import { VariantSelectorComponent } from '../ui/variant-selector.component';
 import { NotFoundPageComponent } from './not-found-page.component';
 
 /** One band of the degressive price table (quantities are not money: plain numbers). */
@@ -74,14 +100,16 @@ function localized(raw: unknown): string | null {
 }
 
 /** Degressive price bands: the single-unit price first, then each API break. */
-export function tierRows(product: StorefrontProductDetailDto): TierRow[] {
+export function tierRows(
+  source: Pick<StorefrontProductDetailDto | StorefrontProductVariantDto, 'price_display' | 'unit_price' | 'tier_prices'>,
+): TierRow[] {
   const bands = [
     {
       minQty: 1,
-      unitPriceDisplay: product.price_display,
-      unitMeasureDisplay: product.unit_price?.unit_price_display ?? null,
+      unitPriceDisplay: source.price_display,
+      unitMeasureDisplay: source.unit_price?.unit_price_display ?? null,
     },
-    ...(product.tier_prices ?? []).map((t) => ({
+    ...(source.tier_prices ?? []).map((t) => ({
       minQty: Number(t.min_qty),
       unitPriceDisplay: t.unit_price_display,
       unitMeasureDisplay: t.unit_measure_price_display ?? null,
@@ -100,10 +128,49 @@ export function tierRows(product: StorefrontProductDetailDto): TierRow[] {
   });
 }
 
+function variesBySchemaUri(axisCode: string): string | null {
+  switch (axisCode.toLowerCase()) {
+    case 'color':
+    case 'colour':
+    case 'couleur':
+      return 'https://schema.org/color';
+    case 'size':
+    case 'taille':
+      return 'https://schema.org/size';
+    case 'material':
+    case 'matiere':
+      return 'https://schema.org/material';
+    case 'pattern':
+    case 'motif':
+      return 'https://schema.org/pattern';
+    default:
+      return null;
+  }
+}
+
+function variantDisplaySuffix(
+  axes: readonly StorefrontVariantAxisDto[],
+  optionValues: Record<string, string>,
+): string {
+  const parts: string[] = [];
+  for (const axis of axes) {
+    const code = optionValues[axis.code];
+    if (!code) {
+      continue;
+    }
+    const label = axis.options.find((o) => o.code === code)?.label ?? code;
+    parts.push(label);
+  }
+  return parts.join(', ');
+}
+
 /**
- * Product page (maquette « Produit »): gallery, price block (Omnibus, unit price), stock, degressive
- * table, quantity, add to cart, legal guarantee, L221-28 exclusion badge, GPSR accordion,
- * JSON-LD `Product` + `BreadcrumbList`. Money comes verbatim from `*_display` fields.
+ * Product page (maquettes « Produit » & « P1.1 Fiche produit configurable »):
+ * - Simple, virtual, and configurable products (visual/text swatches & dropdowns via `kp-variant-selector`).
+ * - Cross-filtering state machine, partial-selection gallery switching (`replace` | `prepend` +
+ *   parent fallback), OOS alternative suggestions, dynamic price/Omnibus/unit-price/tier/SKU/GPSR/L221-28,
+ *   polite live region, query-param deep-linking (`Location.replaceState`), parent `<link rel="canonical">`,
+ *   and Schema.org `ProductGroup` (configurable) or `Product` (simple/virtual) JSON-LD.
  */
 @Component({
   selector: 'gelyan-product-page',
@@ -118,6 +185,7 @@ export function tierRows(product: StorefrontProductDetailDto): TierRow[] {
     PriceBlockComponent,
     QuantityComponent,
     StockBadgeComponent,
+    VariantSelectorComponent,
     WithdrawalNoticeComponent,
   ],
   template: `
@@ -136,7 +204,7 @@ export function tierRows(product: StorefrontProductDetailDto): TierRow[] {
       <kp-breadcrumb class="block pb-3" [items]="crumbs()" />
       <div class="kp-cols kp-cols--75 kp-cols--g0 kp-panel bg-surface">
         <div class="kp-stack border-border-strong lg:border-r-2">
-          <div class="kp-img kp-r-45">
+          <div class="kp-img kp-r-45" aria-live="off">
             @if (activeMedia(); as media) {
               <kp-media-image
                 [src]="media.url"
@@ -150,7 +218,7 @@ export function tierRows(product: StorefrontProductDetailDto): TierRow[] {
             }
           </div>
           @if (gallery().length > 1) {
-            <div class="grid grid-cols-4 border-t-2 border-border-strong">
+            <div class="grid grid-cols-4 border-t-2 border-border-strong" data-testid="product-gallery-thumbs">
               @for (media of gallery(); track media.id; let i = $index; let last = $last) {
                 <button
                   type="button"
@@ -174,7 +242,7 @@ export function tierRows(product: StorefrontProductDetailDto): TierRow[] {
 
         <div class="kp-stack kp-pad kp-pad-d-32 gap-5">
           <div class="kp-stack gap-2">
-            <p class="kp-overline kp-muted">Réf. {{ product.sku }}</p>
+            <p class="kp-overline kp-muted" data-testid="product-sku">Réf. {{ displaySku() }}</p>
             <h1 class="kp-h1 text-[32px] leading-[34px]">{{ product.name }}</h1>
             @if (product.short_description) {
               <p class="kp-muted">{{ product.short_description }}</p>
@@ -183,13 +251,35 @@ export function tierRows(product: StorefrontProductDetailDto): TierRow[] {
 
           <kp-price-block
             variant="page"
-            [priceDisplay]="product.price_display"
-            [omnibus]="product.omnibus"
-            [unitPriceDisplay]="product.unit_price?.unit_price_display"
+            [priceDisplay]="displayPrice()"
+            [omnibus]="displayOmnibus()"
+            [unitPriceDisplay]="displayUnitPrice()"
             [taxLine]="taxLine()"
+            [hasPriceRange]="displayHasPriceRange()"
           />
 
-          <kp-stock-badge [inStock]="product.in_stock" />
+          @if (configurable(); as cfg) {
+            <kp-variant-selector
+              [axes]="cfg.axes"
+              [variants]="cfg.variants"
+              [selection]="selection()"
+              [showTooltip]="store.swatchConfig().show_swatch_tooltip"
+              [errorAxisCode]="errorAxisCode()"
+              (optionSelect)="onOptionSelect($event)"
+            />
+          }
+
+          @if (displayProductType() === 'virtual') {
+            <p class="kp-virtual-note" data-testid="pdp-virtual-note">
+              <kp-icon name="mail" size="sm" />Article immatériel — aucune livraison requise.
+            </p>
+          } @else if (!isConfigurable() || selectedVariant() !== null) {
+            @if (displayInStock()) {
+              <kp-stock-badge [inStock]="true" />
+            } @else if (!isConfigurable()) {
+              <kp-stock-badge [inStock]="false" />
+            }
+          }
 
           @if (tiers().length > 1) {
             <table class="kp-table" data-testid="tier-prices">
@@ -224,7 +314,124 @@ export function tierRows(product: StorefrontProductDetailDto): TierRow[] {
             </table>
           }
 
-          @if (product.in_stock) {
+          @if (isConfigurable()) {
+            @if (selectedVariant(); as variant) {
+              @if (variant.in_stock) {
+                <div class="flex flex-wrap items-end gap-4">
+                  <div class="kp-field">
+                    <label class="kp-label" for="qty">Quantité</label>
+                    <kp-quantity
+                      inputId="qty"
+                      size="lg"
+                      [labelledExternally]="true"
+                      [productName]="product.name"
+                      [max]="maxQty"
+                      [(value)]="qty"
+                    />
+                  </div>
+                  @if (tiers().length > 1) {
+                    <div role="status" class="kp-stack kp-sm num gap-0.5" data-testid="qty-unit-price">
+                      <span>Prix unitaire pour {{ qty() }} : <strong class="kp-strong">{{ activeTier().unitPriceDisplay }}</strong></span>
+                      @if (nextTier(); as next) {
+                        <span class="kp-muted">Dès {{ next.minQty }} unités : {{ next.unitPriceDisplay }}</span>
+                      }
+                    </div>
+                  }
+                </div>
+                <button
+                  kpButton="primary"
+                  size="lg"
+                  [block]="true"
+                  type="button"
+                  [loading]="adding()"
+                  data-testid="add-to-cart"
+                  (click)="addToCart(variant.id)"
+                >
+                  @if (adding()) {
+                    Ajout en cours…
+                  } @else {
+                    <kp-icon name="cart" />Ajouter au panier
+                  }
+                </button>
+              } @else {
+                <div class="kp-field" data-testid="oos-qty-replacement">
+                  <span class="kp-label">Quantité</span>
+                  <p class="kp-row gap-2">
+                    <span class="kp-badge"><kp-icon name="cross" size="sm" />Rupture</span>
+                    <span class="kp-sm kp-muted">{{ selectedVariantSummary() }}</span>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  class="kp-btn kp-btn--lg kp-btn--block is-disabled"
+                  aria-disabled="true"
+                  data-testid="add-to-cart-oos"
+                >
+                  Épuisé
+                </button>
+                @if (oosAlternatives(); as alt) {
+                  <kp-alert tone="info" role="note" data-testid="oos-alternatives">
+                    <div class="kp-stack gap-2">
+                      <p>
+                        <strong class="kp-alert__title">
+                          {{ alt.isSingleSizeAxis ? 'Le ' + alt.keptLabel : alt.keptLabel }} est disponible en {{ formatList(alt.options) }}.
+                        </strong>
+                      </p>
+                      <div class="flex flex-wrap gap-3">
+                        @for (opt of alt.options.slice(0, 4); track opt.code) {
+                          <button
+                            type="button"
+                            class="kp-link kp-sm text-left"
+                            [attr.data-testid]="'oos-alt-' + opt.code"
+                            (click)="applyAlternative(opt.selection)"
+                          >
+                            Voir {{ opt.label }}, {{ alt.keptLabel }}
+                          </button>
+                        }
+                      </div>
+                    </div>
+                  </kp-alert>
+                }
+              }
+            } @else if (allAxesSelected()) {
+              <kp-alert tone="warning" role="alert" data-testid="combination-unavailable">
+                Combinaison indisponible. Modifiez l’une de vos options pour afficher une variante disponible.
+              </kp-alert>
+              <button
+                type="button"
+                class="kp-btn kp-btn--lg kp-btn--block is-disabled"
+                aria-disabled="true"
+                data-testid="add-to-cart-unavailable"
+              >
+                Combinaison indisponible
+              </button>
+            } @else {
+              <div class="flex flex-wrap items-end gap-4">
+                <div class="kp-field">
+                  <label class="kp-label" for="qty">Quantité</label>
+                  <kp-quantity
+                    inputId="qty"
+                    size="lg"
+                    [labelledExternally]="true"
+                    [productName]="product.name"
+                    [max]="maxQty"
+                    [(value)]="qty"
+                  />
+                </div>
+              </div>
+              <button
+                kpButton="primary"
+                size="lg"
+                [block]="true"
+                type="button"
+                [attr.aria-describedby]="errorAxisCode() ? 'err-' + errorAxisCode() : null"
+                data-testid="add-to-cart-incomplete"
+                (click)="onIncompleteSubmit()"
+              >
+                {{ incompleteButtonLabel() }}
+              </button>
+            }
+          } @else if (product.in_stock) {
             <div class="flex flex-wrap items-end gap-4">
               <div class="kp-field">
                 <label class="kp-label" for="qty">Quantité</label>
@@ -252,6 +459,7 @@ export function tierRows(product: StorefrontProductDetailDto): TierRow[] {
               [block]="true"
               type="button"
               [loading]="adding()"
+              data-testid="add-to-cart"
               (click)="addToCart(product.id)"
             >
               @if (adding()) {
@@ -264,16 +472,20 @@ export function tierRows(product: StorefrontProductDetailDto): TierRow[] {
             <button kpButton="primary" size="lg" [block]="true" type="button" disabled>Épuisé</button>
           }
 
+          <div class="kp-sr" role="status" aria-live="polite" data-testid="variant-live">
+            {{ liveAnnouncement() }}
+          </div>
+
           @if (errorMsg()) {
             <kp-alert tone="error">{{ errorMsg() }}</kp-alert>
           }
 
-          @if (product.is_withdrawal_excluded) {
-            <kp-withdrawal-notice [reason]="product.withdrawal_exclusion_reason" />
+          @if (effectiveWithdrawalExcluded()) {
+            <kp-withdrawal-notice [reason]="effectiveWithdrawalReason()" />
           }
 
           <ul class="kp-stack kp-sm gap-2">
-            @if (!product.is_withdrawal_excluded) {
+            @if (!effectiveWithdrawalExcluded()) {
               <li class="kp-row gap-2.5"><kp-icon name="return" /><span>14 jours pour changer d’avis</span></li>
             }
             <li class="kp-row gap-2.5">
@@ -374,8 +586,13 @@ export class ProductPageComponent {
 
   private readonly cartState = inject(CartStateService);
   private readonly router = inject(Router);
+  private readonly route = inject(ActivatedRoute);
+  private readonly location = inject(Location);
+  private readonly platformId = inject(PLATFORM_ID);
+  private readonly isBrowser = isPlatformBrowser(this.platformId);
   private readonly seo = inject(SeoService);
-  private readonly store = inject(StoreContextService);
+  protected readonly store = inject(StoreContextService);
+  private readonly variantSelector = viewChild(VariantSelectorComponent);
 
   protected readonly resolveParams = computed(() => ({ path: this.path() }));
   protected readonly resolved = resolveStorefrontPathResource(this.resolveParams);
@@ -386,6 +603,17 @@ export class ProductPageComponent {
   protected readonly adding = signal(false);
   protected readonly errorMsg = signal<string | null>(null);
 
+  /** Current partial or complete axis selection (`axis_code -> option_code`). */
+  protected readonly selection = signal<Record<string, string>>({});
+  /** First missing axis highlighted after an incomplete add-to-cart attempt. */
+  protected readonly errorAxisCode = signal<string | null>(null);
+  /** Single polite live region announcement on variant/price/stock change. */
+  protected readonly liveAnnouncement = signal('');
+  private readonly routeQueryParams = toSignal(this.route.queryParamMap, {
+    initialValue: this.route.snapshot.queryParamMap,
+  });
+  private lastRouteSyncKey: string | null = null;
+
   protected readonly product = computed(() =>
     this.resolved.hasValue() ? (this.resolved.value()?.product ?? null) : null,
   );
@@ -394,19 +622,83 @@ export class ProductPageComponent {
     return error?.status === 404;
   });
 
-  protected readonly gallery = computed<ProductMediaDto[]>(() =>
-    [...(this.product()?.media ?? [])].sort((a, b) => {
-      const rank = (m: ProductMediaDto) => (m.role === 'main' ? 0 : 1);
-      return rank(a) - rank(b) || a.position - b.position;
-    }),
+  protected readonly configurable = computed<StorefrontConfigurableDataDto | null>(
+    () => this.product()?.configurable ?? null,
   );
+  protected readonly isConfigurable = computed(() => this.configurable() !== null);
+
+  protected readonly selectedVariant = computed<StorefrontProductVariantDto | null>(() => {
+    const cfg = this.configurable();
+    if (!cfg) {
+      return null;
+    }
+    return resolveSelectedVariant(cfg.axes, cfg.variants, this.selection());
+  });
+
+  protected readonly allAxesSelected = computed(() => {
+    const cfg = this.configurable();
+    if (!cfg || cfg.axes.length === 0) {
+      return false;
+    }
+    const sel = this.selection();
+    return cfg.axes.every((a) => Boolean(sel[a.code]));
+  });
+
+  protected readonly gallery = computed<ProductMediaDto[]>(() => {
+    const product = this.product();
+    if (!product) {
+      return [];
+    }
+    const cfg = this.configurable();
+    if (!cfg) {
+      return [...(product.media ?? [])].sort((a, b) => {
+        const rank = (m: ProductMediaDto) => (m.role === 'main' ? 0 : 1);
+        return rank(a) - rank(b) || a.position - b.position;
+      });
+    }
+    return resolvePreviewGallery(
+      product.media ?? [],
+      cfg.axes,
+      cfg.variants,
+      this.selection(),
+      this.selectedVariant(),
+      this.store.swatchConfig().gallery_switch_strategy,
+    );
+  });
+
   protected readonly activeMedia = computed(
     () => this.gallery()[this.activeIndex()] ?? this.gallery()[0] ?? null,
   );
 
+  /** Active data source for price, SKU, Omnibus, unit price, tier prices, GPSR & L221-28. */
+  private readonly activeSource = computed<StorefrontProductDetailDto | StorefrontProductVariantDto | null>(
+    () => this.selectedVariant() ?? this.product(),
+  );
+
+  protected readonly displaySku = computed(() => this.activeSource()?.sku ?? '');
+  protected readonly displayPrice = computed(() => this.activeSource()?.price_display ?? '');
+  protected readonly displayOmnibus = computed(() => this.activeSource()?.omnibus ?? null);
+  protected readonly displayUnitPrice = computed(
+    () => this.activeSource()?.unit_price?.unit_price_display ?? null,
+  );
+  protected readonly displayHasPriceRange = computed(() => {
+    const cfg = this.configurable();
+    return Boolean(cfg && !this.selectedVariant() && cfg.has_price_range);
+  });
+  protected readonly displayInStock = computed(() => this.activeSource()?.in_stock ?? false);
+  protected readonly displayProductType = computed(
+    () => this.activeSource()?.product_type ?? 'simple',
+  );
+  protected readonly effectiveWithdrawalExcluded = computed(
+    () => this.activeSource()?.is_withdrawal_excluded ?? false,
+  );
+  protected readonly effectiveWithdrawalReason = computed(
+    () => this.activeSource()?.withdrawal_exclusion_reason ?? null,
+  );
+
   protected readonly tiers = computed(() => {
-    const product = this.product();
-    return product ? tierRows(product) : [];
+    const src = this.activeSource();
+    return src ? tierRows(src) : [];
   });
   protected readonly activeTier = computed(() => {
     const qty = this.qty();
@@ -419,23 +711,52 @@ export class ProductPageComponent {
 
   /** « TTC · TVA 20 % incluse », or the Art. 293 B mention (no misleading VAT line). */
   protected readonly taxLine = computed(() => {
-    const product = this.product();
+    const src = this.activeSource();
     const mention = this.store.vatExemptionMention();
     if (mention) {
       return mention;
     }
-    if (!product) {
+    if (!src) {
       return 'TTC';
     }
-    const rate = formatPercentLabel(product.tax_rate_percent);
-    return product.tax_included ? `TTC · TVA ${rate} incluse` : `HT · TVA ${rate} en sus`;
+    const rate = formatPercentLabel(src.tax_rate_percent);
+    return src.tax_included ? `TTC · TVA ${rate} incluse` : `HT · TVA ${rate} en sus`;
   });
 
-  protected readonly manufacturer = computed(() => gpsrParty(this.product()?.gpsr_manufacturer));
-  protected readonly euResponsible = computed(() => gpsrParty(this.product()?.gpsr_eu_responsible));
+  protected readonly manufacturer = computed(() => gpsrParty(this.activeSource()?.gpsr_manufacturer));
+  protected readonly euResponsible = computed(() => gpsrParty(this.activeSource()?.gpsr_eu_responsible));
   protected readonly safetyWarnings = computed(() =>
-    localized(this.product()?.gpsr_safety_warnings_i18n),
+    localized(this.activeSource()?.gpsr_safety_warnings_i18n),
   );
+
+  protected readonly oosAlternatives = computed(() => {
+    const cfg = this.configurable();
+    if (!cfg) {
+      return null;
+    }
+    return computeOosAlternatives(cfg.axes, cfg.variants, this.selection(), this.selectedVariant());
+  });
+
+  protected readonly selectedVariantSummary = computed(() => {
+    const cfg = this.configurable();
+    const variant = this.selectedVariant();
+    if (!cfg || !variant) {
+      return '';
+    }
+    return variantDisplaySuffix(cfg.axes, variant.option_values);
+  });
+
+  protected readonly incompleteButtonLabel = computed(() => {
+    const cfg = this.configurable();
+    if (!cfg) {
+      return 'Choisissez vos options';
+    }
+    const missing = cfg.axes.filter((a) => !this.selection()[a.code]);
+    if (missing.length === 1) {
+      return `Choisissez : ${missing[0]!.label}`;
+    }
+    return 'Choisissez vos options';
+  });
 
   /** Accueil / primary category trail (root first) / product (maquette « Produit »). */
   protected readonly crumbs = computed<Crumb[]>(() => {
@@ -449,20 +770,58 @@ export class ProductPageComponent {
 
   constructor() {
     bindStorefrontRouteStatus(this.resolved, 'product');
+
+    // Initialize selection from query params (SSR + hydration + router navigation to same product with new query params).
+    effect(() => {
+      const product = this.product();
+      const qp = this.routeQueryParams();
+      if (!product) {
+        return;
+      }
+      const qpSig = qp.keys
+        .slice()
+        .sort()
+        .map((k) => `${k}=${qp.get(k) ?? ''}`)
+        .join('&');
+      const syncKey = `${product.id}|${qpSig}`;
+      if (this.lastRouteSyncKey === syncKey) {
+        return;
+      }
+      this.lastRouteSyncKey = syncKey;
+      this.activeIndex.set(0);
+      this.errorAxisCode.set(null);
+      this.liveAnnouncement.set('');
+
+      const cfg = product.configurable;
+      if (cfg) {
+        const initial = parseSelectionFromQueryParams(cfg.axes, cfg.variants, (k) => qp.get(k));
+        this.selection.set(initial);
+      } else {
+        this.selection.set({});
+      }
+    });
+
     effect(() => {
       const product = this.product();
       if (!product) {
         return;
       }
+      // Canonical ALWAYS points to the parent product path with NO query parameters (spec §6.5).
       const canonical = `/p/${product.path}`;
       this.seo.setPage({
         title: product.meta_title || product.name,
         description: product.meta_description ?? product.short_description,
         canonicalPath: canonical,
       });
-      this.seo.setJsonLd('product', this.productJsonLd(product, canonical));
+      this.seo.setJsonLd(
+        'product',
+        product.configurable
+          ? this.productGroupJsonLd(product, product.configurable, canonical)
+          : this.productJsonLd(product, canonical),
+      );
       this.seo.setJsonLd('breadcrumb', breadcrumbJsonLd(this.crumbs(), this.store.baseUrl()));
     });
+
     inject(DestroyRef).onDestroy(() => {
       this.seo.setJsonLd('product', null);
       this.seo.setJsonLd('breadcrumb', null);
@@ -471,6 +830,51 @@ export class ProductPageComponent {
 
   protected altFor(media: ProductMediaDto, fallback: string): string {
     return localized(media.alt_i18n) ?? fallback;
+  }
+
+  protected formatList(options: readonly { label: string }[]): string {
+    return formatFrenchList(options.map((o) => o.label));
+  }
+
+  protected onOptionSelect(event: {
+    axisCode: string;
+    optionCode: string | null;
+    allowDeselect: boolean;
+  }): void {
+    const cfg = this.configurable();
+    if (!cfg) {
+      return;
+    }
+    const next = applyOptionToggle(
+      cfg.axes,
+      cfg.variants,
+      this.selection(),
+      event.axisCode,
+      event.optionCode,
+      event.allowDeselect,
+    );
+    this.commitSelection(cfg, next, event.axisCode);
+  }
+
+  protected applyAlternative(targetSelection: Record<string, string>): void {
+    const cfg = this.configurable();
+    if (!cfg) {
+      return;
+    }
+    this.commitSelection(cfg, targetSelection, null);
+  }
+
+  protected onIncompleteSubmit(): void {
+    const cfg = this.configurable();
+    if (!cfg) {
+      return;
+    }
+    const missing = cfg.axes.find((a) => !this.selection()[a.code]);
+    if (!missing) {
+      return;
+    }
+    this.errorAxisCode.set(missing.code);
+    setTimeout(() => this.variantSelector()?.focusAxis(missing.code));
   }
 
   protected async addToCart(productId: string): Promise<void> {
@@ -487,6 +891,106 @@ export class ProductPageComponent {
     } finally {
       this.adding.set(false);
     }
+  }
+
+  private commitSelection(
+    cfg: StorefrontConfigurableDataDto,
+    next: Record<string, string>,
+    changedAxisCode: string | null,
+  ): void {
+    this.selection.set(next);
+    this.activeIndex.set(0);
+    this.errorMsg.set(null);
+    if (this.errorAxisCode() && next[this.errorAxisCode()!]) {
+      this.errorAxisCode.set(null);
+    }
+
+    const product = this.product();
+    if (this.isBrowser && product) {
+      const qs = buildSelectionQueryString(cfg.axes, next);
+      const basePath = `/p/${product.path}`;
+      this.location.replaceState(qs ? `${basePath}?${qs}` : basePath);
+    }
+
+    const variant = resolveSelectedVariant(cfg.axes, cfg.variants, next);
+    if (variant) {
+      const summary = variantDisplaySuffix(cfg.axes, variant.option_values);
+      this.liveAnnouncement.set(
+        variant.in_stock
+          ? `${summary} — ${variant.price_display}, en stock`
+          : `${summary} — Rupture`,
+      );
+    } else if (changedAxisCode) {
+      const axis = cfg.axes.find((a) => a.code === changedAxisCode);
+      const optCode = next[changedAxisCode];
+      const optLabel = axis?.options.find((o) => o.code === optCode)?.label;
+      if (axis && optLabel) {
+        this.liveAnnouncement.set(`${axis.label} : ${optLabel}`);
+      } else {
+        this.liveAnnouncement.set('');
+      }
+    }
+  }
+
+  /**
+   * Schema.org `ProductGroup` + `hasVariant[]` of `Product` + `Offer` (spec §6.5).
+   * Uses store's public `base_url` (never the SSR request host) and machine `price.amount`.
+   */
+  private productGroupJsonLd(
+    product: StorefrontProductDetailDto,
+    cfg: StorefrontConfigurableDataDto,
+    canonical: string,
+  ): object {
+    const origin = this.store.baseUrl();
+    const canonicalUrl = `${origin}${canonical}`;
+    const parentImages = (product.media ?? []).map((m) =>
+      m.url.startsWith('http') ? m.url : `${origin}${m.url}`,
+    );
+    const description = product.short_description || product.description;
+
+    const variesBy = cfg.axes
+      .map((a) => variesBySchemaUri(a.code))
+      .filter((uri): uri is string => uri !== null);
+
+    return {
+      '@context': 'https://schema.org',
+      '@type': 'ProductGroup',
+      name: product.name,
+      productGroupID: product.sku,
+      url: canonicalUrl,
+      ...(description ? { description } : {}),
+      ...(variesBy.length > 0 ? { variesBy } : {}),
+      hasVariant: cfg.variants.map((v) => {
+        const qs = buildSelectionQueryString(cfg.axes, v.option_values);
+        const variantUrl = qs ? `${canonicalUrl}?${qs}` : canonicalUrl;
+        const variantImages = (v.media ?? []).length > 0
+          ? (v.media ?? []).map((m) => (m.url.startsWith('http') ? m.url : `${origin}${m.url}`))
+          : parentImages;
+        const suffix = variantDisplaySuffix(cfg.axes, v.option_values);
+        return {
+          '@type': 'Product',
+          name: suffix ? `${product.name} — ${suffix}` : product.name,
+          sku: v.sku,
+          ...(variantImages.length > 0 ? { image: variantImages } : {}),
+          offers: {
+            '@type': 'Offer',
+            url: variantUrl,
+            price: v.price.amount,
+            priceCurrency: v.price.currency,
+            priceSpecification: {
+              '@type': 'UnitPriceSpecification',
+              price: v.price.amount,
+              priceCurrency: v.price.currency,
+              valueAddedTaxIncluded: v.tax_included,
+            },
+            availability: v.in_stock
+              ? 'https://schema.org/InStock'
+              : 'https://schema.org/OutOfStock',
+            itemCondition: 'https://schema.org/NewCondition',
+          },
+        };
+      }),
+    };
   }
 
   /**

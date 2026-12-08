@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                INSERT INTO products (\n                    sku, product_type, parent_id, variant_combination_key,\n                    attribute_set_id, tax_class_id,\n                    status, visibility, weight_grams,\n                    unit_measure, unit_quantity,\n                    is_withdrawal_excluded,\n                    attributes\n                )\n                VALUES (\n                    $1, 'simple', $2, $3,\n                    $4, $5,\n                    'active', 'not_visible', 580,\n                    'piece', $6,\n                    FALSE,\n                    $7\n                )\n                RETURNING id\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Numeric",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "82c770b9e47a0e5bc55c073b3fcdfad34fff80e21c2547f89dd4946d0c673688"
+}

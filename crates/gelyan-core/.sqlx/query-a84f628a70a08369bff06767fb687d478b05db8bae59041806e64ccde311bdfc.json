@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO attribute_options (attribute_id, code, label_i18n, swatch_type, swatch_value, sort_order)\n            VALUES ($1, $2, $3, 'text', $4, $5)\n            ON CONFLICT (attribute_id, code) DO NOTHING\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Jsonb",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a84f628a70a08369bff06767fb687d478b05db8bae59041806e64ccde311bdfc"
+}

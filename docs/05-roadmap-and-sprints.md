@@ -173,7 +173,7 @@ Every sprint follows the **Clean Room Spec-First** process defined in [AGENTS.md
 
 *Every P1 block starts with its Clean Room specification in `docs/specs/` (from `sources.md` only) before creating its SQL migration:*
 
-- **P1.1 — Configurable Products, Swatches & Virtual Products** *(Clean Room spec [`docs/specs/configurable-products-and-swatches.md`](specs/configurable-products-and-swatches.md) authored — broken down into Sprints P1.1a / P1.1b / P1.1c below)*:
+- **P1.1 — Configurable Products, Swatches & Virtual Products** *(Delivered 2026-12-08: Clean Room spec [`docs/specs/configurable-products-and-swatches.md`](specs/configurable-products-and-swatches.md) + Sprints P1.1a, P1.1b, and P1.1c — walkthrough [`docs/manual-testing/sprint-p1-1.md`](manual-testing/sprint-p1-1.md))*:
   - **Entry Gate**: Clean Room spec [`docs/specs/configurable-products-and-swatches.md`](specs/configurable-products-and-swatches.md) approved; visual mockups validated from the updated Kopang & Admin tokens before building P1.1b/P1.1c UI screens.
   - **Sprint P1.1a — Backend Core, SQL Migration, Virtual Products, Search & API** *(branch `sprint/p1.1a-configurables-backend`)*:
     - **SQL Migration**: `product_variant_axes`, swatch display/listing columns on `attribute_definitions` (`display_mode`, `update_preview_image`, `use_product_image_for_swatch`, `show_in_product_list`), `attribute_options.swatch_image_variants`, `products.variant_combination_key` + unique `(parent_id, variant_combination_key)` index, PostgreSQL hierarchy/axis/configurable-guard triggers, and updated `admin_product_health` (`missing_active_variants`, GPSR parent inheritance, hidden-variant exemptions) + `admin_catalog_public_price` (`has_price_range`, in-stock min-price pool).

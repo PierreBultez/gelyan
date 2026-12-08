@@ -909,7 +909,7 @@ async fn demo_install_succeeds_on_empty_db_and_refuses_non_empty_db(migrator_poo
     let report = install_demo_data(&pool)
         .await
         .expect("demo install must succeed on an empty database");
-    assert_eq!(report.demo_stage, "sprint3_catalog_omnibus_search");
+    assert_eq!(report.demo_stage, "p1_1_configurables_virtual");
     assert_eq!(report.demo_product_sku, gelyan_core::DEMO_PRODUCT_SKU);
     assert_eq!(report.demo_product_path, gelyan_core::DEMO_PRODUCT_SLUG);
 
