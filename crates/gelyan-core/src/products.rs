@@ -94,6 +94,11 @@ pub struct ProductMediaView {
     pub role: String,
     pub position: i32,
     pub created_at: OffsetDateTime,
+    /// Primary blob dimensions (`None` for media uploaded before `m21`).
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    /// Responsive WebP/AVIF `srcset` candidates (empty for legacy media: use `url`).
+    pub variants: Vec<gelyan_ext::MediaImageVariant>,
 }
 
 /// Category assignment on a product (`product_categories`).
@@ -1069,7 +1074,8 @@ pub async fn list_product_media_rows(
 ) -> Result<Vec<ProductMediaView>, GelyanError> {
     let rows = sqlx::query!(
         r#"
-        SELECT id, product_id, storage_key, mime_type, alt_i18n, role, position, created_at
+        SELECT id, product_id, storage_key, mime_type, alt_i18n, role, position, created_at,
+               width, height, variants
         FROM product_media
         WHERE product_id = $1
         ORDER BY position ASC, created_at ASC
@@ -1084,6 +1090,14 @@ pub async fn list_product_media_rows(
         .into_iter()
         .map(|r| ProductMediaView {
             url: format!("/media/{}", r.storage_key),
+            variants: crate::media::media_image_variants(
+                &r.storage_key,
+                r.width,
+                r.height,
+                &r.variants,
+            ),
+            width: r.width,
+            height: r.height,
             id: r.id,
             product_id: r.product_id,
             storage_key: r.storage_key,
@@ -1948,13 +1962,17 @@ pub async fn delete_draft_product(
     .map_err(db_err)?;
     delete_entity_routes_tx(&mut tx, "product", product_id).await?;
 
-    let media_keys: Vec<String> = sqlx::query_scalar!(
-        "SELECT storage_key FROM product_media WHERE product_id = $1",
+    // Primary blobs and every responsive variant (`m21`), removed once the rows are gone.
+    let media_keys: Vec<String> = sqlx::query!(
+        "SELECT storage_key, variants FROM product_media WHERE product_id = $1",
         product_id,
     )
     .fetch_all(&mut *tx)
     .await
-    .map_err(db_err)?;
+    .map_err(db_err)?
+    .into_iter()
+    .flat_map(|r| crate::media::media_storage_keys(&r.storage_key, &r.variants))
+    .collect();
 
     sqlx::query!("DELETE FROM products WHERE id = $1", product_id)
         .execute(&mut *tx)

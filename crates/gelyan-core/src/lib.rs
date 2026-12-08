@@ -87,10 +87,14 @@ pub use demo::{
     DEMO_SHOE_SLUG, DEMO_SOAP_SKU, DEMO_SOAP_SLUG, DemoInstallReport, install_demo_data,
 };
 pub use media::{
-    ALLOWED_MEDIA_ROLES, DEFAULT_MAX_OUTPUT_EDGE, DEFAULT_WEBP_QUALITY, EncodedMediaImage,
-    LocalMediaStorage, MAX_INPUT_IMAGE_DIMENSION, MAX_MEDIA_UPLOAD_BYTES, delete_product_media,
-    process_uploaded_image, process_uploaded_image_off_runtime, reorder_product_media,
-    update_product_media, upload_product_media, validate_storage_key,
+    ALLOWED_MEDIA_ROLES, DEFAULT_AVIF_QUALITY, DEFAULT_AVIF_SPEED, DEFAULT_MAX_OUTPUT_EDGE,
+    DEFAULT_WEBP_QUALITY, EncodedMediaImage, EncodedMediaSet, EncodedMediaVariant,
+    LocalMediaStorage, MAX_INPUT_IMAGE_DIMENSION, MAX_MEDIA_UPLOAD_BYTES, MediaEncodingOptions,
+    RESPONSIVE_MEDIA_WIDTHS, StoredMediaVariant, delete_product_media, media_image_variants,
+    media_storage_keys, process_uploaded_image, process_uploaded_image_off_runtime,
+    process_uploaded_image_set, process_uploaded_image_set_off_runtime, reorder_product_media,
+    responsive_widths, update_product_media, upload_product_media, validate_storage_key,
+    variant_storage_key,
 };
 pub use orders::{
     AdminOrderDetail, AdminOrderExport, AdminOrderItemView, AdminOrderListFilter,

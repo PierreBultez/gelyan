@@ -8,6 +8,7 @@ import { SeoService } from '../core/seo.service';
 import { AlertComponent } from '../ui/alert.component';
 import { SaleBadgeComponent, StockBadgeComponent, WithdrawalNoticeComponent } from '../ui/badges.component';
 import { IconComponent } from '../ui/icon.component';
+import { MediaImageComponent } from '../ui/media-image.component';
 import { QuantityComponent } from '../ui/quantity.component';
 import { MAX_QTY_PER_ORDER } from './product-page.component';
 
@@ -34,6 +35,7 @@ export function customOptionsLabel(options: unknown): string | null {
 @Component({
   selector: 'gelyan-cart-page',
   imports: [
+    MediaImageComponent,
     RouterLink,
     AlertComponent,
     IconComponent,
@@ -74,8 +76,8 @@ export function customOptionsLabel(options: unknown): string | null {
               @for (item of cart.items; track item.id) {
                 <li class="kp-line" data-testid="cart-line">
                   <div class="kp-img kp-r-45 kp-line__img">
-                    @if (item.image_url) {
-                      <img [src]="item.image_url" alt="" width="240" height="300" loading="lazy" />
+                    @if (item.image_url; as imageUrl) {
+                      <kp-media-image [src]="imageUrl" sizes="160px" />
                     }
                   </div>
                   <div class="kp-stack gap-1.5">

@@ -6,10 +6,16 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { ProductMediaDtoAltI18n } from './productMediaDtoAltI18n';
+import type { ProductMediaVariantDto } from './productMediaVariantDto';
 
 export interface ProductMediaDto {
   alt_i18n: ProductMediaDtoAltI18n;
   created_at: string;
+  /**
+     * Primary image pixel height (absent for media uploaded before responsive variants).
+     * @nullable
+     */
+  height?: number | null;
   id: string;
   mime_type: string;
   position: number;
@@ -17,4 +23,11 @@ export interface ProductMediaDto {
   role: string;
   storage_key: string;
   url: string;
+  /** Responsive WebP + AVIF candidates (empty for legacy media: fall back to `url`). */
+  variants?: ProductMediaVariantDto[];
+  /**
+     * Primary image pixel width (absent for media uploaded before responsive variants).
+     * @nullable
+     */
+  width?: number | null;
 }

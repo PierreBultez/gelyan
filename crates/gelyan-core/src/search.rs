@@ -130,7 +130,10 @@ pub async fn build_search_document_for_store(
             inv.reserved_qty AS "reserved_qty?",
             inv.manage_stock AS "manage_stock?",
             inv.allow_backorder AS "allow_backorder?",
-            media.storage_key AS "image_key?"
+            media.storage_key AS "image_key?",
+            media.width AS "image_width?",
+            media.height AS "image_height?",
+            media.variants AS "image_variants?"
         FROM products p
         JOIN product_channels pc
           ON pc.product_id = p.id
@@ -171,7 +174,7 @@ pub async fn build_search_document_for_store(
           ON inv.product_id = p.id
          AND inv.source_code = 'default'
         LEFT JOIN LATERAL (
-            SELECT storage_key
+            SELECT storage_key, width, height, variants
             FROM product_media
             WHERE product_id = p.id
             ORDER BY CASE WHEN role = 'main' THEN 0 ELSE 1 END ASC, position ASC, created_at ASC
@@ -267,6 +270,16 @@ pub async fn build_search_document_for_store(
         in_stock,
         category_ids,
         category_names,
+        image_variants: row.image_key.as_deref().map_or_else(Vec::new, |k| {
+            crate::media::media_image_variants(
+                k,
+                row.image_width,
+                row.image_height,
+                row.image_variants
+                    .as_ref()
+                    .unwrap_or(&serde_json::Value::Null),
+            )
+        }),
         image_url: row.image_key.map(|k| format!("/media/{k}")),
         attributes: flattened_attrs,
     }))

@@ -63,6 +63,8 @@ pub struct StorefrontProductSummary {
     pub tax_included: bool,
     pub in_stock: bool,
     pub image_url: Option<String>,
+    /// Responsive WebP/AVIF candidates of `image_url` (`m21`; empty for legacy media).
+    pub image_variants: Vec<gelyan_ext::MediaImageVariant>,
     pub omnibus: Option<OmnibusReferenceView>,
 }
 
@@ -400,7 +402,10 @@ pub async fn get_storefront_bootstrap(
             inv.reserved_qty AS "reserved_qty?",
             inv.manage_stock AS "manage_stock?",
             inv.allow_backorder AS "allow_backorder?",
-            media.storage_key AS "image_key?"
+            media.storage_key AS "image_key?",
+            media.width AS "image_width?",
+            media.height AS "image_height?",
+            media.variants AS "image_variants?"
         FROM products p
         JOIN product_channels pc
           ON pc.product_id = p.id
@@ -441,7 +446,7 @@ pub async fn get_storefront_bootstrap(
           ON inv.product_id = p.id
          AND inv.source_code = 'default'
         LEFT JOIN LATERAL (
-            SELECT storage_key
+            SELECT storage_key, width, height, variants
             FROM product_media
             WHERE product_id = p.id
             ORDER BY CASE WHEN role = 'main' THEN 0 ELSE 1 END ASC, position ASC, created_at ASC
@@ -507,6 +512,16 @@ pub async fn get_storefront_bootstrap(
             price_display,
             tax_included,
             in_stock,
+            image_variants: row.image_key.as_deref().map_or_else(Vec::new, |k| {
+                crate::media::media_image_variants(
+                    k,
+                    row.image_width,
+                    row.image_height,
+                    row.image_variants
+                        .as_ref()
+                        .unwrap_or(&serde_json::Value::Null),
+                )
+            }),
             image_url: row.image_key.map(|k| format!("/media/{k}")),
             omnibus,
         });
@@ -903,6 +918,9 @@ async fn resolve_storefront_category(
             inv.manage_stock AS "manage_stock?",
             inv.allow_backorder AS "allow_backorder?",
             media.storage_key AS "image_key?",
+            media.width AS "image_width?",
+            media.height AS "image_height?",
+            media.variants AS "image_variants?",
             COUNT(*) OVER () AS "total_products!"
         FROM products p
         -- One row per product (no DISTINCT ON, which forced an ORDER BY p.id): its display rank is
@@ -953,7 +971,7 @@ async fn resolve_storefront_category(
           ON inv.product_id = p.id
          AND inv.source_code = 'default'
         LEFT JOIN LATERAL (
-            SELECT storage_key
+            SELECT storage_key, width, height, variants
             FROM product_media
             WHERE product_id = p.id
             ORDER BY CASE WHEN role = 'main' THEN 0 ELSE 1 END ASC, position ASC, created_at ASC
@@ -1029,6 +1047,16 @@ async fn resolve_storefront_category(
             price_display,
             tax_included,
             in_stock,
+            image_variants: row.image_key.as_deref().map_or_else(Vec::new, |k| {
+                crate::media::media_image_variants(
+                    k,
+                    row.image_width,
+                    row.image_height,
+                    row.image_variants
+                        .as_ref()
+                        .unwrap_or(&serde_json::Value::Null),
+                )
+            }),
             image_url: row.image_key.map(|k| format!("/media/{k}")),
             omnibus,
         });

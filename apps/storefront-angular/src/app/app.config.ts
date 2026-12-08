@@ -9,10 +9,12 @@ import { provideRouter, withComponentInputBinding, withInMemoryScrolling } from 
 
 import { routes } from './app.routes';
 import { apiOriginInterceptor, cartTokenInterceptor, forwardedForInterceptor } from './core/api-origin';
+import { provideGelyanImageLoader } from './core/media-image';
 
 export const appConfig: ApplicationConfig = {
   providers: [
     provideBrowserGlobalErrorListeners(),
+    provideGelyanImageLoader(),
     provideRouter(
       routes,
       withComponentInputBinding(),

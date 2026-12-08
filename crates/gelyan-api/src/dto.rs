@@ -58,6 +58,9 @@ pub struct StorefrontProductSummaryDto {
     pub in_stock: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_url: Option<String>,
+    /// Responsive WebP + AVIF candidates of `image_url` (`m21`; empty for legacy media).
+    #[serde(default)]
+    pub image_variants: Vec<crate::catalog_dto::ProductMediaVariantDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub omnibus: Option<OmnibusReferenceDto>,
 }
@@ -76,6 +79,7 @@ impl From<StorefrontProductSummary> for StorefrontProductSummaryDto {
             tax_included: v.tax_included,
             in_stock: v.in_stock,
             image_url: v.image_url,
+            image_variants: v.image_variants.into_iter().map(Into::into).collect(),
             omnibus: v.omnibus.map(Into::into),
         }
     }

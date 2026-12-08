@@ -81,6 +81,34 @@ impl From<UnitPriceDisplay> for UnitPriceDisplayDto {
     }
 }
 
+/// One responsive encoding of a product image (`m21`): build `<source srcset>` / `srcset`
+/// candidates per `format` from `url` + `width`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ProductMediaVariantDto {
+    /// `webp` or `avif`.
+    #[schema(example = "avif")]
+    pub format: String,
+    #[schema(example = 800)]
+    pub width: i32,
+    #[schema(example = 1000)]
+    pub height: i32,
+    #[schema(
+        example = "/media/products/0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8b99/0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8c00-800w.avif"
+    )]
+    pub url: String,
+}
+
+impl From<gelyan_ext::MediaImageVariant> for ProductMediaVariantDto {
+    fn from(v: gelyan_ext::MediaImageVariant) -> Self {
+        Self {
+            format: v.format,
+            width: v.width,
+            height: v.height,
+            url: v.url,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ProductMediaDto {
     pub id: Uuid,
@@ -93,6 +121,15 @@ pub struct ProductMediaDto {
     pub role: String,
     pub position: i32,
     pub created_at: String,
+    /// Primary image pixel width (absent for media uploaded before responsive variants).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<i32>,
+    /// Primary image pixel height (absent for media uploaded before responsive variants).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<i32>,
+    /// Responsive WebP + AVIF candidates (empty for legacy media: fall back to `url`).
+    #[serde(default)]
+    pub variants: Vec<ProductMediaVariantDto>,
 }
 
 impl From<ProductMediaView> for ProductMediaDto {
@@ -107,6 +144,9 @@ impl From<ProductMediaView> for ProductMediaDto {
             role: v.role,
             position: v.position,
             created_at: format_rfc3339(v.created_at),
+            width: v.width,
+            height: v.height,
+            variants: v.variants.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -190,6 +230,9 @@ pub struct StorefrontSearchHitDto {
     pub category_names: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_url: Option<String>,
+    /// Responsive WebP + AVIF candidates of `image_url` (empty for legacy media / documents).
+    #[serde(default)]
+    pub image_variants: Vec<ProductMediaVariantDto>,
     #[schema(value_type = Object)]
     pub attributes: serde_json::Value,
 }
@@ -214,6 +257,7 @@ impl From<SearchDocument> for StorefrontSearchHitDto {
             category_ids: v.category_ids,
             category_names: v.category_names,
             image_url: v.image_url,
+            image_variants: v.image_variants.into_iter().map(Into::into).collect(),
             attributes: v.attributes,
         }
     }

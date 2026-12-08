@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, product_id, storage_key, mime_type, alt_i18n, role, position, created_at\n        FROM product_media\n        WHERE product_id = $1\n        ORDER BY position ASC, created_at ASC\n        ",
+  "query": "\n        UPDATE product_media\n        SET role = $3, alt_i18n = $4\n        WHERE id = $1 AND product_id = $2\n        RETURNING id, product_id, storage_key, mime_type, alt_i18n, role, position, created_at,\n                  width, height, variants\n        ",
   "describe": {
     "columns": [
       {
@@ -90,11 +90,47 @@
             "name": "created_at"
           }
         }
+      },
+      {
+        "ordinal": 8,
+        "name": "width",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "product_media",
+            "name": "width"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "height",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "product_media",
+            "name": "height"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "variants",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "product_media",
+            "name": "variants"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb"
       ]
     },
     "nullable": [
@@ -105,8 +141,11 @@
       false,
       false,
       false,
+      false,
+      true,
+      true,
       false
     ]
   },
-  "hash": "d24450174915ec6b6cc2db36873773d5353153710c78ac8e4d7280598ebb06c7"
+  "hash": "21029cf96f05e088478c19616f24cbf3c595e08d98010fcc9f7980d74426d129"
 }

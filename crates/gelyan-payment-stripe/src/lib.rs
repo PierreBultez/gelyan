@@ -963,7 +963,7 @@ impl PaymentProvider for StripePaymentProvider {
             ),
             (
                 "line_items[0][price_data][product_data][name]",
-                format!("Order {}", ctx.order_number),
+                format_order_line_label(&ctx.store_locale, &ctx.order_number),
             ),
             ("metadata[order_id]", ctx.order_id.to_string()),
             ("metadata[order_number]", ctx.order_number.clone()),
@@ -1823,9 +1823,60 @@ fn parse_payload_opt_uuid(payload: &serde_json::Value, key: &str) -> Option<Uuid
         .and_then(|s| Uuid::parse_str(s.trim()).ok())
 }
 
+/// Customer-facing Stripe Checkout line label for an order, localized from the store BCP 47
+/// locale (`m8`): the hosted Stripe page shows this string verbatim, so a `fr-FR` store must
+/// display « Commande ORD-… » rather than an English label. Matching is on the primary language
+/// subtag, case-insensitive; unknown or empty locales fall back to English.
+#[must_use]
+pub fn format_order_line_label(store_locale: &str, order_number: &str) -> String {
+    let language = store_locale
+        .trim()
+        .split(['-', '_'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let noun = match language.as_str() {
+        "fr" => "Commande",
+        "de" => "Bestellung",
+        "es" => "Pedido",
+        "it" => "Ordine",
+        "nl" => "Bestelling",
+        _ => "Order",
+    };
+    format!("{noun} {order_number}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn order_line_label_is_localized_from_store_locale() {
+        assert_eq!(
+            format_order_line_label("fr-FR", "ORD-2026-000042"),
+            "Commande ORD-2026-000042"
+        );
+        assert_eq!(format_order_line_label("FR", "ORD-1"), "Commande ORD-1");
+        assert_eq!(format_order_line_label("fr_BE", "ORD-1"), "Commande ORD-1");
+        assert_eq!(
+            format_order_line_label("de-DE", "ORD-1"),
+            "Bestellung ORD-1"
+        );
+        assert_eq!(format_order_line_label("es-ES", "ORD-1"), "Pedido ORD-1");
+        assert_eq!(format_order_line_label("it-IT", "ORD-1"), "Ordine ORD-1");
+        assert_eq!(
+            format_order_line_label("nl-BE", "ORD-1"),
+            "Bestelling ORD-1"
+        );
+        assert_eq!(
+            format_order_line_label("en-GB", "ORD-2026-000042"),
+            "Order ORD-2026-000042"
+        );
+        assert_eq!(format_order_line_label("", "ORD-1"), "Order ORD-1");
+        assert_eq!(format_order_line_label("pt-BR", "ORD-1"), "Order ORD-1");
+        // A locale merely *starting* with "fr" letters but with another language subtag is English.
+        assert_eq!(format_order_line_label("fry-NL", "ORD-1"), "Order ORD-1");
+    }
 
     #[test]
     fn demo_mode_rejects_live_stripe_keys() {

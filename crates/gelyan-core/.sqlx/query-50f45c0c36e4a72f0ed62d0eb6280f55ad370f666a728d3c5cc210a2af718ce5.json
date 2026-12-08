@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO product_media (id, product_id, storage_key, mime_type, alt_i18n, role, position)\n        VALUES ($1, $2, $3, $4, $5, $6, $7)\n        RETURNING id, product_id, storage_key, mime_type, alt_i18n, role, position, created_at\n        ",
+  "query": "\n        INSERT INTO product_media\n            (id, product_id, storage_key, mime_type, alt_i18n, role, position, width, height, variants)\n        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)\n        RETURNING id, product_id, storage_key, mime_type, alt_i18n, role, position, created_at,\n                  width, height, variants\n        ",
   "describe": {
     "columns": [
       {
@@ -90,6 +90,39 @@
             "name": "created_at"
           }
         }
+      },
+      {
+        "ordinal": 8,
+        "name": "width",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "product_media",
+            "name": "width"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "height",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "product_media",
+            "name": "height"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "variants",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "product_media",
+            "name": "variants"
+          }
+        }
       }
     ],
     "parameters": {
@@ -100,7 +133,10 @@
         "Text",
         "Jsonb",
         "Text",
-        "Int4"
+        "Int4",
+        "Int4",
+        "Int4",
+        "Jsonb"
       ]
     },
     "nullable": [
@@ -111,8 +147,11 @@
       false,
       false,
       false,
+      false,
+      true,
+      true,
       false
     ]
   },
-  "hash": "22a1994c853dafd8d4afedf9ba8319fd37f6a4881d34afe1256c804979236812"
+  "hash": "50f45c0c36e4a72f0ed62d0eb6280f55ad370f666a728d3c5cc210a2af718ce5"
 }

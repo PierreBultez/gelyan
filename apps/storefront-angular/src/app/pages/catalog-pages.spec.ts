@@ -6,6 +6,7 @@ import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, UrlSegment, convertToParamMap, provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 
+import { provideGelyanImageLoader } from '../core/media-image';
 import { bootstrapFixture, flushBootstrap, productFixture, settle } from '../testing/fixtures';
 import { CategoryPageComponent } from './category-page.component';
 import { HomeComponent } from './home.component';
@@ -15,7 +16,13 @@ const N = ' ';
 
 function setup(extraProviders: unknown[] = []) {
   TestBed.configureTestingModule({
-    providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting(), ...(extraProviders as [])],
+    providers: [
+      provideRouter([]),
+      provideHttpClient(),
+      provideHttpClientTesting(),
+      provideGelyanImageLoader(),
+      ...(extraProviders as []),
+    ],
   });
   return TestBed.inject(HttpTestingController);
 }
@@ -136,6 +143,51 @@ describe('ProductPageComponent', () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]!.getAttribute('aria-current')).toBe('true');
     expect(el.querySelector('[data-testid=qty-unit-price]')?.textContent).toContain(`Dès 3 unités : 84,90${N}€`);
+  });
+
+  it('m24: renders the LCP photo through NgOptimizedImage with priority + WebP srcset (no AVIF source)', async () => {
+    const warn = vi.spyOn(console, 'warn');
+    const error = vi.spyOn(console, 'error');
+    const { el } = await renderProduct({
+      media: [
+        mediaFixture('m-main', 'main', 0),
+        mediaFixture('m-back', 'gallery', 1),
+      ],
+    });
+    const hero = el.querySelector<HTMLImageElement>('.kp-stack > .kp-img img')!;
+    expect(hero.getAttribute('ng-img')).toBe('true');
+    expect(hero.getAttribute('src')).toBe('/media/products/p/m-main.webp');
+    expect(hero.getAttribute('fetchpriority')).toBe('high');
+    expect(hero.getAttribute('loading')).toBe('eager');
+    expect(hero.getAttribute('alt')).toBe('Hoodie de face');
+    expect(hero.getAttribute('srcset')).toBe(
+      '/media/products/p/m-main-400w.webp 400w, /media/products/p/m-main-800w.webp 800w, /media/products/p/m-main.webp 1600w',
+    );
+    expect(hero.getAttribute('sizes')).toBe('(min-width: 64rem) 58vw, 100vw');
+    expect(hero.closest('picture')?.querySelector('source')).toBeNull();
+
+    // Gallery thumbnails: lazy, AVIF <source> first, WebP fallback.
+    const thumb = el.querySelector<HTMLImageElement>('.kp-gallery__thumb img')!;
+    expect(thumb.getAttribute('loading')).toBe('lazy');
+    expect(thumb.getAttribute('fetchpriority')).not.toBe('high');
+    const source = thumb.closest('picture')?.querySelector('source');
+    expect(source?.getAttribute('type')).toBe('image/avif');
+    expect(source?.getAttribute('srcset')).toContain('/media/products/p/m-main-400w.avif 400w');
+
+    const ngWarnings = [...warn.mock.calls, ...error.mock.calls].flat().map(String).filter((m) => /NG0\d{4}/.test(m));
+    expect(ngWarnings).toEqual([]);
+    warn.mockRestore();
+    error.mockRestore();
+  });
+
+  it('m21: legacy media without variants still render from `url` alone', async () => {
+    const { el } = await renderProduct({
+      media: [{ ...mediaFixture('legacy', 'main', 0), variants: [], width: null, height: null }],
+    });
+    const hero = el.querySelector<HTMLImageElement>('.kp-stack > .kp-img img')!;
+    expect(hero.getAttribute('src')).toBe('/media/products/p/legacy.webp');
+    expect(hero.hasAttribute('srcset')).toBe(false);
+    expect(hero.getAttribute('fetchpriority')).toBe('high');
   });
 
   it('answers HTTP 404 during SSR for an unknown path', async () => {
@@ -306,3 +358,28 @@ describe('HomeComponent', () => {
     expect(el.textContent).toContain(`89,90${N}€`);
   });
 });
+
+function mediaFixture(id: string, role: string, position: number) {
+  const base = `/media/products/p/${id}`;
+  return {
+    id,
+    product_id: 'p-hoodie',
+    storage_key: `products/p/${id}.webp`,
+    url: `${base}.webp`,
+    mime_type: 'image/webp',
+    alt_i18n: { fr: 'Hoodie de face', 'fr-FR': 'Hoodie de face' },
+    role,
+    position,
+    created_at: '2026-12-01T10:00:00Z',
+    width: 1600,
+    height: 2000,
+    variants: [
+      { format: 'avif', width: 400, height: 500, url: `${base}-400w.avif` },
+      { format: 'avif', width: 800, height: 1000, url: `${base}-800w.avif` },
+      { format: 'avif', width: 1600, height: 2000, url: `${base}-1600w.avif` },
+      { format: 'webp', width: 400, height: 500, url: `${base}-400w.webp` },
+      { format: 'webp', width: 800, height: 1000, url: `${base}-800w.webp` },
+      { format: 'webp', width: 1600, height: 2000, url: `${base}.webp` },
+    ],
+  };
+}

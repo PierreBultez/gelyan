@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer, request as httpRequest } from 'node:http';
 import { existsSync, readFileSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
 import { resolve } from 'node:path';
 
 import { Browser } from 'happy-dom';
@@ -86,8 +87,56 @@ const RESOLVE_PAYLOAD = {
     manage_stock: true,
     allow_backorder: false,
     is_withdrawal_excluded: false,
+    // m21/m24: responsive WebP + AVIF variants of the LCP photo.
+    media: [
+      {
+        id: '0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8c01',
+        product_id: '0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8b99',
+        storage_key: 'products/p/hero.webp',
+        url: '/media/products/p/hero.webp',
+        mime_type: 'image/webp',
+        alt_i18n: { fr: 'Hoodie noir de face' },
+        role: 'main',
+        position: 0,
+        created_at: '2026-12-01T10:00:00Z',
+        width: 1600,
+        height: 2000,
+        variants: [
+          { format: 'avif', width: 400, height: 500, url: '/media/products/p/hero-400w.avif' },
+          { format: 'avif', width: 800, height: 1000, url: '/media/products/p/hero-800w.avif' },
+          { format: 'avif', width: 1600, height: 2000, url: '/media/products/p/hero-1600w.avif' },
+          { format: 'webp', width: 400, height: 500, url: '/media/products/p/hero-400w.webp' },
+          { format: 'webp', width: 800, height: 1000, url: '/media/products/p/hero-800w.webp' },
+          { format: 'webp', width: 1600, height: 2000, url: '/media/products/p/hero.webp' },
+        ],
+      },
+    ],
   },
 };
+
+const BOOTSTRAP_ETAG = '"5f0c8e1d9b7a4c3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d9e"';
+
+/** Large enough (and repetitive) that the gzip body is far smaller than the decoded JSON. */
+const GZIP_SEARCH_PAYLOAD = {
+  query: 'hoodie',
+  hits: Array.from({ length: 40 }, (_, i) => ({ id: `p-${i}`, name: 'Hoodie Essentiel Kopang — Noir' })),
+};
+
+/** Raw `node:http` GET through the SSR proxy: exposes the exact headers & bytes on the wire. */
+function rawGet(port, path, headers = {}) {
+  return new Promise((resolveRes, rejectReq) => {
+    const req = httpRequest({ host: '127.0.0.1', port, path, method: 'GET', headers, agent: false }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () =>
+        resolveRes({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }),
+      );
+      res.on('error', rejectReq);
+    });
+    req.on('error', rejectReq);
+    req.end();
+  });
+}
 
 function listenEphemeral(server) {
   return new Promise((resolvePromise, rejectPromise) => {
@@ -146,9 +195,17 @@ const apiServer = createServer((req, res) => {
 
   if (url.pathname === '/api/store/v1/bootstrap') {
     bootstrapCalls += 1;
+    // m23: conditional revalidation, mirrored from the Rust API contract.
+    const inm = req.headers['if-none-match'] ?? '';
+    if (inm.split(',').some((t) => t.trim().replace(/^W\//, '') === BOOTSTRAP_ETAG)) {
+      res.writeHead(304, { etag: BOOTSTRAP_ETAG, 'cache-control': 'public, max-age=60' });
+      res.end();
+      return;
+    }
     res.writeHead(200, {
       'content-type': 'application/json; charset=utf-8',
       'cache-control': 'public, max-age=60',
+      etag: BOOTSTRAP_ETAG,
     });
     res.end(JSON.stringify(BOOTSTRAP_PAYLOAD));
     return;
@@ -190,6 +247,20 @@ const apiServer = createServer((req, res) => {
       'cache-control': 'public, max-age=60',
     });
     res.end(JSON.stringify(RESOLVE_PAYLOAD));
+    return;
+  }
+
+  // m22: a compressing upstream (gzip body + compressed Content-Length), as behind a
+  // `CompressionLayer` or an nginx `gzip on;` in front of the API.
+  if (url.pathname === '/api/store/v1/search') {
+    const gz = gzipSync(Buffer.from(JSON.stringify(GZIP_SEARCH_PAYLOAD)));
+    res.writeHead(200, {
+      'content-type': 'application/json',
+      'content-encoding': 'gzip',
+      'content-length': String(gz.byteLength),
+      'cache-control': 'public, max-age=15',
+    });
+    res.end(gz);
     return;
   }
 
@@ -316,6 +387,37 @@ try {
   assert.equal(oversizedStatus, 413, `expected 413 Payload Too Large, got ${oversizedStatus}`);
   console.log('✓ SSR proxy enforces 1 MiB request body cap (HTTP 413)');
 
+  // 2d. m22: compressed upstream → proxy returns readable JSON, no lying encoding/length headers.
+  {
+    const r = await rawGet(ssrPort, '/api/store/v1/search?q=hoodie', { 'accept-encoding': 'gzip, br' });
+    assert.equal(r.status, 200);
+    assert.equal(r.headers['content-encoding'], undefined, 'proxy must not replay upstream content-encoding');
+    assert.equal(
+      r.headers['content-length'],
+      String(r.body.byteLength),
+      'content-length must describe the decoded body actually sent',
+    );
+    assert.deepEqual(JSON.parse(r.body.toString('utf8')), GZIP_SEARCH_PAYLOAD);
+    assert.equal(r.headers['cache-control'], 'public, max-age=15');
+  }
+  console.log('✓ SSR proxy decodes gzip upstream without replaying content-encoding / compressed content-length');
+
+  // 2e. m22/m23: If-None-Match forwarded, ETag passed through, 304 relayed with an empty body.
+  {
+    const first = await rawGet(ssrPort, '/api/store/v1/bootstrap');
+    assert.equal(first.status, 200);
+    assert.equal(first.headers['etag'], BOOTSTRAP_ETAG);
+    const revalidated = await rawGet(ssrPort, '/api/store/v1/bootstrap', {
+      'if-none-match': `"other", W/${BOOTSTRAP_ETAG}`,
+    });
+    assert.equal(revalidated.status, 304, `expected 304 through the proxy, got ${revalidated.status}`);
+    assert.equal(revalidated.body.byteLength, 0, '304 must have an empty body');
+    assert.equal(revalidated.headers['etag'], BOOTSTRAP_ETAG);
+    assert.equal(revalidated.headers['cache-control'], 'public, max-age=60');
+    assert.equal(revalidated.headers['set-cookie'], undefined);
+  }
+  console.log('✓ SSR proxy forwards If-None-Match and relays ETag + 304 Not Modified');
+
   // 3. Direct SSR fetch of product page — verify HTML content & HTTP_TRANSFER_CACHE_ORIGIN_MAP remapping.
   resolveCalls = 0;
   bootstrapCalls = 0;
@@ -344,6 +446,26 @@ try {
     !ngStateRaw.includes(`127.0.0.1:${apiPort}`),
     'TransferState MUST NOT leak internal SSR API origin (HTTP_TRANSFER_CACHE_ORIGIN_MAP must remap it)',
   );
+  // m24: NgOptimizedImage `priority` on the LCP photo → SSR preload of the exact WebP srcset.
+  const preloadTag = html.match(/<link[^>]*rel="preload"[^>]*as="image"[^>]*>|<link[^>]*as="image"[^>]*rel="preload"[^>]*>/i);
+  assert.ok(preloadTag, 'SSR HTML must preload the priority LCP image');
+  assert.match(preloadTag[0], /href="\/media\/products\/p\/hero\.webp"/);
+  assert.match(preloadTag[0], /fetchpriority="high"/i);
+  assert.match(
+    preloadTag[0],
+    /imagesrcset="\/media\/products\/p\/hero-400w\.webp 400w, \/media\/products\/p\/hero-800w\.webp 800w, \/media\/products\/p\/hero\.webp 1600w"/i,
+  );
+  const heroImg = html.match(/<img[^>]*src="\/media\/products\/p\/hero\.webp"[^>]*>/);
+  assert.ok(heroImg, 'SSR HTML must render the LCP <img>');
+  assert.match(heroImg[0], /fetchpriority="high"/);
+  assert.match(heroImg[0], /loading="eager"/);
+  assert.ok(
+    !/<source[^>]*hero[^>]*>/.test(html),
+    'the priority LCP photo has no AVIF <source> (its WebP preload must be the image displayed)',
+  );
+  assert.doesNotMatch(ssrLogs, /NG0\d{4}/, `SSR must log no NgOptimizedImage warnings:\n${ssrLogs}`);
+  console.log('✓ SSR preloads the priority LCP image (WebP imagesrcset) with zero NG0xxxx warnings');
+
   assert.equal(resolveCalls, 1, 'SSR render must call /resolve exactly once');
   assert.equal(bootstrapCalls, 1, 'SSR render must call /bootstrap exactly once');
   console.log('✓ SSR rendered product page & remapped TransferState keys via HTTP_TRANSFER_CACHE_ORIGIN_MAP');

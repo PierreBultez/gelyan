@@ -157,6 +157,7 @@ export * from './problemDetails';
 export * from './productCompletenessIssueDto';
 export * from './productMediaDto';
 export * from './productMediaDtoAltI18n';
+export * from './productMediaVariantDto';
 export * from './recordLateWireRefundRequestDto';
 export * from './reorderAdminProductMediaRequestDto';
 export * from './resolvedConfigEntryDto';

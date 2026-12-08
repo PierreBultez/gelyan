@@ -94,6 +94,7 @@ async fn meilisearch_ce_live_indexing_and_french_typo_tolerant_search() {
             category_ids: vec![],
             category_names: vec!["Chaussures".to_owned()],
             image_url: None,
+            image_variants: Vec::new(),
             attributes: json!({
                 "season": "ete",
                 "season_labels": "Été",
@@ -114,6 +115,7 @@ async fn meilisearch_ce_live_indexing_and_french_typo_tolerant_search() {
             category_ids: vec![],
             category_names: vec!["Éditions & Livres".to_owned()],
             image_url: None,
+            image_variants: Vec::new(),
             attributes: json!({
                 "season": "toute-saison",
                 "season_labels": "Toute saison"

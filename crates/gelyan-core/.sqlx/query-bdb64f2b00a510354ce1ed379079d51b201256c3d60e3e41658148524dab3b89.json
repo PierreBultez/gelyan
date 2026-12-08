@@ -1,0 +1,239 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            p.id,\n            p.sku,\n            pt.name,\n            pt.slug,\n            pt.short_description,\n            COALESCE(ra.path, pt.slug) AS \"path!\",\n            pp.price,\n            pp.tax_included,\n            promo.promotional_price AS \"promo_price?\",\n            promo.tax_included AS \"promo_tax_included?\",\n            inv.quantity AS \"quantity?\",\n            inv.reserved_qty AS \"reserved_qty?\",\n            inv.manage_stock AS \"manage_stock?\",\n            inv.allow_backorder AS \"allow_backorder?\",\n            media.storage_key AS \"image_key?\",\n            media.width AS \"image_width?\",\n            media.height AS \"image_height?\",\n            media.variants AS \"image_variants?\",\n            COUNT(*) OVER () AS \"total_products!\"\n        FROM products p\n        -- One row per product (no DISTINCT ON, which forced an ORDER BY p.id): its display rank is\n        -- the lowest merchandising `position` among its links to the category subtree.\n        JOIN LATERAL (\n            SELECT MIN(pc_link.position) AS link_position\n            FROM product_categories pc_link\n            JOIN categories desc_c ON desc_c.id = pc_link.category_id AND desc_c.is_active = TRUE\n            WHERE pc_link.product_id = p.id\n              AND desc_c.path <@ text2ltree($4)\n        ) rank ON rank.link_position IS NOT NULL\n        JOIN product_channels pc\n          ON pc.product_id = p.id\n         AND pc.channel_id = $1\n         AND pc.is_enabled = TRUE\n        JOIN product_translations pt\n          ON pt.product_id = p.id\n         AND pt.store_id = $2\n        JOIN LATERAL (\n            SELECT price, tax_included\n            FROM product_prices\n            WHERE product_id = p.id\n              AND channel_id = $1\n              AND customer_group_id IS NULL\n              AND currency_code = $3\n              AND min_qty = 1\n              AND valid_period @> now()\n            ORDER BY updated_at DESC\n            LIMIT 1\n        ) pp ON TRUE\n        LEFT JOIN LATERAL (\n            SELECT promotional_price, tax_included\n            FROM product_promotions\n            WHERE product_id = p.id\n              AND channel_id = $1\n              AND customer_group_id IS NULL\n              AND currency_code = $3\n              AND valid_period @> now()\n            ORDER BY promotional_price ASC\n            LIMIT 1\n        ) promo ON TRUE\n        LEFT JOIN route_aliases ra\n          ON ra.store_id = $2\n         AND ra.target_type = 'product'\n         AND ra.target_id = p.id\n         AND ra.http_status = 200\n        LEFT JOIN inventory_items inv\n          ON inv.product_id = p.id\n         AND inv.source_code = 'default'\n        LEFT JOIN LATERAL (\n            SELECT storage_key, width, height, variants\n            FROM product_media\n            WHERE product_id = p.id\n            ORDER BY CASE WHEN role = 'main' THEN 0 ELSE 1 END ASC, position ASC, created_at ASC\n            LIMIT 1\n        ) media ON TRUE\n        WHERE p.status = 'active'\n          AND p.visibility IN ('catalog_search', 'catalog')\n        ORDER BY rank.link_position ASC, pt.name ASC, p.id ASC\n        LIMIT $5 OFFSET $6\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "sku",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "sku"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "product_translations",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "slug",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "product_translations",
+            "name": "slug"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "short_description",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "product_translations",
+            "name": "short_description"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "path!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "price",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "product_prices",
+            "name": "price"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "tax_included",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "product_prices",
+            "name": "tax_included"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "promo_price?",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "product_promotions",
+            "name": "promotional_price"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "promo_tax_included?",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "product_promotions",
+            "name": "tax_included"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "quantity?",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "inventory_items",
+            "name": "quantity"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "reserved_qty?",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "inventory_items",
+            "name": "reserved_qty"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "manage_stock?",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "inventory_items",
+            "name": "manage_stock"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "allow_backorder?",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "inventory_items",
+            "name": "allow_backorder"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "image_key?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "product_media",
+            "name": "storage_key"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "image_width?",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "product_media",
+            "name": "width"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "image_height?",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "product_media",
+            "name": "height"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "image_variants?",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "product_media",
+            "name": "variants"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "total_products!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Bpchar",
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      null,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "bdb64f2b00a510354ce1ed379079d51b201256c3d60e3e41658148524dab3b89"
+}

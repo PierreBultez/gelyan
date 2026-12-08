@@ -62,3 +62,14 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"]
 utoipa = { version = "6.0", features = ["axum_extras", "uuid", "time", "decimal"] }
 uuid = { version = "1", features = ["v7", "v4", "serde"] }
 webp = "0.3"
+# AVIF lossy encoder (BSD-3-Clause, pure Rust rav1e): no `asm` (needs nasm) and no `threading`
+# (rayon would escape the `m20` image-decode semaphore bound).
+ravif = { version = "0.13", default-features = false }
+
+# The pure-Rust AV1 encoder is ~30x slower unoptimized: keep `cargo test` / `cargo run` uploads
+# (AVIF media variants, `m21`) fast without touching the rest of the debug build.
+[profile.dev.package.rav1e]
+opt-level = 3
+
+[profile.dev.package.ravif]
+opt-level = 3
