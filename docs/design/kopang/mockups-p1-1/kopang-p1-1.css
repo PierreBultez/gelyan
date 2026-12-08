@@ -1,0 +1,99 @@
+/*
+ * Kopang « Granite » — P1.1 additions (configurable products, swatches, virtual products).
+ * Mockup stylesheet layered on kopang-granite.css. Spec: docs/specs/configurable-products-and-swatches.md §6.4, §7.2, §9.1.
+ * Only Granite tokens. Swatch colours / textures below are PRODUCT DATA (attribute options), never UI tokens.
+ */
+.kp {
+  --swatch-size: 2.75rem;        /* 44 px product-page swatch (touch target) */
+  --swatch-size-card: 1.5rem;    /* 24 px card swatch, inside a 44 px hit area */
+  --swatch-tooltip-size: 5rem;   /* 80 px enlarged preview */
+  --swatch-gap: 0.5rem;          /* 8 px */
+}
+
+/* ---------------------------------------------------------------- Mockup annotations (not product UI) */
+.kp-mockbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.kp-mocknote { margin-top: 32px; padding: 16px; border: 2px dashed var(--color-border); background: var(--color-surface-raised); font-size: 13px; line-height: 19px; color: var(--color-text-muted); }
+.kp-mocknote h2 { font-size: 12px; line-height: 16px; font-weight: 600; letter-spacing: .16em; text-transform: uppercase; color: var(--color-text); margin-bottom: 8px; }
+.kp-mocknote li { list-style: square; margin-left: 18px; }
+.kp-live-demo { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; line-height: 19px; color: var(--color-text-muted); }
+
+/* ---------------------------------------------------------------- Product page price block */
+.kp-pdp-price { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; padding: 12px 0; border-top: 2px solid var(--color-border-strong); border-bottom: 2px solid var(--color-border-strong); }
+.kp-pdp-price__main { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.kp-pdp-price__value { font-size: 32px; line-height: 38px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.kp-pdp-price__value.is-sale { color: var(--color-sale); }
+.kp-pdp-price__from { font-size: 16px; line-height: 24px; font-weight: 400; color: var(--color-text); margin-right: 2px; }
+.kp-pdp-price__ref { flex-basis: 100%; font-size: 13px; line-height: 18px; color: var(--color-text-muted); }
+
+/* ---------------------------------------------------------------- Variant selector (kp-variant-selector) */
+.kp-vs { border: 0; padding: 0; margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.kp-vs__legend { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; width: 100%; float: left; padding: 0; margin-bottom: 10px; font-size: 14px; line-height: 20px; font-weight: 600; }
+.kp-vs__legend .v { font-weight: 400; }
+.kp-vs__opts { clear: both; display: flex; flex-wrap: wrap; gap: var(--swatch-gap); }
+.kp-vs.is-error { box-shadow: inset 6px 0 0 0 var(--color-error); padding-left: 18px; }
+.kp-vs.is-error .kp-sw--text { border-color: var(--color-error); }
+
+/* Swatch button: 44 × 44, 2 px border, 2 px paper gap around the chip */
+.kp-sw { position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none; width: var(--swatch-size); height: var(--swatch-size); padding: 2px; border: 2px solid var(--color-border); border-radius: 0; background: var(--color-surface-raised); cursor: pointer; transition: border-color 120ms var(--ease-standard); }
+.kp-sw:hover { border-color: var(--color-border-strong); }
+.kp-sw__chip { display: block; width: 100%; height: 100%; outline: 1px solid var(--color-border-subtle); outline-offset: -1px; }
+/* Selected visual swatch: ink frame + ink check badge (never colour alone; the legend repeats the label) */
+.kp-sw[aria-checked="true"] { border-color: var(--color-border-strong); }
+.kp-sw__check { position: absolute; right: -7px; bottom: -7px; z-index: 1; display: none; width: 20px; height: 20px; align-items: center; justify-content: center; background: var(--color-primary); color: var(--color-on-primary); border: 2px solid var(--color-surface-raised); }
+.kp-sw__check svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 3.5; stroke-linecap: square; }
+.kp-sw[aria-checked="true"] .kp-sw__check { display: inline-flex; }
+
+/* Text swatch (sizes): ink fill when selected */
+.kp-sw--text { width: auto; min-width: 52px; height: 48px; padding: 0 12px; border-color: var(--color-border-strong); font-size: 14px; line-height: 20px; font-weight: 600; letter-spacing: .06em; }
+.kp-sw--text:hover { background: var(--color-surface-sunken); }
+.kp-sw--text[aria-checked="true"] { background: var(--color-primary); color: var(--color-on-primary); }
+.kp-sw--text .kp-sw__check { display: none !important; }
+
+/* Out of stock: dual-stroke diagonal (2 px ink core + 2 px paper each side) stays >= 3:1 on dark AND light swatches.
+   Still selectable: shows its photo, price and the « Épuisé » state. */
+.kp-sw.is-oos::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(to top left, transparent calc(50% - 3px), var(--color-surface-raised) calc(50% - 3px), var(--color-surface-raised) calc(50% - 1px), var(--color-text) calc(50% - 1px), var(--color-text) calc(50% + 1px), var(--color-surface-raised) calc(50% + 1px), var(--color-surface-raised) calc(50% + 3px), transparent calc(50% + 3px)); }
+.kp-sw--text.is-oos { color: var(--color-text-muted); }
+.kp-sw--text.is-oos[aria-checked="true"] { color: var(--color-on-primary); }
+/* Unavailable combination (does not exist for the current primary-axis selection): dashed, aria-disabled */
+.kp-sw[aria-disabled="true"] { border-style: dashed; border-color: var(--color-border); background: var(--color-surface-sunken); color: var(--color-text-muted); cursor: not-allowed; }
+
+/* Tooltip: label + 80 px preview, on hover / focus-visible (static .is-tip in mockups). aria-hidden: the name lives in aria-label. */
+.kp-sw__tip { position: absolute; bottom: calc(100% + 12px); left: 50%; transform: translateX(-50%); z-index: 5; display: none; flex-direction: column; align-items: center; gap: 6px; padding: 6px; background: var(--color-surface-raised); border: 2px solid var(--color-border-strong); box-shadow: var(--shadow-hard-sm); white-space: nowrap; font-size: 12px; line-height: 16px; font-weight: 600; letter-spacing: 0; color: var(--color-text); pointer-events: none; }
+.kp-sw__tip-img { width: var(--swatch-tooltip-size); height: var(--swatch-tooltip-size); outline: 1px solid var(--color-border-subtle); outline-offset: -1px; }
+.kp-sw:hover .kp-sw__tip, .kp-sw:focus-visible .kp-sw__tip, .kp-sw.is-tip .kp-sw__tip { display: flex; }
+
+/* Dropdown axis (display_mode = dropdown): mat-select themed as .kp-select; out-of-stock options keep their suffix */
+.kp-option.is-oos { color: var(--color-text-muted); }
+.kp-option.is-oos .kp-option__tag { font-size: 12px; line-height: 16px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
+.kp-listbox--inline { margin-top: 4px; }
+
+/* Gallery placeholder: which variant photo is shown */
+.kp-img__sw { display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: -1px; outline: 1px solid var(--color-border-subtle); }
+.kp-thumb { border: 0; padding: 0; cursor: pointer; }
+.kp-thumb[aria-current="true"] { outline: 3px solid var(--color-border-strong); outline-offset: -8px; }
+
+/* ---------------------------------------------------------------- Product card swatches (category, home, search) */
+.kp-card__sw { position: relative; z-index: 2; display: flex; align-items: center; margin: -10px -10px -4px; }
+.kp-csw { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; border: 0; background: transparent; cursor: pointer; flex: none; }
+.kp-csw__chip { position: relative; display: block; width: var(--swatch-size-card); height: var(--swatch-size-card); outline: 1px solid var(--color-border); outline-offset: -1px; }
+/* Selected = 2 px ink frame + 2 px paper inset gap */
+.kp-csw[aria-checked="true"] .kp-csw__chip { box-shadow: 0 0 0 2px var(--color-surface), 0 0 0 4px var(--color-border-strong); }
+.kp-csw.is-oos .kp-csw__chip::after { content: ""; position: absolute; inset: -1px; pointer-events: none;
+  background: linear-gradient(to top left, transparent calc(50% - 2.5px), var(--color-surface-raised) calc(50% - 2.5px), var(--color-surface-raised) calc(50% - 1px), var(--color-text) calc(50% - 1px), var(--color-text) calc(50% + 1px), var(--color-surface-raised) calc(50% + 1px), var(--color-surface-raised) calc(50% + 2.5px), transparent calc(50% + 2.5px)); }
+.kp-csw--text .kp-csw__chip { width: auto; min-width: 32px; height: 24px; padding: 0 4px; display: inline-flex; align-items: center; justify-content: center; outline: 0; border: 1px solid var(--color-border-strong); background: var(--color-surface-raised); font-size: 12px; line-height: 16px; font-weight: 600; }
+.kp-csw--text.is-oos .kp-csw__chip { color: var(--color-text-muted); }
+.kp-csw__more { position: relative; z-index: 2; display: inline-flex; align-items: center; justify-content: center; min-width: 44px; height: 44px; padding: 0 4px; font-size: 13px; line-height: 20px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.kp-price__from { display: block; font-size: 13px; line-height: 18px; font-weight: 400; color: var(--color-text); }
+.kp-badge--outline { background: transparent; }
+
+/* ---------------------------------------------------------------- Cart & checkout */
+.kp-line__opts { font-size: 14px; line-height: 20px; }
+.kp-line__opts .k { color: var(--color-text-muted); }
+.kp-line__parent { font-size: 13px; line-height: 18px; }
+.kp-calm { display: flex; align-items: center; gap: 10px; padding: 12px 0; font-size: 14px; line-height: 20px; color: var(--color-text); border-top: 1px solid var(--color-border); border-bottom: 1px solid var(--color-border); }
+.kp-calm .kp-icon { color: var(--color-text-muted); }
+.kp-virtual-note { display: flex; align-items: center; gap: 6px; font-size: 13px; line-height: 18px; color: var(--color-text-muted); }
+
+/* Swatch textures used by the mockups (product data stand-ins for uploaded 1:1 swatch images) */
+.tx-granit { background-color: #7c7c78; background-image: radial-gradient(circle at 25% 30%, #c9c9c3 0 1.2px, transparent 1.7px), radial-gradient(circle at 70% 65%, #3a3a37 0 1.4px, transparent 1.9px), radial-gradient(circle at 45% 85%, #e2e2dc 0 .9px, transparent 1.4px), radial-gradient(circle at 85% 20%, #55554f 0 1px, transparent 1.6px); background-size: 7px 7px, 9px 9px, 5px 5px, 11px 11px; }

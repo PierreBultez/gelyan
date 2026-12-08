@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gelyan Admin — maquettes P1.1 (configurables, pastilles, produits virtuels)</title>
+<link rel="stylesheet" href="../mockups/gelyan-admin-mockups.css">
+<link rel="stylesheet" href="gelyan-admin-p1-1.css">
+<style>
+body{margin:0}
+.ix-row{display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start;padding:20px 0;border-top:1px solid var(--g-line)}
+.ix-meta{flex:1 1 240px;min-width:0;display:flex;flex-direction:column;gap:6px}
+.ix-frames{display:flex;flex-wrap:wrap;gap:20px;align-items:flex-start}
+.ix-frame{display:flex;flex-direction:column;gap:6px}
+.ix-box{border:1px solid var(--g-line);border-radius:12px;background:var(--g-surface);overflow:hidden}
+.ix-m{width:377px;height:700px}.ix-m iframe{width:375px;height:698px;border:0;display:block}
+.ix-d{width:722px;height:452px}.ix-d iframe{width:1440px;height:900px;border:0;display:block;transform:scale(.5);transform-origin:0 0}
+</style>
+</head>
+<body>
+<main class="g" style="min-height:100vh;padding:40px 48px;display:flex;flex-direction:column;gap:16px">
+  <header class="g-stack" style="gap:8px">
+    <span class="g-over">Gelyan Admin (thème provisoire) · Phase P1.1</span>
+    <h1 class="g-h1">Produits configurables, pastilles et produits virtuels</h1>
+    <p class="g-sub">Maquettes statiques (référence visuelle, pas du code de production). Même HTML en 375 px et 1440 px. Sources de vérité : <code>docs/specs/configurable-products-and-swatches.md</code> (§5, §9.2) et <code>../README.md</code> (§12). Catalogue partagé avec la boutique : <a href="../../kopang/mockups-p1-1/index.html">maquettes Kopang P1.1</a>.</p>
+  </header>
+  <section aria-labelledby="ig-0">
+    <h2 class="g-h2" id="ig-0" style="margin-top:16px">Attributs</h2>
+    <article class="ix-row">
+      <div class="ix-meta"><h3 class="g-h3">Éditeur de pastilles</h3><p class="g-small g-muted">Mode d'affichage en boutique, 3 interrupteurs, valeurs réordonnables (poignée + Monter/Descendre), couleur hex ou image de texture par valeur.</p><a class="g-small" href="attribute-swatch-editor.html">Ouvrir la page</a></div>
+      <div class="ix-frames">
+        <div class="ix-frame"><span class="g-over">375 px</span><div class="ix-box ix-m"><iframe src="attribute-swatch-editor.html" title="Éditeur de pastilles — 375 px" loading="lazy"></iframe></div></div>
+        <div class="ix-frame"><span class="g-over">1440 px (réduit à 50 %)</span><div class="ix-box ix-d"><iframe src="attribute-swatch-editor.html" title="Éditeur de pastilles — 1440 px" loading="lazy" tabindex="-1"></iframe></div></div>
+      </div>
+    </article>
+  </section>
+  <section aria-labelledby="ig-1">
+    <h2 class="g-h2" id="ig-1" style="margin-top:16px">Création et types de produit</h2>
+    <article class="ix-row">
+      <div class="ix-meta"><h3 class="g-h3">Nouveau produit : choix du type</h3><p class="g-small g-muted">Trois cartes radio (simple, configurable, virtuel), type définitif après création.</p><a class="g-small" href="product-new.html">Ouvrir la page</a></div>
+      <div class="ix-frames">
+        <div class="ix-frame"><span class="g-over">375 px</span><div class="ix-box ix-m"><iframe src="product-new.html" title="Nouveau produit : choix du type — 375 px" loading="lazy"></iframe></div></div>
+        <div class="ix-frame"><span class="g-over">1440 px (réduit à 50 %)</span><div class="ix-box ix-d"><iframe src="product-new.html" title="Nouveau produit : choix du type — 1440 px" loading="lazy" tabindex="-1"></iframe></div></div>
+      </div>
+    </article>
+    <article class="ix-row">
+      <div class="ix-meta"><h3 class="g-h3">Fiche produit virtuel</h3><p class="g-small g-muted">Poids masqué, stock « non suivi » par défaut, explication du panier sans livraison.</p><a class="g-small" href="product-virtual.html">Ouvrir la page</a></div>
+      <div class="ix-frames">
+        <div class="ix-frame"><span class="g-over">375 px</span><div class="ix-box ix-m"><iframe src="product-virtual.html" title="Fiche produit virtuel — 375 px" loading="lazy"></iframe></div></div>
+        <div class="ix-frame"><span class="g-over">1440 px (réduit à 50 %)</span><div class="ix-box ix-d"><iframe src="product-virtual.html" title="Fiche produit virtuel — 1440 px" loading="lazy" tabindex="-1"></iframe></div></div>
+      </div>
+    </article>
+  </section>
+  <section aria-labelledby="ig-2">
+    <h2 class="g-h2" id="ig-2" style="margin-top:16px">Produit configurable</h2>
+    <article class="ix-row">
+      <div class="ix-meta"><h3 class="g-h3">Fiche configurable : variantes</h3><p class="g-small g-muted">Section « Variantes (32) » : filtres, tableau (SKU, pastilles, prix, stock, statut), menu Modifier / Dissocier / Archiver.</p><a class="g-small" href="product-configurable.html">Ouvrir la page</a></div>
+      <div class="ix-frames">
+        <div class="ix-frame"><span class="g-over">375 px</span><div class="ix-box ix-m"><iframe src="product-configurable.html" title="Fiche configurable : variantes — 375 px" loading="lazy"></iframe></div></div>
+        <div class="ix-frame"><span class="g-over">1440 px (réduit à 50 %)</span><div class="ix-box ix-d"><iframe src="product-configurable.html" title="Fiche configurable : variantes — 1440 px" loading="lazy" tabindex="-1"></iframe></div></div>
+      </div>
+    </article>
+    <article class="ix-row">
+      <div class="ix-meta"><h3 class="g-h3">Configurable sans variante</h3><p class="g-small g-muted">Alerte « Aucune variante en ligne », état vide avec « Créer des variantes ».</p><a class="g-small" href="product-configurable-empty.html">Ouvrir la page</a></div>
+      <div class="ix-frames">
+        <div class="ix-frame"><span class="g-over">375 px</span><div class="ix-box ix-m"><iframe src="product-configurable-empty.html" title="Configurable sans variante — 375 px" loading="lazy"></iframe></div></div>
+        <div class="ix-frame"><span class="g-over">1440 px (réduit à 50 %)</span><div class="ix-box ix-d"><iframe src="product-configurable-empty.html" title="Configurable sans variante — 1440 px" loading="lazy" tabindex="-1"></iframe></div></div>
+      </div>
+    </article>
+    <article class="ix-row">
+      <div class="ix-meta"><h3 class="g-h3">Variante attachée</h3><p class="g-small g-muted">Bandeau « Variante de … · Retour au produit parent », combinaison verrouillée, GPSR « Hérité du produit parent ».</p><a class="g-small" href="variant-attached.html">Ouvrir la page</a></div>
+      <div class="ix-frames">
+        <div class="ix-frame"><span class="g-over">375 px</span><div class="ix-box ix-m"><iframe src="variant-attached.html" title="Variante attachée — 375 px" loading="lazy"></iframe></div></div>
+        <div class="ix-frame"><span class="g-over">1440 px (réduit à 50 %)</span><div class="ix-box ix-d"><iframe src="variant-attached.html" title="Variante attachée — 1440 px" loading="lazy" tabindex="-1"></iframe></div></div>
+      </div>
+    </article>
+    <article class="ix-row">
+      <div class="ix-meta"><h3 class="g-h3">Associer un produit existant</h3><p class="g-small g-muted">Recherche, compatibilité par produit : « Compatible », « Combinaison déjà utilisée », « Axe manquant ».</p><a class="g-small" href="attach-existing.html">Ouvrir la page</a></div>
+      <div class="ix-frames">
+        <div class="ix-frame"><span class="g-over">375 px</span><div class="ix-box ix-m"><iframe src="attach-existing.html" title="Associer un produit existant — 375 px" loading="lazy"></iframe></div></div>
+        <div class="ix-frame"><span class="g-over">1440 px (réduit à 50 %)</span><div class="ix-box ix-d"><iframe src="attach-existing.html" title="Associer un produit existant — 1440 px" loading="lazy" tabindex="-1"></iframe></div></div>
+      </div>
+    </article>
+  </section>
+  <section aria-labelledby="ig-3">
+    <h2 class="g-h2" id="ig-3" style="margin-top:16px">Assistant « Ajouter des variantes »</h2>
+    <article class="ix-row">
+      <div class="ix-meta"><h3 class="g-h3">Étape 1 — Axes</h3><p class="g-small g-muted">Axes éligibles, ordre d'affichage, raisons quand un attribut n'est pas proposé.</p><a class="g-small" href="wizard-1-axes.html">Ouvrir la page</a></div>
+      <div class="ix-frames">
+        <div class="ix-frame"><span class="g-over">375 px</span><div class="ix-box ix-m"><iframe src="wizard-1-axes.html" title="Étape 1 — Axes — 375 px" loading="lazy"></iframe></div></div>
+        <div class="ix-frame"><span class="g-over">1440 px (réduit à 50 %)</span><div class="ix-box ix-d"><iframe src="wizard-1-axes.html" title="Étape 1 — Axes — 1440 px" loading="lazy" tabindex="-1"></iframe></div></div>
+      </div>
+    </article>
+    <article class="ix-row">
+      <div class="ix-meta"><h3 class="g-h3">Étape 2 — Valeurs</h3><p class="g-small g-muted">Pastilles à cocher par axe et « + Nouvelle option » ouvert sur place.</p><a class="g-small" href="wizard-2-values.html">Ouvrir la page</a></div>
+      <div class="ix-frames">
+        <div class="ix-frame"><span class="g-over">375 px</span><div class="ix-box ix-m"><iframe src="wizard-2-values.html" title="Étape 2 — Valeurs — 375 px" loading="lazy"></iframe></div></div>
+        <div class="ix-frame"><span class="g-over">1440 px (réduit à 50 %)</span><div class="ix-box ix-d"><iframe src="wizard-2-values.html" title="Étape 2 — Valeurs — 1440 px" loading="lazy" tabindex="-1"></iframe></div></div>
+      </div>
+    </article>
+    <article class="ix-row">
+      <div class="ix-meta"><h3 class="g-h3">Étape 3 — Règles</h3><p class="g-small g-muted">Images par couleur, prix unique, stock par taille, poids et type de variante.</p><a class="g-small" href="wizard-3-rules.html">Ouvrir la page</a></div>
+      <div class="ix-frames">
+        <div class="ix-frame"><span class="g-over">375 px</span><div class="ix-box ix-m"><iframe src="wizard-3-rules.html" title="Étape 3 — Règles — 375 px" loading="lazy"></iframe></div></div>
+        <div class="ix-frame"><span class="g-over">1440 px (réduit à 50 %)</span><div class="ix-box ix-d"><iframe src="wizard-3-rules.html" title="Étape 3 — Règles — 1440 px" loading="lazy" tabindex="-1"></iframe></div></div>
+      </div>
+    </article>
+    <article class="ix-row">
+      <div class="ix-meta"><h3 class="g-h3">Étape 4 — Aperçu</h3><p class="g-small g-muted">Lignes modifiables, « Ignorer », combinaisons « Déjà existante (ignorée) », « Générer 3 variantes ».</p><a class="g-small" href="wizard-4-preview.html">Ouvrir la page</a></div>
+      <div class="ix-frames">
+        <div class="ix-frame"><span class="g-over">375 px</span><div class="ix-box ix-m"><iframe src="wizard-4-preview.html" title="Étape 4 — Aperçu — 375 px" loading="lazy"></iframe></div></div>
+        <div class="ix-frame"><span class="g-over">1440 px (réduit à 50 %)</span><div class="ix-box ix-d"><iframe src="wizard-4-preview.html" title="Étape 4 — Aperçu — 1440 px" loading="lazy" tabindex="-1"></iframe></div></div>
+      </div>
+    </article>
+  </section>
+</main>
+</body>
+</html>

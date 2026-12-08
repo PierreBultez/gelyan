@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nouveau produit — Gelyan Admin (maquette P1.1)</title>
+<!-- Static mockup of the Gelyan Admin back-office, Phase P1.1 (reference only, not production code).
+     Spec: docs/specs/configurable-products-and-swatches.md §5, §9.2 · Design system: docs/design/gelyan-admin/README.md -->
+<link rel="stylesheet" href="../mockups/gelyan-admin-mockups.css">
+<link rel="stylesheet" href="gelyan-admin-p1-1.css">
+<style>body{margin:0}</style>
+</head>
+<body>
+<div class="g g-app">
+  <header class="g-mtop">
+    <button class="g-iconbtn" type="button" aria-label="Ouvrir le menu" aria-expanded="false"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"></path></svg></button>
+    <span class="g-brand__mark" aria-hidden="true">g</span>
+    <span class="g-mtop__title">Nouveau produit</span>
+    <button class="g-iconbtn" type="button" aria-label="Rechercher"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg></button>
+  </header>
+  <div class="g-side-wrap">
+    <div class="g g-side">
+  <a class="g-brand" href="../mockups/dashboard.html">
+    <span class="g-brand__mark" aria-hidden="true">g</span>
+    <span class="g-brand__name">gelyan</span>
+    <span class="g-brand__tag">Admin</span>
+  </a>
+
+  <button class="g-store" type="button" aria-label="Boutique active : Kopang, Boutique France. Changer de boutique">
+    <span class="g-store__logo" aria-hidden="true">kp</span>
+    <span style="flex: 1; min-width: 0;">
+      <span class="g-store__name">Kopang</span>
+      <span class="g-store__meta">Boutique France · fr-FR · EUR</span>
+    </span>
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 15 5 5 5-5"></path><path d="m7 9 5-5 5 5"></path></svg>
+  </button>
+
+  <button class="g-search" type="button">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
+    <span>Rechercher…</span>
+    <span class="g-kbd">Ctrl K</span>
+  </button>
+
+  <nav class="g-nav" aria-label="Navigation principale">
+    <div class="g-nav__group">
+      <a class="g-nav__item" href="../mockups/dashboard.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1"></rect><rect x="14" y="3" width="7" height="5" rx="1"></rect><rect x="14" y="12" width="7" height="9" rx="1"></rect><rect x="3" y="16" width="7" height="5" rx="1"></rect></svg>
+        Tableau de bord
+      </a>
+    </div>
+
+    <div class="g-nav__group">
+      <span class="g-nav__label">Ventes</span>
+      <a class="g-nav__item" href="../mockups/orders.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"></path><path d="M3 6h18"></path><path d="M16 10a4 4 0 0 1-8 0"></path></svg>
+        Commandes
+        <span class="g-nav__count" aria-label="4 à traiter">4</span>
+      </a>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"></path><path d="M8 8h8M8 12h8M8 16h5"></path></svg>
+        Factures &amp; avoirs
+        <span class="g-nav__soon">P1</span>
+      </a>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"></path><path d="M15 18H9"></path><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.62l-3.48-4.35A1 1 0 0 0 17.52 8H14"></path><circle cx="17" cy="18" r="2"></circle><circle cx="7" cy="18" r="2"></circle></svg>
+        Expéditions
+        <span class="g-nav__soon">P1</span>
+      </a>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"></path><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"></path></svg>
+        Rétractations
+        <span class="g-nav__soon">P1</span>
+      </a>
+    </div>
+
+    <div class="g-nav__group">
+      <span class="g-nav__label">Catalogue</span>
+      <a class="g-nav__item is-active" aria-current="page" href="../mockups/products.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7.5 4.27 9 5.15"></path><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path><path d="m3.3 7 8.7 5 8.7-5"></path><path d="M12 22V12"></path></svg>
+        Produits
+      </a>
+      <a class="g-nav__item" href="../mockups/categories.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2.5a1 1 0 0 1-.8-.4l-.9-1.2A1 1 0 0 0 15 3h-2a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"></path><path d="M20 21a1 1 0 0 0 1-1v-3a1 1 0 0 0-1-1h-2.9a1 1 0 0 1-.88-.55l-.42-.85a1 1 0 0 0-.92-.6H13a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"></path><path d="M3 5a2 2 0 0 0 2 2h3"></path><path d="M3 3v13a2 2 0 0 0 2 2h3"></path></svg>
+        Catégories
+      </a>
+      <a class="g-nav__item" href="../mockups/attributes.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"></path></svg>
+        Attributs
+      </a>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><path d="m17 8-5-5-5 5"></path><path d="M12 3v12"></path></svg>
+        Import CSV
+        <span class="g-nav__soon">P1</span>
+      </a>
+    </div>
+
+    <div class="g-nav__group">
+      <span class="g-nav__label">Clients &amp; contenu</span>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+        Clients
+        <span class="g-nav__soon">P1</span>
+      </a>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M10 13H8M16 17H8M16 13h-2"></path></svg>
+        Pages légales
+        <span class="g-nav__soon">P1</span>
+      </a>
+    </div>
+
+    <div class="g-nav__group">
+      <span class="g-nav__label">Configuration</span>
+      <a class="g-nav__item" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9 5 4h14l2 5"></path><path d="M3 9h18v2a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0Z"></path><path d="M5 13v7h14v-7"></path></svg>
+        Boutiques &amp; canaux
+      </a>
+      <a class="g-nav__item" href="../mockups/settings-payments.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"></rect><path d="M2 10h20"></path></svg>
+        Paiements
+      </a>
+      <a class="g-nav__item" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"></path><path d="M15 18H9"></path><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.62l-3.48-4.35A1 1 0 0 0 17.52 8H14"></path><circle cx="17" cy="18" r="2"></circle><circle cx="7" cy="18" r="2"></circle></svg>
+        Livraison
+      </a>
+      <a class="g-nav__item" href="../mockups/tax.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 5 5 19"></path><circle cx="6.5" cy="6.5" r="2.5"></circle><circle cx="17.5" cy="17.5" r="2.5"></circle></svg>
+        Fiscalité (TVA)
+      </a>
+      <a class="g-nav__item" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
+        Recherche
+      </a>
+      <a class="g-nav__item" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1"></rect><rect x="13" y="13" width="8" height="8" rx="1"></rect><path d="M13 7h4a2 2 0 0 1 2 2v2M11 17H7a2 2 0 0 1-2-2v-2"></path></svg>
+        Extensions
+      </a>
+      <a class="g-nav__item" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"></path></svg>
+        Équipe &amp; sécurité
+      </a>
+    </div>
+  </nav>
+
+  <div class="g-me">
+    <span class="g-avatar" aria-hidden="true">AG</span>
+    <span style="flex: 1; min-width: 0;">
+      <span class="g-me__name">Admin Gelyan</span>
+      <span class="g-me__role">Propriétaire</span>
+    </span>
+    <button class="g-iconbtn" type="button" aria-label="Se déconnecter">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><path d="m16 17 5-5-5-5"></path><path d="M21 12H9"></path></svg>
+    </button>
+  </div>
+</div>
+  </div>
+  <main class="g-main">
+    <div class="g-row" style="gap: 10px;"><span class="g-mocktag">Maquette P1.1 · Nouveau produit — choix du type</span><a class="g-small" href="index.html">Tous les écrans</a></div>
+    <div class="g-topbar"><nav class="g-crumbs" aria-label="Fil d'Ariane"><a href="#">Catalogue</a><span aria-hidden="true">/</span><a href="../mockups/products.html">Produits</a><span aria-hidden="true">/</span><span>Nouveau produit</span></nav></div>
+    <div class="g-ph"><div><h1 class="g-h1">Nouveau produit</h1><p class="g-sub">Choisissez le type, puis complétez la fiche. Le produit est créé en brouillon.</p></div></div>
+    <div class="g-wiz" style="margin: 0;">
+      <section class="g-card" aria-labelledby="t-h">
+        <div class="g-card__hd"><h2 class="g-h2" id="t-h">Type de produit</h2></div>
+        <div class="g-card__bd g-stack">
+          <fieldset class="g-rcards g-typecards">
+            <legend class="sr">Type de produit</legend>
+            <label class="g-rcard"><input type="radio" name="ptype" value="simple"><span class="g-rcard__ico" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7.5 4.27 9 5.15"></path><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path><path d="m3.3 7 8.7 5 8.7-5"></path><path d="M12 22V12"></path></svg></span><span class="g-rcard__t">Produit simple</span><span class="g-rcard__d">Un article physique avec son prix, son stock et son poids.</span><span class="g-rcard__d"><em>ex. Bonnet Torv en mérinos</em></span></label>
+            <label class="g-rcard"><input type="radio" name="ptype" value="configurable" checked><span class="g-rcard__ico" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"></path><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"></path><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"></path></svg></span><span class="g-rcard__t">Produit configurable</span><span class="g-rcard__d">Un produit décliné en variantes (couleur, taille…). Prix et stock se gèrent sur chaque variante.</span><span class="g-rcard__d"><em>ex. Hoodie Essentiel Kopang</em></span></label>
+            <label class="g-rcard"><input type="radio" name="ptype" value="virtual"><span class="g-rcard__ico" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="16" x="2" y="4" rx="2"></rect><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"></path></svg></span><span class="g-rcard__t">Produit virtuel</span><span class="g-rcard__d">Un article sans livraison : atelier, service, carte. Ni poids, ni adresse de livraison.</span><span class="g-rcard__d"><em>ex. Carte atelier entretien cuir</em></span></label>
+          </fieldset>
+          <div class="g-alert g-alert--info"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4M12 8h.01"></path></svg><div class="g-alert__body"><span>Le type ne pourra plus être modifié après la création. Pour en changer, supprimez le brouillon et créez un nouveau produit.</span></div></div>
+        </div>
+      </section>
+      <section class="g-card" aria-labelledby="i-h">
+        <div class="g-card__hd"><h2 class="g-h2" id="i-h">Informations de départ</h2></div>
+        <div class="g-card__bd g-stack">
+          <div class="g-field"><label class="g-label" for="n-name">Nom du produit <span class="g-req" aria-hidden="true">*</span></label><input class="g-input" id="n-name" value="Veste Lund en laine bouillie" required></div>
+          <div class="g-grid-2">
+            <div class="g-field"><label class="g-label" for="n-sku">SKU <span class="g-req" aria-hidden="true">*</span></label><input class="g-input mono" id="n-sku" value="KPG-VESTE-LUND" aria-describedby="n-sku-h"><span class="g-help" id="n-sku-h">Proposé à partir du nom. Les variantes en hériteront (ex. KPG-VESTE-LUND-NOIR-M).</span></div>
+            <div class="g-field"><label class="g-label" for="n-set">Jeu d'attributs</label><select class="g-select" id="n-set" aria-describedby="n-set-h"><option>Vêtements</option><option>Par défaut</option></select><span class="g-help" id="n-set-h">Il détermine les axes de variantes possibles : Couleur, Taille.</span></div>
+          </div>
+          <div class="g-note g-small">Ni prix ni stock à cette étape : un produit configurable les reçoit de ses variantes. Étape suivante : <strong>Créer des variantes</strong>.</div>
+        </div>
+        <div class="g-card__ft" style="justify-content: flex-end;">
+          <a class="g-btn g-btn--ghost" href="../mockups/products.html">Annuler</a>
+          <a class="g-btn g-btn--primary" href="product-configurable-empty.html">Créer le brouillon</a>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+</body>
+</html>

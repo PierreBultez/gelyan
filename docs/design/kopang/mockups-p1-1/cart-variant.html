@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Panier — variante et article immatériel — Kopang (maquette P1.1)</title>
+<!-- Static mockup of the Kopang « Granite » storefront, Phase P1.1 (reference only, not production code).
+     Spec: docs/specs/configurable-products-and-swatches.md · Design system: docs/design/kopang/README.md -->
+<link rel="stylesheet" href="kopang-granite.css">
+<link rel="stylesheet" href="kopang-p1-1.css">
+</head>
+<body>
+<div class="kp" style="min-height: 100vh">
+<a class="kp-sr" href="#contenu">Aller au contenu</a>
+<div class="kp-demo surface-inverse" role="note" aria-label="Boutique de démonstration"><div class="kp-demo__inner"><span class="kp-demo__tag">Démo</span><span>Kopang est une marque fictive. Aucune commande n'est expédiée ni débitée.</span></div></div>
+
+<header class="kp-header">
+  <div class="kp-container">
+    <div class="kp-header__bar">
+      <button class="kp-btn kp-btn--ghost kp-btn--icon kp-m" type="button" aria-label="Ouvrir le menu" aria-expanded="false" style="margin-left: -12px"><svg class="kp-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"></path></svg></button>
+      <a class="kp-logo" href="index.html"><img src="../kopang-wordmark.svg" alt="Kopang — accueil"></a>
+      <nav class="kp-nav kp-d" aria-label="Navigation principale"><a href="product-cards.html">Homme</a><a href="#">Femme</a><a href="#">Accessoires</a><a href="#">Entretien</a></nav>
+      <form class="kp-search kp-d" role="search"><label class="kp-sr" for="q-d">Rechercher un produit</label><div class="kp-input"><svg class="kp-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-4-4"></path></svg><input id="q-d" type="search" role="combobox" aria-expanded="false" aria-autocomplete="list" placeholder="Rechercher"></div></form>
+      <div class="kp-row" style="gap: 4px; margin-left: auto; margin-right: -10px">
+        <a class="kp-btn kp-btn--ghost" href="#" aria-label="Mon compte"><svg class="kp-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"></circle><path d="M4 21c1-4 4-6 8-6s7 2 8 6"></path></svg><span class="kp-d">Compte</span></a>
+        <a class="kp-btn kp-btn--ghost" href="cart-variant.html" aria-label="Panier, 5 articles"><svg class="kp-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14l-1 13H6L5 8z"></path><path d="M9 8V6a3 3 0 0 1 6 0v2"></path></svg><span class="kp-d" aria-hidden="true">Panier</span><span class="kp-cartcount" aria-hidden="true">5</span></a>
+      </div>
+    </div>
+    <form class="kp-search kp-m" role="search" style="padding-bottom: 12px"><label class="kp-sr" for="q-m">Rechercher un produit</label><div class="kp-input"><svg class="kp-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-4-4"></path></svg><input id="q-m" type="search" role="combobox" aria-expanded="false" aria-autocomplete="list" placeholder="Rechercher un produit"></div></form>
+  </div>
+</header>
+
+
+<main id="contenu" class="kp-container" style="padding-top: 24px; padding-bottom: 48px">
+  <div class="kp-mockbar"><span class="kp-spec">Maquette P1.1 · Panier : ligne de variante + article immatériel</span><a class="kp-link kp-sm" href="index.html">Tous les écrans</a></div>
+  <div class="kp-row" style="justify-content: space-between; align-items: baseline; gap: 12px; padding-bottom: 16px; border-bottom: 2px solid var(--color-border-strong)">
+    <h1 class="kp-h1">Panier</h1><p class="kp-sm kp-strong num">2 articles</p>
+  </div>
+  <div class="kp-cols kp-cols--84 kp-cols--g64" style="align-items: start">
+    <div class="kp-stack" style="gap: 0">
+      <ul aria-label="Articles du panier">
+        <li class="kp-line">
+          <div class="kp-img kp-r-45 kp-line__img" role="img" aria-label="Hoodie Essentiel Kopang, coloris Noir"><span class="kp-img__sw" style="background:#111111; margin: 0"></span></div>
+          <div class="kp-stack" style="gap: 6px">
+            <h2 class="kp-h4"><a href="product-in-stock.html?color=noir&amp;size=m" style="text-decoration: none">Hoodie Essentiel Kopang</a></h2>
+            <p class="kp-line__opts"><span class="k">Couleur :</span> Noir · <span class="k">Taille :</span> M</p>
+            <p class="kp-sm kp-muted">Réf. KPG-HOODIE-CFG-NOIR-M</p>
+            <p class="kp-sm num"><span class="kp-badge kp-badge--sale" style="font-size: 12px; min-height: 20px; padding: 0 6px">−12 %</span> <span style="color: var(--color-sale); font-weight: 600">69,90 €</span> <span class="kp-muted">· Prix antérieur (30 j.) : <s>79,90 €</s></span></p>
+            <p class="kp-stock"><svg class="kp-icon kp-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>En stock</p>
+            <a class="kp-link kp-line__parent" href="product-in-stock.html?color=noir&amp;size=m">Modifier la couleur ou la taille</a>
+          </div>
+          <div class="kp-line__actions">
+            <div class="kp-qty"><button type="button" aria-label="Diminuer la quantité de Hoodie Essentiel Kopang, Noir, M" disabled><svg class="kp-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"></path></svg></button><input type="text" inputmode="numeric" value="1" aria-label="Quantité de Hoodie Essentiel Kopang, Noir, M"><button type="button" aria-label="Augmenter la quantité de Hoodie Essentiel Kopang, Noir, M"><svg class="kp-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button></div>
+            <p class="kp-price">69,90 €</p>
+            <button type="button" class="kp-btn kp-btn--tertiary" style="min-height: 44px; font-size: 12px"><svg class="kp-icon kp-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg>Retirer<span class="kp-sr"> Hoodie Essentiel Kopang, Noir, M</span></button>
+          </div>
+        </li>
+        <li class="kp-line">
+          <div class="kp-img kp-r-45 kp-line__img"></div>
+          <div class="kp-stack" style="gap: 6px">
+            <h2 class="kp-h4"><a href="#" style="text-decoration: none">Carte atelier entretien cuir</a></h2>
+            <p class="kp-virtual-note"><svg class="kp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14"></rect><path d="m3 7 9 6 9-6"></path></svg>Article immatériel — aucune livraison requise.</p>
+            <p class="kp-sm num">35,00 € l'unité</p>
+          </div>
+          <div class="kp-line__actions">
+            <div class="kp-qty"><button type="button" aria-label="Diminuer la quantité de Carte atelier entretien cuir" disabled><svg class="kp-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"></path></svg></button><input type="text" inputmode="numeric" value="1" aria-label="Quantité de Carte atelier entretien cuir"><button type="button" aria-label="Augmenter la quantité de Carte atelier entretien cuir"><svg class="kp-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button></div>
+            <p class="kp-price">35,00 €</p>
+            <button type="button" class="kp-btn kp-btn--tertiary" style="min-height: 44px; font-size: 12px"><svg class="kp-icon kp-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg>Retirer<span class="kp-sr"> Carte atelier entretien cuir</span></button>
+          </div>
+        </li>
+      </ul>
+      <div role="status" class="kp-sr">Panier mis à jour.</div>
+      <a class="kp-btn kp-btn--tertiary" href="product-cards.html" style="align-self: flex-start; margin-top: 16px"><svg class="kp-icon kp-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"></path></svg>Continuer mes achats</a>
+    </div>
+    <aside class="kp-panel kp-pad kp-stack" aria-labelledby="recap" style="gap: 14px; margin-top: 16px">
+      <h2 id="recap" class="kp-h4">Récapitulatif</h2>
+      <div class="kp-sum"><span>Sous-total (2 articles)</span><span>104,90 €</span></div>
+      <div class="kp-sum"><span>Livraison</span><span class="kp-muted">dès 5,90 €, à l'étape suivante</span></div>
+      <hr class="kp-rule">
+      <div class="kp-sum kp-sum--total"><span>Total TTC</span><span>104,90 €</span></div>
+      <a class="kp-btn kp-btn--primary kp-btn--lg kp-btn--block" href="#">Passer commande</a>
+      <p class="kp-note">Panier mixte : le hoodie est livré, l'adresse et le mode de livraison restent demandés. Avec seulement la carte atelier, voir <a class="kp-link" href="checkout-virtual.html">la commande sans livraison</a>.</p>
+    </aside>
+  </div>
+  <section class="kp-mocknote" aria-labelledby="mn">
+    <h2 id="mn">Notes de maquette</h2>
+    <ul>
+      <li>Vignette = photo principale de la variante (réglage boutique « cart_thumbnail_source = variant »), sinon celle du produit parent.</li>
+      <li>Le titre et « Modifier la couleur ou la taille » ramènent au produit parent avec la variante présélectionnée (<code>?color=noir&amp;size=m</code>) ; options dans l'ordre des axes.</li>
+      <li>Les options viennent de <code>selected_options</code> (libellés traduits par le serveur) : le frontend ne recompose rien.</li>
+    </ul>
+  </section>
+</main>
+<footer class="kp-footer surface-inverse">
+  <div class="kp-container">
+    <div class="kp-footer__cols">
+      <div style="grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; padding-bottom: 24px; border-bottom: 1px solid #5A5A5A">
+        <img src="../kopang-wordmark-inverse.svg" alt="Kopang" style="height: 32px; width: auto; display: block">
+        <p class="kp-sm" style="color: var(--color-text-inverse-muted); max-width: 420px">Vêtements de travail et de plein air, taillés pour durer. Laine, cuir, toile : rien de superflu.</p>
+      </div>
+      <div><p class="kp-footer__h">Boutique</p><ul class="kp-footer__list"><li><a href="#">Homme</a></li><li><a href="#">Femme</a></li><li><a href="#">Accessoires</a></li><li><a href="#">Entretien</a></li></ul></div>
+      <div><p class="kp-footer__h">Aide</p><ul class="kp-footer__list"><li><a href="#">Livraison et retours</a></li><li><a href="#">Suivre une commande</a></li><li><a href="#">Garanties légales</a></li><li><a href="#">Nous contacter</a></li></ul></div>
+      <div><p class="kp-footer__h">Informations légales</p><ul class="kp-footer__list"><li><a href="#">Mentions légales</a></li><li><a href="#">Conditions générales de vente</a></li><li><a href="#">Données personnelles</a></li><li><a href="#">Cookies</a></li></ul></div>
+      <div><p class="kp-footer__h">Rétractation</p><p class="kp-sm" style="color: var(--color-text-inverse-muted); margin-bottom: 12px">14 jours pour changer d'avis, sans compte client.</p><a class="kp-withdraw" href="index.html">Renoncer au contrat ici</a></div>
+    </div>
+    <div class="kp-footer__legal"><span>© 2026 Kopang — marque fictive de démonstration · Propulsé par Gelyan</span><span>Prix en euros, TTC, TVA française incluse.</span></div>
+  </div>
+</footer>
+</div>
+</body>
+</html>

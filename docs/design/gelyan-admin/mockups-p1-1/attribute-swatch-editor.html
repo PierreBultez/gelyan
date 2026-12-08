@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Attributs — Couleur — Gelyan Admin (maquette P1.1)</title>
+<!-- Static mockup of the Gelyan Admin back-office, Phase P1.1 (reference only, not production code).
+     Spec: docs/specs/configurable-products-and-swatches.md §5, §9.2 · Design system: docs/design/gelyan-admin/README.md -->
+<link rel="stylesheet" href="../mockups/gelyan-admin-mockups.css">
+<link rel="stylesheet" href="gelyan-admin-p1-1.css">
+<style>body{margin:0}</style>
+</head>
+<body>
+<div class="g g-app">
+  <header class="g-mtop">
+    <button class="g-iconbtn" type="button" aria-label="Ouvrir le menu" aria-expanded="false"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"></path></svg></button>
+    <span class="g-brand__mark" aria-hidden="true">g</span>
+    <span class="g-mtop__title">Attributs</span>
+    <button class="g-iconbtn" type="button" aria-label="Rechercher"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg></button>
+  </header>
+  <div class="g-side-wrap">
+    <div class="g g-side">
+  <a class="g-brand" href="../mockups/dashboard.html">
+    <span class="g-brand__mark" aria-hidden="true">g</span>
+    <span class="g-brand__name">gelyan</span>
+    <span class="g-brand__tag">Admin</span>
+  </a>
+
+  <button class="g-store" type="button" aria-label="Boutique active : Kopang, Boutique France. Changer de boutique">
+    <span class="g-store__logo" aria-hidden="true">kp</span>
+    <span style="flex: 1; min-width: 0;">
+      <span class="g-store__name">Kopang</span>
+      <span class="g-store__meta">Boutique France · fr-FR · EUR</span>
+    </span>
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 15 5 5 5-5"></path><path d="m7 9 5-5 5 5"></path></svg>
+  </button>
+
+  <button class="g-search" type="button">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
+    <span>Rechercher…</span>
+    <span class="g-kbd">Ctrl K</span>
+  </button>
+
+  <nav class="g-nav" aria-label="Navigation principale">
+    <div class="g-nav__group">
+      <a class="g-nav__item" href="../mockups/dashboard.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1"></rect><rect x="14" y="3" width="7" height="5" rx="1"></rect><rect x="14" y="12" width="7" height="9" rx="1"></rect><rect x="3" y="16" width="7" height="5" rx="1"></rect></svg>
+        Tableau de bord
+      </a>
+    </div>
+
+    <div class="g-nav__group">
+      <span class="g-nav__label">Ventes</span>
+      <a class="g-nav__item" href="../mockups/orders.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"></path><path d="M3 6h18"></path><path d="M16 10a4 4 0 0 1-8 0"></path></svg>
+        Commandes
+        <span class="g-nav__count" aria-label="4 à traiter">4</span>
+      </a>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"></path><path d="M8 8h8M8 12h8M8 16h5"></path></svg>
+        Factures &amp; avoirs
+        <span class="g-nav__soon">P1</span>
+      </a>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"></path><path d="M15 18H9"></path><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.62l-3.48-4.35A1 1 0 0 0 17.52 8H14"></path><circle cx="17" cy="18" r="2"></circle><circle cx="7" cy="18" r="2"></circle></svg>
+        Expéditions
+        <span class="g-nav__soon">P1</span>
+      </a>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"></path><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"></path></svg>
+        Rétractations
+        <span class="g-nav__soon">P1</span>
+      </a>
+    </div>
+
+    <div class="g-nav__group">
+      <span class="g-nav__label">Catalogue</span>
+      <a class="g-nav__item" href="../mockups/products.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7.5 4.27 9 5.15"></path><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path><path d="m3.3 7 8.7 5 8.7-5"></path><path d="M12 22V12"></path></svg>
+        Produits
+      </a>
+      <a class="g-nav__item" href="../mockups/categories.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2.5a1 1 0 0 1-.8-.4l-.9-1.2A1 1 0 0 0 15 3h-2a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"></path><path d="M20 21a1 1 0 0 0 1-1v-3a1 1 0 0 0-1-1h-2.9a1 1 0 0 1-.88-.55l-.42-.85a1 1 0 0 0-.92-.6H13a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"></path><path d="M3 5a2 2 0 0 0 2 2h3"></path><path d="M3 3v13a2 2 0 0 0 2 2h3"></path></svg>
+        Catégories
+      </a>
+      <a class="g-nav__item is-active" aria-current="page" href="../mockups/attributes.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"></path></svg>
+        Attributs
+      </a>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><path d="m17 8-5-5-5 5"></path><path d="M12 3v12"></path></svg>
+        Import CSV
+        <span class="g-nav__soon">P1</span>
+      </a>
+    </div>
+
+    <div class="g-nav__group">
+      <span class="g-nav__label">Clients &amp; contenu</span>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+        Clients
+        <span class="g-nav__soon">P1</span>
+      </a>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M10 13H8M16 17H8M16 13h-2"></path></svg>
+        Pages légales
+        <span class="g-nav__soon">P1</span>
+      </a>
+    </div>
+
+    <div class="g-nav__group">
+      <span class="g-nav__label">Configuration</span>
+      <a class="g-nav__item" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9 5 4h14l2 5"></path><path d="M3 9h18v2a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0Z"></path><path d="M5 13v7h14v-7"></path></svg>
+        Boutiques &amp; canaux
+      </a>
+      <a class="g-nav__item" href="../mockups/settings-payments.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"></rect><path d="M2 10h20"></path></svg>
+        Paiements
+      </a>
+      <a class="g-nav__item" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"></path><path d="M15 18H9"></path><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.62l-3.48-4.35A1 1 0 0 0 17.52 8H14"></path><circle cx="17" cy="18" r="2"></circle><circle cx="7" cy="18" r="2"></circle></svg>
+        Livraison
+      </a>
+      <a class="g-nav__item" href="../mockups/tax.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 5 5 19"></path><circle cx="6.5" cy="6.5" r="2.5"></circle><circle cx="17.5" cy="17.5" r="2.5"></circle></svg>
+        Fiscalité (TVA)
+      </a>
+      <a class="g-nav__item" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
+        Recherche
+      </a>
+      <a class="g-nav__item" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1"></rect><rect x="13" y="13" width="8" height="8" rx="1"></rect><path d="M13 7h4a2 2 0 0 1 2 2v2M11 17H7a2 2 0 0 1-2-2v-2"></path></svg>
+        Extensions
+      </a>
+      <a class="g-nav__item" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"></path></svg>
+        Équipe &amp; sécurité
+      </a>
+    </div>
+  </nav>
+
+  <div class="g-me">
+    <span class="g-avatar" aria-hidden="true">AG</span>
+    <span style="flex: 1; min-width: 0;">
+      <span class="g-me__name">Admin Gelyan</span>
+      <span class="g-me__role">Propriétaire</span>
+    </span>
+    <button class="g-iconbtn" type="button" aria-label="Se déconnecter">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><path d="m16 17 5-5-5-5"></path><path d="M21 12H9"></path></svg>
+    </button>
+  </div>
+</div>
+  </div>
+  <main class="g-main">
+    <div class="g-row" style="gap: 10px;"><span class="g-mocktag">Maquette P1.1 · Attributs — éditeur de pastilles</span><a class="g-small" href="index.html">Tous les écrans</a></div>
+    <div class="g-topbar"><nav class="g-crumbs" aria-label="Fil d'Ariane"><a href="#">Catalogue</a><span aria-hidden="true">/</span><span>Attributs</span></nav></div>
+    <div class="g-ph">
+      <div>
+        <h1 class="g-h1">Attributs</h1>
+        <p class="g-sub">Les caractéristiques que vous renseignez sur chaque produit. Un attribut « axe de variante » sert à décliner un produit configurable (couleur, taille…).</p>
+      </div>
+      <div class="g-actions"><button class="g-btn g-btn--primary" type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"></path></svg> Nouvel attribut</button></div>
+    </div>
+    <div class="g-cols">
+      <section class="g-card" aria-label="Liste des attributs" style="flex: 999 1 460px; min-width: 0;">
+        <div class="g-table-wrap">
+          <table class="g-table g-table--stack">
+            <thead><tr><th scope="col">Attribut</th><th scope="col">Type · en boutique</th><th scope="col">Valeurs</th><th scope="col">Axe</th><th scope="col" class="r">Produits</th></tr></thead>
+            <tbody>
+              <tr class="is-selected">
+                <td data-label="Attribut" class="g-td-head"><a class="g-rowlink" href="#">Couleur</a><div class="g-small g-muted mono">color</div></td>
+                <td data-label="Type">Liste<div class="g-small g-muted">Pastilles visuelles</div></td>
+                <td data-label="Valeurs"><div class="g-row" style="gap: 4px; flex-wrap: nowrap;"><span class="g-sw" style="background: #111111;" aria-hidden="true"></span><span class="g-sw" style="background: #5b665a;" aria-hidden="true"></span><span class="g-sw tx-granit" aria-hidden="true"></span><span class="g-small g-muted">+5</span></div></td>
+                <td data-label="Axe de variante"><span class="g-badge g-badge--info g-badge--plain">Oui</span></td>
+                <td data-label="Produits" class="r num">33</td>
+              </tr>
+              <tr>
+                <td data-label="Attribut" class="g-td-head"><a class="g-rowlink" href="#">Taille</a><div class="g-small g-muted mono">size</div></td>
+                <td data-label="Type">Liste<div class="g-small g-muted">Pastilles texte</div></td>
+                <td data-label="Valeurs"><div class="g-row" style="gap: 4px; flex-wrap: nowrap;"><span class="g-sw g-sw--text" aria-hidden="true">S</span><span class="g-sw g-sw--text" aria-hidden="true">M</span><span class="g-sw g-sw--text" aria-hidden="true">L</span><span class="g-small g-muted">+2</span></div></td>
+                <td data-label="Axe de variante"><span class="g-badge g-badge--info g-badge--plain">Oui</span></td>
+                <td data-label="Produits" class="r num">38</td>
+              </tr>
+              <tr>
+                <td data-label="Attribut" class="g-td-head"><a class="g-rowlink" href="#">Saison</a><div class="g-small g-muted mono">season</div></td>
+                <td data-label="Type">Liste<div class="g-small g-muted">Liste déroulante</div></td>
+                <td data-label="Valeurs"><span class="g-small">Été, Hiver, Toute saison</span></td>
+                <td data-label="Axe de variante"><span class="g-muted">—</span></td>
+                <td data-label="Produits" class="r num">2</td>
+              </tr>
+              <tr>
+                <td data-label="Attribut" class="g-td-head"><a class="g-rowlink" href="#">Composition</a><div class="g-small g-muted mono">composition</div></td>
+                <td data-label="Type">Texte</td>
+                <td data-label="Valeurs"><span class="g-muted">Saisie libre</span></td>
+                <td data-label="Axe de variante"><span class="g-muted">—</span></td>
+                <td data-label="Produits" class="r num">36</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="g-pager"><span class="g-small g-muted">Réglages boutique des pastilles (rupture, nombre par carte, info-bulle) : <a href="#">Réglages › Boutiques › Catalogue</a>.</span></div>
+      </section>
+
+      <aside class="g-drawer" aria-labelledby="drawer-h" style="flex: 1 1 560px; min-width: 0;">
+        <div class="g-card__hd">
+          <h2 class="g-h2" id="drawer-h">Couleur</h2>
+          <button class="g-iconbtn" type="button" aria-label="Fermer le panneau"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></button>
+        </div>
+        <div class="g-card__bd g-stack" style="gap: 20px;">
+          <div class="g-grid-2" style="grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));">
+            <div class="g-field"><label class="g-label" for="at-label">Libellé</label><input class="g-input" id="at-label" value="Couleur"></div>
+            <div class="g-field"><label class="g-label" for="at-code">Code technique <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg></label><input class="g-input mono" id="at-code" value="color" readonly></div>
+          </div>
+          <div class="g-stack" style="gap: 6px;">
+            <label class="g-switch"><input type="checkbox" checked disabled> <span>Axe de variante (produits configurables)</span></label>
+            <span class="g-locked"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg> Utilisé par 1 produit configurable : ne peut plus être désactivé.</span>
+          </div>
+          <fieldset class="g-rcards g-rcards--compact">
+              <legend class="g-label">Mode d'affichage en boutique</legend>
+              <label class="g-rcard"><input type="radio" name="mode"><span class="g-rcard__t">Liste déroulante</span><span class="g-rcard__prev"><span class="g-fauxselect">Couleur <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></span></span></label>
+              <label class="g-rcard"><input type="radio" name="mode"><span class="g-rcard__t">Pastilles texte</span><span class="g-rcard__prev"><span class="g-sw g-sw--text" aria-hidden="true">Noir</span><span class="g-sw g-sw--text" aria-hidden="true">Écru</span></span></label>
+              <label class="g-rcard"><input type="radio" name="mode" checked><span class="g-rcard__t">Pastilles visuelles</span><span class="g-rcard__prev"><span class="g-sw" style="background: #111111;" aria-hidden="true"></span><span class="g-sw" style="background: #5b665a;" aria-hidden="true"></span><span class="g-sw tx-granit" aria-hidden="true"></span><span class="g-sw" style="background: #eae3d2;" aria-hidden="true"></span></span></label>
+            </fieldset>
+          <div class="g-stack" style="gap: 12px;">
+            <label class="g-switch"><input type="checkbox" checked> <span>Mettre à jour l'image produit au clic</span></label>
+            <span class="g-help" style="margin: -8px 0 0 46px;">La photo de la fiche et de la carte produit bascule sur la couleur choisie.</span>
+            <label class="g-switch"><input type="checkbox"> <span>Utiliser l'image du produit si aucune pastille n'est définie</span></label>
+            <span class="g-help" style="margin: -8px 0 0 46px;">Sinon, la boutique affiche le libellé de la valeur.</span>
+            <label class="g-switch"><input type="checkbox" checked> <span>Afficher les pastilles sur les listes produits</span></label>
+            <span class="g-help" style="margin: -8px 0 0 46px;">Catégories, accueil et recherche, si le réglage boutique l'autorise.</span>
+          </div>
+          <hr class="g-divider">
+          <div class="g-stack" style="gap: 8px;">
+            <div class="g-row" style="justify-content: space-between;"><span class="g-label">Valeurs (8)</span><span class="g-small g-muted">Ordre de la boutique</span></div>
+            <p class="g-help">Glissez les poignées ou utilisez Monter / Descendre au clavier. Image de texture : JPEG, PNG ou WebP, 10 Mo max, recadrée en carré.</p>
+            <ul class="g-optlist" aria-label="Valeurs de Couleur">
+              <li class="g-optrow">
+                <span class="g-optrow__grip" title="Glisser pour réordonner"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.5"></circle><circle cx="15" cy="6" r="1.5"></circle><circle cx="9" cy="12" r="1.5"></circle><circle cx="15" cy="12" r="1.5"></circle><circle cx="9" cy="18" r="1.5"></circle><circle cx="15" cy="18" r="1.5"></circle></svg></span>
+                <span class="g-sw g-sw--md" style="background: #111111;" aria-hidden="true"></span>
+                <input class="g-input" value="Noir" aria-label="Libellé de la valeur 1">
+                <div class="g-optrow__val"><div class="g-row" style="gap: 6px; flex-wrap: nowrap;"><span class="g-ttog" role="group" aria-label="Type de pastille pour Noir"><button type="button" aria-pressed="true" aria-label="Couleur"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"></circle><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"></circle><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"></circle><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"></circle><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1a1.6 1.6 0 0 1 1.6-1.7h2c3 0 5.6-2.5 5.6-5.6C22 6 17.5 2 12 2z"></path></svg></button><button type="button" aria-pressed="false" aria-label="Image"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="9" cy="9" r="2"></circle><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"></path></svg></button></span><span class="g-hex"><input type="color" value="#111111" aria-label="Choisir la couleur de Noir"><input class="g-input mono" value="#111111" aria-label="Code couleur de Noir" spellcheck="false"></span></div></div>
+                <div class="g-optrow__tools">
+                  <button class="g-iconbtn" type="button" aria-label="Monter Noir" disabled><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6"></path></svg></button>
+                  <button class="g-iconbtn" type="button" aria-label="Descendre Noir"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+                  <button class="g-iconbtn" type="button" aria-label="Autres actions pour Noir" aria-haspopup="menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></svg></button>
+                </div>
+              </li>
+              <li class="g-optrow">
+                <span class="g-optrow__grip" title="Glisser pour réordonner"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.5"></circle><circle cx="15" cy="6" r="1.5"></circle><circle cx="9" cy="12" r="1.5"></circle><circle cx="15" cy="12" r="1.5"></circle><circle cx="9" cy="18" r="1.5"></circle><circle cx="15" cy="18" r="1.5"></circle></svg></span>
+                <span class="g-sw g-sw--md" style="background: #5b665a;" aria-hidden="true"></span>
+                <input class="g-input" value="Pin nordique" aria-label="Libellé de la valeur 2">
+                <div class="g-optrow__val"><div class="g-row" style="gap: 6px; flex-wrap: nowrap;"><span class="g-ttog" role="group" aria-label="Type de pastille pour Pin nordique"><button type="button" aria-pressed="true" aria-label="Couleur"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"></circle><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"></circle><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"></circle><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"></circle><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1a1.6 1.6 0 0 1 1.6-1.7h2c3 0 5.6-2.5 5.6-5.6C22 6 17.5 2 12 2z"></path></svg></button><button type="button" aria-pressed="false" aria-label="Image"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="9" cy="9" r="2"></circle><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"></path></svg></button></span><span class="g-hex"><input type="color" value="#5b665a" aria-label="Choisir la couleur de Pin nordique"><input class="g-input mono" value="#5b665a" aria-label="Code couleur de Pin nordique" spellcheck="false"></span></div></div>
+                <div class="g-optrow__tools">
+                  <button class="g-iconbtn" type="button" aria-label="Monter Pin nordique"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6"></path></svg></button>
+                  <button class="g-iconbtn" type="button" aria-label="Descendre Pin nordique"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+                  <button class="g-iconbtn" type="button" aria-label="Autres actions pour Pin nordique" aria-haspopup="menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></svg></button>
+                </div>
+              </li>
+              <li class="g-optrow">
+                <span class="g-optrow__grip" title="Glisser pour réordonner"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.5"></circle><circle cx="15" cy="6" r="1.5"></circle><circle cx="9" cy="12" r="1.5"></circle><circle cx="15" cy="12" r="1.5"></circle><circle cx="9" cy="18" r="1.5"></circle><circle cx="15" cy="18" r="1.5"></circle></svg></span>
+                <span class="g-sw g-sw--md tx-granit" aria-hidden="true"></span>
+                <input class="g-input" value="Laine granit" aria-label="Libellé de la valeur 3">
+                <div class="g-optrow__val"><div class="g-row" style="gap: 6px; flex-wrap: nowrap;"><span class="g-ttog" role="group" aria-label="Type de pastille pour Laine granit"><button type="button" aria-pressed="false" aria-label="Couleur"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"></circle><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"></circle><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"></circle><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"></circle><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1a1.6 1.6 0 0 1 1.6-1.7h2c3 0 5.6-2.5 5.6-5.6C22 6 17.5 2 12 2z"></path></svg></button><button type="button" aria-pressed="true" aria-label="Image"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="9" cy="9" r="2"></circle><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"></path></svg></button></span><span class="g-upl"><button class="g-btn g-btn--secondary g-btn--sm" type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><path d="m17 8-5-5-5 5"></path><path d="M12 3v12"></path></svg> Remplacer<span class="sr"> l'image de Laine granit</span></button><button class="g-iconbtn" type="button" style="width: 30px; height: 30px; color: var(--g-danger);" aria-label="Retirer l'image de Laine granit"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></button></span></div></div>
+                <div class="g-optrow__tools">
+                  <button class="g-iconbtn" type="button" aria-label="Monter Laine granit"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6"></path></svg></button>
+                  <button class="g-iconbtn" type="button" aria-label="Descendre Laine granit"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+                  <button class="g-iconbtn" type="button" aria-label="Autres actions pour Laine granit" aria-haspopup="menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></svg></button>
+                </div>
+              </li>
+              <li class="g-optrow">
+                <span class="g-optrow__grip" title="Glisser pour réordonner"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.5"></circle><circle cx="15" cy="6" r="1.5"></circle><circle cx="9" cy="12" r="1.5"></circle><circle cx="15" cy="12" r="1.5"></circle><circle cx="9" cy="18" r="1.5"></circle><circle cx="15" cy="18" r="1.5"></circle></svg></span>
+                <span class="g-sw g-sw--md" style="background: #c8b48a;" aria-hidden="true"></span>
+                <input class="g-input" value="Sable" aria-label="Libellé de la valeur 4">
+                <div class="g-optrow__val"><div class="g-row" style="gap: 6px; flex-wrap: nowrap;"><span class="g-ttog" role="group" aria-label="Type de pastille pour Sable"><button type="button" aria-pressed="true" aria-label="Couleur"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"></circle><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"></circle><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"></circle><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"></circle><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1a1.6 1.6 0 0 1 1.6-1.7h2c3 0 5.6-2.5 5.6-5.6C22 6 17.5 2 12 2z"></path></svg></button><button type="button" aria-pressed="false" aria-label="Image"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="9" cy="9" r="2"></circle><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"></path></svg></button></span><span class="g-hex"><input type="color" value="#c8b48a" aria-label="Choisir la couleur de Sable"><input class="g-input mono" value="#c8b48a" aria-label="Code couleur de Sable" spellcheck="false"></span></div></div>
+                <div class="g-optrow__tools">
+                  <button class="g-iconbtn" type="button" aria-label="Monter Sable"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6"></path></svg></button>
+                  <button class="g-iconbtn is-focus" type="button" aria-label="Descendre Sable" style="outline: 2px solid var(--g-focus); outline-offset: 2px;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+                  <button class="g-iconbtn" type="button" aria-label="Autres actions pour Sable" aria-haspopup="menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></svg></button>
+                </div>
+              </li>
+              <li class="g-optrow">
+                <span class="g-optrow__grip" title="Glisser pour réordonner"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.5"></circle><circle cx="15" cy="6" r="1.5"></circle><circle cx="9" cy="12" r="1.5"></circle><circle cx="15" cy="12" r="1.5"></circle><circle cx="9" cy="18" r="1.5"></circle><circle cx="15" cy="18" r="1.5"></circle></svg></span>
+                <span class="g-sw g-sw--md" style="background: #eae3d2;" aria-hidden="true"></span>
+                <input class="g-input" value="Écru" aria-label="Libellé de la valeur 5">
+                <div class="g-optrow__val"><div class="g-row" style="gap: 6px; flex-wrap: nowrap;"><span class="g-ttog" role="group" aria-label="Type de pastille pour Écru"><button type="button" aria-pressed="true" aria-label="Couleur"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"></circle><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"></circle><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"></circle><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"></circle><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1a1.6 1.6 0 0 1 1.6-1.7h2c3 0 5.6-2.5 5.6-5.6C22 6 17.5 2 12 2z"></path></svg></button><button type="button" aria-pressed="false" aria-label="Image"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="9" cy="9" r="2"></circle><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"></path></svg></button></span><span class="g-hex"><input type="color" value="#eae3d2" aria-label="Choisir la couleur de Écru"><input class="g-input mono" value="#eae3d2" aria-label="Code couleur de Écru" spellcheck="false"></span></div></div>
+                <div class="g-optrow__tools">
+                  <button class="g-iconbtn" type="button" aria-label="Monter Écru"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6"></path></svg></button>
+                  <button class="g-iconbtn" type="button" aria-label="Descendre Écru"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+                  <button class="g-iconbtn" type="button" aria-label="Autres actions pour Écru" aria-haspopup="menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></svg></button>
+                </div>
+              </li>
+              <li class="g-optrow">
+                <span class="g-optrow__grip" title="Glisser pour réordonner"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.5"></circle><circle cx="15" cy="6" r="1.5"></circle><circle cx="9" cy="12" r="1.5"></circle><circle cx="15" cy="12" r="1.5"></circle><circle cx="9" cy="18" r="1.5"></circle><circle cx="15" cy="18" r="1.5"></circle></svg></span>
+                <span class="g-sw g-sw--md" style="background: #4a5560;" aria-hidden="true"></span>
+                <input class="g-input" value="Ardoise" aria-label="Libellé de la valeur 6">
+                <div class="g-optrow__val"><div class="g-row" style="gap: 6px; flex-wrap: nowrap;"><span class="g-ttog" role="group" aria-label="Type de pastille pour Ardoise"><button type="button" aria-pressed="true" aria-label="Couleur"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"></circle><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"></circle><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"></circle><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"></circle><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1a1.6 1.6 0 0 1 1.6-1.7h2c3 0 5.6-2.5 5.6-5.6C22 6 17.5 2 12 2z"></path></svg></button><button type="button" aria-pressed="false" aria-label="Image"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="9" cy="9" r="2"></circle><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"></path></svg></button></span><span class="g-hex"><input type="color" value="#4a5560" aria-label="Choisir la couleur de Ardoise"><input class="g-input mono" value="#4a5560" aria-label="Code couleur de Ardoise" spellcheck="false"></span></div></div>
+                <div class="g-optrow__tools">
+                  <button class="g-iconbtn" type="button" aria-label="Monter Ardoise"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6"></path></svg></button>
+                  <button class="g-iconbtn" type="button" aria-label="Descendre Ardoise"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+                  <button class="g-iconbtn" type="button" aria-label="Autres actions pour Ardoise" aria-haspopup="menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></svg></button>
+                </div>
+              </li>
+              <li class="g-optrow">
+                <span class="g-optrow__grip" title="Glisser pour réordonner"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.5"></circle><circle cx="15" cy="6" r="1.5"></circle><circle cx="9" cy="12" r="1.5"></circle><circle cx="15" cy="12" r="1.5"></circle><circle cx="9" cy="18" r="1.5"></circle><circle cx="15" cy="18" r="1.5"></circle></svg></span>
+                <span class="g-sw g-sw--md" style="background: #8e3b2e;" aria-hidden="true"></span>
+                <input class="g-input" value="Brique" aria-label="Libellé de la valeur 7">
+                <div class="g-optrow__val"><div class="g-row" style="gap: 6px; flex-wrap: nowrap;"><span class="g-ttog" role="group" aria-label="Type de pastille pour Brique"><button type="button" aria-pressed="true" aria-label="Couleur"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"></circle><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"></circle><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"></circle><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"></circle><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1a1.6 1.6 0 0 1 1.6-1.7h2c3 0 5.6-2.5 5.6-5.6C22 6 17.5 2 12 2z"></path></svg></button><button type="button" aria-pressed="false" aria-label="Image"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="9" cy="9" r="2"></circle><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"></path></svg></button></span><span class="g-hex"><input type="color" value="#8e3b2e" aria-label="Choisir la couleur de Brique"><input class="g-input mono" value="#8e3b2e" aria-label="Code couleur de Brique" spellcheck="false"></span></div></div>
+                <div class="g-optrow__tools">
+                  <button class="g-iconbtn" type="button" aria-label="Monter Brique"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6"></path></svg></button>
+                  <button class="g-iconbtn" type="button" aria-label="Descendre Brique"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+                  <button class="g-iconbtn" type="button" aria-label="Autres actions pour Brique" aria-haspopup="menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></svg></button>
+                </div>
+              </li>
+              <li class="g-optrow">
+                <span class="g-optrow__grip" title="Glisser pour réordonner"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.5"></circle><circle cx="15" cy="6" r="1.5"></circle><circle cx="9" cy="12" r="1.5"></circle><circle cx="15" cy="12" r="1.5"></circle><circle cx="9" cy="18" r="1.5"></circle><circle cx="15" cy="18" r="1.5"></circle></svg></span>
+                <span class="g-sw g-sw--md" style="background: #1f2a44;" aria-hidden="true"></span>
+                <input class="g-input" value="Marine" aria-label="Libellé de la valeur 8">
+                <div class="g-optrow__val"><div class="g-row" style="gap: 6px; flex-wrap: nowrap;"><span class="g-ttog" role="group" aria-label="Type de pastille pour Marine"><button type="button" aria-pressed="true" aria-label="Couleur"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"></circle><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"></circle><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"></circle><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"></circle><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1a1.6 1.6 0 0 1 1.6-1.7h2c3 0 5.6-2.5 5.6-5.6C22 6 17.5 2 12 2z"></path></svg></button><button type="button" aria-pressed="false" aria-label="Image"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="9" cy="9" r="2"></circle><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"></path></svg></button></span><span class="g-hex"><input type="color" value="#1f2a44" aria-label="Choisir la couleur de Marine"><input class="g-input mono" value="#1f2a44" aria-label="Code couleur de Marine" spellcheck="false"></span></div></div>
+                <div class="g-optrow__tools">
+                  <button class="g-iconbtn" type="button" aria-label="Monter Marine"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6"></path></svg></button>
+                  <button class="g-iconbtn" type="button" aria-label="Descendre Marine" disabled><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+                  <button class="g-iconbtn" type="button" aria-label="Autres actions pour Marine" aria-haspopup="menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></svg></button>
+                </div>
+              </li>
+            </ul>
+            <p class="sr" role="status">Valeur « Sable » déplacée en position 4 sur 8.</p>
+            <div class="g-row" style="gap: 8px;">
+              <button class="g-btn g-btn--ghost g-btn--sm" type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"></path></svg> Ajouter une valeur</button>
+            </div>
+            <div class="g-card" style="padding: 12px; display: flex; gap: 12px; align-items: center; border-style: dashed; background: var(--chiffon-800);">
+              <span class="g-upl__drop" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><path d="m17 8-5-5-5 5"></path><path d="M12 3v12"></path></svg></span>
+              <span class="g-small"><strong>Nouvelle texture</strong> : glissez une image sur une ligne pour en faire sa pastille, ou utilisez le bouton Image <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="9" cy="9" r="2"></circle><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"></path></svg>.</span>
+            </div>
+          </div>
+        </div>
+        <div class="g-card__ft">
+          <button class="g-btn g-btn--danger-ghost" type="button" disabled title="Utilisé par 33 produits">Supprimer</button>
+          <button class="g-btn g-btn--primary" type="button">Enregistrer</button>
+        </div>
+      </aside>
+    </div>
+  </main>
+</div>
+
+</body>
+</html>
