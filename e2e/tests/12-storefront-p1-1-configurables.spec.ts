@@ -3,6 +3,7 @@ import { expect, type Page, test } from '@playwright/test';
 import {
   E2E,
   VIEWPORTS,
+  adminTest,
   choose,
   dismissCookieNotice,
   expectNoAxeViolations,
@@ -108,13 +109,16 @@ test('Storefront P1.1: category card swatches preview & deep-link, cross-filteri
   await expect(page.getByTestId('summary-line-options')).toContainText('Couleur : Noir profond · Taille : M');
 });
 
-test('Admin order detail displays configurable variant selected options', async ({ page }) => {
+// The Admin step shares the loopback IP quota with the preceding specs: `adminTest` honors the
+// API's Retry-After (up to a full window), so the test and its sign-in assertion wait past it.
+adminTest('Admin order detail displays configurable variant selected options', async ({ page }) => {
+  adminTest.setTimeout(180_000);
   expect(variantOrderNumber).not.toBe('');
   await page.goto(`${E2E.apiUrl}/admin/`);
   await page.locator('#admin-email').fill(E2E.owner.email);
   await page.locator('#admin-password').fill(E2E.owner.password);
   await page.getByRole('button', { name: 'Se connecter' }).click();
-  await expect(page).not.toHaveURL(/login/);
+  await expect(page).not.toHaveURL(/login/, { timeout: 75_000 });
 
   await page.goto(`${E2E.apiUrl}/admin/orders`);
   const row = page.getByRole('row', { name: new RegExp(variantOrderNumber) });
