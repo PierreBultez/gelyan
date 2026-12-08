@@ -1,5 +1,15 @@
 import { DOCUMENT } from '@angular/common';
-import { Component, computed, effect, inject, input, output, signal, viewChildren } from '@angular/core';
+import {
+  Component,
+  DestroyRef,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+  viewChildren,
+} from '@angular/core';
 import type { ErrorStateMatcher } from '@angular/material/core';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatSelect, MatSelectModule } from '@angular/material/select';
@@ -180,6 +190,15 @@ export class VariantSelectorComponent {
         select.updateErrorState();
       }
     });
+
+    // WCAG 1.4.13: Escape dismisses a hovered swatch tooltip even when the swatch is not focused.
+    const onDocKeydown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !this.tooltipDismissed()) {
+        this.tooltipDismissed.set(true);
+      }
+    };
+    this.document.addEventListener('keydown', onDocKeydown);
+    inject(DestroyRef).onDestroy(() => this.document.removeEventListener('keydown', onDocKeydown));
   }
 
   /** Move keyboard focus to the first selectable control of `axisCode` (after incomplete submit). */

@@ -12,7 +12,7 @@ Run the full Definition-of-Done check script (Rust formatting, Clippy, `cargo de
 DATABASE_URL="postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan" ./scripts/check-all.sh
 ```
 
-- ✅ Expected: `ALL DEFINITION-OF-DONE CHECKS PASSED.` (including `apps/storefront-angular` Vitest **13 files / 121 tests**, `npm run test:ssr-smoke` with configurable deep-link check, and `e2e/tests/12-storefront-p1-1-configurables.spec.ts` with **0 axe WCAG 2.1 AA violations** at 375 px & 1280 px).
+- ✅ Expected: `ALL DEFINITION-OF-DONE CHECKS PASSED.` (including `apps/storefront-angular` Vitest **13 files / 123 tests**, `npm run test:ssr-smoke` with configurable deep-link server-counter check, and `e2e/tests/12-storefront-p1-1-configurables.spec.ts` with **0 axe WCAG 2.1 AA violations** at 375 px & 1280 px).
 
 ---
 
@@ -24,7 +24,7 @@ In a dedicated terminal, boot a fresh disposable database (`gelyan_dev`), native
 npm run dev -- --fresh
 ```
 
-- ✅ Expected: Services start cleanly, Meilisearch CE indexes 6 top-level demo products (the 24 `not_visible` variants are excluded as standalone hits and aggregated into `KPG-HOODIE-CFG`), and the storefront is live at `http://127.0.0.1:4200`.
+- ✅ Expected: Services start cleanly, Meilisearch CE indexes 6 top-level demo products (the 24 `not_visible` variants are excluded as standalone hits and aggregated into `KPG-HOODIE-CFG`), and the storefront is live at `http://127.0.0.1:4200`. *(Note: procedural demo media are uploaded after the catalog SQL commit; if a manual `gelyan-cli demo install` ever fails during media encoding, recreate the disposable database with `npm run dev -- --fresh` since the empty-database guard refuses non-empty databases.)*
 
 ---
 

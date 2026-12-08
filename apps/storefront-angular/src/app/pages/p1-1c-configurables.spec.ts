@@ -424,8 +424,9 @@ describe('P1.1c Configurable ProductPageComponent (5 states, SEO & ProductGroup)
     expect(select?.getAttribute('aria-invalid')).toBe('true');
     expect(select?.getAttribute('aria-describedby')).toContain('err-size');
 
-    // Escape on visual swatch dismisses tooltip (WCAG 1.4.13)
-    noirBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    // Escape at document level dismisses hovered swatch tooltip even without focus (WCAG 1.4.13)
+    const doc = TestBed.inject(DOCUMENT);
+    doc.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     fixture.detectChanges();
     expect(noirBtn.classList.contains('is-tip-hidden')).toBe(true);
   });

@@ -95,6 +95,11 @@ pub async fn install_demo_data(pool: &PgPool) -> Result<DemoInstallReport, Gelya
 
 /// Install the Kopang demo store baseline + P1.1 enriched catalog fixture, optionally encoding and
 /// storing procedural swatch texture & variant product images into `media_storage`.
+///
+/// Note: procedural media uploads run after the SQL transaction commits (each upload writes
+/// immutable blobs and registers its own `product_media` / swatch row). If media encoding fails
+/// mid-way, the empty-database guard refuses a second run — recreate the disposable database
+/// (`npm run dev -- --fresh`) before retrying.
 #[allow(clippy::too_many_lines)]
 pub async fn install_demo_data_with_media(
     pool: &PgPool,
