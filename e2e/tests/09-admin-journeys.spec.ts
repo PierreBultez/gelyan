@@ -1,4 +1,4 @@
-import { type BrowserContext, expect as baseExpect, type Locator, type Page, test } from '@playwright/test';
+import { type BrowserContext, expect as baseExpect, type Locator, type Page } from '@playwright/test';
 
 import {
   E2E,
@@ -6,7 +6,7 @@ import {
   choose,
   dismissCookieNotice,
   fillCheckoutForm,
-  respectAdminReadRateLimit,
+  adminTest as test,
 } from '../support/env';
 
 /**
@@ -19,7 +19,7 @@ import {
  * schedules the reduced-rate change on a date computed from today, never earlier than next month.
  */
 test.describe.configure({ mode: 'serial', timeout: 120_000 });
-const expect = baseExpect.configure({ timeout: 20_000 });
+const expect = baseExpect.configure({ timeout: 65_000 });
 
 const CUSTOMER_EMAIL = 'parcours-s5g@example.test';
 const BANK_REFERENCE = 'VIR-E2E-S5G';
@@ -90,7 +90,6 @@ test('Storefront: a shopper places the bank transfer order the journeys work on'
 
 test('Journey 1 — sign in, read the dashboard and jump to the order with the Ctrl K palette', async ({ page }) => {
   expect(orderNumber).not.toBe('');
-  await respectAdminReadRateLimit(page);
   await page.goto(admin('/login'));
   await page.locator('#admin-email').fill(E2E.owner.email);
   await page.locator('#admin-password').fill(E2E.owner.password);
@@ -154,7 +153,6 @@ test('Journey 1 — sign in, read the dashboard and jump to the order with the C
 test('Journey 2 — confirm the bank transfer from « À traiter »', async ({ browser }) => {
   const context = await browser.newContext({ storageState });
   const page = await context.newPage();
-  await respectAdminReadRateLimit(page);
   await page.goto(admin('/orders'));
   // Default view is « À traiter » while at least one order needs an action.
   await expect(page).toHaveURL(/\/admin\/orders\?view=needs_action$/);
@@ -229,7 +227,6 @@ test('Journey 2 — confirm the bank transfer from « À traiter »', async ({ b
 test('Journey 3 — change a price through the immutable « Modifier le prix… » dialog', async ({ browser }) => {
   const context = await browser.newContext({ storageState });
   const page = await context.newPage();
-  await respectAdminReadRateLimit(page);
   await page.goto(admin('/products'));
   const main = page.getByRole('main');
   await main.getByRole('searchbox', { name: 'Rechercher un produit' }).fill(PRODUCT_SKU);
@@ -264,7 +261,6 @@ test('Journey 3 — change a price through the immutable « Modifier le prix… 
 test('Journey 4 — schedule a reduced VAT rate change, then hit the overlap guard', async ({ browser }) => {
   const context = await browser.newContext({ storageState });
   const page = await context.newPage();
-  await respectAdminReadRateLimit(page);
   await page.goto(admin('/settings/tax'));
   const main = page.getByRole('main');
   await expect(main.getByRole('region', { name: 'Taux en vigueur · France' })).toContainText('5,5\u202F%');
@@ -311,7 +307,6 @@ test('Journey 4 — schedule a reduced VAT rate change, then hit the overlap gua
 test('Journey 5 — product edit blocks stale writes after 503 via Ctrl+K and palette ignores cleared in-flight search', async ({ browser }) => {
   const context = await browser.newContext({ storageState });
   const page = await context.newPage();
-  await respectAdminReadRateLimit(page);
 
   // Discover two distinct products from the Admin API
   await page.goto(admin('/products'));

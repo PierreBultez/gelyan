@@ -223,12 +223,16 @@ async fn m9_financial_snapshot_is_frozen_and_gelyan_app_cannot_rewrite_or_delete
         assert_eq!(sqlstate_of(&app, sql, order_id).await, "23514", "{sql}");
     }
 
-    // GDPR scrubbing of the attribute snapshot remains possible.
-    sqlx::query("UPDATE order_items SET attributes_snapshot = '{}' WHERE order_id = $1")
-        .bind(order_id)
-        .execute(&app)
-        .await
-        .expect("scrubbing attributes_snapshot to {} stays allowed");
+    // Snapshot scrubbing belongs to the retention trigger.
+    assert_eq!(
+        sqlstate_of(
+            &app,
+            "UPDATE order_items SET attributes_snapshot = '{}' WHERE order_id = $1",
+            order_id,
+        )
+        .await,
+        "42501"
+    );
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]

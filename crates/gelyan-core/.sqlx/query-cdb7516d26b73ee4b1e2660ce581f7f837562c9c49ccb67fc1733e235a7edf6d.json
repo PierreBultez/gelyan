@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT tr.rate\n        FROM tax_rules tr\n        JOIN tax_classes ctc ON ctc.id = tr.customer_tax_class_id\n        WHERE tr.product_tax_class_id = $1\n          AND ctc.code = 'customer_retail'\n          AND tr.country_code = $2\n          AND tr.region_code = ''\n          AND tr.postcode_pattern = ''\n          AND tr.valid_period @> now()\n        ORDER BY tr.priority DESC, tr.id ASC\n        LIMIT 1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "rate",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "tax_rules",
+            "name": "rate"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bpchar"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "cdb7516d26b73ee4b1e2660ce581f7f837562c9c49ccb67fc1733e235a7edf6d"
+}

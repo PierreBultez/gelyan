@@ -14,6 +14,7 @@ import { ProductsListPageComponent } from './products-list-page.component';
 describe('ProductsListPageComponent', () => {
   const product: AdminProductSummaryDto = {
     id: 'draft-id', sku: 'DRAFT-1', name: 'Bonnet', status: 'draft', product_type: 'simple',
+    variant_count: 0, active_variant_count: 0, has_price_range: false,
     updated_at: '2026-12-01T10:00:00Z', visibility: 'catalog_search', can_delete: true,
     completeness_issues: ['missing_image'], is_low_stock: true, is_on_sale: true, manage_stock: true,
     available_qty: '2', price_display: '20,00 €', price_tax_included: false,

@@ -13,6 +13,9 @@ import type { CreateAdminProductRequestDtoAttributes } from './createAdminProduc
 import type { CreateAdminProductRequestDtoGpsrEuResponsible } from './createAdminProductRequestDtoGpsrEuResponsible';
 import type { CreateAdminProductRequestDtoGpsrManufacturer } from './createAdminProductRequestDtoGpsrManufacturer';
 import type { CreateAdminProductRequestDtoGpsrSafetyWarningsI18n } from './createAdminProductRequestDtoGpsrSafetyWarningsI18n';
+import type { ProductStatusDto } from './productStatusDto';
+import type { ProductTypeDto } from './productTypeDto';
+import type { ProductVisibilityDto } from './productVisibilityDto';
 
 export interface CreateAdminProductRequestDto {
   attribute_set_id: string;
@@ -28,15 +31,16 @@ export interface CreateAdminProductRequestDto {
   initial_price?: CreateAdminProductPriceRequestDto | null;
   inventory?: AdminProductInventoryInputDto | null;
   is_withdrawal_excluded?: boolean;
+  product_type?: ProductTypeDto | null;
   sku: string;
-  status?: string;
+  status?: ProductStatusDto;
   tax_class_id: string;
   translations?: AdminProductTranslationInputDto[];
   /** @nullable */
   unit_measure?: string | null;
   /** @nullable */
   unit_quantity?: string | null;
-  visibility?: string;
+  visibility?: ProductVisibilityDto;
   /** @nullable */
   weight_grams?: number | null;
   /** @nullable */

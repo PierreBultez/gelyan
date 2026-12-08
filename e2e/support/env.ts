@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import AxeBuilder from '@axe-core/playwright';
-import { type APIRequestContext, type APIResponse, type Locator, type Page, expect, request } from '@playwright/test';
+import { type APIRequestContext, type APIResponse, type Locator, type Page, expect, request, test as baseTest } from '@playwright/test';
 
 /**
  * The E2E stack runs `scripts/dev.sh --fresh`, which DROPS its database: only a disposable `*_e2e`
@@ -53,14 +53,25 @@ async function respectApiRateLimit(send: () => Promise<APIResponse>): Promise<AP
   return send();
 }
 
-/** Keep Admin browser reads on the same retry schedule as the API client. */
-export async function respectAdminReadRateLimit(page: Page): Promise<void> {
-  await page.route('**/api/admin/v1/**', async (route) => {
-    if (route.request().method() !== 'GET') return route.continue();
-    const response = await respectApiRateLimit(() => route.fetch());
-    await route.fulfill({ response });
-  });
-}
+/** Admin browser tests share one loopback IP and honor the API's Retry-After window. */
+export const adminTest = baseTest.extend({
+  page: async ({ page }, use) => {
+    await page.route('**/api/admin/v1/**', async (route) => {
+      const request = route.request();
+      const isLogin = request.method() === 'POST'
+        && new URL(request.url()).pathname === '/api/admin/v1/auth/login';
+      if (request.method() !== 'GET' && !isLogin) return route.continue();
+      const response = await respectApiRateLimit(() => route.fetch());
+      await route.fulfill({ response });
+    });
+    try {
+      await use(page);
+    } finally {
+      // Navigation can leave a throttled background read waiting when the test ends.
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+    }
+  },
+});
 
 /** Authenticated Admin API client (session cookie + anti-CSRF header). */
 export async function adminApi(): Promise<APIRequestContext> {

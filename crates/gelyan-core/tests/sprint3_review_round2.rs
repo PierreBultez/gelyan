@@ -77,6 +77,7 @@ fn product_input(
     status: &str,
 ) -> CreateAdminProductInput {
     CreateAdminProductInput {
+        product_type: None,
         sku: sku.to_owned(),
         attribute_set_id,
         tax_class_id,
@@ -627,6 +628,7 @@ async fn attributes_still_used_by_products_cannot_be_removed(migrator_pool: PgPo
         is_variant_axis: false,
         is_required: false,
         sort_order: 0,
+        ..Default::default()
     };
     let opt = |code: &str| CreateAttributeOptionInput {
         code: code.to_owned(),

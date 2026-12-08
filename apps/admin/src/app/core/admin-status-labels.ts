@@ -95,6 +95,7 @@ export const COMPLETENESS_LABELS: Readonly<Record<ProductCompletenessIssueDto, s
   missing_gpsr_manufacturer: 'Fabricant à renseigner',
   missing_category: 'Catégorie manquante',
   missing_required_attribute: 'Caractéristique obligatoire manquante',
+  missing_active_variants: 'Aucune variante en ligne',
 };
 
 export const OSS_ALERT_LABELS: Readonly<Record<OssAlertLevelDto, AdminStatusLabel>> = {

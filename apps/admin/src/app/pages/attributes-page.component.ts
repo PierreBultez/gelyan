@@ -13,7 +13,7 @@ import { MatTableModule } from '@angular/material/table';
 import { MatTabsModule } from '@angular/material/tabs';
 import {
   type AdminAttributeDefinitionDto, type AdminAttributeOptionDto, type AdminAttributeSetDto,
-  type AdminAttributeSetItemInputDto, GelyanAPIService, listAdminAttributesResource, listAdminAttributeSetsResource,
+  type AdminAttributeSetItemInputDto, type OptionSwatchTypeDto, GelyanAPIService, listAdminAttributesResource, listAdminAttributeSetsResource,
 } from '@gelyan/sdk-angular';
 import { firstValueFrom, take } from 'rxjs';
 
@@ -354,18 +354,23 @@ export class AttributesPageComponent {
     for (const [index, option] of this.options().entries()) {
       const current = existing.get(option.code);
       const label = option.label.trim();
-      const swatch = option.color ? option.swatch || '#000000' : null;
-      const type = option.color ? 'color' : 'text';
+      const type: OptionSwatchTypeDto = option.color ? 'color' : current?.swatch_type === 'image' ? 'image' : 'text';
+      const swatch = option.color ? option.swatch || '#000000' : current?.swatch_type === type ? current.swatch_value ?? null : null;
       const sortOrder = index * 10;
       const payload = {
         label_i18n: { ...current?.label_i18n, fr: label, 'fr-FR': label },
-        sort_order: sortOrder, swatch_type: type, swatch_value: swatch,
+        sort_order: sortOrder,
       };
+      const visualChanged = current?.swatch_type !== type || (current.swatch_value ?? null) !== swatch;
       if (!current) {
-        await firstValueFrom(this.api.createAdminAttributeOption(attribute.id, { ...payload, code: option.code }));
-      } else if (label !== this.label(current.label_i18n, current.code) || current.sort_order !== sortOrder
-        || current.swatch_type !== type || (current.swatch_value ?? null) !== swatch) {
-        await firstValueFrom(this.api.updateAdminAttributeOption(attribute.id, current.id, { ...payload, clear_swatch_value: !swatch }));
+        await firstValueFrom(this.api.createAdminAttributeOption(attribute.id, {
+          ...payload, code: option.code, swatch_type: type, swatch_value: swatch,
+        }));
+      } else if (label !== this.label(current.label_i18n, current.code) || current.sort_order !== sortOrder || visualChanged) {
+        await firstValueFrom(this.api.updateAdminAttributeOption(attribute.id, current.id, {
+          ...payload,
+          ...(visualChanged && { swatch_type: type, swatch_value: swatch, clear_swatch_value: !swatch }),
+        }));
       }
       existing.delete(option.code);
     }

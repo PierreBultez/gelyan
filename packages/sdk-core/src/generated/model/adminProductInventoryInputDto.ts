@@ -10,7 +10,8 @@ export interface AdminProductInventoryInputDto {
   allow_backorder?: boolean;
   /** @nullable */
   low_stock_threshold?: string | null;
-  manage_stock?: boolean;
+  /** @nullable */
+  manage_stock?: boolean | null;
   /** Decimal string (e.g. `"25"`). */
   quantity: string;
 }

@@ -26,7 +26,15 @@ use crate::pricing::{
     list_product_prices, list_product_promotions, map_price_range_err,
     snapshot_active_prices_to_history_tx, transaction_now_tx,
 };
-use crate::routing::{delete_entity_routes_tx, is_valid_slug, sync_canonical_route_alias_tx};
+use crate::routing::{
+    delete_canonical_200_routes_tx, delete_entity_routes_tx, is_valid_slug,
+    sync_canonical_route_alias_tx,
+};
+use crate::variants::{
+    ALLOWED_PRODUCT_TYPES, AdminInheritedGpsrView, AdminProductVariantSummaryView,
+    AdminVariantAxisView, compute_variant_combination_key, load_product_variant_axes_tx,
+    load_product_variants_tx,
+};
 
 /// Allowed `products.status` values.
 pub const ALLOWED_PRODUCT_STATUSES: &[&str] = &["draft", "active", "archived"];
@@ -116,6 +124,7 @@ pub enum ProductCompletenessIssue {
     MissingGpsrManufacturer,
     MissingCategory,
     MissingRequiredAttribute,
+    MissingActiveVariants,
 }
 
 /// Active promotion summary embedded on Admin product list rows.
@@ -164,6 +173,11 @@ pub struct AdminProductSummary {
     pub id: Uuid,
     pub sku: String,
     pub product_type: String,
+    pub parent_id: Option<Uuid>,
+    pub parent_name: Option<String>,
+    pub variant_count: i64,
+    pub active_variant_count: i64,
+    pub has_price_range: bool,
     pub status: String,
     pub visibility: String,
     pub name: String,
@@ -191,6 +205,12 @@ pub struct AdminProductDetail {
     pub id: Uuid,
     pub sku: String,
     pub product_type: String,
+    pub parent_id: Option<Uuid>,
+    pub parent_name: Option<String>,
+    pub parent_sku: Option<String>,
+    pub variant_axes: Vec<AdminVariantAxisView>,
+    pub variants: Vec<AdminProductVariantSummaryView>,
+    pub inherited_gpsr: Option<AdminInheritedGpsrView>,
     pub attribute_set_id: Uuid,
     pub tax_class_id: Uuid,
     pub status: String,
@@ -227,6 +247,8 @@ pub struct AdminProductDetail {
 pub struct AdminProductListFilter {
     pub q: Option<String>,
     pub status: Option<String>,
+    pub product_type: Option<String>,
+    pub include_variants: Option<bool>,
     pub category_id: Option<Uuid>,
     pub stock_state: Option<AdminProductStockState>,
     pub on_sale: Option<bool>,
@@ -265,10 +287,11 @@ pub struct ProductInventoryInput {
     pub low_stock_threshold: Option<Decimal>,
 }
 
-/// Input for creating a new simple product.
+/// Input for creating a new product (`simple`, `virtual`, or `configurable`).
 #[derive(Debug, Clone)]
 pub struct CreateAdminProductInput {
     pub sku: String,
+    pub product_type: Option<String>,
     pub attribute_set_id: Uuid,
     pub tax_class_id: Uuid,
     pub status: String,
@@ -363,6 +386,7 @@ fn collect_completeness_issues(
     missing_gpsr_manufacturer: bool,
     missing_category: bool,
     missing_required_attribute: bool,
+    missing_active_variants: bool,
 ) -> Vec<ProductCompletenessIssue> {
     let mut issues = Vec::new();
     if missing_image {
@@ -376,6 +400,9 @@ fn collect_completeness_issues(
     }
     if missing_required_attribute {
         issues.push(ProductCompletenessIssue::MissingRequiredAttribute);
+    }
+    if missing_active_variants {
+        issues.push(ProductCompletenessIssue::MissingActiveVariants);
     }
     issues
 }
@@ -396,6 +423,10 @@ pub(crate) fn push_products_base_cte(
                 p.id,
                 p.sku,
                 p.product_type,
+                p.parent_id,
+                parent_tr.name AS parent_name,
+                (SELECT COUNT(*)::bigint FROM products ch WHERE ch.parent_id = p.id) AS variant_count,
+                (SELECT COUNT(*)::bigint FROM products ch WHERE ch.parent_id = p.id AND ch.status = 'active') AS active_variant_count,
                 p.status,
                 p.visibility,
                 p.unit_measure,
@@ -409,17 +440,33 @@ pub(crate) fn push_products_base_cte(
                 price.base_price, price.currency_code, price.minor_units, price.tax_included,
                 price.promo_price, price.promo_ends_at,
                 COALESCE(price.is_on_sale, FALSE) AS is_on_sale,
+                COALESCE(price.has_price_range, FALSE) AS has_price_range,
                 health.manage_stock, health.low_stock_threshold, health.available_qty,
                 health.stock_state, (health.stock_state = 'low') AS is_low_stock,
                 health.missing_image, health.missing_gpsr_manufacturer,
                 health.missing_category, health.missing_required_attribute,
+                health.missing_active_variants,
                 (
                     p.status = 'draft'
                     AND NOT EXISTS(SELECT 1 FROM price_history ph WHERE ph.product_id = p.id)
                     AND NOT EXISTS(SELECT 1 FROM order_items oi WHERE oi.product_id = p.id)
                     AND NOT EXISTS(SELECT 1 FROM inventory_reservations ir WHERE ir.product_id = p.id)
+                    AND NOT EXISTS(SELECT 1 FROM products ch WHERE ch.parent_id = p.id)
                 ) AS can_delete
             FROM products p
+            LEFT JOIN LATERAL (
+                SELECT COALESCE(pt_p.name, par.sku) AS name
+                FROM products par
+                LEFT JOIN LATERAL (
+                    SELECT t2.name
+                    FROM product_translations t2
+                    JOIN stores s2 ON s2.id = t2.store_id
+                    WHERE t2.product_id = par.id
+                    ORDER BY s2.is_active DESC, s2.is_default DESC, s2.created_at ASC, s2.id ASC
+                    LIMIT 1
+                ) pt_p ON TRUE
+                WHERE par.id = p.parent_id
+            ) parent_tr ON p.parent_id IS NOT NULL
             LEFT JOIN LATERAL (
                 SELECT t.name, t.slug, t.attributes_i18n
                 FROM product_translations t
@@ -449,6 +496,20 @@ pub(crate) fn push_products_base_cte(
             WHERE TRUE
         "#,
     );
+
+    if let Some(pt) = filter
+        .product_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        qb.push(" AND p.product_type = ");
+        qb.push_bind(pt);
+    }
+
+    if filter.include_variants == Some(false) {
+        qb.push(" AND p.parent_id IS NULL");
+    }
 
     if let Some(cat_id) = filter.category_id {
         qb.push(
@@ -485,6 +546,7 @@ pub(crate) fn push_products_base_cte(
                         OR sp.missing_gpsr_manufacturer
                         OR sp.missing_category
                         OR sp.missing_required_attribute
+                        OR sp.missing_active_variants
                     )
                 ) AS needs_completion
             FROM scoped_products sp
@@ -556,6 +618,19 @@ pub async fn list_admin_products(
     pool: &PgPool,
     filter: &AdminProductListFilter,
 ) -> Result<(Vec<AdminProductSummary>, i64), GelyanError> {
+    if let Some(kind) = filter.product_type.as_deref()
+        && !ALLOWED_PRODUCT_TYPES.contains(&kind.trim())
+    {
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "unsupported product type filter".to_owned(),
+            fields: BTreeMap::from([(
+                "product_type".to_owned(),
+                vec!["expected simple, virtual, or configurable".to_owned()],
+            )]),
+        });
+    }
+
     let mut tx = begin_admin_read(pool).await?;
     let limit = filter.limit.clamp(1, 100);
     let offset = filter.offset.max(0);
@@ -664,6 +739,7 @@ pub async fn list_admin_products(
             r.try_get("missing_gpsr_manufacturer").map_err(db_err)?,
             r.try_get("missing_category").map_err(db_err)?,
             r.try_get("missing_required_attribute").map_err(db_err)?,
+            r.try_get("missing_active_variants").map_err(db_err)?,
         );
 
         let name_opt: Option<String> = r.try_get("name").map_err(db_err)?;
@@ -671,6 +747,11 @@ pub async fn list_admin_products(
             id,
             sku: sku.clone(),
             product_type: r.try_get("product_type").map_err(db_err)?,
+            parent_id: r.try_get("parent_id").map_err(db_err)?,
+            parent_name: r.try_get("parent_name").map_err(db_err)?,
+            variant_count: r.try_get("variant_count").map_err(db_err)?,
+            active_variant_count: r.try_get("active_variant_count").map_err(db_err)?,
+            has_price_range: r.try_get("has_price_range").map_err(db_err)?,
             status: r.try_get("status").map_err(db_err)?,
             visibility: r.try_get("visibility").map_err(db_err)?,
             name: name_opt.unwrap_or(sku),
@@ -702,6 +783,19 @@ pub async fn count_admin_product_views(
     pool: &PgPool,
     filter: &AdminProductListFilter,
 ) -> Result<AdminProductViewCounts, GelyanError> {
+    if let Some(kind) = filter.product_type.as_deref()
+        && !ALLOWED_PRODUCT_TYPES.contains(&kind.trim())
+    {
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "unsupported product type filter".to_owned(),
+            fields: BTreeMap::from([(
+                "product_type".to_owned(),
+                vec!["expected simple, virtual, or configurable".to_owned()],
+            )]),
+        });
+    }
+
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new("");
     push_products_base_cte(&mut qb, filter);
     qb.push(
@@ -742,10 +836,11 @@ pub(crate) async fn load_dashboard_catalog(
         WITH watch AS (
             SELECT p.id, p.sku, p.status, h.available_qty, h.low_stock_threshold,
                    h.missing_image, h.missing_gpsr_manufacturer, h.missing_category,
-                   h.missing_required_attribute,
+                   h.missing_required_attribute, h.missing_active_variants,
                    h.manage_stock AND h.stock_state IN ('low', 'out') AS stock_alert,
                    p.status = 'draft' AND (h.missing_image OR h.missing_gpsr_manufacturer
-                       OR h.missing_category OR h.missing_required_attribute) AS incomplete
+                       OR h.missing_category OR h.missing_required_attribute
+                       OR h.missing_active_variants) AS incomplete
             FROM products p JOIN admin_product_health h ON h.id = p.id
             WHERE p.status <> 'archived'
         )
@@ -756,7 +851,8 @@ pub(crate) async fn load_dashboard_catalog(
                w.missing_image AS "missing_image!",
                w.missing_gpsr_manufacturer AS "missing_gpsr_manufacturer!",
                w.missing_category AS "missing_category!",
-               w.missing_required_attribute AS "missing_required_attribute!"
+               w.missing_required_attribute AS "missing_required_attribute!",
+               w.missing_active_variants AS "missing_active_variants!"
         FROM watch w
         LEFT JOIN LATERAL (
             SELECT tr.name FROM product_translations tr
@@ -801,6 +897,7 @@ pub(crate) async fn load_dashboard_catalog(
                     row.missing_gpsr_manufacturer,
                     row.missing_category,
                     row.missing_required_attribute,
+                    row.missing_active_variants,
                 ),
             });
         }
@@ -826,7 +923,7 @@ pub async fn get_admin_product_for_store(
     let p = sqlx::query!(
         r#"
         SELECT
-            id, sku, product_type, attribute_set_id, tax_class_id,
+            id, sku, product_type, parent_id, attribute_set_id, tax_class_id,
             status, visibility, weight_grams,
             unit_measure, unit_quantity,
             is_withdrawal_excluded, withdrawal_exclusion_reason,
@@ -837,6 +934,7 @@ pub async fn get_admin_product_for_store(
                 AND NOT EXISTS(SELECT 1 FROM price_history ph WHERE ph.product_id = products.id)
                 AND NOT EXISTS(SELECT 1 FROM order_items oi WHERE oi.product_id = products.id)
                 AND NOT EXISTS(SELECT 1 FROM inventory_reservations ir WHERE ir.product_id = products.id)
+                AND NOT EXISTS(SELECT 1 FROM products ch WHERE ch.parent_id = products.id)
             ) AS "can_delete!"
         FROM products
         WHERE id = $1
@@ -955,7 +1053,7 @@ pub async fn get_admin_product_for_store(
             quantity: "0".to_owned(),
             reserved_qty: "0".to_owned(),
             available_qty: "0".to_owned(),
-            manage_stock: true,
+            manage_stock: !matches!(p.product_type.as_str(), "virtual" | "configurable"),
             allow_backorder: false,
             low_stock_threshold: None,
         },
@@ -1027,15 +1125,74 @@ pub async fn get_admin_product_for_store(
         };
 
     let media = list_product_media_rows(pool, product_id).await?;
-    let (image, manufacturer, category, attribute): (bool, bool, bool, bool) = sqlx::query_as(
-        "SELECT missing_image, missing_gpsr_manufacturer, missing_category, missing_required_attribute FROM admin_product_health WHERE id = $1",
+    let (image, manufacturer, category, attribute, active_variants): (bool, bool, bool, bool, bool) = sqlx::query_as(
+        "SELECT missing_image, missing_gpsr_manufacturer, missing_category, missing_required_attribute, missing_active_variants FROM admin_product_health WHERE id = $1",
     ).bind(product_id).fetch_one(pool).await.map_err(db_err)?;
-    let completeness_issues = collect_completeness_issues(image, manufacturer, category, attribute);
+    let completeness_issues =
+        collect_completeness_issues(image, manufacturer, category, attribute, active_variants);
+
+    let (parent_name, parent_sku, inherited_gpsr) = if let Some(pid) = p.parent_id {
+        let par = sqlx::query!(
+            r#"
+            SELECT
+                par.sku,
+                COALESCE(pt_p.name, par.sku) AS "name!",
+                par.gpsr_manufacturer,
+                par.gpsr_eu_responsible,
+                par.gpsr_safety_warnings_i18n
+            FROM products par
+            LEFT JOIN LATERAL (
+                SELECT t2.name
+                FROM product_translations t2
+                JOIN stores s2 ON s2.id = t2.store_id
+                WHERE t2.product_id = par.id
+                ORDER BY s2.is_active DESC, s2.is_default DESC, s2.created_at ASC, s2.id ASC
+                LIMIT 1
+            ) pt_p ON TRUE
+            WHERE par.id = $1
+            "#,
+            pid,
+        )
+        .fetch_optional(pool)
+        .await
+        .map_err(db_err)?;
+        if let Some(par) = par {
+            let gpsr = AdminInheritedGpsrView {
+                gpsr_manufacturer: p.gpsr_manufacturer.clone().or(par.gpsr_manufacturer),
+                gpsr_eu_responsible: p.gpsr_eu_responsible.clone().or(par.gpsr_eu_responsible),
+                gpsr_safety_warnings_i18n: p
+                    .gpsr_safety_warnings_i18n
+                    .clone()
+                    .or(par.gpsr_safety_warnings_i18n),
+            };
+            (Some(par.name), Some(par.sku), Some(gpsr))
+        } else {
+            (None, None, None)
+        }
+    } else {
+        (None, None, None)
+    };
+
+    let (variant_axes, variants) = if p.product_type == "configurable" {
+        let mut vtx = pool.begin().await.map_err(db_err)?;
+        let axes = load_product_variant_axes_tx(&mut vtx, product_id).await?;
+        let vars = load_product_variants_tx(&mut vtx, product_id, &axes).await?;
+        vtx.commit().await.map_err(db_err)?;
+        (axes, vars)
+    } else {
+        (Vec::new(), Vec::new())
+    };
 
     Ok(AdminProductDetail {
         id: p.id,
         sku: p.sku,
         product_type: p.product_type,
+        parent_id: p.parent_id,
+        parent_name,
+        parent_sku,
+        variant_axes,
+        variants,
+        inherited_gpsr,
         attribute_set_id: p.attribute_set_id,
         tax_class_id: p.tax_class_id,
         status: p.status,
@@ -1072,55 +1229,96 @@ pub async fn list_product_media_rows(
     pool: &PgPool,
     product_id: Uuid,
 ) -> Result<Vec<ProductMediaView>, GelyanError> {
+    let mut conn = pool.acquire().await.map_err(db_err)?;
+    let mut media = load_product_media_batch(&mut conn, &[product_id]).await?;
+    Ok(media.remove(&product_id).unwrap_or_default())
+}
+
+pub(crate) async fn load_product_media_batch(
+    conn: &mut sqlx::PgConnection,
+    product_ids: &[Uuid],
+) -> Result<BTreeMap<Uuid, Vec<ProductMediaView>>, GelyanError> {
+    if product_ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
     let rows = sqlx::query!(
         r#"
         SELECT id, product_id, storage_key, mime_type, alt_i18n, role, position, created_at,
                width, height, variants
         FROM product_media
-        WHERE product_id = $1
+        WHERE product_id = ANY($1)
         ORDER BY position ASC, created_at ASC
         "#,
-        product_id,
+        product_ids,
     )
-    .fetch_all(pool)
+    .fetch_all(conn)
     .await
     .map_err(db_err)?;
 
-    Ok(rows
-        .into_iter()
-        .map(|r| ProductMediaView {
-            url: format!("/media/{}", r.storage_key),
-            variants: crate::media::media_image_variants(
-                &r.storage_key,
-                r.width,
-                r.height,
-                &r.variants,
-            ),
-            width: r.width,
-            height: r.height,
-            id: r.id,
-            product_id: r.product_id,
-            storage_key: r.storage_key,
-            mime_type: r.mime_type,
-            alt_i18n: r.alt_i18n,
-            role: r.role,
-            position: r.position,
-            created_at: r.created_at,
-        })
-        .collect())
+    let mut media = BTreeMap::<Uuid, Vec<ProductMediaView>>::new();
+    for r in rows {
+        media
+            .entry(r.product_id)
+            .or_default()
+            .push(ProductMediaView {
+                url: format!("/media/{}", r.storage_key),
+                variants: crate::media::media_image_variants(
+                    &r.storage_key,
+                    r.width,
+                    r.height,
+                    &r.variants,
+                ),
+                width: r.width,
+                height: r.height,
+                id: r.id,
+                product_id: r.product_id,
+                storage_key: r.storage_key,
+                mime_type: r.mime_type,
+                alt_i18n: r.alt_i18n,
+                role: r.role,
+                position: r.position,
+                created_at: r.created_at,
+            });
+    }
+    Ok(media)
 }
 
-/// Create a new simple product with strict hybrid attribute, GPSR, unit-pricing, and Art. L221-28 validation.
+/// Create a new product (`simple`, `virtual`, or `configurable`) with strict hybrid attribute,
+/// GPSR, unit-pricing, and Art. L221-28 validation.
 pub async fn create_admin_product(
     pool: &PgPool,
     input: &CreateAdminProductInput,
 ) -> Result<AdminProductDetail, GelyanError> {
     let sku = input.sku.trim();
+    let product_type = input
+        .product_type
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or(CREATED_PRODUCT_TYPE);
     let status = input.status.trim();
     let visibility = input.visibility.trim();
 
+    if product_type == "configurable"
+        && (input.inventory.is_some() || input.initial_price.is_some())
+    {
+        return Err(GelyanError::Validation {
+            code: "configurable_managed_by_variants".to_owned(),
+            message: "configurable products cannot have direct prices or inventory; manage them on variants".to_owned(),
+            fields: BTreeMap::new(),
+        });
+    }
+
     let mut fields = BTreeMap::new();
     validate_sku(sku, &mut fields);
+    if !ALLOWED_PRODUCT_TYPES.contains(&product_type) {
+        fields.insert(
+            "product_type".to_owned(),
+            vec![format!(
+                "must be one of: {}",
+                ALLOWED_PRODUCT_TYPES.join(", ")
+            )],
+        );
+    }
     if !ALLOWED_PRODUCT_STATUSES.contains(&status) {
         fields.insert(
             "status".to_owned(),
@@ -1139,6 +1337,14 @@ pub async fn create_admin_product(
             )],
         );
     }
+    if matches!(product_type, "virtual" | "configurable") && input.weight_grams.is_some() {
+        fields.insert(
+            "weight_grams".to_owned(),
+            vec![format!(
+                "{product_type} products must not specify weight_grams"
+            )],
+        );
+    }
     validate_product_metadata(
         input.weight_grams,
         input.unit_measure.as_deref(),
@@ -1150,13 +1356,7 @@ pub async fn create_admin_product(
         input.gpsr_safety_warnings_i18n.as_ref(),
         &mut fields,
     );
-    // Admin-created products are always `simple` (physical) in P0.
-    validate_active_physical_weight(
-        status,
-        CREATED_PRODUCT_TYPE,
-        input.weight_grams,
-        &mut fields,
-    );
+    validate_active_physical_weight(status, product_type, input.weight_grams, &mut fields);
     validate_translations_shape(&input.translations, &mut fields);
     if let Some(ref inv) = input.inventory {
         validate_inventory_input(inv, Decimal::ZERO, &mut fields);
@@ -1278,7 +1478,7 @@ pub async fn create_admin_product(
         input.gpsr_eu_responsible,
         input.gpsr_safety_warnings_i18n,
         input.attributes,
-        CREATED_PRODUCT_TYPE,
+        product_type,
     )
     .fetch_one(&mut *tx)
     .await
@@ -1301,7 +1501,7 @@ pub async fn create_admin_product(
         .map_err(db_err)?;
     }
 
-    // Translations & canonical route_aliases
+    // Translations & canonical route_aliases (omitted for `not_visible` products, Spec §6.5.3)
     for tr in &input.translations {
         let slug = tr.slug.trim();
         sqlx::query!(
@@ -1326,37 +1526,42 @@ pub async fn create_admin_product(
         .await
         .map_err(|err| map_slug_conflict(err, slug))?;
 
-        let _ = sync_canonical_route_alias_tx(&mut tx, tr.store_id, "product", product_id, slug)
-            .await?;
+        if visibility != "not_visible" {
+            let _ =
+                sync_canonical_route_alias_tx(&mut tx, tr.store_id, "product", product_id, slug)
+                    .await?;
+        }
     }
 
     // Categories
     replace_product_categories_tx(&mut tx, product_id, &input.category_ids).await?;
 
-    // Default warehouse inventory row
-    let inv = input.inventory.clone().unwrap_or(ProductInventoryInput {
-        quantity: Decimal::ZERO,
-        manage_stock: true,
-        allow_backorder: false,
-        low_stock_threshold: None,
-    });
-    sqlx::query!(
-        r#"
-        INSERT INTO inventory_items (
-            product_id, source_code, quantity, reserved_qty,
-            manage_stock, allow_backorder, low_stock_threshold
+    // Default warehouse inventory row (skipped for `configurable`; default `manage_stock = false` for `virtual`)
+    if product_type != "configurable" {
+        let inv = input.inventory.clone().unwrap_or(ProductInventoryInput {
+            quantity: Decimal::ZERO,
+            manage_stock: product_type != "virtual",
+            allow_backorder: false,
+            low_stock_threshold: None,
+        });
+        sqlx::query!(
+            r#"
+            INSERT INTO inventory_items (
+                product_id, source_code, quantity, reserved_qty,
+                manage_stock, allow_backorder, low_stock_threshold
+            )
+            VALUES ($1, 'default', $2, 0, $3, $4, $5)
+            "#,
+            product_id,
+            inv.quantity,
+            inv.manage_stock,
+            inv.allow_backorder,
+            inv.low_stock_threshold,
         )
-        VALUES ($1, 'default', $2, 0, $3, $4, $5)
-        "#,
-        product_id,
-        inv.quantity,
-        inv.manage_stock,
-        inv.allow_backorder,
-        inv.low_stock_threshold,
-    )
-    .execute(&mut *tx)
-    .await
-    .map_err(db_err)?;
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    }
 
     // Optional initial base price (same validation & Omnibus period guard as `create_product_price`).
     if let Some(ref price_in) = input.initial_price {
@@ -1461,10 +1666,26 @@ pub async fn update_admin_product(
 ) -> Result<AdminProductDetail, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
 
+    let locked_parent =
+        sqlx::query_scalar!("SELECT parent_id FROM products WHERE id = $1", product_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?
+            .flatten();
+    if let Some(parent_id) = locked_parent {
+        sqlx::query_scalar!(
+            "SELECT id FROM products WHERE id = $1 FOR UPDATE",
+            parent_id
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    }
+
     let existing = sqlx::query!(
         r#"
         SELECT
-            id, sku, product_type, attribute_set_id, tax_class_id, status, visibility,
+            id, sku, product_type, parent_id, attribute_set_id, tax_class_id, status, visibility,
             weight_grams, unit_measure, unit_quantity,
             is_withdrawal_excluded, withdrawal_exclusion_reason,
             gpsr_manufacturer, gpsr_eu_responsible, gpsr_safety_warnings_i18n,
@@ -1484,6 +1705,22 @@ pub async fn update_admin_product(
     .ok_or_else(|| GelyanError::NotFound {
         resource: format!("product {product_id}"),
     })?;
+
+    if locked_parent != existing.parent_id {
+        return Err(GelyanError::Conflict {
+            code: "variant_parent_changed".to_owned(),
+            message: "variant attachment changed; reload the product and retry".to_owned(),
+        });
+    }
+
+    if existing.product_type == "configurable" && input.inventory.is_some() {
+        return Err(GelyanError::Validation {
+            code: "configurable_managed_by_variants".to_owned(),
+            message: "configurable products cannot have direct inventory; manage stock on variants"
+                .to_owned(),
+            fields: BTreeMap::new(),
+        });
+    }
 
     if let Some(sku) = input
         .sku
@@ -1602,6 +1839,17 @@ pub async fn update_admin_product(
             )],
         );
     }
+    if matches!(existing.product_type.as_str(), "virtual" | "configurable")
+        && new_weight_grams.is_some()
+    {
+        fields.insert(
+            "weight_grams".to_owned(),
+            vec![format!(
+                "{} products must not specify weight_grams",
+                existing.product_type
+            )],
+        );
+    }
     validate_product_metadata(
         new_weight_grams,
         new_unit_measure.as_deref(),
@@ -1654,6 +1902,38 @@ pub async fn update_admin_product(
         }
     }
 
+    // Enforce attribute_set_id immutability when variants or axes are attached (Spec §1.2.4).
+    if new_attribute_set_id != existing.attribute_set_id {
+        if existing.parent_id.is_some() {
+            return Err(GelyanError::Conflict {
+                code: "attribute_set_locked_by_variants".to_owned(),
+                message: "cannot change attribute_set_id of an attached variant; detach it first"
+                    .to_owned(),
+            });
+        }
+        if existing.product_type == "configurable" {
+            let locked: bool = sqlx::query_scalar!(
+                r#"
+                SELECT (
+                    EXISTS(SELECT 1 FROM products WHERE parent_id = $1)
+                    OR EXISTS(SELECT 1 FROM product_variant_axes WHERE product_id = $1)
+                ) AS "locked!"
+                "#,
+                product_id,
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            if locked {
+                return Err(GelyanError::Conflict {
+                    code: "attribute_set_locked_by_variants".to_owned(),
+                    message: "cannot change attribute_set_id while variant axes or children exist"
+                        .to_owned(),
+                });
+            }
+        }
+    }
+
     // Validate attributes & attributes_i18n against the target attribute set.
     let set_items = load_attribute_definitions_for_set_tx(&mut tx, new_attribute_set_id).await?;
     let enforce_required = new_status == "active";
@@ -1661,14 +1941,87 @@ pub async fn update_admin_product(
         || input.attribute_set_id.is_some()
         || (existing.status != "active" && new_status == "active")
     {
+        let validation_items = if existing.product_type == "configurable" {
+            let axis_ids: BTreeSet<Uuid> = sqlx::query_scalar!(
+                "SELECT attribute_id FROM product_variant_axes WHERE product_id = $1",
+                product_id,
+            )
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db_err)?
+            .into_iter()
+            .collect();
+            set_items
+                .iter()
+                .filter(|item| !axis_ids.contains(&item.attribute_id))
+                .cloned()
+                .collect::<Vec<_>>()
+        } else {
+            set_items.clone()
+        };
         validate_product_attributes(
-            &set_items,
+            &validation_items,
             &new_attributes,
             false,
             enforce_required,
             "attributes",
         )?;
     }
+
+    // Recompute canonical `variant_combination_key` if an attached variant's attributes changed.
+    let updated_combination_key: Option<String> = if let Some(parent_id) = existing.parent_id
+        && input.attributes.is_some()
+    {
+        let parent_axes = load_product_variant_axes_tx(&mut tx, parent_id).await?;
+        let locked_options = sqlx::query_scalar!(
+            r#"
+            SELECT ao.attribute_id
+            FROM product_variant_axes pva
+            JOIN attribute_definitions ad ON ad.id = pva.attribute_id
+            JOIN attribute_options ao ON ao.attribute_id = ad.id AND ao.code = $2::jsonb ->> ad.code
+            WHERE pva.product_id = $1
+            ORDER BY ao.attribute_id, ao.id
+            FOR KEY SHARE OF ao
+            "#,
+            parent_id,
+            new_attributes,
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if locked_options.len() != parent_axes.len() {
+            return Err(GelyanError::Validation {
+                code: "variant_missing_axis_value".to_owned(),
+                message: "each parent axis requires a registered option".to_owned(),
+                fields: BTreeMap::new(),
+            });
+        }
+        let mut pairs: Vec<(Uuid, &str)> = Vec::with_capacity(parent_axes.len());
+        for ax in &parent_axes {
+            let Some(opt_code) = new_attributes
+                .get(&ax.attribute_code)
+                .and_then(serde_json::Value::as_str)
+            else {
+                let mut f = BTreeMap::new();
+                f.insert(
+                    "attributes".to_owned(),
+                    vec![format!(
+                        "attached variant must specify a value for parent axis '{}'",
+                        ax.attribute_code
+                    )],
+                );
+                return Err(GelyanError::Validation {
+                    code: "variant_missing_axis_value".to_owned(),
+                    message: format!("missing value for parent axis '{}'", ax.attribute_code),
+                    fields: f,
+                });
+            };
+            pairs.push((ax.attribute_id, opt_code));
+        }
+        Some(compute_variant_combination_key(&pairs))
+    } else {
+        None
+    };
 
     if let Some(ref translations) = input.translations {
         for tr in translations {
@@ -1698,6 +2051,7 @@ pub async fn update_admin_product(
             gpsr_eu_responsible = $12,
             gpsr_safety_warnings_i18n = $13,
             attributes = $14,
+            variant_combination_key = COALESCE($15, variant_combination_key),
             updated_at = now()
         WHERE id = $1
         "#,
@@ -1715,10 +2069,24 @@ pub async fn update_admin_product(
         new_gpsr_eu_responsible,
         new_gpsr_warnings,
         new_attributes,
+        updated_combination_key,
     )
     .execute(&mut *tx)
     .await
-    .map_err(db_err)?;
+    .map_err(|err| {
+        if let sqlx::Error::Database(ref db_info) = err
+            && db_info.code().as_deref() == Some("23505")
+            && db_info
+                .constraint()
+                .is_some_and(|c| c.contains("variant_combination"))
+        {
+            return GelyanError::Conflict {
+                code: "variant_combination_conflict".to_owned(),
+                message: "another variant with this axis combination already exists on the parent product".to_owned(),
+            };
+        }
+        db_err(err)
+    })?;
 
     if let Some(ref channels) = input.channels {
         for ch in channels {
@@ -1771,10 +2139,39 @@ pub async fn update_admin_product(
             .await
             .map_err(|err| map_slug_conflict(err, slug))?;
 
-            // Automatic 301 redirect in `route_aliases` (`is_system_managed = TRUE`) when slug changes.
-            let _ =
-                sync_canonical_route_alias_tx(&mut tx, tr.store_id, "product", product_id, slug)
-                    .await?;
+            if new_visibility != "not_visible" {
+                // Automatic 301 redirect in `route_aliases` (`is_system_managed = TRUE`) when slug changes.
+                let _ = sync_canonical_route_alias_tx(
+                    &mut tx,
+                    tr.store_id,
+                    "product",
+                    product_id,
+                    slug,
+                )
+                .await?;
+            }
+        }
+    }
+
+    if new_visibility == "not_visible" {
+        delete_canonical_200_routes_tx(&mut tx, "product", product_id).await?;
+    } else if existing.visibility == "not_visible" {
+        let existing_tr = sqlx::query!(
+            "SELECT store_id, slug FROM product_translations WHERE product_id = $1",
+            product_id,
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        for tr in existing_tr {
+            let _ = sync_canonical_route_alias_tx(
+                &mut tx,
+                tr.store_id,
+                "product",
+                product_id,
+                &tr.slug,
+            )
+            .await?;
         }
     }
 
@@ -1911,9 +2308,12 @@ pub async fn delete_draft_product(
         r#"
         SELECT
             status,
+            product_type,
+            parent_id,
             EXISTS(SELECT 1 FROM price_history WHERE product_id = $1) AS "has_price_history!",
             EXISTS(SELECT 1 FROM order_items WHERE product_id = $1) AS "has_orders!",
-            EXISTS(SELECT 1 FROM inventory_reservations WHERE product_id = $1) AS "has_reservations!"
+            EXISTS(SELECT 1 FROM inventory_reservations WHERE product_id = $1) AS "has_reservations!",
+            EXISTS(SELECT 1 FROM products ch WHERE ch.parent_id = $1) AS "has_children!"
         FROM products
         WHERE id = $1
         FOR UPDATE
@@ -1927,11 +2327,22 @@ pub async fn delete_draft_product(
         resource: format!("product {product_id}"),
     })?;
 
+    if row.product_type == "configurable" && row.has_children {
+        return Err(GelyanError::Conflict {
+            code: "configurable_has_variants".to_owned(),
+            message: "cannot delete a configurable product while variants are still attached; dissociate or delete variants first".to_owned(),
+        });
+    }
+
     if row.status != "draft" || row.has_price_history || row.has_orders || row.has_reservations {
         return Err(GelyanError::Conflict {
             code: "product_not_deletable".to_owned(),
             message: "only never-activated draft products without orders or price history can be deleted; archive this product instead".to_owned(),
         });
+    }
+
+    if let Some(parent_id) = row.parent_id {
+        enqueue_search_product_job_tx(&mut tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, parent_id).await?;
     }
 
     // Clean up ON DELETE RESTRICT child rows allowed for a never-activated draft.
@@ -2050,7 +2461,7 @@ async fn replace_product_categories_tx(
     Ok(())
 }
 
-async fn ensure_admin_product_required_attributes(
+pub(crate) async fn ensure_admin_product_required_attributes(
     tx: &mut Transaction<'_, Postgres>,
     product_id: Uuid,
 ) -> Result<(), GelyanError> {
@@ -2071,7 +2482,7 @@ async fn ensure_admin_product_required_attributes(
     Ok(())
 }
 
-fn validate_sku(sku: &str, fields: &mut BTreeMap<String, Vec<String>>) {
+pub(crate) fn validate_sku(sku: &str, fields: &mut BTreeMap<String, Vec<String>>) {
     if sku.is_empty()
         || sku.len() > 64
         || !sku
@@ -2098,6 +2509,7 @@ fn validate_active_physical_weight(
     fields: &mut BTreeMap<String, Vec<String>>,
 ) {
     if status == "active"
+        && product_type != "configurable"
         && crate::cart::product_requires_shipping(product_type)
         && weight_grams.is_none_or(|w| w <= 0)
     {
@@ -2278,7 +2690,7 @@ fn validate_translations_shape(
     }
 }
 
-fn validate_inventory_input(
+pub(crate) fn validate_inventory_input(
     inv: &ProductInventoryInput,
     current_reserved: Decimal,
     fields: &mut BTreeMap<String, Vec<String>>,
@@ -2314,7 +2726,7 @@ fn map_product_conflict(err: sqlx::Error, sku: &str) -> GelyanError {
     db_err(err)
 }
 
-fn map_slug_conflict(err: sqlx::Error, slug: &str) -> GelyanError {
+pub(crate) fn map_slug_conflict(err: sqlx::Error, slug: &str) -> GelyanError {
     if let sqlx::Error::Database(ref db_info) = err
         && db_info.code().as_deref() == Some("23505")
     {

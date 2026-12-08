@@ -22,10 +22,12 @@ import type {
   AdminPaymentAlertListDto,
   AdminProductDetailDto,
   AdminProductListResponseDto,
+  AdminProductVariantsResponseDto,
   AdminProductViewCountsDto,
   AdminScopesResponseDto,
   AdminTaxClassesResponseDto,
   AdminTaxRulesResponseDto,
+  AttachableVariantCandidatesResponseDto,
   CartResponseDto,
   CartShippingRatesResponseDto,
   ExportAdminOrdersCsvParams,
@@ -37,6 +39,7 @@ import type {
   GetCartParams,
   GetStorefrontBootstrapParams,
   HealthResponse,
+  ListAdminAttachableVariantCandidatesParams,
   ListAdminOrdersParams,
   ListAdminPaymentAlertsParams,
   ListAdminProductsParams,
@@ -482,6 +485,41 @@ export function getAdminProductResource(id: Signal<string | undefined>,
 /**
  * @remarks httpResource is available in Angular 19.2 and later.
  */
+export function listAdminAttachableVariantCandidatesResource(id: Signal<string | undefined>,
+    params: Signal<ListAdminAttachableVariantCandidatesParams | undefined> | undefined,
+  options: OrvalHttpResourceOptions<AttachableVariantCandidatesResponseDto, unknown> & { defaultValue: NoInfer<AttachableVariantCandidatesResponseDto> }): HttpResourceRef<AttachableVariantCandidatesResponseDto>;
+export function listAdminAttachableVariantCandidatesResource(id: Signal<string | undefined>,
+    params?: Signal<ListAdminAttachableVariantCandidatesParams | undefined>,
+  options?: OrvalHttpResourceOptions<AttachableVariantCandidatesResponseDto, unknown>): HttpResourceRef<AttachableVariantCandidatesResponseDto | undefined>;
+export function listAdminAttachableVariantCandidatesResource(id: Signal<string | undefined>,
+    params?: Signal<ListAdminAttachableVariantCandidatesParams | undefined>,
+  options?: OrvalHttpResourceOptions<AttachableVariantCandidatesResponseDto, unknown>): HttpResourceRef<AttachableVariantCandidatesResponseDto | undefined> {
+  return httpResource<AttachableVariantCandidatesResponseDto>(() => {
+    if (id() === undefined) return undefined;
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/products/${id()}/attachable-candidates`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function listAdminProductVariantsResource(id: Signal<string | undefined>,
+  options: OrvalHttpResourceOptions<AdminProductVariantsResponseDto, unknown> & { defaultValue: NoInfer<AdminProductVariantsResponseDto> }): HttpResourceRef<AdminProductVariantsResponseDto>;
+export function listAdminProductVariantsResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<AdminProductVariantsResponseDto, unknown>): HttpResourceRef<AdminProductVariantsResponseDto | undefined>;
+export function listAdminProductVariantsResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<AdminProductVariantsResponseDto, unknown>): HttpResourceRef<AdminProductVariantsResponseDto | undefined> {
+  return httpResource<AdminProductVariantsResponseDto>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/products/${id()}/variants`, options)), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
 export function listAdminScopesResource(options: OrvalHttpResourceOptions<AdminScopesResponseDto, unknown> & { defaultValue: NoInfer<AdminScopesResponseDto> }): HttpResourceRef<AdminScopesResponseDto>;
 export function listAdminScopesResource(options?: OrvalHttpResourceOptions<AdminScopesResponseDto, unknown>): HttpResourceRef<AdminScopesResponseDto | undefined>;
 export function listAdminScopesResource(options?: OrvalHttpResourceOptions<AdminScopesResponseDto, unknown>): HttpResourceRef<AdminScopesResponseDto | undefined> {
@@ -647,6 +685,8 @@ export type ListAdminProductsResourceResult = NonNullable<AdminProductListRespon
 export type GetAdminProductViewCountsResourceResult = NonNullable<AdminProductViewCountsDto>
 export type ListAdminWithdrawalExclusionReasonsResourceResult = NonNullable<WithdrawalExclusionReasonDto[]>
 export type GetAdminProductResourceResult = NonNullable<AdminProductDetailDto>
+export type ListAdminAttachableVariantCandidatesResourceResult = NonNullable<AttachableVariantCandidatesResponseDto>
+export type ListAdminProductVariantsResourceResult = NonNullable<AdminProductVariantsResponseDto>
 export type ListAdminScopesResourceResult = NonNullable<AdminScopesResponseDto>
 export type ListAdminTaxClassesResourceResult = NonNullable<AdminTaxClassesResponseDto>
 export type ListAdminTaxRulesResourceResult = NonNullable<AdminTaxRulesResponseDto>

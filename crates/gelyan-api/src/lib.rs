@@ -351,6 +351,14 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
                 .delete(admin_catalog::delete_attribute_option_handler),
         )
         .route(
+            "/attributes/{attribute_id}/options/{option_id}/swatch-image",
+            post(admin_catalog::post_attribute_option_swatch_image)
+                .layer(DefaultBodyLimit::max(
+                    admin_catalog::MEDIA_UPLOAD_BODY_LIMIT_BYTES,
+                ))
+                .delete(admin_catalog::delete_attribute_option_swatch_image_handler),
+        )
+        .route(
             "/attribute-sets",
             get(admin_catalog::list_attribute_sets_handler).post(admin_catalog::post_attribute_set),
         )
@@ -431,6 +439,31 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
             "/products/{id}/media/{media_id}",
             patch(admin_catalog::patch_product_media)
                 .delete(admin_catalog::delete_product_media_handler),
+        )
+        // Sprint P1.1a — Configurable Products & Variants
+        .route(
+            "/products/{id}/variants",
+            get(admin_catalog::get_product_variants),
+        )
+        .route(
+            "/products/{id}/variant-axes",
+            put(admin_catalog::put_product_variant_axes),
+        )
+        .route(
+            "/products/{id}/variants/generate",
+            post(admin_catalog::post_generate_product_variants),
+        )
+        .route(
+            "/products/{id}/variants/attach",
+            post(admin_catalog::post_attach_product_variants),
+        )
+        .route(
+            "/products/{id}/variants/{variant_id}",
+            delete(admin_catalog::delete_product_variant_handler),
+        )
+        .route(
+            "/products/{id}/attachable-candidates",
+            get(admin_catalog::get_attachable_variant_candidates),
         )
         .route_layer(middleware::from_fn(security::require_admin_csrf_header))
         .route_layer(middleware::from_fn(security::disable_admin_cache))

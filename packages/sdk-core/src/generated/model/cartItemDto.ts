@@ -8,6 +8,7 @@
 import type { CartItemDtoCustomOptions } from './cartItemDtoCustomOptions';
 import type { Money } from './money';
 import type { OmnibusReferenceDto } from './omnibusReferenceDto';
+import type { SelectedVariantOptionDto } from './selectedVariantOptionDto';
 
 export interface CartItemDto {
   custom_options: CartItemDtoCustomOptions;
@@ -25,6 +26,12 @@ export interface CartItemDto {
      */
   is_withdrawal_excluded: boolean;
   omnibus?: OmnibusReferenceDto | null;
+  /** @nullable */
+  parent_name?: string | null;
+  /** @nullable */
+  parent_path?: string | null;
+  /** @nullable */
+  parent_product_id?: string | null;
   product_id: string;
   product_name: string;
   qty: string;
@@ -38,6 +45,7 @@ export interface CartItemDto {
   row_total_excl_tax_display: string;
   row_total_incl_tax: Money;
   row_total_incl_tax_display: string;
+  selected_options?: SelectedVariantOptionDto[];
   sku: string;
   slug: string;
   tax_rate_percent: string;

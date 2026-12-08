@@ -407,6 +407,408 @@
         }
       }
     },
+    "/api/admin/v1/attributes/{attribute_id}/options/{option_id}/swatch-image": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Upload a visual swatch image for an attribute option (`super_admin` / `admin` only).",
+        "operationId": "uploadAdminAttributeOptionSwatchImage",
+        "parameters": [
+          {
+            "name": "attribute_id",
+            "in": "path",
+            "description": "Attribute definition UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "option_id",
+            "in": "path",
+            "description": "Attribute option UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Gelyan-Client",
+            "in": "header",
+            "description": "Client identifier required for Admin mutations",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadSwatchImageFormDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Swatch image uploaded and resized to 64w & 128w WebP/AVIF",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAttributeOptionDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient role or missing CSRF header",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Attribute option not found",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the allowed size",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid image payload",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Media storage is unavailable",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Remove the uploaded visual swatch image from an attribute option (`super_admin` / `admin` only).",
+        "operationId": "deleteAdminAttributeOptionSwatchImage",
+        "parameters": [
+          {
+            "name": "attribute_id",
+            "in": "path",
+            "description": "Attribute definition UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "option_id",
+            "in": "path",
+            "description": "Attribute option UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Gelyan-Client",
+            "in": "header",
+            "description": "Client identifier required for Admin mutations",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Swatch image removed",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAttributeOptionDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient role or missing CSRF header",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Attribute option not found",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Media storage is unavailable",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
     "/api/admin/v1/attributes/{id}": {
       "get": {
         "tags": [
@@ -3080,6 +3482,24 @@
             }
           },
           {
+            "name": "product_type",
+            "in": "query",
+            "description": "Filter by product type (`simple`, `virtual`, `configurable`).",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ProductTypeDto"
+            }
+          },
+          {
+            "name": "include_variants",
+            "in": "query",
+            "description": "Include attached variants (`parent_id IS NOT NULL`) in results (default `true`).",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "category_id",
             "in": "query",
             "required": false,
@@ -3281,6 +3701,22 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "product_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ProductTypeDto"
+            }
+          },
+          {
+            "name": "include_variants",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           },
           {
@@ -3688,6 +4124,165 @@
             }
           }
         }
+      }
+    },
+    "/api/admin/v1/products/{id}/attachable-candidates": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Search standalone `simple` / `virtual` products eligible to be attached as variants of a configurable parent.",
+        "operationId": "listAdminAttachableVariantCandidates",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Configurable product UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Attachable standalone product candidates",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttachableVariantCandidatesResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Product not found",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Product is not configurable or input is invalid",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
       }
     },
     "/api/admin/v1/products/{id}/media": {
@@ -4259,6 +4854,1037 @@
             }
           }
         }
+      }
+    },
+    "/api/admin/v1/products/{id}/variant-axes": {
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Set or reorder the variant axes (1..=4) of a configurable product.",
+        "operationId": "setAdminProductVariantAxes",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Configurable product UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Gelyan-Client",
+            "in": "header",
+            "description": "Client identifier required for Admin mutations",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetProductVariantAxesRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated variant axes",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminVariantAxesResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing CSRF header or insufficient role",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Product not found",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Axis update causes duplicate variant combinations",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the allowed size",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Expected application/json",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid axes or missing axis value on existing child",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
+    "/api/admin/v1/products/{id}/variants": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List all concrete variants attached to a configurable product.",
+        "operationId": "listAdminProductVariants",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Configurable product UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Attached variants",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminProductVariantsResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Product not found",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Product is not configurable",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
+    "/api/admin/v1/products/{id}/variants/attach": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Attach existing standalone `simple` or `virtual` products as variants of a configurable parent.",
+        "operationId": "attachAdminProductVariants",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Configurable product UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Gelyan-Client",
+            "in": "header",
+            "description": "Client identifier required for Admin mutations",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachProductVariantsRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated list of attached variants",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminProductVariantsResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing CSRF header or insufficient role",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Product not found",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Variant already attached, attribute set mismatch, or combination conflict",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the allowed size",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Expected application/json",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error or missing axis value",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
+    "/api/admin/v1/products/{id}/variants/generate": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Atomically generate cartesian-product variants for a configurable product (cap 200/request).",
+        "operationId": "generateAdminProductVariants",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Configurable product UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Gelyan-Client",
+            "in": "header",
+            "description": "Client identifier required for Admin mutations",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerateVariantsRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Variants generated",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerateVariantsResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing CSRF header or insufficient role",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Product not found",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Combination or SKU conflict",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the allowed size",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Expected application/json",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error or limit exceeded (>200)",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Media storage is unavailable",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
+    "/api/admin/v1/products/{id}/variants/{variant_id}": {
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Dissociate a variant from its configurable parent (preserving SKU, stock, prices, and order history).",
+        "operationId": "detachAdminProductVariant",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Configurable product UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "variant_id",
+            "in": "path",
+            "description": "Variant product UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Gelyan-Client",
+            "in": "header",
+            "description": "Client identifier required for Admin mutations",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Variant dissociated",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing CSRF header or insufficient role",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Variant not found on parent",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Product is not configurable or input is invalid",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
       }
     },
     "/api/admin/v1/scopes": {
@@ -5562,7 +7188,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Matching storefront products",
+            "description": "Matching storefront products (strong ETag, public max-age=60)",
             "content": {
               "application/json": {
                 "schema": {
@@ -5570,6 +7196,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "Unchanged search results"
           },
           "503": {
             "description": "Search engine unavailable",
@@ -5732,6 +7361,10 @@
           "is_searchable",
           "is_variant_axis",
           "is_required",
+          "display_mode",
+          "update_preview_image",
+          "use_product_image_for_swatch",
+          "show_in_product_list",
           "sort_order",
           "created_at",
           "options"
@@ -5745,6 +7378,9 @@
           },
           "data_type": {
             "type": "string"
+          },
+          "display_mode": {
+            "$ref": "#/components/schemas/SwatchDisplayModeDto"
           },
           "id": {
             "type": "string",
@@ -5782,9 +7418,18 @@
             "format": "int64",
             "description": "Product usage count, supplied by the list endpoint."
           },
+          "show_in_product_list": {
+            "type": "boolean"
+          },
           "sort_order": {
             "type": "integer",
             "format": "int32"
+          },
+          "update_preview_image": {
+            "type": "boolean"
+          },
+          "use_product_image_for_swatch": {
+            "type": "boolean"
           }
         }
       },
@@ -5831,8 +7476,20 @@
             "type": "integer",
             "format": "int32"
           },
+          "swatch_image_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "swatch_image_variants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductMediaVariantDto"
+            }
+          },
           "swatch_type": {
-            "type": "string"
+            "$ref": "#/components/schemas/OptionSwatchTypeDto"
           },
           "swatch_value": {
             "type": [
@@ -6518,6 +8175,29 @@
           }
         }
       },
+      "AdminInheritedGpsrDto": {
+        "type": "object",
+        "properties": {
+          "gpsr_eu_responsible": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "gpsr_manufacturer": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "gpsr_safety_warnings_i18n": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        }
+      },
       "AdminLegalEntityTaxRegimeDto": {
         "type": "object",
         "required": [
@@ -6875,7 +8555,7 @@
             "type": "string"
           },
           "product_type": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductTypeDto"
           },
           "qty_canceled": {
             "type": "string"
@@ -7760,6 +9440,16 @@
             "type": "string",
             "format": "uuid"
           },
+          "inherited_gpsr": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AdminInheritedGpsrDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "inventory": {
             "$ref": "#/components/schemas/AdminProductInventoryDto"
           },
@@ -7790,6 +9480,25 @@
               }
             ]
           },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "parent_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent_sku": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "price_history": {
             "type": "array",
             "items": {
@@ -7803,7 +9512,7 @@
             }
           },
           "product_type": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductTypeDto"
           },
           "promotions": {
             "type": "array",
@@ -7815,7 +9524,7 @@
             "type": "string"
           },
           "status": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductStatusDto"
           },
           "tax_class_id": {
             "type": "string",
@@ -7852,8 +9561,20 @@
           "updated_at": {
             "type": "string"
           },
+          "variant_axes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminVariantAxisDto"
+            }
+          },
+          "variants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminProductVariantSummaryDto"
+            }
+          },
           "visibility": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductVisibilityDto"
           },
           "weight_grams": {
             "type": [
@@ -7923,7 +9644,10 @@
             ]
           },
           "manage_stock": {
-            "type": "boolean"
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "quantity": {
             "type": "string",
@@ -8109,6 +9833,9 @@
           "id",
           "sku",
           "product_type",
+          "variant_count",
+          "active_variant_count",
+          "has_price_range",
           "status",
           "visibility",
           "name",
@@ -8129,6 +9856,10 @@
                 "type": "null"
               }
             ]
+          },
+          "active_variant_count": {
+            "type": "integer",
+            "format": "int64"
           },
           "available_qty": {
             "type": [
@@ -8152,6 +9883,9 @@
               "null"
             ],
             "example": "EUR"
+          },
+          "has_price_range": {
+            "type": "boolean"
           },
           "id": {
             "type": "string",
@@ -8177,6 +9911,19 @@
             "type": "string",
             "example": "Hoodie Essentiel Kopang — Noir"
           },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "parent_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "price_display": {
             "type": [
               "string",
@@ -8199,7 +9946,7 @@
             "example": "Sweats & Hoodies"
           },
           "product_type": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductTypeDto"
           },
           "sku": {
             "type": "string",
@@ -8212,8 +9959,7 @@
             ]
           },
           "status": {
-            "type": "string",
-            "example": "active"
+            "$ref": "#/components/schemas/ProductStatusDto"
           },
           "thumbnail_url": {
             "type": [
@@ -8232,8 +9978,12 @@
           "updated_at": {
             "type": "string"
           },
+          "variant_count": {
+            "type": "integer",
+            "format": "int64"
+          },
           "visibility": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductVisibilityDto"
           }
         }
       },
@@ -8333,6 +10083,105 @@
           "store_id": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "AdminProductVariantSummaryDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "sku",
+          "product_type",
+          "name",
+          "status",
+          "visibility",
+          "option_values",
+          "is_on_sale",
+          "manage_stock",
+          "in_stock"
+        ],
+        "properties": {
+          "available_qty": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "currency_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "in_stock": {
+            "type": "boolean"
+          },
+          "is_on_sale": {
+            "type": "boolean"
+          },
+          "manage_stock": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "option_values": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "price_display": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "product_type": {
+            "$ref": "#/components/schemas/ProductTypeDto"
+          },
+          "sku": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ProductStatusDto"
+          },
+          "thumbnail_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/ProductVisibilityDto"
+          },
+          "weight_grams": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "AdminProductVariantsResponseDto": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminProductVariantSummaryDto"
+            }
           }
         }
       },
@@ -8705,6 +10554,131 @@
           }
         }
       },
+      "AdminVariantAxesResponseDto": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminVariantAxisDto"
+            }
+          }
+        }
+      },
+      "AdminVariantAxisDto": {
+        "type": "object",
+        "required": [
+          "attribute_id",
+          "attribute_code",
+          "label_i18n",
+          "display_mode",
+          "position"
+        ],
+        "properties": {
+          "attribute_code": {
+            "type": "string"
+          },
+          "attribute_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "display_mode": {
+            "$ref": "#/components/schemas/SwatchDisplayModeDto"
+          },
+          "label_i18n": {
+            "type": "object"
+          },
+          "position": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "AttachProductVariantsRequestDto": {
+        "type": "object",
+        "required": [
+          "product_ids"
+        ],
+        "properties": {
+          "product_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        }
+      },
+      "AttachableVariantCandidateDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "sku",
+          "product_type",
+          "name",
+          "status",
+          "has_all_axis_values",
+          "missing_axis_codes",
+          "combination_available",
+          "option_values"
+        ],
+        "properties": {
+          "combination_available": {
+            "type": "boolean"
+          },
+          "has_all_axis_values": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "missing_axis_codes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "option_values": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "product_type": {
+            "$ref": "#/components/schemas/ProductTypeDto"
+          },
+          "sku": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ProductStatusDto"
+          }
+        }
+      },
+      "AttachableVariantCandidatesResponseDto": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AttachableVariantCandidateDto"
+            }
+          }
+        }
+      },
       "BankTransferInstructionsDto": {
         "type": "object",
         "required": [
@@ -8977,6 +10951,25 @@
               }
             ]
           },
+          "parent_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent_product_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "product_id": {
             "type": "string",
             "format": "uuid"
@@ -9019,6 +11012,12 @@
           "row_total_incl_tax_display": {
             "type": "string",
             "example": "79,90 €"
+          },
+          "selected_options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SelectedVariantOptionDto"
+            }
           },
           "sku": {
             "type": "string"
@@ -9382,7 +11381,7 @@
             "format": "int32"
           },
           "swatch_type": {
-            "type": "string"
+            "$ref": "#/components/schemas/OptionSwatchTypeDto"
           },
           "swatch_value": {
             "type": [
@@ -9406,6 +11405,16 @@
           "data_type": {
             "type": "string"
           },
+          "display_mode": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SwatchDisplayModeDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "is_filterable": {
             "type": "boolean"
           },
@@ -9424,9 +11433,18 @@
           "label_i18n": {
             "type": "object"
           },
+          "show_in_product_list": {
+            "type": "boolean"
+          },
           "sort_order": {
             "type": "integer",
             "format": "int32"
+          },
+          "update_preview_image": {
+            "type": "boolean"
+          },
+          "use_product_image_for_swatch": {
+            "type": "boolean"
           }
         }
       },
@@ -9674,11 +11692,22 @@
           "is_withdrawal_excluded": {
             "type": "boolean"
           },
+          "product_type": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProductTypeDto",
+                "description": "Product type (`simple`, `virtual`, or `configurable`; defaults to `simple`)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "sku": {
             "type": "string"
           },
           "status": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductStatusDto"
           },
           "tax_class_id": {
             "type": "string",
@@ -9703,7 +11732,7 @@
             ]
           },
           "visibility": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductVisibilityDto"
           },
           "weight_grams": {
             "type": [
@@ -9823,6 +11852,103 @@
           "shipped",
           "delivered",
           "returned"
+        ]
+      },
+      "GallerySwitchStrategyDto": {
+        "type": "string",
+        "enum": [
+          "replace",
+          "prepend"
+        ]
+      },
+      "GenerateVariantAxisInputDto": {
+        "type": "object",
+        "required": [
+          "attribute_id",
+          "option_codes"
+        ],
+        "properties": {
+          "attribute_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "option_codes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "position": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "GenerateVariantsRequestDto": {
+        "type": "object",
+        "required": [
+          "axes"
+        ],
+        "properties": {
+          "axes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GenerateVariantAxisInputDto"
+            }
+          },
+          "default_status": {
+            "$ref": "#/components/schemas/GeneratedVariantStatusDto"
+          },
+          "default_visibility": {
+            "$ref": "#/components/schemas/ProductVisibilityDto"
+          },
+          "image_rule": {
+            "$ref": "#/components/schemas/VariantImageRuleDto"
+          },
+          "overrides": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VariantGenerationOverrideDto"
+            }
+          },
+          "price_rule": {
+            "$ref": "#/components/schemas/VariantPriceRuleDto"
+          },
+          "stock_rule": {
+            "$ref": "#/components/schemas/VariantStockRuleDto"
+          },
+          "variant_product_type": {
+            "$ref": "#/components/schemas/VariantProductTypeDto"
+          },
+          "weight_rule": {
+            "$ref": "#/components/schemas/VariantWeightRuleDto"
+          }
+        }
+      },
+      "GenerateVariantsResponseDto": {
+        "type": "object",
+        "required": [
+          "created_variants",
+          "skipped_existing_count"
+        ],
+        "properties": {
+          "created_variants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminProductVariantSummaryDto"
+            }
+          },
+          "skipped_existing_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "GeneratedVariantStatusDto": {
+        "type": "string",
+        "enum": [
+          "draft",
+          "active"
         ]
       },
       "HealthResponse": {
@@ -9996,6 +12122,14 @@
             ]
           }
         }
+      },
+      "OptionSwatchTypeDto": {
+        "type": "string",
+        "enum": [
+          "text",
+          "color",
+          "image"
+        ]
       },
       "OrderNextAction": {
         "type": "string",
@@ -10344,7 +12478,8 @@
           "missing_image",
           "missing_gpsr_manufacturer",
           "missing_category",
-          "missing_required_attribute"
+          "missing_required_attribute",
+          "missing_active_variants"
         ]
       },
       "ProductMediaDto": {
@@ -10446,6 +12581,31 @@
             "example": 800
           }
         }
+      },
+      "ProductStatusDto": {
+        "type": "string",
+        "enum": [
+          "draft",
+          "active",
+          "archived"
+        ]
+      },
+      "ProductTypeDto": {
+        "type": "string",
+        "enum": [
+          "simple",
+          "virtual",
+          "configurable"
+        ]
+      },
+      "ProductVisibilityDto": {
+        "type": "string",
+        "enum": [
+          "catalog_search",
+          "catalog",
+          "search",
+          "not_visible"
+        ]
       },
       "RecordLateWireRefundRequestDto": {
         "type": "object",
@@ -10715,6 +12875,53 @@
           }
         }
       },
+      "SelectedVariantOptionDto": {
+        "type": "object",
+        "required": [
+          "attribute_code",
+          "attribute_label",
+          "option_code",
+          "option_label",
+          "swatch_type"
+        ],
+        "properties": {
+          "attribute_code": {
+            "type": "string"
+          },
+          "attribute_label": {
+            "type": "string"
+          },
+          "option_code": {
+            "type": "string"
+          },
+          "option_label": {
+            "type": "string"
+          },
+          "swatch_type": {
+            "type": "string"
+          },
+          "swatch_value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "SetProductVariantAxesRequestDto": {
+        "type": "object",
+        "required": [
+          "axes"
+        ],
+        "properties": {
+          "axes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VariantAxisInputDto"
+            }
+          }
+        }
+      },
       "SetStoreRootCategoryRequestDto": {
         "type": "object",
         "required": [
@@ -10806,6 +13013,7 @@
           "is_vat_exempt",
           "demo_mode",
           "payment_methods",
+          "swatch_config",
           "featured_products",
           "countries"
         ],
@@ -10880,6 +13088,9 @@
           "store_name": {
             "type": "string"
           },
+          "swatch_config": {
+            "$ref": "#/components/schemas/StorefrontSwatchConfigDto"
+          },
           "terms_version": {
             "type": [
               "string",
@@ -10917,6 +13128,45 @@
           "path": {
             "type": "string",
             "description": "Canonical category path, without the `/c/` page prefix."
+          }
+        }
+      },
+      "StorefrontCardSwatchOptionDto": {
+        "type": "object",
+        "required": [
+          "code",
+          "label",
+          "visual",
+          "in_stock",
+          "target_query"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "in_stock": {
+            "type": "boolean"
+          },
+          "label": {
+            "type": "string"
+          },
+          "preview_image_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "preview_image_variants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductMediaVariantDto"
+            }
+          },
+          "target_query": {
+            "type": "string"
+          },
+          "visual": {
+            "$ref": "#/components/schemas/StorefrontSwatchVisualDto"
           }
         }
       },
@@ -10997,6 +13247,31 @@
           }
         }
       },
+      "StorefrontConfigurableDataDto": {
+        "type": "object",
+        "required": [
+          "has_price_range",
+          "axes",
+          "variants"
+        ],
+        "properties": {
+          "axes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorefrontVariantAxisDto"
+            }
+          },
+          "has_price_range": {
+            "type": "boolean"
+          },
+          "variants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorefrontProductVariantDto"
+            }
+          }
+        }
+      },
       "StorefrontCountryDto": {
         "type": "object",
         "required": [
@@ -11038,6 +13313,38 @@
           }
         }
       },
+      "StorefrontProductCardSwatchesDto": {
+        "type": "object",
+        "required": [
+          "attribute_code",
+          "attribute_label",
+          "display_mode",
+          "options",
+          "overflow_count"
+        ],
+        "properties": {
+          "attribute_code": {
+            "type": "string"
+          },
+          "attribute_label": {
+            "type": "string"
+          },
+          "display_mode": {
+            "$ref": "#/components/schemas/SwatchDisplayModeDto"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorefrontCardSwatchOptionDto"
+            }
+          },
+          "overflow_count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "StorefrontProductDetailDto": {
         "type": "object",
         "required": [
@@ -11073,6 +13380,17 @@
               "$ref": "#/components/schemas/StorefrontBreadcrumbDto"
             },
             "description": "Primary category trail, root first (primary category included); empty when uncategorised."
+          },
+          "configurable": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StorefrontConfigurableDataDto",
+                "description": "Present iff `product_type == \"configurable\"` (Spec §6.3)."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "description": {
             "type": [
@@ -11153,7 +13471,7 @@
             "example": "79,90 €"
           },
           "product_type": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductTypeDto"
           },
           "short_description": {
             "type": [
@@ -11222,15 +13540,20 @@
         "required": [
           "id",
           "sku",
+          "product_type",
           "name",
           "slug",
           "path",
           "price",
           "price_display",
+          "has_price_range",
           "tax_included",
           "in_stock"
         ],
         "properties": {
+          "has_price_range": {
+            "type": "boolean"
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -11250,6 +13573,16 @@
           },
           "in_stock": {
             "type": "boolean"
+          },
+          "list_swatches": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StorefrontProductCardSwatchesDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "name": {
             "type": "string"
@@ -11274,6 +13607,9 @@
             "type": "string",
             "example": "79,90 €"
           },
+          "product_type": {
+            "$ref": "#/components/schemas/ProductTypeDto"
+          },
           "short_description": {
             "type": [
               "string",
@@ -11291,16 +13627,155 @@
           }
         }
       },
+      "StorefrontProductVariantDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "sku",
+          "product_type",
+          "option_values",
+          "price",
+          "price_display",
+          "tax_included",
+          "tax_rate_percent",
+          "in_stock",
+          "manage_stock",
+          "allow_backorder",
+          "is_withdrawal_excluded"
+        ],
+        "properties": {
+          "allow_backorder": {
+            "type": "boolean"
+          },
+          "gpsr_eu_responsible": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "gpsr_manufacturer": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "gpsr_safety_warnings_i18n": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "in_stock": {
+            "type": "boolean"
+          },
+          "is_withdrawal_excluded": {
+            "type": "boolean"
+          },
+          "manage_stock": {
+            "type": "boolean"
+          },
+          "media": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductMediaDto"
+            }
+          },
+          "omnibus": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OmnibusReferenceDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "option_values": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "price": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "price_display": {
+            "type": "string"
+          },
+          "product_type": {
+            "$ref": "#/components/schemas/ProductTypeDto"
+          },
+          "sku": {
+            "type": "string"
+          },
+          "tax_included": {
+            "type": "boolean"
+          },
+          "tax_rate_percent": {
+            "type": "string"
+          },
+          "tier_prices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorefrontTierPriceDto"
+            }
+          },
+          "unit_measure": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unit_price": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UnitPriceDisplayDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unit_quantity": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "weight_grams": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "withdrawal_exclusion_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "StorefrontSearchHitDto": {
         "type": "object",
         "required": [
           "product_id",
           "sku",
+          "product_type",
           "name",
           "slug",
           "path",
           "price_minor",
           "price_display",
+          "has_price_range",
           "currency",
           "in_stock",
           "category_ids",
@@ -11327,6 +13802,9 @@
           "currency": {
             "type": "string"
           },
+          "has_price_range": {
+            "type": "boolean"
+          },
           "image_url": {
             "type": [
               "string",
@@ -11342,6 +13820,16 @@
           },
           "in_stock": {
             "type": "boolean"
+          },
+          "list_swatches": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StorefrontProductCardSwatchesDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "name": {
             "type": "string"
@@ -11362,6 +13850,9 @@
           "product_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "product_type": {
+            "$ref": "#/components/schemas/ProductTypeDto"
           },
           "short_description": {
             "type": [
@@ -11400,6 +13891,71 @@
           }
         }
       },
+      "StorefrontSwatchConfigDto": {
+        "type": "object",
+        "required": [
+          "show_out_of_stock_variants",
+          "show_swatches_in_product_list",
+          "swatches_per_product",
+          "show_swatch_tooltip",
+          "gallery_switch_strategy"
+        ],
+        "properties": {
+          "gallery_switch_strategy": {
+            "$ref": "#/components/schemas/GallerySwitchStrategyDto"
+          },
+          "show_out_of_stock_variants": {
+            "type": "boolean"
+          },
+          "show_swatch_tooltip": {
+            "type": "boolean"
+          },
+          "show_swatches_in_product_list": {
+            "type": "boolean"
+          },
+          "swatches_per_product": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "StorefrontSwatchVisualDto": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "hex": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "image_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "image_variants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductMediaVariantDto"
+            }
+          },
+          "kind": {
+            "type": "string",
+            "description": "`\"dropdown\" | \"text\" | \"color\" | \"image\" | \"product_image\"`"
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "StorefrontTierPriceDto": {
         "type": "object",
         "description": "\"From `min_qty` units: `unit_price_display` each\".",
@@ -11431,6 +13987,68 @@
           }
         }
       },
+      "StorefrontVariantAxisDto": {
+        "type": "object",
+        "required": [
+          "attribute_id",
+          "code",
+          "label",
+          "display_mode",
+          "update_preview_image",
+          "use_product_image_for_swatch",
+          "options"
+        ],
+        "properties": {
+          "attribute_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "code": {
+            "type": "string"
+          },
+          "display_mode": {
+            "$ref": "#/components/schemas/SwatchDisplayModeDto"
+          },
+          "label": {
+            "type": "string"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorefrontVariantAxisOptionDto"
+            }
+          },
+          "update_preview_image": {
+            "type": "boolean"
+          },
+          "use_product_image_for_swatch": {
+            "type": "boolean"
+          }
+        }
+      },
+      "StorefrontVariantAxisOptionDto": {
+        "type": "object",
+        "required": [
+          "code",
+          "label",
+          "visual",
+          "has_in_stock_variant"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "has_in_stock_variant": {
+            "type": "boolean"
+          },
+          "label": {
+            "type": "string"
+          },
+          "visual": {
+            "$ref": "#/components/schemas/StorefrontSwatchVisualDto"
+          }
+        }
+      },
       "StripeServiceModeDto": {
         "type": "string",
         "enum": [
@@ -11439,6 +14057,14 @@
           "live",
           "mixed",
           "unavailable"
+        ]
+      },
+      "SwatchDisplayModeDto": {
+        "type": "string",
+        "enum": [
+          "dropdown",
+          "text_swatch",
+          "visual_swatch"
         ]
       },
       "TaxBreakdownEntryDto": {
@@ -11559,9 +14185,13 @@
             "format": "int32"
           },
           "swatch_type": {
-            "type": [
-              "string",
-              "null"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OptionSwatchTypeDto"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "swatch_value": {
@@ -11575,6 +14205,16 @@
       "UpdateAdminAttributeRequestDto": {
         "type": "object",
         "properties": {
+          "display_mode": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SwatchDisplayModeDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "is_filterable": {
             "type": [
               "boolean",
@@ -11605,12 +14245,30 @@
               "null"
             ]
           },
+          "show_in_product_list": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "sort_order": {
             "type": [
               "integer",
               "null"
             ],
             "format": "int32"
+          },
+          "update_preview_image": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "use_product_image_for_swatch": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         }
       },
@@ -11841,9 +14499,13 @@
             "description": "SKU can change only on a deletable, never-published draft."
           },
           "status": {
-            "type": [
-              "string",
-              "null"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProductStatusDto"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "tax_class_id": {
@@ -11875,9 +14537,13 @@
             ]
           },
           "visibility": {
-            "type": [
-              "string",
-              "null"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProductVisibilityDto"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "weight_grams": {
@@ -11893,7 +14559,8 @@
               "null"
             ]
           }
-        }
+        },
+        "additionalProperties": false
       },
       "UpdateAdminTaxRuleRequestDto": {
         "type": "object",
@@ -12025,6 +14692,401 @@
             "description": "Optional media role (`main`, `gallery`, `thumbnail`, `swatch`)."
           }
         }
+      },
+      "UploadSwatchImageFormDto": {
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "description": "Swatch texture image binary (PNG, JPEG, WebP, or GIF; center-cropped 1:1 to 64w & 128w WebP + AVIF)."
+          }
+        }
+      },
+      "VariantAxisInputDto": {
+        "type": "object",
+        "required": [
+          "attribute_id"
+        ],
+        "properties": {
+          "attribute_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "position": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "VariantGenerationOverrideDto": {
+        "type": "object",
+        "required": [
+          "combination"
+        ],
+        "properties": {
+          "combination": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "price": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quantity": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "skip": {
+            "type": "boolean"
+          },
+          "sku": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "weight_grams": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "VariantImageRuleDto": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "mode"
+            ],
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "none"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "source_media_id",
+              "mode"
+            ],
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "single"
+                ]
+              },
+              "source_media_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "attribute_id",
+              "values",
+              "mode"
+            ],
+            "properties": {
+              "attribute_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "by_attribute"
+                ]
+              },
+              "values": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "VariantPriceRuleDto": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "mode"
+            ],
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "none"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "price",
+              "currency_code",
+              "mode"
+            ],
+            "properties": {
+              "currency_code": {
+                "$ref": "#/components/schemas/CurrencyCode"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "single"
+                ]
+              },
+              "price": {
+                "type": "string"
+              },
+              "tax_included": {
+                "type": "boolean"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "attribute_id",
+              "values",
+              "currency_code",
+              "mode"
+            ],
+            "properties": {
+              "attribute_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "currency_code": {
+                "$ref": "#/components/schemas/CurrencyCode"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "by_attribute"
+                ]
+              },
+              "tax_included": {
+                "type": "boolean"
+              },
+              "values": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "VariantProductTypeDto": {
+        "type": "string",
+        "enum": [
+          "simple",
+          "virtual"
+        ]
+      },
+      "VariantStockRuleDto": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "mode"
+            ],
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "none"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "quantity",
+              "mode"
+            ],
+            "properties": {
+              "allow_backorder": {
+                "type": "boolean"
+              },
+              "low_stock_threshold": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "manage_stock": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "single"
+                ]
+              },
+              "quantity": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "attribute_id",
+              "values",
+              "mode"
+            ],
+            "properties": {
+              "allow_backorder": {
+                "type": "boolean"
+              },
+              "attribute_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "low_stock_threshold": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "manage_stock": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "by_attribute"
+                ]
+              },
+              "values": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "VariantWeightRuleDto": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "mode"
+            ],
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "none"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "weight_grams",
+              "mode"
+            ],
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "single"
+                ]
+              },
+              "weight_grams": {
+                "type": "integer",
+                "format": "int32"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "attribute_id",
+              "values",
+              "mode"
+            ],
+            "properties": {
+              "attribute_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "by_attribute"
+                ]
+              },
+              "values": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer",
+                  "format": "int32"
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ]
       },
       "VatCategoryCode": {
         "type": "string",

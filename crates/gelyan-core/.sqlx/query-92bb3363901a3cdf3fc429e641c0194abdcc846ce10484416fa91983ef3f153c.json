@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT pva.attribute_id, pva.position, ad.code\n        FROM product_variant_axes pva\n        JOIN attribute_definitions ad ON ad.id = pva.attribute_id\n        WHERE pva.product_id = $1\n        ORDER BY pva.position ASC, ad.code ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "attribute_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "product_variant_axes",
+            "name": "attribute_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "position",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "product_variant_axes",
+            "name": "position"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "code"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "92bb3363901a3cdf3fc429e641c0194abdcc846ce10484416fa91983ef3f153c"
+}

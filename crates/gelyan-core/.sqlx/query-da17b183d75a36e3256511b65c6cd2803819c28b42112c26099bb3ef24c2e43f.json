@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT channel_id, store_id, cart_has_physical_items(id) AS \"requires_shipping!\"\n        FROM carts\n        WHERE guest_token_hash = $1\n          AND status = 'active'\n          AND expires_at > now()\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "channel_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "carts",
+            "name": "channel_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "store_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "carts",
+            "name": "store_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "requires_shipping!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "da17b183d75a36e3256511b65c6cd2803819c28b42112c26099bb3ef24c2e43f"
+}

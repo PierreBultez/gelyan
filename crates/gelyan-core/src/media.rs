@@ -11,11 +11,13 @@ use gelyan_ext::{MediaImageVariant, MediaStorage};
 use gelyan_types::GelyanError;
 use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView, ImageDecoder};
-use sqlx::PgPool;
+use serde::{Deserialize, Serialize};
+use sqlx::{PgPool, Postgres};
 use uuid::Uuid;
 
 use crate::pricing::{JOB_TYPE_SEARCH_UPSERT_PRODUCT, enqueue_search_product_job_tx};
 use crate::products::{ProductMediaView, list_product_media_rows};
+use crate::worker::{AsyncJobHandler, ClaimedAsyncJob};
 
 /// Maximum accepted raw upload size (10 MiB).
 pub const MAX_MEDIA_UPLOAD_BYTES: usize = 10 * 1024 * 1024;
@@ -27,6 +29,8 @@ pub const DEFAULT_MAX_OUTPUT_EDGE: u32 = 1_600;
 pub const DEFAULT_WEBP_QUALITY: u8 = 82;
 /// Responsive widths generated next to the primary blob (`m21`), never above the primary width.
 pub const RESPONSIVE_MEDIA_WIDTHS: &[u32] = &[400, 800, 1_600];
+/// Deterministic square widths generated for visual swatch textures (64×64 button @2×, 128×128 tooltip @2×).
+pub const SWATCH_IMAGE_WIDTHS: &[u32] = &[64, 128];
 /// Default lossy AVIF quality (1..=100): visually close to WebP q82 at a much smaller size.
 pub const DEFAULT_AVIF_QUALITY: u8 = 70;
 /// Default `rav1e` speed preset (1 = slowest … 10 = fastest): fast enough for synchronous uploads.
@@ -520,6 +524,143 @@ pub async fn process_uploaded_image_set_off_runtime(
     .await
 }
 
+/// Center-crop an uploaded swatch texture to a 1:1 square and encode deterministic 64×64 & 128×128
+/// lossy WebP (q82) + AVIF (q70, speed 8) variants (`docs/specs/configurable-products-and-swatches.md` §2.2).
+///
+/// The primary `main` blob is the 128×128 WebP stored at `swatches/{attribute_id}/{option_id}.webp`;
+/// `variants` contains `64w` WebP, `64w` AVIF, and `128w` AVIF (the caller records `128w` WebP
+/// pointing to the primary key in `swatch_image_variants` so all 4 candidates are listed cleanly
+/// without duplicating the 128×128 WebP blob on disk).
+pub fn process_swatch_image_set(raw_bytes: &[u8]) -> Result<EncodedMediaSet, GelyanError> {
+    let decoded = decode_bounded_and_resize(raw_bytes, MAX_INPUT_IMAGE_DIMENSION)?;
+    let (w, h) = decoded.dimensions();
+    let side = w.min(h);
+    let x = (w - side) / 2;
+    let y = (h - side) / 2;
+    let square = decoded.crop_imm(x, y, side, side);
+
+    let img_128 = square.resize_exact(128, 128, FilterType::Lanczos3);
+    let img_64 = square.resize_exact(64, 64, FilterType::Lanczos3);
+
+    let main = encode_primary_webp(&img_128, DEFAULT_WEBP_QUALITY)?;
+    let variants = vec![
+        EncodedMediaVariant {
+            format: "webp",
+            mime_type: "image/webp",
+            width: 64,
+            height: 64,
+            bytes: encode_lossy_webp_ffi(&img_64, DEFAULT_WEBP_QUALITY)?,
+        },
+        EncodedMediaVariant {
+            format: "avif",
+            mime_type: "image/avif",
+            width: 64,
+            height: 64,
+            bytes: encode_lossy_avif(&img_64, DEFAULT_AVIF_QUALITY, DEFAULT_AVIF_SPEED)?,
+        },
+        EncodedMediaVariant {
+            format: "avif",
+            mime_type: "image/avif",
+            width: 128,
+            height: 128,
+            bytes: encode_lossy_avif(&img_128, DEFAULT_AVIF_QUALITY, DEFAULT_AVIF_SPEED)?,
+        },
+    ];
+    Ok(EncodedMediaSet { main, variants })
+}
+
+/// Run [`process_swatch_image_set`] on the blocking thread pool under [`image_decode_permits`].
+pub async fn process_swatch_image_set_off_runtime(
+    raw_bytes: Vec<u8>,
+) -> Result<EncodedMediaSet, GelyanError> {
+    run_with_image_permit(image_decode_permits(), move || {
+        process_swatch_image_set(&raw_bytes)
+    })
+    .await
+}
+
+/// Clone a product media primary blob and all its stored variants under a fresh `(product_id, media_id)`
+/// namespace so deleting one variant's media never orphans another variant's blobs.
+pub(crate) async fn clone_product_media_blobs(
+    pool: &PgPool,
+    storage: &dyn MediaStorage,
+    src_primary_key: &str,
+    src_mime_type: &str,
+    src_variants_json: &serde_json::Value,
+    dst_product_id: Uuid,
+    dst_media_id: Uuid,
+) -> Result<(String, serde_json::Value), GelyanError> {
+    let ext = src_primary_key
+        .rsplit_once('.')
+        .map_or("webp", |(_, ext)| ext);
+    let dst_primary_key = format!("products/{dst_product_id}/{dst_media_id}.{ext}");
+    let src_variants = stored_media_variants(src_variants_json);
+    MediaCleanup {
+        primary: dst_primary_key.clone(),
+        keys: std::iter::once(dst_primary_key.clone())
+            .chain(src_variants.iter().filter_map(|variant| {
+                let width = u32::try_from(variant.width).ok()?;
+                Some(variant_storage_key(
+                    &dst_primary_key,
+                    width,
+                    &variant.format,
+                ))
+            }))
+            .collect(),
+    }
+    .enqueue(pool, 60)
+    .await?;
+    let mut written_keys = Vec::new();
+    let mut dst_variants = Vec::new();
+
+    let res: Result<(), GelyanError> = async {
+        if let Some(bytes) = storage.get(src_primary_key).await? {
+            storage.put(&dst_primary_key, bytes, src_mime_type).await?;
+            written_keys.push(dst_primary_key.clone());
+        } else {
+            return Err(GelyanError::NotFound {
+                resource: format!("source media blob {src_primary_key}"),
+            });
+        }
+
+        for variant in src_variants {
+            if let Some(bytes) = storage.get(&variant.storage_key).await? {
+                let Ok(w) = u32::try_from(variant.width) else {
+                    continue;
+                };
+                let dst_key = variant_storage_key(&dst_primary_key, w, &variant.format);
+                let mime = if variant.format == "avif" {
+                    "image/avif"
+                } else {
+                    "image/webp"
+                };
+                storage.put(&dst_key, bytes, mime).await?;
+                written_keys.push(dst_key.clone());
+                dst_variants.push(StoredMediaVariant {
+                    format: variant.format,
+                    width: variant.width,
+                    height: variant.height,
+                    storage_key: dst_key,
+                });
+            }
+        }
+        Ok(())
+    }
+    .await;
+
+    if let Err(err) = res {
+        delete_blobs(storage, &written_keys).await;
+        return Err(err);
+    }
+
+    let variants_json =
+        serde_json::to_value(&dst_variants).map_err(|err| GelyanError::Internal {
+            message: format!("failed to serialize cloned media variants: {err}"),
+        })?;
+
+    Ok((dst_primary_key, variants_json))
+}
+
 async fn run_with_image_permit<T, F>(
     permits: &Arc<tokio::sync::Semaphore>,
     work: F,
@@ -947,9 +1088,85 @@ pub async fn delete_product_media(
     Ok(())
 }
 
+pub(crate) const JOB_TYPE_MEDIA_CLEANUP: &str = "media.cleanup";
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct MediaCleanup {
+    pub primary: String,
+    pub keys: Vec<String>,
+}
+
+impl MediaCleanup {
+    pub(crate) async fn enqueue<'e>(
+        &self,
+        db: impl sqlx::Executor<'e, Database = Postgres>,
+        delay_minutes: i32,
+    ) -> Result<(), GelyanError> {
+        let payload = serde_json::json!(self);
+        sqlx::query!(
+            r#"
+            INSERT INTO async_jobs (queue, job_type, payload, max_attempts, run_at)
+            VALUES ('default', $1, $2, 8, now() + $3::integer * INTERVAL '1 minute')
+            "#,
+            JOB_TYPE_MEDIA_CLEANUP,
+            payload,
+            delay_minutes,
+        )
+        .execute(db)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+}
+
+pub(crate) struct MediaCleanupJobHandler {
+    pub pool: PgPool,
+    pub storage: Arc<dyn MediaStorage>,
+}
+
+#[async_trait]
+impl AsyncJobHandler for MediaCleanupJobHandler {
+    async fn handle(&self, job: &ClaimedAsyncJob) -> Result<(), GelyanError> {
+        let cleanup: MediaCleanup =
+            serde_json::from_value(job.payload.clone()).map_err(|error| GelyanError::Internal {
+                message: format!("invalid media cleanup job: {error}"),
+            })?;
+        cleanup.run(&self.pool, self.storage.as_ref()).await
+    }
+}
+
+impl MediaCleanup {
+    pub(crate) async fn run(
+        &self,
+        pool: &PgPool,
+        storage: &dyn MediaStorage,
+    ) -> Result<(), GelyanError> {
+        let referenced = sqlx::query_scalar!(
+            r#"
+            SELECT (
+                EXISTS (SELECT 1 FROM product_media WHERE storage_key = $1)
+                OR EXISTS (SELECT 1 FROM attribute_options WHERE swatch_type = 'image' AND swatch_value = $1)
+            ) AS "referenced!"
+            "#,
+            self.primary,
+        )
+        .fetch_one(pool)
+        .await
+        .map_err(db_err)?;
+        if !referenced {
+            for key in self.keys.iter().collect::<BTreeSet<_>>() {
+                validate_storage_key(key)?;
+                storage.delete(key).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Best-effort removal of media blobs (already-missing files are not an error).
 pub(crate) async fn delete_blobs(storage: &dyn MediaStorage, keys: &[String]) {
-    for key in keys {
+    let unique: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
+    for key in unique {
         if let Err(err) = storage.delete(key).await {
             tracing::warn!(storage_key = %key, error = %err, "failed to delete media blob from storage");
         }

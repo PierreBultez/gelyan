@@ -8,19 +8,24 @@
 import type { Money } from './money';
 import type { OmnibusReferenceDto } from './omnibusReferenceDto';
 import type { ProductMediaVariantDto } from './productMediaVariantDto';
+import type { ProductTypeDto } from './productTypeDto';
+import type { StorefrontProductCardSwatchesDto } from './storefrontProductCardSwatchesDto';
 
 export interface StorefrontProductSummaryDto {
+  has_price_range: boolean;
   id: string;
   /** @nullable */
   image_url?: string | null;
   /** Responsive WebP + AVIF candidates of `image_url` (`m21`; empty for legacy media). */
   image_variants?: ProductMediaVariantDto[];
   in_stock: boolean;
+  list_swatches?: StorefrontProductCardSwatchesDto | null;
   name: string;
   omnibus?: OmnibusReferenceDto | null;
   path: string;
   price: Money;
   price_display: string;
+  product_type: ProductTypeDto;
   /** @nullable */
   short_description?: string | null;
   sku: string;

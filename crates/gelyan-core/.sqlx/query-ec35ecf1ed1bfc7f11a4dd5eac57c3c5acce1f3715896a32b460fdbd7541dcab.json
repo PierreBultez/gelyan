@@ -1,0 +1,196 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            s.id, s.code AS store_code, s.name AS store_name, s.locale, s.base_url,\n            s.channel_id, c.code AS channel_code, c.base_currency,\n            cur.symbol AS currency_symbol, cur.minor_units,\n            c.default_country, c.default_tax_included,\n            le.legal_name AS legal_entity_name, le.is_vat_exempt, le.vat_exemption_mention\n        FROM stores s\n        JOIN channels c ON c.id = s.channel_id\n        JOIN currencies cur ON cur.code = c.base_currency\n        JOIN legal_entities le ON le.id = c.legal_entity_id\n        WHERE s.id = $1 AND s.is_active = TRUE AND c.is_active = TRUE\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "stores",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "store_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stores",
+            "name": "code"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "store_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stores",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "locale",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stores",
+            "name": "locale"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "base_url",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stores",
+            "name": "base_url"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "channel_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "stores",
+            "name": "channel_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "channel_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "channels",
+            "name": "code"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "base_currency",
+        "type_info": "Bpchar",
+        "origin": {
+          "Table": {
+            "table": "channels",
+            "name": "base_currency"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "currency_symbol",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "currencies",
+            "name": "symbol"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "minor_units",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "currencies",
+            "name": "minor_units"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "default_country",
+        "type_info": "Bpchar",
+        "origin": {
+          "Table": {
+            "table": "channels",
+            "name": "default_country"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "default_tax_included",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "channels",
+            "name": "default_tax_included"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "legal_entity_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_entities",
+            "name": "legal_name"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "is_vat_exempt",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "legal_entities",
+            "name": "is_vat_exempt"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "vat_exemption_mention",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_entities",
+            "name": "vat_exemption_mention"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "ec35ecf1ed1bfc7f11a4dd5eac57c3c5acce1f3715896a32b460fdbd7541dcab"
+}

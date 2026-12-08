@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 use crate::catalog::{parse_currency, resolve_active_store};
 use crate::pricing::{OmnibusReferenceView, compute_omnibus_reference_for_locale};
+use crate::swatches::{CartThumbnailSource, load_store_swatch_settings_tx};
 use crate::tax::{
     CalculationLineInput, CalculationShippingInput, CartCalculationInput, CartCalculationOutput,
     ResolvedTaxRate, SellerTaxProfile, TaxBreakdownEntry, calculate_cart_totals,
@@ -30,11 +31,26 @@ use crate::tax::{
 
 const DEFAULT_CART_TTL_DAYS: i64 = 14;
 
+/// Single selected variant axis option persisted on cart lines & order snapshots (Spec §§7.1, 7.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectedVariantOption {
+    pub attribute_code: String,
+    pub attribute_label: String,
+    pub option_code: String,
+    pub option_label: String,
+    pub swatch_type: String,
+    pub swatch_value: Option<String>,
+}
+
 /// Single recalculated cart line returned by every cart read/mutation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CartItemView {
     pub id: Uuid,
     pub product_id: Uuid,
+    pub parent_product_id: Option<Uuid>,
+    pub parent_name: Option<String>,
+    pub parent_path: Option<String>,
+    pub selected_options: Vec<SelectedVariantOption>,
     pub sku: String,
     pub product_name: String,
     pub slug: String,
@@ -192,7 +208,7 @@ pub async fn get_guest_cart_with_services(
 ) -> Result<CartWithToken, GelyanError> {
     let out =
         get_guest_cart_inner(pool, cart_token, store_code, shipping_carriers, cart_hooks).await?;
-    finalize_cart_for_storefront(pool, out, shipping_carriers).await
+    finalize_cart_for_storefront(pool, out).await
 }
 
 async fn get_guest_cart_inner(
@@ -476,7 +492,7 @@ pub async fn update_cart_destination_with_services(
         cart_hooks,
     )
     .await?;
-    finalize_cart_for_storefront(pool, out, shipping_carriers).await
+    finalize_cart_for_storefront(pool, out).await
 }
 
 async fn update_cart_destination_inner(
@@ -680,7 +696,7 @@ pub async fn add_cart_item_with_services(
         cart_hooks,
     )
     .await?;
-    finalize_cart_for_storefront(pool, out, shipping_carriers).await
+    finalize_cart_for_storefront(pool, out).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -696,6 +712,27 @@ async fn add_cart_item_inner(
 ) -> Result<CartWithToken, GelyanError> {
     validate_positive_qty(qty)?;
     let custom_options = validate_p0_custom_options(custom_options)?;
+
+    // Verify product is not a configurable parent before mutating or creating a cart (Spec §7.1.1).
+    let product_type_opt: Option<String> = sqlx::query_scalar!(
+        "SELECT product_type FROM products WHERE id = $1",
+        product_id
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+    if product_type_opt.as_deref() == Some("configurable") {
+        let mut fields = BTreeMap::new();
+        fields.insert(
+            "product_id".to_owned(),
+            vec!["configurable products cannot be added directly to the cart; select a concrete variant".to_owned()],
+        );
+        return Err(GelyanError::Validation {
+            code: "configurable_requires_variant".to_owned(),
+            message: "configurable products cannot be added directly to the cart; select a concrete variant".to_owned(),
+            fields,
+        });
+    }
 
     let (token, cart_id) = resolve_or_create_active_cart(pool, cart_token, store_code).await?;
 
@@ -717,7 +754,7 @@ async fn add_cart_item_inner(
     // Serialize concurrent mutations on the same cart.
     let cart_row = sqlx::query!(
         r#"
-        SELECT id, channel_id, status, expires_at
+        SELECT id, status, expires_at
         FROM carts
         WHERE id = $1
         FOR UPDATE
@@ -743,16 +780,13 @@ async fn add_cart_item_inner(
         r#"
         SELECT EXISTS(
             SELECT 1
-            FROM products p
-            JOIN product_channels pc ON pc.product_id = p.id
-            WHERE p.id = $1
-              AND p.status = 'active'
-              AND pc.channel_id = $2
-              AND pc.is_enabled = TRUE
+            FROM carts c
+            WHERE c.id = $2
+              AND storefront_product_is_available($1, c.channel_id, c.store_id)
         ) AS "exists!"
         "#,
         product_id,
-        cart_row.channel_id,
+        cart_row.id,
     )
     .fetch_one(&mut *tx)
     .await
@@ -857,7 +891,7 @@ pub async fn update_cart_item_with_services(
         cart_hooks,
     )
     .await?;
-    finalize_cart_for_storefront(pool, out, shipping_carriers).await
+    finalize_cart_for_storefront(pool, out).await
 }
 
 async fn update_cart_item_inner(
@@ -924,7 +958,6 @@ async fn update_cart_item_inner(
             cart_token: Some(cart_token.trim().to_owned()),
             cart,
         },
-        shipping_carriers,
     )
     .await
 }
@@ -959,7 +992,7 @@ pub async fn remove_cart_item_with_services(
 ) -> Result<CartWithToken, GelyanError> {
     let out =
         remove_cart_item_inner(pool, cart_token, item_id, shipping_carriers, cart_hooks).await?;
-    finalize_cart_for_storefront(pool, out, shipping_carriers).await
+    finalize_cart_for_storefront(pool, out).await
 }
 
 async fn remove_cart_item_inner(
@@ -1279,13 +1312,12 @@ async fn quote_raw_shipping_rates_projected_outside_tx(
             p.weight_grams
         FROM cart_items ci
         JOIN products p ON p.id = ci.product_id
-        JOIN product_channels pc ON pc.product_id = p.id AND pc.channel_id = $2
         WHERE ci.cart_id = $1
-          AND p.status = 'active'
-          AND pc.is_enabled = TRUE
+          AND storefront_product_is_available(p.id, $2, $3)
         "#,
         header.id,
         header.channel_id,
+        header.store_id,
     )
     .fetch_all(pool)
     .await
@@ -1364,14 +1396,12 @@ async fn quote_raw_shipping_rates_projected_outside_tx(
                     r#"
                     SELECT p.product_type, p.weight_grams
                     FROM products p
-                    JOIN product_channels pc ON pc.product_id = p.id
                     WHERE p.id = $1
-                      AND p.status = 'active'
-                      AND pc.channel_id = $2
-                      AND pc.is_enabled = TRUE
+                      AND storefront_product_is_available(p.id, $2, $3)
                     "#,
                     *added_product_id,
                     header.channel_id,
+                    header.store_id,
                 )
                 .fetch_optional(pool)
                 .await
@@ -1392,7 +1422,7 @@ async fn quote_raw_shipping_rates_projected_outside_tx(
         }
     }
 
-    if projected_lines.is_empty() {
+    if !projected_lines.iter().any(|line| line.weight_grams > 0) {
         return Ok((header.store_locale, minor_units, Vec::new()));
     }
 
@@ -1690,7 +1720,7 @@ fn shipping_weight_grams(
     weight_grams: Option<i32>,
 ) -> Result<i32, GelyanError> {
     if !product_requires_shipping(product_type) {
-        return Ok(weight_grams.unwrap_or(0).max(0));
+        return Ok(0);
     }
     match weight_grams {
         Some(w) if w > 0 => Ok(w),
@@ -1711,39 +1741,17 @@ fn shipping_weight_grams(
 
 /// Physical goods need a shipping method; `virtual` / `downloadable` products do not.
 pub(crate) fn product_requires_shipping(product_type: &str) -> bool {
-    !matches!(product_type, "virtual" | "downloadable")
-}
-
-/// `true` when at least one registered shipping carrier is enabled for the channel / store scope.
-pub(crate) async fn any_shipping_carrier_enabled(
-    shipping_carriers: &[Arc<dyn ShippingCarrier>],
-    channel_id: Uuid,
-    store_id: Uuid,
-) -> Result<bool, GelyanError> {
-    for carrier in shipping_carriers {
-        if carrier.is_enabled_for_scope(channel_id, store_id).await? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    !matches!(product_type, "virtual" | "downloadable" | "configurable")
 }
 
 /// Storefront-facing finishing pass, run OUTSIDE any SQL transaction by every `*_with_services`
 /// entry point:
-/// - `requires_shipping` follows the exact `PlaceOrder` rule (physical goods AND an enabled carrier),
-///   so the storefront never blocks a checkout that the API would accept;
 /// - each available line gets the product's EU Omnibus reference (same evaluation as the product page).
 async fn finalize_cart_for_storefront(
     pool: &PgPool,
     mut out: CartWithToken,
-    shipping_carriers: &[Arc<dyn ShippingCarrier>],
 ) -> Result<CartWithToken, GelyanError> {
     let cart = &mut out.cart;
-    if cart.requires_shipping
-        && !any_shipping_carrier_enabled(shipping_carriers, cart.channel_id, cart.store_id).await?
-    {
-        cart.requires_shipping = false;
-    }
     if cart.items.iter().any(|item| item.is_available) {
         let locale = sqlx::query_scalar!("SELECT locale FROM stores WHERE id = $1", cart.store_id)
             .fetch_one(pool)
@@ -1768,6 +1776,11 @@ async fn finalize_cart_for_storefront(
 pub(crate) struct CartItemMeta {
     pub cart_item_id: Uuid,
     pub product_id: Uuid,
+    pub parent_product_id: Option<Uuid>,
+    pub parent_name: Option<String>,
+    pub parent_path: Option<String>,
+    pub selected_options: Vec<SelectedVariantOption>,
+    pub variant_snapshot: Option<VariantOrderSnapshot>,
     pub product_type: String,
     pub sku: String,
     pub product_name: String,
@@ -1778,6 +1791,62 @@ pub(crate) struct CartItemMeta {
     pub is_withdrawal_excluded: bool,
     pub withdrawal_exclusion_reason: Option<String>,
     pub image_key: Option<String>,
+}
+
+#[derive(Debug)]
+pub(crate) struct VariantOrderSnapshot {
+    pub parent_sku: String,
+    pub effective_gpsr: serde_json::Value,
+}
+
+#[derive(Deserialize)]
+struct StoredVariantOption {
+    attribute_code: String,
+    attribute_label_i18n: serde_json::Value,
+    option_code: String,
+    option_label_i18n: serde_json::Value,
+    swatch_type: String,
+    swatch_value: Option<String>,
+}
+
+impl StoredVariantOption {
+    fn localized(self, locale: &str) -> SelectedVariantOption {
+        SelectedVariantOption {
+            attribute_label: pick_i18n_label(
+                &self.attribute_label_i18n,
+                locale,
+                &self.attribute_code,
+            ),
+            option_label: pick_i18n_label(&self.option_label_i18n, locale, &self.option_code),
+            attribute_code: self.attribute_code,
+            option_code: self.option_code,
+            swatch_type: self.swatch_type,
+            swatch_value: self.swatch_value,
+        }
+    }
+}
+
+fn pick_i18n_label(raw: &serde_json::Value, locale: &str, fallback: &str) -> String {
+    if let Some(map) = raw.as_object() {
+        if let Some(s) = map.get(locale).and_then(|v| v.as_str()) {
+            return s.to_owned();
+        }
+        if let Some(prefix) = locale.split('-').next()
+            && let Some(s) = map.get(prefix).and_then(|v| v.as_str())
+        {
+            return s.to_owned();
+        }
+        if let Some(s) = map
+            .get(gelyan_types::DEFAULT_DISPLAY_LOCALE)
+            .and_then(|v| v.as_str())
+        {
+            return s.to_owned();
+        }
+        if let Some(s) = map.values().find_map(|v| v.as_str()) {
+            return s.to_owned();
+        }
+    }
+    fallback.to_owned()
 }
 
 /// Recalculate a locked cart inside an open transaction using the EN 16931 VAT engine,
@@ -1881,6 +1950,9 @@ pub(crate) async fn recalculate_cart_tx(
         cross_border_policy: tax_settings.cross_border_policy,
     };
 
+    let swatch_settings =
+        load_store_swatch_settings_tx(tx, header.channel_id, header.store_id).await?;
+
     // Load cart items deterministically ordered by (created_at, id), checking product availability.
     let item_rows = sqlx::query!(
         r#"
@@ -1890,21 +1962,30 @@ pub(crate) async fn recalculate_cart_tx(
             ci.qty,
             ci.custom_options,
             p.product_type,
-            p.status AS product_status,
+            p.parent_id,
+            storefront_product_is_available(p.id, $3, $2) AS "is_available!",
             p.sku,
             p.tax_class_id,
             p.is_withdrawal_excluded,
             p.withdrawal_exclusion_reason,
-            pc.is_enabled AS "channel_is_enabled?",
-            pt.name AS product_name,
-            pt.slug AS slug,
-            media.storage_key AS "image_key?"
+            COALESCE(pt.name, par_pt.name, p.sku) AS "product_name!",
+            COALESCE(pt.slug, par_pt.slug, '') AS "slug!",
+            media.storage_key AS "image_key?",
+            COALESCE(par_pt.name, par.sku) AS "parent_name?",
+            par_ra.path AS "parent_path?",
+            par.sku AS "parent_sku?",
+            jsonb_build_object(
+                'manufacturer', COALESCE(p.gpsr_manufacturer, par.gpsr_manufacturer),
+                'eu_responsible', COALESCE(p.gpsr_eu_responsible, par.gpsr_eu_responsible),
+                'safety_warnings_i18n', COALESCE(p.gpsr_safety_warnings_i18n, par.gpsr_safety_warnings_i18n)
+            ) AS "effective_gpsr!",
+            COALESCE(axis_options.values, '[]'::jsonb) AS "selected_options!",
+            par.is_withdrawal_excluded AS "parent_is_withdrawal_excluded?",
+            par.withdrawal_exclusion_reason AS "parent_withdrawal_exclusion_reason?",
+            par_media.storage_key AS "parent_image_key?"
         FROM cart_items ci
         JOIN products p ON p.id = ci.product_id
-        LEFT JOIN product_channels pc
-          ON pc.product_id = p.id
-         AND pc.channel_id = $3
-        JOIN product_translations pt
+        LEFT JOIN product_translations pt
           ON pt.product_id = p.id
          AND pt.store_id = $2
         LEFT JOIN LATERAL (
@@ -1914,6 +1995,36 @@ pub(crate) async fn recalculate_cart_tx(
             ORDER BY CASE WHEN role = 'main' THEN 0 ELSE 1 END ASC, position ASC, created_at ASC
             LIMIT 1
         ) media ON TRUE
+        LEFT JOIN products par ON par.id = p.parent_id
+        LEFT JOIN product_translations par_pt
+          ON par_pt.product_id = par.id
+         AND par_pt.store_id = $2
+        LEFT JOIN route_aliases par_ra
+          ON par_ra.store_id = $2
+         AND par_ra.target_type = 'product'
+         AND par_ra.target_id = par.id
+         AND par_ra.http_status = 200
+        LEFT JOIN LATERAL (
+            SELECT storage_key
+            FROM product_media
+            WHERE product_id = par.id
+            ORDER BY CASE WHEN role = 'main' THEN 0 ELSE 1 END ASC, position ASC, created_at ASC
+            LIMIT 1
+        ) par_media ON par.id IS NOT NULL
+        LEFT JOIN LATERAL (
+            SELECT jsonb_agg(jsonb_build_object(
+                'attribute_code', ad.code,
+                'attribute_label_i18n', ad.label_i18n,
+                'option_code', p.attributes->>ad.code,
+                'option_label_i18n', COALESCE(ao.label_i18n, '{}'::jsonb),
+                'swatch_type', COALESCE(ao.swatch_type, 'text'),
+                'swatch_value', ao.swatch_value
+            ) ORDER BY pva.position, ad.sort_order, ad.code) AS values
+            FROM product_variant_axes pva
+            JOIN attribute_definitions ad ON ad.id = pva.attribute_id
+            LEFT JOIN attribute_options ao ON ao.attribute_id = ad.id AND ao.code = p.attributes->>ad.code
+            WHERE pva.product_id = par.id AND jsonb_typeof(p.attributes->ad.code) = 'string'
+        ) axis_options ON par.id IS NOT NULL
         WHERE ci.cart_id = $1
         ORDER BY ci.created_at ASC, ci.id ASC
         "#,
@@ -1941,7 +2052,31 @@ pub(crate) async fn recalculate_cart_tx(
     let mut cart_net_eur = Decimal::ZERO;
 
     for row in item_rows {
-        let is_available = row.product_status == "active" && row.channel_is_enabled == Some(true);
+        let effective_is_withdrawal_excluded =
+            row.is_withdrawal_excluded || row.parent_is_withdrawal_excluded.unwrap_or(false);
+        let effective_withdrawal_exclusion_reason = if row.is_withdrawal_excluded {
+            row.withdrawal_exclusion_reason
+        } else {
+            row.parent_withdrawal_exclusion_reason
+        };
+        let resolved_image_key = match swatch_settings.cart_thumbnail_source {
+            CartThumbnailSource::Variant => row.image_key.or(row.parent_image_key),
+            CartThumbnailSource::Parent => row.parent_image_key.or(row.image_key),
+        };
+        let selected_options =
+            serde_json::from_value::<Vec<StoredVariantOption>>(row.selected_options)
+                .map_err(|error| GelyanError::Internal {
+                    message: format!("invalid cart option projection: {error}"),
+                })?
+                .into_iter()
+                .map(|option| option.localized(&header.store_locale))
+                .collect();
+        let variant_snapshot = row.parent_sku.map(|parent_sku| VariantOrderSnapshot {
+            parent_sku,
+            effective_gpsr: row.effective_gpsr,
+        });
+
+        let is_available = row.is_available;
         if !is_available {
             if strict_availability {
                 let mut extensions = BTreeMap::new();
@@ -1961,6 +2096,11 @@ pub(crate) async fn recalculate_cart_tx(
             items_meta.push(CartItemMeta {
                 cart_item_id: row.id,
                 product_id: row.product_id,
+                parent_product_id: row.parent_id,
+                parent_name: row.parent_name,
+                parent_path: row.parent_path,
+                selected_options,
+                variant_snapshot,
                 product_type: row.product_type,
                 sku: row.sku,
                 product_name: row.product_name,
@@ -1968,74 +2108,14 @@ pub(crate) async fn recalculate_cart_tx(
                 qty: row.qty,
                 is_available: false,
                 custom_options: row.custom_options,
-                is_withdrawal_excluded: row.is_withdrawal_excluded,
-                withdrawal_exclusion_reason: row.withdrawal_exclusion_reason,
-                image_key: row.image_key,
+                is_withdrawal_excluded: effective_is_withdrawal_excluded,
+                withdrawal_exclusion_reason: effective_withdrawal_exclusion_reason,
+                image_key: resolved_image_key,
             });
             continue;
         }
 
         // Resolve active base price & optional active dated promotion.
-        let base_price = sqlx::query!(
-            r#"
-            SELECT price, tax_included
-            FROM product_prices
-            WHERE product_id = $1
-              AND channel_id = $2
-              AND customer_group_id IS NULL
-              AND currency_code = $3
-              AND min_qty <= $4
-              AND valid_period @> now()
-            -- Degressive pricing: among every reached break (incl. the base `min_qty = 1` row)
-            -- the LOWEST unit price wins, so buying more never costs more per unit even if a
-            -- higher break was entered above a lower one. Mirrored by the storefront
-            -- `tier_prices` (`catalog::effective_tier_prices`).
-            ORDER BY price ASC, min_qty DESC, updated_at DESC
-            LIMIT 1
-            "#,
-            row.product_id,
-            header.channel_id,
-            header.currency_code.trim(),
-            row.qty,
-        )
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(db_err)?
-        .ok_or_else(|| GelyanError::Conflict {
-            code: "product_price_missing".to_owned(),
-            message: format!("no active price found for product {}", row.sku),
-        })?;
-
-        let promo_price = sqlx::query!(
-            r#"
-            SELECT promotional_price, tax_included
-            FROM product_promotions
-            WHERE product_id = $1
-              AND channel_id = $2
-              AND customer_group_id IS NULL
-              AND currency_code = $3
-              AND valid_period @> now()
-            ORDER BY promotional_price ASC
-            LIMIT 1
-            "#,
-            row.product_id,
-            header.channel_id,
-            header.currency_code.trim(),
-        )
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(db_err)?;
-
-        let (unit_price, price_tax_included) = match promo_price {
-            Some(promo)
-                if promo.tax_included == base_price.tax_included
-                    && promo.promotional_price < base_price.price =>
-            {
-                (promo.promotional_price, promo.tax_included)
-            }
-            _ => (base_price.price, base_price.tax_included),
-        };
-
         let origin_tax_rate = if header.is_vat_exempt {
             Decimal::ZERO
         } else {
@@ -2057,6 +2137,69 @@ pub(crate) async fn recalculate_cart_tx(
                         row.sku, origin_country
                     ),
                 })?
+        };
+
+        let base_price = sqlx::query!(
+            r#"
+            SELECT price, tax_included,
+                   catalog_amount_on_tax_basis(price, tax_included, $5, $6) AS "comparison_price!"
+            FROM product_prices
+            WHERE product_id = $1
+              AND channel_id = $2
+              AND customer_group_id IS NULL
+              AND currency_code = $3
+              AND min_qty <= $4
+              AND valid_period @> now()
+            -- Degressive pricing: among every reached break (incl. the base `min_qty = 1` row)
+            -- the LOWEST unit price wins, so buying more never costs more per unit even if a
+            -- higher break was entered above a lower one. Mirrored by the storefront
+            -- `tier_prices` (`catalog::effective_tier_prices`).
+            ORDER BY catalog_amount_on_tax_basis(price, tax_included, $5, $6), min_qty DESC, updated_at DESC, id
+            LIMIT 1
+            "#,
+            row.product_id,
+            header.channel_id,
+            header.currency_code.trim(),
+            row.qty,
+            header.default_tax_included,
+            origin_tax_rate,
+        )
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db_err)?
+        .ok_or_else(|| GelyanError::Conflict {
+            code: "product_price_missing".to_owned(),
+            message: format!("no active price found for product {}", row.sku),
+        })?;
+
+        let promo_price = sqlx::query!(
+            r#"
+            SELECT promotional_price, tax_included,
+                   catalog_amount_on_tax_basis(promotional_price, tax_included, $4, $5) AS "comparison_price!"
+            FROM product_promotions
+            WHERE product_id = $1
+              AND channel_id = $2
+              AND customer_group_id IS NULL
+              AND currency_code = $3
+              AND valid_period @> now()
+            ORDER BY "comparison_price!", id
+            LIMIT 1
+            "#,
+            row.product_id,
+            header.channel_id,
+            header.currency_code.trim(),
+            header.default_tax_included,
+            origin_tax_rate,
+        )
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db_err)?;
+
+        let (unit_price, price_tax_included) = match promo_price {
+            Some(promo) if promo.comparison_price < base_price.comparison_price => {
+                (promo.promotional_price, promo.tax_included)
+            }
+            _ => (base_price.price, base_price.tax_included),
         };
 
         // Estimate this line's VAT-exclusive amount in EUR for the Art. 59c(4) OSS threshold check.
@@ -2082,6 +2225,11 @@ pub(crate) async fn recalculate_cart_tx(
         items_meta.push(CartItemMeta {
             cart_item_id: row.id,
             product_id: row.product_id,
+            parent_product_id: row.parent_id,
+            parent_name: row.parent_name,
+            parent_path: row.parent_path,
+            selected_options,
+            variant_snapshot,
             product_type: row.product_type,
             sku: row.sku,
             product_name: row.product_name,
@@ -2089,15 +2237,18 @@ pub(crate) async fn recalculate_cart_tx(
             qty: row.qty,
             is_available: true,
             custom_options: row.custom_options,
-            is_withdrawal_excluded: row.is_withdrawal_excluded,
-            withdrawal_exclusion_reason: row.withdrawal_exclusion_reason,
-            image_key: row.image_key,
+            is_withdrawal_excluded: effective_is_withdrawal_excluded,
+            withdrawal_exclusion_reason: effective_withdrawal_exclusion_reason,
+            image_key: resolved_image_key,
         });
     }
 
     // Resolve shipping origin tax rate & include shipping net in `cart_net_eur` for OSS Art. 59c(4).
+    let requires_shipping = items_meta
+        .iter()
+        .any(|meta| meta.is_available && product_requires_shipping(&meta.product_type));
     let active_shipping_quote: Option<&ShippingRateQuote> = match shipping_resolution {
-        ShippingResolution::Selected(quote) if !pending_lines.is_empty() => Some(quote),
+        ShippingResolution::Selected(quote) if requires_shipping => Some(quote),
         _ => None,
     };
 
@@ -2296,6 +2447,7 @@ pub(crate) async fn recalculate_cart_tx(
             Some(format!("{} — {}", quote.carrier_title, quote.method_title)),
         ),
         ShippingResolution::Selected(_) | ShippingResolution::Cleared => (None, None, None),
+        ShippingResolution::Unchanged if !requires_shipping => (None, None, None),
         ShippingResolution::Unchanged => (
             header.shipping_carrier_code.clone(),
             header.shipping_method_code.clone(),
@@ -2431,6 +2583,10 @@ pub(crate) async fn recalculate_cart_tx(
                 CartItemView {
                     id: meta.cart_item_id,
                     product_id: meta.product_id,
+                    parent_product_id: meta.parent_product_id,
+                    parent_name: meta.parent_name.clone(),
+                    parent_path: meta.parent_path.clone(),
+                    selected_options: meta.selected_options.clone(),
                     sku: meta.sku.clone(),
                     product_name: meta.product_name.clone(),
                     slug: meta.slug.clone(),
@@ -2460,6 +2616,10 @@ pub(crate) async fn recalculate_cart_tx(
             None => CartItemView {
                 id: meta.cart_item_id,
                 product_id: meta.product_id,
+                parent_product_id: meta.parent_product_id,
+                parent_name: meta.parent_name.clone(),
+                parent_path: meta.parent_path.clone(),
+                selected_options: meta.selected_options.clone(),
                 sku: meta.sku.clone(),
                 product_name: meta.product_name.clone(),
                 slug: meta.slug.clone(),
@@ -2494,10 +2654,6 @@ pub(crate) async fn recalculate_cart_tx(
     let shipping_excl_tax = Money::rounded(calc_output.shipping_excl_tax, currency, minor_units);
     let shipping_incl_tax = Money::rounded(calc_output.shipping_incl_tax, currency, minor_units);
     let tax_amount = Money::rounded(calc_output.tax_amount, currency, minor_units);
-
-    let requires_shipping = items_meta
-        .iter()
-        .any(|meta| meta.is_available && product_requires_shipping(&meta.product_type));
 
     let view = CartView {
         id: header.id,

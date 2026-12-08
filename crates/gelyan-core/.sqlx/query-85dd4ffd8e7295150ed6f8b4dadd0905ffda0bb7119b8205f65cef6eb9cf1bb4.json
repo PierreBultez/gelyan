@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT swatch_type, swatch_value, swatch_image_variants FROM attribute_options WHERE id = $1 AND attribute_id = $2 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "swatch_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attribute_options",
+            "name": "swatch_type"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "swatch_value",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attribute_options",
+            "name": "swatch_value"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "swatch_image_variants",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "attribute_options",
+            "name": "swatch_image_variants"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "85dd4ffd8e7295150ed6f8b4dadd0905ffda0bb7119b8205f65cef6eb9cf1bb4"
+}

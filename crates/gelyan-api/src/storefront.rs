@@ -268,13 +268,15 @@ pub async fn resolve_path(
     tag = "storefront",
     params(SearchProductsQuery),
     responses(
-        (status = 200, description = "Matching storefront products", body = StorefrontSearchResponseDto),
+        (status = 200, description = "Matching storefront products (strong ETag, public max-age=60)", body = StorefrontSearchResponseDto),
+        (status = 304, description = "Unchanged search results"),
         (status = 503, description = "Search engine unavailable", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
 pub async fn search_products(
     State(state): State<AppState>,
     Query(query): Query<SearchProductsQuery>,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let limit = query.limit.unwrap_or(10);
     let offset = query.offset.unwrap_or(0);
@@ -297,12 +299,8 @@ pub async fn search_products(
     .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/search"))?;
 
     let dto = StorefrontSearchResponseDto::from_results(query.q, results);
-    let mut resp = (StatusCode::OK, Json(dto)).into_response();
-    resp.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=15"),
-    );
-    Ok(resp)
+    public_cacheable_json(&headers, &dto)
+        .map_err(|error| error.with_instance("/api/store/v1/search"))
 }
 
 /// Retrieve the current guest cart with full EN 16931 recalculated totals.

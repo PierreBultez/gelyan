@@ -1,0 +1,90 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            ci.id,\n            ci.product_id,\n            ci.qty,\n            ci.custom_options,\n            p.product_type,\n            p.weight_grams\n        FROM cart_items ci\n        JOIN products p ON p.id = ci.product_id\n        WHERE ci.cart_id = $1\n          AND storefront_product_is_available(p.id, $2, $3)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "cart_items",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "product_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "cart_items",
+            "name": "product_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "qty",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "cart_items",
+            "name": "qty"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "custom_options",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "cart_items",
+            "name": "custom_options"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "product_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "product_type"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "weight_grams",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "weight_grams"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "08750c96b74ad2a6b2202d46522fc507279f9e0f319a7eb52df65c1d514a4d2a"
+}

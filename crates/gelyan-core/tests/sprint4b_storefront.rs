@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 //! Sprint 4b storefront API additions on native PostgreSQL 18+ (runtime role `gelyan_app`):
-//! - `CartView.requires_shipping` follows the exact `PlaceOrder` rule (physical goods AND an enabled
-//!   carrier); `virtual` lines and unavailable lines never require shipping;
+//! - `CartView.requires_shipping` follows the physical contents of the cart, including when no
+//!   carriers are configured. Virtual lines and unavailable lines never require shipping;
 //! - per-line `image_url` (main media first), L221-28 flags and Omnibus reference;
 //! - category / product breadcrumbs and category pagination (`/resolve?page=N`, 404 past the end).
 
@@ -54,13 +54,36 @@ async fn requires_shipping_follows_place_order_rule(migrator_pool: PgPool) {
     install_demo_data(&pool).await.expect("demo install");
     let carriers = carriers();
     let hoodie = product_id(&pool, DEMO_PRODUCT_SKU).await;
-    let book = product_id(&pool, DEMO_LOOKBOOK_SKU).await;
-    // Turn the lookbook into a virtual product (no shipping) for this test.
-    sqlx::query("UPDATE products SET product_type = 'virtual' WHERE id = $1")
-        .bind(book)
-        .execute(&migrator_pool)
-        .await
-        .unwrap();
+    let reference = product_id(&pool, DEMO_LOOKBOOK_SKU).await;
+    let book: Uuid = sqlx::query_scalar(
+        r#"
+        WITH book AS (
+            INSERT INTO products (sku, product_type, attribute_set_id, tax_class_id, status)
+            SELECT 'VIRTUAL-LOOKBOOK', 'virtual', attribute_set_id, tax_class_id, 'active'
+            FROM products WHERE id = $1 RETURNING id
+        ),
+        channels AS (
+            INSERT INTO product_channels (product_id, channel_id)
+            SELECT book.id, pc.channel_id FROM book
+            CROSS JOIN product_channels pc WHERE pc.product_id = $1
+        ),
+        translations AS (
+            INSERT INTO product_translations (product_id, store_id, name, slug)
+            SELECT book.id, pt.store_id, 'Virtual lookbook', 'virtual-lookbook' FROM book
+            CROSS JOIN product_translations pt WHERE pt.product_id = $1
+        ),
+        prices AS (
+            INSERT INTO product_prices (product_id, channel_id, currency_code, tax_included, price)
+            SELECT book.id, pp.channel_id, pp.currency_code, pp.tax_included, pp.price FROM book
+            CROSS JOIN product_prices pp WHERE pp.product_id = $1 AND pp.min_qty = 1
+        )
+        SELECT id FROM book
+        "#,
+    )
+    .bind(reference)
+    .fetch_one(&pool)
+    .await
+    .expect("virtual lookbook fixture");
 
     // Virtual only: no shipping required, even with an enabled carrier.
     let cart = add_cart_item_with_services(
@@ -94,11 +117,11 @@ async fn requires_shipping_follows_place_order_rule(migrator_pool: PgPool) {
     .expect("add hoodie");
     assert!(cart.cart.requires_shipping);
 
-    // No enabled carrier: PlaceOrder would not ask for a method, so neither does the cart.
+    // A physical cart still requires shipping when no enabled carrier can quote a method.
     let without_carrier = get_guest_cart_with_services(&pool, Some(&token), None, &[], &[])
         .await
         .expect("cart without carriers");
-    assert!(!without_carrier.cart.requires_shipping);
+    assert!(without_carrier.cart.requires_shipping);
     assert!(
         without_carrier
             .cart

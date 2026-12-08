@@ -3,18 +3,27 @@
 //! All queries are strictly read-only and stateless (cookieless) so Angular v22 SSR
 //! `HTTP_TRANSFER_CACHE_ORIGIN_MAP` reuses responses without duplicate client calls.
 
-use gelyan_types::{CurrencyCode, GelyanError, Money, format_rate, round_currency};
+use std::collections::BTreeMap;
+
+use gelyan_ext::MediaImageVariant;
+use gelyan_types::{
+    CurrencyCode, DEFAULT_DISPLAY_LOCALE, GelyanError, Money, format_rate, round_currency,
+};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::pricing::{
     OmnibusReferenceView, UnitPriceDisplay, compute_omnibus_reference_for_locale,
-    compute_unit_price_for_locale,
+    compute_storefront_omnibus_batch, compute_unit_price_for_locale, convert_tax_basis,
 };
-use crate::products::{ProductMediaView, list_product_media_rows};
+use crate::products::{ProductMediaView, list_product_media_rows, load_product_media_batch};
+use crate::swatches::{
+    StoreSwatchSettings, StorefrontSwatchVisual, load_store_swatch_settings, resolve_swatch_visual,
+};
+use crate::variants::{PricedVariantCandidate, aggregate_configurable_price_pool};
 
 /// Active shipping/billing country exposed in storefront bootstrap for checkout dropdowns.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +32,28 @@ pub struct StorefrontCountry {
     pub name_fr: String,
     pub name_en: String,
     pub is_eu_vat_territory: bool,
+}
+
+/// Store-wide swatch configuration exposed in `GET /api/store/v1/bootstrap` (Spec §6.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorefrontSwatchConfig {
+    pub show_out_of_stock_variants: bool,
+    pub show_swatches_in_product_list: bool,
+    pub swatches_per_product: u32,
+    pub show_swatch_tooltip: bool,
+    pub gallery_switch_strategy: String,
+}
+
+impl From<StoreSwatchSettings> for StorefrontSwatchConfig {
+    fn from(s: StoreSwatchSettings) -> Self {
+        Self {
+            show_out_of_stock_variants: s.show_out_of_stock_variants,
+            show_swatches_in_product_list: s.show_swatches_in_product_list,
+            swatches_per_product: s.swatches_per_product,
+            show_swatch_tooltip: s.show_swatch_tooltip,
+            gallery_switch_strategy: s.gallery_switch_strategy.as_str().to_owned(),
+        }
+    }
 }
 
 /// Public store & channel metadata returned by `GET /api/store/v1/bootstrap`.
@@ -45,8 +76,33 @@ pub struct StorefrontBootstrap {
     pub legal_entity_name: String,
     pub is_vat_exempt: bool,
     pub vat_exemption_mention: Option<String>,
+    pub swatch_config: StorefrontSwatchConfig,
     pub countries: Vec<StorefrontCountry>,
     pub featured_products: Vec<StorefrontProductSummary>,
+}
+
+/// Single swatch option surfaced on a product card (`StorefrontProductSummary.list_swatches`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorefrontCardSwatchOption {
+    pub code: String,
+    pub label: String,
+    pub visual: StorefrontSwatchVisual,
+    pub in_stock: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_image_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preview_image_variants: Vec<MediaImageVariant>,
+    pub target_query: String,
+}
+
+/// Primary swatch strip surfaced on home, category, and search product cards (Spec §6.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorefrontProductCardSwatches {
+    pub attribute_code: String,
+    pub attribute_label: String,
+    pub display_mode: String,
+    pub options: Vec<StorefrontCardSwatchOption>,
+    pub overflow_count: u32,
 }
 
 /// Compact product card surfaced on the home/bootstrap and category payloads.
@@ -54,18 +110,78 @@ pub struct StorefrontBootstrap {
 pub struct StorefrontProductSummary {
     pub id: Uuid,
     pub sku: String,
+    pub product_type: String,
     pub name: String,
     pub slug: String,
     pub path: String,
     pub short_description: Option<String>,
     pub price: Money,
     pub price_display: String,
+    pub has_price_range: bool,
     pub tax_included: bool,
     pub in_stock: bool,
     pub image_url: Option<String>,
     /// Responsive WebP/AVIF candidates of `image_url` (`m21`; empty for legacy media).
-    pub image_variants: Vec<gelyan_ext::MediaImageVariant>,
+    pub image_variants: Vec<MediaImageVariant>,
     pub omnibus: Option<OmnibusReferenceView>,
+    pub list_swatches: Option<StorefrontProductCardSwatches>,
+}
+
+/// Option entry inside a configurable axis on the product detail page (Spec §6.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorefrontVariantAxisOption {
+    pub code: String,
+    pub label: String,
+    pub visual: StorefrontSwatchVisual,
+    pub has_in_stock_variant: bool,
+}
+
+/// Ordered variant axis exposed on a configurable product detail page (Spec §6.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorefrontVariantAxis {
+    pub attribute_id: Uuid,
+    pub code: String,
+    pub label: String,
+    pub display_mode: String,
+    pub update_preview_image: bool,
+    pub use_product_image_for_swatch: bool,
+    pub options: Vec<StorefrontVariantAxisOption>,
+}
+
+/// Concrete purchasable variant payload embedded in `StorefrontConfigurableData` (Spec §6.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorefrontProductVariant {
+    pub id: Uuid,
+    pub sku: String,
+    pub product_type: String,
+    pub option_values: BTreeMap<String, String>,
+    pub price: Money,
+    pub price_display: String,
+    pub tax_included: bool,
+    pub tax_rate_percent: String,
+    pub in_stock: bool,
+    pub manage_stock: bool,
+    pub allow_backorder: bool,
+    pub weight_grams: Option<i32>,
+    pub unit_measure: Option<String>,
+    pub unit_quantity: Option<String>,
+    pub unit_price: Option<UnitPriceDisplay>,
+    pub is_withdrawal_excluded: bool,
+    pub withdrawal_exclusion_reason: Option<String>,
+    pub gpsr_manufacturer: Option<serde_json::Value>,
+    pub gpsr_eu_responsible: Option<serde_json::Value>,
+    pub gpsr_safety_warnings_i18n: Option<serde_json::Value>,
+    pub omnibus: Option<OmnibusReferenceView>,
+    pub tier_prices: Vec<StorefrontTierPrice>,
+    pub media: Vec<ProductMediaView>,
+}
+
+/// Configurable product payload embedded on `StorefrontProductDetail` (Spec §6.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorefrontConfigurableData {
+    pub has_price_range: bool,
+    pub axes: Vec<StorefrontVariantAxis>,
+    pub variants: Vec<StorefrontProductVariant>,
 }
 
 /// Full product details returned when `/resolve?path=...` hits an active product.
@@ -109,6 +225,8 @@ pub struct StorefrontProductDetail {
     /// Quantity price breaks (`product_prices.min_qty > 1`) with the unit price the cart really
     /// charges from that quantity (a lower running promotion still wins), ascending `min_qty`.
     pub tier_prices: Vec<StorefrontTierPrice>,
+    /// Present iff `product_type == "configurable"` (Spec §6.3).
+    pub configurable: Option<StorefrontConfigurableData>,
 }
 
 /// One quantity price break ("from `min_qty` units: `unit_price` each").
@@ -347,6 +465,8 @@ pub async fn get_storefront_bootstrap(
     let store = resolve_active_store(pool, store_code).await?;
     let currency = parse_currency(&store.currency_code)?;
     let minor_units = store.currency_minor_units as u32;
+    let swatch_settings =
+        load_store_swatch_settings(pool, store.channel_id, store.store_id).await?;
 
     let country_rows = sqlx::query!(
         r#"
@@ -390,12 +510,13 @@ pub async fn get_storefront_bootstrap(
         SELECT
             p.id,
             p.sku,
+            p.product_type,
             pt.name,
             pt.slug,
             pt.short_description,
             COALESCE(ra.path, pt.slug) AS "path!",
-            pp.price,
-            pp.tax_included,
+            pp.price AS "price?",
+            pp.tax_included AS "tax_included?",
             promo.promotional_price AS "promo_price?",
             promo.tax_included AS "promo_tax_included?",
             inv.quantity AS "quantity?",
@@ -414,7 +535,7 @@ pub async fn get_storefront_bootstrap(
         JOIN product_translations pt
           ON pt.product_id = p.id
          AND pt.store_id = $2
-        JOIN LATERAL (
+        LEFT JOIN LATERAL (
             SELECT price, tax_included
             FROM product_prices
             WHERE product_id = p.id
@@ -425,7 +546,7 @@ pub async fn get_storefront_bootstrap(
               AND valid_period @> now()
             ORDER BY updated_at DESC
             LIMIT 1
-        ) pp ON TRUE
+        ) pp ON p.product_type <> 'configurable'
         LEFT JOIN LATERAL (
             SELECT promotional_price, tax_included
             FROM product_promotions
@@ -436,7 +557,7 @@ pub async fn get_storefront_bootstrap(
               AND valid_period @> now()
             ORDER BY promotional_price ASC
             LIMIT 1
-        ) promo ON TRUE
+        ) promo ON p.product_type <> 'configurable'
         LEFT JOIN route_aliases ra
           ON ra.store_id = $2
          AND ra.target_type = 'product'
@@ -454,6 +575,23 @@ pub async fn get_storefront_bootstrap(
         ) media ON TRUE
         WHERE p.status = 'active'
           AND p.visibility IN ('catalog_search', 'catalog')
+          AND (
+              (p.product_type <> 'configurable' AND pp.price IS NOT NULL)
+              OR (
+                  p.product_type = 'configurable'
+                  AND EXISTS (
+                      SELECT 1
+                      FROM products ch
+                      JOIN product_channels ch_pc
+                        ON ch_pc.product_id = ch.id AND ch_pc.channel_id = $1 AND ch_pc.is_enabled = TRUE
+                      JOIN product_prices ch_pp
+                        ON ch_pp.product_id = ch.id AND ch_pp.channel_id = $1
+                       AND ch_pp.customer_group_id IS NULL AND ch_pp.currency_code = $3
+                       AND ch_pp.min_qty = 1 AND ch_pp.valid_period @> now()
+                      WHERE ch.parent_id = p.id AND ch.status = 'active'
+                  )
+              )
+          )
         ORDER BY p.created_at ASC
         LIMIT 24
         "#,
@@ -468,9 +606,63 @@ pub async fn get_storefront_bootstrap(
     let eval_ts = OffsetDateTime::now_utc();
     let mut featured_products = Vec::with_capacity(product_rows.len());
     for row in product_rows {
+        let mut image_url = row.image_key.as_ref().map(|k| format!("/media/{k}"));
+        let mut image_variants = row.image_key.as_deref().map_or_else(Vec::new, |k| {
+            crate::media::media_image_variants(
+                k,
+                row.image_width,
+                row.image_height,
+                row.image_variants
+                    .as_ref()
+                    .unwrap_or(&serde_json::Value::Null),
+            )
+        });
+
+        if row.product_type == "configurable" {
+            let Some(cfg) = load_configurable_card_summary(
+                pool,
+                &store,
+                currency,
+                minor_units,
+                row.id,
+                &swatch_settings,
+                eval_ts,
+            )
+            .await?
+            else {
+                continue;
+            };
+            if image_url.is_none() {
+                image_url = cfg.fallback_image_url;
+                image_variants = cfg.fallback_image_variants;
+            }
+            featured_products.push(StorefrontProductSummary {
+                id: row.id,
+                sku: row.sku,
+                product_type: row.product_type,
+                name: row.name,
+                slug: row.slug,
+                path: row.path,
+                short_description: row.short_description,
+                price: cfg.price,
+                price_display: cfg.price_display,
+                has_price_range: cfg.has_price_range,
+                tax_included: cfg.tax_included,
+                in_stock: cfg.in_stock,
+                image_url,
+                image_variants,
+                omnibus: cfg.omnibus,
+                list_swatches: cfg.list_swatches,
+            });
+            continue;
+        }
+
+        let (Some(base_price), Some(base_tax_included)) = (row.price, row.tax_included) else {
+            continue;
+        };
         let (effective_price, tax_included) = resolve_effective_catalog_price(
-            row.price,
-            row.tax_included,
+            base_price,
+            base_tax_included,
             row.promo_price,
             row.promo_tax_included,
         );
@@ -504,26 +696,20 @@ pub async fn get_storefront_bootstrap(
         featured_products.push(StorefrontProductSummary {
             id: row.id,
             sku: row.sku,
+            product_type: row.product_type,
             name: row.name,
             slug: row.slug,
             path: row.path,
             short_description: row.short_description,
             price: money,
             price_display,
+            has_price_range: false,
             tax_included,
             in_stock,
-            image_variants: row.image_key.as_deref().map_or_else(Vec::new, |k| {
-                crate::media::media_image_variants(
-                    k,
-                    row.image_width,
-                    row.image_height,
-                    row.image_variants
-                        .as_ref()
-                        .unwrap_or(&serde_json::Value::Null),
-                )
-            }),
-            image_url: row.image_key.map(|k| format!("/media/{k}")),
+            image_variants,
+            image_url,
             omnibus,
+            list_swatches: None,
         });
     }
 
@@ -543,6 +729,7 @@ pub async fn get_storefront_bootstrap(
         legal_entity_name: store.legal_entity_name,
         is_vat_exempt: store.is_vat_exempt,
         vat_exemption_mention: store.vat_exemption_mention,
+        swatch_config: StorefrontSwatchConfig::from(swatch_settings),
         countries,
         featured_products,
     })
@@ -576,6 +763,8 @@ pub async fn resolve_storefront_path_page(
     let store = resolve_active_store(pool, store_code).await?;
     let currency = parse_currency(&store.currency_code)?;
     let minor_units = store.currency_minor_units as u32;
+    let swatch_settings =
+        load_store_swatch_settings(pool, store.channel_id, store.store_id).await?;
 
     let alias = sqlx::query!(
         r#"
@@ -640,11 +829,12 @@ pub async fn resolve_storefront_path_page(
             p.weight_grams,
             p.unit_measure,
             p.unit_quantity,
-            p.is_withdrawal_excluded,
-            p.withdrawal_exclusion_reason,
-            p.gpsr_manufacturer,
-            p.gpsr_eu_responsible,
-            p.gpsr_safety_warnings_i18n,
+            (p.is_withdrawal_excluded OR COALESCE(parent.is_withdrawal_excluded, FALSE)) AS "is_withdrawal_excluded!",
+            CASE WHEN p.is_withdrawal_excluded THEN p.withdrawal_exclusion_reason
+                 ELSE parent.withdrawal_exclusion_reason END AS withdrawal_exclusion_reason,
+            COALESCE(p.gpsr_manufacturer, parent.gpsr_manufacturer) AS gpsr_manufacturer,
+            COALESCE(p.gpsr_eu_responsible, parent.gpsr_eu_responsible) AS gpsr_eu_responsible,
+            COALESCE(p.gpsr_safety_warnings_i18n, parent.gpsr_safety_warnings_i18n) AS gpsr_safety_warnings_i18n,
             p.attributes,
             pt.name,
             pt.slug,
@@ -653,8 +843,8 @@ pub async fn resolve_storefront_path_page(
             pt.meta_title,
             pt.meta_description,
             pt.attributes_i18n,
-            pp.price,
-            pp.tax_included,
+            pp.price AS "price?",
+            pp.tax_included AS "tax_included?",
             promo.promotional_price AS "promo_price?",
             promo.tax_included AS "promo_tax_included?",
             inv.quantity AS "quantity?",
@@ -662,6 +852,7 @@ pub async fn resolve_storefront_path_page(
             inv.manage_stock AS "manage_stock?",
             inv.allow_backorder AS "allow_backorder?"
         FROM products p
+        LEFT JOIN products parent ON parent.id = p.parent_id
         JOIN product_channels pc
           ON pc.product_id = p.id
          AND pc.channel_id = $1
@@ -669,7 +860,7 @@ pub async fn resolve_storefront_path_page(
         JOIN product_translations pt
           ON pt.product_id = p.id
          AND pt.store_id = $2
-        JOIN LATERAL (
+        LEFT JOIN LATERAL (
             SELECT price, tax_included
             FROM product_prices
             WHERE product_id = p.id
@@ -680,7 +871,7 @@ pub async fn resolve_storefront_path_page(
               AND valid_period @> now()
             ORDER BY updated_at DESC
             LIMIT 1
-        ) pp ON TRUE
+        ) pp ON p.product_type <> 'configurable'
         LEFT JOIN LATERAL (
             SELECT promotional_price, tax_included
             FROM product_promotions
@@ -691,12 +882,14 @@ pub async fn resolve_storefront_path_page(
               AND valid_period @> now()
             ORDER BY promotional_price ASC
             LIMIT 1
-        ) promo ON TRUE
+        ) promo ON p.product_type <> 'configurable'
         LEFT JOIN inventory_items inv
           ON inv.product_id = p.id
          AND inv.source_code = 'default'
         WHERE p.id = $4
           AND p.status = 'active'
+          AND p.visibility <> 'not_visible'
+          AND (p.product_type = 'configurable' OR pp.price IS NOT NULL)
         "#,
         store.channel_id,
         store.store_id,
@@ -710,42 +903,87 @@ pub async fn resolve_storefront_path_page(
         resource: format!("product '{path}'"),
     })?;
 
-    // Fail closed if tax_rules is missing for a non-exempt legal entity (`vat-and-rounding.md §2.3`).
-    let tax_rate = if store.is_vat_exempt {
-        Decimal::ZERO
-    } else {
-        sqlx::query_scalar!(
-            r#"
-            SELECT tr.rate
-            FROM tax_rules tr
-            JOIN tax_classes ctc ON ctc.id = tr.customer_tax_class_id
-            WHERE tr.product_tax_class_id = $1
-              AND ctc.code = 'customer_retail'
-              AND tr.country_code = $2
-              AND tr.region_code = ''
-              AND tr.postcode_pattern = ''
-              AND tr.valid_period @> now()
-            ORDER BY tr.priority DESC, tr.id ASC
-            LIMIT 1
-            "#,
-            row.tax_class_id,
-            store.default_country.trim(),
+    let eval_ts = OffsetDateTime::now_utc();
+    let media = list_product_media_rows(pool, row.id).await?;
+    let breadcrumbs = load_product_trail(pool, store.store_id, row.id).await?;
+
+    if row.product_type == "configurable" {
+        let Some(bundle) = load_configurable_detail_bundle(
+            pool,
+            &store,
+            currency,
+            minor_units,
+            &ConfigurableParentMeta {
+                id: row.id,
+                is_withdrawal_excluded: row.is_withdrawal_excluded,
+                withdrawal_exclusion_reason: row.withdrawal_exclusion_reason.clone(),
+                gpsr_manufacturer: row.gpsr_manufacturer.clone(),
+                gpsr_eu_responsible: row.gpsr_eu_responsible.clone(),
+                gpsr_safety_warnings_i18n: row.gpsr_safety_warnings_i18n.clone(),
+            },
+            &swatch_settings,
+            eval_ts,
         )
-        .fetch_optional(pool)
-        .await
-        .map_err(db_err)?
-        .ok_or_else(|| GelyanError::Internal {
-            message: format!(
-                "missing active tax_rules entry for product {} in default country {}",
-                row.sku,
-                store.default_country.trim()
-            ),
-        })?
+        .await?
+        else {
+            return Err(GelyanError::NotFound {
+                resource: format!("product '{path}'"),
+            });
+        };
+
+        return Ok(ResolvedStorefrontRoute::Product {
+            http_status: 200,
+            canonical_path: path.clone(),
+            product: Box::new(StorefrontProductDetail {
+                breadcrumbs,
+                id: row.id,
+                sku: row.sku,
+                product_type: row.product_type,
+                name: row.name,
+                slug: row.slug,
+                path,
+                short_description: row.short_description,
+                description: row.description,
+                meta_title: row.meta_title,
+                meta_description: row.meta_description,
+                price: bundle.price,
+                price_display: bundle.price_display,
+                tax_included: bundle.tax_included,
+                tax_rate_percent: bundle.tax_rate_percent,
+                in_stock: bundle.in_stock,
+                manage_stock: false,
+                allow_backorder: false,
+                weight_grams: None,
+                unit_measure: None,
+                unit_quantity: None,
+                unit_price: None,
+                is_withdrawal_excluded: row.is_withdrawal_excluded,
+                withdrawal_exclusion_reason: row.withdrawal_exclusion_reason,
+                gpsr_manufacturer: row.gpsr_manufacturer,
+                gpsr_eu_responsible: row.gpsr_eu_responsible,
+                gpsr_safety_warnings_i18n: row.gpsr_safety_warnings_i18n,
+                attributes: row.attributes,
+                attributes_i18n: row.attributes_i18n,
+                omnibus: bundle.omnibus,
+                media,
+                tier_prices: Vec::new(),
+                configurable: Some(bundle.configurable),
+            }),
+        });
+    }
+
+    let (Some(base_price), Some(base_tax_included)) = (row.price, row.tax_included) else {
+        return Err(GelyanError::NotFound {
+            resource: format!("product '{path}'"),
+        });
     };
 
+    // Fail closed if tax_rules is missing for a non-exempt legal entity (`vat-and-rounding.md §2.3`).
+    let tax_rate = resolve_storefront_tax_rate(pool, &store, row.tax_class_id, &row.sku).await?;
+
     let (effective_price, tax_included) = resolve_effective_catalog_price(
-        row.price,
-        row.tax_included,
+        base_price,
+        base_tax_included,
         row.promo_price,
         row.promo_tax_included,
     );
@@ -753,7 +991,6 @@ pub async fn resolve_storefront_path_page(
     let money = Money::new(rounded_price, currency);
     let price_display = money.display_for_locale_with_minor_units(&store.locale, minor_units);
 
-    let eval_ts = OffsetDateTime::now_utc();
     let omnibus = compute_omnibus_reference_for_locale(
         pool,
         row.id,
@@ -770,7 +1007,6 @@ pub async fn resolve_storefront_path_page(
         row.unit_quantity,
         &store.locale,
     );
-    let media = list_product_media_rows(pool, row.id).await?;
 
     let tier_rows: Vec<TierPriceRow> = sqlx::query!(
         r#"
@@ -798,8 +1034,8 @@ pub async fn resolve_storefront_path_page(
     })
     .collect();
     let tier_prices = effective_tier_prices(
-        row.price,
-        row.tax_included,
+        base_price,
+        base_tax_included,
         row.promo_price,
         row.promo_tax_included,
         &tier_rows,
@@ -831,8 +1067,6 @@ pub async fn resolve_storefront_path_page(
         _ => Decimal::ZERO,
     };
     let in_stock = !manage_stock || allow_backorder || available > Decimal::ZERO;
-
-    let breadcrumbs = load_product_trail(pool, store.store_id, row.id).await?;
 
     Ok(ResolvedStorefrontRoute::Product {
         http_status: 200,
@@ -870,6 +1104,7 @@ pub async fn resolve_storefront_path_page(
             omnibus,
             media,
             tier_prices,
+            configurable: None,
         }),
     })
 }
@@ -900,17 +1135,21 @@ async fn resolve_storefront_category(
         resource: format!("category '{canonical_path}'"),
     })?;
 
+    let swatch_settings =
+        load_store_swatch_settings(pool, store.channel_id, store.store_id).await?;
+
     let product_rows = sqlx::query!(
         r#"
         SELECT
             p.id,
             p.sku,
+            p.product_type,
             pt.name,
             pt.slug,
             pt.short_description,
             COALESCE(ra.path, pt.slug) AS "path!",
-            pp.price,
-            pp.tax_included,
+            pp.price AS "price?",
+            pp.tax_included AS "tax_included?",
             promo.promotional_price AS "promo_price?",
             promo.tax_included AS "promo_tax_included?",
             inv.quantity AS "quantity?",
@@ -939,7 +1178,7 @@ async fn resolve_storefront_category(
         JOIN product_translations pt
           ON pt.product_id = p.id
          AND pt.store_id = $2
-        JOIN LATERAL (
+        LEFT JOIN LATERAL (
             SELECT price, tax_included
             FROM product_prices
             WHERE product_id = p.id
@@ -950,7 +1189,7 @@ async fn resolve_storefront_category(
               AND valid_period @> now()
             ORDER BY updated_at DESC
             LIMIT 1
-        ) pp ON TRUE
+        ) pp ON p.product_type <> 'configurable'
         LEFT JOIN LATERAL (
             SELECT promotional_price, tax_included
             FROM product_promotions
@@ -961,7 +1200,7 @@ async fn resolve_storefront_category(
               AND valid_period @> now()
             ORDER BY promotional_price ASC
             LIMIT 1
-        ) promo ON TRUE
+        ) promo ON p.product_type <> 'configurable'
         LEFT JOIN route_aliases ra
           ON ra.store_id = $2
          AND ra.target_type = 'product'
@@ -979,6 +1218,23 @@ async fn resolve_storefront_category(
         ) media ON TRUE
         WHERE p.status = 'active'
           AND p.visibility IN ('catalog_search', 'catalog')
+          AND (
+              (p.product_type <> 'configurable' AND pp.price IS NOT NULL)
+              OR (
+                  p.product_type = 'configurable'
+                  AND EXISTS (
+                      SELECT 1
+                      FROM products ch
+                      JOIN product_channels ch_pc
+                        ON ch_pc.product_id = ch.id AND ch_pc.channel_id = $1 AND ch_pc.is_enabled = TRUE
+                      JOIN product_prices ch_pp
+                        ON ch_pp.product_id = ch.id AND ch_pp.channel_id = $1
+                       AND ch_pp.customer_group_id IS NULL AND ch_pp.currency_code = $3
+                       AND ch_pp.min_qty = 1 AND ch_pp.valid_period @> now()
+                      WHERE ch.parent_id = p.id AND ch.status = 'active'
+                  )
+              )
+          )
         ORDER BY rank.link_position ASC, pt.name ASC, p.id ASC
         LIMIT $5 OFFSET $6
         "#,
@@ -1004,9 +1260,63 @@ async fn resolve_storefront_category(
     let eval_ts = OffsetDateTime::now_utc();
     let mut products = Vec::with_capacity(product_rows.len());
     for row in product_rows {
+        let mut image_url = row.image_key.as_ref().map(|k| format!("/media/{k}"));
+        let mut image_variants = row.image_key.as_deref().map_or_else(Vec::new, |k| {
+            crate::media::media_image_variants(
+                k,
+                row.image_width,
+                row.image_height,
+                row.image_variants
+                    .as_ref()
+                    .unwrap_or(&serde_json::Value::Null),
+            )
+        });
+
+        if row.product_type == "configurable" {
+            let Some(cfg) = load_configurable_card_summary(
+                pool,
+                store,
+                currency,
+                minor_units,
+                row.id,
+                &swatch_settings,
+                eval_ts,
+            )
+            .await?
+            else {
+                continue;
+            };
+            if image_url.is_none() {
+                image_url = cfg.fallback_image_url;
+                image_variants = cfg.fallback_image_variants;
+            }
+            products.push(StorefrontProductSummary {
+                id: row.id,
+                sku: row.sku,
+                product_type: row.product_type,
+                name: row.name,
+                slug: row.slug,
+                path: row.path,
+                short_description: row.short_description,
+                price: cfg.price,
+                price_display: cfg.price_display,
+                has_price_range: cfg.has_price_range,
+                tax_included: cfg.tax_included,
+                in_stock: cfg.in_stock,
+                image_url,
+                image_variants,
+                omnibus: cfg.omnibus,
+                list_swatches: cfg.list_swatches,
+            });
+            continue;
+        }
+
+        let (Some(base_price), Some(base_tax_included)) = (row.price, row.tax_included) else {
+            continue;
+        };
         let (effective_price, tax_included) = resolve_effective_catalog_price(
-            row.price,
-            row.tax_included,
+            base_price,
+            base_tax_included,
             row.promo_price,
             row.promo_tax_included,
         );
@@ -1039,26 +1349,20 @@ async fn resolve_storefront_category(
         products.push(StorefrontProductSummary {
             id: row.id,
             sku: row.sku,
+            product_type: row.product_type,
             name: row.name,
             slug: row.slug,
             path: row.path,
             short_description: row.short_description,
             price: money,
             price_display,
+            has_price_range: false,
             tax_included,
             in_stock,
-            image_variants: row.image_key.as_deref().map_or_else(Vec::new, |k| {
-                crate::media::media_image_variants(
-                    k,
-                    row.image_width,
-                    row.image_height,
-                    row.image_variants
-                        .as_ref()
-                        .unwrap_or(&serde_json::Value::Null),
-                )
-            }),
-            image_url: row.image_key.map(|k| format!("/media/{k}")),
+            image_variants,
+            image_url,
             omnibus,
+            list_swatches: None,
         });
     }
 
@@ -1146,6 +1450,897 @@ async fn load_product_trail(
         Some(ltree_path) => load_category_trail(pool, store_id, &ltree_path, true).await,
         None => Ok(Vec::new()),
     }
+}
+
+pub(crate) struct ConfigurableParentMeta {
+    pub id: Uuid,
+    pub is_withdrawal_excluded: bool,
+    pub withdrawal_exclusion_reason: Option<String>,
+    pub gpsr_manufacturer: Option<serde_json::Value>,
+    pub gpsr_eu_responsible: Option<serde_json::Value>,
+    pub gpsr_safety_warnings_i18n: Option<serde_json::Value>,
+}
+
+pub(crate) struct ConfigurableCardSummary {
+    pub price: Money,
+    pub price_display: String,
+    pub has_price_range: bool,
+    pub tax_included: bool,
+    pub in_stock: bool,
+    pub omnibus: Option<OmnibusReferenceView>,
+    pub list_swatches: Option<StorefrontProductCardSwatches>,
+    pub fallback_image_url: Option<String>,
+    pub fallback_image_variants: Vec<MediaImageVariant>,
+    pub variant_skus: Vec<String>,
+    pub variant_attributes: Vec<serde_json::Value>,
+}
+
+pub(crate) struct ConfigurableDetailBundle {
+    pub price: Money,
+    pub price_display: String,
+    pub tax_included: bool,
+    pub tax_rate_percent: String,
+    pub in_stock: bool,
+    pub omnibus: Option<OmnibusReferenceView>,
+    pub configurable: StorefrontConfigurableData,
+}
+
+async fn resolve_storefront_tax_rate(
+    pool: &PgPool,
+    store: &ActiveStoreRow,
+    tax_class_id: Uuid,
+    sku: &str,
+) -> Result<Decimal, GelyanError> {
+    if store.is_vat_exempt {
+        return Ok(Decimal::ZERO);
+    }
+    sqlx::query_scalar!(
+        r#"
+        SELECT tr.rate
+        FROM tax_rules tr
+        JOIN tax_classes ctc ON ctc.id = tr.customer_tax_class_id
+        WHERE tr.product_tax_class_id = $1
+          AND ctc.code = 'customer_retail'
+          AND tr.country_code = $2
+          AND tr.region_code = ''
+          AND tr.postcode_pattern = ''
+          AND tr.valid_period @> now()
+        ORDER BY tr.priority DESC, tr.id ASC
+        LIMIT 1
+        "#,
+        tax_class_id,
+        store.default_country.trim(),
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| GelyanError::Internal {
+        message: format!(
+            "missing active tax_rules entry for product {sku} in default country {}",
+            store.default_country.trim()
+        ),
+    })
+}
+
+pub(crate) fn localized_i18n_label(
+    raw: &serde_json::Value,
+    locale: &str,
+    fallback: &str,
+) -> String {
+    if let Some(map) = raw.as_object() {
+        if let Some(s) = map.get(locale).and_then(|v| v.as_str()) {
+            return s.to_owned();
+        }
+        if let Some(prefix) = locale.split('-').next()
+            && let Some(s) = map.get(prefix).and_then(|v| v.as_str())
+        {
+            return s.to_owned();
+        }
+        if let Some(s) = map.get(DEFAULT_DISPLAY_LOCALE).and_then(|v| v.as_str()) {
+            return s.to_owned();
+        }
+        if let Some(s) = map.values().find_map(|v| v.as_str()) {
+            return s.to_owned();
+        }
+    }
+    fallback.to_owned()
+}
+
+struct LoadedConfigurableAxis {
+    attribute_id: Uuid,
+    code: String,
+    label_i18n: serde_json::Value,
+    display_mode: String,
+    update_preview_image: bool,
+    use_product_image_for_swatch: bool,
+    show_in_product_list: bool,
+    options: Vec<LoadedConfigurableAxisOption>,
+}
+
+struct LoadedConfigurableAxisOption {
+    code: String,
+    label_i18n: serde_json::Value,
+    swatch_type: String,
+    swatch_value: Option<String>,
+    swatch_image_variants: Vec<MediaImageVariant>,
+}
+
+async fn load_configurable_axes(
+    conn: &mut PgConnection,
+    parent_id: Uuid,
+) -> Result<Vec<LoadedConfigurableAxis>, GelyanError> {
+    let axes_rows = sqlx::query!(
+        r#"
+        SELECT
+            ad.id AS attribute_id,
+            ad.code,
+            ad.label_i18n,
+            ad.display_mode,
+            ad.update_preview_image,
+            ad.use_product_image_for_swatch,
+            ad.show_in_product_list
+        FROM product_variant_axes pva
+        JOIN attribute_definitions ad ON ad.id = pva.attribute_id
+        WHERE pva.product_id = $1
+        ORDER BY pva.position ASC, ad.sort_order ASC, ad.code ASC
+        "#,
+        parent_id,
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db_err)?;
+
+    let attr_ids: Vec<Uuid> = axes_rows.iter().map(|r| r.attribute_id).collect();
+    let opts_rows = if attr_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query!(
+            r#"
+            SELECT attribute_id, code, label_i18n, swatch_type, swatch_value, swatch_image_variants
+            FROM attribute_options
+            WHERE attribute_id = ANY($1)
+            ORDER BY sort_order ASC, code ASC
+            "#,
+            &attr_ids,
+        )
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db_err)?
+    };
+
+    let mut opts_by_attr: BTreeMap<Uuid, Vec<LoadedConfigurableAxisOption>> = BTreeMap::new();
+    for o in opts_rows {
+        let variants = if o.swatch_type == "image" {
+            o.swatch_value
+                .as_deref()
+                .map(|k| {
+                    crate::media::media_image_variants(k, None, None, &o.swatch_image_variants)
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        opts_by_attr
+            .entry(o.attribute_id)
+            .or_default()
+            .push(LoadedConfigurableAxisOption {
+                code: o.code,
+                label_i18n: o.label_i18n,
+                swatch_type: o.swatch_type,
+                swatch_value: o.swatch_value,
+                swatch_image_variants: variants,
+            });
+    }
+
+    Ok(axes_rows
+        .into_iter()
+        .map(|a| LoadedConfigurableAxis {
+            options: opts_by_attr.remove(&a.attribute_id).unwrap_or_default(),
+            attribute_id: a.attribute_id,
+            code: a.code,
+            label_i18n: a.label_i18n,
+            display_mode: a.display_mode,
+            update_preview_image: a.update_preview_image,
+            use_product_image_for_swatch: a.use_product_image_for_swatch,
+            show_in_product_list: a.show_in_product_list,
+        })
+        .collect())
+}
+
+struct ActivePricedChildRow {
+    id: Uuid,
+    sku: String,
+    product_type: String,
+    tax_rate: Option<Decimal>,
+    weight_grams: Option<i32>,
+    unit_measure: Option<String>,
+    unit_quantity: Option<Decimal>,
+    is_withdrawal_excluded: bool,
+    withdrawal_exclusion_reason: Option<String>,
+    gpsr_manufacturer: Option<serde_json::Value>,
+    gpsr_eu_responsible: Option<serde_json::Value>,
+    gpsr_safety_warnings_i18n: Option<serde_json::Value>,
+    attributes: serde_json::Value,
+    attributes_i18n: serde_json::Value,
+    base_price: Decimal,
+    base_tax_included: bool,
+    promo_price: Option<Decimal>,
+    promo_tax_included: Option<bool>,
+    effective_price: Decimal,
+    tax_included: bool,
+    manage_stock: bool,
+    allow_backorder: bool,
+    in_stock: bool,
+    main_image_url: Option<String>,
+    main_image_variants: Vec<MediaImageVariant>,
+}
+
+async fn load_active_priced_children(
+    conn: &mut PgConnection,
+    store: &ActiveStoreRow,
+    parent_id: Uuid,
+    eval_ts: OffsetDateTime,
+) -> Result<Vec<ActivePricedChildRow>, GelyanError> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT
+            ch.id,
+            ch.sku,
+            ch.product_type,
+            tax.rate AS "tax_rate?",
+            ch.weight_grams,
+            ch.unit_measure,
+            ch.unit_quantity,
+            ch.is_withdrawal_excluded,
+            ch.withdrawal_exclusion_reason,
+            ch.gpsr_manufacturer,
+            ch.gpsr_eu_responsible,
+            ch.gpsr_safety_warnings_i18n,
+            ch.attributes,
+            COALESCE(child_tr.attributes_i18n, '{}'::jsonb) AS "attributes_i18n!",
+            pp.price,
+            pp.tax_included,
+            promo.promotional_price AS "promo_price?",
+            promo.tax_included AS "promo_tax_included?",
+            inv.quantity AS "quantity?",
+            inv.reserved_qty AS "reserved_qty?",
+            inv.manage_stock AS "manage_stock?",
+            inv.allow_backorder AS "allow_backorder?",
+            media.storage_key AS "image_key?",
+            media.width AS "image_width?",
+            media.height AS "image_height?",
+            media.variants AS "image_variants?"
+        FROM products ch
+        LEFT JOIN product_translations child_tr ON child_tr.product_id = ch.id AND child_tr.store_id = $4
+        JOIN product_channels ch_pc
+          ON ch_pc.product_id = ch.id
+         AND ch_pc.channel_id = $2
+         AND ch_pc.is_enabled = TRUE
+        LEFT JOIN LATERAL (
+            SELECT CASE WHEN $5::boolean THEN 0::numeric ELSE (
+                SELECT tr.rate
+                FROM tax_rules tr JOIN tax_classes tc ON tc.id = tr.customer_tax_class_id
+                WHERE tr.product_tax_class_id = ch.tax_class_id AND tc.code = 'customer_retail'
+                  AND tr.country_code = $6 AND tr.region_code = '' AND tr.postcode_pattern = ''
+                  AND tr.valid_period @> $8::timestamptz
+                ORDER BY tr.priority DESC, tr.id
+                LIMIT 1
+            ) END AS rate
+        ) tax ON TRUE
+        JOIN LATERAL (
+            SELECT price, tax_included
+            FROM product_prices
+            WHERE product_id = ch.id
+              AND channel_id = $2
+              AND customer_group_id IS NULL
+              AND currency_code = $3
+              AND min_qty = 1
+              AND valid_period @> $8::timestamptz
+            ORDER BY catalog_amount_on_tax_basis(price, tax_included, $7, COALESCE(tax.rate, 0)), updated_at DESC, id
+            LIMIT 1
+        ) pp ON TRUE
+        LEFT JOIN LATERAL (
+            SELECT promotional_price, tax_included
+            FROM product_promotions
+            WHERE product_id = ch.id
+              AND channel_id = $2
+              AND customer_group_id IS NULL
+              AND currency_code = $3
+              AND valid_period @> $8::timestamptz
+            ORDER BY catalog_amount_on_tax_basis(promotional_price, tax_included, $7, COALESCE(tax.rate, 0)), id
+            LIMIT 1
+        ) promo ON TRUE
+        LEFT JOIN inventory_items inv
+          ON inv.product_id = ch.id
+         AND inv.source_code = 'default'
+        LEFT JOIN LATERAL (
+            SELECT storage_key, width, height, variants
+            FROM product_media
+            WHERE product_id = ch.id
+            ORDER BY CASE WHEN role = 'main' THEN 0 ELSE 1 END ASC, position ASC, created_at ASC
+            LIMIT 1
+        ) media ON TRUE
+        WHERE ch.parent_id = $1
+          AND ch.status = 'active'
+        ORDER BY ch.sku ASC, ch.id ASC
+        "#,
+        parent_id,
+        store.channel_id,
+        store.currency_code.trim(),
+        store.store_id,
+        store.is_vat_exempt,
+        store.default_country.trim(),
+        store.default_tax_included,
+        eval_ts,
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db_err)?;
+
+    rows.into_iter()
+        .map(|r| {
+            let tax_included = store.default_tax_included;
+            let convert = |price, input_basis| {
+                if input_basis == tax_included {
+                    return Ok(price);
+                }
+                let rate = r.tax_rate.ok_or_else(|| GelyanError::Internal {
+                    message: format!("missing active tax rule for configurable variant {}", r.sku),
+                })?;
+                Ok(convert_tax_basis(
+                    price,
+                    tax_included,
+                    rate,
+                    store.currency_minor_units as u32,
+                ))
+            };
+            let base_price = convert(r.price, r.tax_included)?;
+            let promo_price = r
+                .promo_price
+                .zip(r.promo_tax_included)
+                .map(|(price, basis)| convert(price, basis))
+                .transpose()?;
+            let effective_price = promo_price.map_or(base_price, |promo| promo.min(base_price));
+            let manage_stock = r.manage_stock.unwrap_or(true);
+            let allow_backorder = r.allow_backorder.unwrap_or(false);
+            let available = match (r.quantity, r.reserved_qty) {
+                (Some(qty), Some(res)) => (qty - res).max(Decimal::ZERO),
+                _ => Decimal::ZERO,
+            };
+            let in_stock = !manage_stock || allow_backorder || available > Decimal::ZERO;
+            let main_image_variants = r.image_key.as_deref().map_or_else(Vec::new, |k| {
+                crate::media::media_image_variants(
+                    k,
+                    r.image_width,
+                    r.image_height,
+                    r.image_variants
+                        .as_ref()
+                        .unwrap_or(&serde_json::Value::Null),
+                )
+            });
+            let main_image_url = r.image_key.map(|k| format!("/media/{k}"));
+            Ok(ActivePricedChildRow {
+                id: r.id,
+                sku: r.sku,
+                product_type: r.product_type,
+                tax_rate: r.tax_rate,
+                weight_grams: r.weight_grams,
+                unit_measure: r.unit_measure,
+                unit_quantity: r.unit_quantity,
+                is_withdrawal_excluded: r.is_withdrawal_excluded,
+                withdrawal_exclusion_reason: r.withdrawal_exclusion_reason,
+                gpsr_manufacturer: r.gpsr_manufacturer,
+                gpsr_eu_responsible: r.gpsr_eu_responsible,
+                gpsr_safety_warnings_i18n: r.gpsr_safety_warnings_i18n,
+                attributes: r.attributes,
+                attributes_i18n: r.attributes_i18n,
+                base_price,
+                base_tax_included: tax_included,
+                promo_price,
+                promo_tax_included: promo_price.map(|_| tax_included),
+                effective_price,
+                tax_included,
+                manage_stock,
+                allow_backorder,
+                in_stock,
+                main_image_url,
+                main_image_variants,
+            })
+        })
+        .collect()
+}
+
+fn find_matching_variant_image<'a>(
+    children: &'a [ActivePricedChildRow],
+    axis_code: &str,
+    option_code: &str,
+) -> Option<(&'a str, &'a [MediaImageVariant])> {
+    // Prefer in-stock variants with media, then lowest SKU (children are already sorted by SKU ASC).
+    for want_in_stock in [true, false] {
+        for ch in children {
+            if ch.in_stock != want_in_stock {
+                continue;
+            }
+            if ch.attributes.get(axis_code).and_then(|v| v.as_str()) == Some(option_code)
+                && let Some(url) = ch.main_image_url.as_deref()
+            {
+                return Some((url, ch.main_image_variants.as_slice()));
+            }
+        }
+    }
+    None
+}
+
+fn build_list_swatches(
+    axes: &[LoadedConfigurableAxis],
+    children: &[ActivePricedChildRow],
+    locale: &str,
+    settings: &StoreSwatchSettings,
+) -> Option<StorefrontProductCardSwatches> {
+    if !settings.show_swatches_in_product_list {
+        return None;
+    }
+    let primary = axes.iter().find(|a| {
+        a.show_in_product_list && matches!(a.display_mode.as_str(), "text_swatch" | "visual_swatch")
+    })?;
+
+    let mut all_opts: Vec<StorefrontCardSwatchOption> = Vec::new();
+    for opt in &primary.options {
+        let mut any_match = false;
+        let mut any_in_stock = false;
+        for ch in children {
+            if ch.attributes.get(&primary.code).and_then(|v| v.as_str()) == Some(opt.code.as_str())
+            {
+                any_match = true;
+                if ch.in_stock {
+                    any_in_stock = true;
+                }
+            }
+        }
+        if !any_match || (!settings.show_out_of_stock_variants && !any_in_stock) {
+            continue;
+        }
+        let label = localized_i18n_label(&opt.label_i18n, locale, &opt.code);
+        let matching_img = find_matching_variant_image(children, &primary.code, &opt.code);
+        let visual = resolve_swatch_visual(
+            &primary.display_mode,
+            primary.use_product_image_for_swatch,
+            &opt.swatch_type,
+            opt.swatch_value.as_deref(),
+            &opt.swatch_image_variants,
+            &label,
+            matching_img,
+        );
+        let (preview_image_url, preview_image_variants) = if primary.update_preview_image {
+            matching_img.map_or((None, Vec::new()), |(u, v)| {
+                (Some(u.to_owned()), v.to_vec())
+            })
+        } else {
+            (None, Vec::new())
+        };
+        all_opts.push(StorefrontCardSwatchOption {
+            target_query: format!("{}={}", primary.code, opt.code),
+            code: opt.code.clone(),
+            label,
+            visual,
+            in_stock: any_in_stock,
+            preview_image_url,
+            preview_image_variants,
+        });
+    }
+
+    if all_opts.is_empty() {
+        return None;
+    }
+    let cap = usize::try_from(settings.swatches_per_product).unwrap_or(16);
+    let overflow_count = u32::try_from(all_opts.len().saturating_sub(cap)).unwrap_or(u32::MAX);
+    all_opts.truncate(cap);
+
+    Some(StorefrontProductCardSwatches {
+        attribute_code: primary.code.clone(),
+        attribute_label: localized_i18n_label(&primary.label_i18n, locale, &primary.code),
+        display_mode: primary.display_mode.clone(),
+        options: all_opts,
+        overflow_count,
+    })
+}
+
+async fn begin_configurable_read(
+    pool: &PgPool,
+) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    Ok(tx)
+}
+
+async fn load_configurable_catalog(
+    conn: &mut PgConnection,
+    store: &ActiveStoreRow,
+    parent_id: Uuid,
+    eval_ts: OffsetDateTime,
+) -> Result<(Vec<ActivePricedChildRow>, Vec<LoadedConfigurableAxis>), GelyanError> {
+    let children = load_active_priced_children(conn, store, parent_id, eval_ts).await?;
+    let axes = if children.is_empty() {
+        Vec::new()
+    } else {
+        load_configurable_axes(conn, parent_id).await?
+    };
+    Ok((children, axes))
+}
+
+/// Compute aggregated summary for a configurable parent (used by home, category, and Meilisearch).
+pub(crate) async fn load_configurable_card_summary(
+    pool: &PgPool,
+    store: &ActiveStoreRow,
+    currency: CurrencyCode,
+    minor_units: u32,
+    parent_id: Uuid,
+    swatch_settings: &StoreSwatchSettings,
+    eval_ts: OffsetDateTime,
+) -> Result<Option<ConfigurableCardSummary>, GelyanError> {
+    let mut tx = begin_configurable_read(pool).await?;
+    let (children, axes) = load_configurable_catalog(&mut tx, store, parent_id, eval_ts).await?;
+    let candidates: Vec<PricedVariantCandidate> = children
+        .iter()
+        .map(|c| PricedVariantCandidate {
+            id: c.id,
+            effective_price: c.effective_price,
+            in_stock: c.in_stock,
+        })
+        .collect();
+    let Some(agg) = aggregate_configurable_price_pool(&candidates) else {
+        return Ok(None);
+    };
+
+    let min_child = children
+        .iter()
+        .find(|c| c.id == agg.min_variant_id)
+        .unwrap_or(&children[0]);
+    let rounded = round_currency(agg.min_effective_price, minor_units);
+    let money = Money::new(rounded, currency);
+    let price_display = money.display_for_locale_with_minor_units(&store.locale, minor_units);
+
+    // Card-level Omnibus: lowest-priced variant in the active pool with `show_discount_badge == true` (Spec §4.1.5).
+    let mut pool_promo_children: Vec<&ActivePricedChildRow> = children
+        .iter()
+        .filter(|c| (!agg.in_stock || c.in_stock) && c.promo_price.is_some())
+        .collect();
+    pool_promo_children.sort_by(|a, b| {
+        a.effective_price
+            .cmp(&b.effective_price)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let rates = pool_promo_children
+        .iter()
+        .map(|ch| (ch.id, ch.tax_rate))
+        .collect();
+    let mut references =
+        compute_storefront_omnibus_batch(&mut tx, store, currency, eval_ts, &rates).await?;
+    tx.commit().await.map_err(db_err)?;
+    let omnibus = pool_promo_children
+        .into_iter()
+        .filter_map(|ch| references.remove(&ch.id))
+        .find(|view| view.show_discount_badge);
+
+    let list_swatches = build_list_swatches(&axes, &children, &store.locale, swatch_settings);
+
+    let fallback_img = children.iter().find(|c| c.main_image_url.is_some());
+
+    let mut variant_skus: Vec<String> = children.iter().map(|c| c.sku.clone()).collect();
+    variant_skus.sort();
+    variant_skus.dedup();
+    let variant_attributes: Vec<serde_json::Value> = children
+        .iter()
+        .map(|child| {
+            let mut merged = child.attributes.as_object().cloned().unwrap_or_default();
+            if let Some(localized) = child.attributes_i18n.as_object() {
+                merged.extend(localized.clone());
+            }
+            serde_json::Value::Object(merged)
+        })
+        .collect();
+
+    Ok(Some(ConfigurableCardSummary {
+        price: money,
+        price_display,
+        has_price_range: agg.has_price_range,
+        tax_included: min_child.tax_included,
+        in_stock: agg.in_stock,
+        omnibus,
+        list_swatches,
+        fallback_image_url: fallback_img.and_then(|c| c.main_image_url.clone()),
+        fallback_image_variants: fallback_img
+            .map(|c| c.main_image_variants.clone())
+            .unwrap_or_default(),
+        variant_skus,
+        variant_attributes,
+    }))
+}
+
+fn configurable_variant_tax_rate(child: &ActivePricedChildRow) -> Result<Decimal, GelyanError> {
+    child.tax_rate.ok_or_else(|| GelyanError::Internal {
+        message: format!(
+            "missing active tax rule for configurable variant {}",
+            child.sku
+        ),
+    })
+}
+
+async fn load_configurable_tier_prices(
+    conn: &mut PgConnection,
+    store: &ActiveStoreRow,
+    ids: &[Uuid],
+    eval_ts: OffsetDateTime,
+) -> Result<BTreeMap<Uuid, Vec<TierPriceRow>>, GelyanError> {
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let rows = sqlx::query!(
+        r#"
+        SELECT product_id, min_qty, price, tax_included
+        FROM product_prices
+        WHERE product_id = ANY($1)
+          AND channel_id = $2
+          AND customer_group_id IS NULL
+          AND currency_code = $3
+          AND min_qty > 1
+          AND valid_period @> $4::timestamptz
+        "#,
+        ids,
+        store.channel_id,
+        store.currency_code.trim(),
+        eval_ts,
+    )
+    .fetch_all(conn)
+    .await
+    .map_err(db_err)?;
+
+    let mut tiers = BTreeMap::<Uuid, Vec<TierPriceRow>>::new();
+    for row in rows {
+        tiers.entry(row.product_id).or_default().push(TierPriceRow {
+            min_qty: row.min_qty,
+            price: row.price,
+            tax_included: row.tax_included,
+        });
+    }
+    Ok(tiers)
+}
+
+async fn load_configurable_detail_bundle(
+    pool: &PgPool,
+    store: &ActiveStoreRow,
+    currency: CurrencyCode,
+    minor_units: u32,
+    parent: &ConfigurableParentMeta,
+    swatch_settings: &StoreSwatchSettings,
+    eval_ts: OffsetDateTime,
+) -> Result<Option<ConfigurableDetailBundle>, GelyanError> {
+    let mut tx = begin_configurable_read(pool).await?;
+    let (all_children, loaded_axes) =
+        load_configurable_catalog(&mut tx, store, parent.id, eval_ts).await?;
+    let candidates: Vec<PricedVariantCandidate> = all_children
+        .iter()
+        .map(|c| PricedVariantCandidate {
+            id: c.id,
+            effective_price: c.effective_price,
+            in_stock: c.in_stock,
+        })
+        .collect();
+    let Some(agg) = aggregate_configurable_price_pool(&candidates) else {
+        return Ok(None);
+    };
+
+    let min_child = all_children
+        .iter()
+        .find(|c| c.id == agg.min_variant_id)
+        .unwrap_or(&all_children[0]);
+    let parent_money = Money::new(
+        round_currency(agg.min_effective_price, minor_units),
+        currency,
+    );
+    let parent_price_display =
+        parent_money.display_for_locale_with_minor_units(&store.locale, minor_units);
+    let parent_tax_rate = configurable_variant_tax_rate(min_child)?;
+
+    let visible_children: Vec<&ActivePricedChildRow> = all_children
+        .iter()
+        .filter(|c| swatch_settings.show_out_of_stock_variants || c.in_stock)
+        .collect();
+
+    let rates = visible_children
+        .iter()
+        .map(|ch| (ch.id, ch.tax_rate))
+        .collect();
+    let ids: Vec<_> = visible_children.iter().map(|ch| ch.id).collect();
+    let mut references =
+        compute_storefront_omnibus_batch(&mut tx, store, currency, eval_ts, &rates).await?;
+    let mut media = load_product_media_batch(&mut tx, &ids).await?;
+    let mut tiers = load_configurable_tier_prices(&mut tx, store, &ids, eval_ts).await?;
+    tx.commit().await.map_err(db_err)?;
+
+    // Build axes with resolved visuals & `has_in_stock_variant`.
+    let mut axes = Vec::with_capacity(loaded_axes.len());
+    for ax in &loaded_axes {
+        let mut axis_options = Vec::new();
+        for opt in &ax.options {
+            let mut any_match = false;
+            let mut any_in_stock = false;
+            for ch in &all_children {
+                if ch.attributes.get(&ax.code).and_then(|v| v.as_str()) == Some(opt.code.as_str()) {
+                    any_match = true;
+                    if ch.in_stock {
+                        any_in_stock = true;
+                    }
+                }
+            }
+            if !any_match || (!swatch_settings.show_out_of_stock_variants && !any_in_stock) {
+                continue;
+            }
+            let label = localized_i18n_label(&opt.label_i18n, &store.locale, &opt.code);
+            let matching_img = find_matching_variant_image(&all_children, &ax.code, &opt.code);
+            let visual = resolve_swatch_visual(
+                &ax.display_mode,
+                ax.use_product_image_for_swatch,
+                &opt.swatch_type,
+                opt.swatch_value.as_deref(),
+                &opt.swatch_image_variants,
+                &label,
+                matching_img,
+            );
+            axis_options.push(StorefrontVariantAxisOption {
+                code: opt.code.clone(),
+                label,
+                visual,
+                has_in_stock_variant: any_in_stock,
+            });
+        }
+        axes.push(StorefrontVariantAxis {
+            attribute_id: ax.attribute_id,
+            code: ax.code.clone(),
+            label: localized_i18n_label(&ax.label_i18n, &store.locale, &ax.code),
+            display_mode: ax.display_mode.clone(),
+            update_preview_image: ax.update_preview_image,
+            use_product_image_for_swatch: ax.use_product_image_for_swatch,
+            options: axis_options,
+        });
+    }
+
+    // Build concrete variant views with per-variant Omnibus, tier_prices, unit_price, GPSR & L221-28 inheritance.
+    let mut variants = Vec::with_capacity(visible_children.len());
+    let mut parent_omnibus: Option<OmnibusReferenceView> = None;
+
+    for ch in &visible_children {
+        let mut option_values = BTreeMap::new();
+        for ax in &loaded_axes {
+            let code = ch
+                .attributes
+                .get(&ax.code)
+                .and_then(|v| v.as_str())
+                .filter(|code| ax.options.iter().any(|option| option.code == *code))
+                .ok_or_else(|| GelyanError::Internal {
+                    message: format!(
+                        "variant {} is missing a valid value for axis {}",
+                        ch.id, ax.code
+                    ),
+                })?;
+            option_values.insert(ax.code.clone(), code.to_owned());
+        }
+        let v_tax_rate = configurable_variant_tax_rate(ch)?;
+        let v_money = Money::new(round_currency(ch.effective_price, minor_units), currency);
+        let v_price_display =
+            v_money.display_for_locale_with_minor_units(&store.locale, minor_units);
+        let v_omnibus = references.remove(&ch.id);
+
+        if parent_omnibus.is_none()
+            && (!agg.in_stock || ch.in_stock)
+            && ch.id == agg.min_variant_id
+            && v_omnibus.as_ref().is_some_and(|o| o.show_discount_badge)
+        {
+            parent_omnibus = v_omnibus.clone();
+        }
+
+        let v_unit_price = compute_unit_price_for_locale(
+            v_money,
+            minor_units,
+            ch.unit_measure.as_deref(),
+            ch.unit_quantity,
+            &store.locale,
+        );
+        let v_media = media.remove(&ch.id).unwrap_or_default();
+        let mut tier_rows = tiers.remove(&ch.id).unwrap_or_default();
+        for row in &mut tier_rows {
+            if row.tax_included != ch.tax_included {
+                row.price = convert_tax_basis(row.price, ch.tax_included, v_tax_rate, minor_units);
+                row.tax_included = ch.tax_included;
+            }
+        }
+        let v_tier_prices = effective_tier_prices(
+            ch.base_price,
+            ch.base_tax_included,
+            ch.promo_price,
+            ch.promo_tax_included,
+            &tier_rows,
+        )
+        .into_iter()
+        .map(|(min_qty, unit)| {
+            let unit_money = Money::new(round_currency(unit, minor_units), currency);
+            StorefrontTierPrice {
+                min_qty: min_qty.to_string(),
+                unit_price_display: unit_money
+                    .display_for_locale_with_minor_units(&store.locale, minor_units),
+                unit_measure_price_display: compute_unit_price_for_locale(
+                    unit_money,
+                    minor_units,
+                    ch.unit_measure.as_deref(),
+                    ch.unit_quantity,
+                    &store.locale,
+                )
+                .map(|u| u.unit_price_display),
+                unit_price: unit_money,
+            }
+        })
+        .collect();
+
+        let effective_is_withdrawal_excluded =
+            ch.is_withdrawal_excluded || parent.is_withdrawal_excluded;
+        let effective_withdrawal_exclusion_reason = if ch.is_withdrawal_excluded {
+            ch.withdrawal_exclusion_reason.clone()
+        } else {
+            parent.withdrawal_exclusion_reason.clone()
+        };
+
+        variants.push(StorefrontProductVariant {
+            id: ch.id,
+            sku: ch.sku.clone(),
+            product_type: ch.product_type.clone(),
+            option_values,
+            price: v_money,
+            price_display: v_price_display,
+            tax_included: ch.tax_included,
+            tax_rate_percent: format_rate(v_tax_rate, 2),
+            in_stock: ch.in_stock,
+            manage_stock: ch.manage_stock,
+            allow_backorder: ch.allow_backorder,
+            weight_grams: ch.weight_grams,
+            unit_measure: ch.unit_measure.clone(),
+            unit_quantity: ch.unit_quantity.map(|q| q.normalize().to_string()),
+            unit_price: v_unit_price,
+            is_withdrawal_excluded: effective_is_withdrawal_excluded,
+            withdrawal_exclusion_reason: effective_withdrawal_exclusion_reason,
+            gpsr_manufacturer: ch
+                .gpsr_manufacturer
+                .clone()
+                .or_else(|| parent.gpsr_manufacturer.clone()),
+            gpsr_eu_responsible: ch
+                .gpsr_eu_responsible
+                .clone()
+                .or_else(|| parent.gpsr_eu_responsible.clone()),
+            gpsr_safety_warnings_i18n: ch
+                .gpsr_safety_warnings_i18n
+                .clone()
+                .or_else(|| parent.gpsr_safety_warnings_i18n.clone()),
+            omnibus: v_omnibus,
+            tier_prices: v_tier_prices,
+            media: v_media,
+        });
+    }
+
+    Ok(Some(ConfigurableDetailBundle {
+        price: parent_money,
+        price_display: parent_price_display,
+        tax_included: min_child.tax_included,
+        tax_rate_percent: format_rate(parent_tax_rate, 2),
+        in_stock: agg.in_stock,
+        omnibus: parent_omnibus,
+        configurable: StorefrontConfigurableData {
+            has_price_range: agg.has_price_range,
+            axes,
+            variants,
+        },
+    }))
 }
 
 pub(crate) fn parse_currency(raw: &str) -> Result<CurrencyCode, GelyanError> {

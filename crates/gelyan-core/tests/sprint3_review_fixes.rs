@@ -76,6 +76,7 @@ async fn create_product(
     create_admin_product(
         pool,
         &CreateAdminProductInput {
+            product_type: None,
             sku: sku.to_owned(),
             attribute_set_id: seed.default_attribute_set_id,
             tax_class_id,

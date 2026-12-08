@@ -9,6 +9,7 @@ import type { CurrencyCode } from './currencyCode';
 import type { StorefrontCountryDto } from './storefrontCountryDto';
 import type { StorefrontPaymentMethodDto } from './storefrontPaymentMethodDto';
 import type { StorefrontProductSummaryDto } from './storefrontProductSummaryDto';
+import type { StorefrontSwatchConfigDto } from './storefrontSwatchConfigDto';
 
 export interface StorefrontBootstrapDto {
   /**
@@ -38,6 +39,7 @@ export interface StorefrontBootstrapDto {
   store_code: string;
   store_id: string;
   store_name: string;
+  swatch_config: StorefrontSwatchConfigDto;
   /**
      * Version of the published general terms of sale (CGV) the shopper accepts at checkout, sent
      * back as `terms_version`. `null` = no published CGV: the storefront must not take orders.

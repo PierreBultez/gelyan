@@ -198,6 +198,24 @@ pub(crate) async fn delete_entity_routes_tx(
     Ok(())
 }
 
+/// Remove canonical `200` `route_aliases` rows for an entity (used when a product transitions to
+/// `visibility = 'not_visible'`, preserving any manual 301/302 redirects).
+pub(crate) async fn delete_canonical_200_routes_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    target_type: &str,
+    target_id: Uuid,
+) -> Result<(), GelyanError> {
+    sqlx::query!(
+        "DELETE FROM route_aliases WHERE target_type = $1 AND target_id = $2 AND http_status = 200",
+        target_type,
+        target_id,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
+
 fn db_err(err: sqlx::Error) -> GelyanError {
     tracing::error!(error = %err, "route_aliases database error");
     GelyanError::Internal {

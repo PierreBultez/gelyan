@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO async_jobs (queue, job_type, payload, max_attempts, run_at)\n        SELECT 'default', $2, jsonb_build_object('product_id', target.id), 5, now()\n        FROM products p\n        CROSS JOIN LATERAL (\n            SELECT p.parent_id AS id WHERE p.parent_id IS NOT NULL\n            UNION ALL\n            SELECT p.id WHERE $3 AND p.status = 'active' AND p.visibility IN ('catalog_search', 'search')\n        ) target\n        WHERE p.id = $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "664b311f6f786ca871a865333263d3eba3d7649753d83919835863bd3b4adc87"
+}

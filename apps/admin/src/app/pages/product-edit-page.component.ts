@@ -13,6 +13,7 @@ import { type AdminDetailTabExtension, flattenAdminExtensions, PRODUCT_DETAIL_TA
 import {
   type AdminAttributeDefinitionDto, type AdminAttributeSetDto, type AdminCategoryTreeNodeDto,
   type AdminProductDetailDto, type AdminScopeStoreDto, type AdminTaxClassDto, type ProductMediaDto,
+  type ProductStatusDto, type ProductVisibilityDto,
   type UpdateAdminProductRequestDto, GelyanAPIService, listAdminTaxRulesResource,
   listAdminWithdrawalExclusionReasonsResource,
 } from '@gelyan/sdk-angular';
@@ -37,8 +38,8 @@ function decimalValue(raw: string): string | null {
 
 const EMPTY_PRODUCT = {
   sku: '',
-  status: 'draft',
-  visibility: 'catalog_search',
+  status: 'draft' as const,
+  visibility: 'catalog_search' as const,
   attributeSetId: '',
   taxClassId: '',
   weightGrams: '',
@@ -65,7 +66,10 @@ const EMPTY_PRODUCT = {
   lowStockThreshold: '',
   initialPrice: '',
 };
-type ProductForm = typeof EMPTY_PRODUCT;
+type ProductForm = Omit<typeof EMPTY_PRODUCT, 'status' | 'visibility'> & {
+  status: ProductStatusDto;
+  visibility: ProductVisibilityDto;
+};
 type ProductFormSnapshot = ProductForm & {
   attributesJson: string;
   attributesI18nJson: string;
@@ -92,6 +96,7 @@ const COMPLETENESS_SECTIONS = {
   missing_gpsr_manufacturer: 'compliance',
   missing_category: 'organisation',
   missing_required_attribute: 'characteristics',
+  missing_active_variants: 'general',
 } as const;
 
 const UNIT_MEASURES = [
@@ -173,7 +178,7 @@ export class ProductEditPageComponent {
   });
   /** Weight is mandatory for an active physical (non virtual / downloadable) product. */
   protected readonly weightRequired = computed(() => this.model().status === 'active'
-    && !['virtual', 'downloadable'].includes(this.product()?.product_type ?? 'simple'));
+    && !['virtual', 'downloadable', 'configurable'].includes(this.product()?.product_type ?? 'simple'));
   protected readonly isCreateMode = computed(() => !this.id());
   protected readonly taxClasses = signal<readonly AdminTaxClassDto[]>([]);
   protected readonly allAttributes = signal<readonly AdminAttributeDefinitionDto[]>([]);
@@ -191,8 +196,8 @@ export class ProductEditPageComponent {
     return index < 0 ? [] : [{ ...channel, index }];
   }));
   private readonly selectedChannelIds = computed(() => new Set(this.channelDraft().filter((option) => option.selected).map((option) => option.id)));
-  protected readonly model = signal(EMPTY_PRODUCT);
-  private readonly baseline = signal(EMPTY_PRODUCT);
+  protected readonly model = signal<ProductForm>(EMPTY_PRODUCT);
+  private readonly baseline = signal<ProductForm>(EMPTY_PRODUCT);
   private readonly snapshot = signal<ProductFormSnapshot | null>(null);
   private readonly reasons = listAdminWithdrawalExclusionReasonsResource();
   protected readonly withdrawalReasons = computed(() => this.reasons.hasValue() ? this.reasons.value() : []);

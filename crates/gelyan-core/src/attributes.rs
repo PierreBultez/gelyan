@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
+use gelyan_ext::{MediaImageVariant, MediaStorage};
 use gelyan_types::GelyanError;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,12 @@ use serde_json::json;
 use sqlx::{PgPool, Postgres, Transaction};
 use time::{Date, OffsetDateTime};
 use uuid::Uuid;
+
+use crate::media::{
+    MediaCleanup, StoredMediaVariant, delete_blobs, media_image_variants, media_storage_keys,
+    process_swatch_image_set_off_runtime, variant_storage_key,
+};
+use crate::swatches::normalize_swatch_option_value;
 
 /// Async job type enqueued when filterable/searchable attribute definitions change.
 pub const JOB_TYPE_SEARCH_SYNC_SETTINGS: &str = "search.sync_settings";
@@ -30,6 +37,9 @@ pub const ALLOWED_ATTRIBUTE_DATA_TYPES: &[&str] = &[
 /// Allowed `attribute_options.swatch_type` values (matching DB `CHECK` constraint).
 pub const ALLOWED_SWATCH_TYPES: &[&str] = &["text", "color", "image"];
 
+/// Allowed `attribute_definitions.display_mode` values (matching DB `CHECK` constraint).
+pub const ALLOWED_DISPLAY_MODES: &[&str] = &["dropdown", "text_swatch", "visual_swatch"];
+
 /// Single normalized option belonging to a `select` or `multiselect` attribute definition.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttributeOptionView {
@@ -39,6 +49,8 @@ pub struct AttributeOptionView {
     pub label_i18n: serde_json::Value,
     pub swatch_type: String,
     pub swatch_value: Option<String>,
+    pub swatch_image_url: Option<String>,
+    pub swatch_image_variants: Vec<MediaImageVariant>,
     pub sort_order: i32,
 }
 
@@ -54,6 +66,10 @@ pub struct AttributeDefinitionView {
     pub is_searchable: bool,
     pub is_variant_axis: bool,
     pub is_required: bool,
+    pub display_mode: String,
+    pub update_preview_image: bool,
+    pub use_product_image_for_swatch: bool,
+    pub show_in_product_list: bool,
     pub sort_order: i32,
     pub created_at: OffsetDateTime,
     pub options: Vec<AttributeOptionView>,
@@ -80,7 +96,7 @@ pub struct AttributeSetView {
 }
 
 /// Input for creating an [`AttributeDefinitionView`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct CreateAttributeDefinitionInput {
     pub code: String,
     pub label_i18n: serde_json::Value,
@@ -90,6 +106,10 @@ pub struct CreateAttributeDefinitionInput {
     pub is_searchable: bool,
     pub is_variant_axis: bool,
     pub is_required: bool,
+    pub display_mode: Option<String>,
+    pub update_preview_image: bool,
+    pub use_product_image_for_swatch: bool,
+    pub show_in_product_list: bool,
     pub sort_order: i32,
 }
 
@@ -104,6 +124,10 @@ pub struct UpdateAttributeDefinitionInput {
     pub is_searchable: Option<bool>,
     pub is_variant_axis: Option<bool>,
     pub is_required: Option<bool>,
+    pub display_mode: Option<String>,
+    pub update_preview_image: Option<bool>,
+    pub use_product_image_for_swatch: Option<bool>,
+    pub show_in_product_list: Option<bool>,
     pub sort_order: Option<i32>,
 }
 
@@ -214,11 +238,164 @@ fn validate_label_i18n(
     }
 }
 
-fn is_valid_hex_color(raw: &str) -> bool {
-    let Some(hex) = raw.strip_prefix('#') else {
-        return false;
+fn swatch_cleanup(
+    attribute_id: Uuid,
+    option_id: Uuid,
+    primary: Option<&str>,
+    variants: &serde_json::Value,
+) -> Option<MediaCleanup> {
+    let primary = primary?;
+    let option_prefix = format!("swatches/{attribute_id}/{option_id}");
+    let owned = primary == format!("{option_prefix}.webp")
+        || primary
+            .strip_prefix(&format!("{option_prefix}/"))
+            .and_then(|name| name.strip_suffix(".webp"))
+            .and_then(|version| Uuid::parse_str(version).ok())
+            .is_some();
+    if !owned {
+        return None;
+    }
+    let mut allowed = BTreeSet::from([primary.to_owned()]);
+    for width in crate::media::SWATCH_IMAGE_WIDTHS {
+        for format in ["webp", "avif"] {
+            allowed.insert(variant_storage_key(primary, *width, format));
+        }
+    }
+    let keys = media_storage_keys(primary, variants)
+        .into_iter()
+        .filter(|key| allowed.contains(key))
+        .collect();
+    Some(MediaCleanup {
+        primary: primary.to_owned(),
+        keys,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_option_view(
+    id: Uuid,
+    attribute_id: Uuid,
+    code: String,
+    label_i18n: serde_json::Value,
+    swatch_type: String,
+    swatch_value: Option<String>,
+    raw_swatch_variants: &serde_json::Value,
+    sort_order: i32,
+) -> AttributeOptionView {
+    let swatch_image_url = if swatch_type == "image" {
+        swatch_value.as_deref().map(|key| format!("/media/{key}"))
+    } else {
+        None
     };
-    (hex.len() == 3 || hex.len() == 6) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    let swatch_image_variants = if swatch_type == "image" {
+        if let Some(key) = swatch_value.as_deref() {
+            media_image_variants(key, None, None, raw_swatch_variants)
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+    AttributeOptionView {
+        id,
+        attribute_id,
+        code,
+        label_i18n,
+        swatch_type,
+        swatch_value,
+        swatch_image_url,
+        swatch_image_variants,
+        sort_order,
+    }
+}
+
+fn validate_attribute_swatch_settings(
+    data_type: &str,
+    display_mode: &str,
+    update_preview_image: bool,
+    use_product_image_for_swatch: bool,
+    show_in_product_list: bool,
+    fields: &mut BTreeMap<String, Vec<String>>,
+) {
+    if !ALLOWED_DISPLAY_MODES.contains(&display_mode) {
+        fields.insert(
+            "display_mode".to_owned(),
+            vec![format!(
+                "must be one of: {}",
+                ALLOWED_DISPLAY_MODES.join(", ")
+            )],
+        );
+    } else if display_mode != "dropdown" && data_type != "select" {
+        fields.insert(
+            "display_mode".to_owned(),
+            vec!["swatch display modes are only allowed on 'select' attributes".to_owned()],
+        );
+    }
+
+    if data_type != "select" {
+        if update_preview_image {
+            fields.insert(
+                "update_preview_image".to_owned(),
+                vec!["only 'select' attributes can enable update_preview_image".to_owned()],
+            );
+        }
+        if use_product_image_for_swatch {
+            fields.insert(
+                "use_product_image_for_swatch".to_owned(),
+                vec!["only 'select' attributes can enable use_product_image_for_swatch".to_owned()],
+            );
+        }
+        if show_in_product_list {
+            fields.insert(
+                "show_in_product_list".to_owned(),
+                vec!["only 'select' attributes can enable show_in_product_list".to_owned()],
+            );
+        }
+    }
+}
+
+fn attribute_used_as_variant_axis_err(message: &str) -> GelyanError {
+    GelyanError::Conflict {
+        code: "attribute_used_as_variant_axis".to_owned(),
+        message: message.to_owned(),
+    }
+}
+
+async fn enqueue_attribute_product_refreshes_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    attribute_id: Uuid,
+) -> Result<(), GelyanError> {
+    sqlx::query!(
+        r#"
+        INSERT INTO async_jobs (queue, job_type, payload, max_attempts)
+        SELECT 'default', $2, jsonb_build_object('product_id', affected.product_id), 5
+        FROM (
+            SELECT pva.product_id
+            FROM product_variant_axes pva WHERE pva.attribute_id = $1
+            UNION
+            SELECT p.id
+            FROM products p, attribute_definitions ad
+            WHERE ad.id = $1 AND p.status = 'active' AND p.attributes ? ad.code
+            UNION
+            SELECT p.parent_id
+            FROM products p, attribute_definitions ad
+            WHERE ad.id = $1 AND p.status = 'active' AND p.parent_id IS NOT NULL AND p.attributes ? ad.code
+            UNION
+            SELECT affected.product_id
+            FROM product_translations pt
+            JOIN products p ON p.id = pt.product_id AND p.status = 'active'
+            CROSS JOIN LATERAL (VALUES (p.id), (p.parent_id)) affected(product_id)
+            JOIN attribute_definitions ad ON ad.id = $1 AND pt.attributes_i18n ? ad.code
+            WHERE affected.product_id IS NOT NULL
+        ) affected
+        "#,
+        attribute_id,
+        crate::pricing::JOB_TYPE_SEARCH_UPSERT_PRODUCT,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    Ok(())
 }
 
 async fn enqueue_search_sync_settings_tx(
@@ -252,7 +429,8 @@ pub async fn list_attribute_definitions(
         SELECT
             id, code, label_i18n, data_type, is_translatable,
             is_filterable, is_searchable, is_variant_axis, is_required,
-            sort_order, created_at
+            display_mode, update_preview_image, use_product_image_for_swatch,
+            show_in_product_list, sort_order, created_at
         FROM attribute_definitions
         ORDER BY sort_order ASC, code ASC
         "#
@@ -263,7 +441,8 @@ pub async fn list_attribute_definitions(
 
     let opts = sqlx::query!(
         r#"
-        SELECT id, attribute_id, code, label_i18n, swatch_type, swatch_value, sort_order
+        SELECT id, attribute_id, code, label_i18n, swatch_type, swatch_value,
+               swatch_image_variants, sort_order
         FROM attribute_options
         ORDER BY sort_order ASC, code ASC
         "#
@@ -277,15 +456,16 @@ pub async fn list_attribute_definitions(
         options_by_attr
             .entry(opt.attribute_id)
             .or_default()
-            .push(AttributeOptionView {
-                id: opt.id,
-                attribute_id: opt.attribute_id,
-                code: opt.code,
-                label_i18n: opt.label_i18n,
-                swatch_type: opt.swatch_type,
-                swatch_value: opt.swatch_value,
-                sort_order: opt.sort_order,
-            });
+            .push(build_option_view(
+                opt.id,
+                opt.attribute_id,
+                opt.code,
+                opt.label_i18n,
+                opt.swatch_type,
+                opt.swatch_value,
+                &opt.swatch_image_variants,
+                opt.sort_order,
+            ));
     }
 
     Ok(defs
@@ -301,6 +481,10 @@ pub async fn list_attribute_definitions(
             is_searchable: d.is_searchable,
             is_variant_axis: d.is_variant_axis,
             is_required: d.is_required,
+            display_mode: d.display_mode,
+            update_preview_image: d.update_preview_image,
+            use_product_image_for_swatch: d.use_product_image_for_swatch,
+            show_in_product_list: d.show_in_product_list,
             sort_order: d.sort_order,
             created_at: d.created_at,
         })
@@ -352,7 +536,8 @@ pub async fn get_attribute_definition(
         SELECT
             id, code, label_i18n, data_type, is_translatable,
             is_filterable, is_searchable, is_variant_axis, is_required,
-            sort_order, created_at
+            display_mode, update_preview_image, use_product_image_for_swatch,
+            show_in_product_list, sort_order, created_at
         FROM attribute_definitions
         WHERE id = $1
         "#,
@@ -367,7 +552,8 @@ pub async fn get_attribute_definition(
 
     let opts = sqlx::query!(
         r#"
-        SELECT id, attribute_id, code, label_i18n, swatch_type, swatch_value, sort_order
+        SELECT id, attribute_id, code, label_i18n, swatch_type, swatch_value,
+               swatch_image_variants, sort_order
         FROM attribute_options
         WHERE attribute_id = $1
         ORDER BY sort_order ASC, code ASC
@@ -388,18 +574,25 @@ pub async fn get_attribute_definition(
         is_searchable: d.is_searchable,
         is_variant_axis: d.is_variant_axis,
         is_required: d.is_required,
+        display_mode: d.display_mode,
+        update_preview_image: d.update_preview_image,
+        use_product_image_for_swatch: d.use_product_image_for_swatch,
+        show_in_product_list: d.show_in_product_list,
         sort_order: d.sort_order,
         created_at: d.created_at,
         options: opts
             .into_iter()
-            .map(|opt| AttributeOptionView {
-                id: opt.id,
-                attribute_id: opt.attribute_id,
-                code: opt.code,
-                label_i18n: opt.label_i18n,
-                swatch_type: opt.swatch_type,
-                swatch_value: opt.swatch_value,
-                sort_order: opt.sort_order,
+            .map(|opt| {
+                build_option_view(
+                    opt.id,
+                    opt.attribute_id,
+                    opt.code,
+                    opt.label_i18n,
+                    opt.swatch_type,
+                    opt.swatch_value,
+                    &opt.swatch_image_variants,
+                    opt.sort_order,
+                )
             })
             .collect(),
     })
@@ -412,6 +605,12 @@ pub async fn create_attribute_definition(
 ) -> Result<AttributeDefinitionView, GelyanError> {
     let code = input.code.trim();
     let data_type = input.data_type.trim();
+    let display_mode = input
+        .display_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("dropdown");
     let mut fields = BTreeMap::new();
 
     if !is_valid_code(code) {
@@ -443,6 +642,14 @@ pub async fn create_attribute_definition(
             vec!["variant axis attributes cannot be translatable".to_owned()],
         );
     }
+    validate_attribute_swatch_settings(
+        data_type,
+        display_mode,
+        input.update_preview_image,
+        input.use_product_image_for_swatch,
+        input.show_in_product_list,
+        &mut fields,
+    );
 
     if !fields.is_empty() {
         return Err(GelyanError::Validation {
@@ -457,13 +664,16 @@ pub async fn create_attribute_definition(
         r#"
         INSERT INTO attribute_definitions (
             code, label_i18n, data_type, is_translatable,
-            is_filterable, is_searchable, is_variant_axis, is_required, sort_order
+            is_filterable, is_searchable, is_variant_axis, is_required,
+            display_mode, update_preview_image, use_product_image_for_swatch,
+            show_in_product_list, sort_order
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
         RETURNING
             id, code, label_i18n, data_type, is_translatable,
             is_filterable, is_searchable, is_variant_axis, is_required,
-            sort_order, created_at
+            display_mode, update_preview_image, use_product_image_for_swatch,
+            show_in_product_list, sort_order, created_at
         "#,
         code,
         input.label_i18n,
@@ -473,6 +683,10 @@ pub async fn create_attribute_definition(
         input.is_searchable,
         input.is_variant_axis,
         input.is_required,
+        display_mode,
+        input.update_preview_image,
+        input.use_product_image_for_swatch,
+        input.show_in_product_list,
         input.sort_order,
     )
     .fetch_one(&mut *tx)
@@ -501,6 +715,10 @@ pub async fn create_attribute_definition(
         is_searchable: row.is_searchable,
         is_variant_axis: row.is_variant_axis,
         is_required: row.is_required,
+        display_mode: row.display_mode,
+        update_preview_image: row.update_preview_image,
+        use_product_image_for_swatch: row.use_product_image_for_swatch,
+        show_in_product_list: row.show_in_product_list,
         sort_order: row.sort_order,
         created_at: row.created_at,
         options: Vec::new(),
@@ -518,7 +736,9 @@ pub async fn update_attribute_definition(
         r#"
         SELECT
             id, code, label_i18n, data_type, is_translatable,
-            is_filterable, is_searchable, is_variant_axis, is_required, sort_order
+            is_filterable, is_searchable, is_variant_axis, is_required,
+            display_mode, update_preview_image, use_product_image_for_swatch,
+            show_in_product_list, sort_order
         FROM attribute_definitions
         WHERE id = $1
         FOR UPDATE
@@ -544,6 +764,21 @@ pub async fn update_attribute_definition(
     let is_searchable = input.is_searchable.unwrap_or(existing.is_searchable);
     let is_variant_axis = input.is_variant_axis.unwrap_or(existing.is_variant_axis);
     let is_required = input.is_required.unwrap_or(existing.is_required);
+    let display_mode = input
+        .display_mode
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or(&existing.display_mode)
+        .to_owned();
+    let update_preview_image = input
+        .update_preview_image
+        .unwrap_or(existing.update_preview_image);
+    let use_product_image_for_swatch = input
+        .use_product_image_for_swatch
+        .unwrap_or(existing.use_product_image_for_swatch);
+    let show_in_product_list = input
+        .show_in_product_list
+        .unwrap_or(existing.show_in_product_list);
     let sort_order = input.sort_order.unwrap_or(existing.sort_order);
 
     if is_variant_axis && existing.data_type != "select" {
@@ -558,6 +793,14 @@ pub async fn update_attribute_definition(
             vec!["variant axis attributes cannot be translatable".to_owned()],
         );
     }
+    validate_attribute_swatch_settings(
+        &existing.data_type,
+        &display_mode,
+        update_preview_image,
+        use_product_image_for_swatch,
+        show_in_product_list,
+        &mut fields,
+    );
 
     if !fields.is_empty() {
         return Err(GelyanError::Validation {
@@ -565,6 +808,22 @@ pub async fn update_attribute_definition(
             message: "invalid attribute definition update".to_owned(),
             fields,
         });
+    }
+
+    if existing.is_variant_axis && !is_variant_axis {
+        let axis_usage: i64 = sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "count!" FROM product_variant_axes WHERE attribute_id = $1"#,
+            id,
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if axis_usage > 0 {
+            return Err(attribute_used_as_variant_axis_err(&format!(
+                "attribute '{}' is currently used as a variant axis on {axis_usage} configurable product(s)",
+                existing.code
+            )));
+        }
     }
 
     let search_flags_changed =
@@ -578,7 +837,11 @@ pub async fn update_attribute_definition(
             is_searchable = $4,
             is_variant_axis = $5,
             is_required = $6,
-            sort_order = $7
+            display_mode = $7,
+            update_preview_image = $8,
+            use_product_image_for_swatch = $9,
+            show_in_product_list = $10,
+            sort_order = $11
         WHERE id = $1
         "#,
         id,
@@ -587,6 +850,10 @@ pub async fn update_attribute_definition(
         is_searchable,
         is_variant_axis,
         is_required,
+        display_mode,
+        update_preview_image,
+        use_product_image_for_swatch,
+        show_in_product_list,
         sort_order,
     )
     .execute(&mut *tx)
@@ -596,6 +863,8 @@ pub async fn update_attribute_definition(
     if search_flags_changed {
         enqueue_search_sync_settings_tx(&mut tx).await?;
     }
+
+    enqueue_attribute_product_refreshes_tx(&mut tx, id).await?;
 
     tx.commit().await.map_err(db_err)?;
     get_attribute_definition(pool, id).await
@@ -618,6 +887,18 @@ pub async fn delete_attribute_definition(pool: &PgPool, id: Uuid) -> Result<(), 
     .ok_or_else(|| GelyanError::NotFound {
         resource: format!("attribute definition {id}"),
     })?;
+    let axis_usage: i64 = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!" FROM product_variant_axes WHERE attribute_id = $1"#,
+        id,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    if axis_usage > 0 {
+        return Err(attribute_used_as_variant_axis_err(&format!(
+            "attribute '{code}' is currently used as a variant axis on {axis_usage} configurable product(s)"
+        )));
+    }
     let usage: i64 = sqlx::query_scalar!(
         r#"
         SELECT (
@@ -634,6 +915,23 @@ pub async fn delete_attribute_definition(pool: &PgPool, id: Uuid) -> Result<(), 
         return Err(attribute_in_use_err(&format!(
             "attribute '{code}' still has values on {usage} product(s); clear them before deleting it"
         )));
+    }
+    let images = sqlx::query!(
+        "SELECT id, swatch_value, swatch_image_variants FROM attribute_options WHERE attribute_id = $1 AND swatch_type = 'image' ORDER BY id FOR UPDATE",
+        id,
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    for image in images {
+        if let Some(cleanup) = swatch_cleanup(
+            id,
+            image.id,
+            image.swatch_value.as_deref(),
+            &image.swatch_image_variants,
+        ) {
+            cleanup.enqueue(&mut *tx, 0).await?;
+        }
     }
     let deleted = sqlx::query!(
         r#"
@@ -712,21 +1010,28 @@ pub async fn create_attribute_option(
             )],
         );
     }
-    let swatch_value = input
-        .swatch_value
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    if swatch_type == "color"
-        && let Some(ref val) = swatch_value
-        && !is_valid_hex_color(val)
-    {
+    if swatch_type == "image" && input.swatch_value.is_some() {
         fields.insert(
             "swatch_value".to_owned(),
-            vec!["color swatch_value must be a hex color like #112233".to_owned()],
+            vec!["use the swatch image upload endpoint to assign a file".to_owned()],
         );
     }
+    let swatch_value = if ALLOWED_SWATCH_TYPES.contains(&swatch_type) {
+        match normalize_swatch_option_value(swatch_type, input.swatch_value.as_deref()) {
+            Ok(v) => v,
+            Err(GelyanError::Validation {
+                fields: err_fields, ..
+            }) => {
+                for (k, v) in err_fields {
+                    fields.entry(k).or_default().extend(v);
+                }
+                None
+            }
+            Err(err) => return Err(err),
+        }
+    } else {
+        None
+    };
 
     if !fields.is_empty() {
         return Err(GelyanError::Validation {
@@ -742,7 +1047,8 @@ pub async fn create_attribute_option(
             attribute_id, code, label_i18n, swatch_type, swatch_value, sort_order
         )
         VALUES ($1, $2, $3, $4, $5, $6)
-        RETURNING id, attribute_id, code, label_i18n, swatch_type, swatch_value, sort_order
+        RETURNING id, attribute_id, code, label_i18n, swatch_type, swatch_value,
+                  swatch_image_variants, sort_order
         "#,
         attribute_id,
         code,
@@ -761,34 +1067,50 @@ pub async fn create_attribute_option(
         )
     })?;
 
-    Ok(AttributeOptionView {
-        id: row.id,
-        attribute_id: row.attribute_id,
-        code: row.code,
-        label_i18n: row.label_i18n,
-        swatch_type: row.swatch_type,
-        swatch_value: row.swatch_value,
-        sort_order: row.sort_order,
-    })
+    Ok(build_option_view(
+        row.id,
+        row.attribute_id,
+        row.code,
+        row.label_i18n,
+        row.swatch_type,
+        row.swatch_value,
+        &row.swatch_image_variants,
+        row.sort_order,
+    ))
 }
 
-/// Update an existing attribute option.
+/// Update an existing attribute option (without media storage cleanup).
 pub async fn update_attribute_option(
     pool: &PgPool,
     attribute_id: Uuid,
     option_id: Uuid,
     input: &UpdateAttributeOptionInput,
 ) -> Result<AttributeOptionView, GelyanError> {
+    update_attribute_option_with_storage(pool, None, attribute_id, option_id, input).await
+}
+
+/// Update an existing attribute option, cleaning up old swatch image blobs when `swatch_type`
+/// changes away from `'image'`.
+pub async fn update_attribute_option_with_storage(
+    pool: &PgPool,
+    storage: Option<&dyn MediaStorage>,
+    attribute_id: Uuid,
+    option_id: Uuid,
+    input: &UpdateAttributeOptionInput,
+) -> Result<AttributeOptionView, GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
     let existing = sqlx::query!(
         r#"
-        SELECT id, attribute_id, code, label_i18n, swatch_type, swatch_value, sort_order
+        SELECT id, attribute_id, code, label_i18n, swatch_type, swatch_value,
+               swatch_image_variants, sort_order
         FROM attribute_options
         WHERE id = $1 AND attribute_id = $2
+        FOR UPDATE
         "#,
         option_id,
         attribute_id,
     )
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?
     .ok_or_else(|| GelyanError::NotFound {
@@ -818,23 +1140,33 @@ pub async fn update_attribute_option(
             )],
         );
     }
-    let swatch_value = match &input.swatch_value {
-        Some(opt) => opt
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned),
-        None => existing.swatch_value,
-    };
-    if swatch_type == "color"
-        && let Some(ref val) = swatch_value
-        && !is_valid_hex_color(val)
-    {
+    if swatch_type == "image" && input.swatch_value.as_ref().is_some_and(Option::is_some) {
         fields.insert(
             "swatch_value".to_owned(),
-            vec!["color swatch_value must be a hex color like #112233".to_owned()],
+            vec!["use the swatch image upload endpoint to assign a file".to_owned()],
         );
     }
+    let raw_swatch_value = match &input.swatch_value {
+        Some(opt) => opt.as_deref(),
+        None if swatch_type == existing.swatch_type => existing.swatch_value.as_deref(),
+        None => None,
+    };
+    let swatch_value = if ALLOWED_SWATCH_TYPES.contains(&swatch_type.as_str()) {
+        match normalize_swatch_option_value(&swatch_type, raw_swatch_value) {
+            Ok(v) => v,
+            Err(GelyanError::Validation {
+                fields: err_fields, ..
+            }) => {
+                for (k, v) in err_fields {
+                    fields.entry(k).or_default().extend(v);
+                }
+                None
+            }
+            Err(err) => return Err(err),
+        }
+    } else {
+        None
+    };
     let sort_order = input.sort_order.unwrap_or(existing.sort_order);
 
     if !fields.is_empty() {
@@ -845,51 +1177,310 @@ pub async fn update_attribute_option(
         });
     }
 
+    let clearing_image =
+        existing.swatch_type == "image" && (swatch_type != "image" || swatch_value.is_none());
+    let cleanup = if clearing_image {
+        swatch_cleanup(
+            attribute_id,
+            option_id,
+            existing.swatch_value.as_deref(),
+            &existing.swatch_image_variants,
+        )
+    } else {
+        None
+    };
+    let next_variants = if clearing_image {
+        json!([])
+    } else {
+        existing.swatch_image_variants
+    };
+    if let Some(cleanup) = &cleanup {
+        cleanup.enqueue(&mut *tx, 0).await?;
+    }
+
     let row = sqlx::query!(
         r#"
         UPDATE attribute_options
         SET label_i18n = $3,
             swatch_type = $4,
             swatch_value = $5,
-            sort_order = $6
+            swatch_image_variants = $6,
+            sort_order = $7
         WHERE id = $1 AND attribute_id = $2
-        RETURNING id, attribute_id, code, label_i18n, swatch_type, swatch_value, sort_order
+        RETURNING id, attribute_id, code, label_i18n, swatch_type, swatch_value,
+                  swatch_image_variants, sort_order
         "#,
         option_id,
         attribute_id,
         label_i18n,
         swatch_type,
         swatch_value,
+        next_variants,
         sort_order,
     )
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(db_err)?;
 
-    Ok(AttributeOptionView {
-        id: row.id,
-        attribute_id: row.attribute_id,
-        code: row.code,
-        label_i18n: row.label_i18n,
-        swatch_type: row.swatch_type,
-        swatch_value: row.swatch_value,
-        sort_order: row.sort_order,
-    })
+    enqueue_attribute_product_refreshes_tx(&mut tx, attribute_id).await?;
+    tx.commit().await.map_err(db_err)?;
+
+    if let (Some(cleanup), Some(store)) = (cleanup, storage)
+        && let Err(error) = cleanup.run(pool, store).await
+    {
+        tracing::warn!(%error, "swatch cleanup will retry in the worker");
+    }
+
+    Ok(build_option_view(
+        row.id,
+        row.attribute_id,
+        row.code,
+        row.label_i18n,
+        row.swatch_type,
+        row.swatch_value,
+        &row.swatch_image_variants,
+        row.sort_order,
+    ))
 }
 
-/// Delete an attribute option.
+/// Upload a visual swatch image for an attribute option: crops 1:1 square, encodes deterministic
+/// 64×64 & 128×128 WebP + AVIF variants, persists them in `storage`, and updates the option row.
+pub async fn upload_attribute_option_swatch_image(
+    pool: &PgPool,
+    storage: &dyn MediaStorage,
+    attribute_id: Uuid,
+    option_id: Uuid,
+    raw_bytes: Vec<u8>,
+) -> Result<AttributeOptionView, GelyanError> {
+    let encoded = process_swatch_image_set_off_runtime(raw_bytes).await?;
+    let version = Uuid::now_v7();
+    let primary_key = format!("swatches/{attribute_id}/{option_id}/{version}.webp");
+    let staged =
+        MediaCleanup {
+            primary: primary_key.clone(),
+            keys: std::iter::once(primary_key.clone())
+                .chain(encoded.variants.iter().map(|variant| {
+                    variant_storage_key(&primary_key, variant.width, variant.format)
+                }))
+                .collect(),
+        };
+    // Persist recovery before writing blobs, including cancellation or an ambiguous SQL commit.
+    staged.enqueue(pool, 60).await?;
+    let mut written_keys: Vec<String> = Vec::with_capacity(1 + encoded.variants.len());
+    let mut stored_variants: Vec<StoredMediaVariant> = Vec::with_capacity(4);
+
+    let put_res: Result<(), GelyanError> = async {
+        storage
+            .put(&primary_key, encoded.main.bytes, encoded.main.mime_type)
+            .await?;
+        written_keys.push(primary_key.clone());
+        stored_variants.push(StoredMediaVariant {
+            format: "webp".to_owned(),
+            width: 128,
+            height: 128,
+            storage_key: primary_key.clone(),
+        });
+        for variant in encoded.variants {
+            let key = variant_storage_key(&primary_key, variant.width, variant.format);
+            let w = i32::try_from(variant.width).map_err(|_| GelyanError::Internal {
+                message: "swatch image dimension overflow".to_owned(),
+            })?;
+            let h = i32::try_from(variant.height).map_err(|_| GelyanError::Internal {
+                message: "swatch image dimension overflow".to_owned(),
+            })?;
+            storage.put(&key, variant.bytes, variant.mime_type).await?;
+            written_keys.push(key.clone());
+            stored_variants.push(StoredMediaVariant {
+                format: variant.format.to_owned(),
+                width: w,
+                height: h,
+                storage_key: key,
+            });
+        }
+        Ok(())
+    }
+    .await;
+
+    if let Err(err) = put_res {
+        delete_blobs(storage, &written_keys).await;
+        return Err(err);
+    }
+
+    let variants_json =
+        serde_json::to_value(&stored_variants).map_err(|err| GelyanError::Internal {
+            message: format!("failed to serialize swatch image variants: {err}"),
+        })?;
+
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let previous = sqlx::query!(
+        "SELECT swatch_type, swatch_value, swatch_image_variants FROM attribute_options WHERE id = $1 AND attribute_id = $2 FOR UPDATE",
+        option_id,
+        attribute_id,
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| GelyanError::NotFound { resource: format!("attribute option {option_id}") })?;
+    let cleanup = if previous.swatch_type == "image" {
+        swatch_cleanup(
+            attribute_id,
+            option_id,
+            previous.swatch_value.as_deref(),
+            &previous.swatch_image_variants,
+        )
+    } else {
+        None
+    };
+    if let Some(cleanup) = &cleanup {
+        cleanup.enqueue(&mut *tx, 0).await?;
+    }
+    let row = sqlx::query!(
+        r#"
+        UPDATE attribute_options
+        SET swatch_type = 'image',
+            swatch_value = $3,
+            swatch_image_variants = $4
+        WHERE id = $1 AND attribute_id = $2
+        RETURNING id, attribute_id, code, label_i18n, swatch_type, swatch_value,
+                  swatch_image_variants, sort_order
+        "#,
+        option_id,
+        attribute_id,
+        primary_key,
+        variants_json,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    enqueue_attribute_product_refreshes_tx(&mut tx, attribute_id).await?;
+    tx.commit().await.map_err(db_err)?;
+    if let Some(cleanup) = cleanup
+        && let Err(error) = cleanup.run(pool, storage).await
+    {
+        tracing::warn!(%error, "swatch cleanup will retry in the worker");
+    }
+
+    Ok(build_option_view(
+        row.id,
+        row.attribute_id,
+        row.code,
+        row.label_i18n,
+        row.swatch_type,
+        row.swatch_value,
+        &row.swatch_image_variants,
+        row.sort_order,
+    ))
+}
+
+/// Remove the uploaded swatch image from an attribute option, resetting `swatch_type = 'text'`,
+/// clearing `swatch_value` & `swatch_image_variants`, and deleting stored blobs after commit.
+pub async fn delete_attribute_option_swatch_image(
+    pool: &PgPool,
+    storage: &dyn MediaStorage,
+    attribute_id: Uuid,
+    option_id: Uuid,
+) -> Result<AttributeOptionView, GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let existing = sqlx::query!(
+        r#"
+        SELECT id, attribute_id, code, label_i18n, swatch_type, swatch_value, swatch_image_variants, sort_order
+        FROM attribute_options
+        WHERE id = $1 AND attribute_id = $2
+        FOR UPDATE
+        "#,
+        option_id,
+        attribute_id,
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| GelyanError::NotFound {
+        resource: format!("attribute option {option_id}"),
+    })?;
+
+    if existing.swatch_type != "image" {
+        return Ok(build_option_view(
+            existing.id,
+            existing.attribute_id,
+            existing.code,
+            existing.label_i18n,
+            existing.swatch_type,
+            existing.swatch_value,
+            &existing.swatch_image_variants,
+            existing.sort_order,
+        ));
+    }
+    let cleanup = swatch_cleanup(
+        attribute_id,
+        option_id,
+        existing.swatch_value.as_deref(),
+        &existing.swatch_image_variants,
+    );
+    if let Some(cleanup) = &cleanup {
+        cleanup.enqueue(&mut *tx, 0).await?;
+    }
+    let row = sqlx::query!(
+        r#"
+        UPDATE attribute_options
+        SET swatch_type = 'text',
+            swatch_value = NULL,
+            swatch_image_variants = '[]'::jsonb
+        WHERE id = $1 AND attribute_id = $2
+        RETURNING id, attribute_id, code, label_i18n, swatch_type, swatch_value,
+                  swatch_image_variants, sort_order
+        "#,
+        option_id,
+        attribute_id,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    enqueue_attribute_product_refreshes_tx(&mut tx, attribute_id).await?;
+    tx.commit().await.map_err(db_err)?;
+
+    if let Some(cleanup) = cleanup
+        && let Err(error) = cleanup.run(pool, storage).await
+    {
+        tracing::warn!(%error, "swatch cleanup will retry in the worker");
+    }
+
+    Ok(build_option_view(
+        row.id,
+        row.attribute_id,
+        row.code,
+        row.label_i18n,
+        row.swatch_type,
+        row.swatch_value,
+        &row.swatch_image_variants,
+        row.sort_order,
+    ))
+}
+
+/// Delete an attribute option (without media storage cleanup).
+pub async fn delete_attribute_option(
+    pool: &PgPool,
+    attribute_id: Uuid,
+    option_id: Uuid,
+) -> Result<(), GelyanError> {
+    delete_attribute_option_with_storage(pool, None, attribute_id, option_id).await
+}
+
+/// Delete an attribute option and clean up its swatch image blobs after commit.
 ///
 /// Rejected with `409 attribute_in_use` while any product still selects this option code
 /// (`select` value or `multiselect` element, global or translatable).
-pub async fn delete_attribute_option(
+pub async fn delete_attribute_option_with_storage(
     pool: &PgPool,
+    storage: Option<&dyn MediaStorage>,
     attribute_id: Uuid,
     option_id: Uuid,
 ) -> Result<(), GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
     let row = sqlx::query!(
         r#"
-        SELECT ad.code AS attr_code, ao.code AS opt_code
+        SELECT ad.code AS attr_code, ao.code AS opt_code,
+               ao.swatch_type, ao.swatch_value, ao.swatch_image_variants
         FROM attribute_options ao
         JOIN attribute_definitions ad ON ad.id = ao.attribute_id
         WHERE ao.id = $1 AND ao.attribute_id = $2
@@ -904,6 +1495,27 @@ pub async fn delete_attribute_option(
     .ok_or_else(|| GelyanError::NotFound {
         resource: format!("attribute option {option_id}"),
     })?;
+
+    let used_by_variants = sqlx::query_scalar!(
+        r#"
+        SELECT EXISTS (
+            SELECT 1 FROM products p
+            JOIN product_variant_axes pva ON pva.product_id = p.parent_id AND pva.attribute_id = $1
+            WHERE p.status = 'active' AND p.attributes ->> $2::text = $3
+        ) AS "used!"
+        "#,
+        attribute_id,
+        row.attr_code,
+        row.opt_code,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    if used_by_variants {
+        return Err(attribute_used_as_variant_axis_err(
+            "the option is selected on an active variant",
+        ));
+    }
 
     let usage: i64 = sqlx::query_scalar!(
         r#"
@@ -929,6 +1541,20 @@ pub async fn delete_attribute_option(
         )));
     }
 
+    let cleanup = if row.swatch_type == "image" {
+        swatch_cleanup(
+            attribute_id,
+            option_id,
+            row.swatch_value.as_deref(),
+            &row.swatch_image_variants,
+        )
+    } else {
+        None
+    };
+    if let Some(cleanup) = &cleanup {
+        cleanup.enqueue(&mut *tx, 0).await?;
+    }
+
     sqlx::query!(
         "DELETE FROM attribute_options WHERE id = $1 AND attribute_id = $2",
         option_id,
@@ -937,7 +1563,14 @@ pub async fn delete_attribute_option(
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
+    enqueue_attribute_product_refreshes_tx(&mut tx, attribute_id).await?;
     tx.commit().await.map_err(db_err)?;
+
+    if let (Some(cleanup), Some(store)) = (cleanup, storage)
+        && let Err(error) = cleanup.run(pool, store).await
+    {
+        tracing::warn!(%error, "swatch cleanup will retry in the worker");
+    }
     Ok(())
 }
 
@@ -1057,6 +1690,10 @@ pub(crate) async fn load_attribute_definitions_for_set_tx(
             ad.is_searchable,
             ad.is_variant_axis,
             ad.is_required,
+            ad.display_mode,
+            ad.update_preview_image,
+            ad.use_product_image_for_swatch,
+            ad.show_in_product_list,
             ad.sort_order,
             ad.created_at
         FROM attribute_set_items asi
@@ -1076,7 +1713,8 @@ pub(crate) async fn load_attribute_definitions_for_set_tx(
     } else {
         sqlx::query!(
             r#"
-            SELECT id, attribute_id, code, label_i18n, swatch_type, swatch_value, sort_order
+            SELECT id, attribute_id, code, label_i18n, swatch_type, swatch_value,
+                   swatch_image_variants, sort_order
             FROM attribute_options
             WHERE attribute_id = ANY($1)
             ORDER BY sort_order ASC, code ASC
@@ -1093,15 +1731,16 @@ pub(crate) async fn load_attribute_definitions_for_set_tx(
         options_by_attr
             .entry(opt.attribute_id)
             .or_default()
-            .push(AttributeOptionView {
-                id: opt.id,
-                attribute_id: opt.attribute_id,
-                code: opt.code,
-                label_i18n: opt.label_i18n,
-                swatch_type: opt.swatch_type,
-                swatch_value: opt.swatch_value,
-                sort_order: opt.sort_order,
-            });
+            .push(build_option_view(
+                opt.id,
+                opt.attribute_id,
+                opt.code,
+                opt.label_i18n,
+                opt.swatch_type,
+                opt.swatch_value,
+                &opt.swatch_image_variants,
+                opt.sort_order,
+            ));
     }
 
     Ok(rows
@@ -1118,6 +1757,10 @@ pub(crate) async fn load_attribute_definitions_for_set_tx(
                 is_searchable: r.is_searchable,
                 is_variant_axis: r.is_variant_axis,
                 is_required: r.is_required,
+                display_mode: r.display_mode,
+                update_preview_image: r.update_preview_image,
+                use_product_image_for_swatch: r.use_product_image_for_swatch,
+                show_in_product_list: r.show_in_product_list,
                 sort_order: r.sort_order,
                 created_at: r.created_at,
             };
@@ -1251,6 +1894,8 @@ pub async fn update_attribute_set(
                OR EXISTS(SELECT 1 FROM product_translations pt
                          JOIN products p ON p.id = pt.product_id
                          WHERE p.attribute_set_id = $1 AND pt.attributes_i18n ? ad.code)
+               OR EXISTS(SELECT 1 FROM product_variant_axes pva
+                         WHERE pva.attribute_set_id = $1 AND pva.attribute_id = ad.id)
               )
             ORDER BY ad.code
             "#,
@@ -1317,9 +1962,11 @@ async fn replace_attribute_set_items_tx(
     set_id: Uuid,
     items: &[AttributeSetItemInput],
 ) -> Result<(), GelyanError> {
+    let keep: Vec<Uuid> = items.iter().map(|item| item.attribute_id).collect();
     sqlx::query!(
-        "DELETE FROM attribute_set_items WHERE attribute_set_id = $1",
+        "DELETE FROM attribute_set_items WHERE attribute_set_id = $1 AND NOT (attribute_id = ANY($2))",
         set_id,
+        &keep,
     )
     .execute(&mut **tx)
     .await
@@ -1330,6 +1977,8 @@ async fn replace_attribute_set_items_tx(
             r#"
             INSERT INTO attribute_set_items (attribute_set_id, attribute_id, group_name, sort_order)
             VALUES ($1, $2, $3, $4)
+            ON CONFLICT (attribute_set_id, attribute_id) DO UPDATE
+            SET group_name = EXCLUDED.group_name, sort_order = EXCLUDED.sort_order
             "#,
             set_id,
             item.attribute_id,
@@ -1637,6 +2286,10 @@ mod tests {
                 is_searchable: true,
                 is_variant_axis: true,
                 is_required: true,
+                display_mode: "visual_swatch".to_owned(),
+                update_preview_image: false,
+                use_product_image_for_swatch: false,
+                show_in_product_list: false,
                 sort_order: 1,
                 created_at: now,
                 options: vec![
@@ -1647,6 +2300,8 @@ mod tests {
                         label_i18n: json!({"fr": "Noir"}),
                         swatch_type: "color".to_owned(),
                         swatch_value: Some("#111111".to_owned()),
+                        swatch_image_url: None,
+                        swatch_image_variants: Vec::new(),
                         sort_order: 1,
                     },
                     AttributeOptionView {
@@ -1656,6 +2311,8 @@ mod tests {
                         label_i18n: json!({"fr": "Écru"}),
                         swatch_type: "color".to_owned(),
                         swatch_value: Some("#F5F0E6".to_owned()),
+                        swatch_image_url: None,
+                        swatch_image_variants: Vec::new(),
                         sort_order: 2,
                     },
                 ],
@@ -1670,6 +2327,10 @@ mod tests {
                 is_searchable: false,
                 is_variant_axis: false,
                 is_required: false,
+                display_mode: "dropdown".to_owned(),
+                update_preview_image: false,
+                use_product_image_for_swatch: false,
+                show_in_product_list: false,
                 sort_order: 2,
                 created_at: now,
                 options: vec![],
@@ -1684,6 +2345,10 @@ mod tests {
                 is_searchable: false,
                 is_variant_axis: false,
                 is_required: false,
+                display_mode: "dropdown".to_owned(),
+                update_preview_image: false,
+                use_product_image_for_swatch: false,
+                show_in_product_list: false,
                 sort_order: 3,
                 created_at: now,
                 options: vec![AttributeOptionView {
@@ -1693,6 +2358,8 @@ mod tests {
                     label_i18n: json!({"fr": "GOTS"}),
                     swatch_type: "text".to_owned(),
                     swatch_value: None,
+                    swatch_image_url: None,
+                    swatch_image_variants: Vec::new(),
                     sort_order: 1,
                 }],
             }),
@@ -1706,6 +2373,10 @@ mod tests {
                 is_searchable: false,
                 is_variant_axis: false,
                 is_required: false,
+                display_mode: "dropdown".to_owned(),
+                update_preview_image: false,
+                use_product_image_for_swatch: false,
+                show_in_product_list: false,
                 sort_order: 4,
                 created_at: now,
                 options: vec![],
@@ -1720,6 +2391,10 @@ mod tests {
                 is_searchable: false,
                 is_variant_axis: false,
                 is_required: false,
+                display_mode: "dropdown".to_owned(),
+                update_preview_image: false,
+                use_product_image_for_swatch: false,
+                show_in_product_list: false,
                 sort_order: 5,
                 created_at: now,
                 options: vec![],
@@ -1734,6 +2409,10 @@ mod tests {
                 is_searchable: false,
                 is_variant_axis: false,
                 is_required: false,
+                display_mode: "dropdown".to_owned(),
+                update_preview_image: false,
+                use_product_image_for_swatch: false,
+                show_in_product_list: false,
                 sort_order: 6,
                 created_at: now,
                 options: vec![],
@@ -1748,6 +2427,10 @@ mod tests {
                 is_searchable: true,
                 is_variant_axis: false,
                 is_required: true,
+                display_mode: "dropdown".to_owned(),
+                update_preview_image: false,
+                use_product_image_for_swatch: false,
+                show_in_product_list: false,
                 sort_order: 7,
                 created_at: now,
                 options: vec![],

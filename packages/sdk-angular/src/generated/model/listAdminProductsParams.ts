@@ -7,10 +7,15 @@
  */
 import type { AdminProductStockStateDto } from './adminProductStockStateDto';
 import type { AdminProductViewDto } from './adminProductViewDto';
+import type { ProductTypeDto } from './productTypeDto';
 
 export type ListAdminProductsParams = {
   q?: string;
   status?: string;
+  /** Filter by product type (`simple`, `virtual`, `configurable`). */
+  product_type?: ProductTypeDto;
+  /** Include attached variants (`parent_id IS NOT NULL`) in results (default `true`). */
+  include_variants?: boolean;
   category_id?: string;
   /** Stock availability filter (`in`, `low`, `out`). */
   stock_state?: AdminProductStockStateDto;

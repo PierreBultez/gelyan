@@ -5,6 +5,7 @@
  * Gelyan open-source e-commerce engine REST API (Storefront, Search, Admin Auth, Multi-Scope Config, Hybrid Catalog, Categories, Omnibus Pricing, Media, and Orders).
  * OpenAPI spec version: 0.1.0
  */
+import type { AdminInheritedGpsrDto } from './adminInheritedGpsrDto';
 import type { AdminPriceHistoryDto } from './adminPriceHistoryDto';
 import type { AdminProductCategoryLinkDto } from './adminProductCategoryLinkDto';
 import type { AdminProductChannelDto } from './adminProductChannelDto';
@@ -16,9 +17,14 @@ import type { AdminProductInventoryDto } from './adminProductInventoryDto';
 import type { AdminProductPriceDto } from './adminProductPriceDto';
 import type { AdminProductPromotionDto } from './adminProductPromotionDto';
 import type { AdminProductTranslationDto } from './adminProductTranslationDto';
+import type { AdminProductVariantSummaryDto } from './adminProductVariantSummaryDto';
+import type { AdminVariantAxisDto } from './adminVariantAxisDto';
 import type { OmnibusReferenceDto } from './omnibusReferenceDto';
 import type { ProductCompletenessIssueDto } from './productCompletenessIssueDto';
 import type { ProductMediaDto } from './productMediaDto';
+import type { ProductStatusDto } from './productStatusDto';
+import type { ProductTypeDto } from './productTypeDto';
+import type { ProductVisibilityDto } from './productVisibilityDto';
 import type { UnitPriceDisplayDto } from './unitPriceDisplayDto';
 
 export interface AdminProductDetailDto {
@@ -36,6 +42,7 @@ export interface AdminProductDetailDto {
   /** @nullable */
   gpsr_safety_warnings_i18n?: AdminProductDetailDtoGpsrSafetyWarningsI18n;
   id: string;
+  inherited_gpsr?: AdminInheritedGpsrDto | null;
   inventory: AdminProductInventoryDto;
   is_withdrawal_excluded: boolean;
   /**
@@ -46,12 +53,18 @@ export interface AdminProductDetailDto {
   lowest_price_30d_display?: string | null;
   media: ProductMediaDto[];
   omnibus?: OmnibusReferenceDto | null;
+  /** @nullable */
+  parent_id?: string | null;
+  /** @nullable */
+  parent_name?: string | null;
+  /** @nullable */
+  parent_sku?: string | null;
   price_history: AdminPriceHistoryDto[];
   prices: AdminProductPriceDto[];
-  product_type: string;
+  product_type: ProductTypeDto;
   promotions: AdminProductPromotionDto[];
   sku: string;
-  status: string;
+  status: ProductStatusDto;
   tax_class_id: string;
   translations: AdminProductTranslationDto[];
   /** @nullable */
@@ -60,7 +73,9 @@ export interface AdminProductDetailDto {
   /** @nullable */
   unit_quantity?: string | null;
   updated_at: string;
-  visibility: string;
+  variant_axes?: AdminVariantAxisDto[];
+  variants?: AdminProductVariantSummaryDto[];
+  visibility: ProductVisibilityDto;
   /** @nullable */
   weight_grams?: number | null;
   /** @nullable */

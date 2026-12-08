@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                INSERT INTO product_channels (product_id, channel_id, is_enabled)\n                VALUES ($1, $2, $3)\n                ON CONFLICT (product_id, channel_id) DO NOTHING\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ca22e2aba95d1c7ffc8ee830f999a5df8c56dbc567ea5b2b9a735bc43f1646d8"
+}

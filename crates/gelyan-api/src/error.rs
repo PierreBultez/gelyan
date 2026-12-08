@@ -178,6 +178,44 @@ where
     }
 }
 
+pub struct AdminMultipart(pub axum::extract::Multipart);
+
+impl<S: Send + Sync> axum::extract::FromRequest<S> for AdminMultipart {
+    type Rejection = ApiError;
+
+    async fn from_request(
+        request: axum::extract::Request,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        let path = request.uri().path().to_owned();
+        axum::extract::Multipart::from_request(request, state)
+            .await
+            .map(Self)
+            .map_err(|error| {
+                tracing::debug!(%error, "invalid Admin multipart request");
+                admin_input_error(
+                    error.status(),
+                    &path,
+                    "invalid_multipart",
+                    "expected multipart/form-data with a file",
+                )
+            })
+    }
+}
+
+pub(crate) fn admin_multipart_error(
+    error: axum::extract::multipart::MultipartError,
+    instance: &str,
+) -> ApiError {
+    tracing::debug!(%error, "failed to read Admin multipart request");
+    admin_input_error(
+        error.status(),
+        instance,
+        "invalid_multipart",
+        "invalid multipart file payload",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use axum::body::to_bytes;

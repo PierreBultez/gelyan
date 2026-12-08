@@ -22,7 +22,7 @@ describe('AttributesPageComponent', () => {
   const action = new Subject<void>();
   const open = vi.fn(() => ({ onAction: () => action.asObservable() }));
 
-  async function render(role: 'super_admin' | 'operator') {
+  async function render(role: 'super_admin' | 'operator', data = attribute) {
     open.mockClear();
     await TestBed.configureTestingModule({
       imports: [AttributesPageComponent],
@@ -36,7 +36,7 @@ describe('AttributesPageComponent', () => {
     http = TestBed.inject(HttpTestingController);
     const fixture = TestBed.createComponent(AttributesPageComponent);
     fixture.detectChanges();
-    http.expectOne('/api/admin/v1/attributes').flush({ items: [attribute] });
+    http.expectOne('/api/admin/v1/attributes').flush({ items: [data] });
     http.expectOne('/api/admin/v1/attribute-sets').flush({ items: [] });
     await fixture.whenStable();
     fixture.detectChanges();
@@ -112,4 +112,34 @@ describe('AttributesPageComponent', () => {
     expect(drawer.querySelector('[aria-live="polite"]')?.textContent).toContain('« Rouge » déplacée en position 1.');
     expect(Array.from(drawer.querySelectorAll('li input[matinput]')).map((input) => (input as HTMLInputElement).value)).toEqual(['Rouge', 'Noir']);
   });
+
+  it('keeps an image swatch when editing its label', async () => {
+    const source = {
+      ...attribute,
+      options: [
+        { ...attribute.options[0], swatch_type: 'image', swatch_value: 'swatches/color/black/test.webp' },
+        attribute.options[1],
+      ],
+    };
+    const { fixture, root } = await render('super_admin', source);
+    root.querySelector<HTMLButtonElement>('td button')!.click();
+    fixture.detectChanges();
+    const drawer = root.querySelector('mat-sidenav')!;
+    const label = drawer.querySelector<HTMLInputElement>('li input[matinput]')!;
+    label.value = 'Noir profond';
+    label.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    button(drawer, 'Enregistrer').click();
+    http.expectOne('/api/admin/v1/attributes/color').flush(source);
+    await Promise.resolve();
+    const option = http.expectOne('/api/admin/v1/attributes/color/options/black');
+    expect(option.request.body).toEqual({ label_i18n: { fr: 'Noir profond', 'fr-FR': 'Noir profond' }, sort_order: 0 });
+    option.flush(source.options[0]);
+    await Promise.resolve();
+    fixture.detectChanges();
+    http.match((request) => request.method === 'GET').forEach((request) =>
+      request.flush({ items: request.request.url.endsWith('/attributes') ? [source] : [] }));
+    await fixture.whenStable();
+  });
+
 });

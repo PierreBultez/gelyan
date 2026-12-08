@@ -16,7 +16,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::catalog::parse_currency;
+use crate::catalog::{ActiveStoreRow, parse_currency};
 use crate::tax::{
     EuCrossBorderPricingPolicy, SellerTaxProfile, lookup_tax_rule_tx,
     resolve_tax_rate_with_short_circuits, resolve_vat_territory,
@@ -1046,6 +1046,120 @@ pub(crate) async fn compute_admin_omnibus_batch(
     Ok(references)
 }
 
+/// Load every configurable child timeline from the same catalogue snapshot.
+pub(crate) async fn compute_storefront_omnibus_batch(
+    conn: &mut sqlx::PgConnection,
+    store: &ActiveStoreRow,
+    currency: CurrencyCode,
+    eval_ts: OffsetDateTime,
+    tax_rates: &BTreeMap<Uuid, Option<Decimal>>,
+) -> Result<BTreeMap<Uuid, OmnibusReferenceView>, GelyanError> {
+    if tax_rates.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let ids: Vec<_> = tax_rates.keys().copied().collect();
+    let rows = sqlx::query!(
+        r#"
+        WITH timeline AS (
+            SELECT product_id, 'base' AS kind, lower(valid_period) AS starts_at,
+                   upper(valid_period) AS ends_at, price AS amount, tax_included
+            FROM product_prices
+            WHERE product_id = ANY($1) AND channel_id = $2 AND currency_code = $3
+              AND customer_group_id IS NULL AND min_qty = 1 AND lower(valid_period) <= $4
+            UNION ALL
+            SELECT product_id, 'promo', lower(valid_period), upper(valid_period),
+                   promotional_price, tax_included
+            FROM product_promotions
+            WHERE product_id = ANY($1) AND channel_id = $2 AND currency_code = $3
+              AND customer_group_id IS NULL AND lower(valid_period) <= $4
+            UNION ALL
+            SELECT product_id, 'history', recorded_at, NULL, effective_price, tax_included
+            FROM price_history
+            WHERE product_id = ANY($1) AND channel_id = $2 AND currency_code = $3
+              AND recorded_at <= $4
+        )
+        SELECT t.product_id AS "product_id!", t.kind AS "kind!", t.starts_at AS "starts_at!",
+               t.ends_at, t.amount AS "amount!", t.tax_included AS "tax_included!", le.timezone
+        FROM timeline t
+        JOIN channels ch ON ch.id = $2
+        JOIN legal_entities le ON le.id = ch.legal_entity_id
+        "#,
+        &ids,
+        store.channel_id,
+        currency.as_str(),
+        eval_ts,
+    )
+    .fetch_all(conn)
+    .await
+    .map_err(db_err)?;
+
+    #[derive(Default)]
+    struct Timeline {
+        base: Vec<PriceInterval>,
+        promos: Vec<PriceInterval>,
+        history: Vec<PriceHistoryPoint>,
+    }
+
+    let Some(timezone) = rows.first().map(|row| row.timezone.clone()) else {
+        return Ok(BTreeMap::new());
+    };
+    let minor_units = store.currency_minor_units as u32;
+    let mut timelines = BTreeMap::<Uuid, Timeline>::new();
+    for row in rows {
+        let amount = if row.tax_included == store.default_tax_included {
+            row.amount
+        } else {
+            let vat_rate = tax_rates
+                .get(&row.product_id)
+                .copied()
+                .flatten()
+                .ok_or_else(|| GelyanError::Internal {
+                    message: format!(
+                        "missing active tax rule for configurable variant {}",
+                        row.product_id
+                    ),
+                })?;
+            convert_tax_basis(
+                row.amount,
+                store.default_tax_included,
+                vat_rate,
+                minor_units,
+            )
+        };
+        let timeline = timelines.entry(row.product_id).or_default();
+        let interval = PriceInterval {
+            start: row.starts_at,
+            end: row.ends_at,
+            amount,
+        };
+        match row.kind.as_str() {
+            "base" => timeline.base.push(interval),
+            "promo" => timeline.promos.push(interval),
+            _ => timeline.history.push(PriceHistoryPoint {
+                recorded_at: row.starts_at,
+                amount,
+            }),
+        }
+    }
+
+    let mut references = BTreeMap::new();
+    for (product_id, timeline) in timelines {
+        if let Some(view) = evaluate_omnibus_timeline_for_locale(
+            &timeline.base,
+            &timeline.promos,
+            &timeline.history,
+            currency,
+            minor_units,
+            &timezone,
+            eval_ts,
+            &store.locale,
+        )? {
+            references.insert(product_id, view);
+        }
+    }
+    Ok(references)
+}
+
 /// Compute the live Omnibus 30-day reference price directly from PostgreSQL
 /// (`product_prices` + `product_promotions` + `price_history`) for a product on a channel/currency,
 /// formatting customer display prices according to `locale`.
@@ -1357,13 +1471,21 @@ pub(crate) async fn enqueue_search_product_job_tx(
 }
 
 /// Enqueue a search job, optionally delayed until `run_at` (`async_jobs.run_at`).
+///
+/// When `product_id` is an attached variant (`parent_id IS NOT NULL`), also enqueues a
+/// `search.upsert_product` job for its configurable parent at the same `run_at` so aggregated
+/// parent pricing, stock, attributes, and swatches stay in sync (`docs/specs/configurable-products-and-swatches.md` §8.3).
 pub(crate) async fn enqueue_search_product_job_at_tx(
     tx: &mut Transaction<'_, Postgres>,
     job_type: &str,
     product_id: Uuid,
     run_at: Option<OffsetDateTime>,
 ) -> Result<(), GelyanError> {
-    let payload = json!({ "product_id": product_id });
+    let payload = if run_at.is_some() {
+        json!({ "product_id": product_id, "refresh_current_parent": true })
+    } else {
+        json!({ "product_id": product_id })
+    };
     sqlx::query!(
         r#"
         INSERT INTO async_jobs (queue, job_type, payload, max_attempts, run_at)
@@ -1372,6 +1494,58 @@ pub(crate) async fn enqueue_search_product_job_at_tx(
         job_type,
         payload,
         run_at,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+
+    let parent_id: Option<Uuid> =
+        sqlx::query_scalar!("SELECT parent_id FROM products WHERE id = $1", product_id,)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db_err)?
+            .flatten();
+
+    if let Some(pid) = parent_id {
+        let parent_payload = json!({ "product_id": pid });
+        sqlx::query!(
+            r#"
+            INSERT INTO async_jobs (queue, job_type, payload, max_attempts, run_at)
+            VALUES ('default', $1, $2, 5, COALESCE($3, now()))
+            "#,
+            JOB_TYPE_SEARCH_UPSERT_PRODUCT,
+            parent_payload,
+            run_at,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
+    }
+    Ok(())
+}
+
+/// Keep the indexed parent in sync after each variant stock change. Index a concrete
+/// product itself only when it is publicly searchable and its availability changes.
+pub(crate) async fn enqueue_stock_search_update_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    product_id: Uuid,
+    availability_changed: bool,
+) -> Result<(), GelyanError> {
+    sqlx::query!(
+        r#"
+        INSERT INTO async_jobs (queue, job_type, payload, max_attempts, run_at)
+        SELECT 'default', $2, jsonb_build_object('product_id', target.id), 5, now()
+        FROM products p
+        CROSS JOIN LATERAL (
+            SELECT p.parent_id AS id WHERE p.parent_id IS NOT NULL
+            UNION ALL
+            SELECT p.id WHERE $3 AND p.status = 'active' AND p.visibility IN ('catalog_search', 'search')
+        ) target
+        WHERE p.id = $1
+        "#,
+        product_id,
+        JOB_TYPE_SEARCH_UPSERT_PRODUCT,
+        availability_changed,
     )
     .execute(&mut **tx)
     .await
@@ -1546,19 +1720,25 @@ pub async fn create_product_price(
     }
 
     let mut tx = pool.begin().await.map_err(db_err)?;
-    let product_status: Option<String> = sqlx::query_scalar!(
-        "SELECT status FROM products WHERE id = $1 FOR NO KEY UPDATE",
+    let product = sqlx::query!(
+        "SELECT status, product_type FROM products WHERE id = $1 FOR NO KEY UPDATE",
         product_id
     )
     .fetch_optional(&mut *tx)
     .await
-    .map_err(db_err)?;
-
-    let Some(status) = product_status else {
-        return Err(GelyanError::NotFound {
-            resource: format!("product {product_id}"),
+    .map_err(db_err)?
+    .ok_or_else(|| GelyanError::NotFound {
+        resource: format!("product {product_id}"),
+    })?;
+    if product.product_type == "configurable" {
+        return Err(GelyanError::Validation {
+            code: "configurable_managed_by_variants".to_owned(),
+            message: "configurable products cannot have direct prices; manage prices on variants"
+                .to_owned(),
+            fields: BTreeMap::new(),
         });
-    };
+    }
+    let status = product.status;
     // Use the transaction's own `now()` so a clamped start is covered by `valid_period @> now()`
     // in the `price_history` snapshot below (the Rust clock is later than the tx start).
     let tx_now = transaction_now_tx(&mut tx).await?;
@@ -1954,19 +2134,25 @@ pub async fn create_product_promotion(
     }
 
     let mut tx = pool.begin().await.map_err(db_err)?;
-    let product_status: Option<String> = sqlx::query_scalar!(
-        "SELECT status FROM products WHERE id = $1 FOR NO KEY UPDATE",
+    let product = sqlx::query!(
+        "SELECT status, product_type FROM products WHERE id = $1 FOR NO KEY UPDATE",
         product_id
     )
     .fetch_optional(&mut *tx)
     .await
-    .map_err(db_err)?;
-
-    let Some(status) = product_status else {
-        return Err(GelyanError::NotFound {
-            resource: format!("product {product_id}"),
+    .map_err(db_err)?
+    .ok_or_else(|| GelyanError::NotFound {
+        resource: format!("product {product_id}"),
+    })?;
+    if product.product_type == "configurable" {
+        return Err(GelyanError::Validation {
+            code: "configurable_managed_by_variants".to_owned(),
+            message: "configurable products cannot have direct prices; manage prices on variants"
+                .to_owned(),
+            fields: BTreeMap::new(),
         });
-    };
+    }
+    let status = product.status;
     // Use the transaction's own `now()` so a clamped start is covered by `valid_period @> now()`
     // in the `price_history` snapshot below (the Rust clock is later than the tx start).
     let tx_now = transaction_now_tx(&mut tx).await?;

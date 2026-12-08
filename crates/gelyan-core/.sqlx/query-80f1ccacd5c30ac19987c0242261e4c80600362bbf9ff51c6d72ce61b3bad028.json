@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT cart_has_physical_items($1) AS \"requires_shipping!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "requires_shipping!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "80f1ccacd5c30ac19987c0242261e4c80600362bbf9ff51c6d72ce61b3bad028"
+}

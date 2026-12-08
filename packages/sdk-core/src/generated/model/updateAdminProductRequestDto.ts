@@ -8,6 +8,8 @@
 import type { AdminProductChannelInputDto } from './adminProductChannelInputDto';
 import type { AdminProductInventoryInputDto } from './adminProductInventoryInputDto';
 import type { AdminProductTranslationInputDto } from './adminProductTranslationInputDto';
+import type { ProductStatusDto } from './productStatusDto';
+import type { ProductVisibilityDto } from './productVisibilityDto';
 import type { UpdateAdminProductRequestDtoAttributes } from './updateAdminProductRequestDtoAttributes';
 import type { UpdateAdminProductRequestDtoGpsrEuResponsible } from './updateAdminProductRequestDtoGpsrEuResponsible';
 import type { UpdateAdminProductRequestDtoGpsrManufacturer } from './updateAdminProductRequestDtoGpsrManufacturer';
@@ -42,8 +44,7 @@ export interface UpdateAdminProductRequestDto {
      * @nullable
      */
   sku?: string | null;
-  /** @nullable */
-  status?: string | null;
+  status?: ProductStatusDto | null;
   /** @nullable */
   tax_class_id?: string | null;
   /** @nullable */
@@ -52,8 +53,7 @@ export interface UpdateAdminProductRequestDto {
   unit_measure?: string | null;
   /** @nullable */
   unit_quantity?: string | null;
-  /** @nullable */
-  visibility?: string | null;
+  visibility?: ProductVisibilityDto | null;
   /** @nullable */
   weight_grams?: number | null;
   /** @nullable */

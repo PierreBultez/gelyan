@@ -109,6 +109,23 @@ MEILISEARCH_URL=http://127.0.0.1:7700 \
   cargo run -p gelyan-cli -- search reindex
 ```
 
+### Upgrading to the P1.1a catalogue
+
+Before applying migration `20260101000012`, check any catalogue imported into
+the earlier schema. If products already have parent links, export the links and
+their option assignments, detach them on the old schema, then use the variant
+axis and attach APIs to restore the relationships after migration. The old
+schema does not contain a complete axis mapping. For other incompatible
+imports, follow the hint emitted by the migration and keep the accounting
+history on its concrete SKU.
+
+After migrating and restoring variant relationships, run a full
+`gelyan-cli search reindex` with the configured Meilisearch CE URL and key
+using the command above. This applies the new index settings and rebuilds
+parent documents from the current catalogue. Verify a known child SKU using
+`GET /api/store/v1/search?q=<variant-sku>` and check that the hit for its parent
+includes the expected price range and configured swatches.
+
 ## 3. Configure `.env`, Migrate, Create Admin Account & Seed
 
 ```bash

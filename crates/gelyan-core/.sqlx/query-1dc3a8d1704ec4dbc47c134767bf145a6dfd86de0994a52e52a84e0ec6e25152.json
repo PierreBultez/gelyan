@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO async_jobs (queue, job_type, payload, max_attempts)\n        SELECT 'default', $2, jsonb_build_object('product_id', affected.product_id), 5\n        FROM (\n            SELECT pva.product_id\n            FROM product_variant_axes pva WHERE pva.attribute_id = $1\n            UNION\n            SELECT p.id\n            FROM products p, attribute_definitions ad\n            WHERE ad.id = $1 AND p.status = 'active' AND p.attributes ? ad.code\n            UNION\n            SELECT p.parent_id\n            FROM products p, attribute_definitions ad\n            WHERE ad.id = $1 AND p.status = 'active' AND p.parent_id IS NOT NULL AND p.attributes ? ad.code\n            UNION\n            SELECT affected.product_id\n            FROM product_translations pt\n            JOIN products p ON p.id = pt.product_id AND p.status = 'active'\n            CROSS JOIN LATERAL (VALUES (p.id), (p.parent_id)) affected(product_id)\n            JOIN attribute_definitions ad ON ad.id = $1 AND pt.attributes_i18n ? ad.code\n            WHERE affected.product_id IS NOT NULL\n        ) affected\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1dc3a8d1704ec4dbc47c134767bf145a6dfd86de0994a52e52a84e0ec6e25152"
+}

@@ -25,8 +25,8 @@ use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::cart::{
-    generate_opaque_token, hash_opaque_token, lock_active_cart_by_token, recalculate_cart_tx,
-    resolve_selected_shipping_outside_tx, validate_active_country_tx,
+    ShippingResolution, generate_opaque_token, hash_opaque_token, lock_active_cart_by_token,
+    recalculate_cart_tx, resolve_selected_shipping_outside_tx, validate_active_country_tx,
 };
 use crate::catalog::parse_currency;
 use crate::payments::{
@@ -546,14 +546,8 @@ fn validate_place_order_input(
     }
 
     validate_address("billing_address", &input.billing_address, &mut fields);
-    match &input.shipping_address {
-        Some(addr) => validate_address("shipping_address", addr, &mut fields),
-        None => {
-            fields.insert(
-                "shipping_address".to_owned(),
-                vec!["shipping address is required for physical goods".to_owned()],
-            );
-        }
+    if let Some(addr) = &input.shipping_address {
+        validate_address("shipping_address", addr, &mut fields);
     }
 
     if input.payment_provider_code.trim() != payment_provider.code() {
@@ -666,7 +660,18 @@ pub async fn place_order(
     input: &PlaceOrderInput,
     payment_provider: &dyn PaymentProvider,
 ) -> Result<PlaceOrderOutput, GelyanError> {
-    place_order_inner(pool, input, payment_provider, &[], None, &[], None, None).await
+    place_order_inner(
+        pool,
+        input,
+        payment_provider,
+        &[],
+        None,
+        &[],
+        false,
+        None,
+        None,
+    )
+    .await
 }
 
 /// Execute the full FK-safe 3-phase `PlaceOrder` workflow with registered [`CheckoutHook`]s.
@@ -683,6 +688,7 @@ pub async fn place_order_with_hooks(
         &[],
         None,
         checkout_hooks,
+        false,
         None,
         None,
     )
@@ -706,6 +712,7 @@ pub async fn place_order_with_services(
         shipping_carriers,
         explicit_shipping,
         checkout_hooks,
+        true,
         None,
         None,
     )
@@ -727,6 +734,7 @@ pub async fn place_order_with_phase2_clock(
         &[],
         None,
         &[],
+        false,
         None,
         Some(phase2_clock_override),
     )
@@ -747,6 +755,7 @@ async fn place_order_at(
         &[],
         None,
         &[],
+        false,
         Some(eval_now),
         None,
     )
@@ -755,19 +764,28 @@ async fn place_order_at(
 
 /// VAT / shipping destination `(country, region, postcode)` of a checkout (`m7`).
 ///
-/// Every field is read from the SAME address: the shipping address when present, otherwise the
-/// billing address. A shipping address without region yields `region = None` — it never inherits
-/// the billing region (e.g. shipping to `ES` billed in Île-de-France resolves `(ES, None)`).
-pub(crate) fn tax_destination(input: &PlaceOrderInput) -> (&str, Option<&str>, &str) {
-    let dest = input
-        .shipping_address
-        .as_ref()
-        .unwrap_or(&input.billing_address);
+/// The entire destination comes from billing for a virtual cart or shipping for physical goods.
+pub(crate) fn tax_destination(
+    input: &PlaceOrderInput,
+    requires_shipping: bool,
+) -> (&str, Option<&str>, &str) {
+    let dest =
+        effective_shipping_address(input, requires_shipping).unwrap_or(&input.billing_address);
     (
         dest.country_code.as_str(),
         dest.region.as_deref(),
         dest.postcode.as_str(),
     )
+}
+
+fn effective_shipping_address(
+    input: &PlaceOrderInput,
+    requires_shipping: bool,
+) -> Option<&Address> {
+    input
+        .shipping_address
+        .as_ref()
+        .filter(|_| requires_shipping)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -778,19 +796,18 @@ async fn place_order_inner(
     shipping_carriers: &[Arc<dyn ShippingCarrier>],
     explicit_shipping: Option<(&str, &str)>,
     checkout_hooks: &[Arc<dyn CheckoutHook>],
+    require_shipping_method: bool,
     clock_override: Option<OffsetDateTime>,
     phase2_clock_override: Option<OffsetDateTime>,
 ) -> Result<PlaceOrderOutput, GelyanError> {
     validate_place_order_input(input, payment_provider)?;
-
-    let (dest_country, dest_region, dest_postcode) = tax_destination(input);
 
     // Resolve shipping rate AND payment/carrier scope config strictly OUTSIDE any SQL
     // transaction (`AGENTS.md` §3.4, `M7`, `M8`).
     let token_hash = hash_opaque_token(input.cart_token.trim());
     let pre_cart_scope = sqlx::query!(
         r#"
-        SELECT channel_id, store_id
+        SELECT channel_id, store_id, cart_has_physical_items(id) AS "requires_shipping!"
         FROM carts
         WHERE guest_token_hash = $1
           AND status = 'active'
@@ -802,61 +819,60 @@ async fn place_order_inner(
     .await
     .map_err(db_err)?;
 
-    let (
-        resolved_payment_title,
-        resolved_expiration_secs,
-        expiry_policy,
-        has_enabled_shipping_carrier,
-    ) = if let Some(scope_row) = pre_cart_scope {
-        if !payment_provider
-            .is_enabled_for_scope(scope_row.channel_id, scope_row.store_id)
-            .await?
-        {
-            let mut fields = BTreeMap::new();
-            fields.insert(
-                "payment_provider_code".to_owned(),
-                vec!["selected payment provider is disabled for this channel".to_owned()],
-            );
-            return Err(GelyanError::Validation {
-                code: "validation_failed".to_owned(),
-                message: "checkout payload validation failed".to_owned(),
-                fields,
-            });
-        }
-        let title = payment_provider
-            .resolve_title(scope_row.channel_id, scope_row.store_id)
-            .await?;
-        let exp_secs = payment_provider
-            .resolve_order_expiration_seconds(scope_row.channel_id, scope_row.store_id)
-            .await?;
-        let policy = payment_provider
-            .resolve_expiry_policy(scope_row.channel_id, scope_row.store_id)
-            .await?;
-        let any_carrier_enabled = crate::cart::any_shipping_carrier_enabled(
-            shipping_carriers,
-            scope_row.channel_id,
-            scope_row.store_id,
-        )
-        .await?;
-        (title, exp_secs, policy, any_carrier_enabled)
-    } else {
-        (
-            payment_provider.title().to_owned(),
-            payment_provider.order_expiration_seconds(),
-            gelyan_ext::PaymentExpiryPolicy::default(),
-            false,
-        )
-    };
+    let requires_shipping = pre_cart_scope
+        .as_ref()
+        .is_some_and(|scope| scope.requires_shipping);
+    let shipping_address = effective_shipping_address(input, requires_shipping);
+    let (dest_country, dest_region, dest_postcode) = tax_destination(input, requires_shipping);
 
-    let shipping_resolution = resolve_selected_shipping_outside_tx(
-        pool,
-        &input.cart_token,
-        Some(dest_country),
-        Some(dest_postcode),
-        explicit_shipping,
-        shipping_carriers,
-    )
-    .await?;
+    let (resolved_payment_title, resolved_expiration_secs, expiry_policy) =
+        if let Some(scope_row) = pre_cart_scope {
+            if !payment_provider
+                .is_enabled_for_scope(scope_row.channel_id, scope_row.store_id)
+                .await?
+            {
+                let mut fields = BTreeMap::new();
+                fields.insert(
+                    "payment_provider_code".to_owned(),
+                    vec!["selected payment provider is disabled for this channel".to_owned()],
+                );
+                return Err(GelyanError::Validation {
+                    code: "validation_failed".to_owned(),
+                    message: "checkout payload validation failed".to_owned(),
+                    fields,
+                });
+            }
+            let title = payment_provider
+                .resolve_title(scope_row.channel_id, scope_row.store_id)
+                .await?;
+            let exp_secs = payment_provider
+                .resolve_order_expiration_seconds(scope_row.channel_id, scope_row.store_id)
+                .await?;
+            let policy = payment_provider
+                .resolve_expiry_policy(scope_row.channel_id, scope_row.store_id)
+                .await?;
+            (title, exp_secs, policy)
+        } else {
+            (
+                payment_provider.title().to_owned(),
+                payment_provider.order_expiration_seconds(),
+                gelyan_ext::PaymentExpiryPolicy::default(),
+            )
+        };
+
+    let shipping_resolution = if requires_shipping {
+        resolve_selected_shipping_outside_tx(
+            pool,
+            &input.cart_token,
+            Some(dest_country),
+            Some(dest_postcode),
+            explicit_shipping,
+            shipping_carriers,
+        )
+        .await?
+    } else {
+        ShippingResolution::Cleared
+    };
 
     // ========================================================================
     // Phase 1 — Short SQL Transaction (No External Calls)
@@ -866,8 +882,22 @@ async fn place_order_inner(
     // 1. Lock Cart FOR UPDATE
     let cart_id = lock_active_cart_by_token(&mut tx, &token_hash).await?;
 
-    // Validate billing country against active `countries` rows (shipping country is validated inside `recalculate_cart_tx`).
-    let _ = validate_active_country_tx(
+    let locked_requires_shipping = sqlx::query_scalar!(
+        r#"SELECT cart_has_physical_items($1) AS "requires_shipping!""#,
+        cart_id,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    if locked_requires_shipping != requires_shipping {
+        return Err(GelyanError::Conflict {
+            code: "cart_changed".to_owned(),
+            message: "cart shipping requirements changed; refresh the cart and retry".to_owned(),
+        });
+    }
+
+    // Validate billing country against active countries; recalculation validates the destination.
+    validate_active_country_tx(
         &mut tx,
         &input.billing_address.country_code,
         "billing_address.country_code",
@@ -875,7 +905,7 @@ async fn place_order_inner(
     .await?;
 
     // 2. Full EN 16931 Recalculation & Anti-Price-Drift Check (409 PRICE_CHANGED)
-    let (_cart_view, ctx) = recalculate_cart_tx(
+    let (cart_view, ctx) = recalculate_cart_tx(
         &mut tx,
         cart_id,
         Some(dest_country),
@@ -897,12 +927,22 @@ async fn place_order_inner(
         });
     }
 
-    // Mandatory shipping selection for physical goods whenever at least one carrier is active (`C3`).
-    let has_physical_items = ctx
-        .items_meta
-        .iter()
-        .any(|item| crate::cart::product_requires_shipping(&item.product_type));
-    if has_enabled_shipping_carrier && has_physical_items && ctx.shipping_carrier_code.is_none() {
+    // Mandatory shipping address & method for physical goods (`C3`, Spec §7.2).
+    if cart_view.requires_shipping && shipping_address.is_none() {
+        tx.rollback().await.map_err(db_err)?;
+        let mut fields = BTreeMap::new();
+        fields.insert(
+            "shipping_address".to_owned(),
+            vec!["shipping address is required for physical goods".to_owned()],
+        );
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "checkout payload validation failed".to_owned(),
+            fields,
+        });
+    }
+    if require_shipping_method && cart_view.requires_shipping && ctx.shipping_carrier_code.is_none()
+    {
         tx.rollback().await.map_err(db_err)?;
         let mut fields = BTreeMap::new();
         fields.insert(
@@ -999,7 +1039,10 @@ async fn place_order_inner(
             WHERE product_id = $2
               AND source_code = $3
               AND (NOT manage_stock OR allow_backorder OR quantity - reserved_qty >= $1)
-            RETURNING id
+            RETURNING (
+                new.manage_stock AND NOT new.allow_backorder
+                AND (old.quantity > old.reserved_qty) <> (new.quantity > new.reserved_qty)
+            ) AS "availability_changed!"
             "#,
             *qty,
             *product_id,
@@ -1009,7 +1052,7 @@ async fn place_order_inner(
         .await
         .map_err(db_err)?;
 
-        if reserved.is_none() {
+        let Some(availability_changed) = reserved else {
             // ROLLBACK immediately (0 sequence numbers consumed).
             tx.rollback().await.map_err(db_err)?;
             let mut extensions = BTreeMap::new();
@@ -1020,7 +1063,9 @@ async fn place_order_inner(
                 message: format!("insufficient stock for product {sku}"),
                 extensions,
             });
-        }
+        };
+        crate::pricing::enqueue_stock_search_update_tx(&mut tx, *product_id, availability_changed)
+            .await?;
     }
 
     // 4. Jan-1-Safe Atomic Annual Sequence UPSERT in legal_entities.timezone (jiff)
@@ -1075,9 +1120,7 @@ async fn place_order_inner(
         serde_json::to_value(&input.billing_address).map_err(|err| GelyanError::Internal {
             message: format!("failed to serialize billing_address: {err}"),
         })?;
-    let shipping_snapshot = input
-        .shipping_address
-        .as_ref()
+    let shipping_snapshot = shipping_address
         .map(serde_json::to_value)
         .transpose()
         .map_err(|err| GelyanError::Internal {
@@ -1262,6 +1305,30 @@ async fn place_order_inner(
 
     // (b) INSERT INTO order_items
     for (meta, line) in ctx.items_meta.iter().zip(ctx.calculation.lines.iter()) {
+        let attributes_snapshot = if let Some(variant) = &meta.variant_snapshot {
+            let mut snapshot = json!({
+                "parent_product_id": meta.parent_product_id,
+                "parent_sku": variant.parent_sku,
+                "parent_name": meta.parent_name,
+                "selected_options": meta.selected_options,
+                "effective_gpsr": variant.effective_gpsr,
+                "effective_withdrawal_exclusion": {
+                    "is_excluded": meta.is_withdrawal_excluded,
+                    "reason": meta.withdrawal_exclusion_reason,
+                }
+            });
+            if meta
+                .custom_options
+                .as_object()
+                .is_none_or(|options| !options.is_empty())
+            {
+                snapshot["custom_options"] = meta.custom_options.clone();
+            }
+            snapshot
+        } else {
+            meta.custom_options.clone()
+        };
+
         sqlx::query!(
             r#"
             INSERT INTO order_items (
@@ -1287,7 +1354,7 @@ async fn place_order_inner(
             meta.product_type.as_str(),
             meta.sku.as_str(),
             meta.product_name.as_str(),
-            meta.custom_options,
+            attributes_snapshot,
             meta.qty,
             line.unit_price_excl_tax,
             line.unit_price_incl_tax,
@@ -2710,7 +2777,10 @@ async fn finalize_canceled_order_tx(
             WHERE product_id = $2
               AND source_code = $3
               AND reserved_qty >= $1
-            RETURNING id
+            RETURNING (
+                new.manage_stock AND NOT new.allow_backorder
+                AND (old.quantity > old.reserved_qty) <> (new.quantity > new.reserved_qty)
+            ) AS "availability_changed!"
             "#,
             qty,
             product_id,
@@ -2720,13 +2790,13 @@ async fn finalize_canceled_order_tx(
         .await
         .map_err(db_err)?;
 
-        if released.is_none() {
+        let Some(availability_changed) = released else {
             return Err(GelyanError::Internal {
                 message: format!(
                     "failed to release reserved_qty={qty} for product {product_id} on order {order_id}"
                 ),
             });
-        }
+        };
 
         let neg_qty = -qty;
         sqlx::query!(
@@ -2743,6 +2813,9 @@ async fn finalize_canceled_order_tx(
         .execute(&mut **tx)
         .await
         .map_err(db_err)?;
+
+        crate::pricing::enqueue_stock_search_update_tx(tx, product_id, availability_changed)
+            .await?;
     }
 
     // 3. Void any pending (or open failed Stripe) payment attempts and enqueue async session expiration (`§4.2`).
@@ -3875,14 +3948,14 @@ mod tests {
     fn m7_tax_destination_never_mixes_billing_region_with_shipping_country() {
         let billing = m7_address("FR", Some("IDF"), "75009");
         let input = m7_input(billing.clone(), Some(m7_address("ES", None, "28001")));
-        assert_eq!(tax_destination(&input), ("ES", None, "28001"));
+        assert_eq!(tax_destination(&input, true), ("ES", None, "28001"));
 
         let input = m7_input(billing.clone(), Some(m7_address("ES", Some("MD"), "28001")));
-        assert_eq!(tax_destination(&input), ("ES", Some("MD"), "28001"));
+        assert_eq!(tax_destination(&input, true), ("ES", Some("MD"), "28001"));
 
         // No shipping address: the billing address is the single destination.
         let input = m7_input(billing, None);
-        assert_eq!(tax_destination(&input), ("FR", Some("IDF"), "75009"));
+        assert_eq!(tax_destination(&input, true), ("FR", Some("IDF"), "75009"));
     }
 
     #[test]

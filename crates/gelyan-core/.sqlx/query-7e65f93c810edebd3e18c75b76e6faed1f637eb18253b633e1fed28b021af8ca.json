@@ -1,0 +1,195 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            p.id,\n            p.sku,\n            p.product_type,\n            p.status,\n            p.visibility,\n            p.weight_grams,\n            p.attributes,\n            COALESCE(tr.name, p.sku) AS \"name!\",\n            price.base_price,\n            price.promo_price,\n            price.currency_code,\n            price.minor_units,\n            COALESCE(price.is_on_sale, FALSE) AS \"is_on_sale!\",\n            COALESCE(inv.manage_stock, TRUE) AS \"manage_stock!\",\n            COALESCE(inv.allow_backorder, FALSE) AS \"allow_backorder!\",\n            (inv.quantity - inv.reserved_qty) AS available_qty,\n            thumb.storage_key AS thumbnail_key\n        FROM products p\n        LEFT JOIN LATERAL (\n            SELECT pt.name\n            FROM product_translations pt\n            JOIN stores s ON s.id = pt.store_id\n            WHERE pt.product_id = p.id\n            ORDER BY s.is_active DESC, s.is_default DESC, s.created_at, s.id\n            LIMIT 1\n        ) tr ON TRUE\n        LEFT JOIN admin_catalog_public_price price ON price.product_id = p.id\n        LEFT JOIN inventory_items inv ON inv.product_id = p.id AND inv.source_code = 'default'\n        LEFT JOIN LATERAL (\n            SELECT m.storage_key\n            FROM product_media m\n            WHERE m.product_id = p.id\n            ORDER BY (m.role = 'main') DESC, m.position ASC, m.id ASC\n            LIMIT 1\n        ) thumb ON TRUE\n        WHERE p.parent_id = $1\n        ORDER BY p.sku ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "sku",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "sku"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "product_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "product_type"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "visibility",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "visibility"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "weight_grams",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "weight_grams"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "attributes",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "attributes"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "base_price",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "admin_catalog_public_price",
+            "name": "base_price"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "promo_price",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "admin_catalog_public_price",
+            "name": "promo_price"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "currency_code",
+        "type_info": "Bpchar",
+        "origin": {
+          "Table": {
+            "table": "admin_catalog_public_price",
+            "name": "currency_code"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "minor_units",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "admin_catalog_public_price",
+            "name": "minor_units"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "is_on_sale!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 13,
+        "name": "manage_stock!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 14,
+        "name": "allow_backorder!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 15,
+        "name": "available_qty",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 16,
+        "name": "thumbnail_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "product_media",
+            "name": "storage_key"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      null,
+      true,
+      true,
+      true,
+      true,
+      null,
+      null,
+      null,
+      null,
+      true
+    ]
+  },
+  "hash": "7e65f93c810edebd3e18c75b76e6faed1f637eb18253b633e1fed28b021af8ca"
+}

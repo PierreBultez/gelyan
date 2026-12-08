@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT attribute_id, code, label_i18n\n        FROM attribute_options\n        WHERE attribute_id = ANY($1)\n        ORDER BY attribute_id, id\n        FOR KEY SHARE\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "attribute_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "attribute_options",
+            "name": "attribute_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attribute_options",
+            "name": "code"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "label_i18n",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "attribute_options",
+            "name": "label_i18n"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "b302a3d58893b71f7ef4ee5cdbed6fe35dfb2911068b1e0bd33f2af9e6f32754"
+}

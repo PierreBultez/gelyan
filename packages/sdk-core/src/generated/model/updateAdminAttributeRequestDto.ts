@@ -5,9 +5,11 @@
  * Gelyan open-source e-commerce engine REST API (Storefront, Search, Admin Auth, Multi-Scope Config, Hybrid Catalog, Categories, Omnibus Pricing, Media, and Orders).
  * OpenAPI spec version: 0.1.0
  */
+import type { SwatchDisplayModeDto } from './swatchDisplayModeDto';
 import type { UpdateAdminAttributeRequestDtoLabelI18n } from './updateAdminAttributeRequestDtoLabelI18n';
 
 export interface UpdateAdminAttributeRequestDto {
+  display_mode?: SwatchDisplayModeDto | null;
   /** @nullable */
   is_filterable?: boolean | null;
   /** @nullable */
@@ -19,5 +21,11 @@ export interface UpdateAdminAttributeRequestDto {
   /** @nullable */
   label_i18n?: UpdateAdminAttributeRequestDtoLabelI18n;
   /** @nullable */
+  show_in_product_list?: boolean | null;
+  /** @nullable */
   sort_order?: number | null;
+  /** @nullable */
+  update_preview_image?: boolean | null;
+  /** @nullable */
+  use_product_image_for_swatch?: boolean | null;
 }

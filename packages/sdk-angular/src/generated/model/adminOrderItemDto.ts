@@ -6,13 +6,14 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { Money } from './money';
+import type { ProductTypeDto } from './productTypeDto';
 
 export interface AdminOrderItemDto {
   id: string;
   /** @nullable */
   product_id?: string | null;
   product_name: string;
-  product_type: string;
+  product_type: ProductTypeDto;
   qty_canceled: string;
   qty_invoiced: string;
   qty_ordered: string;

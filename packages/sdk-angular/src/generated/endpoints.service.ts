@@ -50,11 +50,15 @@ import type {
   AdminProductMediaListResponseDto,
   AdminProductPriceDto,
   AdminProductPromotionDto,
+  AdminProductVariantsResponseDto,
   AdminProductViewCountsDto,
   AdminScopesResponseDto,
   AdminTaxClassesResponseDto,
   AdminTaxRuleDto,
   AdminTaxRulesResponseDto,
+  AdminVariantAxesResponseDto,
+  AttachProductVariantsRequestDto,
+  AttachableVariantCandidatesResponseDto,
   CancelOrderRequestDto,
   CartResponseDto,
   CartShippingRatesResponseDto,
@@ -69,6 +73,8 @@ import type {
   CreateAdminTaxRuleRequestDto,
   CreatePaymentAttemptRequestDto,
   ExportAdminOrdersCsvParams,
+  GenerateVariantsRequestDto,
+  GenerateVariantsResponseDto,
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
   GetAdminOrderViewCountsParams,
@@ -78,6 +84,7 @@ import type {
   GetStorefrontBootstrapParams,
   HealthResponse,
   HoldOrderRequestDto,
+  ListAdminAttachableVariantCandidatesParams,
   ListAdminOrdersParams,
   ListAdminPaymentAlertsParams,
   ListAdminProductsParams,
@@ -97,6 +104,7 @@ import type {
   ScheduledTaxRateChangeResponseDto,
   SearchStorefrontProductsParams,
   SelectCartShippingRequestDto,
+  SetProductVariantAxesRequestDto,
   SetStoreRootCategoryRequestDto,
   StorefrontBootstrapDto,
   StorefrontSearchResponseDto,
@@ -113,6 +121,7 @@ import type {
   UpdateCartItemRequestDto,
   UpdateLegalEntityTaxRegimeRequestDto,
   UploadAdminProductMediaFormDto,
+  UploadSwatchImageFormDto,
   WithdrawalExclusionReasonDto
 } from './model';
 
@@ -485,6 +494,91 @@ export class GelyanAPIService {
     return this.http.post<TData>(
       `/api/admin/v1/attributes`,
       createAdminAttributeRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Upload a visual swatch image for an attribute option (`super_admin` / `admin` only).
+ */
+ uploadAdminAttributeOptionSwatchImage<TData = AdminAttributeOptionDto>(attributeId: string,
+    optionId: string,
+    uploadSwatchImageFormDto: UploadSwatchImageFormDto, options?: HttpClientBodyOptions): Observable<TData>;
+ uploadAdminAttributeOptionSwatchImage<TData = AdminAttributeOptionDto>(attributeId: string,
+    optionId: string,
+    uploadSwatchImageFormDto: UploadSwatchImageFormDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ uploadAdminAttributeOptionSwatchImage<TData = AdminAttributeOptionDto>(attributeId: string,
+    optionId: string,
+    uploadSwatchImageFormDto: UploadSwatchImageFormDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  uploadAdminAttributeOptionSwatchImage<TData = AdminAttributeOptionDto>(
+    attributeId: string,
+    optionId: string,
+    uploadSwatchImageFormDto: UploadSwatchImageFormDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {const formData = new FormData();
+formData.append(`file`, uploadSwatchImageFormDto.file);
+
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/attributes/${attributeId}/options/${optionId}/swatch-image`,
+      formData,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/attributes/${attributeId}/options/${optionId}/swatch-image`,
+      formData,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/attributes/${attributeId}/options/${optionId}/swatch-image`,
+      formData,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Remove the uploaded visual swatch image from an attribute option (`super_admin` / `admin` only).
+ */
+ deleteAdminAttributeOptionSwatchImage<TData = AdminAttributeOptionDto>(attributeId: string,
+    optionId: string, options?: HttpClientBodyOptions): Observable<TData>;
+ deleteAdminAttributeOptionSwatchImage<TData = AdminAttributeOptionDto>(attributeId: string,
+    optionId: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ deleteAdminAttributeOptionSwatchImage<TData = AdminAttributeOptionDto>(attributeId: string,
+    optionId: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  deleteAdminAttributeOptionSwatchImage<TData = AdminAttributeOptionDto>(
+    attributeId: string,
+    optionId: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.delete<TData>(
+      `/api/admin/v1/attributes/${attributeId}/options/${optionId}/swatch-image`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.delete<TData>(
+      `/api/admin/v1/attributes/${attributeId}/options/${optionId}/swatch-image`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.delete<TData>(
+      `/api/admin/v1/attributes/${attributeId}/options/${optionId}/swatch-image`,{
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
       }
@@ -2047,6 +2141,46 @@ matching the shared completeness and filter CTE.
   }
 
 /**
+ * @summary Search standalone `simple` / `virtual` products eligible to be attached as variants of a configurable parent.
+ */
+ listAdminAttachableVariantCandidates<TData = AttachableVariantCandidatesResponseDto>(id: string,
+    params?: ListAdminAttachableVariantCandidatesParams, options?: HttpClientBodyOptions): Observable<TData>;
+ listAdminAttachableVariantCandidates<TData = AttachableVariantCandidatesResponseDto>(id: string,
+    params?: ListAdminAttachableVariantCandidatesParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listAdminAttachableVariantCandidates<TData = AttachableVariantCandidatesResponseDto>(id: string,
+    params?: ListAdminAttachableVariantCandidatesParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listAdminAttachableVariantCandidates<TData = AttachableVariantCandidatesResponseDto>(
+    id: string,
+    params?: ListAdminAttachableVariantCandidatesParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/products/${id}/attachable-candidates`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/products/${id}/attachable-candidates`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/products/${id}/attachable-candidates`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
  * @summary Upload an image for a product (`multipart/form-data`: `file`, optional `role`, optional `alt_i18n` JSON).
 Automatically resizes and encodes to **lossy WebP** via [`gelyan_ext::MediaStorage`].
  */
@@ -2375,6 +2509,201 @@ if(uploadAdminProductMediaFormDto.role !== undefined && uploadAdminProductMediaF
 
     return this.http.delete<TData>(
       `/api/admin/v1/products/${id}/promotions/${promotionId}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Set or reorder the variant axes (1..=4) of a configurable product.
+ */
+ setAdminProductVariantAxes<TData = AdminVariantAxesResponseDto>(id: string,
+    setProductVariantAxesRequestDto: SetProductVariantAxesRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ setAdminProductVariantAxes<TData = AdminVariantAxesResponseDto>(id: string,
+    setProductVariantAxesRequestDto: SetProductVariantAxesRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ setAdminProductVariantAxes<TData = AdminVariantAxesResponseDto>(id: string,
+    setProductVariantAxesRequestDto: SetProductVariantAxesRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  setAdminProductVariantAxes<TData = AdminVariantAxesResponseDto>(
+    id: string,
+    setProductVariantAxesRequestDto: SetProductVariantAxesRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.put<TData>(
+      `/api/admin/v1/products/${id}/variant-axes`,
+      setProductVariantAxesRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.put<TData>(
+      `/api/admin/v1/products/${id}/variant-axes`,
+      setProductVariantAxesRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.put<TData>(
+      `/api/admin/v1/products/${id}/variant-axes`,
+      setProductVariantAxesRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary List all concrete variants attached to a configurable product.
+ */
+ listAdminProductVariants<TData = AdminProductVariantsResponseDto>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ listAdminProductVariants<TData = AdminProductVariantsResponseDto>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listAdminProductVariants<TData = AdminProductVariantsResponseDto>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listAdminProductVariants<TData = AdminProductVariantsResponseDto>(
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/products/${id}/variants`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/products/${id}/variants`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/products/${id}/variants`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Attach existing standalone `simple` or `virtual` products as variants of a configurable parent.
+ */
+ attachAdminProductVariants<TData = AdminProductVariantsResponseDto>(id: string,
+    attachProductVariantsRequestDto: AttachProductVariantsRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ attachAdminProductVariants<TData = AdminProductVariantsResponseDto>(id: string,
+    attachProductVariantsRequestDto: AttachProductVariantsRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ attachAdminProductVariants<TData = AdminProductVariantsResponseDto>(id: string,
+    attachProductVariantsRequestDto: AttachProductVariantsRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  attachAdminProductVariants<TData = AdminProductVariantsResponseDto>(
+    id: string,
+    attachProductVariantsRequestDto: AttachProductVariantsRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/products/${id}/variants/attach`,
+      attachProductVariantsRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/products/${id}/variants/attach`,
+      attachProductVariantsRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/products/${id}/variants/attach`,
+      attachProductVariantsRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Atomically generate cartesian-product variants for a configurable product (cap 200/request).
+ */
+ generateAdminProductVariants<TData = GenerateVariantsResponseDto>(id: string,
+    generateVariantsRequestDto: GenerateVariantsRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ generateAdminProductVariants<TData = GenerateVariantsResponseDto>(id: string,
+    generateVariantsRequestDto: GenerateVariantsRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ generateAdminProductVariants<TData = GenerateVariantsResponseDto>(id: string,
+    generateVariantsRequestDto: GenerateVariantsRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  generateAdminProductVariants<TData = GenerateVariantsResponseDto>(
+    id: string,
+    generateVariantsRequestDto: GenerateVariantsRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/products/${id}/variants/generate`,
+      generateVariantsRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/products/${id}/variants/generate`,
+      generateVariantsRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/products/${id}/variants/generate`,
+      generateVariantsRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Dissociate a variant from its configurable parent (preserving SKU, stock, prices, and order history).
+ */
+ detachAdminProductVariant<TData = void>(id: string,
+    variantId: string, options?: HttpClientBodyOptions): Observable<TData>;
+ detachAdminProductVariant<TData = void>(id: string,
+    variantId: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ detachAdminProductVariant<TData = void>(id: string,
+    variantId: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  detachAdminProductVariant<TData = void>(
+    id: string,
+    variantId: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.delete<TData>(
+      `/api/admin/v1/products/${id}/variants/${variantId}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.delete<TData>(
+      `/api/admin/v1/products/${id}/variants/${variantId}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.delete<TData>(
+      `/api/admin/v1/products/${id}/variants/${variantId}`,{
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
       }
@@ -3205,6 +3534,8 @@ export type DeleteAdminAttributeSetClientResult = NonNullable<void>
 export type UpdateAdminAttributeSetClientResult = NonNullable<AdminAttributeSetDto>
 export type ListAdminAttributesClientResult = NonNullable<AdminAttributeListResponseDto>
 export type CreateAdminAttributeClientResult = NonNullable<AdminAttributeDefinitionDto>
+export type UploadAdminAttributeOptionSwatchImageClientResult = NonNullable<AdminAttributeOptionDto>
+export type DeleteAdminAttributeOptionSwatchImageClientResult = NonNullable<AdminAttributeOptionDto>
 export type GetAdminAttributeClientResult = NonNullable<AdminAttributeDefinitionDto>
 export type DeleteAdminAttributeClientResult = NonNullable<void>
 export type UpdateAdminAttributeClientResult = NonNullable<AdminAttributeDefinitionDto>
@@ -3246,6 +3577,7 @@ export type GetAdminProductClientResult = NonNullable<AdminProductDetailDto>
 export type DeleteAdminDraftProductClientResult = NonNullable<void>
 export type UpdateAdminProductClientResult = NonNullable<AdminProductDetailDto>
 export type ArchiveAdminProductClientResult = NonNullable<AdminProductDetailDto>
+export type ListAdminAttachableVariantCandidatesClientResult = NonNullable<AttachableVariantCandidatesResponseDto>
 export type UploadAdminProductMediaClientResult = NonNullable<ProductMediaDto>
 export type ReorderAdminProductMediaClientResult = NonNullable<AdminProductMediaListResponseDto>
 export type DeleteAdminProductMediaClientResult = NonNullable<void>
@@ -3254,6 +3586,11 @@ export type CreateAdminProductPriceClientResult = NonNullable<AdminProductPriceD
 export type DeleteAdminProductPriceClientResult = NonNullable<void>
 export type CreateAdminProductPromotionClientResult = NonNullable<AdminProductPromotionDto>
 export type DeleteAdminProductPromotionClientResult = NonNullable<void>
+export type SetAdminProductVariantAxesClientResult = NonNullable<AdminVariantAxesResponseDto>
+export type ListAdminProductVariantsClientResult = NonNullable<AdminProductVariantsResponseDto>
+export type AttachAdminProductVariantsClientResult = NonNullable<AdminProductVariantsResponseDto>
+export type GenerateAdminProductVariantsClientResult = NonNullable<GenerateVariantsResponseDto>
+export type DetachAdminProductVariantClientResult = NonNullable<void>
 export type ListAdminScopesClientResult = NonNullable<AdminScopesResponseDto>
 export type SetAdminStoreRootCategoryClientResult = NonNullable<void>
 export type ListAdminTaxClassesClientResult = NonNullable<AdminTaxClassesResponseDto>

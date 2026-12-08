@@ -32,11 +32,15 @@ import type {
   AdminProductMediaListResponseDto,
   AdminProductPriceDto,
   AdminProductPromotionDto,
+  AdminProductVariantsResponseDto,
   AdminProductViewCountsDto,
   AdminScopesResponseDto,
   AdminTaxClassesResponseDto,
   AdminTaxRuleDto,
   AdminTaxRulesResponseDto,
+  AdminVariantAxesResponseDto,
+  AttachProductVariantsRequestDto,
+  AttachableVariantCandidatesResponseDto,
   CancelOrderRequestDto,
   CartResponseDto,
   CartShippingRatesResponseDto,
@@ -51,6 +55,8 @@ import type {
   CreateAdminTaxRuleRequestDto,
   CreatePaymentAttemptRequestDto,
   ExportAdminOrdersCsvParams,
+  GenerateVariantsRequestDto,
+  GenerateVariantsResponseDto,
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
   GetAdminOrderViewCountsParams,
@@ -60,6 +66,7 @@ import type {
   GetStorefrontBootstrapParams,
   HealthResponse,
   HoldOrderRequestDto,
+  ListAdminAttachableVariantCandidatesParams,
   ListAdminOrdersParams,
   ListAdminPaymentAlertsParams,
   ListAdminProductsParams,
@@ -80,6 +87,7 @@ import type {
   ScheduledTaxRateChangeResponseDto,
   SearchStorefrontProductsParams,
   SelectCartShippingRequestDto,
+  SetProductVariantAxesRequestDto,
   SetStoreRootCategoryRequestDto,
   StorefrontBootstrapDto,
   StorefrontSearchResponseDto,
@@ -96,6 +104,7 @@ import type {
   UpdateCartItemRequestDto,
   UpdateLegalEntityTaxRegimeRequestDto,
   UploadAdminProductMediaFormDto,
+  UploadSwatchImageFormDto,
   WithdrawalExclusionReasonDto
 } from './model';
 
@@ -532,6 +541,173 @@ export const createAdminAttribute = async (createAdminAttributeRequestDto: Creat
 
   const data: createAdminAttributeResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as createAdminAttributeResponse
+}
+
+
+
+export type uploadAdminAttributeOptionSwatchImageResponse200 = {
+  data: AdminAttributeOptionDto
+  status: 200
+}
+
+export type uploadAdminAttributeOptionSwatchImageResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type uploadAdminAttributeOptionSwatchImageResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type uploadAdminAttributeOptionSwatchImageResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type uploadAdminAttributeOptionSwatchImageResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type uploadAdminAttributeOptionSwatchImageResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type uploadAdminAttributeOptionSwatchImageResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type uploadAdminAttributeOptionSwatchImageResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type uploadAdminAttributeOptionSwatchImageResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
+export type uploadAdminAttributeOptionSwatchImageResponseSuccess = (uploadAdminAttributeOptionSwatchImageResponse200) & {
+  headers: Headers;
+};
+export type uploadAdminAttributeOptionSwatchImageResponseError = (uploadAdminAttributeOptionSwatchImageResponse400 | uploadAdminAttributeOptionSwatchImageResponse401 | uploadAdminAttributeOptionSwatchImageResponse403 | uploadAdminAttributeOptionSwatchImageResponse404 | uploadAdminAttributeOptionSwatchImageResponse413 | uploadAdminAttributeOptionSwatchImageResponse422 | uploadAdminAttributeOptionSwatchImageResponse429 | uploadAdminAttributeOptionSwatchImageResponse503) & {
+  headers: Headers;
+};
+
+export type uploadAdminAttributeOptionSwatchImageResponse = (uploadAdminAttributeOptionSwatchImageResponseSuccess | uploadAdminAttributeOptionSwatchImageResponseError)
+
+export const getUploadAdminAttributeOptionSwatchImageUrl = (attributeId: string,
+    optionId: string,) => {
+
+
+
+
+  return `/api/admin/v1/attributes/${attributeId}/options/${optionId}/swatch-image`
+}
+
+/**
+ * @summary Upload a visual swatch image for an attribute option (`super_admin` / `admin` only).
+ */
+export const uploadAdminAttributeOptionSwatchImage = async (attributeId: string,
+    optionId: string,
+    uploadSwatchImageFormDto: UploadSwatchImageFormDto, options?: RequestInit): Promise<uploadAdminAttributeOptionSwatchImageResponse> => {
+    const formData = new FormData();
+formData.append(`file`, uploadSwatchImageFormDto.file);
+
+  const res = await fetch(getUploadAdminAttributeOptionSwatchImageUrl(attributeId,optionId),
+  {
+    ...options,
+    method: 'POST'
+    ,
+    body: formData
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: uploadAdminAttributeOptionSwatchImageResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as uploadAdminAttributeOptionSwatchImageResponse
+}
+
+
+
+export type deleteAdminAttributeOptionSwatchImageResponse200 = {
+  data: AdminAttributeOptionDto
+  status: 200
+}
+
+export type deleteAdminAttributeOptionSwatchImageResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type deleteAdminAttributeOptionSwatchImageResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type deleteAdminAttributeOptionSwatchImageResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type deleteAdminAttributeOptionSwatchImageResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type deleteAdminAttributeOptionSwatchImageResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type deleteAdminAttributeOptionSwatchImageResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
+export type deleteAdminAttributeOptionSwatchImageResponseSuccess = (deleteAdminAttributeOptionSwatchImageResponse200) & {
+  headers: Headers;
+};
+export type deleteAdminAttributeOptionSwatchImageResponseError = (deleteAdminAttributeOptionSwatchImageResponse400 | deleteAdminAttributeOptionSwatchImageResponse401 | deleteAdminAttributeOptionSwatchImageResponse403 | deleteAdminAttributeOptionSwatchImageResponse404 | deleteAdminAttributeOptionSwatchImageResponse429 | deleteAdminAttributeOptionSwatchImageResponse503) & {
+  headers: Headers;
+};
+
+export type deleteAdminAttributeOptionSwatchImageResponse = (deleteAdminAttributeOptionSwatchImageResponseSuccess | deleteAdminAttributeOptionSwatchImageResponseError)
+
+export const getDeleteAdminAttributeOptionSwatchImageUrl = (attributeId: string,
+    optionId: string,) => {
+
+
+
+
+  return `/api/admin/v1/attributes/${attributeId}/options/${optionId}/swatch-image`
+}
+
+/**
+ * @summary Remove the uploaded visual swatch image from an attribute option (`super_admin` / `admin` only).
+ */
+export const deleteAdminAttributeOptionSwatchImage = async (attributeId: string,
+    optionId: string, options?: RequestInit): Promise<deleteAdminAttributeOptionSwatchImageResponse> => {
+
+  const res = await fetch(getDeleteAdminAttributeOptionSwatchImageUrl(attributeId,optionId),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: deleteAdminAttributeOptionSwatchImageResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as deleteAdminAttributeOptionSwatchImageResponse
 }
 
 
@@ -3160,6 +3336,85 @@ export const archiveAdminProduct = async (id: string, options?: RequestInit): Pr
 
 
 
+export type listAdminAttachableVariantCandidatesResponse200 = {
+  data: AttachableVariantCandidatesResponseDto
+  status: 200
+}
+
+export type listAdminAttachableVariantCandidatesResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type listAdminAttachableVariantCandidatesResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type listAdminAttachableVariantCandidatesResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type listAdminAttachableVariantCandidatesResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type listAdminAttachableVariantCandidatesResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type listAdminAttachableVariantCandidatesResponseSuccess = (listAdminAttachableVariantCandidatesResponse200) & {
+  headers: Headers;
+};
+export type listAdminAttachableVariantCandidatesResponseError = (listAdminAttachableVariantCandidatesResponse400 | listAdminAttachableVariantCandidatesResponse401 | listAdminAttachableVariantCandidatesResponse404 | listAdminAttachableVariantCandidatesResponse422 | listAdminAttachableVariantCandidatesResponse429) & {
+  headers: Headers;
+};
+
+export type listAdminAttachableVariantCandidatesResponse = (listAdminAttachableVariantCandidatesResponseSuccess | listAdminAttachableVariantCandidatesResponseError)
+
+export const getListAdminAttachableVariantCandidatesUrl = (id: string,
+    params?: ListAdminAttachableVariantCandidatesParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/admin/v1/products/${id}/attachable-candidates?${stringifiedParams}` : `/api/admin/v1/products/${id}/attachable-candidates`
+}
+
+/**
+ * @summary Search standalone `simple` / `virtual` products eligible to be attached as variants of a configurable parent.
+ */
+export const listAdminAttachableVariantCandidates = async (id: string,
+    params?: ListAdminAttachableVariantCandidatesParams, options?: RequestInit): Promise<listAdminAttachableVariantCandidatesResponse> => {
+
+  const res = await fetch(getListAdminAttachableVariantCandidatesUrl(id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: listAdminAttachableVariantCandidatesResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as listAdminAttachableVariantCandidatesResponse
+}
+
+
+
 export type uploadAdminProductMediaResponse201 = {
   data: ProductMediaDto
   status: 201
@@ -3661,6 +3916,431 @@ export const deleteAdminProductPromotion = async (id: string,
 
   const data: deleteAdminProductPromotionResponse['data'] = body ? JSON.parse(body) : undefined
   return { data, status: res.status, headers: res.headers } as deleteAdminProductPromotionResponse
+}
+
+
+
+export type setAdminProductVariantAxesResponse200 = {
+  data: AdminVariantAxesResponseDto
+  status: 200
+}
+
+export type setAdminProductVariantAxesResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type setAdminProductVariantAxesResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type setAdminProductVariantAxesResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type setAdminProductVariantAxesResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type setAdminProductVariantAxesResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type setAdminProductVariantAxesResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type setAdminProductVariantAxesResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type setAdminProductVariantAxesResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type setAdminProductVariantAxesResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type setAdminProductVariantAxesResponseSuccess = (setAdminProductVariantAxesResponse200) & {
+  headers: Headers;
+};
+export type setAdminProductVariantAxesResponseError = (setAdminProductVariantAxesResponse400 | setAdminProductVariantAxesResponse401 | setAdminProductVariantAxesResponse403 | setAdminProductVariantAxesResponse404 | setAdminProductVariantAxesResponse409 | setAdminProductVariantAxesResponse413 | setAdminProductVariantAxesResponse415 | setAdminProductVariantAxesResponse422 | setAdminProductVariantAxesResponse429) & {
+  headers: Headers;
+};
+
+export type setAdminProductVariantAxesResponse = (setAdminProductVariantAxesResponseSuccess | setAdminProductVariantAxesResponseError)
+
+export const getSetAdminProductVariantAxesUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/products/${id}/variant-axes`
+}
+
+/**
+ * @summary Set or reorder the variant axes (1..=4) of a configurable product.
+ */
+export const setAdminProductVariantAxes = async (id: string,
+    setProductVariantAxesRequestDto: SetProductVariantAxesRequestDto, options?: RequestInit): Promise<setAdminProductVariantAxesResponse> => {
+
+  const res = await fetch(getSetAdminProductVariantAxesUrl(id),
+  {
+    ...options,
+    method: 'PUT',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(setProductVariantAxesRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: setAdminProductVariantAxesResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as setAdminProductVariantAxesResponse
+}
+
+
+
+export type listAdminProductVariantsResponse200 = {
+  data: AdminProductVariantsResponseDto
+  status: 200
+}
+
+export type listAdminProductVariantsResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type listAdminProductVariantsResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type listAdminProductVariantsResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type listAdminProductVariantsResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type listAdminProductVariantsResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type listAdminProductVariantsResponseSuccess = (listAdminProductVariantsResponse200) & {
+  headers: Headers;
+};
+export type listAdminProductVariantsResponseError = (listAdminProductVariantsResponse400 | listAdminProductVariantsResponse401 | listAdminProductVariantsResponse404 | listAdminProductVariantsResponse422 | listAdminProductVariantsResponse429) & {
+  headers: Headers;
+};
+
+export type listAdminProductVariantsResponse = (listAdminProductVariantsResponseSuccess | listAdminProductVariantsResponseError)
+
+export const getListAdminProductVariantsUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/products/${id}/variants`
+}
+
+/**
+ * @summary List all concrete variants attached to a configurable product.
+ */
+export const listAdminProductVariants = async (id: string, options?: RequestInit): Promise<listAdminProductVariantsResponse> => {
+
+  const res = await fetch(getListAdminProductVariantsUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: listAdminProductVariantsResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as listAdminProductVariantsResponse
+}
+
+
+
+export type attachAdminProductVariantsResponse200 = {
+  data: AdminProductVariantsResponseDto
+  status: 200
+}
+
+export type attachAdminProductVariantsResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type attachAdminProductVariantsResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type attachAdminProductVariantsResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type attachAdminProductVariantsResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type attachAdminProductVariantsResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type attachAdminProductVariantsResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type attachAdminProductVariantsResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type attachAdminProductVariantsResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type attachAdminProductVariantsResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type attachAdminProductVariantsResponseSuccess = (attachAdminProductVariantsResponse200) & {
+  headers: Headers;
+};
+export type attachAdminProductVariantsResponseError = (attachAdminProductVariantsResponse400 | attachAdminProductVariantsResponse401 | attachAdminProductVariantsResponse403 | attachAdminProductVariantsResponse404 | attachAdminProductVariantsResponse409 | attachAdminProductVariantsResponse413 | attachAdminProductVariantsResponse415 | attachAdminProductVariantsResponse422 | attachAdminProductVariantsResponse429) & {
+  headers: Headers;
+};
+
+export type attachAdminProductVariantsResponse = (attachAdminProductVariantsResponseSuccess | attachAdminProductVariantsResponseError)
+
+export const getAttachAdminProductVariantsUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/products/${id}/variants/attach`
+}
+
+/**
+ * @summary Attach existing standalone `simple` or `virtual` products as variants of a configurable parent.
+ */
+export const attachAdminProductVariants = async (id: string,
+    attachProductVariantsRequestDto: AttachProductVariantsRequestDto, options?: RequestInit): Promise<attachAdminProductVariantsResponse> => {
+
+  const res = await fetch(getAttachAdminProductVariantsUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(attachProductVariantsRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: attachAdminProductVariantsResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as attachAdminProductVariantsResponse
+}
+
+
+
+export type generateAdminProductVariantsResponse201 = {
+  data: GenerateVariantsResponseDto
+  status: 201
+}
+
+export type generateAdminProductVariantsResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type generateAdminProductVariantsResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type generateAdminProductVariantsResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type generateAdminProductVariantsResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type generateAdminProductVariantsResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type generateAdminProductVariantsResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type generateAdminProductVariantsResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type generateAdminProductVariantsResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type generateAdminProductVariantsResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type generateAdminProductVariantsResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
+export type generateAdminProductVariantsResponseSuccess = (generateAdminProductVariantsResponse201) & {
+  headers: Headers;
+};
+export type generateAdminProductVariantsResponseError = (generateAdminProductVariantsResponse400 | generateAdminProductVariantsResponse401 | generateAdminProductVariantsResponse403 | generateAdminProductVariantsResponse404 | generateAdminProductVariantsResponse409 | generateAdminProductVariantsResponse413 | generateAdminProductVariantsResponse415 | generateAdminProductVariantsResponse422 | generateAdminProductVariantsResponse429 | generateAdminProductVariantsResponse503) & {
+  headers: Headers;
+};
+
+export type generateAdminProductVariantsResponse = (generateAdminProductVariantsResponseSuccess | generateAdminProductVariantsResponseError)
+
+export const getGenerateAdminProductVariantsUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/products/${id}/variants/generate`
+}
+
+/**
+ * @summary Atomically generate cartesian-product variants for a configurable product (cap 200/request).
+ */
+export const generateAdminProductVariants = async (id: string,
+    generateVariantsRequestDto: GenerateVariantsRequestDto, options?: RequestInit): Promise<generateAdminProductVariantsResponse> => {
+
+  const res = await fetch(getGenerateAdminProductVariantsUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(generateVariantsRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: generateAdminProductVariantsResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as generateAdminProductVariantsResponse
+}
+
+
+
+export type detachAdminProductVariantResponse204 = {
+  data: void
+  status: 204
+}
+
+export type detachAdminProductVariantResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type detachAdminProductVariantResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type detachAdminProductVariantResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type detachAdminProductVariantResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type detachAdminProductVariantResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type detachAdminProductVariantResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type detachAdminProductVariantResponseSuccess = (detachAdminProductVariantResponse204) & {
+  headers: Headers;
+};
+export type detachAdminProductVariantResponseError = (detachAdminProductVariantResponse400 | detachAdminProductVariantResponse401 | detachAdminProductVariantResponse403 | detachAdminProductVariantResponse404 | detachAdminProductVariantResponse422 | detachAdminProductVariantResponse429) & {
+  headers: Headers;
+};
+
+export type detachAdminProductVariantResponse = (detachAdminProductVariantResponseSuccess | detachAdminProductVariantResponseError)
+
+export const getDetachAdminProductVariantUrl = (id: string,
+    variantId: string,) => {
+
+
+
+
+  return `/api/admin/v1/products/${id}/variants/${variantId}`
+}
+
+/**
+ * @summary Dissociate a variant from its configurable parent (preserving SKU, stock, prices, and order history).
+ */
+export const detachAdminProductVariant = async (id: string,
+    variantId: string, options?: RequestInit): Promise<detachAdminProductVariantResponse> => {
+
+  const res = await fetch(getDetachAdminProductVariantUrl(id,variantId),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: detachAdminProductVariantResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as detachAdminProductVariantResponse
 }
 
 
@@ -4868,6 +5548,11 @@ export type searchStorefrontProductsResponse200 = {
   status: 200
 }
 
+export type searchStorefrontProductsResponse304 = {
+  data: void
+  status: 304
+}
+
 export type searchStorefrontProductsResponse503 = {
   data: ProblemDetails
   status: 503
@@ -4876,7 +5561,7 @@ export type searchStorefrontProductsResponse503 = {
 export type searchStorefrontProductsResponseSuccess = (searchStorefrontProductsResponse200) & {
   headers: Headers;
 };
-export type searchStorefrontProductsResponseError = (searchStorefrontProductsResponse503) & {
+export type searchStorefrontProductsResponseError = (searchStorefrontProductsResponse304 | searchStorefrontProductsResponse503) & {
   headers: Headers;
 };
 

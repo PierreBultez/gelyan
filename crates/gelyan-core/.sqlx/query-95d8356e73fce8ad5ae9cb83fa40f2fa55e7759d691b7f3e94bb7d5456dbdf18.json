@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            pva.attribute_id,\n            ad.code AS attribute_code,\n            ad.label_i18n,\n            ad.display_mode,\n            pva.position\n        FROM product_variant_axes pva\n        JOIN attribute_definitions ad ON ad.id = pva.attribute_id\n        WHERE pva.product_id = $1\n        ORDER BY pva.position ASC, ad.sort_order ASC, ad.code ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "attribute_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "product_variant_axes",
+            "name": "attribute_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "attribute_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "code"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "label_i18n",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "label_i18n"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "display_mode",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "display_mode"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "position",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "product_variant_axes",
+            "name": "position"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "95d8356e73fce8ad5ae9cb83fa40f2fa55e7759d691b7f3e94bb7d5456dbdf18"
+}

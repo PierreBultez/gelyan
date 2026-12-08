@@ -1,0 +1,51 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT promotional_price, tax_included,\n                   catalog_amount_on_tax_basis(promotional_price, tax_included, $4, $5) AS \"comparison_price!\"\n            FROM product_promotions\n            WHERE product_id = $1\n              AND channel_id = $2\n              AND customer_group_id IS NULL\n              AND currency_code = $3\n              AND valid_period @> now()\n            ORDER BY \"comparison_price!\", id\n            LIMIT 1\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "promotional_price",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "product_promotions",
+            "name": "promotional_price"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "tax_included",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "product_promotions",
+            "name": "tax_included"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "comparison_price!",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Bpchar",
+        "Bool",
+        "Numeric"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "11a7190ba748b9e604ea30c8d36c30434ea76e17b41310b23cda7d7977e41d5c"
+}

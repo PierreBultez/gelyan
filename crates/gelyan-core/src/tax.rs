@@ -988,6 +988,7 @@ pub fn core_config_sections_with_metadata() -> Vec<ConfigSectionSchemaWithMetada
     vec![
         core_oss_config_section_with_metadata(),
         core_tax_config_section_with_metadata(),
+        crate::swatches::core_catalog_swatches_config_section_with_metadata(),
     ]
 }
 

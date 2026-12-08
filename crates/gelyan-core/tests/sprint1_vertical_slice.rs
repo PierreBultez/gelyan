@@ -9,9 +9,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use gelyan_core::{
     ConfirmBankTransferInput, DEMO_PRODUCT_SLUG, ExpireOrderOutcome, OrderAxes, PlaceOrderInput,
-    add_cart_item, cancel_order, confirm_bank_transfer, expire_unpaid_order,
-    get_admin_order_detail, get_guest_cart, get_storefront_bootstrap, install_demo_data,
-    place_order, remove_cart_item, resolve_storefront_path, seed_baseline, update_cart_destination,
+    add_cart_item, build_search_document_for_store, cancel_order, confirm_bank_transfer,
+    expire_unpaid_order, get_admin_order_detail, get_guest_cart, get_storefront_bootstrap,
+    install_demo_data, place_order, remove_cart_item, resolve_storefront_path, seed_baseline,
+    update_cart_destination,
 };
 use gelyan_ext::{PaymentInitiationContext, PaymentInitiationResult, PaymentProvider};
 use gelyan_payment_bank_transfer::BankTransferProvider;
@@ -195,6 +196,51 @@ async fn demo_install_and_bootstrap_resolve_vertical_slice_under_gelyan_app(pool
             assert!(product.in_stock);
         }
         other => panic!("expected Product route, got {other:?}"),
+    }
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn standalone_stock_reindexes_only_on_search_availability_changes(pool: PgPool) {
+    let seed = seed_baseline(&pool).await.expect("seed");
+    let product =
+        insert_test_product(&pool, &seed, "STOCK-SEARCH", "stock-search", "10.00", 2).await;
+    let app = connect_as_gelyan_app(&pool).await;
+    let bank = BankTransferProvider::demo();
+    let count = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM async_jobs WHERE job_type = 'search.upsert_product' AND payload->>'product_id' = $1",
+        )
+        .bind(product.to_string())
+        .fetch_one(&app)
+        .await
+        .expect("count product search jobs")
+    };
+    let availability = || async {
+        build_search_document_for_store(&app, seed.store_id, product)
+            .await
+            .expect("project stock")
+            .expect("searchable product")
+            .in_stock
+    };
+
+    let baseline = count().await;
+    let mut placed = Vec::new();
+    for (offset, in_stock) in [(0, true), (1, false)] {
+        let cart = add_cart_item(&app, None, None, product, Decimal::ONE, json!({}))
+            .await
+            .expect("reserve one unit");
+        let input = make_checkout_input(cart.cart_token.expect("cart token"), "10.00");
+        placed.push(place_order(&app, &input, &bank).await.expect("place order"));
+        assert_eq!(count().await, baseline + offset);
+        assert_eq!(availability().await, in_stock);
+    }
+
+    for order in placed {
+        cancel_order(&app, order.order_id, Some("Test release"), None)
+            .await
+            .expect("release reservation");
+        assert_eq!(count().await, baseline + 2);
+        assert!(availability().await);
     }
 }
 

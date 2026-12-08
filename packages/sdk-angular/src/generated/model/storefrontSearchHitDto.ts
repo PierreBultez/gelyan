@@ -6,6 +6,8 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { ProductMediaVariantDto } from './productMediaVariantDto';
+import type { ProductTypeDto } from './productTypeDto';
+import type { StorefrontProductCardSwatchesDto } from './storefrontProductCardSwatchesDto';
 import type { StorefrontSearchHitDtoAttributes } from './storefrontSearchHitDtoAttributes';
 
 export interface StorefrontSearchHitDto {
@@ -13,11 +15,13 @@ export interface StorefrontSearchHitDto {
   category_ids: string[];
   category_names: string[];
   currency: string;
+  has_price_range: boolean;
   /** @nullable */
   image_url?: string | null;
   /** Responsive WebP + AVIF candidates of `image_url` (empty for legacy media / documents). */
   image_variants?: ProductMediaVariantDto[];
   in_stock: boolean;
+  list_swatches?: StorefrontProductCardSwatchesDto | null;
   name: string;
   path: string;
   /** Locale-formatted server-side display price (e.g. `79,90\u{202F}€`). */
@@ -25,6 +29,7 @@ export interface StorefrontSearchHitDto {
   /** Integer minor units for deterministic range filtering and sorting. */
   price_minor: number;
   product_id: string;
+  product_type: ProductTypeDto;
   /** @nullable */
   short_description?: string | null;
   sku: string;
