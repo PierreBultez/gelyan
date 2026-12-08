@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { AdminAttributeOptionDtoLabelI18n } from './adminAttributeOptionDtoLabelI18n';
+import type { OptionSwatchTypeDto } from './optionSwatchTypeDto';
 import type { ProductMediaVariantDto } from './productMediaVariantDto';
 
 export interface AdminAttributeOptionDto {
@@ -17,7 +18,7 @@ export interface AdminAttributeOptionDto {
   /** @nullable */
   swatch_image_url?: string | null;
   swatch_image_variants?: ProductMediaVariantDto[];
-  swatch_type: string;
+  swatch_type: OptionSwatchTypeDto;
   /** @nullable */
   swatch_value?: string | null;
 }

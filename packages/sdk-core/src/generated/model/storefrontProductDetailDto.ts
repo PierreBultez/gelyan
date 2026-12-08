@@ -8,6 +8,7 @@
 import type { Money } from './money';
 import type { OmnibusReferenceDto } from './omnibusReferenceDto';
 import type { ProductMediaDto } from './productMediaDto';
+import type { ProductTypeDto } from './productTypeDto';
 import type { StorefrontBreadcrumbDto } from './storefrontBreadcrumbDto';
 import type { StorefrontConfigurableDataDto } from './storefrontConfigurableDataDto';
 import type { StorefrontProductDetailDtoAttributes } from './storefrontProductDetailDtoAttributes';
@@ -47,7 +48,7 @@ export interface StorefrontProductDetailDto {
   path: string;
   price: Money;
   price_display: string;
-  product_type: string;
+  product_type: ProductTypeDto;
   /** @nullable */
   short_description?: string | null;
   sku: string;

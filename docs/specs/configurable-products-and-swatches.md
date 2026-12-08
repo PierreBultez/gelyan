@@ -512,7 +512,7 @@ When `build_search_document_for_store(pool, store_id, product_id)` runs for a `p
 
 Every mutation on a child product (`parent_id IS NOT NULL`) that affects price, promotion, stock (including `PlaceOrder` reservation, order cancellation/expiration, and Admin stock edit), status, visibility, attributes, media, channel enablement, or parent attachment/detachment MUST enqueue `search.upsert_product` for `parent_id` inside the same SQL transaction!
 - If a child's `visibility == 'not_visible'`, `build_search_document_for_store` returns `Ok(None)` for the child itself, ensuring hidden variants never appear as duplicate search hits.
-- Reservation and release enqueue parent updates for attached variants. For standalone products, a reservation or release can leave the search document's `in_stock` value stale until the next product reindex. The cart and checkout read current inventory from PostgreSQL.
+- Reservations and releases enqueue parent updates for attached variants. A searchable concrete product also gets a direct update when the change crosses the in-stock boundary. Products with unmanaged stock or backorders stay available across reservations and releases.
 
 ---
 

@@ -988,6 +988,7 @@ pub struct ListAdminProductsQuery {
     pub q: Option<String>,
     pub status: Option<String>,
     /// Filter by product type (`simple`, `virtual`, `configurable`).
+    #[param(value_type = Option<crate::catalog_dto::ProductTypeDto>)]
     pub product_type: Option<String>,
     /// Include attached variants (`parent_id IS NOT NULL`) in results (default `true`).
     pub include_variants: Option<bool>,
@@ -1009,6 +1010,7 @@ pub struct ListAdminProductsQuery {
 pub struct AdminProductViewCountsQuery {
     pub q: Option<String>,
     pub status: Option<String>,
+    #[param(value_type = Option<crate::catalog_dto::ProductTypeDto>)]
     pub product_type: Option<String>,
     pub include_variants: Option<bool>,
     pub needs_completion: Option<bool>,

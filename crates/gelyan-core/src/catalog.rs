@@ -17,9 +17,9 @@ use uuid::Uuid;
 
 use crate::pricing::{
     OmnibusReferenceView, UnitPriceDisplay, compute_omnibus_reference_for_locale,
-    compute_unit_price_for_locale, convert_tax_basis,
+    compute_storefront_omnibus_batch, compute_unit_price_for_locale, convert_tax_basis,
 };
-use crate::products::{ProductMediaView, list_product_media_rows};
+use crate::products::{ProductMediaView, list_product_media_rows, load_product_media_batch};
 use crate::swatches::{
     StoreSwatchSettings, StorefrontSwatchVisual, load_store_swatch_settings, resolve_swatch_visual,
 };
@@ -1679,6 +1679,7 @@ async fn load_active_priced_children(
     conn: &mut PgConnection,
     store: &ActiveStoreRow,
     parent_id: Uuid,
+    eval_ts: OffsetDateTime,
 ) -> Result<Vec<ActivePricedChildRow>, GelyanError> {
     let rows = sqlx::query!(
         r#"
@@ -1721,7 +1722,7 @@ async fn load_active_priced_children(
                 FROM tax_rules tr JOIN tax_classes tc ON tc.id = tr.customer_tax_class_id
                 WHERE tr.product_tax_class_id = ch.tax_class_id AND tc.code = 'customer_retail'
                   AND tr.country_code = $6 AND tr.region_code = '' AND tr.postcode_pattern = ''
-                  AND tr.valid_period @> now()
+                  AND tr.valid_period @> $8::timestamptz
                 ORDER BY tr.priority DESC, tr.id
                 LIMIT 1
             ) END AS rate
@@ -1734,7 +1735,7 @@ async fn load_active_priced_children(
               AND customer_group_id IS NULL
               AND currency_code = $3
               AND min_qty = 1
-              AND valid_period @> now()
+              AND valid_period @> $8::timestamptz
             ORDER BY catalog_amount_on_tax_basis(price, tax_included, $7, COALESCE(tax.rate, 0)), updated_at DESC, id
             LIMIT 1
         ) pp ON TRUE
@@ -1745,7 +1746,7 @@ async fn load_active_priced_children(
               AND channel_id = $2
               AND customer_group_id IS NULL
               AND currency_code = $3
-              AND valid_period @> now()
+              AND valid_period @> $8::timestamptz
             ORDER BY catalog_amount_on_tax_basis(promotional_price, tax_included, $7, COALESCE(tax.rate, 0)), id
             LIMIT 1
         ) promo ON TRUE
@@ -1770,6 +1771,7 @@ async fn load_active_priced_children(
         store.is_vat_exempt,
         store.default_country.trim(),
         store.default_tax_included,
+        eval_ts,
     )
     .fetch_all(&mut *conn)
     .await
@@ -1943,23 +1945,29 @@ fn build_list_swatches(
     })
 }
 
-async fn load_configurable_catalog(
+async fn begin_configurable_read(
     pool: &PgPool,
-    store: &ActiveStoreRow,
-    parent_id: Uuid,
-) -> Result<(Vec<ActivePricedChildRow>, Vec<LoadedConfigurableAxis>), GelyanError> {
+) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
-    let children = load_active_priced_children(&mut tx, store, parent_id).await?;
+    Ok(tx)
+}
+
+async fn load_configurable_catalog(
+    conn: &mut PgConnection,
+    store: &ActiveStoreRow,
+    parent_id: Uuid,
+    eval_ts: OffsetDateTime,
+) -> Result<(Vec<ActivePricedChildRow>, Vec<LoadedConfigurableAxis>), GelyanError> {
+    let children = load_active_priced_children(conn, store, parent_id, eval_ts).await?;
     let axes = if children.is_empty() {
         Vec::new()
     } else {
-        load_configurable_axes(&mut tx, parent_id).await?
+        load_configurable_axes(conn, parent_id).await?
     };
-    tx.commit().await.map_err(db_err)?;
     Ok((children, axes))
 }
 
@@ -1973,7 +1981,8 @@ pub(crate) async fn load_configurable_card_summary(
     swatch_settings: &StoreSwatchSettings,
     eval_ts: OffsetDateTime,
 ) -> Result<Option<ConfigurableCardSummary>, GelyanError> {
-    let (children, axes) = load_configurable_catalog(pool, store, parent_id).await?;
+    let mut tx = begin_configurable_read(pool).await?;
+    let (children, axes) = load_configurable_catalog(&mut tx, store, parent_id, eval_ts).await?;
     let candidates: Vec<PricedVariantCandidate> = children
         .iter()
         .map(|c| PricedVariantCandidate {
@@ -2004,23 +2013,17 @@ pub(crate) async fn load_configurable_card_summary(
             .cmp(&b.effective_price)
             .then_with(|| a.id.cmp(&b.id))
     });
-    let mut omnibus = None;
-    for ch in pool_promo_children {
-        if let Some(o) = compute_omnibus_reference_for_locale(
-            pool,
-            ch.id,
-            store.channel_id,
-            currency,
-            eval_ts,
-            &store.locale,
-        )
-        .await?
-            && o.show_discount_badge
-        {
-            omnibus = Some(o);
-            break;
-        }
-    }
+    let rates = pool_promo_children
+        .iter()
+        .map(|ch| (ch.id, ch.tax_rate))
+        .collect();
+    let mut references =
+        compute_storefront_omnibus_batch(&mut tx, store, currency, eval_ts, &rates).await?;
+    tx.commit().await.map_err(db_err)?;
+    let omnibus = pool_promo_children
+        .into_iter()
+        .filter_map(|ch| references.remove(&ch.id))
+        .find(|view| view.show_discount_badge);
 
     let list_swatches = build_list_swatches(&axes, &children, &store.locale, swatch_settings);
 
@@ -2066,6 +2069,46 @@ fn configurable_variant_tax_rate(child: &ActivePricedChildRow) -> Result<Decimal
     })
 }
 
+async fn load_configurable_tier_prices(
+    conn: &mut PgConnection,
+    store: &ActiveStoreRow,
+    ids: &[Uuid],
+    eval_ts: OffsetDateTime,
+) -> Result<BTreeMap<Uuid, Vec<TierPriceRow>>, GelyanError> {
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let rows = sqlx::query!(
+        r#"
+        SELECT product_id, min_qty, price, tax_included
+        FROM product_prices
+        WHERE product_id = ANY($1)
+          AND channel_id = $2
+          AND customer_group_id IS NULL
+          AND currency_code = $3
+          AND min_qty > 1
+          AND valid_period @> $4::timestamptz
+        "#,
+        ids,
+        store.channel_id,
+        store.currency_code.trim(),
+        eval_ts,
+    )
+    .fetch_all(conn)
+    .await
+    .map_err(db_err)?;
+
+    let mut tiers = BTreeMap::<Uuid, Vec<TierPriceRow>>::new();
+    for row in rows {
+        tiers.entry(row.product_id).or_default().push(TierPriceRow {
+            min_qty: row.min_qty,
+            price: row.price,
+            tax_included: row.tax_included,
+        });
+    }
+    Ok(tiers)
+}
+
 async fn load_configurable_detail_bundle(
     pool: &PgPool,
     store: &ActiveStoreRow,
@@ -2075,7 +2118,9 @@ async fn load_configurable_detail_bundle(
     swatch_settings: &StoreSwatchSettings,
     eval_ts: OffsetDateTime,
 ) -> Result<Option<ConfigurableDetailBundle>, GelyanError> {
-    let (all_children, loaded_axes) = load_configurable_catalog(pool, store, parent.id).await?;
+    let mut tx = begin_configurable_read(pool).await?;
+    let (all_children, loaded_axes) =
+        load_configurable_catalog(&mut tx, store, parent.id, eval_ts).await?;
     let candidates: Vec<PricedVariantCandidate> = all_children
         .iter()
         .map(|c| PricedVariantCandidate {
@@ -2104,6 +2149,17 @@ async fn load_configurable_detail_bundle(
         .iter()
         .filter(|c| swatch_settings.show_out_of_stock_variants || c.in_stock)
         .collect();
+
+    let rates = visible_children
+        .iter()
+        .map(|ch| (ch.id, ch.tax_rate))
+        .collect();
+    let ids: Vec<_> = visible_children.iter().map(|ch| ch.id).collect();
+    let mut references =
+        compute_storefront_omnibus_batch(&mut tx, store, currency, eval_ts, &rates).await?;
+    let mut media = load_product_media_batch(&mut tx, &ids).await?;
+    let mut tiers = load_configurable_tier_prices(&mut tx, store, &ids, eval_ts).await?;
+    tx.commit().await.map_err(db_err)?;
 
     // Build axes with resolved visuals & `has_in_stock_variant`.
     let mut axes = Vec::with_capacity(loaded_axes.len());
@@ -2159,23 +2215,24 @@ async fn load_configurable_detail_bundle(
     for ch in &visible_children {
         let mut option_values = BTreeMap::new();
         for ax in &loaded_axes {
-            if let Some(val) = ch.attributes.get(&ax.code).and_then(|v| v.as_str()) {
-                option_values.insert(ax.code.clone(), val.to_owned());
-            }
+            let code = ch
+                .attributes
+                .get(&ax.code)
+                .and_then(|v| v.as_str())
+                .filter(|code| ax.options.iter().any(|option| option.code == *code))
+                .ok_or_else(|| GelyanError::Internal {
+                    message: format!(
+                        "variant {} is missing a valid value for axis {}",
+                        ch.id, ax.code
+                    ),
+                })?;
+            option_values.insert(ax.code.clone(), code.to_owned());
         }
         let v_tax_rate = configurable_variant_tax_rate(ch)?;
         let v_money = Money::new(round_currency(ch.effective_price, minor_units), currency);
         let v_price_display =
             v_money.display_for_locale_with_minor_units(&store.locale, minor_units);
-        let v_omnibus = compute_omnibus_reference_for_locale(
-            pool,
-            ch.id,
-            store.channel_id,
-            currency,
-            eval_ts,
-            &store.locale,
-        )
-        .await?;
+        let v_omnibus = references.remove(&ch.id);
 
         if parent_omnibus.is_none()
             && (!agg.in_stock || ch.in_stock)
@@ -2192,37 +2249,14 @@ async fn load_configurable_detail_bundle(
             ch.unit_quantity,
             &store.locale,
         );
-        let v_media = list_product_media_rows(pool, ch.id).await?;
-
-        let tier_rows: Vec<TierPriceRow> = sqlx::query!(
-            r#"
-            SELECT min_qty, price, tax_included
-            FROM product_prices
-            WHERE product_id = $1
-              AND channel_id = $2
-              AND customer_group_id IS NULL
-              AND currency_code = $3
-              AND min_qty > 1
-              AND valid_period @> now()
-            "#,
-            ch.id,
-            store.channel_id,
-            store.currency_code.trim(),
-        )
-        .fetch_all(pool)
-        .await
-        .map_err(db_err)?
-        .into_iter()
-        .map(|r| TierPriceRow {
-            min_qty: r.min_qty,
-            price: if r.tax_included == ch.tax_included {
-                r.price
-            } else {
-                convert_tax_basis(r.price, ch.tax_included, v_tax_rate, minor_units)
-            },
-            tax_included: ch.tax_included,
-        })
-        .collect();
+        let v_media = media.remove(&ch.id).unwrap_or_default();
+        let mut tier_rows = tiers.remove(&ch.id).unwrap_or_default();
+        for row in &mut tier_rows {
+            if row.tax_included != ch.tax_included {
+                row.price = convert_tax_basis(row.price, ch.tax_included, v_tax_rate, minor_units);
+                row.tax_included = ch.tax_included;
+            }
+        }
         let v_tier_prices = effective_tier_prices(
             ch.base_price,
             ch.base_tax_included,

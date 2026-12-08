@@ -1229,42 +1229,58 @@ pub async fn list_product_media_rows(
     pool: &PgPool,
     product_id: Uuid,
 ) -> Result<Vec<ProductMediaView>, GelyanError> {
+    let mut conn = pool.acquire().await.map_err(db_err)?;
+    let mut media = load_product_media_batch(&mut conn, &[product_id]).await?;
+    Ok(media.remove(&product_id).unwrap_or_default())
+}
+
+pub(crate) async fn load_product_media_batch(
+    conn: &mut sqlx::PgConnection,
+    product_ids: &[Uuid],
+) -> Result<BTreeMap<Uuid, Vec<ProductMediaView>>, GelyanError> {
+    if product_ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
     let rows = sqlx::query!(
         r#"
         SELECT id, product_id, storage_key, mime_type, alt_i18n, role, position, created_at,
                width, height, variants
         FROM product_media
-        WHERE product_id = $1
+        WHERE product_id = ANY($1)
         ORDER BY position ASC, created_at ASC
         "#,
-        product_id,
+        product_ids,
     )
-    .fetch_all(pool)
+    .fetch_all(conn)
     .await
     .map_err(db_err)?;
 
-    Ok(rows
-        .into_iter()
-        .map(|r| ProductMediaView {
-            url: format!("/media/{}", r.storage_key),
-            variants: crate::media::media_image_variants(
-                &r.storage_key,
-                r.width,
-                r.height,
-                &r.variants,
-            ),
-            width: r.width,
-            height: r.height,
-            id: r.id,
-            product_id: r.product_id,
-            storage_key: r.storage_key,
-            mime_type: r.mime_type,
-            alt_i18n: r.alt_i18n,
-            role: r.role,
-            position: r.position,
-            created_at: r.created_at,
-        })
-        .collect())
+    let mut media = BTreeMap::<Uuid, Vec<ProductMediaView>>::new();
+    for r in rows {
+        media
+            .entry(r.product_id)
+            .or_default()
+            .push(ProductMediaView {
+                url: format!("/media/{}", r.storage_key),
+                variants: crate::media::media_image_variants(
+                    &r.storage_key,
+                    r.width,
+                    r.height,
+                    &r.variants,
+                ),
+                width: r.width,
+                height: r.height,
+                id: r.id,
+                product_id: r.product_id,
+                storage_key: r.storage_key,
+                mime_type: r.mime_type,
+                alt_i18n: r.alt_i18n,
+                role: r.role,
+                position: r.position,
+                created_at: r.created_at,
+            });
+    }
+    Ok(media)
 }
 
 /// Create a new product (`simple`, `virtual`, or `configurable`) with strict hybrid attribute,

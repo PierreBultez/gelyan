@@ -6,6 +6,8 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { AttachableVariantCandidateDtoOptionValues } from './attachableVariantCandidateDtoOptionValues';
+import type { ProductStatusDto } from './productStatusDto';
+import type { ProductTypeDto } from './productTypeDto';
 
 export interface AttachableVariantCandidateDto {
   combination_available: boolean;
@@ -14,7 +16,7 @@ export interface AttachableVariantCandidateDto {
   missing_axis_codes: string[];
   name: string;
   option_values: AttachableVariantCandidateDtoOptionValues;
-  product_type: string;
+  product_type: ProductTypeDto;
   sku: string;
-  status: string;
+  status: ProductStatusDto;
 }

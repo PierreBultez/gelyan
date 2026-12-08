@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, product_id, storage_key, mime_type, alt_i18n, role, position, created_at,\n               width, height, variants\n        FROM product_media\n        WHERE product_id = $1\n        ORDER BY position ASC, created_at ASC\n        ",
+  "query": "\n        SELECT id, product_id, storage_key, mime_type, alt_i18n, role, position, created_at,\n               width, height, variants\n        FROM product_media\n        WHERE product_id = ANY($1)\n        ORDER BY position ASC, created_at ASC\n        ",
   "describe": {
     "columns": [
       {
@@ -127,7 +127,7 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "UuidArray"
       ]
     },
     "nullable": [
@@ -144,5 +144,5 @@
       false
     ]
   },
-  "hash": "d13013d63d7ab6d89971e6eb0d7dc8a0c5cbc9f7068e96093b65519f1cc1bce7"
+  "hash": "15a78e553094670960a690ccdeb458eebbf8d85e0e017b4785dc84192671d94e"
 }

@@ -7,12 +7,13 @@
  */
 import type { AdminAttributeDefinitionDtoLabelI18n } from './adminAttributeDefinitionDtoLabelI18n';
 import type { AdminAttributeOptionDto } from './adminAttributeOptionDto';
+import type { SwatchDisplayModeDto } from './swatchDisplayModeDto';
 
 export interface AdminAttributeDefinitionDto {
   code: string;
   created_at: string;
   data_type: string;
-  display_mode: string;
+  display_mode: SwatchDisplayModeDto;
   id: string;
   is_filterable: boolean;
   is_required: boolean;

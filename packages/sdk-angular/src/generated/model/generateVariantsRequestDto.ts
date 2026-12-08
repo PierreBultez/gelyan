@@ -5,21 +5,24 @@
  * Gelyan open-source e-commerce engine REST API (Storefront, Search, Admin Auth, Multi-Scope Config, Hybrid Catalog, Categories, Omnibus Pricing, Media, and Orders).
  * OpenAPI spec version: 0.1.0
  */
+import type { GeneratedVariantStatusDto } from './generatedVariantStatusDto';
 import type { GenerateVariantAxisInputDto } from './generateVariantAxisInputDto';
+import type { ProductVisibilityDto } from './productVisibilityDto';
 import type { VariantGenerationOverrideDto } from './variantGenerationOverrideDto';
 import type { VariantImageRuleDto } from './variantImageRuleDto';
 import type { VariantPriceRuleDto } from './variantPriceRuleDto';
+import type { VariantProductTypeDto } from './variantProductTypeDto';
 import type { VariantStockRuleDto } from './variantStockRuleDto';
 import type { VariantWeightRuleDto } from './variantWeightRuleDto';
 
 export interface GenerateVariantsRequestDto {
   axes: GenerateVariantAxisInputDto[];
-  default_status?: string;
-  default_visibility?: string;
+  default_status?: GeneratedVariantStatusDto;
+  default_visibility?: ProductVisibilityDto;
   image_rule?: VariantImageRuleDto;
   overrides?: VariantGenerationOverrideDto[];
   price_rule?: VariantPriceRuleDto;
   stock_rule?: VariantStockRuleDto;
-  variant_product_type?: string;
+  variant_product_type?: VariantProductTypeDto;
   weight_rule?: VariantWeightRuleDto;
 }

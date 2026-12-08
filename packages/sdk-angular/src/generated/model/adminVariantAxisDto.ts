@@ -6,11 +6,12 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { AdminVariantAxisDtoLabelI18n } from './adminVariantAxisDtoLabelI18n';
+import type { SwatchDisplayModeDto } from './swatchDisplayModeDto';
 
 export interface AdminVariantAxisDto {
   attribute_code: string;
   attribute_id: string;
-  display_mode: string;
+  display_mode: SwatchDisplayModeDto;
   label_i18n: AdminVariantAxisDtoLabelI18n;
   position: number;
 }

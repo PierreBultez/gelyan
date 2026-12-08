@@ -268,6 +268,8 @@ open(sys.argv[1], "wb").write(png)' "${P11A_TMP}/swatch.png"
 4. Regenerate HTTP contracts and SDKs. Validate PostgreSQL, the storefront, the
    Admin, and the native walkthrough before updating the PR.
 
+See [review traceability](sprint-p1-1a-audit.md) for all 51 findings.
+
 ## Retest after fix
 
 Run step 1 for the complete gate. The catalogue integration suite exercises database
@@ -287,3 +289,9 @@ Its shared fixture honors `Retry-After` on Admin reads and sign-in, so a precedi
 test using the same loopback IP can delay these requests without changing the
 application's rate limits. Step 1 runs the full browser suite with test retries
 disabled.
+
+The catalogue tests also cover an upgrade from populated migration 11, both
+arrival orders for concurrent attach and generation, and cleanup of a partially
+cloned media batch. The API tests exercise Admin and operator permissions and
+the 200/201 Cartesian boundary. The standalone inventory test checks that search
+jobs occur only when availability crosses the stock boundary.

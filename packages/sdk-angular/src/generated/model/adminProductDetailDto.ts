@@ -22,6 +22,9 @@ import type { AdminVariantAxisDto } from './adminVariantAxisDto';
 import type { OmnibusReferenceDto } from './omnibusReferenceDto';
 import type { ProductCompletenessIssueDto } from './productCompletenessIssueDto';
 import type { ProductMediaDto } from './productMediaDto';
+import type { ProductStatusDto } from './productStatusDto';
+import type { ProductTypeDto } from './productTypeDto';
+import type { ProductVisibilityDto } from './productVisibilityDto';
 import type { UnitPriceDisplayDto } from './unitPriceDisplayDto';
 
 export interface AdminProductDetailDto {
@@ -58,10 +61,10 @@ export interface AdminProductDetailDto {
   parent_sku?: string | null;
   price_history: AdminPriceHistoryDto[];
   prices: AdminProductPriceDto[];
-  product_type: string;
+  product_type: ProductTypeDto;
   promotions: AdminProductPromotionDto[];
   sku: string;
-  status: string;
+  status: ProductStatusDto;
   tax_class_id: string;
   translations: AdminProductTranslationDto[];
   /** @nullable */
@@ -72,7 +75,7 @@ export interface AdminProductDetailDto {
   updated_at: string;
   variant_axes?: AdminVariantAxisDto[];
   variants?: AdminProductVariantSummaryDto[];
-  visibility: string;
+  visibility: ProductVisibilityDto;
   /** @nullable */
   weight_grams?: number | null;
   /** @nullable */

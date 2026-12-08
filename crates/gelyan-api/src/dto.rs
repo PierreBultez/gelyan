@@ -54,6 +54,7 @@ pub struct StorefrontSwatchConfigDto {
     pub swatches_per_product: u32,
     pub show_swatch_tooltip: bool,
     #[schema(example = "replace")]
+    #[schema(value_type = crate::catalog_dto::GallerySwitchStrategyDto)]
     pub gallery_switch_strategy: String,
 }
 
@@ -130,6 +131,7 @@ impl From<StorefrontCardSwatchOption> for StorefrontCardSwatchOptionDto {
 pub struct StorefrontProductCardSwatchesDto {
     pub attribute_code: String,
     pub attribute_label: String,
+    #[schema(value_type = crate::catalog_dto::SwatchDisplayModeDto)]
     pub display_mode: String,
     pub options: Vec<StorefrontCardSwatchOptionDto>,
     pub overflow_count: u32,
@@ -151,6 +153,7 @@ impl From<StorefrontProductCardSwatches> for StorefrontProductCardSwatchesDto {
 pub struct StorefrontProductSummaryDto {
     pub id: Uuid,
     pub sku: String,
+    #[schema(value_type = crate::catalog_dto::ProductTypeDto)]
     pub product_type: String,
     pub name: String,
     pub slug: String,
@@ -305,6 +308,7 @@ impl StorefrontBootstrapDto {
 pub struct StorefrontProductDetailDto {
     pub id: Uuid,
     pub sku: String,
+    #[schema(value_type = crate::catalog_dto::ProductTypeDto)]
     pub product_type: String,
     pub name: String,
     pub slug: String,
@@ -390,6 +394,7 @@ pub struct StorefrontVariantAxisDto {
     pub attribute_id: Uuid,
     pub code: String,
     pub label: String,
+    #[schema(value_type = crate::catalog_dto::SwatchDisplayModeDto)]
     pub display_mode: String,
     pub update_preview_image: bool,
     pub use_product_image_for_swatch: bool,
@@ -414,6 +419,7 @@ impl From<StorefrontVariantAxis> for StorefrontVariantAxisDto {
 pub struct StorefrontProductVariantDto {
     pub id: Uuid,
     pub sku: String,
+    #[schema(value_type = crate::catalog_dto::ProductTypeDto)]
     pub product_type: String,
     pub option_values: BTreeMap<String, String>,
     pub price: Money,
@@ -1313,6 +1319,7 @@ pub struct AdminOrderItemDto {
     pub id: Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub product_id: Option<Uuid>,
+    #[schema(value_type = crate::catalog_dto::ProductTypeDto)]
     pub product_type: String,
     pub sku: String,
     pub product_name: String,

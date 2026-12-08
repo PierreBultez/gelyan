@@ -1,10 +1,21 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT min_qty, price, tax_included\n            FROM product_prices\n            WHERE product_id = $1\n              AND channel_id = $2\n              AND customer_group_id IS NULL\n              AND currency_code = $3\n              AND min_qty > 1\n              AND valid_period @> now()\n            ",
+  "query": "\n        SELECT product_id, min_qty, price, tax_included\n        FROM product_prices\n        WHERE product_id = ANY($1)\n          AND channel_id = $2\n          AND customer_group_id IS NULL\n          AND currency_code = $3\n          AND min_qty > 1\n          AND valid_period @> $4::timestamptz\n        ",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
+        "name": "product_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "product_prices",
+            "name": "product_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
         "name": "min_qty",
         "type_info": "Numeric",
         "origin": {
@@ -15,7 +26,7 @@
         }
       },
       {
-        "ordinal": 1,
+        "ordinal": 2,
         "name": "price",
         "type_info": "Numeric",
         "origin": {
@@ -26,7 +37,7 @@
         }
       },
       {
-        "ordinal": 2,
+        "ordinal": 3,
         "name": "tax_included",
         "type_info": "Bool",
         "origin": {
@@ -39,16 +50,18 @@
     ],
     "parameters": {
       "Left": [
+        "UuidArray",
         "Uuid",
-        "Uuid",
-        "Bpchar"
+        "Bpchar",
+        "Timestamptz"
       ]
     },
     "nullable": [
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "d6cb4238965a8f9a0764c608965ecf982cb3bb12251dd730eacbf360e872e40c"
+  "hash": "b96658ea38ce28ebf8c8f3b56b5bf9350879c93db224e8d8b0f93d2ebd7fcca4"
 }

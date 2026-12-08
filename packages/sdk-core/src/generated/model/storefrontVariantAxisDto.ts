@@ -6,11 +6,12 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { StorefrontVariantAxisOptionDto } from './storefrontVariantAxisOptionDto';
+import type { SwatchDisplayModeDto } from './swatchDisplayModeDto';
 
 export interface StorefrontVariantAxisDto {
   attribute_id: string;
   code: string;
-  display_mode: string;
+  display_mode: SwatchDisplayModeDto;
   label: string;
   options: StorefrontVariantAxisOptionDto[];
   update_preview_image: boolean;

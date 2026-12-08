@@ -1039,7 +1039,10 @@ async fn place_order_inner(
             WHERE product_id = $2
               AND source_code = $3
               AND (NOT manage_stock OR allow_backorder OR quantity - reserved_qty >= $1)
-            RETURNING id
+            RETURNING (
+                new.manage_stock AND NOT new.allow_backorder
+                AND (old.quantity > old.reserved_qty) <> (new.quantity > new.reserved_qty)
+            ) AS "availability_changed!"
             "#,
             *qty,
             *product_id,
@@ -1049,7 +1052,7 @@ async fn place_order_inner(
         .await
         .map_err(db_err)?;
 
-        if reserved.is_none() {
+        let Some(availability_changed) = reserved else {
             // ROLLBACK immediately (0 sequence numbers consumed).
             tx.rollback().await.map_err(db_err)?;
             let mut extensions = BTreeMap::new();
@@ -1060,7 +1063,9 @@ async fn place_order_inner(
                 message: format!("insufficient stock for product {sku}"),
                 extensions,
             });
-        }
+        };
+        crate::pricing::enqueue_stock_search_update_tx(&mut tx, *product_id, availability_changed)
+            .await?;
     }
 
     // 4. Jan-1-Safe Atomic Annual Sequence UPSERT in legal_entities.timezone (jiff)
@@ -1379,8 +1384,6 @@ async fn place_order_inner(
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
-
-        crate::pricing::enqueue_parent_search_upsert_if_variant_tx(&mut tx, *product_id).await?;
     }
 
     // (d) INSERT INTO order_payments (attempt_number = 1)
@@ -2774,7 +2777,10 @@ async fn finalize_canceled_order_tx(
             WHERE product_id = $2
               AND source_code = $3
               AND reserved_qty >= $1
-            RETURNING id
+            RETURNING (
+                new.manage_stock AND NOT new.allow_backorder
+                AND (old.quantity > old.reserved_qty) <> (new.quantity > new.reserved_qty)
+            ) AS "availability_changed!"
             "#,
             qty,
             product_id,
@@ -2784,13 +2790,13 @@ async fn finalize_canceled_order_tx(
         .await
         .map_err(db_err)?;
 
-        if released.is_none() {
+        let Some(availability_changed) = released else {
             return Err(GelyanError::Internal {
                 message: format!(
                     "failed to release reserved_qty={qty} for product {product_id} on order {order_id}"
                 ),
             });
-        }
+        };
 
         let neg_qty = -qty;
         sqlx::query!(
@@ -2808,7 +2814,8 @@ async fn finalize_canceled_order_tx(
         .await
         .map_err(db_err)?;
 
-        crate::pricing::enqueue_parent_search_upsert_if_variant_tx(tx, product_id).await?;
+        crate::pricing::enqueue_stock_search_update_tx(tx, product_id, availability_changed)
+            .await?;
     }
 
     // 3. Void any pending (or open failed Stripe) payment attempts and enqueue async session expiration (`§4.2`).

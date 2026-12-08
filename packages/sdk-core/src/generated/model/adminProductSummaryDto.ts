@@ -7,6 +7,9 @@
  */
 import type { AdminProductActivePromotionDto } from './adminProductActivePromotionDto';
 import type { ProductCompletenessIssueDto } from './productCompletenessIssueDto';
+import type { ProductStatusDto } from './productStatusDto';
+import type { ProductTypeDto } from './productTypeDto';
+import type { ProductVisibilityDto } from './productVisibilityDto';
 
 export interface AdminProductSummaryDto {
   active_promotion?: AdminProductActivePromotionDto | null;
@@ -38,16 +41,16 @@ export interface AdminProductSummaryDto {
   price_tax_included?: boolean | null;
   /** @nullable */
   primary_category_name?: string | null;
-  product_type: string;
+  product_type: ProductTypeDto;
   sku: string;
   /** @nullable */
   slug?: string | null;
-  status: string;
+  status: ProductStatusDto;
   /** @nullable */
   thumbnail_url?: string | null;
   /** @nullable */
   unit_price_display?: string | null;
   updated_at: string;
   variant_count: number;
-  visibility: string;
+  visibility: ProductVisibilityDto;
 }

@@ -8,6 +8,7 @@
 import type { Money } from './money';
 import type { OmnibusReferenceDto } from './omnibusReferenceDto';
 import type { ProductMediaDto } from './productMediaDto';
+import type { ProductTypeDto } from './productTypeDto';
 import type { StorefrontProductVariantDtoGpsrEuResponsible } from './storefrontProductVariantDtoGpsrEuResponsible';
 import type { StorefrontProductVariantDtoGpsrManufacturer } from './storefrontProductVariantDtoGpsrManufacturer';
 import type { StorefrontProductVariantDtoGpsrSafetyWarningsI18n } from './storefrontProductVariantDtoGpsrSafetyWarningsI18n';
@@ -32,7 +33,7 @@ export interface StorefrontProductVariantDto {
   option_values: StorefrontProductVariantDtoOptionValues;
   price: Money;
   price_display: string;
-  product_type: string;
+  product_type: ProductTypeDto;
   sku: string;
   tax_included: boolean;
   tax_rate_percent: string;

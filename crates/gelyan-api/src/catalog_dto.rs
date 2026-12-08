@@ -24,6 +24,68 @@ use uuid::Uuid;
 
 use crate::dto::{StorefrontProductCardSwatchesDto, StorefrontProductSummaryDto, format_rfc3339};
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProductTypeDto {
+    Simple,
+    Virtual,
+    Configurable,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VariantProductTypeDto {
+    Simple,
+    Virtual,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProductStatusDto {
+    Draft,
+    Active,
+    Archived,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GeneratedVariantStatusDto {
+    Draft,
+    Active,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProductVisibilityDto {
+    CatalogSearch,
+    Catalog,
+    Search,
+    NotVisible,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SwatchDisplayModeDto {
+    Dropdown,
+    TextSwatch,
+    VisualSwatch,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OptionSwatchTypeDto {
+    Text,
+    Color,
+    Image,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GallerySwitchStrategyDto {
+    Replace,
+    Prepend,
+}
+
 // ============================================================================
 // Shared Omnibus, Unit Price, Media & Search DTOs
 // ============================================================================
@@ -218,6 +280,7 @@ impl From<StorefrontCategoryDetail> for StorefrontCategoryDetailDto {
 pub struct StorefrontSearchHitDto {
     pub product_id: Uuid,
     pub sku: String,
+    #[schema(value_type = ProductTypeDto)]
     pub product_type: String,
     pub name: String,
     pub slug: String,
@@ -346,6 +409,7 @@ pub struct AdminAttributeOptionDto {
     pub code: String,
     #[schema(value_type = Object)]
     pub label_i18n: serde_json::Value,
+    #[schema(value_type = OptionSwatchTypeDto)]
     pub swatch_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub swatch_value: Option<String>,
@@ -391,6 +455,7 @@ pub struct AdminAttributeDefinitionDto {
     pub is_searchable: bool,
     pub is_variant_axis: bool,
     pub is_required: bool,
+    #[schema(value_type = SwatchDisplayModeDto)]
     pub display_mode: String,
     pub update_preview_image: bool,
     pub use_product_image_for_swatch: bool,
@@ -446,6 +511,7 @@ pub struct CreateAdminAttributeRequestDto {
     #[serde(default)]
     pub is_required: bool,
     #[serde(default)]
+    #[schema(value_type = Option<SwatchDisplayModeDto>)]
     pub display_mode: Option<String>,
     #[serde(default)]
     pub update_preview_image: bool,
@@ -471,6 +537,7 @@ pub struct UpdateAdminAttributeRequestDto {
     #[serde(default)]
     pub is_required: Option<bool>,
     #[serde(default)]
+    #[schema(value_type = Option<SwatchDisplayModeDto>)]
     pub display_mode: Option<String>,
     #[serde(default)]
     pub update_preview_image: Option<bool>,
@@ -488,6 +555,7 @@ pub struct CreateAdminAttributeOptionRequestDto {
     #[schema(value_type = Object)]
     pub label_i18n: serde_json::Value,
     #[serde(default = "default_swatch_type")]
+    #[schema(value_type = OptionSwatchTypeDto)]
     pub swatch_type: String,
     #[serde(default)]
     pub swatch_value: Option<String>,
@@ -505,6 +573,7 @@ pub struct UpdateAdminAttributeOptionRequestDto {
     #[schema(value_type = Option<Object>)]
     pub label_i18n: Option<serde_json::Value>,
     #[serde(default)]
+    #[schema(value_type = Option<OptionSwatchTypeDto>)]
     pub swatch_type: Option<String>,
     #[serde(default)]
     pub swatch_value: Option<String>,
@@ -1101,6 +1170,7 @@ pub struct AdminProductSummaryDto {
     pub id: Uuid,
     #[schema(example = "HOODIE-ESS-NOIR")]
     pub sku: String,
+    #[schema(value_type = ProductTypeDto)]
     pub product_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<Uuid>,
@@ -1110,7 +1180,9 @@ pub struct AdminProductSummaryDto {
     pub active_variant_count: i64,
     pub has_price_range: bool,
     #[schema(example = "active")]
+    #[schema(value_type = ProductStatusDto)]
     pub status: String,
+    #[schema(value_type = ProductVisibilityDto)]
     pub visibility: String,
     #[schema(example = "Hoodie Essentiel Kopang — Noir")]
     pub name: String,
@@ -1196,6 +1268,7 @@ pub struct AdminVariantAxisDto {
     pub attribute_code: String,
     #[schema(value_type = Object)]
     pub label_i18n: serde_json::Value,
+    #[schema(value_type = SwatchDisplayModeDto)]
     pub display_mode: String,
     pub position: i32,
 }
@@ -1216,9 +1289,12 @@ impl From<AdminVariantAxisView> for AdminVariantAxisDto {
 pub struct AdminProductVariantSummaryDto {
     pub id: Uuid,
     pub sku: String,
+    #[schema(value_type = ProductTypeDto)]
     pub product_type: String,
     pub name: String,
+    #[schema(value_type = ProductStatusDto)]
     pub status: String,
+    #[schema(value_type = ProductVisibilityDto)]
     pub visibility: String,
     pub option_values: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1285,6 +1361,7 @@ impl From<AdminInheritedGpsrView> for AdminInheritedGpsrDto {
 pub struct AdminProductDetailDto {
     pub id: Uuid,
     pub sku: String,
+    #[schema(value_type = ProductTypeDto)]
     pub product_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<Uuid>,
@@ -1300,7 +1377,9 @@ pub struct AdminProductDetailDto {
     pub inherited_gpsr: Option<AdminInheritedGpsrDto>,
     pub attribute_set_id: Uuid,
     pub tax_class_id: Uuid,
+    #[schema(value_type = ProductStatusDto)]
     pub status: String,
+    #[schema(value_type = ProductVisibilityDto)]
     pub visibility: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub weight_grams: Option<i32>,
@@ -1480,12 +1559,15 @@ pub struct CreateAdminProductRequestDto {
     pub sku: String,
     /// Product type (`simple`, `virtual`, or `configurable`; defaults to `simple`).
     #[serde(default)]
+    #[schema(value_type = Option<ProductTypeDto>)]
     pub product_type: Option<String>,
     pub attribute_set_id: Uuid,
     pub tax_class_id: Uuid,
     #[serde(default = "default_draft_status")]
+    #[schema(value_type = ProductStatusDto)]
     pub status: String,
     #[serde(default = "default_visibility")]
+    #[schema(value_type = ProductVisibilityDto)]
     pub visibility: String,
     #[serde(default)]
     pub weight_grams: Option<i32>,
@@ -1515,7 +1597,7 @@ pub struct CreateAdminProductRequestDto {
     pub translations: Vec<AdminProductTranslationInputDto>,
     #[serde(default)]
     pub category_ids: Vec<Uuid>,
-    #[serde(default)]
+    #[serde(default, alias = "initial_inventory")]
     pub inventory: Option<AdminProductInventoryInputDto>,
     #[serde(default)]
     pub initial_price: Option<CreateAdminProductPriceRequestDto>,
@@ -1540,8 +1622,10 @@ pub struct UpdateAdminProductRequestDto {
     #[serde(default)]
     pub tax_class_id: Option<Uuid>,
     #[serde(default)]
+    #[schema(value_type = Option<ProductStatusDto>)]
     pub status: Option<String>,
     #[serde(default)]
+    #[schema(value_type = Option<ProductVisibilityDto>)]
     pub visibility: Option<String>,
     #[serde(default)]
     pub weight_grams: Option<i32>,
@@ -1763,10 +1847,13 @@ fn default_not_visible() -> String {
 pub struct GenerateVariantsRequestDto {
     pub axes: Vec<GenerateVariantAxisInputDto>,
     #[serde(default = "default_variant_product_type")]
+    #[schema(value_type = VariantProductTypeDto)]
     pub variant_product_type: String,
     #[serde(default = "default_draft_status")]
+    #[schema(value_type = GeneratedVariantStatusDto)]
     pub default_status: String,
     #[serde(default = "default_not_visible")]
+    #[schema(value_type = ProductVisibilityDto)]
     pub default_visibility: String,
     #[serde(default)]
     pub price_rule: VariantPriceRuleDto,
@@ -1804,8 +1891,10 @@ pub struct AttachProductVariantsRequestDto {
 pub struct AttachableVariantCandidateDto {
     pub id: Uuid,
     pub sku: String,
+    #[schema(value_type = ProductTypeDto)]
     pub product_type: String,
     pub name: String,
+    #[schema(value_type = ProductStatusDto)]
     pub status: String,
     pub has_all_axis_values: bool,
     pub missing_axis_codes: Vec<String>,

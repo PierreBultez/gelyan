@@ -6,6 +6,9 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { AdminProductVariantSummaryDtoOptionValues } from './adminProductVariantSummaryDtoOptionValues';
+import type { ProductStatusDto } from './productStatusDto';
+import type { ProductTypeDto } from './productTypeDto';
+import type { ProductVisibilityDto } from './productVisibilityDto';
 
 export interface AdminProductVariantSummaryDto {
   /** @nullable */
@@ -20,12 +23,12 @@ export interface AdminProductVariantSummaryDto {
   option_values: AdminProductVariantSummaryDtoOptionValues;
   /** @nullable */
   price_display?: string | null;
-  product_type: string;
+  product_type: ProductTypeDto;
   sku: string;
-  status: string;
+  status: ProductStatusDto;
   /** @nullable */
   thumbnail_url?: string | null;
-  visibility: string;
+  visibility: ProductVisibilityDto;
   /** @nullable */
   weight_grams?: number | null;
 }

@@ -6,11 +6,12 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { AdminProductStockStateDto } from './adminProductStockStateDto';
+import type { ProductTypeDto } from './productTypeDto';
 
 export type GetAdminProductViewCountsParams = {
   q?: string;
   status?: string;
-  product_type?: string;
+  product_type?: ProductTypeDto;
   include_variants?: boolean;
   needs_completion?: boolean;
   category_id?: string;

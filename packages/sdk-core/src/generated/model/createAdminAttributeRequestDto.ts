@@ -6,12 +6,12 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { CreateAdminAttributeRequestDtoLabelI18n } from './createAdminAttributeRequestDtoLabelI18n';
+import type { SwatchDisplayModeDto } from './swatchDisplayModeDto';
 
 export interface CreateAdminAttributeRequestDto {
   code: string;
   data_type: string;
-  /** @nullable */
-  display_mode?: string | null;
+  display_mode?: SwatchDisplayModeDto | null;
   is_filterable?: boolean;
   is_required?: boolean;
   is_searchable?: boolean;

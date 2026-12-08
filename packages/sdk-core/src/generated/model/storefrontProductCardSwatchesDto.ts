@@ -6,11 +6,12 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { StorefrontCardSwatchOptionDto } from './storefrontCardSwatchOptionDto';
+import type { SwatchDisplayModeDto } from './swatchDisplayModeDto';
 
 export interface StorefrontProductCardSwatchesDto {
   attribute_code: string;
   attribute_label: string;
-  display_mode: string;
+  display_mode: SwatchDisplayModeDto;
   options: StorefrontCardSwatchOptionDto[];
   /** @minimum 0 */
   overflow_count: number;

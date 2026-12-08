@@ -5,9 +5,10 @@
  * Gelyan open-source e-commerce engine REST API (Storefront, Search, Admin Auth, Multi-Scope Config, Hybrid Catalog, Categories, Omnibus Pricing, Media, and Orders).
  * OpenAPI spec version: 0.1.0
  */
+import type { GallerySwitchStrategyDto } from './gallerySwitchStrategyDto';
 
 export interface StorefrontSwatchConfigDto {
-  gallery_switch_strategy: string;
+  gallery_switch_strategy: GallerySwitchStrategyDto;
   show_out_of_stock_variants: boolean;
   show_swatch_tooltip: boolean;
   show_swatches_in_product_list: boolean;

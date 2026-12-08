@@ -3487,7 +3487,7 @@
             "description": "Filter by product type (`simple`, `virtual`, `configurable`).",
             "required": false,
             "schema": {
-              "type": "string"
+              "$ref": "#/components/schemas/ProductTypeDto"
             }
           },
           {
@@ -3708,7 +3708,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "$ref": "#/components/schemas/ProductTypeDto"
             }
           },
           {
@@ -7380,7 +7380,7 @@
             "type": "string"
           },
           "display_mode": {
-            "type": "string"
+            "$ref": "#/components/schemas/SwatchDisplayModeDto"
           },
           "id": {
             "type": "string",
@@ -7489,7 +7489,7 @@
             }
           },
           "swatch_type": {
-            "type": "string"
+            "$ref": "#/components/schemas/OptionSwatchTypeDto"
           },
           "swatch_value": {
             "type": [
@@ -8555,7 +8555,7 @@
             "type": "string"
           },
           "product_type": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductTypeDto"
           },
           "qty_canceled": {
             "type": "string"
@@ -9512,7 +9512,7 @@
             }
           },
           "product_type": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductTypeDto"
           },
           "promotions": {
             "type": "array",
@@ -9524,7 +9524,7 @@
             "type": "string"
           },
           "status": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductStatusDto"
           },
           "tax_class_id": {
             "type": "string",
@@ -9574,7 +9574,7 @@
             }
           },
           "visibility": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductVisibilityDto"
           },
           "weight_grams": {
             "type": [
@@ -9946,7 +9946,7 @@
             "example": "Sweats & Hoodies"
           },
           "product_type": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductTypeDto"
           },
           "sku": {
             "type": "string",
@@ -9959,8 +9959,7 @@
             ]
           },
           "status": {
-            "type": "string",
-            "example": "active"
+            "$ref": "#/components/schemas/ProductStatusDto"
           },
           "thumbnail_url": {
             "type": [
@@ -9984,7 +9983,7 @@
             "format": "int64"
           },
           "visibility": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductVisibilityDto"
           }
         }
       },
@@ -10146,13 +10145,13 @@
             ]
           },
           "product_type": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductTypeDto"
           },
           "sku": {
             "type": "string"
           },
           "status": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductStatusDto"
           },
           "thumbnail_url": {
             "type": [
@@ -10161,7 +10160,7 @@
             ]
           },
           "visibility": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductVisibilityDto"
           },
           "weight_grams": {
             "type": [
@@ -10587,7 +10586,7 @@
             "format": "uuid"
           },
           "display_mode": {
-            "type": "string"
+            "$ref": "#/components/schemas/SwatchDisplayModeDto"
           },
           "label_i18n": {
             "type": "object"
@@ -10656,13 +10655,13 @@
             }
           },
           "product_type": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductTypeDto"
           },
           "sku": {
             "type": "string"
           },
           "status": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductStatusDto"
           }
         }
       },
@@ -11382,7 +11381,7 @@
             "format": "int32"
           },
           "swatch_type": {
-            "type": "string"
+            "$ref": "#/components/schemas/OptionSwatchTypeDto"
           },
           "swatch_value": {
             "type": [
@@ -11407,9 +11406,13 @@
             "type": "string"
           },
           "display_mode": {
-            "type": [
-              "string",
-              "null"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SwatchDisplayModeDto"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "is_filterable": {
@@ -11690,17 +11693,21 @@
             "type": "boolean"
           },
           "product_type": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Product type (`simple`, `virtual`, or `configurable`; defaults to `simple`)."
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProductTypeDto",
+                "description": "Product type (`simple`, `virtual`, or `configurable`; defaults to `simple`)."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "sku": {
             "type": "string"
           },
           "status": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductStatusDto"
           },
           "tax_class_id": {
             "type": "string",
@@ -11725,7 +11732,7 @@
             ]
           },
           "visibility": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductVisibilityDto"
           },
           "weight_grams": {
             "type": [
@@ -11847,6 +11854,13 @@
           "returned"
         ]
       },
+      "GallerySwitchStrategyDto": {
+        "type": "string",
+        "enum": [
+          "replace",
+          "prepend"
+        ]
+      },
       "GenerateVariantAxisInputDto": {
         "type": "object",
         "required": [
@@ -11883,10 +11897,10 @@
             }
           },
           "default_status": {
-            "type": "string"
+            "$ref": "#/components/schemas/GeneratedVariantStatusDto"
           },
           "default_visibility": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductVisibilityDto"
           },
           "image_rule": {
             "$ref": "#/components/schemas/VariantImageRuleDto"
@@ -11904,7 +11918,7 @@
             "$ref": "#/components/schemas/VariantStockRuleDto"
           },
           "variant_product_type": {
-            "type": "string"
+            "$ref": "#/components/schemas/VariantProductTypeDto"
           },
           "weight_rule": {
             "$ref": "#/components/schemas/VariantWeightRuleDto"
@@ -11929,6 +11943,13 @@
             "minimum": 0
           }
         }
+      },
+      "GeneratedVariantStatusDto": {
+        "type": "string",
+        "enum": [
+          "draft",
+          "active"
+        ]
       },
       "HealthResponse": {
         "type": "object",
@@ -12101,6 +12122,14 @@
             ]
           }
         }
+      },
+      "OptionSwatchTypeDto": {
+        "type": "string",
+        "enum": [
+          "text",
+          "color",
+          "image"
+        ]
       },
       "OrderNextAction": {
         "type": "string",
@@ -12552,6 +12581,31 @@
             "example": 800
           }
         }
+      },
+      "ProductStatusDto": {
+        "type": "string",
+        "enum": [
+          "draft",
+          "active",
+          "archived"
+        ]
+      },
+      "ProductTypeDto": {
+        "type": "string",
+        "enum": [
+          "simple",
+          "virtual",
+          "configurable"
+        ]
+      },
+      "ProductVisibilityDto": {
+        "type": "string",
+        "enum": [
+          "catalog_search",
+          "catalog",
+          "search",
+          "not_visible"
+        ]
       },
       "RecordLateWireRefundRequestDto": {
         "type": "object",
@@ -13276,7 +13330,7 @@
             "type": "string"
           },
           "display_mode": {
-            "type": "string"
+            "$ref": "#/components/schemas/SwatchDisplayModeDto"
           },
           "options": {
             "type": "array",
@@ -13417,7 +13471,7 @@
             "example": "79,90 €"
           },
           "product_type": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductTypeDto"
           },
           "short_description": {
             "type": [
@@ -13554,7 +13608,7 @@
             "example": "79,90 €"
           },
           "product_type": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductTypeDto"
           },
           "short_description": {
             "type": [
@@ -13656,7 +13710,7 @@
             "type": "string"
           },
           "product_type": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductTypeDto"
           },
           "sku": {
             "type": "string"
@@ -13798,7 +13852,7 @@
             "format": "uuid"
           },
           "product_type": {
-            "type": "string"
+            "$ref": "#/components/schemas/ProductTypeDto"
           },
           "short_description": {
             "type": [
@@ -13848,8 +13902,7 @@
         ],
         "properties": {
           "gallery_switch_strategy": {
-            "type": "string",
-            "example": "replace"
+            "$ref": "#/components/schemas/GallerySwitchStrategyDto"
           },
           "show_out_of_stock_variants": {
             "type": "boolean"
@@ -13954,7 +14007,7 @@
             "type": "string"
           },
           "display_mode": {
-            "type": "string"
+            "$ref": "#/components/schemas/SwatchDisplayModeDto"
           },
           "label": {
             "type": "string"
@@ -14004,6 +14057,14 @@
           "live",
           "mixed",
           "unavailable"
+        ]
+      },
+      "SwatchDisplayModeDto": {
+        "type": "string",
+        "enum": [
+          "dropdown",
+          "text_swatch",
+          "visual_swatch"
         ]
       },
       "TaxBreakdownEntryDto": {
@@ -14124,9 +14185,13 @@
             "format": "int32"
           },
           "swatch_type": {
-            "type": [
-              "string",
-              "null"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OptionSwatchTypeDto"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "swatch_value": {
@@ -14141,9 +14206,13 @@
         "type": "object",
         "properties": {
           "display_mode": {
-            "type": [
-              "string",
-              "null"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SwatchDisplayModeDto"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "is_filterable": {
@@ -14430,9 +14499,13 @@
             "description": "SKU can change only on a deletable, never-published draft."
           },
           "status": {
-            "type": [
-              "string",
-              "null"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProductStatusDto"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "tax_class_id": {
@@ -14464,9 +14537,13 @@
             ]
           },
           "visibility": {
-            "type": [
-              "string",
-              "null"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProductVisibilityDto"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "weight_grams": {
@@ -14840,6 +14917,13 @@
               }
             }
           }
+        ]
+      },
+      "VariantProductTypeDto": {
+        "type": "string",
+        "enum": [
+          "simple",
+          "virtual"
         ]
       },
       "VariantStockRuleDto": {

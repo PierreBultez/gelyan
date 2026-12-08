@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE inventory_items\n            SET reserved_qty = reserved_qty + $1, updated_at = now()\n            WHERE product_id = $2\n              AND source_code = $3\n              AND (NOT manage_stock OR allow_backorder OR quantity - reserved_qty >= $1)\n            RETURNING (\n                new.manage_stock AND NOT new.allow_backorder\n                AND (old.quantity > old.reserved_qty) <> (new.quantity > new.reserved_qty)\n            ) AS \"availability_changed!\"\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "availability_changed!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Numeric",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "e955adfa89c6345fe63b724d55f0445309bc5697c773ec07ef1e62b23c8e44c4"
+}

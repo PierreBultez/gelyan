@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { ProductMediaVariantDto } from './productMediaVariantDto';
+import type { ProductTypeDto } from './productTypeDto';
 import type { StorefrontProductCardSwatchesDto } from './storefrontProductCardSwatchesDto';
 import type { StorefrontSearchHitDtoAttributes } from './storefrontSearchHitDtoAttributes';
 
@@ -28,7 +29,7 @@ export interface StorefrontSearchHitDto {
   /** Integer minor units for deterministic range filtering and sorting. */
   price_minor: number;
   product_id: string;
-  product_type: string;
+  product_type: ProductTypeDto;
   /** @nullable */
   short_description?: string | null;
   sku: string;

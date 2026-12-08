@@ -6,12 +6,13 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { CreateAdminAttributeOptionRequestDtoLabelI18n } from './createAdminAttributeOptionRequestDtoLabelI18n';
+import type { OptionSwatchTypeDto } from './optionSwatchTypeDto';
 
 export interface CreateAdminAttributeOptionRequestDto {
   code: string;
   label_i18n: CreateAdminAttributeOptionRequestDtoLabelI18n;
   sort_order?: number;
-  swatch_type?: string;
+  swatch_type?: OptionSwatchTypeDto;
   /** @nullable */
   swatch_value?: string | null;
 }
