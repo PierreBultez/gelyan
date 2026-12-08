@@ -9,6 +9,7 @@
 | `kopang-theme.css` | Tailwind CSS v4 `@theme` tokens, `@font-face`, base layer (focus ring, `tabular-nums`, reduced motion) |
 | `kopang-wordmark.svg` / `kopang-wordmark-inverse.svg` | Outlined wordmark (Space Grotesk 700, tracking −0.06 em), ink `#0E0E0E` / paper `#F7F7F5`, viewBox `0 0 336.2 72.8` (ratio 4.618:1) |
 | `kopang-favicon.svg` | Paper "K" on an ink square, 32×32 grid, no radius |
+| [`mockups-p1-1/index.html`](mockups-p1-1/index.html) | Phase P1.1 static mockups (configurable product page in 5 states, product cards with swatches, cart variant line, 100 % virtual checkout), same HTML at 375 and 1280 px. Serve the repo root (`python3 -m http.server 8765`) and open `/docs/design/kopang/mockups-p1-1/`. Reference only: rebuild with Angular + Tailwind from the tokens. |
 
 ---
 
@@ -101,7 +102,7 @@ Material components are themed through `mat.*-overrides()` mixins fed with the t
 | Stock | Tailwind primitive | « En stock » (check icon), « Rupture » (cross icon, muted) | Never a quantity, never urgency. |
 | Alert / banner | Tailwind primitive | info, success, warning, error, neutral (L221-28) | `role="alert"` for errors, `role="status"` for async success, `role="note"` for static notices; 6 px left rule + icon + bold title. |
 | Product card | standalone `kp-product-card` | default, hover (title underline), focus (inset ring), sale, out of stock, loading (skeleton), missing image (placeholder) | Whole card clickable via the title link's stretched `::after`: one tab stop. Image 4:5 with explicit size, `alt` = product description. Interactive card swatches (P1.1) sit at `z-index: 2` above the stretched link so clicking a swatch previews the variant image without navigating prematurely. |
-| Swatch selector *(P1.1)* | standalone `kp-variant-selector` (`<fieldset>` + `role="radiogroup"`) | default, hover, selected (2 px ink frame + 2 px paper inset gap for visual swatches; ink fill + paper text for text swatches), out of stock (high-contrast dual-stroke diagonal slash + muted label), unavailable (disabled), focus-visible | Tokens in `kopang-theme.css` (`--swatch-size` 44 px, `--swatch-size-card` 24 px, `--swatch-tooltip-size` 80 px, `--swatch-gap` 8 px). Never colour alone: legend displays `{Axis} : {Selected Label}`, OOS carries `aria-label="{Label} — Rupture"`, roving `tabindex` + arrow keys, polite live region announces price/stock changes. See `docs/specs/configurable-products-and-swatches.md §9.1`. |
+| Swatch selector *(P1.1)* | standalone `kp-variant-selector` (`<fieldset>` + `role="radiogroup"`) | default, hover, selected (product page: ink border + 20 px ink check badge in the corner; product card: 2 px ink frame + 2 px paper inset gap; text swatches: ink fill + paper text), out of stock (high-contrast dual-stroke diagonal slash + muted label, **still selectable**), unavailable combination (dashed border, `aria-disabled`), focus-visible. Anatomy and states: §9 | Tokens in `kopang-theme.css` (`--swatch-size` 44 px, `--swatch-size-card` 24 px, `--swatch-tooltip-size` 80 px, `--swatch-gap` 8 px). Never colour alone: legend displays `{Axis} : {Selected Label}`, OOS carries `aria-label="{Label} — Rupture"`, roving `tabindex` + arrow keys, polite live region announces price/stock changes. See `docs/specs/configurable-products-and-swatches.md §9.1`. |
 | Breadcrumb | `<nav aria-label="Fil d'Ariane"><ol>` | link hover, focus, current (`aria-current="page"`) | Wraps, never truncated; JSON-LD `BreadcrumbList` from the same data. |
 | Pagination | real links `?page=N` (**not** `mat-paginator`) | current (ink), hover, focus, disabled prev/next (dashed) | `<nav aria-label="Pagination">`, `aria-current="page"`, `rel="next"`; SSR-crawlable. Mobile hides page 3 and step labels (sr-only kept). |
 | Tabs | `mat-tab-nav-bar` (routed, account) / `mat-tab-group` (in-page) | selected (6 px rule), hover, focus, disabled (strike-through) | Arrow-key navigation from Material. |
@@ -167,3 +168,46 @@ Customer is addressed with **« vous »**. Short, factual, verb-first buttons, e
 - Storefront mapping notes (Sprint 4b): text fields, checkboxes and choice cards are native controls styled with the canvas `.kp-*` classes (label above the field, exactly as the mockups); Material is used for the country `mat-select`, the toast (`MatSnackBar`) and the CDK accordion / clipboard. The add-to-cart button reads « Ajouter au panier » without « · {total} »: the line total is not returned by the product API and the frontend never computes money.
 - Withdrawal step-2 wording and the 2-step flow to be specified in `docs/specs/` before P1.
 - INPI / EUIPO clearance of the name "Kopang" before any public release (unchanged).
+
+## 9. P1.1 additions — configurable products, swatches, virtual products (mockups 2026-12-08)
+
+Screens: [`mockups-p1-1/`](mockups-p1-1/index.html) (supersedes the earlier canvas sketch « P1 · Produit configurable », which predates the spec: there the out-of-stock size was a disabled dashed button). Normative behaviour stays in `docs/specs/configurable-products-and-swatches.md` (§6.4 selection state machine, §7.2 virtual checkout, §9.1); this section only records the visual and interaction decisions taken while drawing.
+
+**Product page selector (`kp-variant-selector`)**
+- Visual swatch: 44 × 44 button, 2 px `--color-border` border, 2 px paper gap, 1 px `--color-border-subtle` hairline around the chip (keeps near-paper colours like Écru visible). Selected: ink border + 20 px ink check badge (paper border) in the bottom-right corner, so selection never relies on the border colour alone; the legend repeats « Couleur : Noir ».
+- Text swatch: existing size button (min 52 × 48, ink border); selected = ink fill + paper text.
+- Out of stock: dual-stroke diagonal (2 px ink core between two 2 px paper strokes, `linear-gradient(to top left …)`), readable on black, white and on a selected ink fill. The option stays clickable (photo, price and « Épuisé » shown). Dashed border + `aria-disabled` is reserved for **unavailable** combinations (§6.4).
+- Tooltip (`show_swatch_tooltip`): label + 80 × 80 preview (`--swatch-tooltip-size`) above the swatch, 2 px ink border + `--shadow-hard-sm`, on hover and `:focus-visible`, `aria-hidden` (the name is in `aria-label`). It may cover the price block briefly; it never covers the swatch row.
+- Before a complete selection the price block shows the parent summary: « À partir de » + the cheapest price; when the cheapest promoted variant carries an Omnibus badge, the badge and « Prix antérieur (30 j.) » are shown too (spec §4.1), with sr-only « Promotion −12 % sur une variante. ».
+- Missing axis: the fieldset gets a 6 px error left rule (`box-shadow: inset 6px 0 0 --color-error`), the message sits between legend and options (`role="alert"`), the radiogroup gets `aria-invalid` + `aria-describedby`, focus moves to the first option of that axis. Button label becomes « Choisissez : {axe} ».
+- A size is crossed out only when the selected colour makes it out of stock: with no colour selected, « XL » stays plain because another colour has it in stock (§6.4 rule 1).
+- Out-of-stock variant selected: the quantity field is replaced by a « Rupture » badge, the button is « Épuisé » (`aria-disabled`, dashed), and an info alert suggests the same option in other in-stock values (« Le XL est disponible en Pin nordique et en Écru. » + link), computed client-side from `configurable.variants`.
+- Dropdown axis (`display_mode = dropdown`): `mat-select` themed as `.kp-select`; an out-of-stock option keeps the suffix « — Rupture » (uppercase tag, muted) and stays selectable.
+- Gallery: thumbnails count follows the variant media; the main image switches as soon as the axis with `update_preview_image` is chosen, even before the size.
+
+**Product cards**
+- Swatches sit right under the image, above the overline, at `z-index: 2` over the stretched title link. Each swatch is a 44 × 44 hit area around a 24 px chip (`--swatch-size-card`); selected = 2 px ink frame + 2 px paper gap; out of stock = same dual-stroke diagonal.
+- Visible swatches: **4 from 1024 px, 2 below**, then « +N » (link to the product, `aria-label="Et N autres variantes"`), where N = options hidden for width + server `overflow_count`. The cap is per breakpoint (no measuring), so SSR and hydration render the same row.
+- « À partir de » sits on its own line above the price on cards (avoids clipping « TTC » in 2-column mobile cards).
+- Virtual products show « Article immatériel · sans livraison » (mail icon, muted) instead of the stock line.
+
+**Cart & checkout**
+- Variant line: variant thumbnail (`cart_thumbnail_source`), title = parent name linking to `/p/{parent}?color=…&size=…`, options line « Couleur : Noir · Taille : M » (keys muted), variant reference, plus a « Modifier la couleur ou la taille » link to the same URL.
+- Virtual line: « Article immatériel — aucune livraison requise. » under the title.
+- 100 % virtual checkout: steps renumbered 1–3 (Coordonnées, Adresse de facturation, Paiement); a calm note row (`role="note"`, hairlines, no alert colour) between steps 1 and 2; billing fields use `autocomplete="billing …"`; summary line « Livraison — Sans livraison (article immatériel) ».
+
+**Copy added (fr-FR, vouvoiement)**
+
+| Key | Exact copy |
+|---|---|
+| Price range | À partir de {price} |
+| Incomplete selection button | Choisissez vos options · Choisissez : {axe} |
+| Missing axis error | Sélectionnez une option pour « {axe} ». |
+| Out-of-stock option | {option} — Rupture |
+| Alternative suggestion | Le {option} est disponible en {valeurs}. · Voir {valeur}, {option} |
+| Live region | {couleur}, taille {taille} — {prix}, en stock · {couleur}, taille {taille} — Rupture |
+| Card overflow | +{n} (`aria-label` « Et {n} autres variantes ») |
+| Cart line edit link | Modifier la couleur ou la taille |
+| Virtual line / checkout note | Article immatériel — aucune livraison requise. |
+| Virtual card | Article immatériel · sans livraison |
+| Checkout summary | Sans livraison (article immatériel) |

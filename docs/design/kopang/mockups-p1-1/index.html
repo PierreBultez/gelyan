@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kopang — maquettes P1.1 (configurables, pastilles, produits virtuels)</title>
+<link rel="stylesheet" href="kopang-granite.css">
+<link rel="stylesheet" href="kopang-p1-1.css">
+<style>
+.ix-row{display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start;padding:24px 0;border-top:2px solid var(--color-border-strong)}
+.ix-meta{flex:1 1 260px;min-width:0;display:flex;flex-direction:column;gap:8px}
+.ix-frames{display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start}
+.ix-frame{display:flex;flex-direction:column;gap:6px}
+.ix-frame span{font-size:12px;line-height:16px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--color-text-muted)}
+.ix-box{border:2px solid var(--color-border-strong);background:var(--color-surface-raised);overflow:hidden}
+.ix-m{width:379px;height:720px}.ix-m iframe{width:375px;height:716px;border:0;display:block}
+.ix-d{width:644px;height:504px}.ix-d iframe{width:1280px;height:1000px;border:0;display:block;transform:scale(.5);transform-origin:0 0}
+</style>
+</head>
+<body>
+<div class="kp" style="min-height:100vh">
+<main class="kp-container" style="padding-top:32px;padding-bottom:64px">
+  <div class="kp-stack" style="gap:12px;margin-bottom:24px">
+    <p class="kp-overline kp-muted">Kopang « Granite » · Phase P1.1</p>
+    <h1 class="kp-h1">Produits configurables, pastilles et produits virtuels</h1>
+    <p class="kp-sm kp-muted" style="max-width:72ch">Maquettes statiques (référence visuelle, pas du code de production). Chaque page est le même HTML en 375 px et en 1280 px. Sources de vérité : <code>docs/specs/configurable-products-and-swatches.md</code> (§6.4, §7.2, §9.1) et <code>../README.md</code>. Catalogue de démonstration unique pour tous les écrans : Hoodie Essentiel Kopang, 8 couleurs × 4 tailles, Noir / M en promotion, Noir / XL et toute la couleur Sable en rupture.</p>
+    <p class="kp-sm">Back-office correspondant : <a class="kp-link" href="../../gelyan-admin/mockups-p1-1/index.html">Gelyan Admin — maquettes P1.1</a>.</p>
+  </div>
+  <section aria-labelledby="g-26">
+    <h2 class="kp-h2" id="g-26" style="margin:24px 0 8px">Fiche produit configurable</h2>
+    <article class="ix-row">
+      <div class="ix-meta"><h3 class="kp-h4">1 · Sélection incomplète</h3><p class="kp-sm kp-muted">« À partir de 69,90 € », pastilles couleur (hex + texture avec aperçu 80 px), tailles en pastilles texte, bouton « Choisissez vos options ».</p><a class="kp-link kp-sm" href="product-initial.html">Ouvrir la page</a></div>
+      <div class="ix-frames">
+        <div class="ix-frame"><span>375 px</span><div class="ix-box ix-m"><iframe src="product-initial.html" title="1 · Sélection incomplète — 375 px" loading="lazy"></iframe></div></div>
+        <div class="ix-frame"><span>1280 px (réduit à 50 %)</span><div class="ix-box ix-d"><iframe src="product-initial.html" title="1 · Sélection incomplète — 1280 px" loading="lazy" tabindex="-1"></iframe></div></div>
+      </div>
+    </article>
+    <article class="ix-row">
+      <div class="ix-meta"><h3 class="kp-h4">2 · Clic avant sélection</h3><p class="kp-sm kp-muted">Couleur choisie (aperçu photo), erreur en ligne sur « Taille », focus sur la première taille.</p><a class="kp-link kp-sm" href="product-error.html">Ouvrir la page</a></div>
+      <div class="ix-frames">
+        <div class="ix-frame"><span>375 px</span><div class="ix-box ix-m"><iframe src="product-error.html" title="2 · Clic avant sélection — 375 px" loading="lazy"></iframe></div></div>
+        <div class="ix-frame"><span>1280 px (réduit à 50 %)</span><div class="ix-box ix-d"><iframe src="product-error.html" title="2 · Clic avant sélection — 1280 px" loading="lazy" tabindex="-1"></iframe></div></div>
+      </div>
+    </article>
+    <article class="ix-row">
+      <div class="ix-meta"><h3 class="kp-h4">3 · Variante en stock</h3><p class="kp-sm kp-muted">Noir / M : photo Noir, promo Omnibus −12 %, référence de la variante, « En stock », « Ajouter au panier ».</p><a class="kp-link kp-sm" href="product-in-stock.html">Ouvrir la page</a></div>
+      <div class="ix-frames">
+        <div class="ix-frame"><span>375 px</span><div class="ix-box ix-m"><iframe src="product-in-stock.html" title="3 · Variante en stock — 375 px" loading="lazy"></iframe></div></div>
+        <div class="ix-frame"><span>1280 px (réduit à 50 %)</span><div class="ix-box ix-d"><iframe src="product-in-stock.html" title="3 · Variante en stock — 1280 px" loading="lazy" tabindex="-1"></iframe></div></div>
+      </div>
+    </article>
+    <article class="ix-row">
+      <div class="ix-meta"><h3 class="kp-h4">4 · Variante en rupture</h3><p class="kp-sm kp-muted">Noir / XL sélectionné (barré), badge « Rupture », quantité masquée, bouton « Épuisé », alternative proposée.</p><a class="kp-link kp-sm" href="product-out-of-stock.html">Ouvrir la page</a></div>
+      <div class="ix-frames">
+        <div class="ix-frame"><span>375 px</span><div class="ix-box ix-m"><iframe src="product-out-of-stock.html" title="4 · Variante en rupture — 375 px" loading="lazy"></iframe></div></div>
+        <div class="ix-frame"><span>1280 px (réduit à 50 %)</span><div class="ix-box ix-d"><iframe src="product-out-of-stock.html" title="4 · Variante en rupture — 1280 px" loading="lazy" tabindex="-1"></iframe></div></div>
+      </div>
+    </article>
+    <article class="ix-row">
+      <div class="ix-meta"><h3 class="kp-h4">5 · Axe en liste déroulante</h3><p class="kp-sm kp-muted">Taille réglée en « Liste déroulante » : mat-select ouvert, option « XL — Rupture ».</p><a class="kp-link kp-sm" href="product-dropdown.html">Ouvrir la page</a></div>
+      <div class="ix-frames">
+        <div class="ix-frame"><span>375 px</span><div class="ix-box ix-m"><iframe src="product-dropdown.html" title="5 · Axe en liste déroulante — 375 px" loading="lazy"></iframe></div></div>
+        <div class="ix-frame"><span>1280 px (réduit à 50 %)</span><div class="ix-box ix-d"><iframe src="product-dropdown.html" title="5 · Axe en liste déroulante — 1280 px" loading="lazy" tabindex="-1"></iframe></div></div>
+      </div>
+    </article>
+  </section>
+  <section aria-labelledby="g-18">
+    <h2 class="kp-h2" id="g-18" style="margin:24px 0 8px">Listes de produits</h2>
+    <article class="ix-row">
+      <div class="ix-meta"><h3 class="kp-h4">Cartes avec pastilles</h3><p class="kp-sm kp-muted">Configurable visuel (aperçu, rupture, +N), configurable en pastilles texte, produit simple, produit virtuel.</p><a class="kp-link kp-sm" href="product-cards.html">Ouvrir la page</a></div>
+      <div class="ix-frames">
+        <div class="ix-frame"><span>375 px</span><div class="ix-box ix-m"><iframe src="product-cards.html" title="Cartes avec pastilles — 375 px" loading="lazy"></iframe></div></div>
+        <div class="ix-frame"><span>1280 px (réduit à 50 %)</span><div class="ix-box ix-d"><iframe src="product-cards.html" title="Cartes avec pastilles — 1280 px" loading="lazy" tabindex="-1"></iframe></div></div>
+      </div>
+    </article>
+  </section>
+  <section aria-labelledby="g-18">
+    <h2 class="kp-h2" id="g-18" style="margin:24px 0 8px">Panier et commande</h2>
+    <article class="ix-row">
+      <div class="ix-meta"><h3 class="kp-h4">Panier : ligne de variante</h3><p class="kp-sm kp-muted">Vignette de la variante, lien vers le parent présélectionné, « Couleur : Noir · Taille : M », article immatériel.</p><a class="kp-link kp-sm" href="cart-variant.html">Ouvrir la page</a></div>
+      <div class="ix-frames">
+        <div class="ix-frame"><span>375 px</span><div class="ix-box ix-m"><iframe src="cart-variant.html" title="Panier : ligne de variante — 375 px" loading="lazy"></iframe></div></div>
+        <div class="ix-frame"><span>1280 px (réduit à 50 %)</span><div class="ix-box ix-d"><iframe src="cart-variant.html" title="Panier : ligne de variante — 1280 px" loading="lazy" tabindex="-1"></iframe></div></div>
+      </div>
+    </article>
+    <article class="ix-row">
+      <div class="ix-meta"><h3 class="kp-h4">Commande 100 % immatérielle</h3><p class="kp-sm kp-muted">Coordonnées, adresse de facturation, note « aucune livraison requise », paiement, CGV.</p><a class="kp-link kp-sm" href="checkout-virtual.html">Ouvrir la page</a></div>
+      <div class="ix-frames">
+        <div class="ix-frame"><span>375 px</span><div class="ix-box ix-m"><iframe src="checkout-virtual.html" title="Commande 100 % immatérielle — 375 px" loading="lazy"></iframe></div></div>
+        <div class="ix-frame"><span>1280 px (réduit à 50 %)</span><div class="ix-box ix-d"><iframe src="checkout-virtual.html" title="Commande 100 % immatérielle — 1280 px" loading="lazy" tabindex="-1"></iframe></div></div>
+      </div>
+    </article>
+  </section>
+</main>
+</div>
+</body>
+</html>

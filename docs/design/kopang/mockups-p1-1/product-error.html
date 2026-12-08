@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hoodie Essentiel Kopang — Clic avant sélection complète — Kopang (maquette P1.1)</title>
+<!-- Static mockup of the Kopang « Granite » storefront, Phase P1.1 (reference only, not production code).
+     Spec: docs/specs/configurable-products-and-swatches.md · Design system: docs/design/kopang/README.md -->
+<link rel="stylesheet" href="kopang-granite.css">
+<link rel="stylesheet" href="kopang-p1-1.css">
+</head>
+<body>
+<div class="kp" style="min-height: 100vh">
+<a class="kp-sr" href="#contenu">Aller au contenu</a>
+<div class="kp-demo surface-inverse" role="note" aria-label="Boutique de démonstration"><div class="kp-demo__inner"><span class="kp-demo__tag">Démo</span><span>Kopang est une marque fictive. Aucune commande n'est expédiée ni débitée.</span></div></div>
+
+<header class="kp-header">
+  <div class="kp-container">
+    <div class="kp-header__bar">
+      <button class="kp-btn kp-btn--ghost kp-btn--icon kp-m" type="button" aria-label="Ouvrir le menu" aria-expanded="false" style="margin-left: -12px"><svg class="kp-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"></path></svg></button>
+      <a class="kp-logo" href="index.html"><img src="../kopang-wordmark.svg" alt="Kopang — accueil"></a>
+      <nav class="kp-nav kp-d" aria-label="Navigation principale"><a href="product-cards.html">Homme</a><a href="#">Femme</a><a href="#">Accessoires</a><a href="#">Entretien</a></nav>
+      <form class="kp-search kp-d" role="search"><label class="kp-sr" for="q-d">Rechercher un produit</label><div class="kp-input"><svg class="kp-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-4-4"></path></svg><input id="q-d" type="search" role="combobox" aria-expanded="false" aria-autocomplete="list" placeholder="Rechercher"></div></form>
+      <div class="kp-row" style="gap: 4px; margin-left: auto; margin-right: -10px">
+        <a class="kp-btn kp-btn--ghost" href="#" aria-label="Mon compte"><svg class="kp-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"></circle><path d="M4 21c1-4 4-6 8-6s7 2 8 6"></path></svg><span class="kp-d">Compte</span></a>
+        <a class="kp-btn kp-btn--ghost" href="cart-variant.html" aria-label="Panier, 5 articles"><svg class="kp-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14l-1 13H6L5 8z"></path><path d="M9 8V6a3 3 0 0 1 6 0v2"></path></svg><span class="kp-d" aria-hidden="true">Panier</span><span class="kp-cartcount" aria-hidden="true">5</span></a>
+      </div>
+    </div>
+    <form class="kp-search kp-m" role="search" style="padding-bottom: 12px"><label class="kp-sr" for="q-m">Rechercher un produit</label><div class="kp-input"><svg class="kp-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-4-4"></path></svg><input id="q-m" type="search" role="combobox" aria-expanded="false" aria-autocomplete="list" placeholder="Rechercher un produit"></div></form>
+  </div>
+</header>
+
+
+<main id="contenu" class="kp-container" style="padding-top: 16px; padding-bottom: 48px">
+  <div class="kp-mockbar"><span class="kp-spec">Maquette P1.1 · Fiche produit configurable · État 2/5 — Clic avant sélection complète</span><a class="kp-link kp-sm" href="index.html">Tous les écrans</a></div>
+  <nav class="kp-crumbs" aria-label="Fil d'Ariane" style="padding-bottom: 12px"><ol><li><a href="index.html">Accueil</a></li><li aria-hidden="true">/</li><li><a href="product-cards.html">Homme</a></li><li aria-hidden="true">/</li><li><a href="#">Sweats</a></li><li aria-hidden="true">/</li><li aria-current="page">Hoodie Essentiel Kopang</li></ol></nav>
+  <div class="kp-cols kp-cols--75 kp-cols--g0 kp-panel" style="background: var(--color-surface)">
+    <div class="kp-stack" style="border-right: 2px solid var(--color-border-strong)">
+      <div class="kp-img kp-r-45" aria-live="off"><span class="kp-img__label"><span class="kp-img__sw " style="background:#5B665A"></span>Photo de la variante Pin nordique · 1/3<br>bascule à la sélection de la couleur</span></div>
+      <div class="kp-cols kp-cols--g0" style="grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 2px solid var(--color-border-strong)">
+        <button type="button" class="kp-img kp-r-45 kp-thumb" aria-label="Photo 1 sur 3" aria-current="true" style="border-right: 2px solid var(--color-border-strong)"></button>
+        <button type="button" class="kp-img kp-r-45 kp-thumb" aria-label="Photo 2 sur 3" style="border-right: 2px solid var(--color-border-strong)"></button>
+        <button type="button" class="kp-img kp-r-45 kp-thumb" aria-label="Photo 3 sur 3" style="border-right: 2px solid var(--color-border-strong)"></button>
+        <span class="kp-img kp-r-45" aria-hidden="true" style="background: var(--color-surface)"></span>
+      </div>
+    </div>
+    <div class="kp-stack kp-pad kp-pad-d-32" style="gap: 20px">
+      <div class="kp-stack" style="gap: 8px">
+        <p class="kp-overline kp-muted">Sweats · Réf. KPG-HOODIE-CFG</p>
+        <h1 class="kp-h1" style="font-size: 32px; line-height: 34px">Hoodie Essentiel Kopang</h1>
+      </div>
+      <div class="kp-pdp-price">
+        <div class="kp-pdp-price__main"><span class="kp-badge kp-badge--sale" aria-hidden="true">−12 %</span><span class="kp-sr">Promotion −12 % sur une variante. </span><p class="kp-pdp-price__value is-sale"><span class="kp-pdp-price__from">À partir de</span> 69,90 €</p></div>
+        <p class="kp-sm kp-muted">TTC · TVA 20 % incluse</p>
+        <p class="kp-pdp-price__ref">Prix antérieur (30 j.) : <s>79,90 €</s></p>
+      </div>
+      <fieldset class="kp-vs">
+        <legend class="kp-vs__legend"><span>Couleur : <span class="v">Pin nordique</span></span></legend>
+        <div class="kp-vs__opts" role="radiogroup" aria-label="Couleur">
+          <button type="button" role="radio" class="kp-sw" aria-checked="false" tabindex="-1" aria-label="Noir"><span class="kp-sw__chip" style="background:#111111"></span><span class="kp-sw__check" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></span><span class="kp-sw__tip" aria-hidden="true"><span class="kp-sw__tip-img" style="background:#111111"></span>Noir</span></button>
+          <button type="button" role="radio" class="kp-sw" aria-checked="true" tabindex="0" aria-label="Pin nordique"><span class="kp-sw__chip" style="background:#5B665A"></span><span class="kp-sw__check" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></span><span class="kp-sw__tip" aria-hidden="true"><span class="kp-sw__tip-img" style="background:#5B665A"></span>Pin nordique</span></button>
+          <button type="button" role="radio" class="kp-sw" aria-checked="false" tabindex="-1" aria-label="Laine granit"><span class="kp-sw__chip tx-granit"></span><span class="kp-sw__check" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></span><span class="kp-sw__tip" aria-hidden="true"><span class="kp-sw__tip-img tx-granit"></span>Laine granit</span></button>
+          <button type="button" role="radio" class="kp-sw is-oos" aria-checked="false" tabindex="-1" aria-label="Sable — Rupture"><span class="kp-sw__chip" style="background:#C8B48A"></span><span class="kp-sw__check" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></span><span class="kp-sw__tip" aria-hidden="true"><span class="kp-sw__tip-img" style="background:#C8B48A"></span>Sable — Rupture</span></button>
+          <button type="button" role="radio" class="kp-sw" aria-checked="false" tabindex="-1" aria-label="Écru"><span class="kp-sw__chip" style="background:#EAE3D2"></span><span class="kp-sw__check" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></span><span class="kp-sw__tip" aria-hidden="true"><span class="kp-sw__tip-img" style="background:#EAE3D2"></span>Écru</span></button>
+          <button type="button" role="radio" class="kp-sw" aria-checked="false" tabindex="-1" aria-label="Ardoise"><span class="kp-sw__chip" style="background:#4A5560"></span><span class="kp-sw__check" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></span><span class="kp-sw__tip" aria-hidden="true"><span class="kp-sw__tip-img" style="background:#4A5560"></span>Ardoise</span></button>
+          <button type="button" role="radio" class="kp-sw" aria-checked="false" tabindex="-1" aria-label="Brique"><span class="kp-sw__chip" style="background:#8E3B2E"></span><span class="kp-sw__check" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></span><span class="kp-sw__tip" aria-hidden="true"><span class="kp-sw__tip-img" style="background:#8E3B2E"></span>Brique</span></button>
+          <button type="button" role="radio" class="kp-sw" aria-checked="false" tabindex="-1" aria-label="Marine"><span class="kp-sw__chip" style="background:#1F2A44"></span><span class="kp-sw__check" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></span><span class="kp-sw__tip" aria-hidden="true"><span class="kp-sw__tip-img" style="background:#1F2A44"></span>Marine</span></button>
+        </div>
+      </fieldset>
+      <fieldset class="kp-vs is-error">
+        <legend class="kp-vs__legend"><span>Taille</span><a class="kp-link kp-sm" href="#" style="font-weight: 400">Guide des tailles</a></legend>
+        <p class="kp-error" id="err-taille" role="alert"><svg class="kp-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v6M12 17v.01"></path></svg>Sélectionnez une option pour « Taille ».</p>
+        <div class="kp-vs__opts" role="radiogroup" aria-label="Taille" aria-invalid="true" aria-describedby="err-taille">
+          <button type="button" role="radio" class="kp-sw kp-sw--text is-focus" aria-checked="false" tabindex="0">S</button>
+          <button type="button" role="radio" class="kp-sw kp-sw--text" aria-checked="false" tabindex="-1">M</button>
+          <button type="button" role="radio" class="kp-sw kp-sw--text" aria-checked="false" tabindex="-1">L</button>
+          <button type="button" role="radio" class="kp-sw kp-sw--text" aria-checked="false" tabindex="-1">XL</button>
+        </div>
+      </fieldset>
+      
+      <div class="kp-row" style="align-items: flex-end; gap: 16px; flex-wrap: wrap"><div class="kp-field"><label class="kp-label" for="qty">Quantité</label>
+          <div class="kp-qty kp-qty--lg"><button type="button" aria-label="Diminuer la quantité" disabled><svg class="kp-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"></path></svg></button><input id="qty" type="text" inputmode="numeric" value="1"><button type="button" aria-label="Augmenter la quantité"><svg class="kp-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button></div>
+        </div></div>
+      <button type="button" class="kp-btn kp-btn--primary kp-btn--lg kp-btn--block" aria-describedby="err-taille">Choisissez : Taille</button>
+      <div class="kp-sr" role="status" aria-live="polite"></div>
+      <p class="kp-live-demo"><span class="kp-spec">Note</span><span>Après le clic : le focus va sur la première taille, l'erreur est annoncée (role="alert"). La photo montre déjà le Pin nordique (aperçu dès la couleur choisie).</span></p>
+      <ul class="kp-stack kp-sm" style="gap: 8px">
+        <li class="kp-row" style="gap: 10px"><svg class="kp-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6h12v10H2zM14 10h4l4 3v3h-8"></path><circle cx="6" cy="18" r="2"></circle><circle cx="18" cy="18" r="2"></circle></svg><span>Livraison en 3 à 5 jours ouvrés · 5,90 €</span></li>
+        <li class="kp-row" style="gap: 10px"><svg class="kp-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h11a5 5 0 0 1 0 10H8"></path><path d="m8 5-4 4 4 4"></path></svg><span>14 jours pour changer d'avis</span></li>
+        <li class="kp-row" style="gap: 10px"><svg class="kp-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6l-8-3z"></path></svg><span>Garantie légale de conformité : 2 ans. <a class="kp-link" href="#">En savoir plus</a></span></li>
+      </ul>
+      <div class="kp-acc">
+        <div class="kp-acc__item"><h2><button class="kp-acc__trigger" type="button" aria-expanded="false">Description <svg class="kp-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button></h2></div>
+        <div class="kp-acc__item"><h2><button class="kp-acc__trigger" type="button" aria-expanded="false">Composition et entretien <svg class="kp-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button></h2></div>
+        <div class="kp-acc__item"><h2><button class="kp-acc__trigger" type="button" aria-expanded="false">Livraison et retours <svg class="kp-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button></h2></div>
+        <div class="kp-acc__item"><h2><button class="kp-acc__trigger" type="button" aria-expanded="false">Sécurité produit <svg class="kp-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button></h2></div>
+      </div>
+    </div>
+  </div>
+</main>
+<footer class="kp-footer surface-inverse">
+  <div class="kp-container">
+    <div class="kp-footer__cols">
+      <div style="grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; padding-bottom: 24px; border-bottom: 1px solid #5A5A5A">
+        <img src="../kopang-wordmark-inverse.svg" alt="Kopang" style="height: 32px; width: auto; display: block">
+        <p class="kp-sm" style="color: var(--color-text-inverse-muted); max-width: 420px">Vêtements de travail et de plein air, taillés pour durer. Laine, cuir, toile : rien de superflu.</p>
+      </div>
+      <div><p class="kp-footer__h">Boutique</p><ul class="kp-footer__list"><li><a href="#">Homme</a></li><li><a href="#">Femme</a></li><li><a href="#">Accessoires</a></li><li><a href="#">Entretien</a></li></ul></div>
+      <div><p class="kp-footer__h">Aide</p><ul class="kp-footer__list"><li><a href="#">Livraison et retours</a></li><li><a href="#">Suivre une commande</a></li><li><a href="#">Garanties légales</a></li><li><a href="#">Nous contacter</a></li></ul></div>
+      <div><p class="kp-footer__h">Informations légales</p><ul class="kp-footer__list"><li><a href="#">Mentions légales</a></li><li><a href="#">Conditions générales de vente</a></li><li><a href="#">Données personnelles</a></li><li><a href="#">Cookies</a></li></ul></div>
+      <div><p class="kp-footer__h">Rétractation</p><p class="kp-sm" style="color: var(--color-text-inverse-muted); margin-bottom: 12px">14 jours pour changer d'avis, sans compte client.</p><a class="kp-withdraw" href="index.html">Renoncer au contrat ici</a></div>
+    </div>
+    <div class="kp-footer__legal"><span>© 2026 Kopang — marque fictive de démonstration · Propulsé par Gelyan</span><span>Prix en euros, TTC, TVA française incluse.</span></div>
+  </div>
+</footer>
+</div>
+</body>
+</html>

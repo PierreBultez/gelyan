@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hoodie Essentiel Kopang — variantes — Gelyan Admin (maquette P1.1)</title>
+<!-- Static mockup of the Gelyan Admin back-office, Phase P1.1 (reference only, not production code).
+     Spec: docs/specs/configurable-products-and-swatches.md §5, §9.2 · Design system: docs/design/gelyan-admin/README.md -->
+<link rel="stylesheet" href="../mockups/gelyan-admin-mockups.css">
+<link rel="stylesheet" href="gelyan-admin-p1-1.css">
+<style>body{margin:0}</style>
+</head>
+<body>
+<div class="g g-app">
+  <header class="g-mtop">
+    <button class="g-iconbtn" type="button" aria-label="Ouvrir le menu" aria-expanded="false"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"></path></svg></button>
+    <span class="g-brand__mark" aria-hidden="true">g</span>
+    <span class="g-mtop__title">Produit</span>
+    <button class="g-iconbtn" type="button" aria-label="Rechercher"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg></button>
+  </header>
+  <div class="g-side-wrap">
+    <div class="g g-side">
+  <a class="g-brand" href="../mockups/dashboard.html">
+    <span class="g-brand__mark" aria-hidden="true">g</span>
+    <span class="g-brand__name">gelyan</span>
+    <span class="g-brand__tag">Admin</span>
+  </a>
+
+  <button class="g-store" type="button" aria-label="Boutique active : Kopang, Boutique France. Changer de boutique">
+    <span class="g-store__logo" aria-hidden="true">kp</span>
+    <span style="flex: 1; min-width: 0;">
+      <span class="g-store__name">Kopang</span>
+      <span class="g-store__meta">Boutique France · fr-FR · EUR</span>
+    </span>
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 15 5 5 5-5"></path><path d="m7 9 5-5 5 5"></path></svg>
+  </button>
+
+  <button class="g-search" type="button">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
+    <span>Rechercher…</span>
+    <span class="g-kbd">Ctrl K</span>
+  </button>
+
+  <nav class="g-nav" aria-label="Navigation principale">
+    <div class="g-nav__group">
+      <a class="g-nav__item" href="../mockups/dashboard.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1"></rect><rect x="14" y="3" width="7" height="5" rx="1"></rect><rect x="14" y="12" width="7" height="9" rx="1"></rect><rect x="3" y="16" width="7" height="5" rx="1"></rect></svg>
+        Tableau de bord
+      </a>
+    </div>
+
+    <div class="g-nav__group">
+      <span class="g-nav__label">Ventes</span>
+      <a class="g-nav__item" href="../mockups/orders.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"></path><path d="M3 6h18"></path><path d="M16 10a4 4 0 0 1-8 0"></path></svg>
+        Commandes
+        <span class="g-nav__count" aria-label="4 à traiter">4</span>
+      </a>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"></path><path d="M8 8h8M8 12h8M8 16h5"></path></svg>
+        Factures &amp; avoirs
+        <span class="g-nav__soon">P1</span>
+      </a>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"></path><path d="M15 18H9"></path><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.62l-3.48-4.35A1 1 0 0 0 17.52 8H14"></path><circle cx="17" cy="18" r="2"></circle><circle cx="7" cy="18" r="2"></circle></svg>
+        Expéditions
+        <span class="g-nav__soon">P1</span>
+      </a>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"></path><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"></path></svg>
+        Rétractations
+        <span class="g-nav__soon">P1</span>
+      </a>
+    </div>
+
+    <div class="g-nav__group">
+      <span class="g-nav__label">Catalogue</span>
+      <a class="g-nav__item is-active" aria-current="page" href="../mockups/products.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7.5 4.27 9 5.15"></path><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path><path d="m3.3 7 8.7 5 8.7-5"></path><path d="M12 22V12"></path></svg>
+        Produits
+      </a>
+      <a class="g-nav__item" href="../mockups/categories.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2.5a1 1 0 0 1-.8-.4l-.9-1.2A1 1 0 0 0 15 3h-2a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"></path><path d="M20 21a1 1 0 0 0 1-1v-3a1 1 0 0 0-1-1h-2.9a1 1 0 0 1-.88-.55l-.42-.85a1 1 0 0 0-.92-.6H13a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"></path><path d="M3 5a2 2 0 0 0 2 2h3"></path><path d="M3 3v13a2 2 0 0 0 2 2h3"></path></svg>
+        Catégories
+      </a>
+      <a class="g-nav__item" href="../mockups/attributes.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"></path></svg>
+        Attributs
+      </a>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><path d="m17 8-5-5-5 5"></path><path d="M12 3v12"></path></svg>
+        Import CSV
+        <span class="g-nav__soon">P1</span>
+      </a>
+    </div>
+
+    <div class="g-nav__group">
+      <span class="g-nav__label">Clients &amp; contenu</span>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+        Clients
+        <span class="g-nav__soon">P1</span>
+      </a>
+      <a class="g-nav__item is-soon" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M10 13H8M16 17H8M16 13h-2"></path></svg>
+        Pages légales
+        <span class="g-nav__soon">P1</span>
+      </a>
+    </div>
+
+    <div class="g-nav__group">
+      <span class="g-nav__label">Configuration</span>
+      <a class="g-nav__item" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9 5 4h14l2 5"></path><path d="M3 9h18v2a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0Z"></path><path d="M5 13v7h14v-7"></path></svg>
+        Boutiques &amp; canaux
+      </a>
+      <a class="g-nav__item" href="../mockups/settings-payments.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"></rect><path d="M2 10h20"></path></svg>
+        Paiements
+      </a>
+      <a class="g-nav__item" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"></path><path d="M15 18H9"></path><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.62l-3.48-4.35A1 1 0 0 0 17.52 8H14"></path><circle cx="17" cy="18" r="2"></circle><circle cx="7" cy="18" r="2"></circle></svg>
+        Livraison
+      </a>
+      <a class="g-nav__item" href="../mockups/tax.html">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 5 5 19"></path><circle cx="6.5" cy="6.5" r="2.5"></circle><circle cx="17.5" cy="17.5" r="2.5"></circle></svg>
+        Fiscalité (TVA)
+      </a>
+      <a class="g-nav__item" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
+        Recherche
+      </a>
+      <a class="g-nav__item" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1"></rect><rect x="13" y="13" width="8" height="8" rx="1"></rect><path d="M13 7h4a2 2 0 0 1 2 2v2M11 17H7a2 2 0 0 1-2-2v-2"></path></svg>
+        Extensions
+      </a>
+      <a class="g-nav__item" href="#">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"></path></svg>
+        Équipe &amp; sécurité
+      </a>
+    </div>
+  </nav>
+
+  <div class="g-me">
+    <span class="g-avatar" aria-hidden="true">AG</span>
+    <span style="flex: 1; min-width: 0;">
+      <span class="g-me__name">Admin Gelyan</span>
+      <span class="g-me__role">Propriétaire</span>
+    </span>
+    <button class="g-iconbtn" type="button" aria-label="Se déconnecter">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><path d="m16 17 5-5-5-5"></path><path d="M21 12H9"></path></svg>
+    </button>
+  </div>
+</div>
+  </div>
+  <main class="g-main">
+    <div class="g-row" style="gap: 10px;"><span class="g-mocktag">Maquette P1.1 · Fiche produit configurable — variantes</span><a class="g-small" href="index.html">Tous les écrans</a></div>
+    <div class="g-topbar"><nav class="g-crumbs" aria-label="Fil d'Ariane"><a href="#">Catalogue</a><span aria-hidden="true">/</span><a href="../mockups/products.html">Produits</a><span aria-hidden="true">/</span><span>Hoodie Essentiel Kopang</span></nav></div>
+    <div class="g-ph">
+      <div class="g-row" style="gap: 16px; flex-wrap: nowrap; align-items: center;">
+        <span class="g-thumb" style="width: 56px; height: 56px; background: #111111;" aria-hidden="true"></span>
+        <div class="g-stack" style="gap: 6px; min-width: 0;">
+          <h1 class="g-h1">Hoodie Essentiel Kopang</h1>
+          <div class="g-row" style="gap: 8px;">
+            <span class="g-badge g-badge--info">En ligne</span>
+            <span class="g-tag">Produit configurable</span>
+            <span class="g-small g-muted mono">KPG-HOODIE-CFG</span>
+            <span class="g-small">De 69,90 € à 89,90 €</span><a class="g-small" href="../../kopang/mockups-p1-1/product-initial.html">Voir sur la boutique</a>
+          </div>
+        </div>
+      </div>
+      <div class="g-actions"><button class="g-btn g-btn--secondary" type="button" aria-haspopup="menu">Autres actions <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button></div>
+    </div>
+    
+    <div class="g-cols">
+      <nav class="g-secnav" aria-label="Sections du produit" style="flex: 0 1 176px;">
+        <a href="#general">Général</a>
+        <a href="#medias">Médias</a>
+        <a class="is-active" aria-current="true" href="#variantes">Variantes (32)</a>
+        <a href="#caracteristiques">Caractéristiques</a>
+        <a href="#conformite">Conformité</a>
+        <a href="#referencement">Référencement</a>
+      </nav>
+      <div class="g-col-main">
+        <section class="g-card" id="general" aria-labelledby="gen-h">
+          <div class="g-card__hd"><h2 class="g-h2" id="gen-h">Général</h2><span class="g-small g-muted">Français (fr-FR)</span></div>
+          <div class="g-card__bd g-stack">
+            <div class="g-field"><label class="g-label" for="p-name">Nom du produit <span class="g-req" aria-hidden="true">*</span></label><input class="g-input" id="p-name" value="Hoodie Essentiel Kopang"></div>
+            <div class="g-field"><label class="g-label" for="p-short">Description courte</label><input class="g-input" id="p-short" value="Coton biologique épais 420 g/m², coupe droite structurée, fabriqué au Portugal."></div>
+          </div>
+        </section>
+        <section class="g-card" id="variantes" aria-labelledby="var-h">
+          <div class="g-card__hd">
+            <div class="g-stack" style="gap: 2px;"><h2 class="g-h2" id="var-h">Variantes (32)</h2><span class="g-small g-muted">Axes : Couleur (pastilles visuelles) puis Taille (pastilles texte) · <a href="wizard-1-axes.html">Modifier l'ordre</a></span></div>
+            <div class="g-actions">
+              <a class="g-btn g-btn--secondary" href="attach-existing.html"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg> Associer un produit existant</a>
+              <a class="g-btn g-btn--primary" href="wizard-1-axes.html"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"></path></svg> Ajouter des variantes</a>
+            </div>
+          </div>
+          <div class="g-toolbar">
+            <label class="g-search-field"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg><span class="sr">Rechercher une variante</span><input type="search" placeholder="Rechercher un SKU"></label>
+            <select class="g-select" style="width: auto;" aria-label="Filtrer par couleur"><option>Toutes les couleurs</option></select>
+            <select class="g-select" style="width: auto;" aria-label="Filtrer par taille"><option>Toutes les tailles</option></select>
+            <select class="g-select" style="width: auto;" aria-label="Filtrer par stock"><option>Tout le stock</option><option>En rupture (5)</option></select>
+          </div>
+          <div class="g-table-wrap" style="overflow: visible;">
+            <table class="g-table g-table--stack">
+              <thead><tr><th scope="col">Variante</th><th scope="col">Combinaison</th><th scope="col" class="r">Prix TTC</th><th scope="col" class="r">Stock</th><th scope="col">Statut</th><th scope="col" class="w0"><span class="sr">Actions</span></th></tr></thead>
+              <tbody>
+              <tr>
+                <td data-label="Variante" class="g-td-head"><div class="g-row" style="gap: 10px; flex-wrap: nowrap;"><span class="g-thumb" style="background: #111111;" aria-hidden="true"></span><a class="g-rowlink mono" href="variant-attached.html">KPG-HOODIE-CFG-NOIR-S</a></div></td>
+                <td data-label="Combinaison"><span class="g-row" style="gap: 8px; flex-wrap: nowrap;"><span class="g-opt"><span class="g-sw" style="background: #111111;" aria-hidden="true"></span>Noir</span><span class="g-opt"><span class="g-sw g-sw--text" aria-hidden="true">S</span></span></span></td>
+                <td data-label="Prix" class="r num">79,90 €</td>
+                <td data-label="Stock" class="r num">12 disponibles</td>
+                <td data-label="Statut"><span class="g-badge g-badge--info">En ligne</span></td>
+                <td class="w0 g-td-act"><button class="g-iconbtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Actions pour KPG-HOODIE-CFG-NOIR-S"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></svg></button></td>
+              </tr>
+              <tr>
+                <td data-label="Variante" class="g-td-head"><div class="g-row" style="gap: 10px; flex-wrap: nowrap;"><span class="g-thumb" style="background: #111111;" aria-hidden="true"></span><a class="g-rowlink mono" href="variant-attached.html">KPG-HOODIE-CFG-NOIR-M</a></div></td>
+                <td data-label="Combinaison"><span class="g-row" style="gap: 8px; flex-wrap: nowrap;"><span class="g-opt"><span class="g-sw" style="background: #111111;" aria-hidden="true"></span>Noir</span><span class="g-opt"><span class="g-sw g-sw--text" aria-hidden="true">M</span></span></span></td>
+                <td data-label="Prix" class="r num">69,90 € <span class="g-tag g-tag--promo">Promo</span></td>
+                <td data-label="Stock" class="r num">24 disponibles</td>
+                <td data-label="Statut"><span class="g-badge g-badge--info">En ligne</span></td>
+                <td class="w0 g-td-act"><button class="g-iconbtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Actions pour KPG-HOODIE-CFG-NOIR-M"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></svg></button></td>
+              </tr>
+              <tr>
+                <td data-label="Variante" class="g-td-head"><div class="g-row" style="gap: 10px; flex-wrap: nowrap;"><span class="g-thumb" style="background: #111111;" aria-hidden="true"></span><a class="g-rowlink mono" href="variant-attached.html">KPG-HOODIE-CFG-NOIR-L</a></div></td>
+                <td data-label="Combinaison"><span class="g-row" style="gap: 8px; flex-wrap: nowrap;"><span class="g-opt"><span class="g-sw" style="background: #111111;" aria-hidden="true"></span>Noir</span><span class="g-opt"><span class="g-sw g-sw--text" aria-hidden="true">L</span></span></span></td>
+                <td data-label="Prix" class="r num">79,90 €</td>
+                <td data-label="Stock" class="r num">20 disponibles</td>
+                <td data-label="Statut"><span class="g-badge g-badge--info">En ligne</span></td>
+                <td class="w0 g-td-act"><button class="g-iconbtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Actions pour KPG-HOODIE-CFG-NOIR-L"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></svg></button></td>
+              </tr>
+              <tr>
+                <td data-label="Variante" class="g-td-head"><div class="g-row" style="gap: 10px; flex-wrap: nowrap;"><span class="g-thumb" style="background: #111111;" aria-hidden="true"></span><a class="g-rowlink mono" href="variant-attached.html">KPG-HOODIE-CFG-NOIR-XL</a></div></td>
+                <td data-label="Combinaison"><span class="g-row" style="gap: 8px; flex-wrap: nowrap;"><span class="g-opt"><span class="g-sw" style="background: #111111;" aria-hidden="true"></span>Noir</span><span class="g-opt"><span class="g-sw g-sw--text" aria-hidden="true">XL</span></span></span></td>
+                <td data-label="Prix" class="r num">79,90 €</td>
+                <td data-label="Stock" class="r num"><span class="g-badge g-badge--danger">Rupture</span></td>
+                <td data-label="Statut"><span class="g-badge g-badge--info">En ligne</span></td>
+                <td class="w0 g-td-act"><button class="g-iconbtn" type="button" aria-haspopup="menu" aria-expanded="true" aria-label="Actions pour KPG-HOODIE-CFG-NOIR-XL"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></svg></button><div class="g-menu" role="menu" aria-label="Actions pour KPG-HOODIE-CFG-NOIR-XL"><button role="menuitem" type="button" class="is-active">Modifier</button><button role="menuitem" type="button">Dissocier…</button><hr><button role="menuitem" type="button" class="is-danger">Archiver</button></div></td>
+              </tr>
+              <tr>
+                <td data-label="Variante" class="g-td-head"><div class="g-row" style="gap: 10px; flex-wrap: nowrap;"><span class="g-thumb" style="background: #5b665a;" aria-hidden="true"></span><a class="g-rowlink mono" href="variant-attached.html">KPG-HOODIE-CFG-PIN-NORDIQUE-S</a></div></td>
+                <td data-label="Combinaison"><span class="g-row" style="gap: 8px; flex-wrap: nowrap;"><span class="g-opt"><span class="g-sw" style="background: #5b665a;" aria-hidden="true"></span>Pin nordique</span><span class="g-opt"><span class="g-sw g-sw--text" aria-hidden="true">S</span></span></span></td>
+                <td data-label="Prix" class="r num">79,90 €</td>
+                <td data-label="Stock" class="r num">12 disponibles</td>
+                <td data-label="Statut"><span class="g-badge g-badge--info">En ligne</span></td>
+                <td class="w0 g-td-act"><button class="g-iconbtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Actions pour KPG-HOODIE-CFG-PIN-NORDIQUE-S"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></svg></button></td>
+              </tr>
+              <tr>
+                <td data-label="Variante" class="g-td-head"><div class="g-row" style="gap: 10px; flex-wrap: nowrap;"><span class="g-thumb" style="background: #5b665a;" aria-hidden="true"></span><a class="g-rowlink mono" href="variant-attached.html">KPG-HOODIE-CFG-PIN-NORDIQUE-M</a></div></td>
+                <td data-label="Combinaison"><span class="g-row" style="gap: 8px; flex-wrap: nowrap;"><span class="g-opt"><span class="g-sw" style="background: #5b665a;" aria-hidden="true"></span>Pin nordique</span><span class="g-opt"><span class="g-sw g-sw--text" aria-hidden="true">M</span></span></span></td>
+                <td data-label="Prix" class="r num">79,90 €</td>
+                <td data-label="Stock" class="r num">24 disponibles</td>
+                <td data-label="Statut"><span class="g-badge g-badge--info">En ligne</span></td>
+                <td class="w0 g-td-act"><button class="g-iconbtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Actions pour KPG-HOODIE-CFG-PIN-NORDIQUE-M"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></svg></button></td>
+              </tr>
+              <tr>
+                <td data-label="Variante" class="g-td-head"><div class="g-row" style="gap: 10px; flex-wrap: nowrap;"><span class="g-thumb" style="background: #5b665a;" aria-hidden="true"></span><a class="g-rowlink mono" href="variant-attached.html">KPG-HOODIE-CFG-PIN-NORDIQUE-L</a></div></td>
+                <td data-label="Combinaison"><span class="g-row" style="gap: 8px; flex-wrap: nowrap;"><span class="g-opt"><span class="g-sw" style="background: #5b665a;" aria-hidden="true"></span>Pin nordique</span><span class="g-opt"><span class="g-sw g-sw--text" aria-hidden="true">L</span></span></span></td>
+                <td data-label="Prix" class="r num">79,90 €</td>
+                <td data-label="Stock" class="r num">20 disponibles</td>
+                <td data-label="Statut"><span class="g-badge g-badge--info">En ligne</span></td>
+                <td class="w0 g-td-act"><button class="g-iconbtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Actions pour KPG-HOODIE-CFG-PIN-NORDIQUE-L"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></svg></button></td>
+              </tr>
+              <tr>
+                <td data-label="Variante" class="g-td-head"><div class="g-row" style="gap: 10px; flex-wrap: nowrap;"><span class="g-thumb" style="background: #5b665a;" aria-hidden="true"></span><a class="g-rowlink mono" href="variant-attached.html">KPG-HOODIE-CFG-PIN-NORDIQUE-XL</a></div></td>
+                <td data-label="Combinaison"><span class="g-row" style="gap: 8px; flex-wrap: nowrap;"><span class="g-opt"><span class="g-sw" style="background: #5b665a;" aria-hidden="true"></span>Pin nordique</span><span class="g-opt"><span class="g-sw g-sw--text" aria-hidden="true">XL</span></span></span></td>
+                <td data-label="Prix" class="r num">79,90 €</td>
+                <td data-label="Stock" class="r num">8 disponibles</td>
+                <td data-label="Statut"><span class="g-badge g-badge--neutral">Brouillon</span></td>
+                <td class="w0 g-td-act"><button class="g-iconbtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Actions pour KPG-HOODIE-CFG-PIN-NORDIQUE-XL"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></svg></button></td>
+              </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="g-pager"><span class="g-small g-muted">Variantes 1 à 8 sur 32 · 30 en ligne, 1 brouillon, 5 en rupture</span><div class="g-row" style="gap: 6px;"><button class="g-btn g-btn--secondary g-btn--sm" type="button" disabled>Précédent</button><button class="g-btn g-btn--secondary g-btn--sm" type="button">Suivant</button></div></div>
+        </section>
+        <section class="g-card" id="conformite" aria-labelledby="conf-h">
+          <div class="g-card__hd"><h2 class="g-h2" id="conf-h">Conformité</h2><span class="g-small g-muted">Reprise par les variantes qui ne la renseignent pas</span></div>
+          <div class="g-card__bd g-grid-2">
+            <div class="g-field"><label class="g-label" for="c-maker">Fabricant <span class="g-req" aria-hidden="true">*</span></label><textarea class="g-textarea" id="c-maker" style="min-height: 72px;">Kopang SAS
+[ADRESSE POSTALE] · contact@kopang.example</textarea></div>
+            <div class="g-field"><label class="g-label" for="c-safety">Consignes de sécurité</label><textarea class="g-textarea" id="c-safety" style="min-height: 72px;">Tenir éloigné d'une flamme.</textarea></div>
+          </div>
+        </section>
+      </div>
+      <aside class="g-col-side" aria-label="Publication et organisation" style="flex: 1 1 300px;">
+        <section class="g-card" aria-labelledby="pub-h">
+          <div class="g-card__hd"><h2 class="g-h2" id="pub-h">Publication</h2></div>
+          <div class="g-card__bd g-stack">
+            <div class="g-field">
+              <label class="g-label" for="pub-status">Statut</label>
+              <select class="g-select" id="pub-status"><option>En ligne</option><option>Brouillon</option></select>
+            </div>
+            <div class="g-field">
+              <label class="g-label" for="pub-vis">Visible dans</label>
+              <select class="g-select" id="pub-vis"><option>Catalogue et recherche</option><option>Catalogue uniquement</option><option>Recherche uniquement</option><option>Uniquement via un produit configurable</option></select>
+            </div>
+            
+          </div>
+        </section>
+        <section class="g-card" aria-labelledby="org-h">
+          <div class="g-card__hd"><h2 class="g-h2" id="org-h">Organisation</h2></div>
+          <div class="g-card__bd g-stack">
+            <div class="g-field"><span class="g-label">Jeu d'attributs <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg></span><span class="g-small">Vêtements</span><span class="g-help">Verrouillé : partagé par les 32 variantes.</span></div>
+            <div class="g-field"><span class="g-label">Poids et prix</span><span class="g-small g-muted">Portés par chaque variante.</span></div>
+          </div>
+        </section>
+      </aside>
+    </div>
+  </main>
+</div>
+
+</body>
+</html>

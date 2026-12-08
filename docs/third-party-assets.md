@@ -43,6 +43,7 @@ Same rules as the storefront: self-hosted only, never Google Fonts, never `@font
 | Static maintenance page (`apps/storefront-angular/public/503.html`) | Generated from the canvas « Page 503 » mockup | Project licence |
 | Gelyan Admin icon set (`apps/admin/src/app/ui/admin-icon.component.ts`) | Stroke paths of the Admin mockups, which follow the [Lucide](https://lucide.dev) geometry | `ISC` (Lucide) — notice shipped in `apps/admin/src/app/ui/LUCIDE-LICENSE.txt` |
 | Gelyan Admin mockups (`docs/design/gelyan-admin/mockups/`) | Static exports of the owner's design canvas *Gelyan Admin — refonte UX* (2026-12-07); stroke icons follow the [Lucide](https://lucide.dev) geometry | Project licence; Lucide-derived icon paths are `ISC` — keep the Lucide copyright notice if production code reuses them |
+| P1.1 mockups (`docs/design/kopang/mockups-p1-1/`, `docs/design/gelyan-admin/mockups-p1-1/`) | Static HTML/CSS drawn for Gelyan on 2026-12-08 (Kopang component layer exported from the owner's canvas; admin shell reused from the Sprint 5 mockups); swatch textures are CSS gradients, no image files | Project licence; admin icons follow the Lucide geometry (`ISC`, same note as above) |
 
 Product photos are not shipped: the demo catalog uses the Design System placeholder (concrete + 24 px grid).
 Any future image must be original or CC0, with its licence recorded per file here.
