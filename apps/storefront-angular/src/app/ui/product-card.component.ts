@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, linkedSignal } from '@angular/core';
+import { Component, ElementRef, computed, inject, input, linkedSignal, viewChildren } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import type {
   OmnibusReferenceDto,
@@ -39,9 +39,10 @@ const MOBILE_SWATCH_CAP = 2;
 /**
  * Product card (README §§5, 9): one tab stop on the title link's stretched `::after` plus
  * interactive card swatches at `z-index: 2` (44×44 hit area around 24 px chip; max 4 at >= 1024 px,
- * max 2 below, bounded by `bootstrap.swatch_config.swatches_per_product`, followed by `+N`).
- * Clicking a swatch previews that variant's thumbnail without navigating and updates the card
- * title link query params (`?color=...`) to deep-link directly to the pre-selected variant.
+ * max 2 below, bounded by `bootstrap.swatch_config.swatches_per_product`, followed by `+N` outside
+ * the `radiogroup`). Supports arrow-key navigation across visible swatches (WCAG 2.1.1).
+ * Clicking/selecting a swatch previews that variant's thumbnail without navigating and updates the
+ * card title link query params (`?color=...`) to deep-link directly to the pre-selected variant.
  */
 @Component({
   selector: 'kp-product-card',
@@ -65,41 +66,44 @@ const MOBILE_SWATCH_CAP = 2;
     </div>
     <div class="kp-card__body">
       @if (swatchRow(); as row) {
-        <div
-          class="kp-card__sw"
-          role="radiogroup"
-          [attr.aria-label]="row.attributeLabel + ' — ' + product().name"
-          data-testid="card-swatches"
-        >
-          @for (opt of row.visibleOptions; track opt.code; let i = $index) {
-            @let checked = selectedSwatchCode() === opt.code;
-            @let isVisual = isVisualSwatch(row.displayMode, opt);
-            <button
-              type="button"
-              role="radio"
-              class="kp-csw"
-              [class.kp-csw--text]="!isVisual"
-              [class.is-oos]="!opt.in_stock"
-              [class.kp-d]="i >= mobileCap"
-              [attr.aria-checked]="checked ? 'true' : 'false'"
-              [attr.aria-label]="opt.in_stock ? opt.label : opt.label + ' — Rupture'"
-              [attr.tabindex]="swatchTabIndex(i)"
-              [attr.data-card-swatch]="opt.code"
-              (click)="selectSwatch($event, opt)"
-            >
-              @if (isVisual) {
-                @if (opt.visual.kind === 'image' || opt.visual.kind === 'product_image') {
-                  <span class="kp-csw__chip">
-                    <img [src]="opt.visual.image_url" alt="" width="24" height="24" loading="lazy" />
-                  </span>
+        <div class="kp-card__sw" data-testid="card-swatches">
+          <div
+            class="flex items-center"
+            role="radiogroup"
+            [attr.aria-label]="row.attributeLabel + ' — ' + product().name"
+          >
+            @for (opt of row.visibleOptions; track opt.code; let i = $index) {
+              @let checked = selectedSwatchCode() === opt.code;
+              @let isVisual = isVisualSwatch(row.displayMode, opt);
+              <button
+                #swatchBtn
+                type="button"
+                role="radio"
+                class="kp-csw"
+                [class.kp-csw--text]="!isVisual"
+                [class.is-oos]="!opt.in_stock"
+                [class.kp-d]="i >= mobileCap"
+                [attr.aria-checked]="checked ? 'true' : 'false'"
+                [attr.aria-label]="opt.in_stock ? opt.label : opt.label + ' — Rupture'"
+                [attr.tabindex]="swatchTabIndex(i)"
+                [attr.data-card-swatch]="opt.code"
+                (click)="selectSwatch($event, opt)"
+                (keydown)="onSwatchKeydown($event, i)"
+              >
+                @if (isVisual) {
+                  @if (opt.visual.kind === 'image' || opt.visual.kind === 'product_image') {
+                    <span class="kp-csw__chip">
+                      <img [src]="opt.visual.image_url" alt="" width="24" height="24" loading="lazy" />
+                    </span>
+                  } @else {
+                    <span class="kp-csw__chip" [style.background-color]="opt.visual.hex"></span>
+                  }
                 } @else {
-                  <span class="kp-csw__chip" [style.background-color]="opt.visual.hex"></span>
+                  <span class="kp-csw__chip">{{ opt.visual.text || opt.label }}</span>
                 }
-              } @else {
-                <span class="kp-csw__chip">{{ opt.visual.text || opt.label }}</span>
-              }
-            </button>
-          }
+              </button>
+            }
+          </div>
           @if (row.desktopOverflow > 0) {
             <a
               class="kp-csw__more kp-d"
@@ -149,6 +153,7 @@ export class ProductCardComponent {
   readonly priority = input(false);
 
   private readonly store = inject(StoreContextService);
+  private readonly swatchButtons = viewChildren<ElementRef<HTMLButtonElement>>('swatchBtn');
   protected readonly mobileCap = MOBILE_SWATCH_CAP;
 
   /** Selected swatch code for preview on this card (resets when `product` changes). */
@@ -252,5 +257,42 @@ export class ProductCardComponent {
     event.preventDefault();
     event.stopPropagation();
     this.selectedSwatchCode.set(this.selectedSwatchCode() === opt.code ? null : opt.code);
+  }
+
+  /** Arrow-key navigation inside the card `radiogroup` (WCAG 2.1.1), skipping hidden `.kp-d` buttons. */
+  protected onSwatchKeydown(event: KeyboardEvent, currentIdx: number): void {
+    let delta = 0;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+      delta = 1;
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      delta = -1;
+    } else {
+      return;
+    }
+
+    const row = this.swatchRow();
+    const buttons = this.swatchButtons();
+    if (!row || buttons.length === 0) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+
+    // In a real browser, buttons hidden by `.kp-d` (< 1024px) have `offsetParent === null`.
+    // In headless DOM (Vitest happy-dom), all elements have `offsetParent === null`, so detect layout support first.
+    const hasLayout = buttons.some((b) => b.nativeElement.offsetParent !== null);
+    const total = row.visibleOptions.length;
+
+    for (let step = 1; step <= total; step++) {
+      const nextIdx = (currentIdx + delta * step + total) % total;
+      const btn = buttons[nextIdx]?.nativeElement;
+      if (hasLayout && btn && btn.offsetParent === null) {
+        continue;
+      }
+      const nextOpt = row.visibleOptions[nextIdx]!;
+      this.selectedSwatchCode.set(nextOpt.code);
+      btn?.focus();
+      return;
+    }
   }
 }

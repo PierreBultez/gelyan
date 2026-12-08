@@ -702,6 +702,16 @@ try {
     0,
     'Expected ZERO client /bootstrap calls on configurable deep-link hydration',
   );
+  assert.equal(
+    resolveCalls,
+    1,
+    `Expected exactly 1 server /resolve call for configurable deep-link (SSR only, 0 client duplicate), got ${resolveCalls}`,
+  );
+  assert.equal(
+    bootstrapCalls,
+    1,
+    `Expected exactly 1 server /bootstrap call for configurable deep-link (SSR only, 0 client duplicate), got ${bootstrapCalls}`,
+  );
   console.log('✓ Configurable deep-link SSR hydration passed (0 duplicate calls, parent canonical, ProductGroup JSON-LD)');
 
   await browser.close();

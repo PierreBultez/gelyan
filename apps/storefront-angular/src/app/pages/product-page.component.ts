@@ -11,6 +11,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
 import {
   type ProductMediaDto,
@@ -127,7 +128,7 @@ export function tierRows(
   });
 }
 
-function variesBySchemaUri(axisCode: string): string {
+function variesBySchemaUri(axisCode: string): string | null {
   switch (axisCode.toLowerCase()) {
     case 'color':
     case 'colour':
@@ -143,7 +144,7 @@ function variesBySchemaUri(axisCode: string): string {
     case 'motif':
       return 'https://schema.org/pattern';
     default:
-      return axisCode;
+      return null;
   }
 }
 
@@ -373,7 +374,7 @@ function variantDisplaySuffix(
                     <div class="kp-stack gap-2">
                       <p>
                         <strong class="kp-alert__title">
-                          Le {{ alt.keptLabel }} est disponible en {{ formatList(alt.options) }}.
+                          {{ alt.isSingleSizeAxis ? 'Le ' + alt.keptLabel : alt.keptLabel }} est disponible en {{ formatList(alt.options) }}.
                         </strong>
                       </p>
                       <div class="flex flex-wrap gap-3">
@@ -392,6 +393,18 @@ function variantDisplaySuffix(
                   </kp-alert>
                 }
               }
+            } @else if (allAxesSelected()) {
+              <kp-alert tone="warning" role="alert" data-testid="combination-unavailable">
+                Combinaison indisponible. Modifiez l’une de vos options pour afficher une variante disponible.
+              </kp-alert>
+              <button
+                type="button"
+                class="kp-btn kp-btn--lg kp-btn--block is-disabled"
+                aria-disabled="true"
+                data-testid="add-to-cart-unavailable"
+              >
+                Combinaison indisponible
+              </button>
             } @else {
               <div class="flex flex-wrap items-end gap-4">
                 <div class="kp-field">
@@ -596,7 +609,10 @@ export class ProductPageComponent {
   protected readonly errorAxisCode = signal<string | null>(null);
   /** Single polite live region announcement on variant/price/stock change. */
   protected readonly liveAnnouncement = signal('');
-  private initializedProductId: string | null = null;
+  private readonly routeQueryParams = toSignal(this.route.queryParamMap, {
+    initialValue: this.route.snapshot.queryParamMap,
+  });
+  private lastRouteSyncKey: string | null = null;
 
   protected readonly product = computed(() =>
     this.resolved.hasValue() ? (this.resolved.value()?.product ?? null) : null,
@@ -617,6 +633,15 @@ export class ProductPageComponent {
       return null;
     }
     return resolveSelectedVariant(cfg.axes, cfg.variants, this.selection());
+  });
+
+  protected readonly allAxesSelected = computed(() => {
+    const cfg = this.configurable();
+    if (!cfg || cfg.axes.length === 0) {
+      return false;
+    }
+    const sel = this.selection();
+    return cfg.axes.every((a) => Boolean(sel[a.code]));
   });
 
   protected readonly gallery = computed<ProductMediaDto[]>(() => {
@@ -746,23 +771,29 @@ export class ProductPageComponent {
   constructor() {
     bindStorefrontRouteStatus(this.resolved, 'product');
 
-    // Initialize selection from query params (SSR + hydration) whenever a configurable product loads.
+    // Initialize selection from query params (SSR + hydration + router navigation to same product with new query params).
     effect(() => {
       const product = this.product();
+      const qp = this.routeQueryParams();
       if (!product) {
         return;
       }
-      if (this.initializedProductId === product.id) {
+      const qpSig = qp.keys
+        .slice()
+        .sort()
+        .map((k) => `${k}=${qp.get(k) ?? ''}`)
+        .join('&');
+      const syncKey = `${product.id}|${qpSig}`;
+      if (this.lastRouteSyncKey === syncKey) {
         return;
       }
-      this.initializedProductId = product.id;
+      this.lastRouteSyncKey = syncKey;
       this.activeIndex.set(0);
       this.errorAxisCode.set(null);
       this.liveAnnouncement.set('');
 
       const cfg = product.configurable;
       if (cfg) {
-        const qp = this.route.snapshot.queryParamMap;
         const initial = parseSelectionFromQueryParams(cfg.axes, cfg.variants, (k) => qp.get(k));
         this.selection.set(initial);
       } else {
@@ -843,7 +874,6 @@ export class ProductPageComponent {
       return;
     }
     this.errorAxisCode.set(missing.code);
-    this.liveAnnouncement.set(`Sélectionnez une option pour « ${missing.label} ».`);
     setTimeout(() => this.variantSelector()?.focusAxis(missing.code));
   }
 
@@ -918,6 +948,10 @@ export class ProductPageComponent {
     );
     const description = product.short_description || product.description;
 
+    const variesBy = cfg.axes
+      .map((a) => variesBySchemaUri(a.code))
+      .filter((uri): uri is string => uri !== null);
+
     return {
       '@context': 'https://schema.org',
       '@type': 'ProductGroup',
@@ -925,7 +959,7 @@ export class ProductPageComponent {
       productGroupID: product.sku,
       url: canonicalUrl,
       ...(description ? { description } : {}),
-      variesBy: cfg.axes.map((a) => variesBySchemaUri(a.code)),
+      ...(variesBy.length > 0 ? { variesBy } : {}),
       hasVariant: cfg.variants.map((v) => {
         const qs = buildSelectionQueryString(cfg.axes, v.option_values);
         const variantUrl = qs ? `${canonicalUrl}?${qs}` : canonicalUrl;

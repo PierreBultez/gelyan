@@ -287,6 +287,35 @@ describe('P1.1c variant cross-filtering state machine (pure logic)', () => {
     expect(alt?.options.map((o) => o.code)).toEqual(['vert-foret', 'laine-granit']);
   });
 
+  it('evaluates axis 0 against S_other while never marking it unavailable, and resolves 3-axis transitions without deadlock', () => {
+    // Selecting XL first marks Noir as out_of_stock (Noir/XL is OOS), while Vert forêt stays in_stock.
+    const withXl = computeAxisOptionStates(cfg.axes, cfg.variants, { size: 'xl' });
+    expect(withXl['color']!['noir']).toBe('out_of_stock');
+    expect(withXl['color']!['vert-foret']).toBe('in_stock');
+
+    // 3-axis configurable: A/S/C1 and A/M/C2 exist, B/S/C2 exists, but A/S/C2 does NOT exist.
+    const axes3: StorefrontVariantAxisDto[] = [
+      { attribute_id: 'a1', code: 'color', label: 'Couleur', display_mode: 'visual_swatch', update_preview_image: false, use_product_image_for_swatch: false, options: [{ code: 'a', label: 'A', has_in_stock_variant: true, visual: { kind: 'color', hex: '#111111' } }, { code: 'b', label: 'B', has_in_stock_variant: true, visual: { kind: 'color', hex: '#222222' } }] },
+      { attribute_id: 'a2', code: 'size', label: 'Taille', display_mode: 'text_swatch', update_preview_image: false, use_product_image_for_swatch: false, options: [{ code: 's', label: 'S', has_in_stock_variant: true, visual: { kind: 'text', text: 'S' } }, { code: 'm', label: 'M', has_in_stock_variant: true, visual: { kind: 'text', text: 'M' } }] },
+      { attribute_id: 'a3', code: 'material', label: 'Matière', display_mode: 'text_swatch', update_preview_image: false, use_product_image_for_swatch: false, options: [{ code: 'c1', label: 'Coton', has_in_stock_variant: true, visual: { kind: 'text', text: 'Coton' } }, { code: 'c2', label: 'Laine', has_in_stock_variant: true, visual: { kind: 'text', text: 'Laine' } }] },
+    ];
+    const mkVar = (id: string, option_values: Record<string, string>): StorefrontProductVariantDto => ({
+      ...cfg.variants[0]!,
+      id,
+      sku: id,
+      option_values,
+      in_stock: true,
+    });
+    const variants3 = [
+      mkVar('v1', { color: 'a', size: 's', material: 'c1' }),
+      mkVar('v2', { color: 'a', size: 'm', material: 'c2' }),
+      mkVar('v3', { color: 'b', size: 's', material: 'c2' }),
+    ];
+    // Switching primary axis from B -> A while S + C2 are selected must drop C2 (last axis) so A/S remains valid!
+    const switched = applyOptionToggle(axes3, variants3, { color: 'b', size: 's', material: 'c2' }, 'color', 'a');
+    expect(switched).toEqual({ color: 'a', size: 's' });
+  });
+
   it('parses deep-link query params safely and ignores invalid combinations', () => {
     const valid = parseSelectionFromQueryParams(cfg.axes, cfg.variants, (k) =>
       ({ color: 'noir', size: 'm' })[k] ?? null,
@@ -377,12 +406,28 @@ describe('P1.1c Configurable ProductPageComponent (5 states, SEO & ProductGroup)
     expect(el.querySelector('[data-testid="add-to-cart"]')).not.toBeNull();
   });
 
-  it('renders dropdown display_mode axis with mat-select', async () => {
+  it('renders dropdown display_mode axis with native Material ARIA attributes and dismisses swatch tooltip on Escape', async () => {
     const detail = configurableFixture({ sizeDisplayMode: 'dropdown' });
     const fixture = setupProductPage(detail);
     await settle(fixture);
     const el: HTMLElement = fixture.nativeElement;
-    expect(el.querySelector('#axis-select-size')).not.toBeNull();
+    const select = el.querySelector('#axis-select-size');
+    expect(select).not.toBeNull();
+    expect(select?.getAttribute('aria-labelledby')).toContain('axis-label-size');
+
+    // Select Noir, submit incomplete -> dropdown gets error state & aria-describedby
+    const noirBtn = el.querySelector<HTMLButtonElement>('[data-axis="color"][data-option="noir"]')!;
+    noirBtn.click();
+    fixture.detectChanges();
+    el.querySelector<HTMLButtonElement>('[data-testid="add-to-cart-incomplete"]')!.click();
+    fixture.detectChanges();
+    expect(select?.getAttribute('aria-invalid')).toBe('true');
+    expect(select?.getAttribute('aria-describedby')).toContain('err-size');
+
+    // Escape on visual swatch dismisses tooltip (WCAG 1.4.13)
+    noirBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    fixture.detectChanges();
+    expect(noirBtn.classList.contains('is-tip-hidden')).toBe(true);
   });
 });
 
@@ -453,6 +498,17 @@ describe('P1.1c ProductCardComponent (responsive 4/2 swatches, preview & virtual
     fixture.detectChanges();
     expect(el.querySelector('img')?.getAttribute('src')).toContain('/media/noir.webp');
     expect(el.querySelector('.kp-card__title a')?.getAttribute('href')).toContain('color=noir');
+
+    // +N overflow links sit OUTSIDE role="radiogroup"
+    const radioGroup = el.querySelector('[role="radiogroup"]')!;
+    expect(radioGroup.querySelector('a')).toBeNull();
+
+    // Keyboard ArrowRight navigates from Noir -> Vert & updates preview image + href (WCAG 2.1.1)
+    swatchButtons[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    fixture.detectChanges();
+    expect(swatchButtons[1]!.getAttribute('aria-checked')).toBe('true');
+    expect(el.querySelector('img')?.getAttribute('src')).toContain('/media/vert.webp');
+    expect(el.querySelector('.kp-card__title a')?.getAttribute('href')).toContain('color=vert');
   });
 
   it('shows virtual product note instead of stock badge on virtual cards', async () => {
@@ -534,7 +590,7 @@ describe('P1.1c Cart variant line & 100% virtual checkout', () => {
     expect(el.querySelector('[data-testid="cart-virtual-note"]')?.textContent).toContain('Article immatériel — aucune livraison requise.');
   });
 
-  it('hides shipping sections and collects billing-only address on 100% virtual checkout', async () => {
+  it('hides shipping sections, collects billing-only address, and submits shipping_address: null on 100% virtual checkout', async () => {
     TestBed.configureTestingModule({
       imports: [CheckoutPageComponent],
       providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
@@ -570,6 +626,85 @@ describe('P1.1c Cart variant line & 100% virtual checkout', () => {
     );
     expect(el.querySelector('[data-testid="summary-shipping"]')?.textContent).toContain(
       'Sans livraison (article immatériel)',
+    );
+
+    // Fill coordinates + billing address + accept CGV and submit -> shipping_address MUST be null
+    const fill = (id: string, value: string) => {
+      const input = el.querySelector<HTMLInputElement>(`#${id}`)!;
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    fill('email', 'virtual@example.test');
+    fill('firstName', 'Erik');
+    fill('lastName', 'Lund');
+    fill('street1', '12 rue des Fjords');
+    fill('postcode', '35000');
+    fill('city', 'Rennes');
+    const terms = el.querySelector<HTMLInputElement>('#terms')!;
+    terms.click();
+    fixture.detectChanges();
+    await settle(fixture);
+
+    // Flush the 300ms debounced destination sync (or flush it via submit).
+    el.querySelector<HTMLButtonElement>('button[type=submit]')!.click();
+    await Promise.resolve();
+    for (const destReq of httpMock.match((r) => r.url.endsWith('/api/store/v1/cart/destination'))) {
+      destReq.flush({
+        cart: cartFixture({
+          requires_shipping: false,
+          destination_postcode: '35000',
+          items: [cartItemFixture({ id: 'i-virt', product_id: 'p-virt', requires_shipping: false })],
+        }),
+      });
+    }
+    await settle(fixture);
+    const placeReq = httpMock.expectOne((r) => r.url.endsWith('/api/store/v1/checkout/place-order'));
+    expect(placeReq.request.body.shipping_address).toBeNull();
+    expect(placeReq.request.body.shipping_method_code).toBeUndefined();
+    expect(placeReq.request.body.billing_address.city).toBe('Rennes');
+    placeReq.flush({
+      order_id: 'ord-1',
+      order_number: 'ORD-2026-000099',
+      tracking_token: 'tok-1',
+      order_status: 'pending',
+      payment_status: 'pending',
+      fulfillment_status: 'unfulfilled',
+      grand_total: { amount: '89.90', currency: 'EUR' },
+      grand_total_display: `89,90${N}€`,
+    });
+    await settle(fixture);
+  });
+
+  it('preserves shipping sections for a mixed cart (physical + virtual)', async () => {
+    TestBed.configureTestingModule({
+      imports: [CheckoutPageComponent],
+      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
+    });
+    httpMock = TestBed.inject(HttpTestingController);
+
+    const fixture = TestBed.createComponent(CheckoutPageComponent);
+    fixture.detectChanges();
+    flushBootstrap(httpMock, bootstrapFixture());
+    httpMock.expectOne((r) => r.url.endsWith('/api/store/v1/cart')).flush({
+      cart: cartFixture({
+        requires_shipping: true,
+        items: [
+          cartItemFixture({ id: 'i-phys', requires_shipping: true }),
+          cartItemFixture({ id: 'i-virt', product_id: 'p-virt', requires_shipping: false }),
+        ],
+      }),
+    });
+    await settle(fixture);
+    for (const ratesReq of httpMock.match((r) => r.url.endsWith('/api/store/v1/cart/shipping-rates'))) {
+      ratesReq.flush({ rates: [] });
+    }
+    await settle(fixture);
+
+    const el: HTMLElement = fixture.nativeElement;
+    expect(el.querySelector('[data-testid="shipping-fieldset"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="virtual-checkout-note"]')).toBeNull();
+    expect(el.querySelector('[data-testid="address-fieldset"] legend')?.textContent).toContain(
+      'Adresse de livraison',
     );
   });
 });

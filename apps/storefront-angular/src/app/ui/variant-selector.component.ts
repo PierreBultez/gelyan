@@ -1,7 +1,8 @@
 import { DOCUMENT } from '@angular/common';
-import { Component, computed, inject, input, output } from '@angular/core';
+import { Component, computed, effect, inject, input, output, signal, viewChildren } from '@angular/core';
+import type { ErrorStateMatcher } from '@angular/material/core';
 import { MatFormFieldModule } from '@angular/material/form-field';
-import { MatSelectModule } from '@angular/material/select';
+import { MatSelect, MatSelectModule } from '@angular/material/select';
 import type {
   StorefrontProductVariantDto,
   StorefrontVariantAxisDto,
@@ -20,10 +21,13 @@ import {
  * - `visual_swatch` (color hex, uploaded texture image, or variant product image fallback):
  *   `<fieldset>` + `<legend>` (`{Axe} : {Libellé}`), `role="radiogroup"`, 44×44 `role="radio"`
  *   buttons with roving `tabindex`, arrow-key navigation, 20 px black check badge in corner when
- *   selected, dual-stroke diagonal when OOS, optional 80×80 hover/focus tooltip.
+ *   selected, dual-stroke diagonal when OOS, optional 80×80 hover/focus tooltip dismissible with Esc
+ *   (WCAG 1.4.13).
  * - `text_swatch`: `<fieldset>` + `<legend>` + `role="radiogroup"`, ink fill when selected,
  *   dual-stroke diagonal when OOS.
- * - `dropdown`: Kopang-styled `mat-select`, OOS options keep « — Rupture » suffix and stay selectable.
+ * - `dropdown`: Kopang-styled `mat-select` using native Material `aria-labelledby`,
+ *   `aria-describedby` and `errorStateMatcher` (no conflicting `[attr.aria-*]`), OOS options keep
+ *   « — Rupture » suffix and stay selectable.
  */
 @Component({
   selector: 'kp-variant-selector',
@@ -49,9 +53,9 @@ import {
           <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-full">
             <mat-select
               [id]="'axis-select-' + axis.code"
-              [attr.aria-labelledby]="'axis-label-' + axis.code"
-              [attr.aria-invalid]="hasError(axis.code) ? 'true' : null"
-              [attr.aria-describedby]="hasError(axis.code) ? 'err-' + axis.code : null"
+              [aria-labelledby]="'axis-label-' + axis.code"
+              [aria-describedby]="hasError(axis.code) ? 'err-' + axis.code : ''"
+              [errorStateMatcher]="errorMatcherFor(axis.code)"
               [placeholder]="'Choisissez : ' + axis.label"
               [value]="selection()[axis.code] ?? ''"
               (selectionChange)="onDropdownChange(axis.code, $event.value)"
@@ -103,6 +107,7 @@ import {
                 [id]="optionDomId(axis.code, opt.code)"
                 [class.kp-sw--text]="!isVisual"
                 [class.is-oos]="state === 'out_of_stock'"
+                [class.is-tip-hidden]="tooltipDismissed()"
                 [attr.aria-checked]="checked ? 'true' : 'false'"
                 [attr.aria-disabled]="state === 'unavailable' ? 'true' : null"
                 [attr.aria-label]="ariaLabelFor(opt, state, isVisual)"
@@ -111,6 +116,8 @@ import {
                 [attr.data-option]="opt.code"
                 (click)="onSwatchClick(axis.code, opt.code, state)"
                 (keydown)="onRadioKeydown($event, axis, i)"
+                (pointerleave)="tooltipDismissed.set(false)"
+                (blur)="tooltipDismissed.set(false)"
               >
                 @if (isVisual) {
                   @if (opt.visual.kind === 'image' || opt.visual.kind === 'product_image') {
@@ -156,10 +163,24 @@ export class VariantSelectorComponent {
   readonly optionSelect = output<{ axisCode: string; optionCode: string | null; allowDeselect: boolean }>();
 
   private readonly document = inject(DOCUMENT);
+  private readonly selects = viewChildren(MatSelect);
+  /** Dismisses hover/focus tooltip on Escape (WCAG 1.4.13) until pointer/focus leaves. */
+  protected readonly tooltipDismissed = signal(false);
+  private readonly matcherCache = new Map<string, ErrorStateMatcher>();
 
   protected readonly optionStates = computed(() =>
     computeAxisOptionStates(this.axes(), this.variants(), this.selection()),
   );
+
+  constructor() {
+    effect(() => {
+      // Re-evaluate MatSelect errorState whenever errorAxisCode changes in zoneless mode.
+      this.errorAxisCode();
+      for (const select of this.selects()) {
+        select.updateErrorState();
+      }
+    });
+  }
 
   /** Move keyboard focus to the first selectable control of `axisCode` (after incomplete submit). */
   focusAxis(axisCode: string): void {
@@ -181,6 +202,15 @@ export class VariantSelectorComponent {
 
   protected hasError(axisCode: string): boolean {
     return this.errorAxisCode() === axisCode;
+  }
+
+  protected errorMatcherFor(axisCode: string): ErrorStateMatcher {
+    let matcher = this.matcherCache.get(axisCode);
+    if (!matcher) {
+      matcher = { isErrorState: () => this.hasError(axisCode) };
+      this.matcherCache.set(axisCode, matcher);
+    }
+    return matcher;
   }
 
   protected optionState(axisCode: string, optionCode: string): OptionAvailability {
@@ -256,6 +286,11 @@ export class VariantSelectorComponent {
   }
 
   protected onRadioKeydown(event: KeyboardEvent, axis: StorefrontVariantAxisDto, currentIdx: number): void {
+    if (event.key === 'Escape') {
+      this.tooltipDismissed.set(true);
+      return;
+    }
+
     let delta = 0;
     if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
       delta = 1;
@@ -270,6 +305,7 @@ export class VariantSelectorComponent {
       return;
     }
     event.preventDefault();
+    this.tooltipDismissed.set(false);
 
     for (let step = 1; step <= total; step++) {
       const nextIdx = (currentIdx + delta * step + total) % total;

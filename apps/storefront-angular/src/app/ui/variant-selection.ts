@@ -13,8 +13,10 @@ export type VariantSelection = Readonly<Record<string, string>>;
 
 /** Alternative in-stock suggestions when the selected variant is out of stock (README §9). */
 export interface OosAlternativeSuggestion {
-  /** Label of the option being kept (e.g. "XL"). */
+  /** Label of the kept non-primary option(s) (e.g. "XL" or "XL, Coton"). */
   keptLabel: string;
+  /** Whether the kept axis is a single `size` axis (determines French article « Le XL »). */
+  isSingleSizeAxis: boolean;
   /** Code of the axis being varied (e.g. "color"). */
   variedAxisCode: string;
   /** Available in-stock choices on `variedAxisCode`, each with its full target selection. */
@@ -43,10 +45,11 @@ function matchesSelection(
 
 /**
  * Cross-filtering state machine (spec §6.4 rule 1):
- * - Axis 0 (primary axis): every option present on at least one variant stays selectable
- *   (`in_stock` if >= 1 variant with that option is in stock, else `out_of_stock`).
- * - Secondary axes (index > 0): evaluated against all other currently selected axes; 0 matching
- *   variants -> `unavailable`, >= 1 in-stock -> `in_stock`, else `out_of_stock`.
+ * - Evaluates every axis against `S_other` (all other selected axes).
+ * - For axis 0 (primary axis): if `S_other` yields 0 matching variants, falls back to global
+ *   availability across all variants so the primary axis NEVER becomes `unavailable`.
+ * - For secondary axes (index > 0): 0 matching variants -> `unavailable`, >= 1 in-stock ->
+ *   `in_stock`, else `out_of_stock`.
  */
 export function computeAxisOptionStates(
   axes: readonly StorefrontVariantAxisDto[],
@@ -60,12 +63,13 @@ export function computeAxisOptionStates(
     const axisMap: Record<string, OptionAvailability> = {};
 
     for (const opt of axis.options) {
-      const matching = variants.filter((v) => {
-        if (v.option_values[axis.code] !== opt.code) {
-          return false;
-        }
-        return axisIdx === 0 ? true : matchesSelection(v, selection, axis.code);
-      });
+      let matching = variants.filter(
+        (v) => v.option_values[axis.code] === opt.code && matchesSelection(v, selection, axis.code),
+      );
+
+      if (axisIdx === 0 && matching.length === 0) {
+        matching = variants.filter((v) => v.option_values[axis.code] === opt.code);
+      }
 
       if (matching.length === 0) {
         axisMap[opt.code] = 'unavailable';
@@ -85,8 +89,9 @@ export function computeAxisOptionStates(
 /**
  * Toggle or select an option on `axisCode` (spec §6.4 rules 1 & 2):
  * - Re-clicking the currently selected option deselects it (when `allowDeselect` is true).
- * - Selecting an option on axis 0 (primary axis) automatically clears any secondary axis selection
- *   that has no matching variant with the new primary option, so the shopper is never locked out.
+ * - Selecting an option on axis 0 (primary axis) checks ALL selected axes together against
+ *   `variants`, dropping secondary selections from last to first until at least one variant
+ *   matches — preventing deadlocks on 3+ axis configurables.
  */
 export function applyOptionToggle(
   axes: readonly StorefrontVariantAxisDto[],
@@ -107,19 +112,11 @@ export function applyOptionToggle(
 
   const axisIdx = axes.findIndex((a) => a.code === axisCode);
   if (axisIdx === 0) {
-    // Drop incompatible secondary selections relative to the new primary choice.
-    for (let i = 1; i < axes.length; i++) {
-      const sec = axes[i]!;
-      const chosen = next[sec.code];
-      if (!chosen) {
-        continue;
+    for (let i = axes.length - 1; i >= 1; i--) {
+      if (variants.some((v) => matchesSelection(v, next))) {
+        break;
       }
-      const compatible = variants.some(
-        (v) => v.option_values[axisCode] === optionCode && v.option_values[sec.code] === chosen,
-      );
-      if (!compatible) {
-        delete next[sec.code];
-      }
+      delete next[axes[i]!.code];
     }
   }
 
@@ -170,8 +167,9 @@ function mergeGallery(
 /**
  * Resolve product gallery media for the current selection (spec §6.4 rule 4):
  * - Complete selection: uses the selected variant's media (falling back to parent if empty).
- * - Partial selection with an `update_preview_image === true` axis chosen: uses the first matching
- *   variant that has media (preferring in-stock variants), applying `gallery_switch_strategy`.
+ * - Partial selection with an `update_preview_image === true` axis chosen: picks the matching
+ *   variant with media (preferring in-stock variants, then the richest gallery by image count),
+ *   applying `gallery_switch_strategy`.
  * - Otherwise: parent media.
  */
 export function resolvePreviewGallery(
@@ -192,13 +190,23 @@ export function resolvePreviewGallery(
   }
 
   const matching = variants.filter((v) => matchesSelection(v, selection) && (v.media?.length ?? 0) > 0);
-  const preferred = matching.find((v) => v.in_stock) ?? matching[0] ?? null;
+  const inStockPool = matching.filter((v) => v.in_stock);
+  const pool = inStockPool.length > 0 ? inStockPool : matching;
+  const preferred =
+    pool.reduce<StorefrontProductVariantDto | null>((best, candidate) => {
+      if (!best) {
+        return candidate;
+      }
+      return (candidate.media?.length ?? 0) > (best.media?.length ?? 0) ? candidate : best;
+    }, null) ?? null;
+
   return preferred ? mergeGallery(preferred.media ?? [], parentMedia, strategy) : sortMedia(parentMedia);
 }
 
 /**
- * When an out-of-stock variant is selected on a multi-axis product, suggest keeping the secondary
- * option (e.g. Size "XL") and switching the primary axis (e.g. Color) to an in-stock value.
+ * When an out-of-stock variant is selected on a multi-axis product, suggest keeping all non-primary
+ * options (e.g. Size "XL", or "XL, Coton") and switching the primary axis (e.g. Color) to an
+ * in-stock value.
  */
 export function computeOosAlternatives(
   axes: readonly StorefrontVariantAxisDto[],
@@ -211,10 +219,15 @@ export function computeOosAlternatives(
   }
 
   const primaryAxis = axes[0]!;
-  const secondaryAxis = axes[1]!;
-  const secondaryCode = selection[secondaryAxis.code];
-  const secondaryLabel =
-    secondaryAxis.options.find((o) => o.code === secondaryCode)?.label ?? secondaryCode ?? '';
+  const secondaryAxes = axes.slice(1);
+  const keptLabels = secondaryAxes.map((ax) => {
+    const code = selection[ax.code];
+    return ax.options.find((o) => o.code === code)?.label ?? code ?? '';
+  });
+  const keptLabel = keptLabels.filter(Boolean).join(', ');
+  const isSingleSizeAxis =
+    secondaryAxes.length === 1 &&
+    (secondaryAxes[0]!.code === 'size' || secondaryAxes[0]!.code === 'taille');
 
   const options: { code: string; label: string; selection: Record<string, string> }[] = [];
   for (const opt of primaryAxis.options) {
@@ -240,7 +253,8 @@ export function computeOosAlternatives(
   }
 
   return {
-    keptLabel: secondaryLabel,
+    keptLabel,
+    isSingleSizeAxis,
     variedAxisCode: primaryAxis.code,
     options,
   };

@@ -1378,7 +1378,7 @@ pub async fn install_demo_data_with_media(
             'Session pratique de 2 heures animée par nos artisans pour apprendre à entretenir, réparer et imperméabiliser la laine épaisse et le cuir pleine fleur. Produit immatériel sans expédition physique.',
             'Atelier entretien laine & cuir Kopang | Boutique Démo Kopang',
             'Atelier numérique d''entretien laine et cuir Kopang, sans livraison physique.',
-            '{"care_instructions": "Lien de connexion envoyé par e-mail après validation"}'::jsonb
+            '{"care_instructions": "Modalités d''accès communiquées par la boutique après validation de la commande"}'::jsonb
         )
         "#,
         virtual_id,

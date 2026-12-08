@@ -601,17 +601,19 @@ export class CheckoutPageComponent implements OnInit {
       });
       required(p.countryCode, { message: 'Choisissez un pays.' });
 
-      required(p.billingFirstName, { message: 'Indiquez le prénom de facturation.', when: ({ valueOf }) => !valueOf(p.billingSame) });
-      required(p.billingLastName, { message: 'Indiquez le nom de facturation.', when: ({ valueOf }) => !valueOf(p.billingSame) });
-      required(p.billingStreet1, { message: 'Indiquez l’adresse de facturation.', when: ({ valueOf }) => !valueOf(p.billingSame) });
-      required(p.billingCity, { message: 'Indiquez la ville de facturation.', when: ({ valueOf }) => !valueOf(p.billingSame) });
-      required(p.billingPostcode, { message: 'Indiquez le code postal de facturation.', when: ({ valueOf }) => !valueOf(p.billingSame) });
+      required(p.billingFirstName, { message: 'Indiquez le prénom de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !valueOf(p.billingSame) });
+      required(p.billingLastName, { message: 'Indiquez le nom de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !valueOf(p.billingSame) });
+      required(p.billingStreet1, { message: 'Indiquez l’adresse de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !valueOf(p.billingSame) });
+      required(p.billingCity, { message: 'Indiquez la ville de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !valueOf(p.billingSame) });
+      required(p.billingPostcode, { message: 'Indiquez le code postal de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !valueOf(p.billingSame) });
       pattern(p.billingPostcode, /^\s*\d{5}\s*$/, {
         message: 'Code postal de facturation : 5 chiffres.',
         when: ({ valueOf }) =>
-          !valueOf(p.billingSame) && FIVE_DIGIT_POSTCODE_COUNTRIES.has(valueOf(p.billingCountryCode)),
+          this.cartState.cart()?.requires_shipping !== false &&
+          !valueOf(p.billingSame) &&
+          FIVE_DIGIT_POSTCODE_COUNTRIES.has(valueOf(p.billingCountryCode)),
       });
-      required(p.billingCountryCode, { message: 'Choisissez le pays de facturation.', when: ({ valueOf }) => !valueOf(p.billingSame) });
+      required(p.billingCountryCode, { message: 'Choisissez le pays de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !valueOf(p.billingSame) });
 
       required(p.companyName, {
         message: 'Indiquez la raison sociale.',
@@ -819,6 +821,7 @@ export class CheckoutPageComponent implements OnInit {
       ...prev,
       countryCode: country || prev.countryCode,
       postcode: postcode || prev.postcode,
+      billingSame: cart.requires_shipping ? prev.billingSame : true,
     }));
     const synced = this.model();
     this.lastSyncedCountry = synced.countryCode.trim().toUpperCase();

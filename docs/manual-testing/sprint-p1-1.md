@@ -92,11 +92,25 @@ curl -sf "http://127.0.0.1:4200/p/hoodie-essentiel-kopang?color=noir&size=m" | g
 4. Click **Passer la commande**.
    - ✅ Expected: Shipping address and shipping method sections are completely hidden; steps are numbered **1 (Coordonnées)**, **2 (Adresse de facturation)**, **3 (Paiement)**; calm note `Article immatériel — aucune livraison requise.` appears between steps 1 and 2; summary shows `Sans livraison (article immatériel)` and VAT 20 % computed from the billing address.
 5. Fill coordinates & billing address, choose **Virement bancaire**, accept CGV, and click **Commande avec obligation de paiement**.
-   - ✅ Expected: Order succeeds without any shipping step; confirmation shows `Sans livraison (article immatériel)` and step 3 reads `Accès envoyé`.
+   - ✅ Expected: Order succeeds without any shipping step; confirmation shows `Sans livraison (article immatériel)` and step 3 reads `Mise à disposition` (`La boutique vous communiquera les modalités d’accès après confirmation du paiement.`).
 
 ---
 
-## 4. Cleanup
+## 4. Retest after fix (PR #41 review)
+
+Only the scenarios impacted by the PR #41 review fixes need re-verification:
+
+1. **Card swatches keyboard navigation (B1 + `+N` outside `radiogroup`)** — on `/c/vetements/hauts-hoodies`, Tab onto the first color swatch of **Hoodie Essentiel Kopang**, press `ArrowRight` / `ArrowLeft` → focus moves across visible swatches (skipping `.kp-d` swatches hidden below 1024 px), previews the variant image without navigating, and updates the title link query params (`?color=...`).
+2. **Configurable PDP gallery preview, Esc tooltip & 3-axis safety (M2, M4, M5)** — on `/p/hoodie-essentiel-kopang`:
+   - Select **Noir profond** alone → gallery immediately switches to the richest Noir gallery (**2 thumbnails**).
+   - Focus or hover **Laine granit** → 80 × 80 tooltip appears; press `Escape` → tooltip dismisses immediately (WCAG 1.4.13).
+   - Select **XL** first → **Noir profond** immediately shows the dual-stroke OOS diagonal (evaluated against `S_other`), while remaining clickable.
+3. **100 % Virtual confirmation wording (M1)** — place a virtual order for `/p/atelier-entretien-laine-cuir` → step 3 on `/order-confirmation` reads `Mise à disposition` (no misleading automatic email delivery promise).
+4. **SSR hydration smoke test (M3)** — run `npm run test:ssr-smoke` → server-side counters assert `resolveCalls === 1` and `bootstrapCalls === 1` on the configurable deep-link URL `/p/hoodie-essentiel-kopang?color=noir&size=m`.
+
+---
+
+## 5. Cleanup
 
 Press `Ctrl+C` in the `npm run dev -- --fresh` terminal to stop all services cleanly. To remove the disposable database and state directory:
 

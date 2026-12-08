@@ -27,8 +27,10 @@ test('Storefront P1.1: category card swatches preview & deep-link, cross-filteri
   await expect(card.getByTestId('card-swatches')).toBeVisible();
 
   // Click Vert forêt swatch on card -> previews thumbnail without leaving category page & updates title href
-  const vertCardSwatch = card.locator('[data-card-swatch="vert-foret"]');
-  await vertCardSwatch.click();
+  const firstCardSwatch = card.locator('[data-card-swatch]').first();
+  await firstCardSwatch.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(card.locator('[data-card-swatch="vert-foret"]')).toHaveAttribute('aria-checked', 'true');
   await expect(page).toHaveURL(/\/c\/vetements\/hauts-hoodies$/);
   await expect(card.locator('.kp-card__title a')).toHaveAttribute(
     'href',
@@ -158,7 +160,7 @@ test('Storefront P1.1: 100% virtual product checkout skips shipping sections and
   await expect(page.getByTestId('summary-virtual-shipping')).toContainText(
     'Sans livraison (article immatériel)',
   );
-  await expect(page.getByText('Accès envoyé')).toBeVisible();
+  await expect(page.getByText('Mise à disposition')).toBeVisible();
 });
 
 for (const viewport of VIEWPORTS) {
