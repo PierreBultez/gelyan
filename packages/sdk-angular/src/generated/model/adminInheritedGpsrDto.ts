@@ -16,4 +16,7 @@ export interface AdminInheritedGpsrDto {
   gpsr_manufacturer?: AdminInheritedGpsrDtoGpsrManufacturer;
   /** @nullable */
   gpsr_safety_warnings_i18n?: AdminInheritedGpsrDtoGpsrSafetyWarningsI18n;
+  is_withdrawal_excluded: boolean;
+  /** @nullable */
+  withdrawal_exclusion_reason?: string | null;
 }

@@ -1,5 +1,5 @@
 import { Component, computed, input, linkedSignal } from '@angular/core';
-import { FormField, form, min, max, validate, applyEach } from '@angular/forms/signals';
+import { FormField, form, min, max, validate, applyEach, disabled } from '@angular/forms/signals';
 import { MatCheckboxModule } from '@angular/material/checkbox';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
@@ -58,6 +58,7 @@ export class ProductCharacteristicsComponent {
   readonly definitions = input.required<readonly AdminAttributeDefinitionDto[]>();
   readonly global = input.required<Record<string, unknown>>();
   readonly translated = input.required<Record<string, unknown>>();
+  readonly readonlyCodes = input<ReadonlySet<string>>(new Set());
   protected readonly frenchLabel = frenchCatalogLabel;
 
   private readonly initial = computed(() => this.definitions().map((attr) => {
@@ -72,6 +73,7 @@ export class ProductCharacteristicsComponent {
   }));
   private readonly draft = linkedSignal(this.initial);
   protected readonly fields = form(this.draft, (path) => applyEach(path, (field) => {
+    disabled(field, ({ value }) => this.readonlyCodes().has(value().code));
     min(field.integer, Number.MIN_SAFE_INTEGER);
     max(field.integer, Number.MAX_SAFE_INTEGER);
     validate(field.integer, ({ value }) => value() !== null && !Number.isSafeInteger(value())

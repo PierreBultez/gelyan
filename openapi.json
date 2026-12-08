@@ -8177,6 +8177,9 @@
       },
       "AdminInheritedGpsrDto": {
         "type": "object",
+        "required": [
+          "is_withdrawal_excluded"
+        ],
         "properties": {
           "gpsr_eu_responsible": {
             "type": [
@@ -8193,6 +8196,15 @@
           "gpsr_safety_warnings_i18n": {
             "type": [
               "object",
+              "null"
+            ]
+          },
+          "is_withdrawal_excluded": {
+            "type": "boolean"
+          },
+          "withdrawal_exclusion_reason": {
+            "type": [
+              "string",
               "null"
             ]
           }
@@ -8537,7 +8549,8 @@
           "row_tax_amount",
           "row_total_excl_tax",
           "row_total_incl_tax",
-          "row_total_incl_tax_display"
+          "row_total_incl_tax_display",
+          "selected_options"
         ],
         "properties": {
           "id": {
@@ -8591,6 +8604,12 @@
           "row_total_incl_tax_display": {
             "type": "string",
             "example": "79,90 €"
+          },
+          "selected_options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SelectedVariantOptionDto"
+            }
           },
           "sku": {
             "type": "string"

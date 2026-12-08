@@ -7,6 +7,7 @@
  */
 import type { Money } from './money';
 import type { ProductTypeDto } from './productTypeDto';
+import type { SelectedVariantOptionDto } from './selectedVariantOptionDto';
 
 export interface AdminOrderItemDto {
   id: string;
@@ -25,6 +26,7 @@ export interface AdminOrderItemDto {
   row_total_excl_tax: Money;
   row_total_incl_tax: Money;
   row_total_incl_tax_display: string;
+  selected_options: SelectedVariantOptionDto[];
   sku: string;
   tax_rate_percent: string;
   unit_price_excl_tax: Money;

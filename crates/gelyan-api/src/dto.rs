@@ -1341,6 +1341,7 @@ pub struct AdminOrderItemDto {
     pub row_total_incl_tax: Money,
     #[schema(example = "79,90\u{202F}€")]
     pub row_total_incl_tax_display: String,
+    pub selected_options: Vec<SelectedVariantOptionDto>,
 }
 
 impl From<AdminOrderItemView> for AdminOrderItemDto {
@@ -1366,6 +1367,7 @@ impl From<AdminOrderItemView> for AdminOrderItemDto {
             row_total_excl_tax: v.row_total_excl_tax,
             row_total_incl_tax: v.row_total_incl_tax,
             row_total_incl_tax_display: v.row_total_incl_tax_display,
+            selected_options: v.selected_options.into_iter().map(Into::into).collect(),
         }
     }
 }

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            id, product_id, product_type, sku, product_name,\n            qty_ordered, qty_invoiced, qty_shipped, qty_refunded, qty_canceled,\n            unit_price_excl_tax, unit_price_incl_tax, tax_rate,\n            row_discount_amount, row_tax_amount, row_total_excl_tax, row_total_incl_tax\n        FROM order_items\n        WHERE order_id = $1\n        ORDER BY id ASC\n        ",
+  "query": "\n        SELECT\n            id, product_id, product_type, sku, product_name,\n            qty_ordered, qty_invoiced, qty_shipped, qty_refunded, qty_canceled,\n            unit_price_excl_tax, unit_price_incl_tax, tax_rate,\n            row_discount_amount, row_tax_amount, row_total_excl_tax, row_total_incl_tax,\n            attributes_snapshot\n        FROM order_items\n        WHERE order_id = $1\n        ORDER BY id ASC\n        ",
   "describe": {
     "columns": [
       {
@@ -189,6 +189,17 @@
             "name": "row_total_incl_tax"
           }
         }
+      },
+      {
+        "ordinal": 17,
+        "name": "attributes_snapshot",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "order_items",
+            "name": "attributes_snapshot"
+          }
+        }
       }
     ],
     "parameters": {
@@ -213,8 +224,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "763d6404cf0af12d70ba9d5da5e8b8e373efd927ab84acc618e9a0dbeb25aebf"
+  "hash": "c3d3153dd70cb80fd9a5af01ddbbca9b3a9666641df8e75f8a69b2384b26abfa"
 }

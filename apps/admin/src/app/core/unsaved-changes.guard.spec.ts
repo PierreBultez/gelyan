@@ -67,6 +67,7 @@ describe('unsavedChangesGuard (README §2.5)', () => {
     expect(guarded.map((route) => route.path).sort()).toEqual([
       'categories',
       'products/:id',
+      'products/:id/variants/wizard',
       'products/new',
       'settings/extensions',
       'settings/payments',

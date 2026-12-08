@@ -109,7 +109,7 @@ describe('AttributesPageComponent', () => {
     expect(drawer.querySelector<HTMLButtonElement>('footer button')?.disabled).toBe(true);
     drawer.querySelector<HTMLButtonElement>('[aria-label="Monter Rouge"]')!.click();
     fixture.detectChanges();
-    expect(drawer.querySelector('[aria-live="polite"]')?.textContent).toContain('« Rouge » déplacée en position 1.');
+    expect(drawer.querySelector('[aria-live="polite"]')?.textContent).toContain('Valeur « Rouge » déplacée en position 1 sur 2.');
     expect(Array.from(drawer.querySelectorAll('li input[matinput]')).map((input) => (input as HTMLInputElement).value)).toEqual(['Rouge', 'Noir']);
   });
 
@@ -140,6 +140,105 @@ describe('AttributesPageComponent', () => {
     http.match((request) => request.method === 'GET').forEach((request) =>
       request.flush({ items: request.request.url.endsWith('/attributes') ? [source] : [] }));
     await fixture.whenStable();
+  });
+
+  it('translates 409 attribute_used_as_variant_axis and uploads/removes swatch images', async () => {
+    const visualAttr = {
+      ...attribute,
+      display_mode: 'visual_swatch',
+      is_variant_axis: true,
+      update_preview_image: true,
+      use_product_image_for_swatch: false,
+      show_in_product_list: true,
+      options: [
+        { ...attribute.options[0], swatch_type: 'image', swatch_value: 'swatches/color/black/v1.webp', swatch_image_url: '/media/swatches/color/black/v1.webp' },
+        attribute.options[1],
+      ],
+    };
+    const { fixture, root } = await render('super_admin', visualAttr);
+    expect(root.textContent).toContain('Pastilles visuelles');
+    root.querySelector<HTMLButtonElement>('td button')!.click();
+    fixture.detectChanges();
+    const drawer = root.querySelector('mat-sidenav')!;
+
+    // Remove existing swatch image via DELETE endpoint
+    const removeBtn = drawer.querySelector<HTMLButtonElement>('[aria-label="Retirer l’image de Noir"]')!;
+    expect(removeBtn).toBeTruthy();
+    removeBtn.click();
+    const delReq = http.expectOne('/api/admin/v1/attributes/color/options/black/swatch-image');
+    expect(delReq.request.method).toBe('DELETE');
+    delReq.flush({ ...visualAttr.options[0], swatch_type: 'text', swatch_value: null, swatch_image_url: null });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    // Save fails with 409 attribute_used_as_variant_axis -> French error
+    button(drawer, 'Enregistrer').click();
+    const patchReq = http.expectOne('/api/admin/v1/attributes/color');
+    patchReq.flush(
+      { type: 'urn:gelyan:error:attribute_used_as_variant_axis', title: 'Conflict' },
+      { status: 409, statusText: 'Conflict' },
+    );
+    await Promise.resolve();
+    fixture.detectChanges();
+    TestBed.tick();
+    http.match((request) => request.method === 'GET').forEach((request) =>
+      request.flush({ items: request.request.url.endsWith('/attributes') ? [visualAttr] : [] }));
+    await Promise.resolve();
+    fixture.detectChanges();
+    expect(drawer.textContent).toContain('Cet attribut est utilisé comme axe de variante');
+  });
+
+  it('uploads a swatch image, blocks saving an image option without a file (M5), and guards text_swatch on color options (M6)', async () => {
+    const visualAttr = {
+      ...attribute,
+      display_mode: 'visual_swatch',
+      is_variant_axis: true,
+      options: [
+        { ...attribute.options[0], swatch_type: 'color', swatch_value: '#000000' },
+        attribute.options[1],
+      ],
+    };
+    const { fixture, root } = await render('super_admin', visualAttr);
+    root.querySelector<HTMLButtonElement>('td button')!.click();
+    fixture.detectChanges();
+    const drawer = root.querySelector('mat-sidenav')!;
+
+    // Switch option 1 from Couleur to Image -> saving without file must be blocked (M5)
+    const imageBtn = Array.from(drawer.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent?.trim() === 'Image',
+    )!;
+    imageBtn.click();
+    fixture.detectChanges();
+    button(drawer, 'Enregistrer').click();
+    fixture.detectChanges();
+    expect(drawer.textContent).toContain('Choisissez une image pour « Noir »');
+    http.expectNone('/api/admin/v1/attributes/color');
+
+    // Upload a real file on the existing option -> triggers POST .../swatch-image immediately
+    const fileInput = drawer.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const file = new File(['fake-webp'], 'velours.webp', { type: 'image/webp' });
+    Object.defineProperty(fileInput, 'files', { value: [file], configurable: true });
+    fileInput.dispatchEvent(new Event('change'));
+    const uploadReq = http.expectOne('/api/admin/v1/attributes/color/options/black/swatch-image');
+    expect(uploadReq.request.method).toBe('POST');
+    expect(uploadReq.request.body instanceof FormData).toBe(true);
+    uploadReq.flush({
+      ...visualAttr.options[0],
+      swatch_type: 'image',
+      swatch_value: 'swatches/color/black/velours.webp',
+      swatch_image_url: '/media/swatches/color/black/velours.webp',
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(drawer.querySelector('img[src="/media/swatches/color/black/velours.webp"]')).not.toBeNull();
+
+    // Switch display_mode to text_swatch -> color option (#ff0000) shows conversion button instead of leaking hex (M6)
+    const textSwatchRadio = drawer.querySelector<HTMLInputElement>('input[type="radio"][value="text_swatch"]')!;
+    textSwatchRadio.click();
+    fixture.detectChanges();
+    expect(drawer.textContent).toContain('Définir un libellé court');
+    const shortInputs = Array.from(drawer.querySelectorAll<HTMLInputElement>('input[aria-label^="Libellé court"]'));
+    expect(shortInputs.some((i) => i.value === '#ff0000')).toBe(false);
   });
 
 });

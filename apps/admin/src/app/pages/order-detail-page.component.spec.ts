@@ -625,4 +625,50 @@ describe('OrderDetailPageComponent', () => {
     expect(overlay.textContent).toContain('Suspendre la commande');
     expect(overlay.textContent).not.toContain('Clôturer la commande');
   });
+
+  it('renders human-readable variant selected_options on order lines without raw JSON', async () => {
+    await setup();
+    const fixture = TestBed.createComponent(OrderDetailPageComponent);
+    fixture.componentRef.setInput('id', 'order-var');
+    fixture.detectChanges();
+
+    const orderWithVariant = makeOrder('order-var', 'ORD-2026-000099', '79.90', {
+      items: [
+        {
+          id: 'item-var',
+          product_id: 'prod-var',
+          product_type: 'simple',
+          sku: 'KPG-HOODIE-CFG-NOIR-L',
+          product_name: 'Hoodie Essentiel Kopang — Noir / L',
+          qty_ordered: '1',
+          qty_invoiced: '0',
+          qty_shipped: '0',
+          qty_refunded: '0',
+          qty_canceled: '0',
+          unit_price_excl_tax: { amount: '66.58', currency: 'EUR' },
+          unit_price_incl_tax: { amount: '79.90', currency: 'EUR' },
+          unit_price_incl_tax_display: '79,90\u202F€',
+          tax_rate_percent: '20.00',
+          rate_display: '20\u202F%',
+          row_discount_amount: { amount: '0.00', currency: 'EUR' },
+          row_tax_amount: { amount: '13.32', currency: 'EUR' },
+          row_total_excl_tax: { amount: '66.58', currency: 'EUR' },
+          row_total_incl_tax: { amount: '79.90', currency: 'EUR' },
+          row_total_incl_tax_display: '79,90\u202F€',
+          selected_options: [
+            { attribute_code: 'color', attribute_label: 'Couleur', option_code: 'noir', option_label: 'Noir', swatch_type: 'color', swatch_value: '#111111' },
+            { attribute_code: 'size', attribute_label: 'Taille', option_code: 'l', option_label: 'L', swatch_type: 'text', swatch_value: 'L' },
+          ],
+        },
+      ],
+    });
+    httpMock.expectOne('/api/admin/v1/orders/order-var').flush(orderWithVariant);
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('Couleur : Noir');
+    expect(text).toContain('Taille : L');
+    expect(text).not.toContain('attribute_code');
+  });
 });

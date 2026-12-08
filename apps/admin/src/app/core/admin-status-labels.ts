@@ -7,8 +7,10 @@ import type {
   OssAlertLevelDto,
   PaymentStatus,
   ProductCompletenessIssueDto,
+  ProductTypeDto,
   SearchServiceStatusDto,
   StripeServiceModeDto,
+  SwatchDisplayModeDto,
   WorkerServiceStatusDto,
 } from '@gelyan/sdk-angular';
 
@@ -81,7 +83,25 @@ export const PRODUCT_VISIBILITY_LABELS: Readonly<Record<AdminProductVisibility, 
   catalog_search: 'Catalogue et recherche',
   catalog: 'Catalogue uniquement',
   search: 'Recherche uniquement',
-  not_visible: 'Nulle part (lien direct)',
+  not_visible: 'Uniquement via le produit parent',
+};
+
+export const PRODUCT_TYPE_LABELS: Readonly<Record<ProductTypeDto, AdminStatusLabel>> = {
+  simple: { label: 'Simple', family: 'neutral' },
+  configurable: { label: 'Configurable', family: 'info' },
+  virtual: { label: 'Virtuel', family: 'neutral' },
+};
+
+export const PRODUCT_TYPE_FULL_LABELS: Readonly<Record<ProductTypeDto, string>> = {
+  simple: 'Produit simple',
+  configurable: 'Produit configurable',
+  virtual: 'Produit virtuel',
+};
+
+export const SWATCH_DISPLAY_MODE_LABELS: Readonly<Record<SwatchDisplayModeDto, string>> = {
+  dropdown: 'Liste déroulante',
+  text_swatch: 'Pastilles texte',
+  visual_swatch: 'Pastilles visuelles',
 };
 
 export const STOCK_STATE_LABELS: Readonly<Record<AdminProductStockStateDto, AdminStatusLabel>> = {
@@ -178,6 +198,22 @@ export function fulfillmentStatusLabel(code: string): AdminStatusLabel {
 
 export function productStatusLabel(code: string): AdminStatusLabel {
   return lookup(PRODUCT_STATUS_LABELS, code);
+}
+
+export function productTypeLabel(code: string): AdminStatusLabel {
+  return lookup(PRODUCT_TYPE_LABELS, code);
+}
+
+export function productTypeFullLabel(code: string): string {
+  return Object.prototype.hasOwnProperty.call(PRODUCT_TYPE_FULL_LABELS, code)
+    ? PRODUCT_TYPE_FULL_LABELS[code as ProductTypeDto]
+    : 'Produit';
+}
+
+export function swatchDisplayModeLabel(code: string): string {
+  return Object.prototype.hasOwnProperty.call(SWATCH_DISPLAY_MODE_LABELS, code)
+    ? SWATCH_DISPLAY_MODE_LABELS[code as SwatchDisplayModeDto]
+    : 'Liste déroulante';
 }
 
 export function frenchCatalogLabel(labels: unknown, fallback: string): string {

@@ -1948,6 +1948,37 @@ async fn end_to_end_configurable_pricing_omnibus_gpsr_cart_virtual_checkout_and_
             .expect("immutable snapshot after detach");
     assert_eq!(persisted_after_detach, snapshot);
 
+    // 7b. Admin order detail exposes selected_options from attributes_snapshot, and attached
+    //     variant admin detail exposes parent variant_axes + inherited withdrawal exclusion.
+    let admin_order = gelyan_core::orders::get_admin_order_detail(&pool, placed.order_id)
+        .await
+        .expect("admin order detail");
+    assert_eq!(admin_order.items.len(), 1);
+    assert_eq!(admin_order.items[0].selected_options.len(), 2);
+    assert_eq!(
+        admin_order.items[0].selected_options[0].attribute_code,
+        "color"
+    );
+    assert_eq!(admin_order.items[0].selected_options[0].option_code, "noir");
+    assert_eq!(
+        admin_order.items[0].selected_options[1].attribute_code,
+        "size"
+    );
+    assert_eq!(admin_order.items[0].selected_options[1].option_code, "s");
+
+    let attached_detail = gelyan_core::products::get_admin_product(&pool, replacement.id)
+        .await
+        .expect("attached variant admin detail");
+    assert_eq!(attached_detail.variant_axes.len(), 2);
+    assert_eq!(attached_detail.variant_axes[0].attribute_code, "color");
+    assert!(
+        attached_detail
+            .inherited_gpsr
+            .as_ref()
+            .expect("inherited_gpsr present")
+            .is_withdrawal_excluded
+    );
+
     // 8. 100% virtual checkout without shipping_address or shipping_method_code
     let virt = create_admin_product(
         &pool,

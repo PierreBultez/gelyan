@@ -8,7 +8,7 @@ import { ADMIN_NAV_ROUTES, type AdminNavRouteExtension, flattenAdminExtensions }
 import { type ConfigSectionSchema, type ConfigValueUpdateDto, GelyanAPIService, getAdminConfigSchemaResource, getAdminConfigValuesResource } from '@gelyan/sdk-angular';
 import { firstValueFrom } from 'rxjs';
 import { AdminAuthService } from '../core/admin-auth.service';
-import { AdminScopeService, GLOBAL_SCOPE } from '../core/admin-scope.service';
+import { AdminScopeService } from '../core/admin-scope.service';
 import type { HasUnsavedChanges } from '../core/unsaved-changes.guard';
 import { AdminAlertComponent } from '../ui/admin-alert.component';
 import { AdminIconComponent, type AdminIconName } from '../ui/admin-icon.component';
@@ -44,7 +44,7 @@ export class SettingsPageComponent implements HasUnsavedChanges {
   protected readonly scope = inject(AdminScopeService);
   protected readonly canWrite = inject(AdminAuthService).canWriteConfig;
   protected readonly page = computed(() => PAGES[this.category()] ?? PAGES['extensions']);
-  protected readonly selected = computed(() => this.category() === 'store' ? GLOBAL_SCOPE : this.scope.selectedScope());
+  protected readonly selected = computed(() => this.scope.selectedScope());
   protected readonly schema = getAdminConfigSchemaResource();
   protected readonly values = getAdminConfigValuesResource(computed(() => {
     const selected = this.selected();
@@ -63,6 +63,7 @@ export class SettingsPageComponent implements HasUnsavedChanges {
   private readonly sections = computed(() => (this.schema.hasValue() ? this.schema.value().sections : [])
     .filter((section) => (section.category ?? 'extensions') === this.category())
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0)));
+  protected readonly hasStoreSections = computed(() => this.sections().length > 0);
   protected readonly initial = computed(() => {
     if (!this.values.hasValue()) return [];
     const values = new Map(this.values.value().values.map((entry) => [`${entry.module_id}.${entry.path}`, entry]));

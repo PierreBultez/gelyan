@@ -12,6 +12,10 @@ mat-sidenav {
   background: var(--color-surface);
 }
 
+mat-sidenav.drawer-wide {
+  width: min(100%, 35rem);
+}
+
 .drawer-header, .drawer-footer {
   display: flex;
   flex-wrap: wrap;
@@ -24,16 +28,42 @@ mat-sidenav {
 }
 
 .drawer-header h2 { overflow-wrap: anywhere; }
-.drawer-form { display: grid; gap: .75rem; padding: 1rem; }
+.drawer-form { display: grid; gap: .875rem; padding: 1rem; }
 .drawer-footer { border-top: 1px solid var(--color-line); border-bottom: 0; padding-inline: 0; }
 .drawer-footer button:last-child { margin-inline-start: auto; }
-table { min-width: 46rem; }
+table { min-width: 50rem; }
 .mat-mdc-header-row { background: var(--color-surface-2); }
 .mat-mdc-cell, .mat-mdc-header-cell { border-bottom-color: var(--color-line); padding-inline: .75rem; }
 
+.swatch-sm {
+  width: var(--swatch-size-sm);
+  height: var(--swatch-size-sm);
+}
+
+.swatch-md {
+  width: var(--swatch-size-md);
+  height: var(--swatch-size-md);
+}
+
+.display-mode-card {
+  display: flex;
+  flex-direction: column;
+  gap: .5rem;
+  border: 1px solid var(--color-control);
+  border-radius: var(--radius-md);
+  padding: .625rem .75rem;
+  cursor: pointer;
+  background: var(--color-surface);
+}
+
+.display-mode-card[data-selected="true"] {
+  border-color: var(--color-primary);
+  background: var(--color-info-surface);
+}
+
 @media (max-width: 1023px) {
   mat-sidenav-content { margin-inline: 0 !important; }
-  mat-sidenav {
+  mat-sidenav, mat-sidenav.drawer-wide {
     position: fixed;
     inset: 0;
     z-index: 20;

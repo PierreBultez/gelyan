@@ -6,30 +6,46 @@ export function adminProblemCode(error: unknown): string | null {
   return typeof type === 'string' && type.startsWith(prefix) ? type.slice(prefix.length) : null;
 }
 
-export function formatAdminApiError(err: unknown, fallback: string): string {
-  if (err instanceof HttpErrorResponse && err.error && typeof err.error === 'object') {
-    const body = err.error as {
-      detail?: string;
-      title?: string;
-      errors?: Record<string, string[]>;
-    };
-    const parts: string[] = [];
-    if (body.detail) {
-      parts.push(body.detail);
-    } else if (body.title) {
-      parts.push(body.title);
-    }
-    if (body.errors && typeof body.errors === 'object') {
-      const fieldMsgs = Object.entries(body.errors)
-        .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : String(v)}`)
-        .join(' ; ');
-      if (fieldMsgs) {
-        parts.push(fieldMsgs);
-      }
-    }
-    if (parts.length > 0) {
-      return parts.join(' — ');
-    }
+const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
+  attribute_used_as_variant_axis:
+    'Cet attribut est utilisé comme axe de variante sur au moins un produit configurable et ne peut pas être désactivé.',
+  attribute_option_code_exists: 'Ce code de valeur existe déjà pour cet attribut.',
+  attribute_option_in_use: 'Cette valeur est utilisée par des produits et ne peut pas être supprimée.',
+  variant_combination_conflict:
+    'Une autre opération vient de créer ou d’utiliser cette combinaison de variantes.',
+  variant_axes_mismatch:
+    'Les axes sélectionnés ne correspondent pas aux variantes existantes. Modifiez les axes depuis la fiche produit.',
+  variant_generation_limit_exceeded:
+    'Le plafond de 200 combinaisons par génération est dépassé. Réduisez le nombre de valeurs sélectionnées.',
+  attribute_set_locked_by_variants:
+    "Le jeu d'attributs ne peut pas être modifié tant que le produit possède des axes ou des variantes.",
+  configurable_has_variants:
+    'Dissociez ou supprimez d’abord les variantes avant de supprimer ce brouillon configurable.',
+  configurable_managed_by_variants:
+    'Le prix et le stock d’un produit configurable sont gérés directement sur ses variantes.',
+  product_sku_already_exists: 'Ce SKU est déjà utilisé par un autre produit.',
+  product_sku_locked: 'Le SKU est verrouillé dès la première publication.',
+  product_slug_already_exists: 'Cette adresse est déjà utilisée par un autre produit.',
+  invalid_product_attributes:
+    'Renseignez les caractéristiques obligatoires avant de publier.',
+  validation_failed:
+    'Certains champs sont incomplets ou invalides. Vérifiez les valeurs saisies (prix, poids, codes).',
+  invalid_media: 'Image non prise en charge ou trop volumineuse (JPEG, PNG ou WebP, 10 Mo max).',
+  media_too_large: 'Image trop volumineuse (10 Mo maximum).',
+};
+
+/**
+ * Translate a backend RFC 9457 error into French business wording without ever surfacing raw
+ * English `detail` strings or storage field names (AGENTS.md §3.7, README §8).
+ */
+export function translateAdminApiError(error: unknown, fallback: string): string {
+  const code = adminProblemCode(error);
+  if (code && Object.prototype.hasOwnProperty.call(PROBLEM_MESSAGES, code)) {
+    return PROBLEM_MESSAGES[code];
   }
   return fallback;
+}
+
+export function formatAdminApiError(err: unknown, fallback: string): string {
+  return translateAdminApiError(err, fallback);
 }

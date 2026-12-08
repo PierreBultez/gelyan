@@ -13,7 +13,7 @@ import { type AdminDetailTabExtension, flattenAdminExtensions, PRODUCT_DETAIL_TA
 import {
   type AdminAttributeDefinitionDto, type AdminAttributeSetDto, type AdminCategoryTreeNodeDto,
   type AdminProductDetailDto, type AdminScopeStoreDto, type AdminTaxClassDto, type ProductMediaDto,
-  type ProductStatusDto, type ProductVisibilityDto,
+  type ProductStatusDto, type ProductTypeDto, type ProductVisibilityDto,
   type UpdateAdminProductRequestDto, GelyanAPIService, listAdminTaxRulesResource,
   listAdminWithdrawalExclusionReasonsResource,
 } from '@gelyan/sdk-angular';
@@ -22,21 +22,26 @@ import { firstValueFrom } from 'rxjs';
 import { normalizeAdminDecimal } from '../core/admin-decimal';
 import { adminProblemCode } from '../core/admin-error';
 import { AdminScopeService } from '../core/admin-scope.service';
-import { COMPLETENESS_LABELS, frenchCatalogLabel, PRODUCT_STATUS_LABELS, PRODUCT_VISIBILITY_LABELS, productStatusLabel, productTaxClassLabel } from '../core/admin-status-labels';
+import {
+  COMPLETENESS_LABELS, frenchCatalogLabel, PRODUCT_STATUS_LABELS, PRODUCT_VISIBILITY_LABELS,
+  productStatusLabel, productTaxClassLabel, productTypeFullLabel,
+} from '../core/admin-status-labels';
 import { ConfirmActionService } from '../core/confirm-action.service';
 import { AdminAlertComponent } from '../ui/admin-alert.component';
-import { AdminIconComponent } from '../ui/admin-icon.component';
+import { AdminIconComponent, type AdminIconName } from '../ui/admin-icon.component';
 import { AdminSaveBarComponent } from '../ui/admin-save-bar.component';
 import { AdminStatusBadgeComponent } from '../ui/admin-status-badge.component';
 import { ProductCharacteristicsComponent } from './product/product-characteristics.component';
 import { ProductMediaComponent } from './product/product-media.component';
 import { ProductPricingComponent, priceIsRunning } from './product/product-pricing.component';
+import { ProductVariantsSectionComponent } from './product/product-variants-section.component';
 
 function decimalValue(raw: string): string | null {
   return normalizeAdminDecimal(raw, { maxFractionDigits: 4 });
 }
 
 const EMPTY_PRODUCT = {
+  productType: 'simple' as ProductTypeDto,
   sku: '',
   status: 'draft' as const,
   visibility: 'catalog_search' as const,
@@ -66,10 +71,41 @@ const EMPTY_PRODUCT = {
   lowStockThreshold: '',
   initialPrice: '',
 };
-type ProductForm = Omit<typeof EMPTY_PRODUCT, 'status' | 'visibility'> & {
+type ProductForm = Omit<typeof EMPTY_PRODUCT, 'status' | 'visibility' | 'productType'> & {
+  productType: ProductTypeDto;
   status: ProductStatusDto;
   visibility: ProductVisibilityDto;
 };
+
+const PRODUCT_TYPE_CARDS: readonly {
+  type: ProductTypeDto;
+  title: string;
+  description: string;
+  example: string;
+  icon: AdminIconName;
+}[] = [
+  {
+    type: 'simple',
+    title: 'Produit simple',
+    description: 'Un article physique avec son prix, son stock et son poids.',
+    example: 'ex. Bonnet Torv en mérinos',
+    icon: 'products',
+  },
+  {
+    type: 'configurable',
+    title: 'Produit configurable',
+    description: 'Un produit décliné en variantes (couleur, taille…). Prix et stock se gèrent sur chaque variante.',
+    example: 'ex. Hoodie Essentiel Kopang',
+    icon: 'layers',
+  },
+  {
+    type: 'virtual',
+    title: 'Produit virtuel',
+    description: 'Un article sans livraison : atelier, service, carte. Ni poids, ni adresse de livraison.',
+    example: 'ex. Carte atelier entretien cuir',
+    icon: 'mail',
+  },
+];
 type ProductFormSnapshot = ProductForm & {
   attributesJson: string;
   attributesI18nJson: string;
@@ -96,7 +132,7 @@ const COMPLETENESS_SECTIONS = {
   missing_gpsr_manufacturer: 'compliance',
   missing_category: 'organisation',
   missing_required_attribute: 'characteristics',
-  missing_active_variants: 'general',
+  missing_active_variants: 'variants',
 } as const;
 
 const UNIT_MEASURES = [
@@ -111,6 +147,9 @@ function productSaveError(error: unknown): string {
     case 'product_sku_locked': return 'Le SKU est verrouillé dès la première publication.';
     case 'product_slug_already_exists': return 'Cette adresse est déjà utilisée par un autre produit.';
     case 'invalid_product_attributes': return 'Renseignez les caractéristiques obligatoires de chaque boutique où le produit est en ligne.';
+    case 'attribute_set_locked_by_variants': return "Le jeu d'attributs ne peut pas être modifié tant que le produit possède des axes ou des variantes.";
+    case 'configurable_has_variants': return 'Dissociez ou supprimez d’abord les variantes avant de supprimer ce brouillon configurable.';
+    case 'configurable_managed_by_variants': return 'Le prix et le stock d’un produit configurable sont gérés directement sur ses variantes.';
     default: return "Impossible d'enregistrer le produit. Vérifiez les champs et réessayez.";
   }
 }
@@ -149,7 +188,7 @@ function stableJson(obj: unknown): string {
     AdminAlertComponent, AdminIconComponent, AdminSaveBarComponent, AdminStatusBadgeComponent,
     FormField, MatButtonModule, MatCheckboxModule, MatChipsModule, MatFormFieldModule, MatInputModule,
     MatMenuModule, MatSlideToggleModule, NgComponentOutlet, NgOptimizedImage, ProductCharacteristicsComponent,
-    ProductMediaComponent, ProductPricingComponent, RouterLink,
+    ProductMediaComponent, ProductPricingComponent, ProductVariantsSectionComponent, RouterLink,
   ],
   templateUrl: './product-edit-page.component.html',
   styleUrl: './product-edit-page.component.css',
@@ -176,9 +215,76 @@ export class ProductEditPageComponent {
     return !!ctx && !this.loading() && ctx.id === this.id() && ctx.storeId === storeId
       && (ctx.id === undefined || this.product()?.id === ctx.id);
   });
-  /** Weight is mandatory for an active physical (non virtual / downloadable) product. */
-  protected readonly weightRequired = computed(() => this.model().status === 'active'
-    && !['virtual', 'downloadable', 'configurable'].includes(this.product()?.product_type ?? 'simple'));
+  /** Effective product type (locked after creation). */
+  protected readonly currentProductType = computed<ProductTypeDto>(() =>
+    this.product()?.product_type ?? this.model().productType,
+  );
+  protected readonly isConfigurable = computed(() => this.currentProductType() === 'configurable');
+  protected readonly isVirtual = computed(() => this.currentProductType() === 'virtual');
+  protected readonly isAttachedVariant = computed(() => !!this.product()?.parent_id);
+  protected readonly attributeSetLocked = computed(() => {
+    const detail = this.product();
+    if (!detail) return false;
+    return !!detail.parent_id
+      || (detail.variant_axes?.length ?? 0) > 0
+      || (detail.variants?.length ?? 0) > 0;
+  });
+  protected readonly attributeSetName = computed(() =>
+    this.attributeSets().find(({ id }) => id === this.model().attributeSetId)?.name ?? '',
+  );
+  protected readonly productTypeCards = PRODUCT_TYPE_CARDS;
+  protected readonly typeFullLabel = productTypeFullLabel;
+  /** Weight is mandatory for an active physical (non virtual / configurable) product. */
+  protected readonly weightRequired = computed(() =>
+    this.model().status === 'active' && this.currentProductType() === 'simple',
+  );
+  protected readonly overrideGpsrMfr = signal(false);
+  protected readonly overrideGpsrEu = signal(false);
+  protected readonly overrideGpsrWarning = signal(false);
+  protected readonly inheritedMfrText = computed(() => this.formatGpsrPreview(this.product()?.inherited_gpsr?.gpsr_manufacturer));
+  protected readonly inheritedEuText = computed(() => this.formatGpsrPreview(this.product()?.inherited_gpsr?.gpsr_eu_responsible));
+  protected readonly inheritedWarningText = computed(() => {
+    const warn = this.product()?.inherited_gpsr?.gpsr_safety_warnings_i18n;
+    return warn ? frenchCatalogLabel(warn, '') : '';
+  });
+  protected readonly hasOwnGpsrMfr = computed(() =>
+    !!(this.model().gpsrMfrName.trim() || this.model().gpsrMfrAddress.trim() || this.model().gpsrMfrEmail.trim()),
+  );
+  protected readonly hasOwnGpsrEu = computed(() =>
+    !!(this.model().gpsrEuName.trim() || this.model().gpsrEuAddress.trim() || this.model().gpsrEuEmail.trim()),
+  );
+  protected readonly hasOwnGpsrWarning = computed(() => !!this.model().gpsrWarningFr.trim());
+  protected readonly parentWithdrawalExcluded = computed(() => !!this.product()?.inherited_gpsr?.is_withdrawal_excluded);
+  protected readonly parentWithdrawalReason = computed(() => {
+    const raw = this.product()?.inherited_gpsr?.withdrawal_exclusion_reason?.trim() ?? '';
+    if (!raw) return '';
+    return this.withdrawalReasons().find((r) => String(r.article_paragraph) === raw || r.label === raw)?.label ?? raw;
+  });
+  protected readonly attachedVariantAxes = computed(() => {
+    const detail = this.product();
+    if (!detail?.parent_id || !detail.variant_axes?.length) return [];
+    const attrs = new Map(this.allAttributes().map((a) => [a.code, a]));
+    const values = detail.attributes as Record<string, unknown>;
+    return [...detail.variant_axes]
+      .sort((a, b) => a.position - b.position)
+      .map((axis) => {
+        const raw = values[axis.attribute_code];
+        const code = typeof raw === 'string' ? raw : '';
+        const attr = attrs.get(axis.attribute_code);
+        const opt = attr?.options.find((o) => o.code === code);
+        return {
+          attributeId: axis.attribute_id,
+          attributeCode: axis.attribute_code,
+          axisLabel: frenchCatalogLabel(axis.label_i18n, axis.attribute_code),
+          optionLabel: opt ? frenchCatalogLabel(opt.label_i18n, opt.code) : code || '—',
+          color: opt?.swatch_type === 'color' && /^#[\da-f]{6}$/i.test(opt.swatch_value ?? '') ? opt.swatch_value ?? null : null,
+          imageUrl: opt?.swatch_type === 'image' ? opt.swatch_image_url ?? null : null,
+        };
+      });
+  });
+  protected readonly readonlyCharacteristicCodes = computed<ReadonlySet<string>>(() =>
+    new Set(this.attachedVariantAxes().map((axis) => axis.attributeCode)),
+  );
   protected readonly isCreateMode = computed(() => !this.id());
   protected readonly taxClasses = signal<readonly AdminTaxClassDto[]>([]);
   protected readonly allAttributes = signal<readonly AdminAttributeDefinitionDto[]>([]);
@@ -227,6 +333,7 @@ export class ProductEditPageComponent {
     pattern(path.slug, /^[a-z0-9]+(?:-[a-z0-9]+)*$/);
     required(path.taxClassId);
     required(path.attributeSetId);
+    disabled(path.attributeSetId, () => this.attributeSetLocked());
     maxLength(path.metaTitle, 60);
     email(path.gpsrMfrEmail);
     email(path.gpsrEuEmail);
@@ -242,7 +349,30 @@ export class ProductEditPageComponent {
     }
   });
 
-  protected readonly sections = SECTIONS;
+  protected readonly sections = computed(() => {
+    const type = this.currentProductType();
+    if (type === 'configurable') {
+      const variantCount = this.product()?.variants?.length ?? 0;
+      return [
+        { id: 'general', label: 'Général' },
+        { id: 'media', label: 'Médias' },
+        ...(!this.isCreateMode() ? [{ id: 'variants', label: `Variantes (${variantCount})` }] : []),
+        { id: 'characteristics', label: 'Caractéristiques' },
+        { id: 'compliance', label: 'Conformité' },
+        { id: 'seo', label: 'Référencement' },
+      ];
+    }
+    return [
+      { id: 'general', label: 'Général' },
+      ...(this.attachedVariantAxes().length ? [{ id: 'combination', label: 'Combinaison' }] : []),
+      { id: 'media', label: 'Médias' },
+      { id: 'pricing', label: 'Prix' },
+      { id: 'stock', label: type === 'virtual' ? 'Disponibilité' : 'Stock' },
+      { id: 'characteristics', label: 'Caractéristiques' },
+      { id: 'compliance', label: 'Conformité' },
+      { id: 'seo', label: 'Référencement' },
+    ];
+  });
   protected readonly unitMeasures = UNIT_MEASURES;
   protected readonly statusLabel = productStatusLabel;
   protected readonly statusOptions = computed(() => Object.entries(PRODUCT_STATUS_LABELS)
@@ -299,8 +429,10 @@ export class ProductEditPageComponent {
     }
     if (this.fields.weightGrams().invalid()) return 'Renseignez un poids supérieur à 0 g pour un produit physique en ligne.';
     if (publishing) {
+      const axisIds = new Set((this.product()?.variant_axes ?? []).map((axis) => axis.attribute_id));
       const missing = this.activeSetAttributes().find((attribute) => {
         if (!attribute.is_required) return false;
+        if (this.isConfigurable() && axisIds.has(attribute.id)) return false;
         const state = attribute.is_translatable ? this.attributeValues().translated : this.attributeValues().global;
         const value = state[attribute.code];
         return value == null || (typeof value === 'string' && !value.trim()) || (Array.isArray(value) && !value.length);
@@ -350,6 +482,83 @@ export class ProductEditPageComponent {
 
   unsavedChangesCount(): number {
     return this.changedFields().length;
+  }
+
+  protected selectProductType(type: ProductTypeDto): void {
+    if (!this.isCreateMode() || this.busy()) return;
+    this.fields.productType().value.set(type);
+    if (type === 'virtual') {
+      this.fields.weightGrams().value.set('');
+      this.fields.manageStock().value.set(false);
+    } else if (type === 'configurable') {
+      this.fields.weightGrams().value.set('');
+      this.fields.initialPrice().value.set('');
+      this.fields.unitMeasure().value.set('');
+      this.fields.unitQuantity().value.set('');
+      this.fields.inventoryQty().value.set('0');
+      this.fields.lowStockThreshold().value.set('');
+    } else if (!this.model().manageStock) {
+      this.fields.manageStock().value.set(true);
+    }
+  }
+
+  protected startGpsrOverride(section: 'mfr' | 'eu' | 'warning', inputId: string): void {
+    if (section === 'mfr') this.overrideGpsrMfr.set(true);
+    else if (section === 'eu') this.overrideGpsrEu.set(true);
+    else this.overrideGpsrWarning.set(true);
+    this.document.defaultView?.requestAnimationFrame(() => {
+      this.document.getElementById(inputId)?.focus();
+    });
+  }
+
+  protected revertGpsrOverride(section: 'mfr' | 'eu' | 'warning'): void {
+    if (section === 'mfr') {
+      this.fields.gpsrMfrName().value.set('');
+      this.fields.gpsrMfrAddress().value.set('');
+      this.fields.gpsrMfrEmail().value.set('');
+      this.overrideGpsrMfr.set(false);
+    } else if (section === 'eu') {
+      this.fields.gpsrEuName().value.set('');
+      this.fields.gpsrEuAddress().value.set('');
+      this.fields.gpsrEuEmail().value.set('');
+      this.overrideGpsrEu.set(false);
+    } else {
+      this.fields.gpsrWarningFr().value.set('');
+      this.overrideGpsrWarning.set(false);
+    }
+  }
+
+  /**
+   * Merge only server-side variant/axis updates without touching editable form state or the dirty
+   * snapshot (preserves README §2.5 two-save model).
+   */
+  protected async reloadCurrentProduct(): Promise<void> {
+    const ctx = this.loadedContext();
+    const seq = this.loadSequence;
+    if (!ctx?.id || !this.contextReady()) return;
+    try {
+      const fresh = await firstValueFrom(this.api.getAdminProduct(ctx.id, { store_id: ctx.storeId }));
+      if (!this.isCurrentContext(seq, ctx.id, ctx.storeId)) return;
+      this.product.update((current) => current && current.id === ctx.id ? {
+        ...current,
+        variants: fresh.variants,
+        variant_axes: fresh.variant_axes,
+        completeness_issues: fresh.completeness_issues,
+        can_delete: fresh.can_delete,
+      } : current);
+    } catch {
+      if (this.isCurrentContext(seq, ctx.id, ctx.storeId)) {
+        this.errorMessage.set('Impossible d’actualiser les variantes. Rechargez la fiche.');
+      }
+    }
+  }
+
+  private formatGpsrPreview(obj: unknown): string {
+    if (!obj || typeof obj !== 'object') return '';
+    const record = obj as Record<string, unknown>;
+    return [record['name'], record['address'], record['email']]
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      .join(' · ');
   }
 
   protected jumpTo(id: string): void {
@@ -481,7 +690,11 @@ export class ProductEditPageComponent {
 
   private hydrateFromProduct(detail: AdminProductDetailDto): void {
     this.product.set(detail);
+    this.fields.productType().value.set(detail.product_type);
     this.fields.sku().value.set(detail.sku);
+    this.overrideGpsrMfr.set(false);
+    this.overrideGpsrEu.set(false);
+    this.overrideGpsrWarning.set(false);
     this.fields.status().value.set(detail.status);
     this.fields.visibility().value.set(detail.visibility);
     this.fields.attributeSetId().value.set(detail.attribute_set_id);
@@ -597,18 +810,20 @@ export class ProductEditPageComponent {
           this.model().gpsrEuAddress,
           this.model().gpsrEuEmail,
         );
+        const productType = this.model().productType;
         const created = await firstValueFrom(
           this.api.createAdminProduct({
+            product_type: productType,
             sku: this.model().sku.trim(),
             attribute_set_id: this.model().attributeSetId,
             tax_class_id: this.model().taxClassId,
             status: media ? 'draft' : this.model().status,
             visibility: this.model().visibility,
-            weight_grams: this.model().weightGrams.trim()
+            weight_grams: productType === 'simple' && this.model().weightGrams.trim()
               ? Number.parseInt(this.model().weightGrams, 10)
               : null,
-            unit_measure: this.model().unitMeasure || null,
-            unit_quantity: decimalValue(this.model().unitQuantity) || null,
+            unit_measure: productType !== 'configurable' ? (this.model().unitMeasure || null) : null,
+            unit_quantity: productType !== 'configurable' ? (decimalValue(this.model().unitQuantity) || null) : null,
             is_withdrawal_excluded: this.model().isWithdrawalExcluded,
             withdrawal_exclusion_reason: this.model().isWithdrawalExcluded
               ? this.model().withdrawalExclusionReason.trim() || null
@@ -633,14 +848,16 @@ export class ProductEditPageComponent {
                 attributes_i18n: this.attributeValues().translated,
               },
             ],
-            inventory: {
-              quantity: decimalValue(this.model().inventoryQty) || '0',
-              manage_stock: this.model().manageStock,
-              allow_backorder: this.model().allowBackorder,
-              low_stock_threshold: decimalValue(this.model().lowStockThreshold) || null,
-            },
+            inventory: productType === 'configurable'
+              ? null
+              : {
+                  quantity: decimalValue(this.model().inventoryQty) || '0',
+                  manage_stock: this.model().manageStock,
+                  allow_backorder: this.model().allowBackorder,
+                  low_stock_threshold: decimalValue(this.model().lowStockThreshold) || null,
+                },
             initial_price:
-              decimalValue(this.model().initialPrice) && channel
+              productType !== 'configurable' && decimalValue(this.model().initialPrice) && channel
                 ? {
                     channel_id: channel.id,
                     currency_code: channel.base_currency,
@@ -671,7 +888,7 @@ export class ProductEditPageComponent {
       if (cur.visibility !== snap.visibility) patch.visibility = cur.visibility;
       if (cur.attributeSetId !== snap.attributeSetId) patch.attribute_set_id = cur.attributeSetId;
       if (cur.taxClassId !== snap.taxClassId) patch.tax_class_id = cur.taxClassId;
-      if (cur.weightGrams !== snap.weightGrams) {
+      if (cur.weightGrams !== snap.weightGrams && prod.product_type === 'simple') {
         if (!cur.weightGrams.trim()) patch.clear_weight_grams = true;
         else patch.weight_grams = Number.parseInt(cur.weightGrams, 10);
       }
@@ -747,10 +964,12 @@ export class ProductEditPageComponent {
         patch.channels = this.channelAssignments();
       }
       if (
-        cur.inventoryQty !== snap.inventoryQty ||
-        cur.manageStock !== snap.manageStock ||
-        cur.allowBackorder !== snap.allowBackorder ||
-        cur.lowStockThreshold !== snap.lowStockThreshold
+        prod.product_type !== 'configurable' && (
+          cur.inventoryQty !== snap.inventoryQty ||
+          cur.manageStock !== snap.manageStock ||
+          cur.allowBackorder !== snap.allowBackorder ||
+          cur.lowStockThreshold !== snap.lowStockThreshold
+        )
       ) {
         patch.inventory = {
           quantity: decimalValue(cur.inventoryQty) || '0',

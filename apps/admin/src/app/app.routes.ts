@@ -60,6 +60,14 @@ export const routes: Routes = [
       import('./pages/product-edit-page.component').then((m) => m.ProductEditPageComponent),
   },
   {
+    path: 'products/:id/variants/wizard',
+    title: 'Assistant variantes · Gelyan Admin',
+    canActivate: [adminAuthGuard],
+    canDeactivate: [unsavedChangesGuard],
+    loadComponent: () =>
+      import('./pages/variant-wizard-page.component').then((m) => m.VariantWizardPageComponent),
+  },
+  {
     path: 'products/:id',
     title: 'Produit · Gelyan Admin',
     canActivate: [adminAuthGuard],

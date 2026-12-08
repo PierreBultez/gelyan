@@ -4,7 +4,7 @@
 <header class="mb-5 flex flex-wrap items-start justify-between gap-3">
   <div>
     <h1 class="text-xl font-semibold">Attributs</h1>
-    <p class="mt-1 text-text-muted">Les caractéristiques que vous renseignez sur chaque produit. Un attribut « filtrable » devient un filtre en boutique.</p>
+    <p class="mt-1 text-text-muted">Les caractéristiques que vous renseignez sur chaque produit. Un attribut « axe de variante » sert à décliner un produit configurable (couleur, taille…).</p>
   </div>
   @if (canEditSchema()) {
     <button matButton="filled" type="button" [disabled]="busy()" (click)="newItem($event)">{{ tab() === 0 ? 'Nouvel attribut' : "Nouveau jeu d'attributs" }}</button>
@@ -16,6 +16,7 @@
 @if (error(); as message) { <gelyan-admin-alert family="danger" class="mb-4">{{ message }}</gelyan-admin-alert> }
 <mat-sidenav-container class="catalog-drawer">
   <mat-sidenav position="end" mode="side" [opened]="!!editorKind()" [disableClose]="true"
+    [class.drawer-wide]="editorKind() === 'attribute' && isSelectType()"
     (keydown.escape)="$event.stopPropagation(); closeEditor()" (keydown)="keepFocusInEditor($event)"
     role="region" aria-labelledby="catalog-editor-heading">
     @if (editorKind(); as editor) {
@@ -24,68 +25,213 @@
           <h2 #editorHeading id="catalog-editor-heading" tabindex="-1" class="text-lg font-semibold">
             {{ editor === 'attribute' ? selectedAttribute() ? attrModel().label : 'Nouvel attribut' : selectedSet() ? setModel().name : "Nouveau jeu d'attributs" }}
           </h2>
-          <button matIconButton type="button" [disabled]="busy()" aria-label="Fermer le panneau" (click)="closeEditor()"><gelyan-admin-icon name="close" /></button>
+          <button matIconButton type="button" [disabled]="busy() || anyOptionUploading()" aria-label="Fermer le panneau" (click)="closeEditor()"><gelyan-admin-icon name="close" /></button>
         </header>
         @if (editorError(); as message) { <gelyan-admin-alert family="danger" class="mx-4 mt-2">{{ message }}</gelyan-admin-alert> }
         <p aria-live="polite" class="sr-only">{{ announcement() }}</p>
         @if (editor === 'attribute') {
           <form class="drawer-form" (submit)="saveAttribute($event)">
-            <mat-form-field appearance="outline">
-              <mat-label>Libellé en français</mat-label><input matInput [formField]="attrForm.label" (input)="autoCode($event, 'attribute')" />
-            </mat-form-field>
-            <mat-form-field appearance="outline">
-              <mat-label>Code</mat-label><input matInput [formField]="attrForm.code" (input)="markCodeEdited()" class="font-mono" />
-            </mat-form-field>
-            <mat-form-field appearance="outline">
+            <div class="grid gap-3 sm:grid-cols-2">
+              <mat-form-field appearance="outline" subscriptSizing="dynamic">
+                <mat-label>Libellé en français</mat-label><input matInput [formField]="attrForm.label" (input)="autoCode($event, 'attribute')" />
+              </mat-form-field>
+              <mat-form-field appearance="outline" subscriptSizing="dynamic">
+                <mat-label>Code</mat-label><input matInput [formField]="attrForm.code" (input)="markCodeEdited()" class="font-mono" />
+              </mat-form-field>
+            </div>
+            <mat-form-field appearance="outline" subscriptSizing="dynamic">
               <mat-label>Type</mat-label>
               <select matNativeControl [formField]="attrForm.dataType">
                 @for (option of typeOptions; track option[0]) { <option [value]="option[0]">{{ option[1] }}</option> }
               </select>
             </mat-form-field>
-            <mat-slide-toggle [formField]="attrForm.filterable">Filtre en boutique</mat-slide-toggle>
-            <mat-slide-toggle [formField]="attrForm.searchable">Recherche</mat-slide-toggle>
-            <mat-slide-toggle [formField]="attrForm.required">Obligatoire pour publier</mat-slide-toggle>
-            <mat-slide-toggle [formField]="attrForm.translatable">Traduisible</mat-slide-toggle>
+
+            @if (isSelectType()) {
+              <div class="space-y-1">
+                <mat-slide-toggle [formField]="attrForm.isVariantAxis">Axe de variante (produits configurables)</mat-slide-toggle>
+                @if (attrModel().translatable) {
+                  <p class="text-xs text-text-muted">Un attribut traduisible ne peut pas être utilisé comme axe de variante.</p>
+                }
+              </div>
+
+              <fieldset class="space-y-2">
+                <legend class="text-sm font-semibold">Mode d'affichage en boutique</legend>
+                <div class="grid gap-2 sm:grid-cols-3">
+                  @for (mode of displayModes; track mode[0]) {
+                    @let selected = attrModel().displayMode === mode[0];
+                    <label class="display-mode-card" [attr.data-selected]="selected">
+                      <span class="flex items-center gap-2 text-sm font-medium">
+                        <input type="radio" name="display_mode" [value]="mode[0]" [checked]="selected"
+                          [disabled]="!canEditSchema() || busy()" (change)="setDisplayMode(mode[0])" />
+                        <span>{{ mode[1] }}</span>
+                      </span>
+                      <span class="flex items-center gap-1" aria-hidden="true">
+                        @if (mode[0] === 'dropdown') {
+                          <span class="rounded border border-control bg-surface px-2 py-0.5 text-xs text-text-muted">Choisir ▾</span>
+                        } @else if (mode[0] === 'text_swatch') {
+                          <span class="rounded border border-control bg-surface px-1.5 py-0.5 text-xs font-medium">S</span>
+                          <span class="rounded border border-control bg-surface px-1.5 py-0.5 text-xs font-medium">M</span>
+                          <span class="rounded border border-control bg-surface px-1.5 py-0.5 text-xs font-medium">L</span>
+                        } @else {
+                          <span class="swatch-sm rounded border border-control bg-navy-200"></span>
+                          <span class="swatch-sm rounded border border-control bg-sandy-300"></span>
+                          <span class="swatch-sm rounded border border-control bg-chiffon-500"></span>
+                        }
+                      </span>
+                    </label>
+                  }
+                </div>
+              </fieldset>
+
+              <div class="grid gap-2 rounded-lg border border-line bg-surface-2 p-3">
+                <div>
+                  <mat-slide-toggle [formField]="attrForm.updatePreviewImage">Mettre à jour l'image produit au clic</mat-slide-toggle>
+                  <p class="mt-0.5 text-xs text-text-muted">La photo de la fiche et de la carte produit bascule sur l'option choisie.</p>
+                </div>
+                <div>
+                  <mat-slide-toggle [formField]="attrForm.useProductImageForSwatch">Utiliser l'image du produit si aucune pastille n'est définie</mat-slide-toggle>
+                  <p class="mt-0.5 text-xs text-text-muted">Sinon, la boutique affiche le libellé de la valeur.</p>
+                </div>
+                <div>
+                  <mat-slide-toggle [formField]="attrForm.showInProductList">Afficher les pastilles sur les listes produits</mat-slide-toggle>
+                  <p class="mt-0.5 text-xs text-text-muted">Catégories, accueil et recherche, si le réglage boutique l'autorise.</p>
+                </div>
+              </div>
+            }
+
+            <div class="grid gap-2">
+              <mat-slide-toggle [formField]="attrForm.filterable">Filtre en boutique</mat-slide-toggle>
+              <mat-slide-toggle [formField]="attrForm.searchable">Recherche</mat-slide-toggle>
+              <mat-slide-toggle [formField]="attrForm.required">Obligatoire pour publier</mat-slide-toggle>
+              <mat-slide-toggle [formField]="attrForm.translatable">Traduisible</mat-slide-toggle>
+            </div>
 
             @if (supportsOptions()) {
-              <h3 class="font-semibold">Valeurs</h3>
+              <div class="flex items-center justify-between gap-2 pt-2">
+                <h3 class="font-semibold">Valeurs ({{ options().length }})</h3>
+                <span class="text-xs text-text-muted">Ordre en boutique</span>
+              </div>
+              <p class="text-xs text-text-muted">Glissez les poignées ou utilisez Monter / Descendre au clavier. Image de texture : JPEG, PNG ou WebP, recadrée en carré.</p>
               <ul cdkDropList [cdkDropListData]="options()" (cdkDropListDropped)="dropOption($event)" class="grid gap-2">
                 @for (option of options(); track option.code; let index = $index) {
-                  <li cdkDrag [cdkDragDisabled]="!canEditSchema() || busy()" class="min-w-0 rounded border border-line bg-surface p-2">
+                  <li cdkDrag [cdkDragDisabled]="!canEditSchema() || busy()" class="min-w-0 rounded-lg border border-line bg-surface p-3">
                     <div class="mb-2 flex items-center justify-between gap-2">
-                      <span class="break-all font-mono text-xs text-text-muted">{{ option.code }}</span>
-                      @if (canEditSchema()) { <span cdkDragHandle class="cursor-grab px-2 text-text-muted" aria-hidden="true">⋮⋮</span> }
+                      <div class="flex min-w-0 items-center gap-2">
+                        @if (canEditSchema()) { <span cdkDragHandle class="cursor-grab px-1 text-text-muted" aria-hidden="true">⋮⋮</span> }
+                        @if (option.swatchType === 'image' && option.swatchImageUrl) {
+                          <img [src]="option.swatchImageUrl" alt="" class="swatch-md shrink-0 rounded border border-control object-cover" />
+                        } @else if (option.swatchType === 'color') {
+                          <span class="swatch-md shrink-0 rounded border border-control" [style.background-color]="draftColorValue(option)" aria-hidden="true"></span>
+                        } @else if (attrModel().displayMode === 'text_swatch') {
+                          <span class="swatch-md inline-flex shrink-0 items-center justify-center rounded border border-control bg-surface-2 px-1 text-xs font-semibold" aria-hidden="true">{{ option.swatchValue || option.label.slice(0, 4) }}</span>
+                        }
+                        <span class="break-all font-mono text-xs text-text-muted">{{ option.code }}</span>
+                      </div>
+                      @if (canEditSchema()) {
+                        <div class="flex flex-wrap gap-1">
+                          <button matIconButton type="button" [disabled]="busy() || anyOptionUploading() || index === 0" [attr.aria-label]="'Monter ' + option.label" (click)="reorderOptions(index, index - 1)"><gelyan-admin-icon name="arrow-up" [size]="16" /></button>
+                          <button matIconButton type="button" [disabled]="busy() || anyOptionUploading() || index === options().length - 1" [attr.aria-label]="'Descendre ' + option.label" (click)="reorderOptions(index, index + 1)"><gelyan-admin-icon name="arrow-down" [size]="16" /></button>
+                          <button matButton type="button" class="text-danger-ink!" [disabled]="busy() || anyOptionUploading()" [attr.aria-label]="'Supprimer ' + option.label" (click)="removeOption(index)">Supprimer</button>
+                        </div>
+                      }
                     </div>
-                    <mat-form-field appearance="outline" class="w-full">
+                    <mat-form-field appearance="outline" subscriptSizing="dynamic" class="mb-2 w-full">
                       <mat-label>Libellé de la valeur {{ index + 1 }}</mat-label>
                       <input matInput [formField]="optionsForm[index].label" />
                     </mat-form-field>
-                    @if (canEditSchema()) {
-                      <label class="flex flex-wrap items-center gap-2 text-sm">
-                        <input type="checkbox" [formField]="optionsForm[index].color" />
-                        Pastille couleur
-                      </label>
-                    }
-                    @if (option.color) {
-                      <label class="mb-2 flex items-center gap-2 text-sm">
-                        Couleur de « {{ option.label }} »
-                        <input type="color" [formField]="optionsForm[index].swatch" />
-                      </label>
-                    }
-                    @if (canEditSchema()) {
-                      <div class="flex flex-wrap gap-1">
-                        <button matButton type="button" [disabled]="busy() || index === 0" [attr.aria-label]="'Monter ' + option.label" (click)="reorderOptions(index, index - 1)">Monter</button>
-                        <button matButton type="button" [disabled]="busy() || index === options().length - 1" [attr.aria-label]="'Descendre ' + option.label" (click)="reorderOptions(index, index + 1)">Descendre</button>
-                        <button matButton type="button" class="text-danger-ink!" [disabled]="busy()" [attr.aria-label]="'Supprimer ' + option.label" (click)="removeOption(index)">Supprimer</button>
-                      </div>
+
+                    @if (isSelectType()) {
+                      @if (attrModel().displayMode === 'text_swatch') {
+                        @if (option.swatchType === 'text') {
+                          <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-full">
+                            <mat-label>Libellé court de pastille (optionnel)</mat-label>
+                            <input matInput [formField]="optionsForm[index].swatchValue" [attr.aria-invalid]="optionTextTooLong(option) ? 'true' : null" placeholder="Ex. XS, M, 500 ml" />
+                            <mat-hint>16 caractères maximum ; sinon le libellé complet est affiché.</mat-hint>
+                          </mat-form-field>
+                          @if (optionTextTooLong(option)) {
+                            <p role="alert" class="mt-1 text-xs text-danger-ink">16 caractères maximum pour un libellé court.</p>
+                          }
+                        } @else {
+                          <div class="flex flex-wrap items-center justify-between gap-2 rounded bg-surface-2 px-2.5 py-2 text-xs text-text-muted">
+                            <span>Cette valeur porte une pastille visuelle ; en mode texte son libellé complet est affiché.</span>
+                            @if (canEditSchema()) {
+                              <button matButton="outlined" type="button" [disabled]="busy() || anyOptionUploading()" (click)="setOptionSwatchType(index, 'text')">
+                                Définir un libellé court
+                              </button>
+                            }
+                          </div>
+                        }
+                      } @else if (attrModel().displayMode === 'visual_swatch') {
+                        <div class="flex flex-wrap items-center gap-2">
+                          <div class="inline-flex rounded-md border border-control p-0.5" role="group" [attr.aria-label]="'Type de pastille pour ' + option.label">
+                            <button type="button" class="rounded px-2 py-1 text-xs font-medium"
+                              [class]="option.swatchType === 'color' ? 'bg-primary text-on-primary' : 'text-text'"
+                              [attr.aria-pressed]="option.swatchType === 'color'" [disabled]="!canEditSchema() || busy() || anyOptionUploading()"
+                              (click)="setOptionSwatchType(index, 'color')">Couleur</button>
+                            <button type="button" class="rounded px-2 py-1 text-xs font-medium"
+                              [class]="option.swatchType === 'image' ? 'bg-primary text-on-primary' : 'text-text'"
+                              [attr.aria-pressed]="option.swatchType === 'image'" [disabled]="!canEditSchema() || busy() || anyOptionUploading()"
+                              (click)="setOptionSwatchType(index, 'image')">Image</button>
+                            <button type="button" class="rounded px-2 py-1 text-xs font-medium"
+                              [class]="option.swatchType === 'text' ? 'bg-primary text-on-primary' : 'text-text'"
+                              [attr.aria-pressed]="option.swatchType === 'text'" [disabled]="!canEditSchema() || busy() || anyOptionUploading()"
+                              (click)="setOptionSwatchType(index, 'text')">Texte</button>
+                          </div>
+
+                          @if (option.swatchType === 'color') {
+                            <div class="flex flex-wrap items-center gap-2">
+                              <input type="color" [value]="draftColorValue(option)" [disabled]="!canEditSchema() || busy() || anyOptionUploading()"
+                                [attr.aria-label]="'Choisir la couleur de ' + option.label"
+                                class="h-9 w-10 cursor-pointer rounded border border-control bg-surface p-0.5"
+                                (input)="setOptionColorPicker(index, $event)" />
+                              <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-32">
+                                <mat-label>Hex (#rrggbb)</mat-label>
+                                <input matInput class="font-mono" [formField]="optionsForm[index].swatchValue" [attr.aria-invalid]="optionHexInvalid(option) ? 'true' : null" />
+                              </mat-form-field>
+                              @if (optionHexInvalid(option)) {
+                                <p role="alert" class="w-full text-xs text-danger-ink">Format attendu : #rrggbb (ex. #111111).</p>
+                              }
+                            </div>
+                          } @else if (option.swatchType === 'image') {
+                            <div class="flex flex-wrap items-center gap-2">
+                              <input #swatchFile type="file" accept="image/jpeg,image/png,image/webp" class="hidden"
+                                (change)="onSwatchFileSelected(index, $event)" />
+                              <button matButton="outlined" type="button" [disabled]="!canEditSchema() || busy() || option.uploading"
+                                (click)="swatchFile.click()">
+                                <gelyan-admin-icon name="upload" [size]="16" class="mr-1" />
+                                {{ option.swatchImageUrl ? 'Remplacer' : 'Choisir une image' }}
+                                <span class="sr-only"> pour {{ option.label }}</span>
+                              </button>
+                              @if (option.swatchImageUrl) {
+                                <button matButton type="button" class="text-danger-ink!" [disabled]="!canEditSchema() || busy() || option.uploading"
+                                  [attr.aria-label]="'Retirer l’image de ' + option.label"
+                                  (click)="removeSwatchImage(index)">Retirer</button>
+                              }
+                              @if (option.uploading) {
+                                <span role="status" class="text-xs text-text-muted">Envoi…</span>
+                              }
+                            </div>
+                          } @else {
+                            <span class="text-xs text-text-muted">Affiche le libellé (ou l'image produit si activé).</span>
+                          }
+                        </div>
+                      }
                     }
                   </li>
                 } @empty { <li class="text-sm text-text-muted">Aucune valeur.</li> }
               </ul>
               @if (canEditSchema()) {
-                <div class="grid gap-2 rounded bg-surface-2 p-2">
-                  <mat-form-field appearance="outline"><mat-label>Libellé de la nouvelle valeur</mat-label><input matInput [formField]="optionForm.label" /></mat-form-field>
-                  <mat-form-field appearance="outline"><mat-label>Code de la valeur (facultatif)</mat-label><input matInput [formField]="optionForm.code" /></mat-form-field>
+                <div class="grid gap-2 rounded-lg bg-surface-2 p-3">
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic"><mat-label>Libellé de la nouvelle valeur</mat-label><input matInput [formField]="optionForm.label" /></mat-form-field>
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic"><mat-label>Code de la valeur (facultatif)</mat-label><input matInput class="font-mono" [formField]="optionForm.code" /></mat-form-field>
+                  @if (isSelectType() && attrModel().displayMode === 'visual_swatch') {
+                    <label class="flex items-center gap-2 text-sm">
+                      Couleur initiale
+                      <input type="color" [formField]="optionForm.swatchHex" class="h-8 w-10 rounded border border-control bg-surface p-0.5" />
+                    </label>
+                  } @else if (isSelectType() && attrModel().displayMode === 'text_swatch') {
+                    <mat-form-field appearance="outline" subscriptSizing="dynamic"><mat-label>Libellé court (facultatif)</mat-label><input matInput [formField]="optionForm.swatchText" /></mat-form-field>
+                  }
                   <button matButton="outlined" type="button" (click)="addOption()" [disabled]="busy() || !optionModel().label.trim() || optionForm().invalid()">Ajouter une valeur</button>
                 </div>
               }
@@ -98,7 +244,7 @@
                     @if (attribute.product_count) { <p class="text-xs text-text-muted">Des produits utilisent cet attribut.</p> }
                   </div>
                 }
-                <button matButton="filled" type="submit" [disabled]="busy() || attrForm().invalid()">Enregistrer</button>
+                <button matButton="filled" type="submit" [disabled]="busy() || anyOptionUploading() || attrForm().invalid()">Enregistrer</button>
               </footer>
             }
           </form>
@@ -150,23 +296,51 @@
                 </td>
               </ng-container>
               <ng-container matColumnDef="type">
-                <th mat-header-cell *matHeaderCellDef scope="col">Type</th>
+                <th mat-header-cell *matHeaderCellDef scope="col">Type · en boutique</th>
                 <td mat-cell *matCellDef="let row">{{ typeLabel(row.data_type) }}
+                  @if (row.data_type === 'select') {
+                    <span class="block text-xs text-text-muted">{{ displayModeLabel(row.display_mode) }}</span>
+                  }
                   @if (row.is_translatable) { <span class="block text-xs text-text-muted">Traduisible</span> }
                 </td>
               </ng-container>
               <ng-container matColumnDef="values">
                 <th mat-header-cell *matHeaderCellDef scope="col">Valeurs</th>
                 <td mat-cell *matCellDef="let row">
-                  <div class="flex flex-wrap gap-1 py-2">
+                  <div class="flex flex-wrap items-center gap-1.5 py-2">
                     @for (option of row.options.slice(0, 3); track option.id) {
-                      <span class="inline-flex items-center gap-1 rounded bg-surface-2 px-2 py-1 text-xs">
-                        @if (displaySwatch(option); as color) { <span class="size-3 rounded-full border border-control" [style.background-color]="color" aria-hidden="true"></span> }
-                        {{ label(option.label_i18n, option.code) }}
-                      </span>
-                    } @empty { — }
+                      @if (option.swatch_type === 'image' && option.swatch_image_url) {
+                        <span class="inline-flex items-center gap-1.5 rounded bg-surface-2 px-1.5 py-0.5 text-xs">
+                          <img [src]="option.swatch_image_url" alt="" class="swatch-sm shrink-0 rounded border border-control object-cover" />
+                          {{ label(option.label_i18n, option.code) }}
+                        </span>
+                      } @else if (displayColorSwatch(option); as color) {
+                        <span class="inline-flex items-center gap-1.5 rounded bg-surface-2 px-1.5 py-0.5 text-xs">
+                          <span class="swatch-sm shrink-0 rounded border border-control" [style.background-color]="color" aria-hidden="true"></span>
+                          {{ label(option.label_i18n, option.code) }}
+                        </span>
+                      } @else if (row.display_mode === 'text_swatch') {
+                        <span class="inline-flex min-w-5 items-center justify-center rounded border border-control bg-surface px-1.5 py-0.5 text-xs font-medium">
+                          {{ displayTextSwatch(option) }}
+                        </span>
+                      } @else {
+                        <span class="inline-flex items-center rounded bg-surface-2 px-2 py-0.5 text-xs">
+                          {{ label(option.label_i18n, option.code) }}
+                        </span>
+                      }
+                    } @empty { <span class="text-text-muted">—</span> }
                     @if (row.options.length > 3) { <span class="text-xs text-text-muted" [attr.aria-label]="(row.options.length - 3) + ' valeurs supplémentaires'">+{{ row.options.length - 3 }}</span> }
                   </div>
+                </td>
+              </ng-container>
+              <ng-container matColumnDef="axis">
+                <th mat-header-cell *matHeaderCellDef scope="col">Axe</th>
+                <td mat-cell *matCellDef="let row">
+                  @if (row.is_variant_axis) {
+                    <gelyan-admin-status-badge family="info" label="Oui" />
+                  } @else {
+                    <span class="text-text-muted">—</span>
+                  }
                 </td>
               </ng-container>
               <ng-container matColumnDef="filter">
@@ -193,7 +367,10 @@
               <tr mat-row *matRowDef="let row; columns: columns" class="cursor-pointer" (click)="openAttribute(row, $event)"></tr>
             </table>
           </div>
-          <p class="p-4 text-sm text-text-muted">Les changements sont appliqués à la boutique en quelques secondes.</p>
+          <div class="flex flex-wrap items-center justify-between gap-2 border-t border-line p-4 text-sm text-text-muted">
+            <span>Les changements sont appliqués à la boutique en quelques secondes.</span>
+            <span>Réglages boutique des pastilles : <a routerLink="/settings/stores" class="text-link underline">Boutiques &amp; canaux</a>.</span>
+          </div>
         } @else { <p class="p-4 text-text-muted">Aucun attribut.</p> }
       </mat-tab>
       <mat-tab [label]="'Jeux d’attributs (' + sets().length + ')'">

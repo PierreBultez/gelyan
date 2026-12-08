@@ -215,6 +215,16 @@
                           } @else {
                             <span class="font-semibold">{{ item.product_name }}</span>
                           }
+                          @if (item.selected_options?.length) {
+                            <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-text-muted">
+                              @for (opt of item.selected_options ?? []; track opt.attribute_code; let last = $last) {
+                                <span class="inline-flex items-center gap-1">
+                                  <span>{{ opt.attribute_label }} : {{ opt.option_label }}</span>
+                                  @if (!last) { <span aria-hidden="true">·</span> }
+                                </span>
+                              }
+                            </div>
+                          }
                           <div class="font-mono text-xs text-text-muted">{{ item.sku }}</div>
                         </div>
                       </div>
