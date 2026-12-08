@@ -36,8 +36,8 @@ import { type ProductCardData, ProductCardComponent } from '../ui/product-card.c
         <p class="kp-muted">Aucun produit n’est encore publié.</p>
       } @else {
         <div class="kp-grid kp-grid--4">
-          @for (product of products(); track product.path) {
-            <kp-product-card [product]="product" />
+          @for (product of products(); track product.path; let first = $first) {
+            <kp-product-card [product]="product" [priority]="first" />
           }
         </div>
       }
@@ -56,6 +56,7 @@ export class HomeComponent {
       price_display: p.price_display,
       in_stock: p.in_stock,
       image_url: p.image_url,
+      image_variants: p.image_variants,
       omnibus: p.omnibus,
       tax_included: p.tax_included,
     })),

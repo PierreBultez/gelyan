@@ -373,6 +373,19 @@ pub trait ShippingCarrier: Send + Sync {
     }
 }
 
+/// One responsive encoding of a product image (`m21`): a lossy WebP or AVIF blob at a given
+/// pixel width, served from `/media/...`. Listed largest-last per format so storefronts can build
+/// `srcset` candidates directly; media uploaded before variants existed simply have none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaImageVariant {
+    /// `"webp"` or `"avif"`.
+    pub format: String,
+    pub width: i32,
+    pub height: i32,
+    /// Public path (e.g. `/media/products/{product_id}/{media_id}-800w.avif`).
+    pub url: String,
+}
+
 /// Indexed catalog document for store-scoped search engines (e.g. Meilisearch CE).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchDocument {
@@ -404,6 +417,10 @@ pub struct SearchDocument {
     /// Optional primary image public path (e.g. `/media/products/.../main.webp`).
     #[serde(default)]
     pub image_url: Option<String>,
+    /// Responsive WebP/AVIF candidates of the primary image (`m21`); empty for documents indexed
+    /// before variants existed or for media without variants.
+    #[serde(default)]
+    pub image_variants: Vec<MediaImageVariant>,
     /// Flattened filterable & searchable attributes.
     pub attributes: serde_json::Value,
 }

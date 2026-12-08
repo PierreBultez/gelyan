@@ -11,6 +11,7 @@ import {
 
 import type { SsrRequestContext } from './app/core/api-origin';
 import { buildForwardedFor } from './app/core/forwarded-for';
+import { clientResponseHeaders, forwardableRequestHeaders } from './proxy-headers';
 import {
   RETRY_AFTER_SECONDS,
   acceptsHtml,
@@ -205,21 +206,7 @@ async function proxyApiRequest(
     }
   }
 
-  const forwardHeaders = new Headers();
-  for (const [key, value] of Object.entries(req.headers)) {
-    if (
-      value === undefined ||
-      key === 'host' ||
-      key === 'connection' ||
-      key === 'content-length' ||
-      key === 'x-forwarded-for' ||
-      key === 'forwarded' ||
-      key === 'x-real-ip'
-    ) {
-      continue;
-    }
-    forwardHeaders.set(key, Array.isArray(value) ? value.join(', ') : value);
-  }
+  const forwardHeaders = forwardableRequestHeaders(req.headers);
   const forwardedFor = forwardedForOf(req);
   if (forwardedFor) {
     forwardHeaders.set('x-forwarded-for', forwardedFor);
@@ -238,16 +225,14 @@ async function proxyApiRequest(
     return;
   }
 
-  const responseHeaders: Record<string, string> = {};
-  upstream.headers.forEach((value, key) => {
-    if (key !== 'transfer-encoding' && key !== 'connection') {
-      responseHeaders[key] = value;
-    }
-  });
-
-  res.writeHead(upstream.status, responseHeaders);
+  // `fetch()` already decoded any gzip/br body: never replay the upstream `content-encoding` /
+  // `content-length`, and let `etag` / `cache-control` / `304` pass through untouched (m22/m23).
   const bodyBuf = Buffer.from(await upstream.arrayBuffer());
-  res.end(bodyBuf);
+  res.writeHead(
+    upstream.status,
+    clientResponseHeaders(upstream.headers, upstream.status, bodyBuf.byteLength, req.method === 'HEAD'),
+  );
+  res.end(bodyBuf.byteLength > 0 ? bodyBuf : undefined);
 }
 
 async function handleNodeRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {

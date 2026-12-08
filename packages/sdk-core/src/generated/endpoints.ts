@@ -4234,6 +4234,11 @@ export type getStorefrontBootstrapResponse200 = {
   status: 200
 }
 
+export type getStorefrontBootstrapResponse304 = {
+  data: void
+  status: 304
+}
+
 export type getStorefrontBootstrapResponse404 = {
   data: ProblemDetails
   status: 404
@@ -4242,7 +4247,7 @@ export type getStorefrontBootstrapResponse404 = {
 export type getStorefrontBootstrapResponseSuccess = (getStorefrontBootstrapResponse200) & {
   headers: Headers;
 };
-export type getStorefrontBootstrapResponseError = (getStorefrontBootstrapResponse404) & {
+export type getStorefrontBootstrapResponseError = (getStorefrontBootstrapResponse304 | getStorefrontBootstrapResponse404) & {
   headers: Headers;
 };
 
@@ -4796,6 +4801,11 @@ export type resolveStorefrontPathResponse200 = {
   status: 200
 }
 
+export type resolveStorefrontPathResponse304 = {
+  data: void
+  status: 304
+}
+
 export type resolveStorefrontPathResponse404 = {
   data: ProblemDetails
   status: 404
@@ -4804,7 +4814,7 @@ export type resolveStorefrontPathResponse404 = {
 export type resolveStorefrontPathResponseSuccess = (resolveStorefrontPathResponse200) & {
   headers: Headers;
 };
-export type resolveStorefrontPathResponseError = (resolveStorefrontPathResponse404) & {
+export type resolveStorefrontPathResponseError = (resolveStorefrontPathResponse304 | resolveStorefrontPathResponse404) & {
   headers: Headers;
 };
 

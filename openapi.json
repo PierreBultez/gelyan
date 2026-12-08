@@ -4920,7 +4920,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Storefront bootstrap metadata",
+            "description": "Storefront bootstrap metadata (strong SHA-256 `ETag`, `Cache-Control: public, max-age=60`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4928,6 +4928,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "Not Modified: `If-None-Match` matches the current `ETag` (empty body)"
           },
           "404": {
             "description": "Store not found",
@@ -5466,7 +5469,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Resolved product or redirect target",
+            "description": "Resolved product or redirect target (strong SHA-256 `ETag`, `Cache-Control: public, max-age=60`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -5474,6 +5477,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "Not Modified: `If-None-Match` matches the current `ETag` (empty body)"
           },
           "404": {
             "description": "Route not found",
@@ -10351,6 +10357,14 @@
           "created_at": {
             "type": "string"
           },
+          "height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Primary image pixel height (absent for media uploaded before responsive variants)."
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -10374,6 +10388,52 @@
           },
           "url": {
             "type": "string"
+          },
+          "variants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductMediaVariantDto"
+            },
+            "description": "Responsive WebP + AVIF candidates (empty for legacy media: fall back to `url`)."
+          },
+          "width": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Primary image pixel width (absent for media uploaded before responsive variants)."
+          }
+        }
+      },
+      "ProductMediaVariantDto": {
+        "type": "object",
+        "description": "One responsive encoding of a product image (`m21`): build `<source srcset>` / `srcset`\ncandidates per `format` from `url` + `width`.",
+        "required": [
+          "format",
+          "width",
+          "height",
+          "url"
+        ],
+        "properties": {
+          "format": {
+            "type": "string",
+            "description": "`webp` or `avif`.",
+            "example": "avif"
+          },
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "example": 1000
+          },
+          "url": {
+            "type": "string",
+            "example": "/media/products/0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8b99/0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8c00-800w.avif"
+          },
+          "width": {
+            "type": "integer",
+            "format": "int32",
+            "example": 800
           }
         }
       },
@@ -11171,6 +11231,13 @@
               "null"
             ]
           },
+          "image_variants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductMediaVariantDto"
+            },
+            "description": "Responsive WebP + AVIF candidates of `image_url` (`m21`; empty for legacy media)."
+          },
           "in_stock": {
             "type": "boolean"
           },
@@ -11255,6 +11322,13 @@
               "string",
               "null"
             ]
+          },
+          "image_variants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductMediaVariantDto"
+            },
+            "description": "Responsive WebP + AVIF candidates of `image_url` (empty for legacy media / documents)."
           },
           "in_stock": {
             "type": "boolean"

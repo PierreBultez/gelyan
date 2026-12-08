@@ -88,6 +88,8 @@ struct MockStripeState {
     refunds_by_idem: HashMap<String, MockRefundRecord>,
     /// Chronological audit log of Stripe calls (e.g. `"create:cs_test_1"`, `"expire:cs_test_1"`).
     events: Vec<String>,
+    /// `line_items[0][price_data][product_data][name]` of every create request, in order (`m8`).
+    line_item_names: Vec<String>,
 }
 
 struct MockStripeServer {
@@ -205,6 +207,10 @@ async fn mock_create_session(
         .cloned()
         .unwrap_or_else(|| "eur".to_owned());
     let expires_at = params.get("expires_at").and_then(|s| s.parse::<i64>().ok());
+    let line_item_name = params
+        .get("line_items[0][price_data][product_data][name]")
+        .cloned()
+        .unwrap_or_default();
 
     let (delay_ms, gate) = {
         let guard = state.lock().await;
@@ -218,6 +224,7 @@ async fn mock_create_session(
     }
 
     let mut guard = state.lock().await;
+    guard.line_item_names.push(line_item_name);
     if !idem_key.is_empty()
         && let Some(existing_id) = guard.sessions_by_idem.get(&idem_key).cloned()
         && let Some(rec) = guard.sessions_by_id.get(&existing_id).cloned()
@@ -1485,5 +1492,43 @@ async fn m1_cancel_during_inflight_retry_expires_orphan_session(migrator_pool: P
         st.events.iter().any(|e| e == "expire:cs_test_2"),
         "orphan cs_test_2 must be expired immediately: {:?}",
         st.events
+    );
+}
+
+/// `m8`: the Stripe Checkout line label follows `PaymentInitiationContext::store_locale`.
+#[tokio::test]
+async fn m8_checkout_line_label_is_localized_from_store_locale() {
+    use gelyan_ext::{PaymentInitiationContext, PaymentProvider};
+    use gelyan_types::{CurrencyCode, Money};
+
+    let mock = MockStripeServer::start().await;
+    let provider = mock.provider();
+    for (locale, order_number) in [("fr-FR", "ORD-2026-000101"), ("en-GB", "ORD-2026-000102")] {
+        let ctx = PaymentInitiationContext {
+            order_id: Uuid::new_v4(),
+            order_number: order_number.to_owned(),
+            channel_id: Uuid::new_v4(),
+            store_id: Uuid::new_v4(),
+            store_locale: locale.to_owned(),
+            customer_email: "client@example.test".to_owned(),
+            attempt_number: 1,
+            grand_total: Money::new(Decimal::new(4990, 2), CurrencyCode::EUR),
+            currency_minor_units: 2,
+            session_expires_at_unix: None,
+            success_url: None,
+            cancel_url: None,
+        };
+        provider
+            .initiate_payment(&ctx)
+            .await
+            .expect("mock Stripe session creation succeeds");
+    }
+    let names = mock.state.lock().await.line_item_names.clone();
+    assert_eq!(
+        names,
+        vec![
+            "Commande ORD-2026-000101".to_owned(),
+            "Order ORD-2026-000102".to_owned()
+        ]
     );
 }

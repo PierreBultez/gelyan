@@ -7,11 +7,14 @@
  */
 import type { Money } from './money';
 import type { OmnibusReferenceDto } from './omnibusReferenceDto';
+import type { ProductMediaVariantDto } from './productMediaVariantDto';
 
 export interface StorefrontProductSummaryDto {
   id: string;
   /** @nullable */
   image_url?: string | null;
+  /** Responsive WebP + AVIF candidates of `image_url` (`m21`; empty for legacy media). */
+  image_variants?: ProductMediaVariantDto[];
   in_stock: boolean;
   name: string;
   omnibus?: OmnibusReferenceDto | null;

@@ -713,7 +713,19 @@ CREATE TABLE product_media (
     alt_i18n    JSONB NOT NULL DEFAULT '{}'::jsonb,
     role        TEXT NOT NULL DEFAULT 'gallery' CHECK (role IN ('main', 'gallery', 'thumbnail')),
     position    INT NOT NULL DEFAULT 0,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- P0 review Lot G (`m21`): primary blob dimensions + responsive WebP/AVIF siblings
+    -- ([{"format","width","height","storage_key"}]); NULL / [] for legacy media.
+    width       INT NULL,
+    height      INT NULL,
+    variants    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    CONSTRAINT product_media_dimensions_check CHECK (
+        (width IS NULL) = (height IS NULL)
+        AND (width IS NULL OR (width BETWEEN 1 AND 8192 AND height BETWEEN 1 AND 8192))
+    ),
+    CONSTRAINT product_media_variants_array_check CHECK (
+        jsonb_typeof(variants) = 'array' AND jsonb_array_length(variants) <= 16
+    )
 );
 
 CREATE INDEX idx_product_media_product ON product_media (product_id, position);

@@ -5,6 +5,7 @@
  * Gelyan open-source e-commerce engine REST API (Storefront, Search, Admin Auth, Multi-Scope Config, Hybrid Catalog, Categories, Omnibus Pricing, Media, and Orders).
  * OpenAPI spec version: 0.1.0
  */
+import type { ProductMediaVariantDto } from './productMediaVariantDto';
 import type { StorefrontSearchHitDtoAttributes } from './storefrontSearchHitDtoAttributes';
 
 export interface StorefrontSearchHitDto {
@@ -14,6 +15,8 @@ export interface StorefrontSearchHitDto {
   currency: string;
   /** @nullable */
   image_url?: string | null;
+  /** Responsive WebP + AVIF candidates of `image_url` (empty for legacy media / documents). */
+  image_variants?: ProductMediaVariantDto[];
   in_stock: boolean;
   name: string;
   path: string;

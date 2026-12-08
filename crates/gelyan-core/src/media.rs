@@ -1,12 +1,13 @@
 //! Product media storage (`LocalMediaStorage` implementing `gelyan_ext::MediaStorage`),
-//! lossy WebP image resizing pipeline, and `product_media` CRUD + drag-and-drop ordering.
+//! lossy WebP + AVIF responsive image pipeline (`m21`), and `product_media` CRUD + drag-and-drop
+//! ordering.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
-use gelyan_ext::MediaStorage;
+use gelyan_ext::{MediaImageVariant, MediaStorage};
 use gelyan_types::GelyanError;
 use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView, ImageDecoder};
@@ -24,6 +25,12 @@ pub const MAX_INPUT_IMAGE_DIMENSION: u32 = 8_192;
 pub const DEFAULT_MAX_OUTPUT_EDGE: u32 = 1_600;
 /// Default lossy WebP quality (0..=100).
 pub const DEFAULT_WEBP_QUALITY: u8 = 82;
+/// Responsive widths generated next to the primary blob (`m21`), never above the primary width.
+pub const RESPONSIVE_MEDIA_WIDTHS: &[u32] = &[400, 800, 1_600];
+/// Default lossy AVIF quality (1..=100): visually close to WebP q82 at a much smaller size.
+pub const DEFAULT_AVIF_QUALITY: u8 = 70;
+/// Default `rav1e` speed preset (1 = slowest … 10 = fastest): fast enough for synchronous uploads.
+pub const DEFAULT_AVIF_SPEED: u8 = 8;
 
 /// Allowed `product_media.role` values (matching DB `CHECK` constraint).
 pub const ALLOWED_MEDIA_ROLES: &[&str] = &["main", "gallery", "thumbnail"];
@@ -173,14 +180,173 @@ fn encode_lossy_webp_ffi(img: &DynamicImage, quality_u8: u8) -> Result<Vec<u8>, 
     Ok(mem.to_vec())
 }
 
-/// Decode an uploaded image (JPEG, PNG, WebP, GIF), enforce size & dimension bounds,
-/// resize to fit within `max_edge × max_edge` preserving aspect ratio, and encode as
-/// **lossy WebP** (`image/webp`).
-pub fn process_uploaded_image(
-    raw_bytes: &[u8],
-    max_edge: u32,
-    quality: u8,
-) -> Result<EncodedMediaImage, GelyanError> {
+/// Narrowly scoped wrapper for the pure-Rust `ravif` (rav1e) lossy AVIF encoder.
+///
+/// Zero monetary or domain arithmetic — `ravif` only takes its 1..=100 quality as `f32`.
+/// Single-threaded on purpose: the caller already holds an `m20` image permit on the blocking
+/// pool, and a rayon fan-out would escape that bound.
+#[allow(clippy::disallowed_types)]
+fn encode_lossy_avif(
+    img: &DynamicImage,
+    quality_u8: u8,
+    speed: u8,
+) -> Result<Vec<u8>, GelyanError> {
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let to_usize = |v: u32| {
+        usize::try_from(v).map_err(|_| GelyanError::Internal {
+            message: "image dimension does not fit in usize".to_owned(),
+        })
+    };
+    let pixels: Vec<ravif::RGBA8> = rgba
+        .pixels()
+        .map(|p| ravif::RGBA8::new(p[0], p[1], p[2], p[3]))
+        .collect();
+    let quality = f32::from(quality_u8.clamp(1, 100));
+    let encoded = ravif::Encoder::new()
+        .with_quality(quality)
+        .with_alpha_quality(quality)
+        .with_speed(speed.clamp(1, 10))
+        .with_num_threads(Some(1))
+        .encode_rgba(ravif::Img::new(
+            pixels.as_slice(),
+            to_usize(w)?,
+            to_usize(h)?,
+        ))
+        .map_err(|err| GelyanError::Internal {
+            message: format!("AVIF encoding failed: {err}"),
+        })?;
+    Ok(encoded.avif_file)
+}
+
+/// One extra responsive encoding produced next to the primary WebP (`m21`).
+#[derive(Debug, Clone)]
+pub struct EncodedMediaVariant {
+    /// `"webp"` or `"avif"` (also the file extension).
+    pub format: &'static str,
+    pub mime_type: &'static str,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: Vec<u8>,
+}
+
+/// Primary lossy WebP (backward-compatible `storage_key`) plus its responsive variants.
+#[derive(Debug, Clone)]
+pub struct EncodedMediaSet {
+    pub main: EncodedMediaImage,
+    pub variants: Vec<EncodedMediaVariant>,
+}
+
+/// Encoding parameters of [`process_uploaded_image_set`].
+#[derive(Debug, Clone, Copy)]
+pub struct MediaEncodingOptions {
+    pub max_edge: u32,
+    pub webp_quality: u8,
+    pub avif_quality: u8,
+    pub avif_speed: u8,
+}
+
+impl Default for MediaEncodingOptions {
+    fn default() -> Self {
+        Self {
+            max_edge: DEFAULT_MAX_OUTPUT_EDGE,
+            webp_quality: DEFAULT_WEBP_QUALITY,
+            avif_quality: DEFAULT_AVIF_QUALITY,
+            avif_speed: DEFAULT_AVIF_SPEED,
+        }
+    }
+}
+
+/// Responsive widths for a primary image `main_width` px wide: every [`RESPONSIVE_MEDIA_WIDTHS`]
+/// entry strictly below it, then `main_width` itself (never upscaled, ascending, deduplicated).
+#[must_use]
+pub fn responsive_widths(main_width: u32) -> Vec<u32> {
+    let mut widths: Vec<u32> = RESPONSIVE_MEDIA_WIDTHS
+        .iter()
+        .copied()
+        .filter(|&w| w < main_width)
+        .collect();
+    if main_width > 0 {
+        widths.push(main_width);
+    }
+    widths
+}
+
+/// Deterministic storage key of a variant: `{stem}-{width}w.{format}` next to the primary key
+/// (`products/{p}/{id}.webp` → `products/{p}/{id}-800w.avif`).
+#[must_use]
+pub fn variant_storage_key(primary_key: &str, width: u32, format: &str) -> String {
+    let stem = primary_key
+        .rsplit_once('.')
+        .map_or(primary_key, |(stem, _ext)| stem);
+    format!("{stem}-{width}w.{format}")
+}
+
+/// Persisted shape of one `product_media.variants` element.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StoredMediaVariant {
+    pub format: String,
+    pub width: i32,
+    pub height: i32,
+    pub storage_key: String,
+}
+
+/// Parse `product_media.variants` (tolerating legacy / malformed values as "no variants").
+#[must_use]
+pub fn stored_media_variants(raw: &serde_json::Value) -> Vec<StoredMediaVariant> {
+    serde_json::from_value(raw.clone()).unwrap_or_default()
+}
+
+/// Every storage key owned by a media row: the primary blob plus all stored variants.
+#[must_use]
+pub fn media_storage_keys(primary_key: &str, raw_variants: &serde_json::Value) -> Vec<String> {
+    let mut keys = vec![primary_key.to_owned()];
+    keys.extend(
+        stored_media_variants(raw_variants)
+            .into_iter()
+            .map(|v| v.storage_key),
+    );
+    keys
+}
+
+/// Public responsive candidates of a media row (`m21`): the primary WebP (when its dimensions are
+/// known) merged with the stored variants, sorted by format then ascending width. Legacy rows
+/// (no dimensions, no variants) yield an empty list and consumers fall back to the primary URL.
+#[must_use]
+pub fn media_image_variants(
+    primary_key: &str,
+    width: Option<i32>,
+    height: Option<i32>,
+    raw_variants: &serde_json::Value,
+) -> Vec<MediaImageVariant> {
+    let mut out: Vec<MediaImageVariant> = stored_media_variants(raw_variants)
+        .into_iter()
+        .filter(|v| validate_storage_key(&v.storage_key).is_ok())
+        .map(|v| MediaImageVariant {
+            url: format!("/media/{}", v.storage_key),
+            format: v.format,
+            width: v.width,
+            height: v.height,
+        })
+        .collect();
+    if let (Some(w), Some(h)) = (width, height)
+        && primary_key.ends_with(".webp")
+        && !out.iter().any(|v| v.format == "webp" && v.width == w)
+    {
+        out.push(MediaImageVariant {
+            format: "webp".to_owned(),
+            width: w,
+            height: h,
+            url: format!("/media/{primary_key}"),
+        });
+    }
+    out.sort_by(|a, b| a.format.cmp(&b.format).then(a.width.cmp(&b.width)));
+    out
+}
+
+/// Decode an uploaded image, enforce the 10 MiB / `8192 × 8192` bounds, bake in the EXIF
+/// orientation, and resize to fit within `max_edge × max_edge` (aspect ratio preserved).
+fn decode_bounded_and_resize(raw_bytes: &[u8], max_edge: u32) -> Result<DynamicImage, GelyanError> {
     if raw_bytes.is_empty() {
         let mut fields = BTreeMap::new();
         fields.insert("file".to_owned(), vec!["image payload is empty".to_owned()]);
@@ -238,22 +404,74 @@ pub fn process_uploaded_image(
     img.apply_orientation(orientation);
 
     let (w, h) = img.dimensions();
-    let resized = if w > max_edge || h > max_edge {
+    Ok(if w > max_edge || h > max_edge {
         img.resize(max_edge, max_edge, FilterType::Lanczos3)
     } else {
         img
-    };
+    })
+}
 
+fn encode_primary_webp(
+    resized: &DynamicImage,
+    quality: u8,
+) -> Result<EncodedMediaImage, GelyanError> {
     let (out_w, out_h) = resized.dimensions();
-    let webp_bytes = encode_lossy_webp_ffi(&resized, quality)?;
-
     Ok(EncodedMediaImage {
-        bytes: webp_bytes,
+        bytes: encode_lossy_webp_ffi(resized, quality)?,
         mime_type: "image/webp",
         extension: "webp",
         width: out_w,
         height: out_h,
     })
+}
+
+/// Decode an uploaded image (JPEG, PNG, WebP, GIF), enforce size & dimension bounds,
+/// resize to fit within `max_edge × max_edge` preserving aspect ratio, and encode as
+/// **lossy WebP** (`image/webp`).
+pub fn process_uploaded_image(
+    raw_bytes: &[u8],
+    max_edge: u32,
+    quality: u8,
+) -> Result<EncodedMediaImage, GelyanError> {
+    let resized = decode_bounded_and_resize(raw_bytes, max_edge)?;
+    encode_primary_webp(&resized, quality)
+}
+
+/// Full `m21` pipeline: decode once (same bounds as [`process_uploaded_image`]), encode the
+/// primary lossy WebP, then one lossy **WebP** per responsive width strictly below the primary
+/// width and one lossy **AVIF** per responsive width up to the primary width (never upscaled).
+pub fn process_uploaded_image_set(
+    raw_bytes: &[u8],
+    opts: MediaEncodingOptions,
+) -> Result<EncodedMediaSet, GelyanError> {
+    let resized = decode_bounded_and_resize(raw_bytes, opts.max_edge)?;
+    let main = encode_primary_webp(&resized, opts.webp_quality)?;
+    let mut variants = Vec::new();
+    for width in responsive_widths(main.width) {
+        let scaled = if width == main.width {
+            resized.clone()
+        } else {
+            resized.resize(width, u32::MAX, FilterType::Lanczos3)
+        };
+        let (vw, vh) = scaled.dimensions();
+        if width < main.width {
+            variants.push(EncodedMediaVariant {
+                format: "webp",
+                mime_type: "image/webp",
+                width: vw,
+                height: vh,
+                bytes: encode_lossy_webp_ffi(&scaled, opts.webp_quality)?,
+            });
+        }
+        variants.push(EncodedMediaVariant {
+            format: "avif",
+            mime_type: "image/avif",
+            width: vw,
+            height: vh,
+            bytes: encode_lossy_avif(&scaled, opts.avif_quality, opts.avif_speed)?,
+        });
+    }
+    Ok(EncodedMediaSet { main, variants })
 }
 
 /// Bounds concurrent image decodes (`m20`): a single `8192 × 8192` upload decodes to ~268 MB of
@@ -283,6 +501,33 @@ async fn process_uploaded_image_with_permits(
     max_edge: u32,
     quality: u8,
 ) -> Result<EncodedMediaImage, GelyanError> {
+    run_with_image_permit(permits, move || {
+        process_uploaded_image(&raw_bytes, max_edge, quality)
+    })
+    .await
+}
+
+/// Run [`process_uploaded_image_set`] (primary WebP + responsive WebP/AVIF variants) on the
+/// blocking pool under the same [`image_decode_permits`] bound as single-image processing (`m20`):
+/// one permit covers the decode and every encode of the upload.
+pub async fn process_uploaded_image_set_off_runtime(
+    raw_bytes: Vec<u8>,
+    opts: MediaEncodingOptions,
+) -> Result<EncodedMediaSet, GelyanError> {
+    run_with_image_permit(image_decode_permits(), move || {
+        process_uploaded_image_set(&raw_bytes, opts)
+    })
+    .await
+}
+
+async fn run_with_image_permit<T, F>(
+    permits: &Arc<tokio::sync::Semaphore>,
+    work: F,
+) -> Result<T, GelyanError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, GelyanError> + Send + 'static,
+{
     let permit = Arc::clone(permits)
         .acquire_owned()
         .await
@@ -293,7 +538,7 @@ async fn process_uploaded_image_with_permits(
         // Held for the whole decode / resize / encode and released on every exit path
         // (success, decode error or panic) when the closure's captures are dropped.
         let _permit = permit;
-        process_uploaded_image(&raw_bytes, max_edge, quality)
+        work()
     })
     .await
     .map_err(|err| GelyanError::Internal {
@@ -311,7 +556,8 @@ fn invalid_image_err(detail: &str) -> GelyanError {
     }
 }
 
-/// Upload, resize, encode to lossy WebP, store in `storage`, and insert a `product_media` row.
+/// Upload, resize, encode to lossy WebP (+ responsive WebP/AVIF variants, `m21`), store every
+/// blob in `storage`, and insert a `product_media` row.
 pub async fn upload_product_media(
     pool: &PgPool,
     storage: &dyn MediaStorage,
@@ -358,21 +604,51 @@ pub async fn upload_product_media(
         });
     }
 
-    // Encode lossy WebP on the bounded blocking pool (outside any SQL transaction, `m20`).
-    let encoded = process_uploaded_image_off_runtime(
-        raw_bytes,
-        DEFAULT_MAX_OUTPUT_EDGE,
-        DEFAULT_WEBP_QUALITY,
-    )
-    .await?;
+    // Encode the primary WebP + responsive WebP/AVIF variants on the bounded blocking pool
+    // (outside any SQL transaction, `m20` / `m21`).
+    let encoded =
+        process_uploaded_image_set_off_runtime(raw_bytes, MediaEncodingOptions::default()).await?;
 
     let media_id = Uuid::now_v7();
-    let storage_key = format!("products/{product_id}/{media_id}.{}", encoded.extension);
+    let storage_key = format!(
+        "products/{product_id}/{media_id}.{}",
+        encoded.main.extension
+    );
+    let main_width = dimension_i32(encoded.main.width)?;
+    let main_height = dimension_i32(encoded.main.height)?;
+    let mime_type = encoded.main.mime_type;
 
-    // Persist binary to storage before opening SQL transaction.
-    storage
-        .put(&storage_key, encoded.bytes, encoded.mime_type)
-        .await?;
+    // Persist every binary to storage before opening the SQL transaction; on any failure,
+    // remove what was already written so no orphan file is left behind.
+    let mut written_keys: Vec<String> = Vec::with_capacity(1 + encoded.variants.len());
+    let mut stored_variants: Vec<StoredMediaVariant> = Vec::with_capacity(encoded.variants.len());
+    let put_result: Result<(), GelyanError> = async {
+        storage
+            .put(&storage_key, encoded.main.bytes, mime_type)
+            .await?;
+        written_keys.push(storage_key.clone());
+        for variant in encoded.variants {
+            let key = variant_storage_key(&storage_key, variant.width, variant.format);
+            stored_variants.push(StoredMediaVariant {
+                format: variant.format.to_owned(),
+                width: dimension_i32(variant.width)?,
+                height: dimension_i32(variant.height)?,
+                storage_key: key.clone(),
+            });
+            storage.put(&key, variant.bytes, variant.mime_type).await?;
+            written_keys.push(key);
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(err) = put_result {
+        delete_blobs(storage, &written_keys).await;
+        return Err(err);
+    }
+    let variants_json =
+        serde_json::to_value(&stored_variants).map_err(|err| GelyanError::Internal {
+            message: format!("failed to serialize media variants: {err}"),
+        })?;
 
     let mut tx = pool.begin().await.map_err(db_err)?;
 
@@ -397,24 +673,30 @@ pub async fn upload_product_media(
 
     let row = match sqlx::query!(
         r#"
-        INSERT INTO product_media (id, product_id, storage_key, mime_type, alt_i18n, role, position)
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
-        RETURNING id, product_id, storage_key, mime_type, alt_i18n, role, position, created_at
+        INSERT INTO product_media
+            (id, product_id, storage_key, mime_type, alt_i18n, role, position, width, height, variants)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        RETURNING id, product_id, storage_key, mime_type, alt_i18n, role, position, created_at,
+                  width, height, variants
         "#,
         media_id,
         product_id,
         storage_key,
-        encoded.mime_type,
+        mime_type,
         alt_i18n,
         role,
         next_pos,
+        main_width,
+        main_height,
+        variants_json,
     )
     .fetch_one(&mut *tx)
     .await
     {
         Ok(r) => r,
         Err(err) => {
-            let _ = storage.delete(&storage_key).await;
+            drop(tx);
+            delete_blobs(storage, &written_keys).await;
             return Err(db_err(err));
         }
     };
@@ -434,6 +716,9 @@ pub async fn upload_product_media(
 
     Ok(ProductMediaView {
         url: format!("/media/{}", row.storage_key),
+        variants: media_image_variants(&row.storage_key, row.width, row.height, &row.variants),
+        width: row.width,
+        height: row.height,
         id: row.id,
         product_id: row.product_id,
         storage_key: row.storage_key,
@@ -518,7 +803,8 @@ pub async fn update_product_media(
         UPDATE product_media
         SET role = $3, alt_i18n = $4
         WHERE id = $1 AND product_id = $2
-        RETURNING id, product_id, storage_key, mime_type, alt_i18n, role, position, created_at
+        RETURNING id, product_id, storage_key, mime_type, alt_i18n, role, position, created_at,
+                  width, height, variants
         "#,
         media_id,
         product_id,
@@ -544,6 +830,9 @@ pub async fn update_product_media(
 
     Ok(ProductMediaView {
         url: format!("/media/{}", row.storage_key),
+        variants: media_image_variants(&row.storage_key, row.width, row.height, &row.variants),
+        width: row.width,
+        height: row.height,
         id: row.id,
         product_id: row.product_id,
         storage_key: row.storage_key,
@@ -614,7 +903,7 @@ pub async fn reorder_product_media(
     list_product_media_rows(pool, product_id).await
 }
 
-/// Delete a `product_media` record and remove its binary from [`MediaStorage`].
+/// Delete a `product_media` record and remove its primary blob and every variant from [`MediaStorage`].
 pub async fn delete_product_media(
     pool: &PgPool,
     storage: &dyn MediaStorage,
@@ -623,8 +912,8 @@ pub async fn delete_product_media(
 ) -> Result<(), GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
 
-    let storage_key: Option<String> = sqlx::query_scalar!(
-        "DELETE FROM product_media WHERE id = $1 AND product_id = $2 RETURNING storage_key",
+    let deleted = sqlx::query!(
+        "DELETE FROM product_media WHERE id = $1 AND product_id = $2 RETURNING storage_key, variants",
         media_id,
         product_id,
     )
@@ -632,11 +921,12 @@ pub async fn delete_product_media(
     .await
     .map_err(db_err)?;
 
-    let Some(key) = storage_key else {
+    let Some(deleted) = deleted else {
         return Err(GelyanError::NotFound {
             resource: format!("product media {media_id}"),
         });
     };
+    let keys = media_storage_keys(&deleted.storage_key, &deleted.variants);
 
     let is_active: bool = sqlx::query_scalar!(
         r#"SELECT EXISTS(SELECT 1 FROM products WHERE id = $1 AND status = 'active') AS "exists!""#,
@@ -651,12 +941,25 @@ pub async fn delete_product_media(
 
     tx.commit().await.map_err(db_err)?;
 
-    // Remove binary outside the SQL transaction.
-    if let Err(err) = storage.delete(&key).await {
-        tracing::warn!(storage_key = %key, error = %err, "failed to delete media blob from storage");
-    }
+    // Remove the primary blob and every variant outside the SQL transaction.
+    delete_blobs(storage, &keys).await;
 
     Ok(())
+}
+
+/// Best-effort removal of media blobs (already-missing files are not an error).
+pub(crate) async fn delete_blobs(storage: &dyn MediaStorage, keys: &[String]) {
+    for key in keys {
+        if let Err(err) = storage.delete(key).await {
+            tracing::warn!(storage_key = %key, error = %err, "failed to delete media blob from storage");
+        }
+    }
+}
+
+fn dimension_i32(value: u32) -> Result<i32, GelyanError> {
+    i32::try_from(value).map_err(|_| GelyanError::Internal {
+        message: format!("image dimension {value} overflows i32"),
+    })
 }
 
 fn db_err(err: sqlx::Error) -> GelyanError {
@@ -765,6 +1068,103 @@ mod tests {
     fn image_decode_permits_are_bounded() {
         let available = image_decode_permits().available_permits();
         assert!((2..=4).contains(&available), "got {available}");
+    }
+
+    #[test]
+    fn m21_responsive_widths_never_upscale() {
+        assert_eq!(responsive_widths(1600), vec![400, 800, 1600]);
+        assert_eq!(responsive_widths(1000), vec![400, 800, 1000]);
+        assert_eq!(responsive_widths(800), vec![400, 800]);
+        assert_eq!(responsive_widths(401), vec![400, 401]);
+        assert_eq!(responsive_widths(120), vec![120]);
+        assert!(responsive_widths(0).is_empty());
+    }
+
+    #[test]
+    fn m21_variant_keys_are_deterministic_siblings() {
+        let key = "products/a/b.webp";
+        assert_eq!(
+            variant_storage_key(key, 800, "avif"),
+            "products/a/b-800w.avif"
+        );
+        assert_eq!(
+            variant_storage_key(key, 400, "webp"),
+            "products/a/b-400w.webp"
+        );
+        assert!(validate_storage_key(&variant_storage_key(key, 1600, "avif")).is_ok());
+    }
+
+    #[test]
+    fn m21_image_variants_merge_primary_and_tolerate_legacy_rows() {
+        let stored = serde_json::json!([
+            {"format": "avif", "width": 800, "height": 1000, "storage_key": "products/a/b-800w.avif"},
+            {"format": "webp", "width": 400, "height": 500, "storage_key": "products/a/b-400w.webp"},
+            {"format": "avif", "width": 400, "height": 500, "storage_key": "products/a/b-400w.avif"},
+            {"format": "avif", "width": 1, "height": 1, "storage_key": "../escape.avif"},
+        ]);
+        let got = media_image_variants("products/a/b.webp", Some(800), Some(1000), &stored);
+        let urls: Vec<&str> = got.iter().map(|v| v.url.as_str()).collect();
+        assert_eq!(
+            urls,
+            vec![
+                "/media/products/a/b-400w.avif",
+                "/media/products/a/b-800w.avif",
+                "/media/products/a/b-400w.webp",
+                "/media/products/a/b.webp",
+            ]
+        );
+        // Legacy rows: no dimensions, `[]` or malformed JSON → no candidates.
+        assert!(
+            media_image_variants("products/a/b.webp", None, None, &serde_json::json!([]))
+                .is_empty()
+        );
+        assert!(
+            media_image_variants(
+                "products/a/b.webp",
+                None,
+                None,
+                &serde_json::json!({"x": 1})
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            media_storage_keys("products/a/b.webp", &stored).len(),
+            5,
+            "primary + every stored variant key"
+        );
+    }
+
+    #[test]
+    fn m21_image_set_encodes_lossy_webp_and_avif_without_upscaling() {
+        let set =
+            process_uploaded_image_set(&synthetic_png(1000, 500), MediaEncodingOptions::default())
+                .expect("encode set");
+        assert_eq!((set.main.width, set.main.height), (1000, 500));
+        let got: Vec<(&str, u32, u32)> = set
+            .variants
+            .iter()
+            .map(|v| (v.format, v.width, v.height))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("webp", 400, 200),
+                ("avif", 400, 200),
+                ("webp", 800, 400),
+                ("avif", 800, 400),
+                ("avif", 1000, 500),
+            ]
+        );
+        for v in &set.variants {
+            if v.format == "avif" {
+                assert_eq!(v.mime_type, "image/avif");
+                assert_eq!(&v.bytes[4..12], b"ftypavif");
+            } else {
+                assert_eq!(&v.bytes[12..16], b"VP8 ", "lossy WebP variant");
+            }
+        }
+        // Bounds of the shared decoder still apply to the full pipeline.
+        assert!(process_uploaded_image_set(&[], MediaEncodingOptions::default()).is_err());
     }
 
     #[test]

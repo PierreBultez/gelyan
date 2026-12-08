@@ -105,14 +105,80 @@ fn parse_qty(raw: &str) -> Result<Decimal, ApiError> {
     })
 }
 
-fn public_cacheable_json<T: serde::Serialize>(payload: T) -> Response {
-    let mut resp = (StatusCode::OK, Json(payload)).into_response();
+/// `Cache-Control` shared by the cookieless SSR endpoints (`/bootstrap`, `/resolve`), on both
+/// `200 OK` and `304 Not Modified` (NEVER `no-store`, `private`, or `Set-Cookie`).
+const PUBLIC_SSR_CACHE_CONTROL: &str = "public, max-age=60";
+
+/// Strong entity tag for a serialized JSON body: `"<sha256-hex>"` (`m23`). Deterministic for
+/// identical bytes, so every API node and every revalidation of the same payload agree.
+pub(crate) fn json_entity_tag(body: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+
+    let digest = Sha256::digest(body);
+    let mut tag = String::with_capacity(66);
+    tag.push('"');
+    for byte in digest {
+        let _ = write!(tag, "{byte:02x}");
+    }
+    tag.push('"');
+    tag
+}
+
+/// RFC 9110 §13.1.2 `If-None-Match` evaluation with the weak comparison function: `*` matches
+/// any current representation, the header may carry a comma-separated list (possibly split over
+/// several header lines), and a `W/` prefix is ignored on either side.
+pub(crate) fn if_none_match_matches(headers: &HeaderMap, current_etag: &str) -> bool {
+    let current_opaque = current_etag.strip_prefix("W/").unwrap_or(current_etag);
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .filter(|candidate| !candidate.is_empty())
+        .any(|candidate| {
+            candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == current_opaque
+        })
+}
+
+/// Serialize `payload` once, tag it with a SHA-256 `ETag`, and answer `304 Not Modified` (empty
+/// body) when the request's `If-None-Match` already holds that representation (`m23`). Both
+/// statuses carry `ETag` + `Cache-Control: public, max-age=60` so a reverse proxy / CDN can
+/// revalidate instead of refetching; nothing here ever sets a cookie.
+fn public_cacheable_json<T: serde::Serialize>(
+    request_headers: &HeaderMap,
+    payload: &T,
+) -> Result<Response, ApiError> {
+    let body = serde_json::to_vec(payload).map_err(|err| {
+        ApiError::from(GelyanError::Internal {
+            message: format!("failed to serialize cacheable storefront payload: {err}"),
+        })
+    })?;
+    let etag = json_entity_tag(&body);
+    let etag_value = HeaderValue::from_str(&etag).map_err(|err| {
+        ApiError::from(GelyanError::Internal {
+            message: format!("invalid ETag header value: {err}"),
+        })
+    })?;
+
+    let mut resp = if if_none_match_matches(request_headers, &etag) {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        let mut ok = (StatusCode::OK, body).into_response();
+        ok.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        ok
+    };
     // Explicitly public cacheable (NEVER no-store, private, or Set-Cookie) for Angular v22 SSR Transfer Cache.
     resp.headers_mut().insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=60"),
+        HeaderValue::from_static(PUBLIC_SSR_CACHE_CONTROL),
     );
-    resp
+    resp.headers_mut().insert(header::ETAG, etag_value);
+    Ok(resp)
 }
 
 /// Cookieless storefront bootstrap returning store metadata and featured active products.
@@ -123,12 +189,14 @@ fn public_cacheable_json<T: serde::Serialize>(payload: T) -> Response {
     tag = "storefront",
     params(StoreQuery),
     responses(
-        (status = 200, description = "Storefront bootstrap metadata", body = StorefrontBootstrapDto),
+        (status = 200, description = "Storefront bootstrap metadata (strong SHA-256 `ETag`, `Cache-Control: public, max-age=60`)", body = StorefrontBootstrapDto),
+        (status = 304, description = "Not Modified: `If-None-Match` matches the current `ETag` (empty body)"),
         (status = 404, description = "Store not found", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
 pub async fn get_bootstrap(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(query): Query<StoreQuery>,
 ) -> Result<Response, ApiError> {
     let bootstrap = get_storefront_bootstrap(&state.db, query.store.as_deref())
@@ -158,7 +226,8 @@ pub async fn get_bootstrap(
         state.terms_version.clone(),
         state.withdrawal_url.clone(),
     );
-    Ok(public_cacheable_json(dto))
+    public_cacheable_json(&headers, &dto)
+        .map_err(|err| err.with_instance("/api/store/v1/bootstrap"))
 }
 
 /// Cookieless storefront route resolver backed by `route_aliases`.
@@ -169,12 +238,14 @@ pub async fn get_bootstrap(
     tag = "storefront",
     params(ResolveQuery),
     responses(
-        (status = 200, description = "Resolved product or redirect target", body = ResolveRouteResponseDto),
+        (status = 200, description = "Resolved product or redirect target (strong SHA-256 `ETag`, `Cache-Control: public, max-age=60`)", body = ResolveRouteResponseDto),
+        (status = 304, description = "Not Modified: `If-None-Match` matches the current `ETag` (empty body)"),
         (status = 404, description = "Route not found", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
 pub async fn resolve_path(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(query): Query<ResolveQuery>,
 ) -> Result<Response, ApiError> {
     let resolved = resolve_storefront_path_page(
@@ -186,7 +257,7 @@ pub async fn resolve_path(
     .await
     .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/resolve"))?;
     let dto = ResolveRouteResponseDto::from(resolved);
-    Ok(public_cacheable_json(dto))
+    public_cacheable_json(&headers, &dto).map_err(|err| err.with_instance("/api/store/v1/resolve"))
 }
 
 /// Cookieless storefront product search powered by Meilisearch Community Edition (`gelyan-search-meilisearch`).

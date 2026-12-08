@@ -3,8 +3,10 @@ import { RouterLink } from '@angular/router';
 import type { OmnibusReferenceDto } from '@gelyan/sdk-angular';
 
 import { discountLabel } from '../core/format';
+import type { MediaVariant } from '../core/media-image';
 import { StoreContextService } from '../core/store-context.service';
 import { StockBadgeComponent } from './badges.component';
+import { MediaImageComponent } from './media-image.component';
 import { PriceBlockComponent } from './price-block.component';
 
 /** Card input shared by bootstrap featured products, category listings and search hits. */
@@ -14,6 +16,8 @@ export interface ProductCardData {
   price_display: string;
   in_stock: boolean;
   image_url?: string | null;
+  /** Responsive WebP/AVIF candidates of `image_url` (empty for legacy media). */
+  image_variants?: readonly MediaVariant[] | null;
   omnibus?: OmnibusReferenceDto | null;
   overline?: string | null;
   unit_price_display?: string | null;
@@ -22,24 +26,22 @@ export interface ProductCardData {
 
 /**
  * Product card (README §5): one tab stop (the title link's stretched `::after` makes the whole
- * card clickable), 4:5 image with explicit size (decorative `alt=""`: the title link already names
+ * card clickable), 4:5 responsive image (`kp-media-image`, decorative `alt=""`: the title link already names
  * the product), concrete placeholder when the image is missing. « TTC » / « HT » after the price,
  * nothing under Art. 293 B (no VAT is charged; the footer carries the statutory mention).
  */
 @Component({
   selector: 'kp-product-card',
-  imports: [RouterLink, PriceBlockComponent, StockBadgeComponent],
+  imports: [RouterLink, MediaImageComponent, PriceBlockComponent, StockBadgeComponent],
   host: { class: 'kp-card' },
   template: `
     <div class="kp-img kp-r-45">
-      @if (product().image_url) {
-        <img
-          [src]="product().image_url"
-          alt=""
-          width="1200"
-          height="1500"
-          loading="lazy"
-          decoding="async"
+      @if (product().image_url; as imageUrl) {
+        <kp-media-image
+          [src]="imageUrl"
+          [variants]="product().image_variants"
+          [priority]="priority()"
+          sizes="(min-width: 64rem) 25vw, 50vw"
         />
       } @else {
         <span class="kp-img__label">Photo à venir</span>
@@ -67,6 +69,8 @@ export interface ProductCardData {
 })
 export class ProductCardComponent {
   readonly product = input.required<ProductCardData>();
+  /** First card above the fold (likely LCP): eager + SSR preload instead of lazy. */
+  readonly priority = input(false);
   private readonly store = inject(StoreContextService);
   protected readonly taxLine = computed(() => {
     if (this.store.vatExemptionMention()) {

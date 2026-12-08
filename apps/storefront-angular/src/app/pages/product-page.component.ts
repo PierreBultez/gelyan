@@ -18,6 +18,7 @@ import { StockBadgeComponent, WithdrawalNoticeComponent } from '../ui/badges.com
 import { BreadcrumbComponent, type Crumb, breadcrumbJsonLd } from '../ui/breadcrumb.component';
 import { ButtonComponent } from '../ui/button.component';
 import { IconComponent } from '../ui/icon.component';
+import { MediaImageComponent } from '../ui/media-image.component';
 import { PriceBlockComponent } from '../ui/price-block.component';
 import { QuantityComponent } from '../ui/quantity.component';
 import { NotFoundPageComponent } from './not-found-page.component';
@@ -112,6 +113,7 @@ export function tierRows(product: StorefrontProductDetailDto): TierRow[] {
     BreadcrumbComponent,
     ButtonComponent,
     IconComponent,
+    MediaImageComponent,
     NotFoundPageComponent,
     PriceBlockComponent,
     QuantityComponent,
@@ -136,12 +138,12 @@ export function tierRows(product: StorefrontProductDetailDto): TierRow[] {
         <div class="kp-stack border-border-strong lg:border-r-2">
           <div class="kp-img kp-r-45">
             @if (activeMedia(); as media) {
-              <img
+              <kp-media-image
                 [src]="media.url"
+                [variants]="media.variants"
                 [alt]="altFor(media, product.name)"
-                width="1600"
-                height="2000"
-                fetchpriority="high"
+                sizes="(min-width: 64rem) 58vw, 100vw"
+                priority
               />
             } @else {
               <span class="kp-img__label">Photo à venir</span>
@@ -159,7 +161,11 @@ export function tierRows(product: StorefrontProductDetailDto): TierRow[] {
                   [attr.aria-pressed]="activeIndex() === i"
                   (click)="activeIndex.set(i)"
                 >
-                  <img [src]="media.url" alt="" width="240" height="300" loading="lazy" />
+                  <kp-media-image
+                    [src]="media.url"
+                    [variants]="media.variants"
+                    sizes="(min-width: 64rem) 15vw, 25vw"
+                  />
                 </button>
               }
             </div>
