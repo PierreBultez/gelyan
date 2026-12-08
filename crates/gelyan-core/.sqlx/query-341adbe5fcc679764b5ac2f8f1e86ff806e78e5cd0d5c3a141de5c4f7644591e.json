@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO products (\n            sku, product_type, attribute_set_id, tax_class_id,\n            status, visibility, weight_grams,\n            unit_measure, unit_quantity,\n            is_withdrawal_excluded,\n            gpsr_manufacturer, gpsr_eu_responsible,\n            attributes\n        )\n        VALUES (\n            $1, 'virtual', $2, $3,\n            'active', 'catalog_search', NULL,\n            'piece', $4,\n            FALSE,\n            $5, $6,\n            '{\"composition\": \"Session atelier de 2 heures en visioconférence + guide PDF\", \"season\": \"toute-saison\"}'::jsonb\n        )\n        RETURNING id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Numeric",
+        "Jsonb",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "341adbe5fcc679764b5ac2f8f1e86ff806e78e5cd0d5c3a141de5c4f7644591e"
+}

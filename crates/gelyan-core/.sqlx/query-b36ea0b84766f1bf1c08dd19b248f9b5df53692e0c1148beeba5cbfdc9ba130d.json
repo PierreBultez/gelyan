@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO product_translations (\n            product_id, store_id, name, slug,\n            short_description, description, meta_title, meta_description, attributes_i18n\n        )\n        VALUES (\n            $1, $2,\n            'Atelier entretien laine & cuir Kopang',\n            $3,\n            'Accès numérique à notre atelier d''entretien textile (aucune livraison requise).',\n            'Session pratique de 2 heures animée par nos artisans pour apprendre à entretenir, réparer et imperméabiliser la laine épaisse et le cuir pleine fleur. Produit immatériel sans expédition physique.',\n            'Atelier entretien laine & cuir Kopang | Boutique Démo Kopang',\n            'Atelier numérique d''entretien laine et cuir Kopang, sans livraison physique.',\n            '{\"care_instructions\": \"Lien de connexion envoyé par e-mail après validation\"}'::jsonb\n        )\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b36ea0b84766f1bf1c08dd19b248f9b5df53692e0c1148beeba5cbfdc9ba130d"
+}

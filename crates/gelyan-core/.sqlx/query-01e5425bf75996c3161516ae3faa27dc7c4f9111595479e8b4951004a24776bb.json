@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO products (\n            sku, product_type, attribute_set_id, tax_class_id,\n            status, visibility, weight_grams,\n            unit_measure, unit_quantity,\n            is_withdrawal_excluded,\n            gpsr_manufacturer, gpsr_eu_responsible, gpsr_safety_warnings_i18n,\n            attributes\n        )\n        VALUES (\n            $1, 'configurable', $2, $3,\n            'active', 'catalog_search', NULL,\n            'piece', $4,\n            FALSE,\n            $5, $6, $7,\n            '{\"composition\": \"100% coton biologique 420 g/m²\", \"season\": \"toute-saison\"}'::jsonb\n        )\n        RETURNING id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Numeric",
+        "Jsonb",
+        "Jsonb",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "01e5425bf75996c3161516ae3faa27dc7c4f9111595479e8b4951004a24776bb"
+}

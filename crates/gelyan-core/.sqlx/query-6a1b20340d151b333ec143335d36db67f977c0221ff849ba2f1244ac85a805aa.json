@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO product_translations (\n            product_id, store_id, name, slug,\n            short_description, description, meta_title, meta_description, attributes_i18n\n        )\n        VALUES (\n            $1, $2,\n            'Hoodie Essentiel Kopang',\n            $3,\n            'Molleton épais 420 g/m² décliné en 6 coloris et 4 tailles.',\n            'Pièce maîtresse de la collection Kopang, tricotée en coton biologique 420 g/m². Disponible en plusieurs coloris (dont Laine granit texturée) et tailles S à XL.',\n            'Hoodie Essentiel Kopang | Boutique Démo Kopang',\n            'Hoodie configurable en coton biologique 420 g/m², 6 coloris et 4 tailles.',\n            '{\"care_instructions\": \"Lavage à 30 °C sur l''envers, séchage à plat\"}'::jsonb\n        )\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6a1b20340d151b333ec143335d36db67f977c0221ff849ba2f1244ac85a805aa"
+}

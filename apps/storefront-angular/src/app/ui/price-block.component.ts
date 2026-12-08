@@ -19,13 +19,18 @@ import { SaleBadgeComponent } from './badges.component';
       >
         <div class="flex flex-wrap items-center gap-3">
           @if (onSale()) {
-            <span class="kp-sr">Promotion {{ discountText() }}. </span>
+            <span class="kp-sr">
+              Promotion {{ discountText() }}@if (hasPriceRange()) { sur une variante}.
+            </span>
           }
           <p
             class="price text-3xl font-semibold"
             [class.text-sale]="onSale()"
             data-testid="price"
           >
+            @if (hasPriceRange()) {
+              <span class="kp-pdp-price__from">À partir de</span>
+            }
             {{ priceDisplay() }}
           </p>
           @if (onSale()) {
@@ -45,9 +50,14 @@ import { SaleBadgeComponent } from './badges.component';
     } @else {
       <div class="kp-stack gap-0.5">
         @if (onSale()) {
-          <span class="kp-sr">Promotion {{ discountText() }}. </span>
+          <span class="kp-sr">
+            Promotion {{ discountText() }}@if (hasPriceRange()) { sur une variante}.
+          </span>
         }
         <p class="kp-price" [class.kp-price--sale]="onSale()" data-testid="price">
+          @if (hasPriceRange()) {
+            <span class="kp-price__from">À partir de </span>
+          }
           {{ priceDisplay() }}
           @if (taxLine()) {
             <span class="kp-price__tax">{{ taxLine() }}</span>
@@ -73,6 +83,8 @@ export class PriceBlockComponent {
   /** « TTC » on cards, « TTC · TVA 20 % incluse » (or the Art. 293 B mention) on the product page. */
   readonly taxLine = input<string>('TTC');
   readonly variant = input<'card' | 'page'>('card');
+  /** Configurable product with distinct variant prices: prefixes « À partir de ». */
+  readonly hasPriceRange = input(false);
 
   protected readonly onSale = computed(() => this.omnibus()?.show_discount_badge === true);
   protected readonly discountText = computed(

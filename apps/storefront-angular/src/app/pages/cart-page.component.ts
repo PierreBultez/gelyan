@@ -1,5 +1,6 @@
 import { Component, OnInit, computed, inject, signal, viewChildren } from '@angular/core';
 import { RouterLink } from '@angular/router';
+import type { CartItemDto } from '@gelyan/sdk-angular';
 
 import { CartStateService, exemptionMention, taxRatesLabel } from '../core/cart-state.service';
 import { discountLabel, parseQty } from '../core/format';
@@ -82,8 +83,26 @@ export function customOptionsLabel(options: unknown): string | null {
                   </div>
                   <div class="kp-stack gap-1.5">
                     <h2 class="kp-h4">
-                      <a class="no-underline hover:underline" [routerLink]="['/p', item.slug]">{{ item.product_name }}</a>
+                      <a
+                        class="no-underline hover:underline"
+                        [routerLink]="['/p', item.parent_path || item.slug]"
+                        [queryParams]="variantQueryParams(item)"
+                      >
+                        {{ item.parent_name || item.product_name }}
+                      </a>
                     </h2>
+                    @if ((item.selected_options?.length ?? 0) > 0) {
+                      <p class="kp-line__opts" data-testid="line-variant-options">
+                        @for (opt of item.selected_options; track opt.attribute_code; let last = $last) {
+                          <span class="k">{{ opt.attribute_label }} :</span> {{ opt.option_label }}@if (!last) { · }
+                        }
+                      </p>
+                    }
+                    @if (!item.requires_shipping) {
+                      <p class="kp-virtual-note" data-testid="cart-virtual-note">
+                        <kp-icon name="mail" size="sm" />Article immatériel — aucune livraison requise.
+                      </p>
+                    }
                     <p class="kp-sm kp-muted" data-testid="line-options">
                       @if (optionsLabel(item.custom_options); as options) {
                         {{ options }} ·
@@ -103,9 +122,21 @@ export function customOptionsLabel(options: unknown): string | null {
                       } @else {
                         <p class="kp-sm num">{{ item.unit_price_incl_tax_display }} l’unité</p>
                       }
-                      <kp-stock-badge [inStock]="true" />
+                      @if (item.requires_shipping) {
+                        <kp-stock-badge [inStock]="true" />
+                      }
                     } @else {
                       <p class="kp-stock is-out"><kp-icon name="cross" size="sm" />Indisponible, exclu du total</p>
+                    }
+                    @if (item.parent_path && (item.selected_options?.length ?? 0) > 0) {
+                      <a
+                        class="kp-link kp-line__parent self-start"
+                        [routerLink]="['/p', item.parent_path]"
+                        [queryParams]="variantQueryParams(item)"
+                        data-testid="cart-edit-variant"
+                      >
+                        Modifier la couleur ou la taille
+                      </a>
                     }
                   </div>
                   <div class="kp-line__actions">
@@ -153,7 +184,7 @@ export function customOptionsLabel(options: unknown): string | null {
               } @else if (cart.requires_shipping) {
                 <span class="kp-muted">Choix à l’étape suivante</span>
               } @else {
-                <span class="kp-muted">Aucune</span>
+                <span class="kp-muted">Sans livraison (article immatériel)</span>
               }
             </div>
             <hr class="kp-rule" />
@@ -224,6 +255,19 @@ export class CartPageComponent implements OnInit {
   /** `custom_options` (`{"taille":"M","gravure":"E.L."}`) as « Taille : M · Gravure : E.L. ». */
   protected optionsLabel(options: unknown): string | null {
     return customOptionsLabel(options);
+  }
+
+  /** Deep-link query params for a configurable variant line (`?color=noir&size=m`). */
+  protected variantQueryParams(item: CartItemDto): Record<string, string> | null {
+    const opts = item.selected_options ?? [];
+    if (!item.parent_path || opts.length === 0) {
+      return null;
+    }
+    const out: Record<string, string> = {};
+    for (const opt of opts) {
+      out[opt.attribute_code] = opt.option_code;
+    }
+    return out;
   }
 
   protected discount(percent: number | null | undefined): string {

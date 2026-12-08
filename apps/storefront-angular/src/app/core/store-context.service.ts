@@ -2,8 +2,17 @@ import { Service, computed } from '@angular/core';
 import {
   type StorefrontBootstrapDto,
   type StorefrontPaymentMethodDto,
+  type StorefrontSwatchConfigDto,
   getStorefrontBootstrapResource,
 } from '@gelyan/sdk-angular';
+
+const DEFAULT_SWATCH_CONFIG: StorefrontSwatchConfigDto = {
+  show_out_of_stock_variants: true,
+  show_swatches_in_product_list: true,
+  swatches_per_product: 16,
+  show_swatch_tooltip: true,
+  gallery_switch_strategy: 'replace',
+};
 
 /**
  * Single shared `GET /api/store/v1/bootstrap` resource (cookieless, SSR transfer-cached) used by the
@@ -39,4 +48,8 @@ export class StoreContextService {
    * permanent « Renoncer au contrat ici » link stays on `/retractation` until the P1.3 flow.
    */
   readonly withdrawalUrl = computed(() => this.value()?.withdrawal_url ?? null);
+  /** Store-wide swatch display behavior (`core_catalog_swatches`). */
+  readonly swatchConfig = computed<StorefrontSwatchConfigDto>(
+    () => this.value()?.swatch_config ?? DEFAULT_SWATCH_CONFIG,
+  );
 }

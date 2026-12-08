@@ -130,7 +130,14 @@ const ORDER_NUMBER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/;
               </li>
               <li class="kp-step is-todo">
                 <span class="kp-step__dot">3</span>
-                <div><p class="kp-strong">Expédiée</p><p class="kp-sm kp-muted">Un e-mail de suivi vous sera envoyé à l’expédition.</p></div>
+                @if (order.requiresShipping === false) {
+                  <div>
+                    <p class="kp-strong">Accès envoyé</p>
+                    <p class="kp-sm kp-muted">Votre article immatériel vous est envoyé par e-mail dès confirmation du paiement.</p>
+                  </div>
+                } @else {
+                  <div><p class="kp-strong">Expédiée</p><p class="kp-sm kp-muted">Un e-mail de suivi vous sera envoyé à l’expédition.</p></div>
+                }
               </li>
             </ol>
           </section>

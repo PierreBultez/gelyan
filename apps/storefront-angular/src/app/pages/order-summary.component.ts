@@ -9,11 +9,23 @@ import type { OrderSnapshot } from '../core/cart-state.service';
     <h2 [id]="headingId()" class="kp-h4">Votre commande</h2>
     <ul class="kp-stack gap-2">
       @for (line of order().lines; track $index) {
-        <li class="kp-sum kp-sm"><span>{{ line.name }} × {{ line.qty }}</span><span>{{ line.totalDisplay }}</span></li>
+        <li class="kp-sum kp-sm">
+          <span>
+            {{ line.name }} × {{ line.qty }}
+            @if (line.selectedOptionsLabel) {
+              <span class="block kp-xs kp-muted" data-testid="summary-line-options">{{ line.selectedOptionsLabel }}</span>
+            }
+          </span>
+          <span>{{ line.totalDisplay }}</span>
+        </li>
       }
       @if (order().shippingDisplay) {
         <li class="kp-sum kp-sm">
           <span>{{ order().shippingLabel ?? 'Livraison' }}</span><span>{{ order().shippingDisplay }}</span>
+        </li>
+      } @else if (order().requiresShipping === false) {
+        <li class="kp-sum kp-sm" data-testid="summary-virtual-shipping">
+          <span>Livraison</span><span class="kp-muted">Sans livraison (article immatériel)</span>
         </li>
       }
     </ul>
@@ -29,8 +41,10 @@ import type { OrderSnapshot } from '../core/cart-state.service';
     }
     <hr class="kp-hair" />
     <dl class="kp-dl" style="grid-template-columns: 1fr">
-      <dt>{{ order().shippingDisplay ? 'Livraison' : 'Adresse' }}</dt>
-      <dd>{{ order().shippingAddressLine }}</dd>
+      @if (order().requiresShipping !== false) {
+        <dt>{{ order().shippingDisplay ? 'Livraison' : 'Adresse' }}</dt>
+        <dd>{{ order().shippingAddressLine }}</dd>
+      }
       @if (order().billingAddressLine || order().companyName) {
         <dt>Facturation</dt>
         <dd>

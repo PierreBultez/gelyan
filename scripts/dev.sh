@@ -143,7 +143,7 @@ if [[ "$db_exists" != "1" ]]; then
   step "Creating database ${DB} with demo data and Admin accounts"
   psql "${MIG_ROOT}/postgres" -qc "CREATE DATABASE ${DB}"
   "${CLI[@]}" migrate >/dev/null
-  "${CLI[@]}" demo install >/dev/null
+  GELYAN_MEDIA_DIR="$MEDIA_DIR" "${CLI[@]}" demo install >/dev/null
 else
   step "Reusing database ${DB} (applying pending migrations)"
   "${CLI[@]}" migrate >/dev/null

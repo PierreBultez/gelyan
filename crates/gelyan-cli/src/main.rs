@@ -200,7 +200,14 @@ async fn run(cli: Cli) -> Result<(), GelyanError> {
         } => {
             let db_url = resolve_database_url(cli.database_url, false)?;
             let pool = gelyan_core::connect_pool(&db_url, 4).await?;
-            let report = gelyan_core::install_demo_data(&pool).await?;
+            let media_dir = std::env::var("GELYAN_MEDIA_DIR")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| PathBuf::from("var/media"), PathBuf::from);
+            let media_storage = gelyan_core::LocalMediaStorage::new(media_dir);
+            let report =
+                gelyan_core::install_demo_data_with_media(&pool, Some(&media_storage)).await?;
             let rendered =
                 serde_json::to_string_pretty(&report).map_err(|err| GelyanError::Internal {
                     message: format!("failed to serialize demo report: {err}"),

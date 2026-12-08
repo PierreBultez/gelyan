@@ -208,33 +208,43 @@ function addressLine(
                 </kp-field>
               </fieldset>
 
-              <fieldset class="kp-panel kp-pad kp-stack m-0 gap-4">
+              @if (!cart.requires_shipping) {
+                <p class="kp-calm" role="note" data-testid="virtual-checkout-note">
+                  <kp-icon name="mail" /><span>Article immatériel — aucune livraison requise.</span>
+                </p>
+              }
+
+              <fieldset class="kp-panel kp-pad kp-stack m-0 gap-4" data-testid="address-fieldset">
                 <legend class="kp-row float-left mb-4 w-full gap-3">
-                  <span class="kp-section-n" aria-hidden="true">2</span><span class="kp-h4">Adresse de livraison</span>
+                  <span class="kp-section-n" aria-hidden="true">2</span>
+                  <span class="kp-h4">{{ cart.requires_shipping ? 'Adresse de livraison' : 'Adresse de facturation' }}</span>
                 </legend>
+                @if (!cart.requires_shipping) {
+                  <p class="kp-help clear-both">Elle figure sur la facture et détermine la TVA applicable.</p>
+                }
                 <div class="kp-form2">
                   <kp-field label="Prénom" for="firstName" [error]="err(checkoutForm.firstName)">
-                    <input class="kp-input" id="firstName" autocomplete="given-name" [formField]="checkoutForm.firstName"
+                    <input class="kp-input" id="firstName" [attr.autocomplete]="cart.requires_shipping ? 'shipping given-name' : 'billing given-name'" [formField]="checkoutForm.firstName"
                       [attr.aria-invalid]="inv(checkoutForm.firstName)" [attr.aria-describedby]="desc('firstName', false, checkoutForm.firstName)" />
                   </kp-field>
                   <kp-field label="Nom" for="lastName" [error]="err(checkoutForm.lastName)">
-                    <input class="kp-input" id="lastName" autocomplete="family-name" [formField]="checkoutForm.lastName"
+                    <input class="kp-input" id="lastName" [attr.autocomplete]="cart.requires_shipping ? 'shipping family-name' : 'billing family-name'" [formField]="checkoutForm.lastName"
                       [attr.aria-invalid]="inv(checkoutForm.lastName)" [attr.aria-describedby]="desc('lastName', false, checkoutForm.lastName)" />
                   </kp-field>
                   <kp-field class="kp-span2" label="Adresse" for="street1" [error]="err(checkoutForm.street1)">
-                    <input class="kp-input" id="street1" autocomplete="shipping address-line1" [formField]="checkoutForm.street1"
+                    <input class="kp-input" id="street1" [attr.autocomplete]="cart.requires_shipping ? 'shipping address-line1' : 'billing address-line1'" [formField]="checkoutForm.street1"
                       [attr.aria-invalid]="inv(checkoutForm.street1)" [attr.aria-describedby]="desc('street1', false, checkoutForm.street1)" />
                   </kp-field>
                   <kp-field class="kp-span2" label="Complément d’adresse" for="street2" [optional]="true">
-                    <input class="kp-input" id="street2" autocomplete="shipping address-line2" placeholder="Bâtiment, étage, digicode" [formField]="checkoutForm.street2" />
+                    <input class="kp-input" id="street2" [attr.autocomplete]="cart.requires_shipping ? 'shipping address-line2' : 'billing address-line2'" [placeholder]="cart.requires_shipping ? 'Bâtiment, étage, digicode' : 'Bâtiment, étage'" [formField]="checkoutForm.street2" />
                   </kp-field>
                   <div class="kp-form-cp kp-span2">
                     <kp-field label="Code postal" for="postcode" [error]="err(checkoutForm.postcode)">
-                      <input class="kp-input" id="postcode" autocomplete="shipping postal-code" inputmode="numeric" [formField]="checkoutForm.postcode"
+                      <input class="kp-input" id="postcode" [attr.autocomplete]="cart.requires_shipping ? 'shipping postal-code' : 'billing postal-code'" inputmode="numeric" [formField]="checkoutForm.postcode"
                         [attr.aria-invalid]="inv(checkoutForm.postcode)" [attr.aria-describedby]="desc('postcode', false, checkoutForm.postcode)" />
                     </kp-field>
                     <kp-field label="Ville" for="city" [error]="err(checkoutForm.city)">
-                      <input class="kp-input" id="city" autocomplete="shipping address-level2" [formField]="checkoutForm.city"
+                      <input class="kp-input" id="city" [attr.autocomplete]="cart.requires_shipping ? 'shipping address-level2' : 'billing address-level2'" [formField]="checkoutForm.city"
                         [attr.aria-invalid]="inv(checkoutForm.city)" [attr.aria-describedby]="desc('city', false, checkoutForm.city)" />
                     </kp-field>
                   </div>
@@ -248,58 +258,64 @@ function addressLine(
                       </mat-select>
                     </mat-form-field>
                   </div>
-                  <kp-field label="Téléphone" for="phone" [optional]="true" hint="Transmis au transporteur uniquement.">
-                    <input class="kp-input" id="phone" type="tel" autocomplete="tel" [formField]="checkoutForm.phone" aria-describedby="phone-hint" />
-                  </kp-field>
+                  @if (cart.requires_shipping) {
+                    <kp-field label="Téléphone" for="phone" [optional]="true" hint="Transmis au transporteur uniquement.">
+                      <input class="kp-input" id="phone" type="tel" autocomplete="tel" [formField]="checkoutForm.phone" aria-describedby="phone-hint" />
+                    </kp-field>
+                  }
                 </div>
                 @if (updatingDestination()) {
-                  <p role="status" class="kp-sm kp-muted">Mise à jour des frais de livraison et des taxes…</p>
+                  <p role="status" class="kp-sm kp-muted">
+                    {{ cart.requires_shipping ? 'Mise à jour des frais de livraison et des taxes…' : 'Mise à jour des taxes…' }}
+                  </p>
                 }
 
-                <label class="kp-check">
-                  <input class="kp-sr" type="checkbox" [attr.aria-controls]="model().billingSame ? null : 'billing'" [formField]="checkoutForm.billingSame" />
-                  <span class="kp-check__box"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></span>
-                  <span>Adresse de facturation identique</span>
-                </label>
-                @if (!model().billingSame) {
-                  <div id="billing" class="kp-form2 border border-border bg-surface p-4" role="group" aria-labelledby="billing-title">
-                    <p id="billing-title" class="kp-span2 kp-strong">Adresse de facturation</p>
-                    <kp-field label="Prénom" for="billingFirstName" [error]="err(checkoutForm.billingFirstName)">
-                      <input class="kp-input" id="billingFirstName" autocomplete="billing given-name" [formField]="checkoutForm.billingFirstName"
-                        [attr.aria-invalid]="inv(checkoutForm.billingFirstName)" [attr.aria-describedby]="desc('billingFirstName', false, checkoutForm.billingFirstName)" />
-                    </kp-field>
-                    <kp-field label="Nom" for="billingLastName" [error]="err(checkoutForm.billingLastName)">
-                      <input class="kp-input" id="billingLastName" autocomplete="billing family-name" [formField]="checkoutForm.billingLastName"
-                        [attr.aria-invalid]="inv(checkoutForm.billingLastName)" [attr.aria-describedby]="desc('billingLastName', false, checkoutForm.billingLastName)" />
-                    </kp-field>
-                    <kp-field class="kp-span2" label="Adresse" for="billingStreet1" [error]="err(checkoutForm.billingStreet1)">
-                      <input class="kp-input" id="billingStreet1" autocomplete="billing address-line1" [formField]="checkoutForm.billingStreet1"
-                        [attr.aria-invalid]="inv(checkoutForm.billingStreet1)" [attr.aria-describedby]="desc('billingStreet1', false, checkoutForm.billingStreet1)" />
-                    </kp-field>
-                    <kp-field class="kp-span2" label="Complément d’adresse" for="billingStreet2" [optional]="true">
-                      <input class="kp-input" id="billingStreet2" autocomplete="billing address-line2" [formField]="checkoutForm.billingStreet2" />
-                    </kp-field>
-                    <div class="kp-form-cp kp-span2">
-                      <kp-field label="Code postal" for="billingPostcode" [error]="err(checkoutForm.billingPostcode)">
-                        <input class="kp-input" id="billingPostcode" autocomplete="billing postal-code" [formField]="checkoutForm.billingPostcode"
-                          [attr.aria-invalid]="inv(checkoutForm.billingPostcode)" [attr.aria-describedby]="desc('billingPostcode', false, checkoutForm.billingPostcode)" />
+                @if (cart.requires_shipping) {
+                  <label class="kp-check">
+                    <input class="kp-sr" type="checkbox" [attr.aria-controls]="model().billingSame ? null : 'billing'" [formField]="checkoutForm.billingSame" />
+                    <span class="kp-check__box"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></span>
+                    <span>Adresse de facturation identique</span>
+                  </label>
+                  @if (!model().billingSame) {
+                    <div id="billing" class="kp-form2 border border-border bg-surface p-4" role="group" aria-labelledby="billing-title">
+                      <p id="billing-title" class="kp-span2 kp-strong">Adresse de facturation</p>
+                      <kp-field label="Prénom" for="billingFirstName" [error]="err(checkoutForm.billingFirstName)">
+                        <input class="kp-input" id="billingFirstName" autocomplete="billing given-name" [formField]="checkoutForm.billingFirstName"
+                          [attr.aria-invalid]="inv(checkoutForm.billingFirstName)" [attr.aria-describedby]="desc('billingFirstName', false, checkoutForm.billingFirstName)" />
                       </kp-field>
-                      <kp-field label="Ville" for="billingCity" [error]="err(checkoutForm.billingCity)">
-                        <input class="kp-input" id="billingCity" autocomplete="billing address-level2" [formField]="checkoutForm.billingCity"
-                          [attr.aria-invalid]="inv(checkoutForm.billingCity)" [attr.aria-describedby]="desc('billingCity', false, checkoutForm.billingCity)" />
+                      <kp-field label="Nom" for="billingLastName" [error]="err(checkoutForm.billingLastName)">
+                        <input class="kp-input" id="billingLastName" autocomplete="billing family-name" [formField]="checkoutForm.billingLastName"
+                          [attr.aria-invalid]="inv(checkoutForm.billingLastName)" [attr.aria-describedby]="desc('billingLastName', false, checkoutForm.billingLastName)" />
                       </kp-field>
+                      <kp-field class="kp-span2" label="Adresse" for="billingStreet1" [error]="err(checkoutForm.billingStreet1)">
+                        <input class="kp-input" id="billingStreet1" autocomplete="billing address-line1" [formField]="checkoutForm.billingStreet1"
+                          [attr.aria-invalid]="inv(checkoutForm.billingStreet1)" [attr.aria-describedby]="desc('billingStreet1', false, checkoutForm.billingStreet1)" />
+                      </kp-field>
+                      <kp-field class="kp-span2" label="Complément d’adresse" for="billingStreet2" [optional]="true">
+                        <input class="kp-input" id="billingStreet2" autocomplete="billing address-line2" [formField]="checkoutForm.billingStreet2" />
+                      </kp-field>
+                      <div class="kp-form-cp kp-span2">
+                        <kp-field label="Code postal" for="billingPostcode" [error]="err(checkoutForm.billingPostcode)">
+                          <input class="kp-input" id="billingPostcode" autocomplete="billing postal-code" [formField]="checkoutForm.billingPostcode"
+                            [attr.aria-invalid]="inv(checkoutForm.billingPostcode)" [attr.aria-describedby]="desc('billingPostcode', false, checkoutForm.billingPostcode)" />
+                        </kp-field>
+                        <kp-field label="Ville" for="billingCity" [error]="err(checkoutForm.billingCity)">
+                          <input class="kp-input" id="billingCity" autocomplete="billing address-level2" [formField]="checkoutForm.billingCity"
+                            [attr.aria-invalid]="inv(checkoutForm.billingCity)" [attr.aria-describedby]="desc('billingCity', false, checkoutForm.billingCity)" />
+                        </kp-field>
+                      </div>
+                      <div class="kp-field kp-span2">
+                        <span class="kp-label" id="billing-country-label">Pays</span>
+                        <mat-form-field appearance="outline" subscriptSizing="dynamic" class="kp-mat-field">
+                          <mat-select id="billingCountry" aria-labelledby="billing-country-label" panelWidth="auto" [formField]="checkoutForm.billingCountryCode">
+                            @for (country of countries(); track country.code) {
+                              <mat-option [value]="country.code">{{ country.name_fr }}</mat-option>
+                            }
+                          </mat-select>
+                        </mat-form-field>
+                      </div>
                     </div>
-                    <div class="kp-field kp-span2">
-                      <span class="kp-label" id="billing-country-label">Pays</span>
-                      <mat-form-field appearance="outline" subscriptSizing="dynamic" class="kp-mat-field">
-                        <mat-select id="billingCountry" aria-labelledby="billing-country-label" panelWidth="auto" [formField]="checkoutForm.billingCountryCode">
-                          @for (country of countries(); track country.code) {
-                            <mat-option [value]="country.code">{{ country.name_fr }}</mat-option>
-                          }
-                        </mat-select>
-                      </mat-form-field>
-                    </div>
-                  </div>
+                  }
                 }
 
                 <label class="kp-check">
@@ -391,7 +407,19 @@ function addressLine(
                 <h2 id="recap-c" class="kp-h4">Récapitulatif</h2>
                 <ul class="kp-stack kp-sm gap-2">
                   @for (item of cart.items; track item.id) {
-                    <li class="kp-sum kp-sm"><span>{{ item.product_name }} × {{ item.qty }}</span><span>{{ item.row_total_incl_tax_display }}</span></li>
+                    <li class="kp-sum kp-sm">
+                      <span>
+                        {{ item.parent_name || item.product_name }} × {{ item.qty }}
+                        @if ((item.selected_options?.length ?? 0) > 0) {
+                          <span class="block kp-xs kp-muted" data-testid="checkout-line-options">
+                            @for (opt of item.selected_options; track opt.attribute_code; let last = $last) {
+                              {{ opt.attribute_label }} : {{ opt.option_label }}@if (!last) { · }
+                            }
+                          </span>
+                        }
+                      </span>
+                      <span>{{ item.row_total_incl_tax_display }}</span>
+                    </li>
                   }
                 </ul>
                 <hr class="kp-hair" />
@@ -403,6 +431,10 @@ function addressLine(
                     } @else {
                       <span>Livraison</span><span class="kp-muted">À choisir</span>
                     }
+                  </div>
+                } @else {
+                  <div class="kp-sum" data-testid="summary-shipping">
+                    <span>Livraison</span><span class="kp-muted">Sans livraison (article immatériel)</span>
                   </div>
                 }
                 <hr class="kp-rule" />
@@ -967,19 +999,20 @@ export class CheckoutPageComponent implements OnInit {
       country_code: v.countryCode.trim().toUpperCase(),
       phone: v.phone.trim() || undefined,
     };
-    const billing = v.billingSame
-      ? address
-      : {
-          first_name: v.billingFirstName.trim(),
-          last_name: v.billingLastName.trim(),
-          company: company || undefined,
-          street_line1: v.billingStreet1.trim(),
-          street_line2: v.billingStreet2.trim() || undefined,
-          city: v.billingCity.trim(),
-          postcode: v.billingPostcode.trim(),
-          country_code: v.billingCountryCode.trim().toUpperCase(),
-          phone: v.phone.trim() || undefined,
-        };
+    const billing =
+      !cart.requires_shipping || v.billingSame
+        ? address
+        : {
+            first_name: v.billingFirstName.trim(),
+            last_name: v.billingLastName.trim(),
+            company: company || undefined,
+            street_line1: v.billingStreet1.trim(),
+            street_line2: v.billingStreet2.trim() || undefined,
+            city: v.billingCity.trim(),
+            postcode: v.billingPostcode.trim(),
+            country_code: v.billingCountryCode.trim().toUpperCase(),
+            phone: v.phone.trim() || undefined,
+          };
     const line = (a: typeof address) =>
       addressLine(
         `${a.first_name} ${a.last_name}`,
@@ -1014,8 +1047,8 @@ export class CheckoutPageComponent implements OnInit {
           paymentTitle: method ? this.paymentLabel(method.code, method.title) : null,
           customerFirstName: address.first_name,
           customerEmail: v.email.trim(),
-          shippingAddressLine: line(address),
-          billingAddressLine: v.billingSame ? null : line(billing),
+          shippingAddressLine: cart.requires_shipping ? line(address) : '',
+          billingAddressLine: cart.requires_shipping ? (v.billingSame ? null : line(billing)) : line(address),
           companyName: company || null,
           shippingLabel: this.selectedRate()?.method_title ?? null,
         },

@@ -41,7 +41,15 @@ export interface OrderSnapshot {
   customerEmail: string;
   shippingAddressLine: string;
   companyName: string | null;
-  lines: { name: string; qty: number; totalDisplay: string; withdrawalExcluded: boolean }[];
+  requiresShipping?: boolean;
+  lines: {
+    name: string;
+    selectedOptionsLabel?: string | null;
+    qty: number;
+    totalDisplay: string;
+    withdrawalExcluded: boolean;
+    requiresShipping?: boolean;
+  }[];
   shippingLabel: string | null;
   shippingDisplay: string | null;
   grandTotalDisplay: string;
@@ -387,14 +395,24 @@ export class CartStateService {
       companyName: context.companyName,
       paymentTitle: context.paymentTitle ?? null,
       billingAddressLine: context.billingAddressLine ?? null,
+      requiresShipping: cart?.requires_shipping ?? true,
       lines: (cart?.items ?? [])
         .filter((item) => item.is_available)
-        .map((item) => ({
-          name: item.product_name,
-          qty: parseQty(item.qty),
-          totalDisplay: item.row_total_incl_tax_display,
-          withdrawalExcluded: item.is_withdrawal_excluded,
-        })),
+        .map((item) => {
+          const opts = item.selected_options ?? [];
+          const selectedOptionsLabel =
+            opts.length > 0
+              ? opts.map((o) => `${o.attribute_label} : ${o.option_label}`).join(' · ')
+              : null;
+          return {
+            name: item.parent_name || item.product_name,
+            selectedOptionsLabel,
+            qty: parseQty(item.qty),
+            totalDisplay: item.row_total_incl_tax_display,
+            withdrawalExcluded: item.is_withdrawal_excluded,
+            requiresShipping: item.requires_shipping,
+          };
+        }),
       shippingLabel: cart?.shipping_method_code ? context.shippingLabel : null,
       shippingDisplay: cart?.shipping_method_code ? cart.shipping_incl_tax_display : null,
       taxDisplay: cart && !cart.is_vat_exempt ? cart.tax_amount_display : null,

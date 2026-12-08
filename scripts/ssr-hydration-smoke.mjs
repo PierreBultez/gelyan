@@ -30,6 +30,7 @@ if (!existsSync(SSR_ENTRY)) {
 }
 
 const DEMO_SLUG = 'hoodie-essentiel-kopang-noir';
+const DEMO_CFG_SLUG = 'hoodie-essentiel-kopang';
 
 const BOOTSTRAP_PAYLOAD = {
   store_id: '0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8b01',
@@ -111,6 +112,87 @@ const RESOLVE_PAYLOAD = {
         ],
       },
     ],
+  },
+};
+
+const CONFIGURABLE_RESOLVE_PAYLOAD = {
+  kind: 'product',
+  http_status: 200,
+  canonical_path: DEMO_CFG_SLUG,
+  product: {
+    id: '0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8b88',
+    sku: 'KPG-HOODIE-CFG',
+    product_type: 'configurable',
+    name: 'Hoodie Essentiel Kopang',
+    slug: DEMO_CFG_SLUG,
+    path: DEMO_CFG_SLUG,
+    breadcrumbs: [],
+    short_description: 'Hoodie configurable en coton biologique.',
+    description: 'Molleton 420 g/m².',
+    price: { amount: '69.90', currency: 'EUR' },
+    price_display: '69,90\u202F€',
+    tax_included: true,
+    tax_rate_percent: '20.00',
+    in_stock: true,
+    manage_stock: false,
+    allow_backorder: false,
+    is_withdrawal_excluded: false,
+    media: [],
+    configurable: {
+      has_price_range: true,
+      axes: [
+        {
+          attribute_id: '0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8c10',
+          code: 'color',
+          label: 'Couleur',
+          display_mode: 'visual_swatch',
+          update_preview_image: true,
+          use_product_image_for_swatch: true,
+          options: [
+            {
+              code: 'noir',
+              label: 'Noir profond',
+              has_in_stock_variant: true,
+              visual: { kind: 'color', hex: '#171717' },
+            },
+          ],
+        },
+        {
+          attribute_id: '0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8c11',
+          code: 'size',
+          label: 'Taille',
+          display_mode: 'text_swatch',
+          update_preview_image: false,
+          use_product_image_for_swatch: false,
+          options: [
+            {
+              code: 'm',
+              label: 'M',
+              has_in_stock_variant: true,
+              visual: { kind: 'text', text: 'M' },
+            },
+          ],
+        },
+      ],
+      variants: [
+        {
+          id: '0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8c20',
+          sku: 'KPG-HOODIE-CFG-NOIR-M',
+          product_type: 'simple',
+          option_values: { color: 'noir', size: 'm' },
+          price: { amount: '69.90', currency: 'EUR' },
+          price_display: '69,90\u202F€',
+          tax_included: true,
+          tax_rate_percent: '20.00',
+          in_stock: true,
+          manage_stock: true,
+          allow_backorder: false,
+          is_withdrawal_excluded: false,
+          media: [],
+          tier_prices: [],
+        },
+      ],
+    },
   },
 };
 
@@ -240,6 +322,14 @@ const apiServer = createServer((req, res) => {
           redirect_to: 'vetements/chaussures',
         }),
       );
+      return;
+    }
+    if (requestedPath === DEMO_CFG_SLUG) {
+      res.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'public, max-age=60',
+      });
+      res.end(JSON.stringify(CONFIGURABLE_RESOLVE_PAYLOAD));
       return;
     }
     res.writeHead(200, {
@@ -574,6 +664,45 @@ try {
     )}`,
   );
   console.log('✓ axe-core WCAG 2.1 AA audit passed with 0 violations on hydrated SSR storefront');
+
+  // 6. Configurable product deep-link SSR hydration: zero duplicate /resolve or /bootstrap,
+  //    parent canonical without query params, and ProductGroup JSON-LD.
+  resolveCalls = 0;
+  bootstrapCalls = 0;
+  const cfgPage = browser.newPage();
+  const cfgClientRequests = [];
+  const cfgOrigFetch = cfgPage.mainFrame.window.fetch.bind(cfgPage.mainFrame.window);
+  cfgPage.mainFrame.window.fetch = (input, init) => {
+    const reqUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    cfgClientRequests.push(reqUrl);
+    return cfgOrigFetch(input, init);
+  };
+  await cfgPage.goto(`${publicSsrOrigin}/p/${DEMO_CFG_SLUG}?color=noir&size=m`);
+  await cfgPage.waitUntilComplete();
+  await new Promise((r) => setTimeout(r, 400));
+
+  const cfgText = cfgPage.mainFrame.document.body?.textContent ?? '';
+  assert.ok(cfgText.includes('KPG-HOODIE-CFG-NOIR-M'), 'Deep-linked configurable SSR page must pre-select Noir / M');
+  const cfgCanonical = cfgPage.mainFrame.document.head
+    ?.querySelector('link[rel="canonical"]')
+    ?.getAttribute('href');
+  assert.ok(
+    cfgCanonical && cfgCanonical.endsWith(`/p/${DEMO_CFG_SLUG}`),
+    `Configurable canonical must omit query params, got: ${cfgCanonical}`,
+  );
+  const cfgLd = JSON.parse(cfgPage.mainFrame.document.getElementById('ld-product')?.textContent ?? '{}');
+  assert.equal(cfgLd['@type'], 'ProductGroup', 'Configurable product must emit ProductGroup JSON-LD');
+  assert.equal(
+    cfgClientRequests.filter((u) => u.includes('/api/store/v1/resolve')).length,
+    0,
+    'Expected ZERO client /resolve calls on configurable deep-link hydration',
+  );
+  assert.equal(
+    cfgClientRequests.filter((u) => u.includes('/api/store/v1/bootstrap')).length,
+    0,
+    'Expected ZERO client /bootstrap calls on configurable deep-link hydration',
+  );
+  console.log('✓ Configurable deep-link SSR hydration passed (0 duplicate calls, parent canonical, ProductGroup JSON-LD)');
 
   await browser.close();
   console.log('✓ Client hydration completed with ZERO duplicate /resolve and /bootstrap network calls');

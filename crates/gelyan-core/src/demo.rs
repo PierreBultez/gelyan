@@ -1,11 +1,18 @@
+use std::io::Cursor;
+
+use gelyan_ext::MediaStorage;
 use gelyan_types::GelyanError;
+use image::{ImageFormat, Rgb, RgbImage};
 use rust_decimal::Decimal;
 use serde::Serialize;
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::attributes::upload_attribute_option_swatch_image;
+use crate::media::upload_product_media;
 use crate::seed::{SeedSummary, seed_baseline};
+use crate::variants::compute_variant_combination_key;
 
 /// Canonical demo product SKU seeded in Sprint 1 (preserved for vertical-slice compatibility).
 pub const DEMO_PRODUCT_SKU: &str = "KPG-HOODIE-001";
@@ -25,7 +32,15 @@ pub const DEMO_LOOKBOOK_SLUG: &str = "lookbook-printemps-ete-edition-imprimee";
 pub const DEMO_SOAP_SKU: &str = "KPG-CARE-004";
 pub const DEMO_SOAP_SLUG: &str = "lessive-delicate-bio-500ml";
 
-/// Report returned by `gelyan-cli demo install` (Sprint 3 enriched catalog fixture).
+/// Sprint P1.1 demo configurable parent SKU (Color × Size, OOS variant, Omnibus promo, distinct prices).
+pub const DEMO_CONFIGURABLE_SKU: &str = "KPG-HOODIE-CFG";
+pub const DEMO_CONFIGURABLE_SLUG: &str = "hoodie-essentiel-kopang";
+
+/// Sprint P1.1 demo virtual product SKU (no shipping required, billing-only VAT destination).
+pub const DEMO_VIRTUAL_SKU: &str = "KPG-WORKSHOP-005";
+pub const DEMO_VIRTUAL_SLUG: &str = "atelier-entretien-laine-cuir";
+
+/// Report returned by `gelyan-cli demo install` (P1.1 enriched catalog fixture).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DemoInstallReport {
     pub baseline: SeedSummary,
@@ -36,6 +51,7 @@ pub struct DemoInstallReport {
     pub attributes_created: usize,
     pub categories_created: usize,
     pub products_created: usize,
+    pub variants_created: usize,
 }
 
 /// Strictly refuses any database that already contains catalog, customer, cart, or order records.
@@ -71,15 +87,19 @@ pub async fn ensure_database_empty_for_demo(pool: &PgPool) -> Result<(), GelyanE
     Ok(())
 }
 
-/// Install the Kopang demo store (Gelyan reference storefront) baseline + Sprint 3 enriched catalog fixture:
-/// - Typed attributes (`composition`, `color` with swatches, `season`, translatable `care_instructions`)
-///   linked to the `default` attribute set;
-/// - Hierarchical `ltree` categories (`vetements`, `vetements/hauts-hoodies`, `vetements/chaussures`,
-///   `editions-livres`, `entretien`) with canonical `route_aliases`;
-/// - Multi-rate products (20% standard VAT & 5.5% reduced VAT), > 30-day pricing history,
-///   active promotions for direct Omnibus verification, unit pricing (`€/l`, `€/pièce`), GPSR metadata,
-///   and an Art. L221-28 withdrawal-excluded product.
+/// Install the Kopang demo store (Gelyan reference storefront) baseline + P1.1 enriched catalog fixture
+/// without writing media blobs (for SQL-only tests).
 pub async fn install_demo_data(pool: &PgPool) -> Result<DemoInstallReport, GelyanError> {
+    install_demo_data_with_media(pool, None).await
+}
+
+/// Install the Kopang demo store baseline + P1.1 enriched catalog fixture, optionally encoding and
+/// storing procedural swatch texture & variant product images into `media_storage`.
+#[allow(clippy::too_many_lines)]
+pub async fn install_demo_data_with_media(
+    pool: &PgPool,
+    media_storage: Option<&dyn MediaStorage>,
+) -> Result<DemoInstallReport, GelyanError> {
     ensure_database_empty_for_demo(pool).await?;
     let baseline = seed_baseline(pool).await?;
 
@@ -122,13 +142,20 @@ pub async fn install_demo_data(pool: &PgPool) -> Result<DemoInstallReport, Gelya
         r#"
         INSERT INTO attribute_definitions (
             code, label_i18n, data_type, is_translatable,
-            is_filterable, is_searchable, is_variant_axis, is_required, sort_order
+            is_filterable, is_searchable, is_variant_axis, is_required, sort_order,
+            display_mode, update_preview_image, use_product_image_for_swatch, show_in_product_list
         )
         VALUES (
             'color', '{"fr": "Couleur", "en": "Color"}'::jsonb, 'select', FALSE,
-            TRUE, TRUE, TRUE, FALSE, 20
+            TRUE, TRUE, TRUE, FALSE, 20,
+            'visual_swatch', TRUE, TRUE, TRUE
         )
-        ON CONFLICT (code) DO UPDATE SET label_i18n = EXCLUDED.label_i18n
+        ON CONFLICT (code) DO UPDATE SET
+            label_i18n = EXCLUDED.label_i18n,
+            display_mode = EXCLUDED.display_mode,
+            update_preview_image = EXCLUDED.update_preview_image,
+            use_product_image_for_swatch = EXCLUDED.use_product_image_for_swatch,
+            show_in_product_list = EXCLUDED.show_in_product_list
         RETURNING id
         "#
     )
@@ -138,22 +165,82 @@ pub async fn install_demo_data(pool: &PgPool) -> Result<DemoInstallReport, Gelya
 
     let color_options = [
         ("noir", "Noir profond", "Deep Black", "#171717", 10),
-        ("ecru", "Écru naturel", "Natural Ecru", "#F3ECE1", 20),
-        ("bleu-nuit", "Bleu nuit", "Midnight Blue", "#1E3A5F", 30),
-        ("vert-foret", "Vert forêt", "Forest Green", "#1F4D3A", 40),
+        ("vert-foret", "Vert forêt", "Forest Green", "#1f4d3a", 20),
+        (
+            "laine-granit",
+            "Laine granit",
+            "Granite Wool",
+            "#7c7c78",
+            30,
+        ),
+        ("sable", "Sable", "Sand", "#c8b48a", 40),
+        ("ecru", "Écru naturel", "Natural Ecru", "#f3ece1", 50),
+        ("bleu-nuit", "Bleu nuit", "Midnight Blue", "#1e3a5f", 60),
     ];
+    let mut granite_option_id: Option<Uuid> = None;
     for (code, fr, en, hex, order) in color_options {
         let label = json!({ "fr": fr, "en": en });
-        sqlx::query!(
+        let opt_id: Uuid = sqlx::query_scalar!(
             r#"
             INSERT INTO attribute_options (attribute_id, code, label_i18n, swatch_type, swatch_value, sort_order)
             VALUES ($1, $2, $3, 'color', $4, $5)
-            ON CONFLICT (attribute_id, code) DO NOTHING
+            ON CONFLICT (attribute_id, code) DO UPDATE SET sort_order = EXCLUDED.sort_order
+            RETURNING id
             "#,
             attr_color_id,
             code,
             label,
             hex,
+            order,
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if code == "laine-granit" {
+            granite_option_id = Some(opt_id);
+        }
+    }
+
+    let attr_size_id: Uuid = sqlx::query_scalar!(
+        r#"
+        INSERT INTO attribute_definitions (
+            code, label_i18n, data_type, is_translatable,
+            is_filterable, is_searchable, is_variant_axis, is_required, sort_order,
+            display_mode, update_preview_image, use_product_image_for_swatch, show_in_product_list
+        )
+        VALUES (
+            'size', '{"fr": "Taille", "en": "Size"}'::jsonb, 'select', FALSE,
+            TRUE, TRUE, TRUE, FALSE, 25,
+            'text_swatch', FALSE, FALSE, FALSE
+        )
+        ON CONFLICT (code) DO UPDATE SET
+            label_i18n = EXCLUDED.label_i18n,
+            display_mode = EXCLUDED.display_mode
+        RETURNING id
+        "#
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    let size_options = [
+        ("s", "S", 10),
+        ("m", "M", 20),
+        ("l", "L", 30),
+        ("xl", "XL", 40),
+    ];
+    for (code, text, order) in size_options {
+        let label = json!({ "fr": text, "en": text });
+        sqlx::query!(
+            r#"
+            INSERT INTO attribute_options (attribute_id, code, label_i18n, swatch_type, swatch_value, sort_order)
+            VALUES ($1, $2, $3, 'text', $4, $5)
+            ON CONFLICT (attribute_id, code) DO NOTHING
+            "#,
+            attr_size_id,
+            code,
+            label,
+            text,
             order,
         )
         .execute(&mut *tx)
@@ -223,6 +310,7 @@ pub async fn install_demo_data(pool: &PgPool) -> Result<DemoInstallReport, Gelya
     let set_links = [
         (attr_composition_id, "general", 10),
         (attr_color_id, "general", 20),
+        (attr_size_id, "general", 25),
         (attr_season_id, "general", 30),
         (attr_care_id, "details", 40),
     ];
@@ -945,18 +1033,548 @@ pub async fn install_demo_data(pool: &PgPool) -> Result<DemoInstallReport, Gelya
     .await
     .map_err(db_err)?;
 
+    // ------------------------------------------------------------------------
+    // 7. Product 5 (P1.1 Configurable): Hoodie Essentiel Kopang (6 Colors × 4 Sizes)
+    //    - Noir / M: active promo 69.90 € vs 79.90 € (> 30d history -> Omnibus -12%)
+    //    - Noir / XL: out of stock (qty 0) -> tests cross-filtering & OOS alternative alert
+    //    - Sable / *: all sizes out of stock -> tests OOS swatch on cards & PDP
+    //    - Laine granit / *: 84.90 € (distinct price tier + texture image swatch)
+    //    - Variants inherit GPSR from parent (NULL on child rows)
+    // ------------------------------------------------------------------------
+    let configurable_id: Uuid = sqlx::query_scalar!(
+        r#"
+        INSERT INTO products (
+            sku, product_type, attribute_set_id, tax_class_id,
+            status, visibility, weight_grams,
+            unit_measure, unit_quantity,
+            is_withdrawal_excluded,
+            gpsr_manufacturer, gpsr_eu_responsible, gpsr_safety_warnings_i18n,
+            attributes
+        )
+        VALUES (
+            $1, 'configurable', $2, $3,
+            'active', 'catalog_search', NULL,
+            'piece', $4,
+            FALSE,
+            $5, $6, $7,
+            '{"composition": "100% coton biologique 420 g/m²", "season": "toute-saison"}'::jsonb
+        )
+        RETURNING id
+        "#,
+        DEMO_CONFIGURABLE_SKU,
+        baseline.default_attribute_set_id,
+        std_tax_class_id,
+        Decimal::ONE,
+        gpsr_manufacturer,
+        gpsr_eu_responsible,
+        gpsr_warnings_textile,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    sqlx::query!(
+        "INSERT INTO product_channels (product_id, channel_id, is_enabled) VALUES ($1, $2, TRUE)",
+        configurable_id,
+        baseline.channel_id,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    sqlx::query!(
+        r#"
+        INSERT INTO product_translations (
+            product_id, store_id, name, slug,
+            short_description, description, meta_title, meta_description, attributes_i18n
+        )
+        VALUES (
+            $1, $2,
+            'Hoodie Essentiel Kopang',
+            $3,
+            'Molleton épais 420 g/m² décliné en 6 coloris et 4 tailles.',
+            'Pièce maîtresse de la collection Kopang, tricotée en coton biologique 420 g/m². Disponible en plusieurs coloris (dont Laine granit texturée) et tailles S à XL.',
+            'Hoodie Essentiel Kopang | Boutique Démo Kopang',
+            'Hoodie configurable en coton biologique 420 g/m², 6 coloris et 4 tailles.',
+            '{"care_instructions": "Lavage à 30 °C sur l''envers, séchage à plat"}'::jsonb
+        )
+        "#,
+        configurable_id,
+        baseline.store_id,
+        DEMO_CONFIGURABLE_SLUG,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    sqlx::query!(
+        "INSERT INTO product_categories (product_id, category_id, position) VALUES ($1, $2, 1)",
+        configurable_id,
+        cat_hoodies_id,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    sqlx::query!(
+        "INSERT INTO route_aliases (store_id, path, target_type, target_id, http_status, is_system_managed) VALUES ($1, $2, 'product', $3, 200, TRUE)",
+        baseline.store_id,
+        DEMO_CONFIGURABLE_SLUG,
+        configurable_id,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    for (axis_attr_id, pos) in [(attr_color_id, 0_i32), (attr_size_id, 1_i32)] {
+        sqlx::query!(
+            r#"
+            INSERT INTO product_variant_axes (product_id, attribute_id, position, attribute_set_id)
+            VALUES ($1, $2, $3, $4)
+            "#,
+            configurable_id,
+            axis_attr_id,
+            pos,
+            baseline.default_attribute_set_id,
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    }
+
+    let mut variants_created: usize = 0;
+    let mut noir_variant_ids: Vec<(String, Uuid)> = Vec::new();
+    let mut vert_variant_ids: Vec<(String, Uuid)> = Vec::new();
+
+    for (color_code, color_fr, _en, _hex, _order) in color_options {
+        for (size_code, size_label, _s_order) in size_options {
+            let combination_key = compute_variant_combination_key(&[
+                (attr_color_id, color_code),
+                (attr_size_id, size_code),
+            ]);
+            let color_sku_part = color_code.to_ascii_uppercase().replace('-', "");
+            let size_sku_part = size_code.to_ascii_uppercase();
+            let variant_sku = format!("{DEMO_CONFIGURABLE_SKU}-{color_sku_part}-{size_sku_part}");
+            let variant_slug = format!("{DEMO_CONFIGURABLE_SLUG}-{color_code}-{size_code}");
+            let variant_name = format!("Hoodie Essentiel Kopang — {color_fr} / {size_label}");
+            let attrs_json = json!({
+                "composition": "100% coton biologique 420 g/m²",
+                "color": color_code,
+                "size": size_code,
+                "season": "toute-saison"
+            });
+
+            let variant_id: Uuid = sqlx::query_scalar!(
+                r#"
+                INSERT INTO products (
+                    sku, product_type, parent_id, variant_combination_key,
+                    attribute_set_id, tax_class_id,
+                    status, visibility, weight_grams,
+                    unit_measure, unit_quantity,
+                    is_withdrawal_excluded,
+                    attributes
+                )
+                VALUES (
+                    $1, 'simple', $2, $3,
+                    $4, $5,
+                    'active', 'not_visible', 580,
+                    'piece', $6,
+                    FALSE,
+                    $7
+                )
+                RETURNING id
+                "#,
+                variant_sku,
+                configurable_id,
+                combination_key,
+                baseline.default_attribute_set_id,
+                std_tax_class_id,
+                Decimal::ONE,
+                attrs_json,
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+
+            sqlx::query!(
+                "INSERT INTO product_channels (product_id, channel_id, is_enabled) VALUES ($1, $2, TRUE)",
+                variant_id,
+                baseline.channel_id,
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+
+            sqlx::query!(
+                r#"
+                INSERT INTO product_translations (
+                    product_id, store_id, name, slug,
+                    short_description, description, attributes_i18n
+                )
+                VALUES (
+                    $1, $2, $3, $4,
+                    'Molleton épais 420 g/m² en coton biologique.',
+                    'Variante du Hoodie Essentiel Kopang.',
+                    '{"care_instructions": "Lavage à 30 °C sur l''envers"}'::jsonb
+                )
+                "#,
+                variant_id,
+                baseline.store_id,
+                variant_name,
+                variant_slug,
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+
+            let base_price = if color_code == "laine-granit" {
+                Decimal::new(8490, 2) // 84.90 EUR
+            } else {
+                Decimal::new(7990, 2) // 79.90 EUR
+            };
+
+            sqlx::query!(
+                r#"
+                INSERT INTO product_prices (
+                    product_id, channel_id, customer_group_id, min_qty,
+                    currency_code, tax_included, price, valid_period
+                )
+                VALUES ($1, $2, NULL, 1, 'EUR', TRUE, $3, tstzrange(now() - interval '45 days', NULL, '[)'))
+                "#,
+                variant_id,
+                baseline.channel_id,
+                base_price,
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+
+            sqlx::query!(
+                r#"
+                INSERT INTO price_history (product_id, channel_id, currency_code, tax_included, effective_price, recorded_at)
+                VALUES ($1, $2, 'EUR', TRUE, $3, now() - interval '45 days')
+                "#,
+                variant_id,
+                baseline.channel_id,
+                base_price,
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+
+            // Noir / M has a valid Omnibus 30-day promo (69.90 € vs 79.90 € = -12%).
+            if color_code == "noir" && size_code == "m" {
+                let promo_price = Decimal::new(6990, 2);
+                sqlx::query!(
+                    r#"
+                    INSERT INTO product_promotions (
+                        product_id, channel_id, customer_group_id,
+                        currency_code, tax_included, promotional_price, valid_period
+                    )
+                    VALUES ($1, $2, NULL, 'EUR', TRUE, $3, tstzrange(now() - interval '2 days', now() + interval '14 days', '[)'))
+                    "#,
+                    variant_id,
+                    baseline.channel_id,
+                    promo_price,
+                )
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+
+                sqlx::query!(
+                    r#"
+                    INSERT INTO price_history (product_id, channel_id, currency_code, tax_included, effective_price, recorded_at)
+                    VALUES ($1, $2, 'EUR', TRUE, $3, now() - interval '2 days')
+                    "#,
+                    variant_id,
+                    baseline.channel_id,
+                    promo_price,
+                )
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            }
+
+            let qty = if color_code == "sable" || (color_code == "noir" && size_code == "xl") {
+                Decimal::ZERO
+            } else if color_code == "laine-granit" {
+                Decimal::from(8)
+            } else {
+                Decimal::from(10)
+            };
+
+            sqlx::query!(
+                "INSERT INTO inventory_items (product_id, source_code, quantity, reserved_qty, manage_stock, allow_backorder) VALUES ($1, 'default', $2, 0, TRUE, FALSE)",
+                variant_id,
+                qty,
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+
+            if color_code == "noir" {
+                noir_variant_ids.push((size_code.to_owned(), variant_id));
+            } else if color_code == "vert-foret" {
+                vert_variant_ids.push((size_code.to_owned(), variant_id));
+            }
+            variants_created += 1;
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // 8. Product 6 (P1.1 Virtual): Atelier entretien laine & cuir Kopang (35.00 €)
+    // ------------------------------------------------------------------------
+    let virtual_id: Uuid = sqlx::query_scalar!(
+        r#"
+        INSERT INTO products (
+            sku, product_type, attribute_set_id, tax_class_id,
+            status, visibility, weight_grams,
+            unit_measure, unit_quantity,
+            is_withdrawal_excluded,
+            gpsr_manufacturer, gpsr_eu_responsible,
+            attributes
+        )
+        VALUES (
+            $1, 'virtual', $2, $3,
+            'active', 'catalog_search', NULL,
+            'piece', $4,
+            FALSE,
+            $5, $6,
+            '{"composition": "Session atelier de 2 heures en visioconférence + guide PDF", "season": "toute-saison"}'::jsonb
+        )
+        RETURNING id
+        "#,
+        DEMO_VIRTUAL_SKU,
+        baseline.default_attribute_set_id,
+        std_tax_class_id,
+        Decimal::ONE,
+        gpsr_manufacturer,
+        gpsr_eu_responsible,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    sqlx::query!(
+        "INSERT INTO product_channels (product_id, channel_id, is_enabled) VALUES ($1, $2, TRUE)",
+        virtual_id,
+        baseline.channel_id,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    sqlx::query!(
+        r#"
+        INSERT INTO product_translations (
+            product_id, store_id, name, slug,
+            short_description, description, meta_title, meta_description, attributes_i18n
+        )
+        VALUES (
+            $1, $2,
+            'Atelier entretien laine & cuir Kopang',
+            $3,
+            'Accès numérique à notre atelier d''entretien textile (aucune livraison requise).',
+            'Session pratique de 2 heures animée par nos artisans pour apprendre à entretenir, réparer et imperméabiliser la laine épaisse et le cuir pleine fleur. Produit immatériel sans expédition physique.',
+            'Atelier entretien laine & cuir Kopang | Boutique Démo Kopang',
+            'Atelier numérique d''entretien laine et cuir Kopang, sans livraison physique.',
+            '{"care_instructions": "Lien de connexion envoyé par e-mail après validation"}'::jsonb
+        )
+        "#,
+        virtual_id,
+        baseline.store_id,
+        DEMO_VIRTUAL_SLUG,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    sqlx::query!(
+        "INSERT INTO product_categories (product_id, category_id, position) VALUES ($1, $2, 1)",
+        virtual_id,
+        cat_entretien_id,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    let virtual_price = Decimal::new(3500, 2); // 35.00 EUR
+    sqlx::query!(
+        r#"
+        INSERT INTO product_prices (
+            product_id, channel_id, customer_group_id, min_qty,
+            currency_code, tax_included, price, valid_period
+        )
+        VALUES ($1, $2, NULL, 1, 'EUR', TRUE, $3, tstzrange(now() - interval '40 days', NULL, '[)'))
+        "#,
+        virtual_id,
+        baseline.channel_id,
+        virtual_price,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    sqlx::query!(
+        r#"
+        INSERT INTO price_history (product_id, channel_id, currency_code, tax_included, effective_price, recorded_at)
+        VALUES ($1, $2, 'EUR', TRUE, $3, now() - interval '40 days')
+        "#,
+        virtual_id,
+        baseline.channel_id,
+        virtual_price,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    sqlx::query!(
+        "INSERT INTO inventory_items (product_id, source_code, quantity, reserved_qty, manage_stock, allow_backorder) VALUES ($1, 'default', 0, 0, FALSE, FALSE)",
+        virtual_id,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    sqlx::query!(
+        "INSERT INTO route_aliases (store_id, path, target_type, target_id, http_status, is_system_managed) VALUES ($1, $2, 'product', $3, 200, TRUE)",
+        baseline.store_id,
+        DEMO_VIRTUAL_SLUG,
+        virtual_id,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
     tx.commit().await.map_err(db_err)?;
+
+    // ------------------------------------------------------------------------
+    // 9. Optional procedural demo media (swatch texture + configurable/variant images)
+    // ------------------------------------------------------------------------
+    if let Some(storage) = media_storage {
+        if let Some(opt_id) = granite_option_id {
+            let granite_png = build_granite_texture_png(128, 128)?;
+            upload_attribute_option_swatch_image(pool, storage, attr_color_id, opt_id, granite_png)
+                .await?;
+        }
+
+        // Parent configurable image (granite neutral, also serves as fallback for Écru variants).
+        let parent_png = build_garment_card_png(400, 500, [214, 214, 208], [90, 90, 86])?;
+        upload_product_media(
+            pool,
+            storage,
+            configurable_id,
+            parent_png,
+            "main",
+            json!({ "fr": "Hoodie Essentiel Kopang — vue d'ensemble", "en": "Kopang Essential Hoodie — overview" }),
+        )
+        .await?;
+
+        // Noir variants: 2 images on M (validates gallery thumbnail switch), 1 main on S/L/XL.
+        let noir_main_png = build_garment_card_png(400, 500, [23, 23, 23], [247, 247, 245])?;
+        let noir_detail_png = build_garment_card_png(400, 500, [42, 42, 40], [210, 210, 204])?;
+        for (size_code, variant_id) in &noir_variant_ids {
+            upload_product_media(
+                pool,
+                storage,
+                *variant_id,
+                noir_main_png.clone(),
+                "main",
+                json!({ "fr": "Hoodie Essentiel Kopang — Noir profond, vue face", "en": "Kopang Essential Hoodie — Deep Black, front view" }),
+            )
+            .await?;
+            if size_code == "m" {
+                upload_product_media(
+                    pool,
+                    storage,
+                    *variant_id,
+                    noir_detail_png.clone(),
+                    "gallery",
+                    json!({ "fr": "Hoodie Essentiel Kopang — Noir profond, détail capuche", "en": "Kopang Essential Hoodie — Deep Black, hood detail" }),
+                )
+                .await?;
+            }
+        }
+
+        // Vert forêt variants: 1 distinct forest-green image (validates color switch on cards & PDP).
+        let vert_main_png = build_garment_card_png(400, 500, [31, 77, 58], [243, 236, 225])?;
+        for (_size_code, variant_id) in &vert_variant_ids {
+            upload_product_media(
+                pool,
+                storage,
+                *variant_id,
+                vert_main_png.clone(),
+                "main",
+                json!({ "fr": "Hoodie Essentiel Kopang — Vert forêt", "en": "Kopang Essential Hoodie — Forest Green" }),
+            )
+            .await?;
+        }
+    }
 
     Ok(DemoInstallReport {
         baseline,
-        demo_stage: "sprint3_catalog_omnibus_search",
+        demo_stage: "p1_1_configurables_virtual",
         demo_product_id,
         demo_product_sku: DEMO_PRODUCT_SKU,
         demo_product_path: DEMO_PRODUCT_SLUG,
-        attributes_created: 4,
+        attributes_created: 5,
         categories_created: 5,
-        products_created: 4,
+        products_created: 6,
+        variants_created,
     })
+}
+
+/// Procedural 1:1 granite-speckled wool texture PNG (original code-generated asset, zero third-party file).
+fn build_granite_texture_png(width: u32, height: u32) -> Result<Vec<u8>, GelyanError> {
+    let mut img = RgbImage::new(width, height);
+    for (x, y, pixel) in img.enumerate_pixels_mut() {
+        let hash = x
+            .wrapping_mul(374_761_393)
+            .wrapping_add(y.wrapping_mul(668_265_263))
+            ^ (x.wrapping_add(y)).wrapping_mul(144_269_504);
+        let tone = match hash % 11 {
+            0 | 1 => Rgb([201, 201, 195]), // light granite fleck
+            2 | 3 => Rgb([58, 58, 55]),    // dark granite fleck
+            4 => Rgb([226, 226, 220]),     // bright speckle
+            _ => Rgb([124, 124, 120]),     // base wool grey
+        };
+        *pixel = tone;
+    }
+    encode_png(&img)
+}
+
+/// Procedural 4:5 minimalist geometric garment swatch card PNG (original code-generated asset).
+fn build_garment_card_png(
+    width: u32,
+    height: u32,
+    bg: [u8; 3],
+    accent: [u8; 3],
+) -> Result<Vec<u8>, GelyanError> {
+    let mut img = RgbImage::from_pixel(width, height, Rgb(bg));
+    // Structural 2 px inner frame and horizontal rule inspired by Kopang Granite.
+    let margin = 24_u32;
+    for y in margin..height.saturating_sub(margin) {
+        for x in margin..width.saturating_sub(margin) {
+            let on_border = x < margin + 3
+                || x >= width.saturating_sub(margin + 3)
+                || y < margin + 3
+                || y >= height.saturating_sub(margin + 3);
+            let on_mid_band = y >= height / 2 - 2 && y <= height / 2 + 2;
+            if on_border || on_mid_band {
+                img.put_pixel(x, y, Rgb(accent));
+            }
+        }
+    }
+    encode_png(&img)
+}
+
+fn encode_png(img: &RgbImage) -> Result<Vec<u8>, GelyanError> {
+    let mut buf = Cursor::new(Vec::new());
+    img.write_to(&mut buf, ImageFormat::Png)
+        .map_err(|err| GelyanError::Internal {
+            message: format!("failed to encode procedural demo PNG: {err}"),
+        })?;
+    Ok(buf.into_inner())
 }
 
 fn db_err(err: sqlx::Error) -> GelyanError {

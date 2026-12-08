@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO attribute_definitions (\n            code, label_i18n, data_type, is_translatable,\n            is_filterable, is_searchable, is_variant_axis, is_required, sort_order,\n            display_mode, update_preview_image, use_product_image_for_swatch, show_in_product_list\n        )\n        VALUES (\n            'size', '{\"fr\": \"Taille\", \"en\": \"Size\"}'::jsonb, 'select', FALSE,\n            TRUE, TRUE, TRUE, FALSE, 25,\n            'text_swatch', FALSE, FALSE, FALSE\n        )\n        ON CONFLICT (code) DO UPDATE SET\n            label_i18n = EXCLUDED.label_i18n,\n            display_mode = EXCLUDED.display_mode\n        RETURNING id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "b41ff8a4f4c62eff2744938dd4d8d640548441f89ee7faad0cebe6c1ac9f4a2f"
+}

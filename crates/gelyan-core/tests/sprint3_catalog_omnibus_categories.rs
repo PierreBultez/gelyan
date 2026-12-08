@@ -972,9 +972,10 @@ async fn media_lossy_webp_reorder_and_async_search_worker_and_demo(migrator_pool
     let pool = connect_as_gelyan_app(&migrator_pool).await;
     // 1. Demo install enriched fixtures
     let report = install_demo_data(&pool).await.expect("demo install");
-    assert_eq!(report.products_created, 4);
+    assert_eq!(report.products_created, 6);
+    assert_eq!(report.variants_created, 24);
     assert_eq!(report.categories_created, 5);
-    assert_eq!(report.attributes_created, 4);
+    assert_eq!(report.attributes_created, 5);
 
     // Verify all 4 demo products resolve cleanly via cookieless /resolve
     for slug in [
@@ -1071,12 +1072,13 @@ async fn media_lossy_webp_reorder_and_async_search_worker_and_demo(migrator_pool
         "SpySearchEngine must have received upsert_documents"
     );
 
-    // 4. Full reindex via NoopSearchEngine succeeds cleanly with 4 demo products.
+    // 4. Full reindex via NoopSearchEngine succeeds cleanly with 6 demo products
+    //    (4 P0 + 1 P1.1 configurable parent + 1 P1.1 virtual; 24 hidden variants excluded).
     let reindex_report = reindex_search(&pool, &NoopSearchEngine, None)
         .await
         .expect("reindex");
     assert_eq!(reindex_report.stores.len(), 1);
-    assert_eq!(reindex_report.stores[0].documents_indexed, 4);
+    assert_eq!(reindex_report.stores[0].documents_indexed, 6);
 
     // Cleanup media
     delete_product_media(&pool, &storage, report.demo_product_id, m1.id)
