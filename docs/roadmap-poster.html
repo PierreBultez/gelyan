@@ -388,7 +388,12 @@
         <div>
           <div class="card-top"><span class="pill p1">P1.2</span><span class="phase-tag">Comptabilité</span></div>
           <h3>Factur-X (PDF/A-3 + XMP), Avoirs &amp; Expéditions</h3>
-          <div class="single-task"><input type="checkbox" data-id="p1-2" /><span>Factures/avoirs immuables (XID+<code>issued_at</code>, trigger différé, <code>pdf_sha256</code>), XMP + validateur CI, <code>shipments.delivered_at</code> (prolonge 10 ans).</span></div>
+          <ul class="tasks">
+            <li><input type="checkbox" data-id="p1-2-spec" checked /><span>Spec Clean Room <code>invoicing-and-credit-memos.md</code> &amp; plan P1.2a/b/c</span></li>
+            <li><input type="checkbox" data-id="p1-2a" checked /><span><strong>P1.2a</strong> : Expéditions (<code>delivered_at</code> +10 ans), factures/avoirs immuables (XID+<code>issued_at</code>, triggers différés) &amp; remboursements</span></li>
+            <li><input type="checkbox" data-id="p1-2b" /><span><strong>P1.2b</strong> : Moteur Factur-X EN 16931 (XML CII + PDF/A-3b <code>krilla</code> + XMP), <code>EInvoicingProvider</code> &amp; validateur CI</span></li>
+            <li><input type="checkbox" data-id="p1-2c" /><span><strong>P1.2c</strong> : Admin Angular v22 (expéditions, factures, avoirs, téléchargement PDF), E2E &amp; axe WCAG 2.1 AA</span></li>
+          </ul>
         </div>
       </div>
 
