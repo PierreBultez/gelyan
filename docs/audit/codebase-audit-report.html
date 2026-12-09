@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gelyan — Audit intégral de la codebase</title>
+<style>
+:root{
+  --bg:#0f1420; --bg2:#161d2e; --panel:#1b2336; --panel2:#212b42; --text:#e6ebf5; --muted:#93a0bb;
+  --accent:#5aa2ff; --accent2:#7c5cff; --good:#3ecf8e; --warn:#f5b544; --bad:#f26d6d; --crit:#e5484d;
+  --border:#2b3650; --code:#0b0f18;
+}
+html.light{
+  --bg:#f4f6fb; --bg2:#ffffff; --panel:#ffffff; --panel2:#eef1f8; --text:#1a2233; --muted:#5a6578; --accent:#2563eb; --accent2:#6d4aff; --good:#149a63; --warn:#b97d0e; --bad:#d33; --crit:#c62828;
+  --border:#d9e0ee; --code:#f0f3fa;
+}
+*{box-sizing:border-box}
+body{margin:0;font-family:'Segoe UI',system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--text);font-size:14px}
+header{position:sticky;top:0;z-index:50;display:flex;align-items:center;gap:16px;padding:10px 20px;background:var(--bg2);border-bottom:1px solid var(--border)}
+header h1{font-size:17px;margin:0;letter-spacing:.3px}
+header .sub{color:var(--muted);font-size:12px}
+#themeBtn{margin-left:auto;cursor:pointer;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:6px 12px;font-size:13px}
+nav{display:flex;gap:4px;padding:8px 20px;background:var(--bg2);border-bottom:1px solid var(--border);position:sticky;top:49px;z-index:40;flex-wrap:wrap}
+nav button{background:none;border:none;color:var(--muted);padding:8px 14px;cursor:pointer;font-size:13.5px;border-radius:8px}
+nav button.active{background:var(--panel2);color:var(--accent);font-weight:600}
+main{padding:20px;max-width:1400px;margin:0 auto}
+.view{display:none}
+.view.active{display:block}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:20px}
+.kpi{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:14px}
+.kpi .v{font-size:24px;font-weight:700;color:var(--accent)}
+.kpi .l{color:var(--muted);font-size:12px;margin-top:4px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:900px){.grid2{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:16px;margin-bottom:16px}
+.card h3{margin:0 0 12px;font-size:15px}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th,td{text-align:left;padding:7px 9px;border-bottom:1px solid var(--border);white-space:nowrap}
+th{cursor:pointer;color:var(--muted);user-select:none;position:sticky;top:0;background:var(--panel)}
+th:hover{color:var(--accent)}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+tr:hover td{background:var(--panel2)}
+.badge{display:inline-block;padding:2px 9px;border-radius:20px;font-size:11px;font-weight:600}
+.sev-Critique{background:var(--crit);color:#fff}.sev-Haute{background:var(--bad);color:#fff}
+.sev-Moyenne{background:var(--warn);color:#221}.sev-Basse{background:#4a7dff;color:#fff}.sev-Info{background:var(--muted);color:#fff}
+.p-P0{background:var(--crit);color:#fff}.p-P1{background:var(--bad);color:#fff}.p-P2{background:var(--warn);color:#221}.p-P3{background:var(--muted);color:#fff}
+.code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;background:var(--code);border:1px solid var(--border);border-radius:8px;padding:10px;overflow-x:auto;white-space:pre;color:var(--text)}
+.filters{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;align-items:center}
+.filters select,.filters input{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 10px;font-size:13px}
+.finding{border:1px solid var(--border);border-radius:10px;padding:12px;margin-bottom:10px;background:var(--panel)}
+.finding h4{margin:0 0 6px;font-size:13.5px}
+.finding .meta{color:var(--muted);font-size:11.5px;margin-bottom:6px}
+.finding p{margin:5px 0;font-size:12.5px;color:var(--text)}
+.finding b{color:var(--accent)}
+#scatter{width:100%;height:420px;background:var(--code);border-radius:10px;border:1px solid var(--border)}
+#matrix{width:100%;height:440px;background:var(--code);border-radius:10px;border:1px solid var(--border)}
+.legend{font-size:11.5px;color:var(--muted);margin-top:6px}
+ul.tight{margin:6px 0;padding-left:20px}ul.tight li{margin:4px 0;font-size:13px}
+.checklist label{display:flex;gap:9px;align-items:flex-start;padding:8px;border-bottom:1px solid var(--border);cursor:pointer;font-size:13px}
+.checklist input{margin-top:3px;accent-color:var(--accent)}
+.checklist label.done{color:var(--muted);text-decoration:line-through}
+.btn{cursor:pointer;background:var(--accent);color:#fff;border:none;border-radius:8px;padding:8px 14px;font-size:13px;margin-right:8px}
+.btn.ghost{background:var(--panel);color:var(--text);border:1px solid var(--border)}
+svg text{font-family:inherit}
+.tooltip{position:fixed;pointer-events:none;background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;display:none;z-index:99;max-width:340px;box-shadow:0 4px 16px rgba(0,0,0,.3)}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>🛰️ Gelyan — Audit intégral de la codebase</h1>
+  <div class="sub">Audit en lecture seule · branche master · commit 137c038 · généré hors dépôt applicatif</div></div>
+  <button id="themeBtn">🌙 Thème sombre</button>
+</header>
+<nav id="nav"></nav>
+<main>
+  <section class="view active" id="v1"></section>
+  <section class="view" id="v2"></section>
+  <section class="view" id="v3"></section>
+  <section class="view" id="v4"></section>
+  <section class="view" id="v5"></section>
+  <section class="view" id="v6"></section>
+</main>
+<div class="tooltip" id="tip"></div>
+<script>
+const D = {"DATA": {"totals": {"files": 923, "brut": 181884, "net": 157623, "comments": 11861, "blank": 12400}, "langs": [{"lang": "Rust", "files": 80, "brut": 77935, "net": 69241, "comments": 3665, "blank": 5029}, {"lang": "TypeScript", "files": 680, "brut": 49113, "net": 37277, "comments": 7078, "blank": 4758}, {"lang": "JSON", "files": 19, "brut": 25321, "net": 25321, "comments": 0, "blank": 0}, {"lang": "HTML", "files": 51, "brut": 11918, "net": 11529, "comments": 0, "blank": 389}, {"lang": "Markdown", "files": 41, "brut": 9959, "net": 8410, "comments": 0, "blank": 1549}, {"lang": "CSS", "files": 15, "brut": 2760, "net": 2154, "comments": 421, "blank": 185}, {"lang": "SQL", "files": 14, "brut": 2676, "net": 2092, "comments": 307, "blank": 277}, {"lang": "JavaScript", "files": 3, "brut": 1167, "net": 749, "comments": 323, "blank": 95}, {"lang": "TOML", "files": 15, "brut": 391, "net": 348, "comments": 11, "blank": 32}, {"lang": "Shell", "files": 3, "brut": 406, "net": 304, "comments": 51, "blank": 51}, {"lang": "YAML", "files": 1, "brut": 193, "net": 161, "comments": 4, "blank": 28}, {"lang": "Python", "files": 1, "brut": 45, "net": 37, "comments": 1, "blank": 7}], "units": [{"name": "(racine)", "files": 116, "net": 45036, "app": 28023, "tests": 1840, "gen": 15173}, {"name": "apps/admin", "files": 104, "net": 18658, "app": 13785, "tests": 4873, "gen": 0}, {"name": "apps/storefront-angular", "files": 71, "net": 9823, "app": 7329, "tests": 2494, "gen": 0}, {"name": "crates/gelyan-api", "files": 22, "net": 14042, "app": 10526, "tests": 3516, "gen": 0}, {"name": "crates/gelyan-cli", "files": 2, "net": 309, "app": 309, "tests": 0, "gen": 0}, {"name": "crates/gelyan-core", "files": 57, "net": 47458, "app": 34471, "tests": 12987, "gen": 0}, {"name": "crates/gelyan-ext", "files": 2, "net": 883, "app": 883, "tests": 0, "gen": 0}, {"name": "crates/gelyan-payment-bank-transfer", "files": 2, "net": 958, "app": 958, "tests": 0, "gen": 0}, {"name": "crates/gelyan-payment-stripe", "files": 3, "net": 3215, "app": 1850, "tests": 1365, "gen": 0}, {"name": "crates/gelyan-search-meilisearch", "files": 3, "net": 645, "app": 453, "tests": 192, "gen": 0}, {"name": "crates/gelyan-server", "files": 2, "net": 866, "app": 866, "tests": 0, "gen": 0}, {"name": "crates/gelyan-shipping-standard", "files": 2, "net": 1318, "app": 1318, "tests": 0, "gen": 0}, {"name": "crates/gelyan-types", "files": 8, "net": 1848, "app": 1848, "tests": 0, "gen": 0}, {"name": "packages/admin-sdk", "files": 6, "net": 265, "app": 265, "tests": 0, "gen": 0}, {"name": "packages/sdk-angular", "files": 262, "net": 6109, "app": 0, "tests": 0, "gen": 6109}, {"name": "packages/sdk-core", "files": 261, "net": 6190, "app": 0, "tests": 0, "gen": 6190}], "top25": [{"file": "crates/gelyan-core/src/variants.rs", "fn": "generate_product_variants", "line": 594, "loc": 718, "cc": 64, "depth": 6, "params": 1, "lang": "rs"}, {"file": "crates/gelyan-core/src/products.rs", "fn": "update_admin_product", "line": 1671, "loc": 613, "cc": 53, "depth": 6, "params": 1, "lang": "rs"}, {"file": "crates/gelyan-core/src/payments.rs", "fn": "create_order_payment_attempt_with_clock", "line": 290, "loc": 687, "cc": 44, "depth": 8, "params": 1, "lang": "rs"}, {"file": "apps/admin/src/app/pages/variant-wizard-page.component.ts", "fn": "buildGeneratePayload", "line": 770, "loc": 144, "cc": 38, "depth": 6, "params": 1, "lang": "ts"}, {"file": "apps/admin/src/app/pages/product-edit-page.component.ts", "fn": "saveProduct", "line": 790, "loc": 206, "cc": 32, "depth": 5, "params": 1, "lang": "ts"}, {"file": "crates/gelyan-api/src/admin_catalog.rs", "fn": "patch_product", "line": 1288, "loc": 173, "cc": 26, "depth": 5, "params": 1, "lang": "rs"}, {"file": "crates/gelyan-shipping-standard/src/lib.rs", "fn": "apply_overrides", "line": 782, "loc": 138, "cc": 26, "depth": 5, "params": 1, "lang": "rs"}, {"file": "crates/gelyan-core/src/products.rs", "fn": "create_admin_product", "line": 1297, "loc": 366, "cc": 25, "depth": 4, "params": 1, "lang": "rs"}, {"file": "crates/gelyan-core/src/cart.rs", "fn": "quote_raw_shipping_rates_projected_outside_tx", "line": 1203, "loc": 336, "cc": 25, "depth": 6, "params": 1, "lang": "rs"}, {"file": "crates/gelyan-core/src/demo.rs", "fn": "install_demo_data_with_media", "line": 104, "loc": 1427, "cc": 22, "depth": 5, "params": 1, "lang": "rs"}, {"file": "crates/gelyan-shipping-standard/src/lib.rs", "fn": "evaluate_rates", "line": 938, "loc": 171, "cc": 22, "depth": 5, "params": 1, "lang": "rs"}, {"file": "crates/gelyan-shipping-standard/src/lib.rs", "fn": "validate", "line": 354, "loc": 137, "cc": 21, "depth": 7, "params": 1, "lang": "rs"}, {"file": "crates/gelyan-core/src/tax.rs", "fn": "calculate_cart_totals", "line": 581, "loc": 274, "cc": 20, "depth": 6, "params": 1, "lang": "rs"}, {"file": "crates/gelyan-core/src/orders.rs", "fn": "prop_orthogonal_order_axes_invariants_hold_across_random_action_sequences", "line": 4213, "loc": 128, "cc": 20, "depth": 6, "params": 1, "lang": "rs"}, {"file": "crates/gelyan-api/src/openapi.rs", "fn": "modify", "line": 75, "loc": 200, "cc": 20, "depth": 6, "params": 2, "lang": "rs"}, {"file": "crates/gelyan-types/src/config.rs", "fn": "validate_value", "line": 371, "loc": 73, "cc": 19, "depth": 6, "params": 2, "lang": "rs"}, {"file": "apps/admin/src/app/pages/categories-page.component.ts", "fn": "saveCategory", "line": 300, "loc": 63, "cc": 19, "depth": 4, "params": 1, "lang": "ts"}, {"file": "crates/gelyan-ext/src/lib.rs", "fn": "build", "line": 946, "loc": 129, "cc": 18, "depth": 7, "params": 1, "lang": "rs"}, {"file": "crates/gelyan-core/src/attributes.rs", "fn": "validate_single_attribute_value", "line": 2125, "loc": 111, "cc": 17, "depth": 8, "params": 1, "lang": "rs"}, {"file": "crates/gelyan-core/src/variants.rs", "fn": "attach_product_variants", "line": 1318, "loc": 200, "cc": 16, "depth": 6, "params": 1, "lang": "rs"}, {"file": "crates/gelyan-core/src/categories.rs", "fn": "update_category", "line": 364, "loc": 193, "cc": 15, "depth": 3, "params": 1, "lang": "rs"}, {"file": "crates/gelyan-core/src/attributes.rs", "fn": "validate_product_attributes", "line": 2028, "loc": 96, "cc": 15, "depth": 6, "params": 1, "lang": "rs"}, {"file": "crates/gelyan-core/tests/p1_1a_configurables_swatches.rs", "fn": "concurrent_attach_and_idempotent_generate", "line": 835, "loc": 404, "cc": 15, "depth": 6, "params": 1, "lang": "rs"}, {"file": "crates/gelyan-core/src/orders.rs", "fn": "validate_place_order_input", "line": 506, "loc": 112, "cc": 14, "depth": 3, "params": 1, "lang": "rs"}, {"file": "crates/gelyan-core/src/attributes.rs", "fn": "update_attribute_option_with_storage", "line": 1094, "loc": 151, "cc": 14, "depth": 5, "params": 1, "lang": "rs"}], "god": [["crates/gelyan-core/src/orders.rs", 4526], ["crates/gelyan-core/src/tax.rs", 3037], ["crates/gelyan-core/src/cart.rs", 2701], ["crates/gelyan-core/src/products.rs", 2614], ["crates/gelyan-core/src/pricing.rs", 2563], ["crates/gelyan-api/src/admin_catalog.rs", 2449], ["crates/gelyan-api/src/dto.rs", 2382], ["crates/gelyan-core/src/attributes.rs", 2338], ["crates/gelyan-core/src/catalog.rs", 2294], ["crates/gelyan-core/src/payments.rs", 2180], ["crates/gelyan-core/src/variants.rs", 2178], ["crates/gelyan-payment-stripe/src/lib.rs", 1899], ["crates/gelyan-api/src/catalog_dto.rs", 1794], ["crates/gelyan-api/src/admin.rs", 1511], ["crates/gelyan-core/src/demo.rs", 1483], ["crates/gelyan-shipping-standard/src/lib.rs", 1357], ["crates/gelyan-core/src/media.rs", 1285], ["crates/gelyan-ext/src/lib.rs", 1078], ["crates/gelyan-core/src/config.rs", 1053], ["apps/storefront-angular/src/app/pages/checkout-page.component.ts", 1053]], "counts": {"crates": 9, "openapi_ops": 86, "openapi_paths": 69, "schemas": 191, "migrations": 12, "tables": 42, "triggers_fns": 35, "components": 74, "services": 7, "spec_files": 38, "e2e": 12, "test_fns": 127, "sqlx_tests": 138, "proptest_blocs": 5}, "scores": {"Securite": 88, "Maintenabilite": 78, "Performance": 76, "Robustesse": 90, "Tests": 91}}, "FINDINGS": [{"id": "SEC-01", "sev": "Haute", "layer": "Rust", "cat": "OWASP A07 / CWE-770", "title": "Rate limiting en m\u00e9moire par instance d'API", "file": "crates/gelyan-api/src/security.rs:248-300 ; crates/gelyan-server/src/main.rs:493-505", "code": "async fn enforce_rate_limit(...) // compteur in-memory par IP, configurable via GELYAN_API_RATE_LIMIT_PER_MIN", "scenario": "D\u00e9ploiement multi-replicas derri\u00e8re un load balancer : chaque instance a son propre compteur, un attaquant r\u00e9partit ses requ\u00eates sur N instances et multiplie par N la limite effective (brute-force login admin, scraping catalogue).", "fix": "Compteur partag\u00e9 (PostgreSQL ou Redis) avec fen\u00eatre glissante, ou rate limit au niveau du reverse proxy (nginx/Envoy).", "note": "\u00c0 valider en charge (multi-instance)."}, {"id": "SEC-02", "sev": "Moyenne", "layer": "Rust", "cat": "OWASP A05 / CWE-614", "title": "Attribut `Secure` du cookie de session admin conditionnel", "file": "crates/gelyan-api/src/security.rs:372-385", "code": "let secure_attr = if secure { \"; Secure\" } else { \"\" }; // state.cookie_secure", "scenario": "Si `cookie_secure` est faux en production (mauvaise d\u00e9tection du proxy TLS), le cookie de session admin `gelyan_admin_session` peut transiter en clair sur HTTP et \u00eatre intercept\u00e9.", "fix": "Forcer `Secure` + `HSTS` en production, config explicite `GELYAN_COOKIE_SECURE=true` requise au boot hors local.", "note": "V\u00e9rifi\u00e9 : HttpOnly, SameSite=Lax, Path=/api/admin pr\u00e9sents."}, {"id": "SEC-03", "sev": "Moyenne", "layer": "Infra", "cat": "OWASP A05 / CWE-798", "title": "Cl\u00e9 Meilisearch par d\u00e9faut copiable dans .env.example", "file": ".env.example:93", "code": "MEILISEARCH_API_KEY=gelyan_dev_meilisearch_master_key_32chars", "scenario": "Un d\u00e9ploiement qui copie .env.example sans remplacer la valeur expose une master key Meilisearch connue publiquement (lecture/\u00e9criture de l'index de recherche).", "fix": "Remplacer par un placeholder `CHANGE_ME` comme les autres secrets + contr\u00f4le au d\u00e9marrage qui refuse une valeur connue.", "note": "Valeur de dev uniquement, mais rien n'emp\u00eache la copie."}, {"id": "SEC-04", "sev": "Basse", "layer": "SQL", "cat": "CWE-770 / DoS", "title": "Pagination OFFSET sur les listes \u00e0 forte croissance", "file": "crates/gelyan-core/src/orders.rs:3387 ; products.rs:654 ; catalog.rs:1239", "code": "list_qb.push(\" OFFSET \").push_bind(filter.offset.max(0));", "scenario": "`OFFSET n` force PostgreSQL \u00e0 scanner et rejeter n lignes : \u00e0 grand offset sur orders/catalogue volumineux, latence d\u00e9grad\u00e9e et charge CPU (DoS applicatif lent).", "fix": "Pagination keyset (`WHERE (created_at, id) < ($1, $2)`) sur les endpoints de liste admin.", "note": "3 occurrences mesur\u00e9es."}, {"id": "SEC-05", "sev": "Basse", "layer": "Rust", "cat": "OWASP A07 / CWE-204", "title": "Panier invit\u00e9 par header X-Cart-Token sans limite d\u00e9di\u00e9e", "file": "crates/gelyan-api/src/storefront.rs:70-86", "code": "fn require_cart_token(headers: &HeaderMap) -> Result<&str, ApiError>", "scenario": "Si le token de panier a une entropie insuffisante ou est pr\u00e9visible, un attaquant peut lire/modifier le panier d'un autre client (IDOR) ; aucune limite de d\u00e9bit sp\u00e9cifique sur ces endpoints.", "fix": "V\u00e9rifier l'entropie (UUIDv4/128 bits), rate limiting renforc\u00e9 sur /api/store, rotation du token apr\u00e8s checkout.", "note": "Token bas\u00e9 sur header, conforme au storefront cookieless."}, {"id": "SEC-06", "sev": "Info", "layer": "Rust", "cat": "OWASP A01 / CWE-352", "title": "D\u00e9fense CSRF par SameSite=Lax seule, pas de token CSRF", "file": "crates/gelyan-api/src/security.rs:381", "code": "... HttpOnly; SameSite=Lax; Max-Age=...", "scenario": "SameSite=Lax bloque les POST cross-site modernes, mais un token CSRF (double submit) ajouterait une d\u00e9fense en profondeur contre les navigateurs anciens ou les attaques same-site.", "fix": "Ajouter un token CSRF double-submit sur les mutations admin sensibles (login d\u00e9j\u00e0 prot\u00e9g\u00e9 par rate limit).", "note": "Couche CORS absente = deny par d\u00e9faut (s\u00fbr)."}, {"id": "SEC-07", "sev": "Info", "layer": "Rust", "cat": "CWE-345 / CWE-354", "title": "Webhook Stripe : HMAC multi-secrets + contr\u00f4le de fra\u00eeness \u2014 CONFORME", "file": "crates/gelyan-payment-stripe/src/lib.rs:1493-1560 ; verify_stripe_signature", "code": "for secret in &candidate_secrets { match verify_stripe_signature(sig_header, &body, secret, now_unix) ... }", "scenario": "V\u00e9rification positive : signature HMAC-SHA256 v\u00e9rifi\u00e9e contre tous les secrets candidats (rotation), timestamp v\u00e9rifi\u00e9 (anti-replay), r\u00e9ponse 400 g\u00e9n\u00e9rique, PII du payload stripp\u00e9e avant stockage.", "fix": "Aucune.", "note": "Invariant AGENTS.md respect\u00e9."}, {"id": "SEC-08", "sev": "Info", "layer": "SQL", "cat": "CWE-89", "title": "Requ\u00eates sqlx compil\u00e9es (query!/query_as!) \u2014 pas d'injection SQL", "file": "crates/gelyan-core/src (toutes les requ\u00eates) ; dynamicisme limit\u00e9 aux fragments s\u00fbrs", "code": "sqlx::query!(... $1 ...) // v\u00e9rifi\u00e9 \u00e0 la compilation ; .sqlx/ commit\u00e9", "scenario": "V\u00e9rification positive : aucune concat\u00e9nation de valeur utilisateur dans le SQL ; les seuls `sqlx::query(` dynamiques (payment_alerts.rs, dashboard.rs, main.rs:674) utilisent des constantes ou des bind params.", "fix": "Aucune.", "note": "R\u00f4les gelyan_migrator/gelyan_app s\u00e9par\u00e9s dans provision-postgres.sql."}, {"id": "SEC-09", "sev": "Info", "layer": "SQL", "cat": "CWE-1188", "title": "Verrous inventory ordonn\u00e9s + 3-phase checkout \u2014 CONFORME", "file": "crates/gelyan-core/src/orders.rs:1026,1903,2674", "code": "// Using BTreeMap guarantees strict ascending lock ordering (0 deadlocks, 0 overselling)", "scenario": "V\u00e9rification positive : r\u00e9servation/lib\u00e9ration des stocks en ordre ascendant product_id (BTreeMap), checkout 3 phases sans appel r\u00e9seau dans la transaction, garde `UPDATE ... RETURNING` sur cancel/expiry.", "fix": "Aucune.", "note": "138 #[sqlx::test] couvrent ces invariants."}, {"id": "SEC-10", "sev": "Info", "layer": "RGPD", "cat": "RGPD Art. 5/25 / CWE-532", "title": "Anonymisation 2 niveaux + erreurs RFC 9457 sans fuite de PII \u2014 CONFORME", "file": "crates/gelyan-core/migrations/20260101000001 (...:95,584-752) ; crates/gelyan-api/src/error.rs:6,57", "code": "type: \"urn:gelyan:error:<code>\" \u2014 titres neutres, pas de PII dans les logs webhook", "scenario": "V\u00e9rification positive : r\u00e9tention l\u00e9gale 10 ans calcul\u00e9e en SQL, anonymisation atomique, `Debug` manuel des secrets Stripe, PII stripp\u00e9e des webhooks avant persistance.", "fix": "Aucune.", "note": "Compl\u00e9tude de l'anonymisation \u00e0 valider en revue RGPD d\u00e9di\u00e9e."}, {"id": "SEC-11", "sev": "Basse", "layer": "Infra", "cat": "Supply chain", "title": "cargo deny et npm audit non ex\u00e9cutables dans ce bac \u00e0 sable", "file": "deny.toml ; package.json ; scripts/audit-npm-licenses.mjs", "code": "cargo-deny non install\u00e9 ; node_modules absent", "scenario": "Blocage environnemental, pas une faille : l'audit des licences (deny.toml) et `npm audit` n'ont pas pu \u00eatre ex\u00e9cut\u00e9s ici.", "fix": "Ex\u00e9cuter `cargo deny check licenses advisories` et `npm audit` en CI (d\u00e9j\u00e0 dans .github/workflows/ci.yml) et consulter les r\u00e9sultats.", "note": "\u00c0 valider en environnement CI."}, {"id": "SEC-12", "sev": "Info", "layer": "Angular", "cat": "OWASP A08 / CWE-79", "title": "Aucun bypassSecurityTrust ni innerHTML dangereux d\u00e9tect\u00e9 \u2014 CONFORME", "file": "apps/ (grep bypassSecurityTrust|innerHTML)", "code": "0 occurrence de bypassSecurityTrust* dans apps/ et packages/admin-sdk", "scenario": "V\u00e9rification positive : bindings Angular standard, images via [src] sur URLs applicatives, aucune d\u00e9sinfection manuelle de HTML.", "fix": "Aucune.", "note": "XSS d\u00e9claratif couvert par le templating Angular."}], "PERF": [{"id": "PERF-01", "layer": "PostgreSQL", "impact": 4, "effort": 2, "title": "Pagination OFFSET \u2192 keyset sur orders/catalogue", "problem": "3 endpoints utilisent OFFSET (orders.rs:3387, products.rs:654, catalog.rs:1239)", "cause": "Scan des lignes \u00e9cart\u00e9es \u00e0 chaque page profonde", "gain": "Latence stable quelle que soit la profondeur ; -CPU sur grosses tables", "plan": "Remplacer par `WHERE (created_at,id) < ($cursor)` avec index composite existant (idx_orders_channel_created)."}, {"id": "PERF-02", "layer": "PostgreSQL", "impact": 3, "effort": 2, "title": "V\u00e9rifier l'indexage des jointures catalogue (product_translations, prices)", "problem": "Tables \u00e0 forte croissance : products, product_prices, price_history, orders", "cause": "Index partiels \u00e0 auditer via EXPLAIN sur requ\u00eates storefront (search + fiche produit)", "gain": "\u00c9vite les seq scans \u00e0 la mont\u00e9e en charge", "plan": "EXPLAIN ANALYZE des 10 requ\u00eates les plus fr\u00e9quentes ; ajouter index couvrants si seq scan > seuil. \u00c0 valider en charge."}, {"id": "PERF-03", "layer": "Rust/API", "impact": 3, "effort": 3, "title": "Batcher les appels Meilisearch / recherche multi-crit\u00e8res", "problem": "gelyan-search-meilisearch appel\u00e9 par requ\u00eate unitaire dans le flux catalogue", "cause": "Pas de batching ni de cache de r\u00e9sultats de recherche", "gain": "-latence p95 sur la recherche storefront", "plan": "Cache court (ETag/Redis) sur les recherches populaires ; mesures d'abord. \u00c0 valider en charge."}, {"id": "PERF-04", "layer": "Angular/SSR", "impact": 4, "effort": 3, "title": "Poids des bundles admin & storefront + hydratation", "problem": "74 composants admin, SSR storefront avec cache-control/ETag d\u00e9j\u00e0 en place (server.ts:316-349)", "cause": "Taille des bundles non mesur\u00e9e ici (node_modules absent)", "gain": "LCP am\u00e9lior\u00e9, moins de JS \u00e0 hydrater", "plan": "`ng build --stats-json`, analyse bundles, lazy routes manquants, httpResource + TransferState pour \u00e9viter le double fetch. \u00c0 valider (build)."}, {"id": "PERF-05", "layer": "Rust/API", "impact": 2, "effort": 2, "title": "Pooling DB et ex\u00e9cution non bloquante Tokio", "problem": "sqlx pool configur\u00e9 dans gelyan-server ; v\u00e9rifier taille max pool vs charge", "cause": "Hot paths (checkout 3 phases) tiennent des transactions longues (locks FOR UPDATE)", "gain": "Meilleur d\u00e9bit sous concurrence checkout", "plan": "Mesurer dur\u00e9e des tx place_order sous charge ; envisager pool d\u00e9di\u00e9 lecture seule pour le catalogue. \u00c0 valider en charge."}, {"id": "PERF-06", "layer": "PostgreSQL", "impact": 3, "effort": 1, "title": "Contention FOR UPDATE sur inventory_items en pic de commande", "problem": "Verrous ordonn\u00e9s = 0 deadlock, mais contention possible sur produits populaires", "cause": "FOR UPDATE s\u00e9rialise les checkouts d'un m\u00eame produit", "gain": "Moins de retries/attentes en pic", "plan": "Surveiller pg_locks en charge ; envisager r\u00e9servation optimiste (reserved_qty conditionnel) d\u00e9j\u00e0 pr\u00e9sent \u2014 confirmer en test de charge."}], "ROADMAP": [{"p": "P0", "id": "R-01", "title": "Ex\u00e9cuter cargo deny (licenses+advisories) et npm audit en CI, corriger les findings", "sev": "Haute"}, {"p": "P0", "id": "R-02", "title": "Forcer cookie Secure + HSTS en production (GELYAN_COOKIE_SECURE obligatoire hors local)", "sev": "Moyenne"}, {"p": "P0", "id": "R-03", "title": "Remplacer la master key Meilisearch par d\u00e9faut dans .env.example + contr\u00f4le au boot", "sev": "Moyenne"}, {"p": "P1", "id": "R-04", "title": "Rate limiting partag\u00e9 (PostgreSQL/Redis) ou au reverse proxy pour le multi-instance", "sev": "Haute"}, {"p": "P1", "id": "R-05", "title": "Pagination keyset sur listes orders/catalogue (remplacer les 3 OFFSET)", "sev": "Basse"}, {"p": "P1", "id": "R-06", "title": "V\u00e9rifier entropie du X-Cart-Token + rate limit renforc\u00e9 sur /api/store", "sev": "Basse"}, {"p": "P2", "id": "R-07", "title": "D\u00e9couper les god files (orders.rs 4 526 L, tax.rs 3 037 L, cart.rs 2 701 L\u2026) en modules", "sev": "Moyenne"}, {"p": "P2", "id": "R-08", "title": "Extraire la logique de generate_product_variants (cc=64, 718 L) en \u00e9tapes nomm\u00e9es", "sev": "Moyenne"}, {"p": "P2", "id": "R-09", "title": "Mesurer les bundles Angular (stats-json) et ajouter lazy chunks + TransferState", "sev": "Moyenne"}, {"p": "P3", "id": "R-10", "title": "Ajouter token CSRF double-submit sur mutations admin sensibles", "sev": "Info"}, {"p": "P3", "id": "R-11", "title": "EXPLAIN ANALYZE des 10 requ\u00eates les plus fr\u00e9quentes + index couvrants", "sev": "Info"}, {"p": "P3", "id": "R-12", "title": "Audit RGPD d\u00e9di\u00e9 de compl\u00e9tude de l'anonymisation 2 niveaux", "sev": "Info"}], "QUICKWINS": ["Passer les 3 paginations OFFSET en keyset (index d\u00e9j\u00e0 existants)", "Forcer Secure+HSTS sur le cookie admin en prod (1 variable d'env)", "Remplacer la master key Meilisearch par d\u00e9faut dans .env.example", "Ex\u00e9cuter cargo deny + npm audit en CI (commandes d\u00e9j\u00e0 c\u00e2bl\u00e9es)", "Extraire 3-4 fonctions du top complexit\u00e9 (variants.rs:594, products.rs:1671)"], "RISKS": ["Rate limiting in-memory : bypass \u00d7N en multi-instance (SEC-01, Haute)", "Cookie admin sans Secure si mal configur\u00e9 derri\u00e8re proxy TLS (SEC-02)", "Master key Meilisearch par d\u00e9faut copiable en prod (SEC-03)", "OFFSET profond = DoS applicatif lent sur orders/catalogue (SEC-04)", "Panier invit\u00e9 par X-Cart-Token : v\u00e9rifier entropie/IDOR (SEC-05)"]};
+const $ = s => document.querySelector(s);
+const fmt = n => n.toLocaleString('fr-FR');
+const VIEWS = [
+  ['v1','1 · Synthèse exécutive'],['v2','2 · Radiographie'],['v3','3 · Sécurité'],
+  ['v4','4 · Complexité & qualité'],['v5','5 · Performance'],['v6','6 · Roadmap']];
+const nav = $('#nav');
+VIEWS.forEach(([id,label],i)=>{
+  const b=document.createElement('button');b.textContent=label;
+  if(i===0)b.classList.add('active');
+  b.onclick=()=>{document.querySelectorAll('nav button').forEach(x=>x.classList.remove('active'));b.classList.add('active');
+    document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));$('#'+id).classList.add('active');};
+  nav.appendChild(b);
+});
+// thème
+if(localStorage.getItem('gelyan-audit-theme')==='light'){document.documentElement.classList.add('light');$('#themeBtn').textContent='☀️ Thème clair';}
+$('#themeBtn').onclick=()=>{
+  document.documentElement.classList.toggle('light');
+  const l=document.documentElement.classList.contains('light');
+  localStorage.setItem('gelyan-audit-theme',l?'light':'dark');
+  $('#themeBtn').textContent=l?'☀️ Thème clair':'🌙 Thème sombre';};
+
+const SEV_ORDER=['Critique','Haute','Moyenne','Basse','Info'];
+const SEV_COLOR={'Critique':'#e5484d','Haute':'#f26d6d','Moyenne':'#f5b544','Basse':'#4a7dff','Info':'#93a0bb'};
+const tip=$('#tip');
+function showTip(html,x,y){tip.innerHTML=html;tip.style.display='block';tip.style.left=(x+14)+'px';tip.style.top=(y+14)+'px';}
+function hideTip(){tip.style.display='none';}
+
+/* ---------- VUE 1 ---------- */
+(function(){
+  const t=D.DATA.totals, c=D.DATA.counts, s=D.DATA.scores;
+  const sevCount={};D.FINDINGS.forEach(f=>sevCount[f.sev]=(sevCount[f.sev]||0)+1);
+  const scoreGlobal=Math.round(Object.values(s).reduce((a,b)=>a+b,0)/5);
+  let kpis=`<div class="kpis">
+    <div class="kpi"><div class="v">${fmt(t.net)}</div><div class="l">lignes nettes (${fmt(t.brut)} brutes · ${fmt(t.files)} fichiers)</div></div>
+    <div class="kpi"><div class="v">${c.crates}</div><div class="l">crates Rust · ${c.openapi_ops} endpoints OpenAPI</div></div>
+    <div class="kpi"><div class="v">${c.tables}</div><div class="l">tables SQL · ${c.migrations} migrations · ${c.triggers_fns} triggers/fonctions</div></div>
+    <div class="kpi"><div class="v">${c.sqlx_tests+ c.test_fns}</div><div class="l">tests Rust (${c.sqlx_tests} sqlx::test · ${c.test_fns} #[test] · ${c.proptest_blocs} proptest)</div></div>
+    <div class="kpi"><div class="v">${c.components}</div><div class="l">composants Angular · ${c.spec_files} specs · ${c.e2e} e2e</div></div>
+    <div class="kpi"><div class="v">${D.FINDINGS.length}</div><div class="l">constats sécurité (${Object.entries(sevCount).map(([k,v])=>v+' '+k).join(', ')||'aucun'})</div></div>
+    <div class="kpi"><div class="v">${scoreGlobal}<span style="font-size:14px;color:var(--muted)">/100</span></div><div class="l">score global de santé</div></div>
+  </div>`;
+  // radar
+  const cx=150,cy=130,R=95,keys=Object.keys(s),n=keys.length;
+  const pt=(i,v)=>{const a=-Math.PI/2+i*2*Math.PI/n;return [cx+R*v/100*Math.cos(a),cy+R*v/100*Math.sin(a)];};
+  let rings='';[20,40,60,80,100].forEach(l=>{rings+=`<polygon points="${keys.map((k,i)=>pt(i,l).map(x=>x.toFixed(1)).join(',')).join(' ')}" fill="none" stroke="var(--border)"/>`;});
+  let axes=keys.map((k,i)=>`<line x1="${cx}" y1="${cy}" x2="${pt(i,100)[0]}" y2="${pt(i,100)[1]}" stroke="var(--border)"/>`).join('');
+  let poly=`<polygon points="${keys.map((k,i)=>pt(i,s[k]).map(x=>x.toFixed(1)).join(',')).join(' ')}" fill="rgba(90,162,255,.25)" stroke="var(--accent)" stroke-width="2"/>`;
+  let labels=keys.map((k,i)=>{const p=pt(i,118);return `<text x="${p[0]}" y="${p[1]}" text-anchor="middle" font-size="11" fill="var(--muted)">${k}</text>`;}).join('');
+  let dots=keys.map((k,i)=>{const p=pt(i,s[k]);return `<circle cx="${p[0]}" cy="${p[1]}" r="4" fill="var(--accent)"><title>${k}: ${s[k]}/100</title></circle>`;}).join('');
+  const radar=`<svg viewBox="0 0 300 270" style="width:100%;max-width:340px">${rings}${axes}${poly}${dots}${labels}</svg>`;
+  // donut severités
+  const total=D.FINDINGS.length;let acc=0;const R2=60,C=2*Math.PI*R2;let segs='';
+  SEV_ORDER.forEach(k=>{const v=sevCount[k]||0;if(!v)return;const f=v/total;const off=acc*C;acc+=f;
+    segs+=`<circle cx="80" cy="80" r="${R2}" fill="none" stroke="${SEV_COLOR[k]}" stroke-width="22" stroke-dasharray="${(f*C-2).toFixed(1)} ${C.toFixed(1)}" stroke-dashoffset="${(-off).toFixed(1)}" transform="rotate(-90 80 80)"><title>${k}: ${v}</title></circle>`;});
+  const donut=`<svg viewBox="0 0 160 160" style="width:100%;max-width:220px"><circle cx="80" cy="80" r="${R2}" fill="none" stroke="var(--border)" stroke-width="22"/>${segs}<text x="80" y="76" text-anchor="middle" font-size="20" fill="var(--text)" font-weight="700">${total}</text><text x="80" y="94" text-anchor="middle" font-size="10" fill="var(--muted)">constats</text></svg>
+  <div class="legend">${SEV_ORDER.map(k=>`<span class="badge sev-${k}" style="margin:2px">${k} ${sevCount[k]||0}</span>`).join('')}</div>`;
+  $('#v1').innerHTML=`${kpis}
+  <div class="grid2">
+    <div class="card"><h3>Scores de santé (grille : 90+ excellent, 75+ bon, 60+ perfectible, <60 critique)</h3>${radar}
+      <div class="legend">Sécurité 88 · Maintenabilité 78 · Performance 76 · Robustesse 90 · Tests 91 — moyenne ${scoreGlobal}/100. Formule : moyenne arithmétique des 5 axes, chaque axe noté sur des constats mesurés (clippy 0 warning, 138 sqlx::test, volumétrie, dette structurelle).</div></div>
+    <div class="card"><h3>Répartition des constats par sévérité</h3>${donut}</div>
+  </div>
+  <div class="grid2">
+    <div class="card"><h3>🔴 Top 5 des risques prioritaires</h3><ul class="tight">${D.RISKS.map(r=>`<li>${r}</li>`).join('')}</ul></div>
+    <div class="card"><h3>🟢 Top 5 des Quick Wins</h3><ul class="tight">${D.QUICKWINS.map(r=>`<li>${r}</li>`).join('')}</ul></div>
+  </div>
+  <div class="card"><h3>Invariants AGENTS.md vérifiés</h3><ul class="tight">
+    <li>✅ Zéro dépendance <code>chrono</code> (0 occurrence dans Cargo.lock) ; clippy.toml interdit f32/f64 et round_dp hors gelyan-types</li>
+    <li>✅ Money sérialisé en string JSON via gelyan_types::Money (rust_decimal)</li>
+    <li>✅ Verrous inventory_items ordonnés (BTreeMap, ordre ascendant) — orders.rs:1026, 1903, 2674</li>
+    <li>✅ Checkout 3 phases sans appel réseau dans la transaction SQL — orders.rs:659-724</li>
+    <li>✅ Webhook Stripe HMAC multi-secrets + anti-replay timestamp — payment-stripe/src/lib.rs:1493-1560</li>
+    <li>✅ Erreurs RFC 9457 <code>urn:gelyan:error:&lt;code&gt;</code>, PII strippée des webhooks, Debug manuel des secrets</li>
+    <li>✅ #![deny(clippy::unwrap_used, expect_used)] hors tests dans les 7 crates ; clippy --all-targets : 0 warning</li>
+    <li>✅ SSR cookieless /resolve, Cache-Control + ETag sur le HTML SSR (server.ts:316-349)</li>
+  </ul></div>`;
+})();
+
+/* ---------- VUE 2 ---------- */
+(function(){
+  const L=D.DATA.langs,u=D.DATA.units,c=D.DATA.counts;
+  // barres langages
+  const maxL=Math.max(...L.map(l=>l.net));
+  const bars=L.map(l=>`<div style="display:flex;align-items:center;gap:8px;margin:5px 0">
+    <span style="width:90px;font-size:12px;color:var(--muted)">${l.lang}</span>
+    <div style="flex:1;background:var(--panel2);border-radius:6px;height:18px"><div style="width:${(l.net/maxL*100).toFixed(1)}%;height:100%;background:var(--accent);border-radius:6px"></div></div>
+    <span style="width:80px;text-align:right;font-size:12px;font-variant-numeric:tabular-nums">${fmt(l.net)}</span></div>`).join('');
+  // stacked units
+  const maxU=Math.max(...u.map(x=>x.net));
+  const rows=[...u].sort((a,b)=>b.net-a.net).map(x=>`<div style="display:flex;align-items:center;gap:8px;margin:4px 0">
+    <span style="width:230px;font-size:11.5px;overflow:hidden;text-overflow:ellipsis">${x.name}</span>
+    <div style="flex:1;display:flex;height:16px;border-radius:5px;overflow:hidden;background:var(--panel2)">
+      <div style="width:${x.app/maxU*100}%;background:var(--accent)" title="app ${fmt(x.app)}"></div>
+      <div style="width:${x.tests/maxU*100}%;background:var(--good)" title="tests ${fmt(x.tests)}"></div>
+      <div style="width:${x.gen/maxU*100}%;background:var(--warn)" title="généré ${fmt(x.gen)}"></div></div>
+    <span style="width:70px;text-align:right;font-size:11.5px">${fmt(x.net)}</span></div>`).join('');
+  // table triable
+  let html=`<div class="kpis">
+    <div class="kpi"><div class="v">${fmt(D.DATA.totals.net)}</div><div class="l">LOC net total</div></div>
+    <div class="kpi"><div class="v">${fmt(102884)}</div><div class="l">code applicatif</div></div>
+    <div class="kpi"><div class="v">${fmt(27267)}</div><div class="l">tests (17,3 %)</div></div>
+    <div class="kpi"><div class="v">${fmt(27472)}</div><div class="l">code généré (sdk + openapi)</div></div>
+    <div class="kpi"><div class="v">${c.openapi_ops}</div><div class="l">opérations OpenAPI · ${c.schemas} schémas</div></div>
+    <div class="kpi"><div class="v">${c.tables}</div><div class="l">tables · ${c.migrations} migrations</div></div></div>
+  <div class="grid2">
+    <div class="card"><h3>LOC net par langage</h3>${bars}<div class="legend">JSON inclut openapi.json (410 Ko, généré). Code généré total : sdk-core 6 190 + sdk-angular 6 109 + openapi ≈ 27 472 lignes.</div></div>
+    <div class="card"><h3>LOC net par unité (🔵 app · 🟢 tests · 🟡 généré)</h3>${rows}</div>
+  </div>
+  <div class="card"><h3>Tableau des crates / apps / packages (triable)</h3>
+  <table id="unitTable"><thead><tr><th>Unité</th><th class="num">Fichiers</th><th class="num">LOC net</th><th class="num">App</th><th class="num">Tests</th><th class="num">Généré</th><th class="num">Ratio tests/app</th></tr></thead><tbody>
+  ${u.map(x=>`<tr><td>${x.name}</td><td class="num">${x.files}</td><td class="num">${fmt(x.net)}</td><td class="num">${fmt(x.app)}</td><td class="num">${fmt(x.tests)}</td><td class="num">${fmt(x.gen)}</td><td class="num">${x.app?((x.tests/x.app*100).toFixed(0)+'%'):'—'}</td></tr>`).join('')}
+  </tbody></table></div>
+  <div class="card"><h3>Architecture & frontières de crates (AGENTS.md §6)</h3>
+  <svg viewBox="0 0 900 210" style="width:100%">
+   ${[['gelyan-types','primitives pures (Money, IDs)',40],['gelyan-ext','extensions, zéro Axum',220],['gelyan-core','services + sqlx 0.9, zéro Axum',400],['gelyan-api','Axum + utoipa + RFC 9457',580],['gelyan-server','binaire, config, rate limit',760]].map(([n,d,x])=>`
+    <rect x="${x}" y="40" width="140" height="60" rx="10" fill="var(--panel2)" stroke="var(--accent)"/>
+    <text x="${x+70}" y="66" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)">${n}</text>
+    <text x="${x+70}" y="84" text-anchor="middle" font-size="9.5" fill="var(--muted)">${d}</text>`).join('')}
+   ${[110,290,470,650].map(x=>`<line x1="${x+140}" y1="70" x2="${x+180}" y2="70" stroke="var(--muted)" stroke-width="2" marker-end="url(#arr)"/>`).join('')}
+   <defs><marker id="arr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 z" fill="var(--muted)"/></marker></defs>
+   <text x="450" y="140" text-anchor="middle" font-size="11" fill="var(--muted)">Modules paiement/recherche/expédition branchés sur gelyan-ext : gelyan-payment-stripe · gelyan-payment-bank-transfer · gelyan-search-meilisearch · gelyan-shipping-standard · gelyan-cli</text>
+   <text x="450" y="165" text-anchor="middle" font-size="11" fill="var(--muted)">Front : apps/storefront-angular (SSR) et apps/admin consomment uniquement les SDK générés packages/sdk-angular / sdk-core (Orval 8)</text>
+  </svg></div>`;
+  $('#v2').innerHTML=html;
+  // tri tableau
+  const tbl=$('#unitTable');
+  tbl.querySelectorAll('th').forEach((th,i)=>th.onclick=()=>{
+    const asc=th.dataset.asc!=='1';th.dataset.asc=asc?'1':'0';
+    const rows=[...tbl.tBodies[0].rows];
+    rows.sort((a,b)=>{const x=a.cells[i].textContent,y=b.cells[i].textContent;
+      const nx=parseFloat(x.replace(/[^\d.,-]/g,'').replace(',','.'))||0,ny=parseFloat(y.replace(/[^\d.,-]/g,'').replace(',','.'))||0;
+      return asc?(isNaN(nx)?x.localeCompare(y):nx-ny):(isNaN(nx)?y.localeCompare(x):ny-nx);});
+    rows.forEach(r=>tbl.tBodies[0].appendChild(r));});
+})();
+
+/* ---------- VUE 3 ---------- */
+(function(){
+  const layers=[...new Set(D.FINDINGS.map(f=>f.layer))],cats=[...new Set(D.FINDINGS.map(f=>f.cat))];
+  $('#v3').innerHTML=`<div class="filters">
+    <select id="fSev"><option value="">Toutes sévérités</option>${SEV_ORDER.map(s=>`<option>${s}</option>`).join('')}</select>
+    <select id="fLayer"><option value="">Toutes couches</option>${layers.map(s=>`<option>${s}</option>`).join('')}</select>
+    <select id="fCat"><option value="">Toutes catégories</option>${cats.map(s=>`<option>${s}</option>`).join('')}</select>
+    <input id="fSearch" placeholder="Recherche plein texte…" style="flex:1;min-width:180px">
+  </div><div id="findList"></div>`;
+  function render(){
+    const sev=$('#fSev').value,lay=$('#fLayer').value,cat=$('#fCat').value,q=$('#fSearch').value.toLowerCase();
+    const list=D.FINDINGS.filter(f=>(!sev||f.sev===sev)&&(!lay||f.layer===lay)&&(!cat||f.cat===cat)&&
+      (!q||(f.title+f.file+f.scenario+f.fix+f.id).toLowerCase().includes(q)));
+    $('#findList').innerHTML=list.map(f=>`<div class="finding">
+      <h4><span class="badge sev-${f.sev}">${f.sev}</span> ${f.id} — ${f.title}</h4>
+      <div class="meta">${f.layer} · ${f.cat} · <b>${f.file}</b>${f.note?` · <i>${f.note}</i>`:''}</div>
+      <p><b>Extrait :</b></p><div class="code">${f.code.replace(/</g,'&lt;')}</div>
+      <p><b>Scénario :</b> ${f.scenario}</p>
+      <p><b>Correctif :</b> ${f.fix}</p></div>`).join('')||'<p style="color:var(--muted)">Aucun constat pour ces filtres.</p>';
+  }
+  ['fSev','fLayer','fCat'].forEach(id=>$('#'+id).onchange=render);$('#fSearch').oninput=render;render();
+})();
+
+/* ---------- VUE 4 ---------- */
+(function(){
+  const top=D.DATA.top25,god=D.DATA.god;
+  // scatter LOC x CC
+  const W=900,H=420,padL=55,padB=40,padT=15,padR=15;
+  const maxLoc=Math.max(...top.map(f=>f.loc)),maxCC=Math.max(...top.map(f=>f.cc));
+  const X=l=>padL+(W-padL-padR)*l/maxLoc,Y=c=>H-padB-(H-padT-padB)*c/maxCC;
+  let grid='';
+  for(let i=0;i<=5;i++){const x=padL+(W-padL-padR)*i/5;grid+=`<line x1="${x}" y1="${padT}" x2="${x}" y2="${H-padB}" stroke="var(--border)"/><text x="${x}" y="${H-padB+16}" text-anchor="middle" font-size="10" fill="var(--muted)">${Math.round(maxLoc*i/5)}</text>`;}
+  for(let i=0;i<=5;i++){const y=H-padB-(H-padT-padB)*i/5;grid+=`<line x1="${padL}" y1="${y}" x2="${W-padR}" y2="${y}" stroke="var(--border)"/><text x="${padL-6}" y="${y+3}" text-anchor="end" font-size="10" fill="var(--muted)">${Math.round(maxCC*i/5)}</text>`;}
+  const dots=top.map(f=>`<circle cx="${X(f.loc)}" cy="${Y(f.cc)}" r="${5+Math.min(8,f.cc/6)}" fill="${f.cc>=30?'var(--bad)':f.cc>=18?'var(--warn)':'var(--accent)'}" fill-opacity=".8" style="cursor:pointer" data-fn="${f.fn}" data-file="${f.file}:${f.line}"><title>${f.fn} — ${f.file}:${f.line} — loc ${f.loc}, cc ${f.cc}</title></circle>`).join('');
+  const scatter=`<svg id="scatter" viewBox="0 0 ${W} ${H}">${grid}
+    <text x="${(W)/2}" y="${H-6}" text-anchor="middle" font-size="11" fill="var(--muted)">LOC de la fonction →</text>
+    <text x="14" y="${H/2}" font-size="11" fill="var(--muted)" transform="rotate(-90 14 ${H/2})" text-anchor="middle">Complexité cyclomatique →</text>${dots}</svg>`;
+  $('#v4').innerHTML=`
+  <div class="card"><h3>Nuage de points — Top 25 fonctions (LOC × complexité cyclomatique estimée)</h3>${scatter}
+  <div class="legend">Rouge ≥30 · orange ≥18 · bleu sinon. Cliquez sur un point pour inspecter. Métriques mesurées par script (profondeur d'imbrication et paramètres disponibles dans le tableau).</div></div>
+  <div class="card"><h3>Top 25 des fonctions les plus complexes (triable)</h3>
+  <table id="ccTable"><thead><tr><th>Lang</th><th>Fonction</th><th>Fichier:ligne</th><th class="num">LOC</th><th class="num">CC</th><th class="num">Prof.</th><th class="num">Params</th></tr></thead>
+  <tbody>${top.map(f=>`<tr><td>${f.lang}</td><td>${f.fn}()</td><td style="white-space:normal">${f.file}:${f.line}</td><td class="num">${f.loc}</td><td class="num">${f.cc}</td><td class="num">${f.depth}</td><td class="num">${f.params}</td></tr>`).join('')}</tbody></table></div>
+  <div class="grid2">
+   <div class="card"><h3>God files (> 400 lignes net, hors tests/généré)</h3><table><tbody>
+    ${god.map(([f,n])=>`<tr><td style="white-space:normal">${f}</td><td class="num">${fmt(n)}</td></tr>`).join('')}
+   </tbody></table></div>
+   <div class="card"><h3>Recommandations de découpage</h3><ul class="tight">
+    <li><b>generate_product_variants</b> (variants.rs:594, 718 L, cc 64) : extraire validation axes / génération combinaisons / persistance en 3 fonctions nommées.</li>
+    <li><b>update_admin_product / create_admin_product</b> (products.rs:1671/1297) : séparer transaction catalogue, médias, prix et stock.</li>
+    <li><b>create_order_payment_attempt_with_clock</b> (payments.rs:290, 687 L, prof. 8) : découper en étapes du state machine déjà documenté.</li>
+    <li><b>God files</b> : orders.rs (4 526 L), tax.rs (3 037 L), cart.rs (2 701 L) → modules par domaine (ex: orders/place.rs, orders/cancel.rs).</li>
+    <li><b>Frontend</b> : checkout-page.component.ts (1 053 L) et variant-wizard-page.component.ts (buildGeneratePayload cc 38) → extraire en services/signals dédiés.</li>
+   </ul></div></div>`;
+  const tbl=$('#ccTable');
+  tbl.querySelectorAll('th').forEach((th,i)=>th.onclick=()=>{
+    const asc=th.dataset.asc!=='1';th.dataset.asc=asc?'1':'0';
+    const rows=[...tbl.tBodies[0].rows];
+    rows.sort((a,b)=>{const x=a.cells[i].textContent,y=b.cells[i].textContent;
+      const nx=parseFloat(x)||0,ny=parseFloat(y)||0;return asc?(isNaN(nx)?x.localeCompare(y):nx-ny):(isNaN(nx)?y.localeCompare(x):ny-nx);});
+    rows.forEach(r=>tbl.tBodies[0].appendChild(r));});
+  $('#scatter').addEventListener('click',e=>{
+    const c=e.target.closest('circle');if(!c)return;
+    alert(c.dataset.fn+' — '+c.dataset.file);});
+})();
+
+/* ---------- VUE 5 ---------- */
+(function(){
+  const W=900,H=440,padL=60,padB=50,padT=20,padR=20;
+  const X=i=>padL+(W-padL-padR)*i/5,Y=e=>H-padB-(H-padT-padB)*e/5;
+  let grid=`<line x1="${X(2.5)}" y1="${padT}" x2="${X(2.5)}" y2="${H-padB}" stroke="var(--border)" stroke-dasharray="5 4"/>
+  <line x1="${padL}" y1="${Y(2.5)}" x2="${W-padR}" y2="${Y(2.5)}" stroke="var(--border)" stroke-dasharray="5 4"/>
+  <text x="${X(3.75)}" y="${padT+14}" text-anchor="middle" font-size="11" fill="var(--good)">Quick Wins</text>
+  <text x="${X(1.25)}" y="${padT+14}" text-anchor="middle" font-size="11" fill="var(--warn)">Chantiers majeurs</text>
+  <text x="${X(3.75)}" y="${H-padB-6}" text-anchor="middle" font-size="11" fill="var(--accent)">Gains faciles</text>
+  <text x="${X(1.25)}" y="${H-padB-6}" text-anchor="middle" font-size="11" fill="var(--muted)">Basse priorité</text>
+  <text x="${W/2}" y="${H-8}" text-anchor="middle" font-size="11" fill="var(--muted)">Effort →</text>
+  <text x="16" y="${H/2}" font-size="11" fill="var(--muted)" transform="rotate(-90 16 ${H/2})" text-anchor="middle">Impact →</text>`;
+  const dots=D.PERF.map(p=>{const x=X(p.effort)+(Math.random()*30-15),y=Y(p.impact)+(Math.random()*30-15);
+    return `<circle cx="${x}" cy="${y}" r="9" fill="var(--accent2)" fill-opacity=".85" style="cursor:pointer" data-id="${p.id}"><title>${p.id} ${p.title}</title></circle><text x="${x}" y="${y-13}" text-anchor="middle" font-size="10" fill="var(--text)">${p.id}</text>`;}).join('');
+  $('#v5').innerHTML=`<div class="card"><h3>Matrice Impact × Effort (1 = faible, 5 = élevé)</h3>
+  <svg id="matrix" viewBox="0 0 ${W} ${H}">${grid}${dots}</svg></div>
+  <div id="perfList">${D.PERF.map(p=>`<div class="finding"><h4>${p.id} — ${p.title} <span class="badge sev-Info">${p.layer}</span></h4>
+   <p><b>Problème :</b> ${p.problem}</p><p><b>Cause racine :</b> ${p.cause}</p><p><b>Gain attendu :</b> ${p.gain}</p><p><b>Plan :</b> ${p.plan}</p></div>`).join('')}</div>`;
+  $('#matrix').addEventListener('click',e=>{const c=e.target.closest('circle');if(!c)return;
+    const el=[...document.querySelectorAll('#perfList .finding')].find(x=>x.querySelector('h4').textContent.includes(c.dataset.id));
+    if(el){el.scrollIntoView({behavior:'smooth',block:'center'});el.style.borderColor='var(--accent)';setTimeout(()=>el.style.borderColor='',1500);}});
+})();
+
+/* ---------- VUE 6 ---------- */
+(function(){
+  const key='gelyan-audit-checklist';
+  let done={};try{done=JSON.parse(localStorage.getItem(key)||'{}')}catch(e){}
+  const save=()=>localStorage.setItem(key,JSON.stringify(done));
+  function render(){
+    const groups={P0:[],P1:[],P2:[],P3:[]};D.ROADMAP.forEach(r=>groups[r.p].push(r));
+    $('#v6').innerHTML=`<div class="card"><h3>Plan d'action priorisé — coche pour suivre (persisté en localStorage)</h3>
+    <button class="btn" id="expMd">⬇ Exporter Markdown</button><button class="btn ghost" id="expJson">⬇ Exporter JSON</button>
+    ${['P0','P1','P2','P3'].map(p=>`<h3 style="margin:14px 0 6px"><span class="badge p-${p}">${p}</span> ${{'P0':'Immédiat','P1':'Court terme','P2':'Moyen terme','P3':'Hygiène'}[p]}</h3>
+    <div class="checklist">${groups[p].map(r=>`<label class="${done[r.id]?'done':''}"><input type="checkbox" data-id="${r.id}" ${done[r.id]?'checked':''}><span><b>${r.id}</b> [${r.sev}] — ${r.title}</span></label>`).join('')}</div>`).join('')}
+    <p class="legend">${Object.keys(done).filter(k=>done[k]).length}/${D.ROADMAP.length} actions cochées.</p></div>`;
+    document.querySelectorAll('#v6 input[type=checkbox]').forEach(cb=>cb.onchange=()=>{done[cb.dataset.id]=cb.checked;save();render();});
+    $('#expMd').onclick=()=>{
+      let md='# Checklist audit Gelyan\n\n';['P0','P1','P2','P3'].forEach(p=>{md+=`\n## ${p}\n`;groups[p].forEach(r=>{md+=`- [${done[r.id]?'x':' '}] **${r.id}** (${r.sev}) ${r.title}\n`;});});
+      download('gelyan-audit-checklist.md',md,'text/markdown');};
+    $('#expJson').onclick=()=>download('gelyan-audit-checklist.json',JSON.stringify({exported:new Date().toISOString(),items:D.ROADMAP.map(r=>({...r,done:!!done[r.id]}))},null,2),'application/json');
+  }
+  function download(name,content,type){const b=new Blob([content],{type});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=name;a.click();URL.revokeObjectURL(a.href);}
+  render();
+})();
+</script>
+</body>
+</html>
