@@ -128,15 +128,20 @@ impl OrderAxes {
     /// requires `confirmed`, a settled payment, and delivered/returned fulfillment.
     #[must_use]
     pub const fn can_complete(self) -> bool {
+        self.can_complete_with_untracked_shipments(false)
+    }
+
+    const fn can_complete_with_untracked_shipments(self, untracked_shipments: bool) -> bool {
         matches!(self.order_status, OrderStatus::Confirmed)
             && matches!(
                 self.payment_status,
                 PaymentStatus::Paid | PaymentStatus::PartiallyRefunded | PaymentStatus::Refunded
             )
-            && matches!(
+            && (matches!(
                 self.fulfillment_status,
                 FulfillmentStatus::Delivered | FulfillmentStatus::Returned
-            )
+            ) || (matches!(self.fulfillment_status, FulfillmentStatus::Shipped)
+                && untracked_shipments))
     }
 
     /// Pure domain transition validator for Admin orthogonal 3-axis updates.
@@ -144,6 +149,19 @@ impl OrderAxes {
         self,
         target_order_status: Option<OrderStatus>,
         target_fulfillment_status: Option<FulfillmentStatus>,
+    ) -> Result<Self, &'static str> {
+        self.apply_admin_transition_with_untracked_shipments(
+            target_order_status,
+            target_fulfillment_status,
+            false,
+        )
+    }
+
+    fn apply_admin_transition_with_untracked_shipments(
+        self,
+        target_order_status: Option<OrderStatus>,
+        target_fulfillment_status: Option<FulfillmentStatus>,
+        untracked_shipments: bool,
     ) -> Result<Self, &'static str> {
         let mut next = self;
 
@@ -169,9 +187,9 @@ impl OrderAxes {
                     next.order_status = OrderStatus::OnHold;
                 }
                 OrderStatus::Completed => {
-                    if !next.can_complete() {
+                    if !next.can_complete_with_untracked_shipments(untracked_shipments) {
                         return Err(
-                            "order can only be completed when confirmed, settled, and delivered or returned",
+                            "order can only be completed when confirmed, settled, and delivered, returned, or shipped without tracking",
                         );
                     }
                     next.order_status = OrderStatus::Completed;
@@ -1200,6 +1218,7 @@ async fn place_order_inner(
         "grand_total": grand_total_canonical,
     });
 
+    let shipping_vat_group = ctx.shipping_vat_group.as_ref().map(sqlx::types::Json);
     // Trigger `trg_orders_stamp_retention` authoritatively stamps `created_at = now()` and
     // floors `retention_until = compute_statutory_retention_until(legal_entity_id, created_at)`.
     let insert_order_res = sqlx::query_scalar!(
@@ -1242,7 +1261,7 @@ async fn place_order_inner(
             tax_amount,
             grand_total,
             extension_data,
-            vat_destination_country
+            vat_destination_country, shipping_vat_group, sale_tax_context
         )
         VALUES (
             $1, $2, $3, $4, $5,
@@ -1251,7 +1270,7 @@ async fn place_order_inner(
             'pending', 'pending', 'unfulfilled',
             $13, now(), $14, now(), $15,
             $16, $17, $18, $19, $20, $21, $22, $23,
-            $24, $25, $26, $27, $28, $29, $30, $31, $32
+            $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34
         )
         RETURNING id
         "#,
@@ -1287,6 +1306,8 @@ async fn place_order_inner(
         ctx.calculation.grand_total,
         order_extension_data,
         ctx.vat_destination_country.as_deref(),
+        shipping_vat_group as _,
+        ctx.sale_tax_context,
     )
     .fetch_one(&mut *tx)
     .await;
@@ -1347,9 +1368,9 @@ async fn place_order_inner(
                 row_tax_amount,
                 row_discount_amount,
                 row_total_excl_tax,
-                row_total_incl_tax
+                row_total_incl_tax, vat_group
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
             "#,
             order_id,
             meta.product_id,
@@ -1365,6 +1386,7 @@ async fn place_order_inner(
             line.row_discount_amount,
             line.row_total_excl_tax,
             line.row_total_incl_tax,
+            sqlx::types::Json(&line.vat_group) as _,
         )
         .execute(&mut *tx)
         .await
@@ -1664,6 +1686,7 @@ pub async fn confirm_bank_transfer(
             o.id,
             o.order_number,
             o.legal_entity_id,
+            o.channel_id,
             o.order_status,
             o.payment_status,
             o.fulfillment_status,
@@ -1846,6 +1869,13 @@ pub async fn confirm_bank_transfer(
             None => "Bank transfer confirmed by Admin".to_owned(),
         });
 
+    let auto_delivered = crate::shipments::auto_deliver_virtual_order_tx(&mut tx, order_id).await?;
+    let effective_fulfillment = if auto_delivered {
+        "delivered"
+    } else {
+        order.fulfillment_status.as_str()
+    };
+
     sqlx::query!(
         r#"
         INSERT INTO order_status_history (
@@ -1856,7 +1886,7 @@ pub async fn confirm_bank_transfer(
         "#,
         order_id,
         next_order_status,
-        order.fulfillment_status.as_str(),
+        effective_fulfillment,
         history_comment.as_str(),
         input.admin_id,
     )
@@ -1882,6 +1912,15 @@ pub async fn confirm_bank_transfer(
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
+
+    let _ = crate::invoicing::maybe_auto_invoice_on_payment_tx(
+        &mut tx,
+        order_id,
+        order.channel_id,
+        input.admin_id,
+        None,
+    )
+    .await?;
 
     tx.commit().await.map_err(db_err)?;
 
@@ -2210,8 +2249,23 @@ pub async fn transition_order_axes(
         });
     }
 
+    let untracked_shipments = if input.order_status == Some(OrderStatus::Completed)
+        && current.fulfillment_status == FulfillmentStatus::Shipped
+    {
+        sqlx::query_scalar("SELECT order_has_only_untracked_shipments($1)")
+            .bind(order_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?
+    } else {
+        false
+    };
     let next = current
-        .apply_admin_transition(input.order_status, input.fulfillment_status)
+        .apply_admin_transition_with_untracked_shipments(
+            input.order_status,
+            input.fulfillment_status,
+            untracked_shipments,
+        )
         .map_err(|reason| GelyanError::Conflict {
             code: "invalid_order_transition".to_owned(),
             message: format!("order {}: {reason}", order.order_number),
@@ -2542,11 +2596,38 @@ pub async fn complete_admin_payment_refund(
 ) -> Result<AdminOrderDetail, GelyanError> {
     let trimmed_ref = provider_refund_id.map(str::trim).filter(|s| !s.is_empty());
 
+    if let Some((_, order_id)) = crate::invoicing::confirm_credit_refund(
+        pool,
+        payment_refund_id,
+        &crate::invoicing::ConfirmPaymentRefundInput {
+            bank_reference: trimmed_ref.map(str::to_owned),
+            comment: comment.map(str::to_owned),
+            actor_admin_id: admin_id,
+            actor_name: None,
+        },
+        trimmed_ref,
+        true,
+    )
+    .await?
+    {
+        return get_admin_order_detail(pool, order_id).await;
+    }
+
     // `M12`: single atomic TX with a conditional transition (`pending`/`failed` -> `succeeded`)
     // so concurrent double-clicks emit exactly ONE settlement event and ONE audit entry.
     // Lot D `m3`: a PSP refund still `pending` belongs to the worker (see
     // `refund_can_be_settled_manually`, mirrored by the `provider_code`/`status` predicate below).
     let mut tx = pool.begin().await.map_err(db_err)?;
+    sqlx::query(
+        "SELECT id FROM orders WHERE id = (
+            SELECT op.order_id FROM payment_refunds pr JOIN order_payments op ON op.id = pr.order_payment_id
+            WHERE pr.id = $1 AND pr.credit_memo_id IS NULL
+         ) FOR UPDATE",
+    )
+    .bind(payment_refund_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
     let transitioned = sqlx::query!(
         r#"
         UPDATE payment_refunds pr
@@ -2559,6 +2640,7 @@ pub async fn complete_admin_payment_refund(
         currencies cur
         WHERE pr.id = $1
           AND (pr.status = 'failed' OR (pr.status = 'pending' AND pr.provider_code = 'bank_transfer'))
+          AND pr.credit_memo_id IS NULL
           AND pr.order_payment_id = op.id
           AND cur.code = pr.currency_code
         RETURNING
@@ -2748,76 +2830,40 @@ async fn finalize_canceled_order_tx(
     .await
     .map_err(db_err)?;
 
-    // 2. Aggregate quantities per (product_id, source_code) in STRICT ASCENDING order.
-    let items = sqlx::query!(
-        r#"
-        SELECT product_id, qty_canceled
-        FROM order_items
-        WHERE order_id = $1 AND product_id IS NOT NULL AND qty_canceled > 0
-        "#,
-        order_id,
+    // Match canceled units to the order journal before releasing stock in (product, source) order.
+    let mut reserved = crate::order_stock::order_stock_reservations(tx, order_id).await?;
+    let canceled = sqlx::query_as::<_, (Uuid, Decimal)>(
+        "SELECT product_id, SUM(qty_canceled) FROM order_items
+         WHERE order_id = $1 AND product_id IS NOT NULL AND qty_canceled > 0
+           AND product_type NOT IN ('virtual', 'downloadable')
+         GROUP BY product_id",
     )
+    .bind(order_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(db_err)?;
-
-    let mut releases: BTreeMap<(Uuid, String), Decimal> = BTreeMap::new();
-    for item in items {
-        if let Some(product_id) = item.product_id {
-            releases
-                .entry((product_id, DEFAULT_INVENTORY_SOURCE.to_owned()))
-                .and_modify(|q| *q += item.qty_canceled)
-                .or_insert(item.qty_canceled);
-        }
+    let mut releases = BTreeMap::new();
+    for (product_id, qty) in canceled {
+        crate::order_stock::allocate_stock_release(&mut reserved, &mut releases, product_id, qty)?;
     }
-
+    if reserved.values().any(|qty| !qty.is_zero()) {
+        return Err(GelyanError::Internal {
+            message: format!("unmatched stock reservations for canceled order {order_id}"),
+        });
+    }
     for ((product_id, source_code), qty) in releases {
-        let released = sqlx::query_scalar!(
-            r#"
-            UPDATE inventory_items
-            SET reserved_qty = reserved_qty - $1, updated_at = now()
-            WHERE product_id = $2
-              AND source_code = $3
-              AND reserved_qty >= $1
-            RETURNING (
-                new.manage_stock AND NOT new.allow_backorder
-                AND (old.quantity > old.reserved_qty) <> (new.quantity > new.reserved_qty)
-            ) AS "availability_changed!"
-            "#,
-            qty,
-            product_id,
-            source_code.as_str(),
-        )
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(db_err)?;
-
-        let Some(availability_changed) = released else {
-            return Err(GelyanError::Internal {
-                message: format!(
-                    "failed to release reserved_qty={qty} for product {product_id} on order {order_id}"
-                ),
-            });
-        };
-
-        let neg_qty = -qty;
-        sqlx::query!(
-            r#"
-            INSERT INTO inventory_reservations (product_id, source_code, order_id, qty_delta, reason)
-            VALUES ($1, $2, $3, $4, $5)
-            "#,
-            product_id,
-            source_code.as_str(),
-            order_id,
-            neg_qty,
-            reservation_reason,
-        )
-        .execute(&mut **tx)
-        .await
-        .map_err(db_err)?;
-
-        crate::pricing::enqueue_stock_search_update_tx(tx, product_id, availability_changed)
+        crate::order_stock::update_order_stock(tx, product_id, &source_code, -qty, Decimal::ZERO)
             .await?;
+        crate::order_stock::log_stock_movement(
+            tx,
+            order_id,
+            product_id,
+            &source_code,
+            -qty,
+            reservation_reason,
+            None,
+        )
+        .await?;
     }
 
     // 3. Void any pending (or open failed Stripe) payment attempts and enqueue async session expiration (`§4.2`).
@@ -2919,6 +2965,10 @@ CASE
     WHEN o.order_status = 'draft' THEN 'none'
     WHEN EXISTS (
         SELECT 1
+        FROM payment_alerts pa
+        WHERE pa.order_id = o.id AND pa.acknowledged_at IS NULL
+    ) OR EXISTS (
+        SELECT 1
         FROM payment_refunds pr
         JOIN order_payments op ON op.id = pr.order_payment_id
         WHERE op.order_id = o.id AND pr.status IN ('pending', 'failed')
@@ -2930,10 +2980,26 @@ CASE
     WHEN o.order_status = 'on_hold' THEN 'resume_on_hold'
     WHEN o.order_status = 'confirmed'
       AND o.payment_status = 'paid'
-      AND o.fulfillment_status = 'unfulfilled' THEN 'prepare_shipment'
+      AND EXISTS (
+          SELECT 1
+          FROM order_items oi
+          WHERE oi.order_id = o.id
+            AND oi.qty_invoiced < (oi.qty_ordered - oi.qty_canceled)
+      ) THEN 'issue_invoice'
+    WHEN o.order_status = 'confirmed'
+      AND o.payment_status IN ('paid', 'partially_refunded')
+      AND o.fulfillment_status IN ('unfulfilled', 'partially_shipped')
+      AND EXISTS (
+          SELECT 1
+          FROM order_items oi
+          WHERE oi.order_id = o.id
+            AND oi.product_type NOT IN ('virtual', 'downloadable')
+            AND oi.qty_shipped < (oi.qty_ordered - oi.qty_canceled - oi.qty_released_by_credit)
+      ) THEN 'prepare_shipment'
     WHEN o.order_status = 'confirmed'
       AND o.payment_status IN ('paid', 'partially_refunded', 'refunded')
-      AND o.fulfillment_status IN ('delivered', 'returned') THEN 'complete'
+      AND (o.fulfillment_status IN ('delivered', 'returned')
+        OR (o.fulfillment_status = 'shipped' AND order_has_only_untracked_shipments(o.id))) THEN 'complete'
     ELSE 'none'
 END
 "#;
@@ -2963,11 +3029,14 @@ const ORDER_ACTION_CANDIDATES_SQL: &str = r#"
         UNION
         SELECT op.order_id FROM payment_refunds pr
         JOIN order_payments op ON op.id = pr.order_payment_id
+        UNION
+        SELECT pa.order_id FROM payment_alerts pa
+        WHERE pa.acknowledged_at IS NULL AND pa.order_id IS NOT NULL
     )
 "#;
 
 /// Single shared SQL predicate matching `OrderNextAction::needs_action()` (`docs/design/gelyan-admin/README.md §5.2`).
-pub const ORDER_NEEDS_ACTION_PREDICATE_SQL: &str = "next_action IN ('review_refund', 'confirm_bank_transfer', 'resume_on_hold', 'prepare_shipment')";
+pub const ORDER_NEEDS_ACTION_PREDICATE_SQL: &str = "next_action IN ('review_refund', 'confirm_bank_transfer', 'resume_on_hold', 'issue_invoice', 'prepare_shipment', 'complete')";
 
 /// Maximum accepted length (in Unicode scalar values) of free-text order search `q`.
 pub const MAX_ADMIN_ORDER_SEARCH_LEN: usize = 100;
@@ -3704,6 +3773,7 @@ pub async fn get_admin_order_detail(
             pr.amount,
             pr.status,
             pr.metadata,
+            pr.psp_terminal,
             pr.created_at,
             pr.updated_at
         FROM payment_refunds pr
@@ -3724,7 +3794,12 @@ pub async fn get_admin_order_detail(
         let rf_minor = rf.minor_units as u32;
         let rf_money = Money::rounded(rf.amount, rf_cur, rf_minor);
         let rf_display = rf_money.display_for_locale_with_minor_units(&row.store_locale, rf_minor);
-        let can_mark_succeeded = refund_can_be_settled_manually(&rf.provider_code, &rf.status);
+        let can_mark_succeeded = if rf.credit_memo_id.is_some() {
+            (rf.status == "failed" && rf.psp_terminal)
+                || (rf.status == "pending" && rf.metadata["refund_mode"] == "offline")
+        } else {
+            refund_can_be_settled_manually(&rf.provider_code, &rf.status)
+        };
         refunds.push(AdminPaymentRefundView {
             id: rf.id,
             order_payment_id: rf.order_payment_id,

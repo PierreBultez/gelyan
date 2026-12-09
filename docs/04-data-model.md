@@ -1803,6 +1803,16 @@ CREATE INDEX idx_withdrawal_requests_email ON withdrawal_requests (LOWER(custome
 
 ---
 
+### P1.2a review hardening (migration 14)
+
+Order and accounting lines persist the frozen VAT group alongside canonical tax breakdowns. Orders retain the shipping VAT group and the sale tax jurisdiction. Existing records may have null per-component metadata and remain readable through their aggregate snapshots.
+
+Accounting headers are validated at issuance for their order, entity, currency and initial document state. Line triggers verify the parent order or credited invoice. The application role inserts business fields and updates permitted lifecycle fields. A partial unique index on `payment_refunds.credit_memo_id` enforces one linked refund while permitting payment anomalies without credit memos. Online credit refunds record a PSP attempt generation, first dispatch timestamp and definitive outcome under the order lock.
+
+A credit that releases a reservation increments `order_items.qty_released_by_credit`. Physical returns reference their dispatched `shipment_items.id` from the stock journal and keep the original source. Fulfillment and Admin completion use the remaining physical quantities and tracking state.
+
+The recovery function `enqueue_unsealed_facturx_documents()` derives durable rendering work from the accounting tables. Run it at renderer activation in P1.2b.
+
 ## 7. Domain E — Sessions, Transactional Job Outbox & Webhooks
 
 ```sql
@@ -1877,4 +1887,5 @@ Order history backfills known portal/admin origins when the legacy row contains 
 | **P0 review (Lot C)** | `orders.vat_destination_country` (+ one-time backfill with the corrected territory rules, frozen by `trg_orders_financial_immutability`), OSS partial index now covering `on_hold`, `sequences.fiscal_year` renamed `calendar_year` | The EU OSS counter reads the destination computed once at checkout (no SQL copy of the territory rules) and counts paid orders put on hold; the sequence column says what it really is. |
 | **P0 review (Lot E)** | One-time scrub of converted carts (PII columns, `extension_data`, `cart_items`), `chk_carts_converted_no_pii`, partial indexes `idx_carts_closed_updated` / `idx_carts_active_expires` (no new table) | GDPR Tier 1: a converted cart is never a second copy of the order's personal data, and `purge_housekeeping` deletes aged converted / abandoned / long-expired carts under `gelyan_app` (`orders.cart_id` set to NULL without tripping the order guards). |
 | **P1.1 (after spec)** | `product_variant_axes` + `ALTER TABLE attribute_definitions` (`display_mode`, `update_preview_image`, `use_product_image_for_swatch`, `show_in_product_list`) + `ALTER TABLE attribute_options` (`swatch_image_variants`) + `ALTER TABLE products` (`variant_combination_key`, unique parent combination index, hierarchy & configurable guards) + updated views `admin_product_health` & `admin_catalog_public_price` | Spec `docs/specs/configurable-products-and-swatches.md` approved before Sprint P1.1a. Enforces 1:N parent-variant hierarchy, combination uniqueness, GPSR inheritance, and parent price/stock aggregation. |
-| **P1.2 → P1.6 (after specs)** | `customer_addresses`, `shipments`, `shipment_items`, `shipment_tracks`, `invoices`, `invoice_items`, `credit_memos`, `credit_memo_items` (+ FK `payment_refunds.credit_memo_id`), `withdrawal_requests`, `sales_rules`, `sales_rule_coupons`, `sales_rule_usages`, `cms_pages`, `cms_page_translations`, `admin_audit_logs` | Every remaining P1 table is introduced **only after** its dedicated Clean Room spec in `docs/specs/` is approved. |
+| **P1.2a (delivered)** | `shipments`, `shipment_items`, `shipment_tracks` (+ `trg_shipments_extend_order_retention` & `SECURITY DEFINER` `scrub_order_children_on_anonymization()`), `invoices`, `invoice_items`, `credit_memos`, `credit_memo_items` (+ FK `payment_refunds.credit_memo_id`) | Migration 13 (`20260101000013_p1_2_invoicing_credit_memos_shipments.sql`): EN 16931 columns (`rounding_amount`, `notes`, `vat_category_code`, `adjustment_tax_rate`, `adjustment_vat_category_code`, `adjustment_label`, `reason`, `returned_to_stock`), hardened `created_xid` + `issued_at = now()` line locks, deferred total checks, JSONB whitelist immutability + one-way `pdf_storage_key`/`pdf_sha256` seal, and `gelyan_app` revocations. |
+| **P1.3 → P1.6 (after specs)** | `customer_addresses`, `withdrawal_requests`, `sales_rules`, `sales_rule_coupons`, `sales_rule_usages`, `cms_pages`, `cms_page_translations`, `admin_audit_logs` | Every remaining P1 table is introduced **only after** its dedicated Clean Room spec in `docs/specs/` is approved. |

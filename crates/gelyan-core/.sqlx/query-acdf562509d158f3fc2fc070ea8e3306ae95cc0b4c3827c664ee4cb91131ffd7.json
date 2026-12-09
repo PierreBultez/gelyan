@@ -1,0 +1,172 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            pr.id,\n            pr.order_payment_id,\n            pr.credit_memo_id,\n            pr.provider_code,\n            pr.provider_refund_id,\n            pr.currency_code,\n            cur.minor_units,\n            pr.amount,\n            pr.status,\n            pr.metadata,\n            pr.psp_terminal,\n            pr.created_at,\n            pr.updated_at\n        FROM payment_refunds pr\n        JOIN order_payments op ON op.id = pr.order_payment_id\n        JOIN currencies cur ON cur.code = pr.currency_code\n        WHERE op.order_id = $1\n        ORDER BY pr.created_at ASC, pr.id ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "payment_refunds",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "order_payment_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "payment_refunds",
+            "name": "order_payment_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "credit_memo_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "payment_refunds",
+            "name": "credit_memo_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "provider_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "payment_refunds",
+            "name": "provider_code"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "provider_refund_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "payment_refunds",
+            "name": "provider_refund_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "currency_code",
+        "type_info": "Bpchar",
+        "origin": {
+          "Table": {
+            "table": "payment_refunds",
+            "name": "currency_code"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "minor_units",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "currencies",
+            "name": "minor_units"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "amount",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "payment_refunds",
+            "name": "amount"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "payment_refunds",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "metadata",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "payment_refunds",
+            "name": "metadata"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "psp_terminal",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "payment_refunds",
+            "name": "psp_terminal"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "payment_refunds",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "payment_refunds",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "acdf562509d158f3fc2fc070ea8e3306ae95cc0b4c3827c664ee4cb91131ffd7"
+}

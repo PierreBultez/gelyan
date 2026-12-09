@@ -187,6 +187,34 @@ pub struct PaymentInitiationResult {
     pub metadata: serde_json::Value,
 }
 
+/// Context passed to [`PaymentProvider::execute_refund`] strictly outside any SQL transaction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaymentRefundContext {
+    pub payment_refund_id: Uuid,
+    pub order_id: Uuid,
+    pub channel_id: Uuid,
+    pub store_id: Uuid,
+    pub amount: Money,
+    pub currency_minor_units: u32,
+    pub provider_transaction_id: Option<String>,
+    pub payment_intent_id: Option<String>,
+    pub charge_id: Option<String>,
+    pub reason: String,
+    /// Deterministic PSP idempotency key (`refund:{payment_refund_id}`).
+    pub idempotency_key: String,
+}
+
+/// Outcome returned by [`PaymentProvider::execute_refund`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaymentRefundResult {
+    /// External PSP refund identifier (e.g. Stripe `re_...`).
+    pub provider_refund_id: String,
+    /// Optional PSP refund status (`succeeded`, `pending`, etc.).
+    pub status: Option<String>,
+    /// Structured provider metadata merged into `payment_refunds.metadata`.
+    pub metadata: serde_json::Value,
+}
+
 /// Payment provider extension trait (implemented by `gelyan-payment-*` crates).
 /// Effective provider mode safe to expose in the Admin dashboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -279,6 +307,28 @@ pub trait PaymentProvider: Send + Sync {
         _provider_transaction_id: &str,
     ) -> Result<ExpireSessionOutcome, GelyanError> {
         Ok(ExpireSessionOutcome::Expired)
+    }
+
+    /// Whether this payment provider supports programmatic online refunds via [`Self::execute_refund`].
+    ///
+    /// Defaults to `false` (offline methods such as Bank Transfer return `false`; Stripe returns `true`).
+    fn supports_online_refund(&self) -> bool {
+        false
+    }
+
+    /// Execute an online refund strictly outside any SQL transaction.
+    async fn execute_refund(
+        &self,
+        _ctx: &PaymentRefundContext,
+    ) -> Result<PaymentRefundResult, GelyanError> {
+        Err(GelyanError::Validation {
+            code: "online_refund_not_supported".to_owned(),
+            message: format!(
+                "payment provider '{}' does not support online refunds",
+                self.code()
+            ),
+            fields: BTreeMap::new(),
+        })
     }
 
     /// Execute Phase 2 payment initiation outside any SQL transaction.

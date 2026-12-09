@@ -2169,6 +2169,8 @@ pub enum PaymentAlertReasonDto {
     UnsupportedSettledCurrency,
     UntrackedProviderRefund,
     RefundFailed,
+    CreditMemoRefundUnknown,
+    PaidOrderItemsCanceled,
     Other,
 }
 
@@ -2181,6 +2183,8 @@ impl From<PaymentAlertReason> for PaymentAlertReasonDto {
             PaymentAlertReason::UnsupportedSettledCurrency => Self::UnsupportedSettledCurrency,
             PaymentAlertReason::UntrackedProviderRefund => Self::UntrackedProviderRefund,
             PaymentAlertReason::RefundFailed => Self::RefundFailed,
+            PaymentAlertReason::CreditMemoRefundUnknown => Self::CreditMemoRefundUnknown,
+            PaymentAlertReason::PaidOrderItemsCanceled => Self::PaidOrderItemsCanceled,
             PaymentAlertReason::Other => Self::Other,
         }
     }

@@ -198,13 +198,15 @@ impl FromStr for OrderPaymentStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OrderNextAction {
-    /// At least one `payment_refunds` entry is not `succeeded` (highest priority).
+    /// Open payment anomaly alert or `payment_refunds` entry in `pending`/`failed` (highest priority).
     ReviewRefund,
     /// Unpaid non-canceled order whose open payment attempt is a Bank Transfer awaiting confirmation.
     ConfirmBankTransfer,
     /// Order is administratively `on_hold` and awaits review / release.
     ResumeOnHold,
-    /// Order is paid and unfulfilled (ready to prepare shipment once P1.2 shipments land).
+    /// Order is confirmed & paid but still has uninvoiced quantities (manual or partial invoicing).
+    IssueInvoice,
+    /// Order is paid and still has unshipped physical quantities.
     PrepareShipment,
     /// Order satisfies completion transitions (`confirmed` + paid/refunded + shipped/delivered/returned).
     Complete,
@@ -219,6 +221,7 @@ impl OrderNextAction {
             Self::ReviewRefund => "review_refund",
             Self::ConfirmBankTransfer => "confirm_bank_transfer",
             Self::ResumeOnHold => "resume_on_hold",
+            Self::IssueInvoice => "issue_invoice",
             Self::PrepareShipment => "prepare_shipment",
             Self::Complete => "complete",
             Self::None => "none",
@@ -234,7 +237,9 @@ impl OrderNextAction {
             Self::ReviewRefund
                 | Self::ConfirmBankTransfer
                 | Self::ResumeOnHold
+                | Self::IssueInvoice
                 | Self::PrepareShipment
+                | Self::Complete
         )
     }
 }
@@ -253,6 +258,7 @@ impl FromStr for OrderNextAction {
             "review_refund" => Ok(Self::ReviewRefund),
             "confirm_bank_transfer" => Ok(Self::ConfirmBankTransfer),
             "resume_on_hold" => Ok(Self::ResumeOnHold),
+            "issue_invoice" => Ok(Self::IssueInvoice),
             "prepare_shipment" => Ok(Self::PrepareShipment),
             "complete" => Ok(Self::Complete),
             "none" => Ok(Self::None),

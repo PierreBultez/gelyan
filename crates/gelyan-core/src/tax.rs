@@ -165,10 +165,11 @@ pub struct SellerTaxProfile {
 }
 
 /// Resolved VAT rate and EN 16931 metadata for a single taxable line or shipping entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedTaxRate {
     pub vat_category_code: VatCategoryCode,
     /// Rate in percentage points (e.g. `20.0000`, `5.5000`, `0.0000`).
+    #[serde(with = "rust_decimal::serde::str")]
     pub rate: Decimal,
     pub name: String,
     pub exemption_reason_code: Option<String>,
@@ -448,6 +449,7 @@ pub struct CartCalculationInput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CalculatedLine {
     pub item_id: Uuid,
+    pub(crate) vat_group: ResolvedTaxRate,
     pub unit_price_excl_tax: Decimal,
     pub unit_price_incl_tax: Decimal,
     pub tax_rate: Decimal,
@@ -493,7 +495,7 @@ fn rate_to_multiplier(rate_pct: Decimal) -> Decimal {
     rate_pct / Decimal::from(100)
 }
 
-fn format_tax_rate_4dp(rate: Decimal) -> String {
+pub(crate) fn format_tax_rate_4dp(rate: Decimal) -> String {
     format_rate(rate, 4)
 }
 
@@ -825,6 +827,7 @@ pub fn calculate_cart_totals(
         subtotal_incl_tax += line_incl[idx];
 
         calculated_lines.push(CalculatedLine {
+            vat_group: line.tax.clone(),
             item_id: line.item_id,
             unit_price_excl_tax: unit_excl,
             unit_price_incl_tax: unit_incl,
@@ -989,6 +992,7 @@ pub fn core_config_sections_with_metadata() -> Vec<ConfigSectionSchemaWithMetada
         core_oss_config_section_with_metadata(),
         core_tax_config_section_with_metadata(),
         crate::swatches::core_catalog_swatches_config_section_with_metadata(),
+        crate::invoicing::core_sales_invoicing_config_section_with_metadata(),
     ]
 }
 
@@ -1139,6 +1143,27 @@ pub(crate) async fn lookup_tax_rule_tx(
     region_code: &str,
     postcode: &str,
 ) -> Result<Option<TaxRuleCandidate>, GelyanError> {
+    lookup_tax_rule_at_tx(
+        tx,
+        product_tax_class_id,
+        customer_tax_class_code,
+        country_code,
+        region_code,
+        postcode,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn lookup_tax_rule_at_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    product_tax_class_id: Uuid,
+    customer_tax_class_code: &str,
+    country_code: &str,
+    region_code: &str,
+    postcode: &str,
+    at: Option<OffsetDateTime>,
+) -> Result<Option<TaxRuleCandidate>, GelyanError> {
     let country = country_code.trim().to_ascii_uppercase();
     let region = region_code.trim().to_ascii_uppercase();
 
@@ -1160,11 +1185,12 @@ pub(crate) async fn lookup_tax_rule_tx(
         WHERE tr.product_tax_class_id = $1
           AND ctc.code = $2
           AND tr.country_code = $3
-          AND tr.valid_period @> now()
+          AND tr.valid_period @> COALESCE($4::timestamptz, now())
         "#,
         product_tax_class_id,
         customer_tax_class_code,
         country,
+        at,
     )
     .fetch_all(&mut **tx)
     .await
@@ -1319,22 +1345,15 @@ pub async fn compute_oss_totals_tx(
     let row = sqlx::query!(
         r#"
         WITH qualifying AS (
-            -- Review Lot C: `M5` counts paid orders put on hold; `S1` reads the destination VAT
-            -- country persisted at checkout instead of re-deriving territories in SQL.
-            SELECT
-                o.created_at,
-                CASE
-                    WHEN UPPER(BTRIM(o.currency_code)) = 'EUR'
-                        THEN ROUND(o.subtotal_excl_tax + o.shipping_excl_tax, 2)
-                    WHEN UPPER(BTRIM(o.base_currency_code)) = 'EUR' AND o.currency_rate > 0
-                        THEN ROUND((o.subtotal_excl_tax + o.shipping_excl_tax) / o.currency_rate, 2)
-                    ELSE NULL
-                END AS net_eur
+            SELECT o.id, o.created_at, o.subtotal_excl_tax + o.shipping_excl_tax AS sale_base,
+                   CASE
+                       WHEN o.currency_code = 'EUR' THEN 1::numeric
+                       WHEN o.base_currency_code = 'EUR' AND o.currency_rate > 0 THEN o.currency_rate
+                   END AS eur_rate
             FROM orders o
             WHERE o.legal_entity_id = $1
               AND o.order_status IN ('confirmed', 'on_hold', 'completed')
-              AND o.payment_status IN ('paid', 'partially_refunded')
-              AND o.created_at >= $2
+              AND o.payment_status IN ('paid', 'partially_refunded', 'refunded')
               AND o.created_at < $3
               AND o.vat_destination_country IS NOT NULL
               AND o.vat_destination_country <> $5
@@ -1344,14 +1363,24 @@ pub async fn compute_oss_totals_tx(
                   WHERE tb->>'vat_category_code' = 'K'
                      OR tb->>'exemption_reason_code' = 'VATEX-FR-FRANCHISE'
               )
+        ), movements AS (
+            SELECT created_at AS movement_at, ROUND(sale_base / eur_rate, 2) AS net_eur, TRUE AS sale
+            FROM qualifying WHERE created_at >= $2
+            UNION ALL
+            SELECT cm.issued_at,
+                   -ROUND((cm.subtotal_excl_tax - cm.discount_amount
+                         + cm.shipping_excl_tax + cm.adjustment_amount) / q.eur_rate, 2),
+                   FALSE
+            FROM credit_memos cm JOIN qualifying q ON q.id = cm.order_id
+            WHERE cm.issued_at >= $2 AND cm.issued_at < $3
         )
         SELECT
-            COALESCE(SUM(net_eur) FILTER (WHERE created_at < $4), 0::numeric) AS "prev_total_eur!",
-            COALESCE(SUM(net_eur) FILTER (WHERE created_at >= $4), 0::numeric) AS "curr_total_eur!",
-            COUNT(*) FILTER (WHERE created_at < $4 AND net_eur IS NOT NULL)::bigint AS "prev_count!",
-            COUNT(*) FILTER (WHERE created_at >= $4 AND net_eur IS NOT NULL)::bigint AS "curr_count!",
+            COALESCE(SUM(net_eur) FILTER (WHERE movement_at < $4), 0::numeric) AS "prev_total_eur!",
+            COALESCE(SUM(net_eur) FILTER (WHERE movement_at >= $4), 0::numeric) AS "curr_total_eur!",
+            COUNT(*) FILTER (WHERE sale AND movement_at < $4 AND net_eur IS NOT NULL)::bigint AS "prev_count!",
+            COUNT(*) FILTER (WHERE sale AND movement_at >= $4 AND net_eur IS NOT NULL)::bigint AS "curr_count!",
             COUNT(*) FILTER (WHERE net_eur IS NULL)::bigint AS "unconvertible_count!"
-        FROM qualifying
+        FROM movements
         "#,
         legal_entity_id,
         prev_start,

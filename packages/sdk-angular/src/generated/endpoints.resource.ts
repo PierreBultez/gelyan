@@ -14,9 +14,16 @@ import type {
   AdminCategoryTreeResponseDto,
   AdminConfigSchemaResponseDto,
   AdminConfigValuesResponseDto,
+  AdminCreditMemoDetailDto,
+  AdminCreditMemoListResponseDto,
   AdminDashboardDto,
+  AdminInvoiceDetailDto,
+  AdminInvoiceListResponseDto,
+  AdminOrderCreditMemosResponseDto,
   AdminOrderDetailDto,
+  AdminOrderInvoicesResponseDto,
   AdminOrderListResponseDto,
+  AdminOrderShipmentsResponseDto,
   AdminOrderViewCountsDto,
   AdminOssStatusResponseDto,
   AdminPaymentAlertListDto,
@@ -40,6 +47,8 @@ import type {
   GetStorefrontBootstrapParams,
   HealthResponse,
   ListAdminAttachableVariantCandidatesParams,
+  ListAdminCreditMemosParams,
+  ListAdminInvoicesParams,
   ListAdminOrdersParams,
   ListAdminPaymentAlertsParams,
   ListAdminProductsParams,
@@ -318,10 +327,72 @@ export function getAdminConfigValuesResource(params?: Signal<GetAdminConfigValue
 /**
  * @remarks httpResource is available in Angular 19.2 and later.
  */
+export function listAdminCreditMemosResource(params: Signal<ListAdminCreditMemosParams | undefined> | undefined,
+  options: OrvalHttpResourceOptions<AdminCreditMemoListResponseDto, unknown> & { defaultValue: NoInfer<AdminCreditMemoListResponseDto> }): HttpResourceRef<AdminCreditMemoListResponseDto>;
+export function listAdminCreditMemosResource(params?: Signal<ListAdminCreditMemosParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminCreditMemoListResponseDto, unknown>): HttpResourceRef<AdminCreditMemoListResponseDto | undefined>;
+export function listAdminCreditMemosResource(params?: Signal<ListAdminCreditMemosParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminCreditMemoListResponseDto, unknown>): HttpResourceRef<AdminCreditMemoListResponseDto | undefined> {
+  return httpResource<AdminCreditMemoListResponseDto>(() => {
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/credit-memos`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function getAdminCreditMemoResource(id: Signal<string | undefined>,
+  options: OrvalHttpResourceOptions<AdminCreditMemoDetailDto, unknown> & { defaultValue: NoInfer<AdminCreditMemoDetailDto> }): HttpResourceRef<AdminCreditMemoDetailDto>;
+export function getAdminCreditMemoResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<AdminCreditMemoDetailDto, unknown>): HttpResourceRef<AdminCreditMemoDetailDto | undefined>;
+export function getAdminCreditMemoResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<AdminCreditMemoDetailDto, unknown>): HttpResourceRef<AdminCreditMemoDetailDto | undefined> {
+  return httpResource<AdminCreditMemoDetailDto>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/credit-memos/${id()}`, options)), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
 export function getAdminDashboardResource(options: OrvalHttpResourceOptions<AdminDashboardDto, unknown> & { defaultValue: NoInfer<AdminDashboardDto> }): HttpResourceRef<AdminDashboardDto>;
 export function getAdminDashboardResource(options?: OrvalHttpResourceOptions<AdminDashboardDto, unknown>): HttpResourceRef<AdminDashboardDto | undefined>;
 export function getAdminDashboardResource(options?: OrvalHttpResourceOptions<AdminDashboardDto, unknown>): HttpResourceRef<AdminDashboardDto | undefined> {
   return httpResource<AdminDashboardDto>(() => applyOrvalRequestExtension(`/api/admin/v1/dashboard`, options), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function listAdminInvoicesResource(params: Signal<ListAdminInvoicesParams | undefined> | undefined,
+  options: OrvalHttpResourceOptions<AdminInvoiceListResponseDto, unknown> & { defaultValue: NoInfer<AdminInvoiceListResponseDto> }): HttpResourceRef<AdminInvoiceListResponseDto>;
+export function listAdminInvoicesResource(params?: Signal<ListAdminInvoicesParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminInvoiceListResponseDto, unknown>): HttpResourceRef<AdminInvoiceListResponseDto | undefined>;
+export function listAdminInvoicesResource(params?: Signal<ListAdminInvoicesParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminInvoiceListResponseDto, unknown>): HttpResourceRef<AdminInvoiceListResponseDto | undefined> {
+  return httpResource<AdminInvoiceListResponseDto>(() => {
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/invoices`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function getAdminInvoiceResource(id: Signal<string | undefined>,
+  options: OrvalHttpResourceOptions<AdminInvoiceDetailDto, unknown> & { defaultValue: NoInfer<AdminInvoiceDetailDto> }): HttpResourceRef<AdminInvoiceDetailDto>;
+export function getAdminInvoiceResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<AdminInvoiceDetailDto, unknown>): HttpResourceRef<AdminInvoiceDetailDto | undefined>;
+export function getAdminInvoiceResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<AdminInvoiceDetailDto, unknown>): HttpResourceRef<AdminInvoiceDetailDto | undefined> {
+  return httpResource<AdminInvoiceDetailDto>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/invoices/${id()}`, options)), options);
 }
 
 /**
@@ -391,6 +462,42 @@ export function getAdminOrderResource(id: Signal<string | undefined>,
 export function getAdminOrderResource(id: Signal<string | undefined>,
   options?: OrvalHttpResourceOptions<AdminOrderDetailDto, unknown>): HttpResourceRef<AdminOrderDetailDto | undefined> {
   return httpResource<AdminOrderDetailDto>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/orders/${id()}`, options)), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function listAdminOrderCreditMemosResource(orderId: Signal<string | undefined>,
+  options: OrvalHttpResourceOptions<AdminOrderCreditMemosResponseDto, unknown> & { defaultValue: NoInfer<AdminOrderCreditMemosResponseDto> }): HttpResourceRef<AdminOrderCreditMemosResponseDto>;
+export function listAdminOrderCreditMemosResource(orderId: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<AdminOrderCreditMemosResponseDto, unknown>): HttpResourceRef<AdminOrderCreditMemosResponseDto | undefined>;
+export function listAdminOrderCreditMemosResource(orderId: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<AdminOrderCreditMemosResponseDto, unknown>): HttpResourceRef<AdminOrderCreditMemosResponseDto | undefined> {
+  return httpResource<AdminOrderCreditMemosResponseDto>(() => (orderId() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/orders/${orderId()}/credit-memos`, options)), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function listAdminOrderInvoicesResource(orderId: Signal<string | undefined>,
+  options: OrvalHttpResourceOptions<AdminOrderInvoicesResponseDto, unknown> & { defaultValue: NoInfer<AdminOrderInvoicesResponseDto> }): HttpResourceRef<AdminOrderInvoicesResponseDto>;
+export function listAdminOrderInvoicesResource(orderId: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<AdminOrderInvoicesResponseDto, unknown>): HttpResourceRef<AdminOrderInvoicesResponseDto | undefined>;
+export function listAdminOrderInvoicesResource(orderId: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<AdminOrderInvoicesResponseDto, unknown>): HttpResourceRef<AdminOrderInvoicesResponseDto | undefined> {
+  return httpResource<AdminOrderInvoicesResponseDto>(() => (orderId() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/orders/${orderId()}/invoices`, options)), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function listAdminOrderShipmentsResource(orderId: Signal<string | undefined>,
+  options: OrvalHttpResourceOptions<AdminOrderShipmentsResponseDto, unknown> & { defaultValue: NoInfer<AdminOrderShipmentsResponseDto> }): HttpResourceRef<AdminOrderShipmentsResponseDto>;
+export function listAdminOrderShipmentsResource(orderId: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<AdminOrderShipmentsResponseDto, unknown>): HttpResourceRef<AdminOrderShipmentsResponseDto | undefined>;
+export function listAdminOrderShipmentsResource(orderId: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<AdminOrderShipmentsResponseDto, unknown>): HttpResourceRef<AdminOrderShipmentsResponseDto | undefined> {
+  return httpResource<AdminOrderShipmentsResponseDto>(() => (orderId() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/orders/${orderId()}/shipments`, options)), options);
 }
 
 /**
@@ -675,11 +782,18 @@ export type GetAdminMeResourceResult = NonNullable<AdminAuthResponseDto>
 export type GetAdminCategoryTreeResourceResult = NonNullable<AdminCategoryTreeResponseDto>
 export type GetAdminConfigSchemaResourceResult = NonNullable<AdminConfigSchemaResponseDto>
 export type GetAdminConfigValuesResourceResult = NonNullable<AdminConfigValuesResponseDto>
+export type ListAdminCreditMemosResourceResult = NonNullable<AdminCreditMemoListResponseDto>
+export type GetAdminCreditMemoResourceResult = NonNullable<AdminCreditMemoDetailDto>
 export type GetAdminDashboardResourceResult = NonNullable<AdminDashboardDto>
+export type ListAdminInvoicesResourceResult = NonNullable<AdminInvoiceListResponseDto>
+export type GetAdminInvoiceResourceResult = NonNullable<AdminInvoiceDetailDto>
 export type ListAdminOrdersResourceResult = NonNullable<AdminOrderListResponseDto>
 export type ExportAdminOrdersCsvResourceResult = NonNullable<Blob>
 export type GetAdminOrderViewCountsResourceResult = NonNullable<AdminOrderViewCountsDto>
 export type GetAdminOrderResourceResult = NonNullable<AdminOrderDetailDto>
+export type ListAdminOrderCreditMemosResourceResult = NonNullable<AdminOrderCreditMemosResponseDto>
+export type ListAdminOrderInvoicesResourceResult = NonNullable<AdminOrderInvoicesResponseDto>
+export type ListAdminOrderShipmentsResourceResult = NonNullable<AdminOrderShipmentsResponseDto>
 export type ListAdminPaymentAlertsResourceResult = NonNullable<AdminPaymentAlertListDto>
 export type ListAdminProductsResourceResult = NonNullable<AdminProductListResponseDto>
 export type GetAdminProductViewCountsResourceResult = NonNullable<AdminProductViewCountsDto>

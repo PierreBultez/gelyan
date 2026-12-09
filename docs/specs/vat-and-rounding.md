@@ -402,7 +402,7 @@ For a non-exempt EU legal entity (`is_vat_exempt == FALSE` and `origin_country.i
    - Gelyan MUST expose an OSS tracker gauge per `legal_entity_id` displaying $S_{\text{prev}}$, $S_{\text{curr}}$, percentage of `10,000.00 EUR`, and alert thresholds at **80% (`8,000.00 EUR`)** and **100% (`> 10,000.00 EUR`)** so the merchant can register for the French DGFiP *Guichet unique TVA (OSS)* in time.
    - `tax.oss_opted_in` is configured at **Global** scope (`module_id = 'core'`, `section_id = 'oss'`) so OSS status stays consistent across all channels of the legal entity.
 4. **P0 Scope Notes (`v0.3`)**:
-   - **Calendar attribution & credit memos**: Until `credit_memos` land in P1.2, P0 OSS aggregation attributes qualifying sales by `orders.created_at` and counts `partially_refunded` orders gross (without deducting credit memos).
+   - **Calendar attribution & credit memos**: Attribute the qualifying sale by `orders.created_at` and its credit by `credit_memos.issued_at`. Both movements use calendar periods in the legal entity timezone. Paid, partially refunded and fully refunded sales contribute their original base, and issued credits contribute their reversal in the applicable period.
    - **Currency conversion**: P0 converts non-EUR orders only when `base_currency_code = 'EUR'` with a positive `currency_rate` and fails closed on non-EUR carts without voluntary `tax.oss_opted_in` until multi-currency ECB FX rates land in P1.
    - **Intra-EU B2B (`K`)**: The Category `K` reverse-charge short-circuit is implemented and unit/proptest-verified in the VAT engine; live EU VIES VAT-number validation lands in P1 (P0 guest checkout passes `buyer_vat_validated = false`).
 

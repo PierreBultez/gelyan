@@ -70,14 +70,25 @@ async fn migrations_create_dedicated_core_table_and_exclude_future_sprint_tables
         assert!(exists, "Sprint 2-4 table `{table}` must exist");
     }
 
-    let forbidden_tables = [
+    let p1_2_tables = [
+        "shipments",
+        "shipment_items",
+        "shipment_tracks",
         "invoices",
         "invoice_items",
         "credit_memos",
         "credit_memo_items",
-        "shipments",
-        "withdrawal_requests",
     ];
+    for table in p1_2_tables {
+        let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(format!("public.{table}"))
+            .fetch_one(&pool)
+            .await
+            .expect("to_regclass query failed");
+        assert!(exists, "P1.2 table `{table}` must exist");
+    }
+
+    let forbidden_tables = ["withdrawal_requests", "sales_rules", "cms_pages"];
 
     for table in forbidden_tables {
         let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
@@ -87,7 +98,7 @@ async fn migrations_create_dedicated_core_table_and_exclude_future_sprint_tables
             .expect("to_regclass query failed");
         assert!(
             !exists,
-            "P1 table `{table}` must NOT exist in P0 migrations"
+            "Future P1.3+ table `{table}` must NOT exist before its sprint"
         );
     }
 }

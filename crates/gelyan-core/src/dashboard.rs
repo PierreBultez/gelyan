@@ -262,6 +262,9 @@ fn order_summary_to_todo_item(
         OrderNextAction::ResumeOnHold => {
             format!("Commande suspendue · {amount_display}")
         }
+        OrderNextAction::IssueInvoice => {
+            format!("Payée · facture à émettre · {amount_display}")
+        }
         OrderNextAction::PrepareShipment => {
             format!("Payée · prête à expédier · {amount_display}")
         }

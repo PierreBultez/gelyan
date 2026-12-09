@@ -8,6 +8,7 @@ use utoipa::OpenApi;
 
 use crate::admin;
 use crate::admin_catalog;
+use crate::admin_invoicing;
 use crate::catalog_dto::{
     AdminAttributeDefinitionDto, AdminAttributeListResponseDto, AdminAttributeOptionDto,
     AdminAttributeSetDto, AdminAttributeSetItemDto, AdminAttributeSetItemInputDto,
@@ -67,6 +68,18 @@ use crate::dto::{
     UpdateLegalEntityTaxRegimeRequestDto, WorkerServiceStatusDto,
 };
 use crate::health::{self, HealthResponse};
+use crate::invoicing_dto::{
+    AdminCreditMemoDetailDto, AdminCreditMemoItemDto, AdminCreditMemoListResponseDto,
+    AdminCreditMemoRefundDto, AdminCreditMemoSummaryDto, AdminInvoiceDetailDto,
+    AdminInvoiceItemDto, AdminInvoiceListResponseDto, AdminInvoiceSummaryDto,
+    AdminOrderCreditMemosResponseDto, AdminOrderInvoicesResponseDto,
+    AdminOrderShipmentsResponseDto, AdminShipmentDetailDto, AdminShipmentItemDto,
+    AdminShipmentTrackDto, CancelAdminOrderItemsRequestDto, ConfirmPaymentRefundRequestDto,
+    CreateAdminCreditMemoRequestDto, CreateAdminShipmentRequestDto, CreditMemoAdjustmentInputDto,
+    CreditMemoItemInputDto, InvoiceItemInputDto, IssueAdminInvoiceRequestDto, RefundModeDto,
+    ShipmentItemInputDto, ShipmentStatusDto, ShipmentTrackInputDto,
+    TransitionAdminShipmentRequestDto,
+};
 use crate::storefront;
 
 struct AdminHttpContract;
@@ -113,7 +126,17 @@ impl utoipa::Modify for AdminHttpContract {
                 || path.ends_with("/variants/attach")
                 || path.ends_with("/variants/{variant_id}")
                 || path.ends_with("/attachable-candidates");
-            if swatch || variants {
+            let invoicing = path.starts_with("/api/admin/v1/")
+                && [
+                    "/shipments",
+                    "/invoices",
+                    "/credit-memos",
+                    "/payment-refunds/",
+                    "/cancel-items",
+                ]
+                .iter()
+                .any(|segment| path.contains(segment));
+            if swatch || variants || invoicing {
                 for (operation, mutation, json_body, multipart) in [
                     (item.get.as_mut(), false, false, false),
                     (item.post.as_mut(), true, !swatch, swatch),
@@ -149,7 +172,16 @@ impl utoipa::Modify for AdminHttpContract {
                     });
                     if mutation {
                         responses.entry("403".to_owned()).or_insert_with(|| {
-                            problem("Missing CSRF header or insufficient role")
+                            let description = if invoicing {
+                                if path.contains("/shipments") {
+                                    "urn:gelyan:error:csrf_header_missing"
+                                } else {
+                                    "urn:gelyan:error:csrf_header_missing or urn:gelyan:error:insufficient_role"
+                                }
+                            } else {
+                                "Missing CSRF header or insufficient role"
+                            };
+                            problem(description)
                                 .build()
                                 .into()
                         });
@@ -161,7 +193,7 @@ impl utoipa::Modify for AdminHttpContract {
                                 .into()
                         });
                     }
-                    if json_body {
+                    if json_body && (!invoicing || operation.request_body.is_some()) {
                         responses
                             .entry("415".to_owned())
                             .or_insert_with(|| problem("Expected application/json").build().into());
@@ -370,6 +402,22 @@ impl utoipa::Modify for AdminHttpContract {
         admin_catalog::post_attach_product_variants,
         admin_catalog::delete_product_variant_handler,
         admin_catalog::get_attachable_variant_candidates,
+        admin_invoicing::get_order_shipments,
+        admin_invoicing::post_order_shipment,
+        admin_invoicing::post_transition_shipment,
+        admin_invoicing::post_shipment_track,
+        admin_invoicing::delete_shipment_track_handler,
+        admin_invoicing::get_invoices,
+        admin_invoicing::get_order_invoices,
+        admin_invoicing::post_order_invoice,
+        admin_invoicing::get_invoice_detail,
+        admin_invoicing::get_credit_memos,
+        admin_invoicing::get_order_credit_memos,
+        admin_invoicing::post_order_credit_memo,
+        admin_invoicing::get_credit_memo_detail,
+        admin_invoicing::post_confirm_payment_refund,
+        admin_invoicing::post_retry_payment_refund,
+        admin_invoicing::post_cancel_order_items,
     ),
     components(
         schemas(
@@ -553,6 +601,34 @@ impl utoipa::Modify for AdminHttpContract {
             AttachProductVariantsRequestDto,
             AttachableVariantCandidateDto,
             AttachableVariantCandidatesResponseDto,
+            ShipmentStatusDto,
+            ShipmentItemInputDto,
+            ShipmentTrackInputDto,
+            CreateAdminShipmentRequestDto,
+            TransitionAdminShipmentRequestDto,
+            AdminShipmentItemDto,
+            AdminShipmentTrackDto,
+            AdminShipmentDetailDto,
+            AdminOrderShipmentsResponseDto,
+            CancelAdminOrderItemsRequestDto,
+            InvoiceItemInputDto,
+            IssueAdminInvoiceRequestDto,
+            AdminInvoiceSummaryDto,
+            AdminInvoiceListResponseDto,
+            AdminInvoiceItemDto,
+            AdminInvoiceDetailDto,
+            AdminOrderInvoicesResponseDto,
+            RefundModeDto,
+            CreditMemoItemInputDto,
+            CreditMemoAdjustmentInputDto,
+            CreateAdminCreditMemoRequestDto,
+            ConfirmPaymentRefundRequestDto,
+            AdminCreditMemoRefundDto,
+            AdminCreditMemoItemDto,
+            AdminCreditMemoSummaryDto,
+            AdminCreditMemoListResponseDto,
+            AdminCreditMemoDetailDto,
+            AdminOrderCreditMemosResponseDto,
         )
     ),
     tags(

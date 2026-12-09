@@ -5,10 +5,12 @@
 
 pub mod admin;
 pub mod admin_catalog;
+pub mod admin_invoicing;
 pub mod catalog_dto;
 pub mod dto;
 pub mod error;
 pub mod health;
+pub mod invoicing_dto;
 pub mod media_static;
 pub mod openapi;
 pub mod security;
@@ -310,6 +312,51 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
         .route(
             "/payment-alerts/{id}/acknowledge",
             post(admin::post_acknowledge_payment_alert),
+        )
+        // Sprint P1.2a — Shipments, Immutable Invoices, Credit Memos & Refunds
+        .route(
+            "/orders/{order_id}/cancel-items",
+            post(admin_invoicing::post_cancel_order_items),
+        )
+        .route(
+            "/orders/{order_id}/shipments",
+            get(admin_invoicing::get_order_shipments).post(admin_invoicing::post_order_shipment),
+        )
+        .route(
+            "/shipments/{id}/transition",
+            post(admin_invoicing::post_transition_shipment),
+        )
+        .route(
+            "/shipments/{id}/tracks",
+            post(admin_invoicing::post_shipment_track),
+        )
+        .route(
+            "/shipments/{id}/tracks/{track_id}",
+            delete(admin_invoicing::delete_shipment_track_handler),
+        )
+        .route("/invoices", get(admin_invoicing::get_invoices))
+        .route(
+            "/orders/{order_id}/invoices",
+            get(admin_invoicing::get_order_invoices).post(admin_invoicing::post_order_invoice),
+        )
+        .route("/invoices/{id}", get(admin_invoicing::get_invoice_detail))
+        .route("/credit-memos", get(admin_invoicing::get_credit_memos))
+        .route(
+            "/orders/{order_id}/credit-memos",
+            get(admin_invoicing::get_order_credit_memos)
+                .post(admin_invoicing::post_order_credit_memo),
+        )
+        .route(
+            "/credit-memos/{id}",
+            get(admin_invoicing::get_credit_memo_detail),
+        )
+        .route(
+            "/payment-refunds/{id}/confirm",
+            post(admin_invoicing::post_confirm_payment_refund),
+        )
+        .route(
+            "/payment-refunds/{id}/retry",
+            post(admin_invoicing::post_retry_payment_refund),
         )
         // Sprint 4 — EN 16931 Tax Rules, EU OSS Tracker & Art. 293 B
         .route(

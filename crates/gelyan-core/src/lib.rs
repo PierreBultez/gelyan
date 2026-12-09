@@ -12,11 +12,14 @@ pub mod cart;
 pub mod catalog;
 pub mod categories;
 pub mod config;
+mod credit_refunds;
 pub mod dashboard;
 pub mod db;
 pub mod demo;
 pub mod hooks;
+pub mod invoicing;
 pub mod media;
+mod order_stock;
 pub mod orders;
 pub mod payment_alerts;
 pub mod payments;
@@ -25,6 +28,7 @@ pub mod products;
 pub mod routing;
 pub mod search;
 pub mod seed;
+pub mod shipments;
 pub mod swatches;
 pub mod tax;
 pub mod variants;
@@ -96,6 +100,22 @@ pub use demo::{
     DEMO_SOAP_SLUG, DEMO_VIRTUAL_SKU, DEMO_VIRTUAL_SLUG, DemoInstallReport, install_demo_data,
     install_demo_data_with_media,
 };
+pub use invoicing::{
+    AdminCreditMemoListFilter, AdminInvoiceListFilter, CONFIG_AUTO_INVOICE_ON_PAYMENT,
+    CONFIG_CREDIT_MEMO_PREFIX, CONFIG_INVOICE_FOOTER_LEGAL_NOTICE,
+    CONFIG_INVOICE_PAYMENT_TERMS_TEXT, CONFIG_INVOICE_PREFIX, CONFIG_SHIPMENT_PREFIX,
+    ChannelInvoicingSettings, ConfirmPaymentRefundInput, CreateCreditMemoInput,
+    CreditMemoAdjustmentInput, CreditMemoDetail, CreditMemoItemDetail, CreditMemoItemInput,
+    CreditMemoRefundSummary, CreditMemoSummary, DeferredFacturxRenderHandler, INVOICING_MODULE_ID,
+    InvoiceDetail, InvoiceItemDetail, InvoiceItemInput, InvoiceSummary, IssueInvoiceInput,
+    JOB_TYPE_ACCOUNTING_RENDER_FACTURX_PDF, JOB_TYPE_PAYMENT_EXECUTE_REFUND, PaginatedCreditMemos,
+    PaginatedInvoices, PaymentExecuteRefundHandler, ProratedLineAmounts, RefundMode,
+    TaxBreakdownInputEntry, build_tax_breakdown, cancel_order_items_pre_invoice,
+    confirm_payment_refund, core_sales_invoicing_config_section,
+    core_sales_invoicing_config_section_with_metadata, create_credit_memo, get_credit_memo,
+    get_invoice, issue_invoice, issue_invoice_in_tx, list_credit_memos, list_invoices,
+    list_order_credit_memos, list_order_invoices, prorate_line_amounts, retry_payment_refund,
+};
 pub use media::{
     ALLOWED_MEDIA_ROLES, DEFAULT_AVIF_QUALITY, DEFAULT_AVIF_SPEED, DEFAULT_MAX_OUTPUT_EDGE,
     DEFAULT_WEBP_QUALITY, EncodedMediaImage, EncodedMediaSet, EncodedMediaVariant,
@@ -163,6 +183,12 @@ pub use search::{
     search_storefront_products, sync_product_in_search, sync_search_settings_all_stores,
 };
 pub use seed::{SeedSummary, seed_baseline};
+pub use shipments::{
+    CreateShipmentInput, ShipmentDetail, ShipmentItemDetail, ShipmentItemInput, ShipmentStatus,
+    ShipmentTrackDetail, ShipmentTrackInput, TransitionShipmentInput, add_shipment_track,
+    create_shipment, delete_shipment_track, get_shipment, list_order_shipments,
+    transition_shipment,
+};
 pub use swatches::{
     CONFIG_SWATCH_CART_THUMBNAIL_SOURCE, CONFIG_SWATCH_GALLERY_STRATEGY, CONFIG_SWATCH_PER_PRODUCT,
     CONFIG_SWATCH_SHOW_IN_LIST, CONFIG_SWATCH_SHOW_OOS, CONFIG_SWATCH_SHOW_TOOLTIP,

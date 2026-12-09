@@ -1212,7 +1212,10 @@ pub struct ListTaxRulesQuery {
     pub active_only: Option<bool>,
 }
 
-fn require_payment_write_role(auth: &AuthenticatedAdmin, instance: &str) -> Result<(), ApiError> {
+pub(crate) fn require_payment_write_role(
+    auth: &AuthenticatedAdmin,
+    instance: &str,
+) -> Result<(), ApiError> {
     if !can_write_payments(&auth.session.admin.role_code) {
         tracing::warn!(
             target: "gelyan::audit",

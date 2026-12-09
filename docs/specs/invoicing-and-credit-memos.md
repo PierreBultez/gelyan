@@ -91,14 +91,14 @@ Extending Sprint 5's shared `needs_action` predicate (`docs/design/gelyan-admin/
 | 3 | `resume_on_hold` | `order_status = 'on_hold'`. |
 | 4 | `issue_invoice` | `order_status = 'confirmed'`, `payment_status = 'paid'`, AND at least one `order_items` row has `qty_invoiced < qty_ordered - qty_canceled` (occurs when `auto_invoice_on_payment = false` or after partial invoicing). |
 | 5 | `prepare_shipment` | `order_status = 'confirmed'`, `payment_status IN ('paid', 'partially_refunded')`, AND at least one physical `order_items` row has `qty_shipped < qty_ordered - qty_canceled`. |
-| 6 | `complete` | `order_status = 'confirmed'`, `payment_status IN ('paid', 'partially_refunded', 'refunded')`, all physical items shipped (`fulfillment_status IN ('shipped', 'delivered', 'returned')`). |
+| 6 | `complete` | `order_status = 'confirmed'`, `payment_status IN ('paid', 'partially_refunded', 'refunded')`, the completion gate in §1.3 accepts the current fulfillment state. Untracked shipments must have been dispatched. The action appears in the shared `needs_action` queue. |
 | 7 | `none` | All other states (`completed`, `canceled`, Stripe `pending` awaiting shopper). |
 
 ---
 
 ## 2. Data Model, P1.2 Migration & SQL Immutability Invariants
 
-All P1.2 schema objects land in a single Sprint P1.2a `sqlx` migration (strictly matching [04-data-model.md §6](../04-data-model.md#6-domain-d--carts-orders-shipments-hardened-invoicescredit-memos-refunds--withdrawals) with the additions explicitly noted below).
+P1.2a introduces the schema in migration 13 and strengthens issuance and refund invariants in forward migration 14 (strictly matching [04-data-model.md §6](../04-data-model.md#6-domain-d--carts-orders-shipments-hardened-invoicescredit-memos-refunds--withdrawals) with the additions explicitly noted below).
 
 ### 2.1. Shipments Tables (`shipments`, `shipment_items`, `shipment_tracks`)
 
@@ -158,8 +158,9 @@ Exact blueprint from [04-data-model.md §6](../04-data-model.md#6-domain-d--cart
 Every single safeguard below MUST be active for **all** database roles (triggers fire even for table owners) and verified by `#[sqlx::test]` under `gelyan_app`:
 
 1. **Server-Authoritative Issuance Stamp (`BEFORE INSERT`)**:
-   - Forces `NEW.created_xid := pg_current_xact_id()`, `NEW.issued_at := now()`, and `NEW.retention_until := GREATEST(COALESCE(NEW.retention_until, v_min), compute_statutory_retention_until(NEW.legal_entity_id, NEW.issued_at))`.
-   - Client-supplied `created_xid`, `issued_at`, or shorter `retention_until` values are unconditionally overwritten.
+   - Sets `created_xid := pg_current_xact_id()`, `issued_at := now()`, and `retention_until := compute_statutory_retention_until(legal_entity_id, issued_at)`.
+   - The issue trigger computes and owns the issuance timestamp, XID and statutory retention. New headers start unsealed, unanonymized and with `e_invoice_status = 'not_submitted'`. The application role has column-scoped insert and update privileges.
+   - Invoice headers must match their order's entity and currency. Credit headers must also match their invoice. An invoice line belongs to its order, and a credit line belongs to the credited invoice. Each credit memo can link to at most one refund, which must match the credit memo and payment's order, currency and amount.
 2. **Same-Transaction & Post-Restore-Safe Line Lock (`BEFORE INSERT` on `invoice_items` & `credit_memo_items`)**:
    - Verifies **BOTH** `parent.created_xid = pg_current_xact_id()` **AND** `parent.issued_at = now()`.
    - Checking both prevents inserting lines into an already-issued document *and* prevents post-`pg_restore` XID-reset forgery.
@@ -187,7 +188,7 @@ Every single safeguard below MUST be active for **all** database roles (triggers
 Gelyan reuses the `sequences` table (`docs/04-data-model.md §3`) with `entity_type IN ('order', 'invoice', 'shipment', 'credit_memo')`:
 
 1. **Period Boundary**: `calendar_year: i16` MUST be computed in **`legal_entities.timezone`** using **`jiff`** (e.g., `Europe/Paris`), NEVER server UTC.
-2. **Default Number Formats** (configurable prefix/suffix/pad_length per legal entity / channel):
+2. **Default Number Formats**. Channels configure the prefix at issuance. The legal entity, document type and calendar year share one counter, suffix and pad length. A channel prefix change applies to subsequent documents. Existing document numbers remain immutable:
    - Invoice: `INV-{YYYY}-{NNNNNN}` (e.g., `INV-2026-000001`)
    - Credit Memo: `CM-{YYYY}-{NNNNNN}` (e.g., `CM-2026-000001`)
    - Shipment: `SHP-{YYYY}-{NNNNNN}` (e.g., `SHP-2026-000001`)
@@ -206,10 +207,10 @@ Gelyan reuses the `sequences` table (`docs/04-data-model.md §3`) with `entity_t
   - `order.order_status IN ('confirmed', 'completed')` (rejected with `409 urn:gelyan:error:order_not_shippable` if `pending`, `canceled`, `on_hold`, or `draft`).
   - `order.payment_status IN ('paid', 'partially_refunded')` (unpaid orders MUST NOT be shipped).
   - Request specifies one or more `{ order_item_id, qty }` lines (or omits `items` to ship all remaining shippable physical quantities).
-  - Every targeted `order_item` MUST belong to `order_id`, MUST be physical (`product_type != 'virtual'`, else `422 urn:gelyan:error:virtual_item_not_shippable`), and MUST satisfy `0 < qty <= qty_ordered - qty_shipped - qty_canceled` (else `409 urn:gelyan:error:shipment_qty_exceeds_remaining`).
+  - Every targeted `order_item` MUST belong to `order_id`, MUST be physical (`product_type != 'virtual'`, else `422 urn:gelyan:error:virtual_item_not_shippable`), and MUST satisfy `0 < qty <= qty_ordered - qty_shipped - qty_canceled - qty_released_by_credit` (else `409 urn:gelyan:error:shipment_qty_exceeds_remaining`).
 - **Atomic SQL Transaction**:
   1. Lock the `orders` row (`SELECT ... FOR UPDATE`) and its `order_items`.
-  2. For all targeted lines whose `product_id IS NOT NULL`, sort by **`(product_id ASC, source_code ASC)`** (mandatory global lock order per `checkout-and-payment-state-machine.md §3.1` mutation path 4):
+  2. Verify that the selected source holds sufficient reservations for this order. A shipment uses a single source. For all targeted lines whose `product_id IS NOT NULL`, sort by **`(product_id ASC, source_code ASC)`** (mandatory global lock order per `checkout-and-payment-state-machine.md §3.1` mutation path 4):
      ```sql
      UPDATE inventory_items
      SET quantity = quantity - $1,
@@ -271,11 +272,11 @@ Triggered either automatically on payment settlement (when `auto_invoice_on_paym
 - **Preconditions**:
   - `order.order_status IN ('confirmed', 'on_hold', 'completed')` and `order.payment_status IN ('paid', 'partially_refunded')`.
   - Every requested `{ order_item_id, qty }` satisfies `0 < qty <= qty_ordered - qty_invoiced - qty_canceled`.
-  - At least 1 line item MUST be invoiced (shipping-only invoices are not supported; shipping is included on the first invoice unless explicitly deferred on a partial invoice, and MUST be invoiced at most once across all invoices of an order).
+  - At least 1 line item MUST be invoiced (shipping-only invoices are not supported; shipping defaults to the first invoice and is invoiced once. A partial invoice may defer it. The final invoice rejects explicit deferral when shipping remains outstanding).
 - **Exact EN 16931 Line & Total Calculation**:
   - **Full single invoice** (the 99% case, including `auto_invoice_on_payment = true`): copies the exact frozen line amounts (`row_total_excl_tax`, `row_tax_amount`, `row_discount_amount`, `row_total_incl_tax`), `shipping_excl_tax`, `shipping_tax_amount`, `tax_breakdown_snapshot`, and `grand_total` from the order so `invoice.grand_total == order.grand_total` down to the exact cent.
-  - **Partial invoice**: prorates each line's `row_discount_amount`, `row_total_excl_tax`, and `row_tax_amount` deterministically using `round_currency` (`MidpointAwayFromZero`); the final partial invoice absorbing the remaining quantity of a line takes the exact residual (`order_item.row_* - SUM(prior_invoice_items.row_*)`) so the sum of partial invoices ALWAYS equals the exact order line total with zero rounding drift.
-  - Recomputes `tax_breakdown_snapshot` from the invoice's lines + invoiced shipping, sorted canonically per `vat-and-rounding.md §2.9`.
+  - **Partial invoice**: allocates `row_discount_amount`, `row_total_excl_tax`, and `row_tax_amount` against the rounded cumulative target using `round_currency` (`MidpointAwayFromZero`). Each slice takes the difference between that target and the posted allocations. The final slice uses the exact outstanding balance. Historical over-allocation requiring a negative final slice triggers `accounting_proration_requires_reconciliation`.
+  - Recomputes `tax_breakdown_snapshot` from the frozen line and shipping VAT groups, including the category, rate and exemption reason. The canonical JSON keys are `rate`, `vat_amount`, and `gross_total`. Existing immutable snapshots remain readable, including the earlier partial-document key aliases. Historical records without per-component groups use the available fiscal information in the aggregate snapshot. Issuance rejects an ambiguous legacy group with `accounting_vat_requires_reconciliation`.
 - **Frozen Snapshots**:
   - `seller_snapshot`: captured from `legal_entities` at issuance time (`legal_name`, `siren`, `siret`, `vat_number`, `legal_address`, `contact_email`, `is_vat_exempt`, `vat_exemption_mention`, `invoice_footer_legal_notice`).
   - `buyer_snapshot`: captured from `orders` (`customer_email`, `customer_first_name`, `customer_last_name`, `billing_address_snapshot`, `buyer_company_name`, `buyer_siren`, `buyer_vat_number`).
@@ -291,7 +292,8 @@ Triggered either automatically on payment settlement (when `auto_invoice_on_paym
 
 - Full pre-invoice cancellation remains governed by `checkout-and-payment-state-machine.md §4` (`order_status = 'pending'`, `payment_status IN ('unpaid', 'pending', 'failed')`, zero invoices, zero shipments).
 - **Pre-Invoice Partial Line Amendment (when `auto_invoice_on_payment = false` and no invoice covers those units yet)**:
-  - An Admin MAY cancel remaining uninvoiced, unshipped units of a `confirmed` order *only if* `qty_invoiced = 0` and `qty_shipped = 0` on the targeted units, releasing stock in ascending `(product_id ASC, source_code ASC)` order. Once an invoice has been issued for an item, any reduction MUST go through a **Credit Memo** (§6).
+  - `POST /api/admin/v1/orders/{order_id}/cancel-items` allows `admin` and `super_admin` to cancel quantities while the order is `confirmed` and automatic invoicing is disabled. The targeted lines must have `qty_invoiced = 0` and `qty_shipped = 0`, and at least one active unit must remain on the order.
+  - Release the order's own reservations in ascending `(product_id, source_code)` order. The next invoice uses the remaining quantities and amounts. Preserve the capture and enqueue `paid_order_items_canceled` with the exact portion of captured funds to reconcile. The amendment has no associated credit memo because its units were never invoiced. Credited invoiced units follow §6.
 
 ---
 
@@ -309,18 +311,19 @@ Triggered either automatically on payment settlement (when `auto_invoice_on_paym
   - Optional `adjustment`: `{ amount_excl_tax: Decimal, label: String, tax_class_id: Option<Uuid> }`:
     - Positive `amount_excl_tax` increases the credit memo (goodwill refund); negative `amount_excl_tax` decreases it (retained fee).
     - If `tax_class_id` is omitted, defaults to the majority VAT rate/category on `invoice_id` (or `0%` exempt `E` + `VATEX-FR-FRANCHISE` when `seller_snapshot.is_vat_exempt = true`).
-    - `adjustment_tax_amount = round_currency(adjustment_amount * rate / 100, minor_units)`.
+    - An explicit product tax class uses the jurisdiction and customer tax class from the sale, the applicable region and postcode, and the rule valid at order creation. Sale-wide exemptions apply to adjustments.
+    - `adjustment_tax_amount = round_currency(adjustment_amount * rate / 100, minor_units)`. The shipping portion retains its invoiced VAT group and allocates VAT against the rounded cumulative shipping credit.
   - Computed `grand_total` MUST be strictly `> 0`, MUST NOT exceed `invoice.grand_total - SUM(prior credit memos on invoice_id)`, and MUST NOT exceed `order.total_paid - order.total_refunded` (else `409 urn:gelyan:error:refund_exceeds_paid_amount`).
   - **Refund Mode (`refund_mode: 'online' | 'offline'`)**:
     - `online`: allowed ONLY if the order's captured `order_payments` provider supports online refunds (`PaymentProvider::supports_online_refund() == true`, i.e., Stripe). Otherwise rejected with `422 urn:gelyan:error:online_refund_not_supported`.
     - `offline`: allowed for any payment provider (e.g., Bank Transfer return wire, or manual fallback when a Stripe payment is older than Stripe's refund window).
 - **Atomic SQL Transaction**:
-  1. Lock `orders` row, `order_items`, `order_payments`, and `invoices` row.
+  1. Lock the order before all child rows. Select the captured payment that funded the order, excluding anomaly payments, and reserve against its refundable balance. Settlement, retry and webhook reconciliation lock the order, payment and refund in that order.
   2. Compute exact prorated line amounts (residual on final credited unit so total credited == total invoiced with zero cent drift) and recompute `tax_breakdown_snapshot`.
   3. Acquire `credit_memo_number` via atomic `sequences` UPSERT (`entity_type = 'credit_memo'`).
   4. `INSERT INTO credit_memos` and `INSERT INTO credit_memo_items`.
   5. Update `order_items.qty_refunded = qty_refunded + qty`.
-  6. For every line with `return_to_stock = true` (and `product_id IS NOT NULL`), sort by **`(product_id ASC, source_code ASC)`**, increment `inventory_items.quantity = quantity + qty`, and insert `inventory_reservations` (`qty_delta = +qty`, `reason = 'credit_memo_restock'`).
+  6. For `return_to_stock = true`, allocate still-reserved units first and remove them from shippable quantities. Release their reservation with reason `credit_memo_reservation_release`. Physical returns increment the original dispatched source and record `credit_memo_shipment_return` with the shipment item. Cancel any applicable draft shipment before releasing its reservation. Lock stock rows in ascending `(product_id, source_code)` order.
   7. Insert `payment_refunds` row (`order_payment_id`, `credit_memo_id = cm.id`, `provider_code`, `currency_code`, `amount = cm.grand_total`, `status = 'pending'`, `metadata` with `{ "refund_mode": ..., "credit_memo_number": ... }`):
      - If `refund_mode = 'online'`: enqueue `async_jobs` task `payment.execute_refund` (`{ "payment_refund_id": refund.id }`). **NEVER call Stripe inside the SQL transaction!**
      - If `refund_mode = 'offline'` and `mark_offline_settled = true`: immediately set `payment_refunds.status = 'succeeded'` (with optional `bank_reference` in `metadata`) and update `order_payments.amount_refunded`, `orders.total_refunded`, and `orders.payment_status` (`partially_refunded` or `refunded`). Otherwise leave `payment_refunds.status = 'pending'` until Admin confirms the return wire via `POST /api/admin/v1/payment-refunds/{id}/confirm`.
@@ -329,16 +332,20 @@ Triggered either automatically on payment settlement (when `auto_invoice_on_paym
 
 ### 6.2. Online Refund Worker Execution (`payment.execute_refund`)
 
-1. Worker loads `payment_refunds` (`status = 'pending'`), parent `order_payments`, and channel/store config.
-2. Resolves `PaymentProvider` by `provider_code` and calls `provider.execute_refund(&ctx)` **outside any SQL transaction**, passing `idempotency_key = format!("refund:{}", payment_refund.id)`.
-3. On PSP success (`provider_refund_id` returned):
-   - Short SQL tx: updates `payment_refunds` (`status = 'succeeded'`, `provider_refund_id`), increments `order_payments.amount_refunded` and `orders.total_refunded`, updates `order_payments.status` and `orders.payment_status` (`partially_refunded` if `total_refunded < total_paid`, `refunded` if `total_refunded == total_paid`), and records an audit entry in `order_status_history`.
-4. On permanent PSP failure (retries exhausted):
-   - Marks `payment_refunds.status = 'failed'` and inserts a `payment_alerts` row (`reason = 'credit_memo_refund_failed'`) so it surfaces immediately in Admin `next_action = 'review_refund'`. Admin can retry or settle offline.
+1. Reserve the refundable amount and enqueue one attempt within the same order transaction. The worker confirms the generation under the order lock, then releases the transaction before calling the PSP.
+2. The first call uses `refund:{id}`. An authorized retry after a definitive failure increments the attempt and uses `refund:{id}:{attempt}`. Resends use the same key within Stripe's retention window. Stripe receives the refund and order IDs plus the attempt for subsequent requests, so signed events can attach before the PSP reference is recorded.
+3. Worker results and webhooks share a settlement transaction with Admin confirmation. Success updates the refund, captured-payment balance and state, order balance and state, and settlement history exactly once. Anomaly refunds remain in their payment workflow.
+4. `pending` and `requires_action` retain the reservation. `failed` and `canceled` release it, raise a payment alert and permit a balance-checked retry or offline fallback. A transport failure or exhausted idempotency window leaves the amount reserved and creates an unresolved-outcome alert. The confirmed PSP outcome is required before offline fallback.
+
+### 6.3. OSS attribution
+
+A qualifying sale contributes its VAT-exclusive amount in the entity's local calendar year of order creation. A credit reduces the qualifying amount in the local calendar year of its own `issued_at`. Checkout and the Admin OSS tracker use the same two annual totals.
 
 ---
 
 ## 7. Factur-X (`EN 16931` / COMFORT) XML, PDF/A-3b, XMP & CI Validation
+
+When activating the P1.2b renderer, call `SELECT enqueue_unsealed_facturx_documents();` after replacing the P1.2a placeholder handler. The procedure reconstructs work from unsealed invoices and credit memos, including records whose completed placeholder jobs were purged. Repeated calls leave one active job per document. The renderer must treat an already-sealed document as complete.
 
 ### 7.1. UN/CEFACT CII XML Structure (`factur-x.xml`)
 
@@ -479,7 +486,7 @@ Added with backwards-compatible defaults on `PaymentProvider` in `crates/gelyan-
 
 ## 9. Admin REST API Contracts & Error Taxonomy (RFC 9457)
 
-All endpoints live under `/api/admin/v1`, require Admin authentication + `X-Gelyan-Client`, emit `Cache-Control: no-store`, and are exported via `utoipa` 6 → Orval 8 (`sdk-core` + `sdk-angular`). Monetary fields always expose both exact decimal strings and server-formatted `*_display` strings.
+All endpoints live under `/api/admin/v1`, require an Admin session, emit `Cache-Control: no-store`, and are exported via `utoipa` 6 → Orval 8 (`sdk-core` + `sdk-angular`). Mutations require the `X-Gelyan-Client` CSRF header. `operator`, `admin` and `super_admin` can read documents and mutate shipments. Invoice issuance, pre-invoice cancellation and credit or refund mutations require `admin` or `super_admin`. The P1.2b PDF download operations use the same authentication and cache rules. Monetary fields always expose both exact decimal strings and server-formatted `*_display` strings.
 
 ### 9.1. Endpoints
 
@@ -492,6 +499,7 @@ All endpoints live under `/api/admin/v1`, require Admin authentication + `X-Gely
 | `DELETE /api/admin/v1/shipments/{id}/tracks/{track_id}` | Remove a tracking number before delivery. |
 | `GET /api/admin/v1/invoices` | Paginated global list of invoices (filters: `q`, `legal_entity_id`, `issued_from`, `issued_to`, `pdf_ready`). |
 | `GET /api/admin/v1/orders/{order_id}/invoices` | List invoices for an order. |
+| `POST /api/admin/v1/orders/{order_id}/cancel-items` | Cancel specified uninvoiced and unshipped quantities while manual invoicing is enabled. |
 | `POST /api/admin/v1/orders/{order_id}/invoices` | Issue full or partial immutable invoice (enqueues Factur-X PDF job). |
 | `GET /api/admin/v1/invoices/{id}` | Detailed invoice view (items, tax breakdown, snapshots, PDF status). |
 | `GET /api/admin/v1/invoices/{id}/pdf` | Download sealed Factur-X PDF/A-3b (`application/pdf`, `Cache-Control: no-store`, `ETag: "<pdf_sha256>"`); returns `409 urn:gelyan:error:pdf_not_ready` while worker is still rendering. |
@@ -507,9 +515,15 @@ All endpoints live under `/api/admin/v1`, require Admin authentication + `X-Gely
 
 | HTTP | Code | Meaning |
 | :---: | :--- | :--- |
+| `403` | `csrf_header_missing` | Missing or invalid `X-Gelyan-Client` header on a mutation. |
+| `403` | `insufficient_role` | A financial mutation requires `admin` or `super_admin`. |
+| `409` | `shipping_required_on_final_invoice` | The final invoice must include outstanding shipping. |
+| `409` | `refund_in_progress_at_provider` | Offline confirmation requested while the online attempt is active or unresolved. |
+| `409` | `accounting_proration_requires_reconciliation` | Historical allocations leave an inconsistent residual. |
+| `409` | `accounting_vat_requires_reconciliation` | Historical data does not identify a unique VAT group for the line or shipping. |
 | `409` | `order_not_shippable` | Order is not in `confirmed`/`completed` or not paid. |
 | `422` | `virtual_item_not_shippable` | Attempted to ship or restock a `virtual` product. |
-| `409` | `shipment_qty_exceeds_remaining` | Requested shipment qty exceeds `qty_ordered - qty_shipped - qty_canceled`. |
+| `409` | `shipment_qty_exceeds_remaining` | Requested shipment qty exceeds `qty_ordered - qty_shipped - qty_canceled - qty_released_by_credit`. |
 | `409` | `invalid_shipment_transition` | Disallowed shipment status transition (e.g., canceling an already-shipped parcel). |
 | `409` | `order_not_invoiceable` | Order is not paid or has no remaining uninvoiced quantities. |
 | `409` | `invoice_qty_exceeds_remaining` | Requested invoice qty exceeds `qty_ordered - qty_invoiced - qty_canceled`. |

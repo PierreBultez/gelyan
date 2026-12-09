@@ -17,6 +17,7 @@ export const OrderNextAction = {
   review_refund: 'review_refund',
   confirm_bank_transfer: 'confirm_bank_transfer',
   resume_on_hold: 'resume_on_hold',
+  issue_invoice: 'issue_invoice',
   prepare_shipment: 'prepare_shipment',
   complete: 'complete',
   none: 'none',

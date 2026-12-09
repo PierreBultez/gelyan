@@ -12,8 +12,9 @@ use gelyan_api::{
 };
 use gelyan_core::{
     AsyncWorker, ConfigService, JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY,
-    JOB_TYPE_STRIPE_EXECUTE_REFUND, JOB_TYPE_STRIPE_EXPIRE_SESSION, LocalMediaStorage, MasterKey,
-    PaymentAnomalyAlertHandler, WorkerConfig, WorkerHeartbeat,
+    JOB_TYPE_PAYMENT_EXECUTE_REFUND, JOB_TYPE_STRIPE_EXECUTE_REFUND,
+    JOB_TYPE_STRIPE_EXPIRE_SESSION, LocalMediaStorage, MasterKey, PaymentAnomalyAlertHandler,
+    PaymentExecuteRefundHandler, WorkerConfig, WorkerHeartbeat,
 };
 use gelyan_ext::GelyanBuilder;
 use gelyan_payment_bank_transfer::{BANK_TRANSFER_CODE, BankTransferConfig, BankTransferProvider};
@@ -580,6 +581,13 @@ async fn serve() -> Result<(), GelyanError> {
             .with_handler(
                 JOB_TYPE_STRIPE_EXPIRE_SESSION,
                 Arc::new(StripeExpireSessionHandler::new(pool.clone(), stripe)),
+            )
+            .with_handler(
+                JOB_TYPE_PAYMENT_EXECUTE_REFUND,
+                Arc::new(PaymentExecuteRefundHandler::new(
+                    pool.clone(),
+                    Arc::clone(&registry),
+                )),
             )
             .with_handler(
                 JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY,

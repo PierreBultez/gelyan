@@ -727,7 +727,8 @@ async fn t7_bank_transfer_confirmation_and_canceled_order_rejection(pool: PgPool
     assert_eq!(confirmed.fulfillment_status, FulfillmentStatus::Unfulfilled);
     assert!(confirmed.expires_at.is_none());
     assert_eq!(confirmed.total_paid.display(), "89.90");
-    assert_eq!(confirmed.history.len(), 2);
+    // 1: placed, 2: wire confirmed, 3: automatic invoice issued (auto_invoice_on_payment = true)
+    assert_eq!(confirmed.history.len(), 3);
 
     let payment_meta: serde_json::Value = sqlx::query_scalar(
         "SELECT metadata FROM order_payments WHERE order_id = $1 AND attempt_number = 1",
