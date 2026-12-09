@@ -45,3 +45,10 @@ BEGIN
     RETURN enqueued;
 END;
 $$;
+
+-- Hardening: drop the default PUBLIC EXECUTE and grant explicitly to the runtime role
+-- (same pattern as 20260101000006 and 20260101000012).
+REVOKE EXECUTE ON FUNCTION enqueue_anonymized_facturx_cleanup() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION enqueue_anonymized_facturx_cleanup() TO gelyan_app;
+REVOKE EXECUTE ON FUNCTION enqueue_unsealed_facturx_documents() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION enqueue_unsealed_facturx_documents() TO gelyan_app;

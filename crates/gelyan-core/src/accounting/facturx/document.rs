@@ -300,38 +300,8 @@ pub(super) async fn load_document(
     }
     let vat_breakdown: Vec<_> = vat_groups.into_values().collect();
     if !discount.is_zero() {
-        for entry in &vat_breakdown {
-            let line_base: Decimal = lines
-                .iter()
-                .filter(|l| l.vat == entry.vat)
-                .map(|l| l.net)
-                .sum();
-            let adjustment: Decimal = charges
-                .iter()
-                .filter(|c| c.vat == entry.vat)
-                .map(|c| if c.charge { c.amount } else { -c.amount })
-                .sum();
-            let amount = line_base + adjustment - entry.net;
-            if amount.is_sign_positive() && !amount.is_zero() {
-                charges.push(AllowanceCharge {
-                    label: "Remise".to_owned(),
-                    reason_code: None,
-                    amount,
-                    charge: false,
-                    vat: entry.vat,
-                });
-            }
-        }
-        let allocated: Decimal = charges
-            .iter()
-            .filter(|entry| entry.label == "Remise")
-            .map(|entry| entry.amount)
-            .sum();
-        if allocated != discount {
-            return Err(render_error(
-                "document discount does not reconcile with VAT",
-            ));
-        }
+        let residuals = discount_residuals(&lines, &charges, &vat_breakdown, discount)?;
+        charges.extend(residuals);
     }
 
     let default_payment_terms = ChannelInvoicingSettings::default().invoice_payment_terms_text;
@@ -350,9 +320,7 @@ pub(super) async fn load_document(
         .filter(|note| note != &payment_terms)
         .into_iter()
         .collect();
-    let outside_scope = vat_breakdown
-        .iter()
-        .any(|entry| entry.vat.category == VatCategory::O);
+    let outside_scope = outside_vat_scope(&vat_breakdown);
     let seller_vat_number = if outside_scope || seller["is_vat_exempt"].as_bool() == Some(true) {
         None
     } else {
@@ -411,6 +379,71 @@ pub(super) async fn load_document(
         legal_footer,
     };
     Ok((doc, entity))
+}
+
+/// A document is outside VAT scope only when every VAT group is `O`. A mixed O+S document
+/// keeps the seller VAT number (BT-31) that `validate_document` requires for its S/Z/G groups.
+pub(super) fn outside_vat_scope(vat_breakdown: &[VatBreakdown]) -> bool {
+    !vat_breakdown.is_empty()
+        && vat_breakdown
+            .iter()
+            .all(|entry| entry.vat.category == VatCategory::O)
+}
+
+/// Residual document discount per VAT group, emitted with its true sign (allowance when the
+/// snapshot taxable base is below the lines, charge when above). The signed total must equal
+/// `discount_amount`; anything else means the document cannot reconcile and fails the render.
+pub(super) fn discount_residuals(
+    lines: &[Line],
+    charges: &[AllowanceCharge],
+    vat_breakdown: &[VatBreakdown],
+    discount: Decimal,
+) -> Result<Vec<AllowanceCharge>, GelyanError> {
+    let mut residuals = Vec::new();
+    for entry in vat_breakdown {
+        let line_base: Decimal = lines
+            .iter()
+            .filter(|line| line.vat == entry.vat)
+            .map(|line| line.net)
+            .sum();
+        let adjustment: Decimal = charges
+            .iter()
+            .filter(|charge| charge.vat == entry.vat)
+            .map(|charge| {
+                if charge.charge {
+                    charge.amount
+                } else {
+                    -charge.amount
+                }
+            })
+            .sum();
+        let amount = line_base + adjustment - entry.net;
+        if !amount.is_zero() {
+            residuals.push(AllowanceCharge {
+                label: "Remise".to_owned(),
+                reason_code: None,
+                amount: amount.abs(),
+                charge: amount.is_sign_negative(),
+                vat: entry.vat,
+            });
+        }
+    }
+    let allocated: Decimal = residuals
+        .iter()
+        .map(|entry| {
+            if entry.charge {
+                -entry.amount
+            } else {
+                entry.amount
+            }
+        })
+        .sum();
+    if allocated != discount {
+        return Err(render_error(
+            "document discount does not reconcile with VAT",
+        ));
+    }
+    Ok(residuals)
 }
 
 fn local_date(timestamp: OffsetDateTime, timezone: &str) -> Result<Date, GelyanError> {

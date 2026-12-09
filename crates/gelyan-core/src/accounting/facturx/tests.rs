@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use super::VatCategory::{E, S};
+use super::document::{discount_residuals, outside_vat_scope};
 
 use super::*;
 
@@ -273,4 +274,100 @@ fn outside_vat_scope_omits_rate_from_all_groups() {
     );
     assert!(!xml.contains("ram:RateApplicablePercent"));
     assert!(xml.contains("VATEX-EU-O"));
+}
+
+#[test]
+fn mixed_outside_scope_document_keeps_seller_vat_number() {
+    let [(_, mut doc), ..] = fixtures();
+    let outside = Vat {
+        category: VatCategory::O,
+        rate: Decimal::ZERO,
+    };
+    doc.lines
+        .push(line("Prestation hors champ", "1", "10", "10", outside));
+    doc.vat_breakdown.push(VatBreakdown {
+        exemption_code: Some("VATEX-EU-O".to_owned()),
+        exemption_text: Some("Hors champ de la TVA".to_owned()),
+        ..tax(outside, "10", "0")
+    });
+    doc.line_total = dec("110");
+    doc.grand_total = dec("130");
+
+    // Only a document whose VAT groups are ALL outside scope drops BT-31/BT-48.
+    assert!(!outside_vat_scope(&doc.vat_breakdown));
+    assert!(outside_vat_scope(&[tax(outside, "10", "0")]));
+
+    // A mixed O+S document must pass validation and keep the seller VAT registration.
+    validate_document(&doc).unwrap();
+    let xml = String::from_utf8(xml::serialize(&doc).unwrap()).unwrap();
+    assert!(xml.contains("schemeID=\"VA\""));
+    assert!(xml.contains("FR44732829320"));
+}
+
+#[test]
+fn franchise_fc_tax_registration_only_for_category_e() {
+    let [_, _, (_, micro), ..] = fixtures();
+    let xml = String::from_utf8(xml::serialize(&micro).unwrap()).unwrap();
+    assert!(xml.contains("schemeID=\"FC\""));
+
+    let [(_, mut doc), ..] = fixtures();
+    let ae = Vat {
+        category: VatCategory::AE,
+        rate: Decimal::ZERO,
+    };
+    doc.seller.vat_number = None;
+    doc.lines[0].vat = ae;
+    doc.vat_breakdown = vec![VatBreakdown {
+        exemption_code: Some("VATEX-EU-AE".to_owned()),
+        exemption_text: Some("Autoliquidation de la TVA".to_owned()),
+        ..tax(ae, "100", "0")
+    }];
+    doc.tax_total = Decimal::ZERO;
+    doc.grand_total = dec("100");
+    validate_document(&doc).unwrap();
+    let xml = String::from_utf8(xml::serialize(&doc).unwrap()).unwrap();
+    assert!(!xml.contains("schemeID=\"FC\""));
+    assert!(xml.contains("VATEX-EU-AE"));
+}
+
+#[test]
+fn signed_discount_residuals_reconcile_per_vat_group() {
+    let std = vat("20");
+    let reduced = vat("5.5");
+    let lines = vec![
+        line("Écharpe « Granite »", "1", "100", "100", std),
+        line("Carnet illustré", "1", "50", "50", reduced),
+    ];
+    // Group 20% carries a +5 allowance residual, group 5.5% a -2 charge residual.
+    let breakdown = vec![tax(std, "95", "19"), tax(reduced, "52", "2.86")];
+    let residuals = discount_residuals(&lines, &[], &breakdown, dec("3")).unwrap();
+    assert_eq!(residuals.len(), 2);
+    assert!(!residuals[0].charge && residuals[0].amount == dec("5"));
+    assert!(residuals[1].charge && residuals[1].amount == dec("2"));
+    let signed: Decimal = residuals
+        .iter()
+        .map(|entry| {
+            if entry.charge {
+                -entry.amount
+            } else {
+                entry.amount
+            }
+        })
+        .sum();
+    assert_eq!(signed, dec("3"));
+
+    // A discount that does not reconcile with the signed residuals still fails the render.
+    assert!(discount_residuals(&lines, &[], &breakdown, dec("4")).is_err());
+
+    // The signed residuals keep BT-106/BT-107/BT-108/BT-109 consistent.
+    let [(_, mut doc), ..] = fixtures();
+    doc.lines = lines;
+    doc.allowances_charges = residuals;
+    doc.vat_breakdown = breakdown;
+    doc.line_total = dec("150");
+    doc.tax_total = dec("21.86");
+    doc.grand_total = dec("168.86");
+    validate_document(&doc).unwrap();
+    assert_eq!(doc.allowance_charge_total(false), dec("5"));
+    assert_eq!(doc.total_excluding_tax(), dec("147"));
 }

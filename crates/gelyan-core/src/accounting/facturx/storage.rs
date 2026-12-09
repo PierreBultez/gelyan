@@ -217,6 +217,82 @@ impl AsyncJobHandler for FacturxRenderHandler {
     }
 }
 
+/// Remove `accounting/` blobs that no accounting row references anymore: a render job that
+/// died or dead-lettered between `storage.put` and the seal UPDATE leaves its blob orphaned.
+/// Only unsealed, non-anonymized documents without an active render job are swept, under the
+/// same per-document advisory lock the render handler holds across put + seal.
+pub async fn sweep_orphaned_facturx_blobs(
+    pool: &PgPool,
+    storage: &dyn MediaStorage,
+) -> Result<u64, GelyanError> {
+    let candidates: Vec<(String, Uuid, Uuid, String, i32)> = sqlx::query_as(
+        r#"
+        SELECT 'invoice' AS kind, i.id, i.legal_entity_id, i.invoice_number AS number,
+               EXTRACT(YEAR FROM (i.issued_at AT TIME ZONE COALESCE(i.seller_snapshot->>'timezone', le.timezone))::date)::int AS year
+        FROM invoices i
+        JOIN legal_entities le ON le.id = i.legal_entity_id
+        WHERE i.pdf_storage_key IS NULL
+          AND i.anonymized_at IS NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM async_jobs j
+              WHERE j.job_type = 'accounting.render_facturx_pdf'
+                AND j.status IN ('pending', 'processing')
+                AND j.payload->>'document_type' = 'invoice'
+                AND j.payload->>'document_id' = i.id::text
+          )
+        UNION ALL
+        SELECT 'credit_memo', c.id, c.legal_entity_id, c.credit_memo_number,
+               EXTRACT(YEAR FROM (c.issued_at AT TIME ZONE COALESCE(c.seller_snapshot->>'timezone', le.timezone))::date)::int
+        FROM credit_memos c
+        JOIN legal_entities le ON le.id = c.legal_entity_id
+        WHERE c.pdf_storage_key IS NULL
+          AND c.anonymized_at IS NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM async_jobs j
+              WHERE j.job_type = 'accounting.render_facturx_pdf'
+                AND j.status IN ('pending', 'processing')
+                AND j.payload->>'document_type' = 'credit_memo'
+                AND j.payload->>'document_id' = c.id::text
+          )
+        "#,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+
+    let mut removed = 0u64;
+    for (kind, id, entity, number, year) in candidates {
+        let kind = if kind == "invoice" {
+            AccountingDocumentKind::Invoice
+        } else {
+            AccountingDocumentKind::CreditMemo
+        };
+        let directory = if is_invoice(kind) {
+            "invoices"
+        } else {
+            "credit-memos"
+        };
+        let key = format!(
+            "{PRIVATE_STORAGE_PREFIX}/{entity}/{directory}/{year}/{}.pdf",
+            safe_filename(&number),
+        );
+        let lock = PgAdvisoryLock::new(format!("gelyan:facturx:{kind:?}:{id}"));
+        let mut guard = lock
+            .acquire(pool.acquire().await.map_err(db_err)?)
+            .await
+            .map_err(db_err)?;
+        let still_unsealed = pdf_state(guard.as_mut(), kind, id)
+            .await?
+            .is_none_or(|state| state.pdf_storage_key.is_none());
+        if still_unsealed && storage.get(&key).await?.is_some() {
+            storage.delete(&key).await?;
+            removed += 1;
+        }
+        guard.release_now().await.map_err(db_err)?;
+    }
+    Ok(removed)
+}
+
 pub(crate) const JOB_TYPE_ACCOUNTING_PURGE_FACTURX_PDF: &str = "accounting.purge_facturx_pdf";
 
 pub(crate) struct FacturxPurgeHandler {

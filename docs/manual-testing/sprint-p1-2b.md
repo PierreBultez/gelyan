@@ -85,3 +85,58 @@ dropdb -h 127.0.0.1 -p 55439 -U gelyan_migrator gelyan_manual
 ```
 
 Expected: only the disposable manual database is removed.
+
+## 7. Retest after fix (PR #49 review findings)
+
+Only the scenarios impacted by the five review findings are retested here; everything else in
+sections 1–6 is unchanged.
+
+### 7.1 Mixed O+S document keeps the seller VAT number (BT-31)
+
+```bash
+SQLX_OFFLINE=true cargo test -p gelyan-core --lib accounting::facturx::tests::mixed_outside_scope_document_keeps_seller_vat_number -- --exact
+```
+
+Expected: passing test. A document with one `O` line and one `S` line passes `validate_document`
+and its XML keeps the seller `schemeID="VA"` registration (previously any `O` group dropped
+BT-31/BT-48 and the render dead-lettered).
+
+### 7.2 `schemeID="FC"` reserved for franchise category E
+
+```bash
+SQLX_OFFLINE=true cargo test -p gelyan-core --lib accounting::facturx::tests::franchise_fc_tax_registration_only_for_category_e -- --exact
+```
+
+Expected: passing test. The Art. 293 B fixture (`03-franchise-293b`) still emits `schemeID="FC"`,
+an `AE` (autoliquidation) document without seller VAT emits no `schemeID="FC"`.
+
+### 7.3 Signed discount residuals per VAT group
+
+```bash
+SQLX_OFFLINE=true cargo test -p gelyan-core --lib accounting::facturx::tests::signed_discount_residuals_reconcile_per_vat_group -- --exact
+```
+
+Expected: passing test. A two-group document with one negative residual renders instead of
+failing the whole job; the signed residual sum equals `discount_amount` and
+BT-106/BT-107/BT-108/BT-109 stay consistent.
+
+### 7.4 Orphaned `accounting/` blob sweep
+
+```bash
+DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:55439/gelyan cargo test -p gelyan-core --test p1_2a_invoicing_shipments p12b_orphaned_facturx_blob_sweep_removes_unreferenced_blob -- --exact --nocapture
+```
+
+Expected: passing test. A blob written before a dead-lettered render job is removed by
+`sweep_orphaned_facturx_blobs` (`storage.get(&key)` is `None`), while a sealed document's blob
+survives a second sweep. The sweep also runs hourly from the worker housekeeping loop.
+
+### 7.5 EXECUTE hardening on the Factur-X functions
+
+```bash
+DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:55439/gelyan cargo test -p gelyan-core --test p1_2a_invoicing_shipments p12b_facturx_functions_execute_grants_follow_hardening_pattern -- --exact --nocapture
+```
+
+Expected: passing test. As `gelyan_app`, `SELECT enqueue_unsealed_facturx_documents()` works;
+`has_function_privilege('public', ..., 'EXECUTE')` is false and
+`has_function_privilege('gelyan_app', ..., 'EXECUTE')` is true for both
+`enqueue_unsealed_facturx_documents()` and `enqueue_anonymized_facturx_cleanup()`.

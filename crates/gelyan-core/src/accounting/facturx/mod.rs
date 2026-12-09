@@ -14,7 +14,10 @@ use rust_decimal::Decimal;
 use serde::Deserialize;
 
 pub(crate) use storage::{FacturxPurgeHandler, JOB_TYPE_ACCOUNTING_PURGE_FACTURX_PDF};
-pub use storage::{FacturxRenderHandler, PrivatePdf, download_pdf, recover_unsealed_documents};
+pub use storage::{
+    FacturxRenderHandler, PrivatePdf, download_pdf, recover_unsealed_documents,
+    sweep_orphaned_facturx_blobs,
+};
 
 pub const PRIVATE_STORAGE_PREFIX: &str = "accounting";
 const XML_FILENAME: &str = "factur-x.xml";

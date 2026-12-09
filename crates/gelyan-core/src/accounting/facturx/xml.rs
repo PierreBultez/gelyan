@@ -127,7 +127,7 @@ fn party(w: &mut Xml, tag: &str, party: &Party, seller: bool, doc: &Document) ->
             && doc
                 .vat_breakdown
                 .iter()
-                .any(|entry| matches!(entry.vat.category, VatCategory::E | VatCategory::AE))
+                .any(|entry| entry.vat.category == VatCategory::E)
             && let Some(siren) = &party.siren
         {
             // BT-32 satisfies BR-E-02 for the French franchise without a BT-31 VAT ID.
