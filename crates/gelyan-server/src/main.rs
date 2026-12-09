@@ -82,6 +82,27 @@ fn parse_bool_env(raw: Option<String>, default: bool) -> bool {
     }
 }
 
+fn resolve_rate_limit_env<F>(var_name: &str, default: u32, get_env: F) -> Result<u32, GelyanError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    match get_env(var_name)
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => Ok(default),
+        Some(raw) => match raw.parse::<u32>() {
+            Ok(n) if n >= 1 => Ok(n),
+            _ => Err(GelyanError::Validation {
+                code: "invalid_rate_limit".to_owned(),
+                message: format!("{var_name} must be a positive integer (>= 1), got '{raw}'"),
+                fields: BTreeMap::new(),
+            }),
+        },
+    }
+}
+
 /// Resolve whether the Admin session cookie carries `Secure` (`M3`).
 ///
 /// The documented production topology (`docs/03 §1`) binds `gelyan-server` to `127.0.0.1` behind a
@@ -468,6 +489,18 @@ async fn serve() -> Result<(), GelyanError> {
         .unwrap_or(60)
         .max(5);
 
+    let default_state_cfg = AppStateConfig::default();
+    let api_max_per_min = resolve_rate_limit_env(
+        "GELYAN_API_RATE_LIMIT_PER_MIN",
+        default_state_cfg.api_max_per_min,
+        |k| std::env::var(k).ok(),
+    )?;
+    let admin_login_max_per_min = resolve_rate_limit_env(
+        "GELYAN_ADMIN_LOGIN_RATE_LIMIT_PER_MIN",
+        default_state_cfg.admin_login_max_per_min,
+        |k| std::env::var(k).ok(),
+    )?;
+
     let worker_heartbeat =
         WorkerHeartbeat::configured(worker_enabled, Duration::from_millis(poll_ms));
     let state = AppState::new(
@@ -480,7 +513,9 @@ async fn serve() -> Result<(), GelyanError> {
             withdrawal_url,
             trusted_proxies,
             cookie_secure,
-            ..AppStateConfig::default()
+            admin_login_max_per_min,
+            api_max_per_min,
+            ..default_state_cfg
         },
     )
     .with_worker_heartbeat(worker_heartbeat.clone());
@@ -829,6 +864,39 @@ mod tests {
 
         let explicit_true = |k: &str| (k == "GELYAN_COOKIE_SECURE").then(|| "true".to_owned());
         assert!(resolve_cookie_secure(true, explicit_true));
+    }
+
+    #[test]
+    fn rate_limit_env_defaults_and_validates_positive_integers() {
+        let unset = |_: &str| None;
+        assert_eq!(
+            resolve_rate_limit_env("GELYAN_API_RATE_LIMIT_PER_MIN", 300, unset).unwrap(),
+            300
+        );
+
+        let blank = |_: &str| Some("   ".to_owned());
+        assert_eq!(
+            resolve_rate_limit_env("GELYAN_API_RATE_LIMIT_PER_MIN", 300, blank).unwrap(),
+            300
+        );
+
+        let override_val =
+            |k: &str| (k == "GELYAN_API_RATE_LIMIT_PER_MIN").then(|| "5000".to_owned());
+        assert_eq!(
+            resolve_rate_limit_env("GELYAN_API_RATE_LIMIT_PER_MIN", 300, override_val).unwrap(),
+            5000
+        );
+
+        for invalid in ["0", "-5", "abc"] {
+            let err = resolve_rate_limit_env("GELYAN_API_RATE_LIMIT_PER_MIN", 300, |_| {
+                Some(invalid.to_owned())
+            })
+            .unwrap_err();
+            assert!(
+                matches!(err, GelyanError::Validation { code, .. } if code == "invalid_rate_limit"),
+                "expected invalid_rate_limit for '{invalid}'"
+            );
+        }
     }
 
     #[test]

@@ -21,6 +21,8 @@
 #   GELYAN_DEV_SWEEP_SECS    unpaid-order expiration sweep      (5)
 #   GELYAN_DEV_STRIPE_MOCK_PORT  local Stripe mock port (--stripe-mock) (12111)
 #   GELYAN_DEV_STATE_DIR     media + Meilisearch data directory    (.gelyan-dev)
+#   GELYAN_DEV_API_RATE_LIMIT_PER_MIN         override API req/min per IP (unset = 300)
+#   GELYAN_DEV_ADMIN_LOGIN_RATE_LIMIT_PER_MIN override admin login req/min (unset = 20)
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -226,6 +228,14 @@ if $STRIPE_MOCK; then
   )
 fi
 
+RATE_LIMIT_ENV=()
+if [[ -n "${GELYAN_DEV_API_RATE_LIMIT_PER_MIN:-}" ]]; then
+  RATE_LIMIT_ENV+=("GELYAN_API_RATE_LIMIT_PER_MIN=${GELYAN_DEV_API_RATE_LIMIT_PER_MIN}")
+fi
+if [[ -n "${GELYAN_DEV_ADMIN_LOGIN_RATE_LIMIT_PER_MIN:-}" ]]; then
+  RATE_LIMIT_ENV+=("GELYAN_ADMIN_LOGIN_RATE_LIMIT_PER_MIN=${GELYAN_DEV_ADMIN_LOGIN_RATE_LIMIT_PER_MIN}")
+fi
+
 run_prefixed api 36 env \
   DATABASE_URL="$APP_URL" \
   GELYAN_MASTER_KEY="$DEV_MASTER_KEY" \
@@ -235,6 +245,7 @@ run_prefixed api 36 env \
   GELYAN_MEDIA_DIR="$MEDIA_DIR" \
   GELYAN_EXPIRY_SWEEP_SECS="$SWEEP_SECS" \
   GELYAN_LOG_FORMAT=pretty \
+  ${RATE_LIMIT_ENV[@]+"${RATE_LIMIT_ENV[@]}"} \
   ${MEILI_ENV[@]+"${MEILI_ENV[@]}"} \
   ${STRIPE_ENV[@]+"${STRIPE_ENV[@]}"} \
   target/debug/gelyan-server

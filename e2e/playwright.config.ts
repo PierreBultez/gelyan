@@ -50,6 +50,11 @@ export default defineConfig({
       GELYAN_DEV_STRIPE_MOCK_PORT: String(E2E.stripePort),
       GELYAN_DEV_STATE_DIR: '.gelyan-e2e',
       GELYAN_DEV_SWEEP_SECS: '5',
+      // All E2E specs share a single loopback IP (127.0.0.1); raise the per-IP rate-limit ceiling
+      // for the disposable E2E stack so sequential browser tests never trip HTTP 429.
+      // Rate-limiting behavior itself is covered by crates/gelyan-api/tests/sprint2_http.rs.
+      GELYAN_DEV_API_RATE_LIMIT_PER_MIN: '5000',
+      GELYAN_DEV_ADMIN_LOGIN_RATE_LIMIT_PER_MIN: '500',
     },
   },
 });
