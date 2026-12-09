@@ -1822,6 +1822,13 @@ async fn reconcile_stripe_capture_tx(
             }
         }
 
+        let auto_delivered = crate::shipments::auto_deliver_virtual_order_tx(tx, order_id).await?;
+        let effective_fulfillment = if auto_delivered {
+            "delivered"
+        } else {
+            order.fulfillment_status.as_str()
+        };
+
         let comment = format!(
             "Stripe payment captured (session {session_id}, amount {} {})",
             Money::rounded(incoming_amount, order_currency, order_minor_units)
@@ -1837,7 +1844,7 @@ async fn reconcile_stripe_capture_tx(
             "#,
             order_id,
             new_order_status,
-            order.fulfillment_status.as_str(),
+            effective_fulfillment,
             comment,
         )
         .execute(&mut **tx)
@@ -1859,6 +1866,15 @@ async fn reconcile_stripe_capture_tx(
         .execute(&mut **tx)
         .await
         .map_err(db_err)?;
+
+        let _ = crate::invoicing::maybe_auto_invoice_on_payment_tx(
+            tx,
+            order_id,
+            order.channel_id,
+            None,
+            None,
+        )
+        .await?;
 
         emit_payment_settlement_event(&PaymentSettlementEvent {
             legal_entity_id: order.legal_entity_id,

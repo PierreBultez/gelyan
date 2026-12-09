@@ -610,6 +610,10 @@ impl AsyncWorker {
                 }),
             );
         }
+        handlers.insert(
+            crate::invoicing::JOB_TYPE_ACCOUNTING_RENDER_FACTURX_PDF.to_owned(),
+            Arc::new(crate::invoicing::DeferredFacturxRenderHandler),
+        );
         Self {
             pool,
             config,

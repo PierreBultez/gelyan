@@ -68,6 +68,7 @@ export const NEXT_ACTION_LABELS: Readonly<Record<OrderNextAction, AdminStatusLab
   review_refund: { label: 'Vérifier le remboursement', family: 'danger' },
   confirm_bank_transfer: { label: 'Confirmer le virement', family: 'todo' },
   resume_on_hold: { label: 'Suspendue · reprendre', family: 'warn' },
+  issue_invoice: { label: 'Émettre la facture', family: 'info' },
   prepare_shipment: { label: "Préparer l'envoi", family: 'info' },
   complete: null,
   none: null,

@@ -1915,6 +1915,153 @@
         }
       }
     },
+    "/api/admin/v1/credit-memos": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Paginated global list of immutable credit memos.",
+        "operationId": "listAdminCreditMemos",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "legal_entity_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "issued_from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "issued_to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "per_page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated credit memos",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminCreditMemoListResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid query parameter",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/credit-memos/{id}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Detailed view of a single immutable credit memo.",
+        "operationId": "getAdminCreditMemo",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Credit memo UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Credit memo detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminCreditMemoDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Credit memo not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/v1/dashboard": {
       "get": {
         "tags": [
@@ -1967,6 +2114,161 @@
             "adminSession": []
           }
         ]
+      }
+    },
+    "/api/admin/v1/invoices": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Paginated global list of immutable invoices.",
+        "operationId": "listAdminInvoices",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "legal_entity_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "issued_from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "issued_to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pdf_ready",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "per_page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated invoices",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminInvoiceListResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid query parameter",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/invoices/{id}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Detailed view of a single immutable invoice.",
+        "operationId": "getAdminInvoice",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Invoice UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Invoice detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminInvoiceDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Invoice not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/admin/v1/legal-entities/{id}/tax-regime": {
@@ -3236,6 +3538,408 @@
         }
       }
     },
+    "/api/admin/v1/orders/{order_id}/credit-memos": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List all credit memos issued for an order.",
+        "operationId": "listAdminOrderCreditMemos",
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "description": "Order UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Order credit memos",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminOrderCreditMemosResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Order not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Issue a full or partial immutable credit memo attached to an invoice (`online` or `offline` refund).",
+        "operationId": "createAdminOrderCreditMemo",
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "description": "Order UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAdminCreditMemoRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Credit memo issued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminCreditMemoDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Order or invoice not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Credit qty exceeds invoiced or refund exceeds paid amount",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error or unsupported online refund",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/orders/{order_id}/invoices": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List all invoices issued for an order.",
+        "operationId": "listAdminOrderInvoices",
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "description": "Order UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Order invoices",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminOrderInvoicesResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Order not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Issue a full or partial immutable invoice for a paid order.",
+        "operationId": "issueAdminOrderInvoice",
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "description": "Order UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IssueAdminInvoiceRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Invoice issued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminInvoiceDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Order not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Order not invoiceable or qty exceeds remaining",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/orders/{order_id}/shipments": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List all shipments (with items & tracking numbers) for an order.",
+        "operationId": "listAdminOrderShipments",
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "description": "Order UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Order shipments",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminOrderShipmentsResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Order not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Create a full or partial shipment for an order (deducts stock in ascending `product_id` order).",
+        "operationId": "createAdminOrderShipment",
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "description": "Order UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAdminShipmentRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Shipment created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminShipmentDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Order not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Order not shippable or qty exceeds remaining",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error or virtual item",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/v1/payment-alerts": {
       "get": {
         "tags": [
@@ -3374,6 +4078,79 @@
         }
       }
     },
+    "/api/admin/v1/payment-refunds/{id}/confirm": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Confirm an offline (or failed-online fallback) `payment_refunds` row as `succeeded`.",
+        "operationId": "confirmAdminPaymentRefund",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Payment refund UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmPaymentRefundRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Payment refund confirmed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminCreditMemoRefundDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Payment refund not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refund is already succeeded",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/v1/payment-refunds/{id}/mark-succeeded": {
       "post": {
         "tags": [
@@ -3446,6 +4223,79 @@
           },
           "409": {
             "description": "`refund_in_progress_at_provider`: a PSP (Stripe) refund still pending is being executed by the worker and cannot be settled by hand",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/payment-refunds/{id}/retry": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Re-enqueue a failed online PSP refund job (`payment.execute_refund`).",
+        "operationId": "retryAdminPaymentRefund",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Payment refund UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Refund retry enqueued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminCreditMemoRefundDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Payment refund not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refund is not in failed status",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Provider does not support online refunds",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5941,6 +6791,238 @@
         ]
       }
     },
+    "/api/admin/v1/shipments/{id}/tracks": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Add a tracking number to a shipment.",
+        "operationId": "addAdminShipmentTrack",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Shipment UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShipmentTrackInputDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Tracking number added",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminShipmentTrackDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Shipment not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Shipment does not accept tracking updates",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/shipments/{id}/tracks/{track_id}": {
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Remove a tracking number from a shipment before delivery.",
+        "operationId": "deleteAdminShipmentTrack",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Shipment UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "track_id",
+            "in": "path",
+            "description": "Shipment track UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Tracking number removed"
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Shipment or track not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Shipment no longer allows removing tracks",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/shipments/{id}/transition": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Transition a shipment's status (`shipped`, `in_transit`, `delivered`, `returned`, `canceled`).",
+        "operationId": "transitionAdminShipment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Shipment UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransitionAdminShipmentRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Shipment transitioned",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminShipmentDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Shipment not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Invalid shipment transition",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/v1/stores/{store_id}/root-category": {
       "put": {
         "tags": [
@@ -7856,6 +8938,433 @@
           }
         }
       },
+      "AdminCreditMemoDetailDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "credit_memo_number",
+          "legal_entity_id",
+          "order_id",
+          "order_number",
+          "invoice_id",
+          "invoice_number",
+          "currency_code",
+          "seller_snapshot",
+          "buyer_snapshot",
+          "tax_breakdown_snapshot",
+          "subtotal_excl_tax",
+          "subtotal_excl_tax_display",
+          "discount_amount",
+          "discount_amount_display",
+          "shipping_excl_tax",
+          "shipping_excl_tax_display",
+          "shipping_tax_amount",
+          "shipping_tax_amount_display",
+          "adjustment_amount",
+          "adjustment_amount_display",
+          "adjustment_tax_amount",
+          "adjustment_tax_amount_display",
+          "adjustment_tax_rate",
+          "adjustment_vat_category_code",
+          "tax_amount",
+          "tax_amount_display",
+          "grand_total",
+          "grand_total_display",
+          "pdf_ready",
+          "e_invoice_status",
+          "retention_until",
+          "issued_at",
+          "items"
+        ],
+        "properties": {
+          "adjustment_amount": {
+            "type": "string"
+          },
+          "adjustment_amount_display": {
+            "type": "string"
+          },
+          "adjustment_label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "adjustment_tax_amount": {
+            "type": "string"
+          },
+          "adjustment_tax_amount_display": {
+            "type": "string"
+          },
+          "adjustment_tax_rate": {
+            "type": "string"
+          },
+          "adjustment_vat_category_code": {
+            "type": "string"
+          },
+          "buyer_snapshot": {
+            "$ref": "#/components/schemas/Value"
+          },
+          "credit_memo_number": {
+            "type": "string"
+          },
+          "currency_code": {
+            "type": "string"
+          },
+          "discount_amount": {
+            "type": "string"
+          },
+          "discount_amount_display": {
+            "type": "string"
+          },
+          "e_invoice_external_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "e_invoice_status": {
+            "type": "string"
+          },
+          "grand_total": {
+            "type": "string"
+          },
+          "grand_total_display": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "invoice_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "invoice_number": {
+            "type": "string"
+          },
+          "issued_at": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminCreditMemoItemDto"
+            }
+          },
+          "legal_entity_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "order_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "order_number": {
+            "type": "string"
+          },
+          "pdf_ready": {
+            "type": "boolean"
+          },
+          "pdf_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "refund": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AdminCreditMemoRefundDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "retention_until": {
+            "type": "string"
+          },
+          "seller_snapshot": {
+            "$ref": "#/components/schemas/Value"
+          },
+          "shipping_excl_tax": {
+            "type": "string"
+          },
+          "shipping_excl_tax_display": {
+            "type": "string"
+          },
+          "shipping_tax_amount": {
+            "type": "string"
+          },
+          "shipping_tax_amount_display": {
+            "type": "string"
+          },
+          "subtotal_excl_tax": {
+            "type": "string"
+          },
+          "subtotal_excl_tax_display": {
+            "type": "string"
+          },
+          "tax_amount": {
+            "type": "string"
+          },
+          "tax_amount_display": {
+            "type": "string"
+          },
+          "tax_breakdown_snapshot": {
+            "$ref": "#/components/schemas/Value"
+          }
+        }
+      },
+      "AdminCreditMemoItemDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "credit_memo_id",
+          "order_item_id",
+          "sku",
+          "product_name",
+          "qty",
+          "unit_price_excl_tax",
+          "unit_price_excl_tax_display",
+          "tax_rate",
+          "vat_category_code",
+          "row_tax_amount",
+          "row_tax_amount_display",
+          "row_discount_amount",
+          "row_discount_amount_display",
+          "row_total_excl_tax",
+          "row_total_excl_tax_display",
+          "row_total_incl_tax",
+          "row_total_incl_tax_display",
+          "returned_to_stock"
+        ],
+        "properties": {
+          "credit_memo_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "order_item_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_name": {
+            "type": "string"
+          },
+          "qty": {
+            "type": "string"
+          },
+          "returned_to_stock": {
+            "type": "boolean"
+          },
+          "row_discount_amount": {
+            "type": "string"
+          },
+          "row_discount_amount_display": {
+            "type": "string"
+          },
+          "row_tax_amount": {
+            "type": "string"
+          },
+          "row_tax_amount_display": {
+            "type": "string"
+          },
+          "row_total_excl_tax": {
+            "type": "string"
+          },
+          "row_total_excl_tax_display": {
+            "type": "string"
+          },
+          "row_total_incl_tax": {
+            "type": "string"
+          },
+          "row_total_incl_tax_display": {
+            "type": "string"
+          },
+          "sku": {
+            "type": "string"
+          },
+          "tax_rate": {
+            "type": "string"
+          },
+          "unit_price_excl_tax": {
+            "type": "string"
+          },
+          "unit_price_excl_tax_display": {
+            "type": "string"
+          },
+          "vat_category_code": {
+            "type": "string"
+          }
+        }
+      },
+      "AdminCreditMemoListResponseDto": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "per_page"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminCreditMemoSummaryDto"
+            }
+          },
+          "page": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "per_page": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "AdminCreditMemoRefundDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "order_payment_id",
+          "provider_code",
+          "refund_mode",
+          "status",
+          "amount",
+          "amount_display",
+          "currency_code",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "amount": {
+            "type": "string"
+          },
+          "amount_display": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "currency_code": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "order_payment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "provider_code": {
+            "type": "string"
+          },
+          "provider_refund_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "refund_mode": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        }
+      },
+      "AdminCreditMemoSummaryDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "credit_memo_number",
+          "legal_entity_id",
+          "order_id",
+          "order_number",
+          "invoice_id",
+          "invoice_number",
+          "customer_name",
+          "customer_email",
+          "currency_code",
+          "grand_total",
+          "grand_total_display",
+          "pdf_ready",
+          "issued_at"
+        ],
+        "properties": {
+          "credit_memo_number": {
+            "type": "string"
+          },
+          "currency_code": {
+            "type": "string"
+          },
+          "customer_email": {
+            "type": "string"
+          },
+          "customer_name": {
+            "type": "string"
+          },
+          "grand_total": {
+            "type": "string"
+          },
+          "grand_total_display": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "invoice_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "invoice_number": {
+            "type": "string"
+          },
+          "issued_at": {
+            "type": "string"
+          },
+          "legal_entity_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "order_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "order_number": {
+            "type": "string"
+          },
+          "pdf_ready": {
+            "type": "boolean"
+          },
+          "refund_status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "AdminDashboardActivity7dDto": {
         "type": "object",
         "required": [
@@ -8210,6 +9719,322 @@
           }
         }
       },
+      "AdminInvoiceDetailDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "invoice_number",
+          "legal_entity_id",
+          "order_id",
+          "order_number",
+          "currency_code",
+          "seller_snapshot",
+          "buyer_snapshot",
+          "tax_breakdown_snapshot",
+          "subtotal_excl_tax",
+          "subtotal_excl_tax_display",
+          "discount_amount",
+          "discount_amount_display",
+          "shipping_excl_tax",
+          "shipping_excl_tax_display",
+          "shipping_tax_amount",
+          "shipping_tax_amount_display",
+          "tax_amount",
+          "tax_amount_display",
+          "rounding_amount",
+          "rounding_amount_display",
+          "grand_total",
+          "grand_total_display",
+          "pdf_ready",
+          "e_invoice_status",
+          "retention_until",
+          "issued_at",
+          "items"
+        ],
+        "properties": {
+          "buyer_snapshot": {
+            "$ref": "#/components/schemas/Value"
+          },
+          "currency_code": {
+            "type": "string"
+          },
+          "discount_amount": {
+            "type": "string"
+          },
+          "discount_amount_display": {
+            "type": "string"
+          },
+          "e_invoice_external_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "e_invoice_status": {
+            "type": "string"
+          },
+          "grand_total": {
+            "type": "string"
+          },
+          "grand_total_display": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "invoice_number": {
+            "type": "string"
+          },
+          "issued_at": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminInvoiceItemDto"
+            }
+          },
+          "legal_entity_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "order_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "order_number": {
+            "type": "string"
+          },
+          "pdf_ready": {
+            "type": "boolean"
+          },
+          "pdf_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "retention_until": {
+            "type": "string"
+          },
+          "rounding_amount": {
+            "type": "string"
+          },
+          "rounding_amount_display": {
+            "type": "string"
+          },
+          "seller_snapshot": {
+            "$ref": "#/components/schemas/Value"
+          },
+          "shipping_excl_tax": {
+            "type": "string"
+          },
+          "shipping_excl_tax_display": {
+            "type": "string"
+          },
+          "shipping_tax_amount": {
+            "type": "string"
+          },
+          "shipping_tax_amount_display": {
+            "type": "string"
+          },
+          "subtotal_excl_tax": {
+            "type": "string"
+          },
+          "subtotal_excl_tax_display": {
+            "type": "string"
+          },
+          "tax_amount": {
+            "type": "string"
+          },
+          "tax_amount_display": {
+            "type": "string"
+          },
+          "tax_breakdown_snapshot": {
+            "$ref": "#/components/schemas/Value"
+          }
+        }
+      },
+      "AdminInvoiceItemDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "invoice_id",
+          "order_item_id",
+          "sku",
+          "product_name",
+          "qty",
+          "unit_price_excl_tax",
+          "unit_price_excl_tax_display",
+          "tax_rate",
+          "vat_category_code",
+          "row_tax_amount",
+          "row_tax_amount_display",
+          "row_discount_amount",
+          "row_discount_amount_display",
+          "row_total_excl_tax",
+          "row_total_excl_tax_display",
+          "row_total_incl_tax",
+          "row_total_incl_tax_display"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "invoice_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "order_item_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_name": {
+            "type": "string"
+          },
+          "qty": {
+            "type": "string"
+          },
+          "row_discount_amount": {
+            "type": "string"
+          },
+          "row_discount_amount_display": {
+            "type": "string"
+          },
+          "row_tax_amount": {
+            "type": "string"
+          },
+          "row_tax_amount_display": {
+            "type": "string"
+          },
+          "row_total_excl_tax": {
+            "type": "string"
+          },
+          "row_total_excl_tax_display": {
+            "type": "string"
+          },
+          "row_total_incl_tax": {
+            "type": "string"
+          },
+          "row_total_incl_tax_display": {
+            "type": "string"
+          },
+          "sku": {
+            "type": "string"
+          },
+          "tax_rate": {
+            "type": "string"
+          },
+          "unit_price_excl_tax": {
+            "type": "string"
+          },
+          "unit_price_excl_tax_display": {
+            "type": "string"
+          },
+          "vat_category_code": {
+            "type": "string"
+          }
+        }
+      },
+      "AdminInvoiceListResponseDto": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "per_page"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminInvoiceSummaryDto"
+            }
+          },
+          "page": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "per_page": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "AdminInvoiceSummaryDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "invoice_number",
+          "legal_entity_id",
+          "order_id",
+          "order_number",
+          "customer_name",
+          "customer_email",
+          "currency_code",
+          "grand_total",
+          "grand_total_display",
+          "pdf_ready",
+          "e_invoice_status",
+          "issued_at"
+        ],
+        "properties": {
+          "currency_code": {
+            "type": "string"
+          },
+          "customer_email": {
+            "type": "string"
+          },
+          "customer_name": {
+            "type": "string"
+          },
+          "e_invoice_status": {
+            "type": "string"
+          },
+          "grand_total": {
+            "type": "string"
+          },
+          "grand_total_display": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "invoice_number": {
+            "type": "string"
+          },
+          "issued_at": {
+            "type": "string"
+          },
+          "legal_entity_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "order_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "order_number": {
+            "type": "string"
+          },
+          "pdf_ready": {
+            "type": "boolean"
+          }
+        }
+      },
       "AdminLegalEntityTaxRegimeDto": {
         "type": "object",
         "required": [
@@ -8258,6 +10083,20 @@
           },
           "password": {
             "type": "string"
+          }
+        }
+      },
+      "AdminOrderCreditMemosResponseDto": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminCreditMemoDetailDto"
+            }
           }
         }
       },
@@ -8528,6 +10367,20 @@
           }
         }
       },
+      "AdminOrderInvoicesResponseDto": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminInvoiceDetailDto"
+            }
+          }
+        }
+      },
       "AdminOrderItemDto": {
         "type": "object",
         "required": [
@@ -8706,6 +10559,20 @@
           },
           "status": {
             "$ref": "#/components/schemas/OrderPaymentStatus"
+          }
+        }
+      },
+      "AdminOrderShipmentsResponseDto": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminShipmentDetailDto"
+            }
           }
         }
       },
@@ -10356,6 +12223,165 @@
           }
         }
       },
+      "AdminShipmentDetailDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "shipment_number",
+          "legal_entity_id",
+          "order_id",
+          "source_code",
+          "carrier_code",
+          "method_code",
+          "shipping_address_snapshot",
+          "status",
+          "created_at",
+          "updated_at",
+          "items",
+          "tracks"
+        ],
+        "properties": {
+          "carrier_code": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "delivered_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminShipmentItemDto"
+            }
+          },
+          "legal_entity_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "method_code": {
+            "type": "string"
+          },
+          "order_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "pickup_point_snapshot": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Value"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "shipment_number": {
+            "type": "string"
+          },
+          "shipped_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shipping_address_snapshot": {
+            "$ref": "#/components/schemas/Value"
+          },
+          "source_code": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ShipmentStatusDto"
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminShipmentTrackDto"
+            }
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        }
+      },
+      "AdminShipmentItemDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "shipment_id",
+          "order_item_id",
+          "sku",
+          "product_name",
+          "qty"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "order_item_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_name": {
+            "type": "string"
+          },
+          "qty": {
+            "type": "string"
+          },
+          "shipment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sku": {
+            "type": "string"
+          }
+        }
+      },
+      "AdminShipmentTrackDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "shipment_id",
+          "carrier_code",
+          "tracking_number",
+          "created_at"
+        ],
+        "properties": {
+          "carrier_code": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "shipment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "tracking_number": {
+            "type": "string"
+          },
+          "tracking_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "AdminTaxClassDto": {
         "type": "object",
         "required": [
@@ -11223,6 +13249,7 @@
         "description": "Navigation category grouping declarative module configuration sections in the Admin UI.",
         "enum": [
           "store",
+          "sales",
           "payments",
           "shipping",
           "tax",
@@ -11379,6 +13406,23 @@
             ],
             "format": "date-time",
             "description": "Optional RFC 3339 timestamp when funds were received."
+          }
+        }
+      },
+      "ConfirmPaymentRefundRequestDto": {
+        "type": "object",
+        "properties": {
+          "bank_reference": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -11543,6 +13587,60 @@
           "store_id": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "CreateAdminCreditMemoRequestDto": {
+        "type": "object",
+        "required": [
+          "invoice_id",
+          "refund_mode"
+        ],
+        "properties": {
+          "adjustment": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CreditMemoAdjustmentInputDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "bank_reference": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "invoice_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreditMemoItemInputDto"
+            }
+          },
+          "mark_offline_settled": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "refund_mode": {
+            "$ref": "#/components/schemas/RefundModeDto"
+          },
+          "shipping_refund_excl_tax": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Shipping refund excl. tax as decimal string (default `\"0\"`)."
           }
         }
       },
@@ -11768,6 +13866,54 @@
           }
         }
       },
+      "CreateAdminShipmentRequestDto": {
+        "type": "object",
+        "properties": {
+          "carrier_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "items": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ShipmentItemInputDto"
+            },
+            "description": "Omit to ship all remaining physical quantities on the order."
+          },
+          "mark_as_shipped": {
+            "type": "boolean"
+          },
+          "method_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ShipmentTrackInputDto"
+            }
+          }
+        }
+      },
       "CreateAdminTaxRuleRequestDto": {
         "type": "object",
         "required": [
@@ -11852,6 +13998,48 @@
           "tracking_token": {
             "type": "string",
             "description": "Guest order tracking token returned by `POST /api/store/v1/checkout/place-order`."
+          }
+        }
+      },
+      "CreditMemoAdjustmentInputDto": {
+        "type": "object",
+        "required": [
+          "amount_excl_tax",
+          "label"
+        ],
+        "properties": {
+          "amount_excl_tax": {
+            "type": "string",
+            "description": "Positive (goodwill) or negative (retained fee) excl-tax amount as decimal string."
+          },
+          "label": {
+            "type": "string"
+          },
+          "tax_class_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "CreditMemoItemInputDto": {
+        "type": "object",
+        "required": [
+          "order_item_id",
+          "qty"
+        ],
+        "properties": {
+          "order_item_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "qty": {
+            "type": "string"
+          },
+          "return_to_stock": {
+            "type": "boolean"
           }
         }
       },
@@ -12018,6 +14206,49 @@
           }
         }
       },
+      "InvoiceItemInputDto": {
+        "type": "object",
+        "required": [
+          "order_item_id",
+          "qty"
+        ],
+        "properties": {
+          "order_item_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "qty": {
+            "type": "string"
+          }
+        }
+      },
+      "IssueAdminInvoiceRequestDto": {
+        "type": "object",
+        "properties": {
+          "include_shipping": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "items": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/InvoiceItemInputDto"
+            },
+            "description": "Omit to invoice all remaining uninvoiced quantities on the order."
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "MarkPaymentRefundSucceededRequestDto": {
         "type": "object",
         "properties": {
@@ -12157,6 +14388,7 @@
           "review_refund",
           "confirm_bank_transfer",
           "resume_on_hold",
+          "issue_invoice",
           "prepare_shipment",
           "complete",
           "none"
@@ -12648,6 +14880,13 @@
           }
         }
       },
+      "RefundModeDto": {
+        "type": "string",
+        "enum": [
+          "online",
+          "offline"
+        ]
+      },
       "ReorderAdminProductMediaRequestDto": {
         "type": "object",
         "required": [
@@ -12950,6 +15189,55 @@
           "root_category_id": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "ShipmentItemInputDto": {
+        "type": "object",
+        "required": [
+          "order_item_id",
+          "qty"
+        ],
+        "properties": {
+          "order_item_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "qty": {
+            "type": "string",
+            "description": "Exact positive decimal quantity as string (e.g. `\"2\"`)."
+          }
+        }
+      },
+      "ShipmentStatusDto": {
+        "type": "string",
+        "enum": [
+          "created",
+          "shipped",
+          "in_transit",
+          "delivered",
+          "returned",
+          "canceled"
+        ]
+      },
+      "ShipmentTrackInputDto": {
+        "type": "object",
+        "required": [
+          "carrier_code",
+          "tracking_number"
+        ],
+        "properties": {
+          "carrier_code": {
+            "type": "string"
+          },
+          "tracking_number": {
+            "type": "string"
+          },
+          "tracking_url": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -14133,6 +16421,30 @@
           }
         }
       },
+      "TransitionAdminShipmentRequestDto": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "delivered_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional RFC 3339 delivery timestamp (must not be in the future)."
+          },
+          "status": {
+            "$ref": "#/components/schemas/ShipmentStatusDto"
+          }
+        }
+      },
       "TransitionOrderAxesRequestDto": {
         "type": "object",
         "properties": {
@@ -14725,6 +17037,7 @@
           }
         }
       },
+      "Value": {},
       "VariantAxisInputDto": {
         "type": "object",
         "required": [

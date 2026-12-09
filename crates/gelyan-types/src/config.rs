@@ -27,6 +27,7 @@ pub enum ConfigFieldType {
 #[serde(rename_all = "snake_case")]
 pub enum ConfigSectionCategory {
     Store,
+    Sales,
     Payments,
     Shipping,
     Tax,

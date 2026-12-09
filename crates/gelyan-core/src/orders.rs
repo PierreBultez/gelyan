@@ -1664,6 +1664,7 @@ pub async fn confirm_bank_transfer(
             o.id,
             o.order_number,
             o.legal_entity_id,
+            o.channel_id,
             o.order_status,
             o.payment_status,
             o.fulfillment_status,
@@ -1846,6 +1847,13 @@ pub async fn confirm_bank_transfer(
             None => "Bank transfer confirmed by Admin".to_owned(),
         });
 
+    let auto_delivered = crate::shipments::auto_deliver_virtual_order_tx(&mut tx, order_id).await?;
+    let effective_fulfillment = if auto_delivered {
+        "delivered"
+    } else {
+        order.fulfillment_status.as_str()
+    };
+
     sqlx::query!(
         r#"
         INSERT INTO order_status_history (
@@ -1856,7 +1864,7 @@ pub async fn confirm_bank_transfer(
         "#,
         order_id,
         next_order_status,
-        order.fulfillment_status.as_str(),
+        effective_fulfillment,
         history_comment.as_str(),
         input.admin_id,
     )
@@ -1882,6 +1890,15 @@ pub async fn confirm_bank_transfer(
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
+
+    let _ = crate::invoicing::maybe_auto_invoice_on_payment_tx(
+        &mut tx,
+        order_id,
+        order.channel_id,
+        input.admin_id,
+        None,
+    )
+    .await?;
 
     tx.commit().await.map_err(db_err)?;
 
@@ -2919,6 +2936,10 @@ CASE
     WHEN o.order_status = 'draft' THEN 'none'
     WHEN EXISTS (
         SELECT 1
+        FROM payment_alerts pa
+        WHERE pa.order_id = o.id AND pa.acknowledged_at IS NULL
+    ) OR EXISTS (
+        SELECT 1
         FROM payment_refunds pr
         JOIN order_payments op ON op.id = pr.order_payment_id
         WHERE op.order_id = o.id AND pr.status IN ('pending', 'failed')
@@ -2930,10 +2951,25 @@ CASE
     WHEN o.order_status = 'on_hold' THEN 'resume_on_hold'
     WHEN o.order_status = 'confirmed'
       AND o.payment_status = 'paid'
-      AND o.fulfillment_status = 'unfulfilled' THEN 'prepare_shipment'
+      AND EXISTS (
+          SELECT 1
+          FROM order_items oi
+          WHERE oi.order_id = o.id
+            AND oi.qty_invoiced < (oi.qty_ordered - oi.qty_canceled)
+      ) THEN 'issue_invoice'
+    WHEN o.order_status = 'confirmed'
+      AND o.payment_status IN ('paid', 'partially_refunded')
+      AND o.fulfillment_status IN ('unfulfilled', 'partially_shipped')
+      AND EXISTS (
+          SELECT 1
+          FROM order_items oi
+          WHERE oi.order_id = o.id
+            AND oi.product_type NOT IN ('virtual', 'downloadable')
+            AND oi.qty_shipped < (oi.qty_ordered - oi.qty_canceled)
+      ) THEN 'prepare_shipment'
     WHEN o.order_status = 'confirmed'
       AND o.payment_status IN ('paid', 'partially_refunded', 'refunded')
-      AND o.fulfillment_status IN ('delivered', 'returned') THEN 'complete'
+      AND o.fulfillment_status IN ('shipped', 'delivered', 'returned') THEN 'complete'
     ELSE 'none'
 END
 "#;
@@ -2963,11 +2999,14 @@ const ORDER_ACTION_CANDIDATES_SQL: &str = r#"
         UNION
         SELECT op.order_id FROM payment_refunds pr
         JOIN order_payments op ON op.id = pr.order_payment_id
+        UNION
+        SELECT pa.order_id FROM payment_alerts pa
+        WHERE pa.acknowledged_at IS NULL AND pa.order_id IS NOT NULL
     )
 "#;
 
 /// Single shared SQL predicate matching `OrderNextAction::needs_action()` (`docs/design/gelyan-admin/README.md §5.2`).
-pub const ORDER_NEEDS_ACTION_PREDICATE_SQL: &str = "next_action IN ('review_refund', 'confirm_bank_transfer', 'resume_on_hold', 'prepare_shipment')";
+pub const ORDER_NEEDS_ACTION_PREDICATE_SQL: &str = "next_action IN ('review_refund', 'confirm_bank_transfer', 'resume_on_hold', 'issue_invoice', 'prepare_shipment')";
 
 /// Maximum accepted length (in Unicode scalar values) of free-text order search `q`.
 pub const MAX_ADMIN_ORDER_SEARCH_LEN: usize = 100;

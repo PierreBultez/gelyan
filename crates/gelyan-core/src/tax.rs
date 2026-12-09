@@ -989,6 +989,7 @@ pub fn core_config_sections_with_metadata() -> Vec<ConfigSectionSchemaWithMetada
         core_oss_config_section_with_metadata(),
         core_tax_config_section_with_metadata(),
         crate::swatches::core_catalog_swatches_config_section_with_metadata(),
+        crate::invoicing::core_sales_invoicing_config_section_with_metadata(),
     ]
 }
 
@@ -1325,9 +1326,35 @@ pub async fn compute_oss_totals_tx(
                 o.created_at,
                 CASE
                     WHEN UPPER(BTRIM(o.currency_code)) = 'EUR'
-                        THEN ROUND(o.subtotal_excl_tax + o.shipping_excl_tax, 2)
+                        THEN ROUND(
+                            GREATEST(
+                                0::numeric,
+                                o.subtotal_excl_tax + o.shipping_excl_tax - COALESCE((
+                                    SELECT SUM(
+                                        cm.subtotal_excl_tax - cm.discount_amount
+                                        + cm.shipping_excl_tax + cm.adjustment_amount
+                                    )
+                                    FROM credit_memos cm
+                                    WHERE cm.order_id = o.id
+                                ), 0::numeric)
+                            ),
+                            2
+                        )
                     WHEN UPPER(BTRIM(o.base_currency_code)) = 'EUR' AND o.currency_rate > 0
-                        THEN ROUND((o.subtotal_excl_tax + o.shipping_excl_tax) / o.currency_rate, 2)
+                        THEN ROUND(
+                            GREATEST(
+                                0::numeric,
+                                o.subtotal_excl_tax + o.shipping_excl_tax - COALESCE((
+                                    SELECT SUM(
+                                        cm.subtotal_excl_tax - cm.discount_amount
+                                        + cm.shipping_excl_tax + cm.adjustment_amount
+                                    )
+                                    FROM credit_memos cm
+                                    WHERE cm.order_id = o.id
+                                ), 0::numeric)
+                            ) / o.currency_rate,
+                            2
+                        )
                     ELSE NULL
                 END AS net_eur
             FROM orders o

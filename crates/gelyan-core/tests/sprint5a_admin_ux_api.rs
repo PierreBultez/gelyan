@@ -387,7 +387,7 @@ async fn next_action_priority_dashboard_and_view_counts_stay_strictly_consistent
             .await
             .unwrap()
             .next_action,
-        OrderNextAction::None
+        OrderNextAction::Complete
     );
     sqlx::query("UPDATE orders SET fulfillment_status = 'delivered' WHERE id = $1")
         .bind(o_complete.order_id)

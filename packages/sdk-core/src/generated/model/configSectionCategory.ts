@@ -14,6 +14,7 @@ export type ConfigSectionCategory = typeof ConfigSectionCategory[keyof typeof Co
 
 export const ConfigSectionCategory = {
   store: 'store',
+  sales: 'sales',
   payments: 'payments',
   shipping: 'shipping',
   tax: 'tax',

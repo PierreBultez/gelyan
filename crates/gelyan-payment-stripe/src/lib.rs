@@ -31,7 +31,8 @@ use gelyan_core::{
 };
 use gelyan_ext::{
     ConfigResolver, ExpireSessionOutcome, GelyanModule, PaymentExpiryPolicy,
-    PaymentInitiationContext, PaymentInitiationResult, PaymentProvider,
+    PaymentInitiationContext, PaymentInitiationResult, PaymentProvider, PaymentRefundContext,
+    PaymentRefundResult,
 };
 use gelyan_types::{
     ConfigFieldSchemaWithMetadata, ConfigFieldType, ConfigI18nText, ConfigSectionCategory,
@@ -910,6 +911,42 @@ impl PaymentProvider for StripePaymentProvider {
             session_expiry_minutes: Some(cfg.session_expiry_minutes),
             order_expiry_buffer_minutes: cfg.order_expiry_buffer_minutes,
             max_reservation_minutes: Some(cfg.max_reservation_minutes),
+        })
+    }
+
+    fn supports_online_refund(&self) -> bool {
+        true
+    }
+
+    async fn execute_refund(
+        &self,
+        ctx: &PaymentRefundContext,
+    ) -> Result<PaymentRefundResult, GelyanError> {
+        let amount_minor = ctx
+            .amount
+            .to_minor_units(ctx.currency_minor_units)
+            .ok_or_else(|| GelyanError::Internal {
+                message: "refund amount overflowed Stripe integer minor units".to_owned(),
+            })?;
+        let (provider_refund_id, status) = StripePaymentProvider::execute_refund(
+            self,
+            Some(ctx.channel_id),
+            Some(ctx.store_id),
+            ctx.payment_refund_id,
+            ctx.order_id,
+            ctx.payment_intent_id.as_deref(),
+            ctx.charge_id.as_deref(),
+            amount_minor,
+            &ctx.reason,
+        )
+        .await?;
+        Ok(PaymentRefundResult {
+            provider_refund_id,
+            status: status.clone(),
+            metadata: json!({
+                "stripe_refund_status": status,
+                "idempotency_key": ctx.idempotency_key,
+            }),
         })
     }
 

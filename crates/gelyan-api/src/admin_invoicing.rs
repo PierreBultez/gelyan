@@ -1,0 +1,680 @@
+//! Admin HTTP endpoints for Shipments, Invoices, Credit Memos & Refunds (Sprint P1.2a,
+//! `docs/specs/invoicing-and-credit-memos.md §9.1`).
+
+use std::collections::BTreeMap;
+use std::str::FromStr;
+
+use axum::Json;
+use axum::extract::State;
+use axum::http::StatusCode;
+use gelyan_core::{
+    AdminCreditMemoListFilter, AdminInvoiceListFilter, ConfirmPaymentRefundInput,
+    CreateCreditMemoInput, CreateShipmentInput, CreditMemoAdjustmentInput, CreditMemoItemInput,
+    InvoiceItemInput, IssueInvoiceInput, ShipmentItemInput, ShipmentTrackInput,
+    TransitionShipmentInput, add_shipment_track, confirm_payment_refund, create_credit_memo,
+    create_shipment, delete_shipment_track, get_credit_memo, get_invoice, issue_invoice,
+    list_credit_memos, list_invoices, list_order_credit_memos, list_order_invoices,
+    list_order_shipments, retry_payment_refund, transition_shipment,
+};
+use gelyan_types::{GelyanError, ProblemDetails};
+use rust_decimal::Decimal;
+use serde::Deserialize;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+use utoipa::IntoParams;
+use uuid::Uuid;
+
+use crate::error::{AdminJson, AdminPath, AdminQuery};
+use crate::invoicing_dto::{
+    AdminCreditMemoDetailDto, AdminCreditMemoListResponseDto, AdminCreditMemoRefundDto,
+    AdminInvoiceDetailDto, AdminInvoiceListResponseDto, AdminOrderCreditMemosResponseDto,
+    AdminOrderInvoicesResponseDto, AdminOrderShipmentsResponseDto, AdminShipmentDetailDto,
+    AdminShipmentTrackDto, ConfirmPaymentRefundRequestDto, CreateAdminCreditMemoRequestDto,
+    CreateAdminShipmentRequestDto, IssueAdminInvoiceRequestDto, ShipmentTrackInputDto,
+    TransitionAdminShipmentRequestDto,
+};
+use crate::security::AuthenticatedAdmin;
+use crate::{ApiError, AppState};
+
+fn parse_decimal(raw: &str, field: &str) -> Result<Decimal, GelyanError> {
+    Decimal::from_str(raw.trim()).map_err(|_| {
+        let mut fields = BTreeMap::new();
+        fields.insert(
+            field.to_owned(),
+            vec!["must be a valid decimal string".to_owned()],
+        );
+        GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: format!("invalid decimal value for {field}"),
+            fields,
+        }
+    })
+}
+
+fn parse_opt_rfc3339(
+    raw: Option<&str>,
+    field: &str,
+) -> Result<Option<OffsetDateTime>, GelyanError> {
+    let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    OffsetDateTime::parse(val, &Rfc3339).map(Some).map_err(|_| {
+        let mut fields = BTreeMap::new();
+        fields.insert(
+            field.to_owned(),
+            vec!["must be a valid RFC 3339 timestamp".to_owned()],
+        );
+        GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: format!("invalid RFC 3339 timestamp for {field}"),
+            fields,
+        }
+    })
+}
+
+fn admin_actor_name(auth: &AuthenticatedAdmin) -> String {
+    format!(
+        "{} {}",
+        auth.session.admin.first_name, auth.session.admin.last_name
+    )
+    .trim()
+    .to_owned()
+}
+
+// ============================================================================
+// Shipments Endpoints
+// ============================================================================
+
+/// List all shipments (with items & tracking numbers) for an order.
+#[utoipa::path(
+    get,
+    path = "/api/admin/v1/orders/{order_id}/shipments",
+    operation_id = "listAdminOrderShipments",
+    tag = "admin",
+    params(("order_id" = Uuid, Path, description = "Order UUID")),
+    responses(
+        (status = 200, description = "Order shipments", body = AdminOrderShipmentsResponseDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Order not found", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn get_order_shipments(
+    State(state): State<AppState>,
+    _auth: AuthenticatedAdmin,
+    AdminPath(order_id): AdminPath<Uuid>,
+) -> Result<Json<AdminOrderShipmentsResponseDto>, ApiError> {
+    let items = list_order_shipments(&state.db, order_id)
+        .await
+        .map_err(|err| {
+            ApiError::from(err).with_instance(format!("/api/admin/v1/orders/{order_id}/shipments"))
+        })?;
+    Ok(Json(AdminOrderShipmentsResponseDto {
+        items: items.into_iter().map(Into::into).collect(),
+    }))
+}
+
+/// Create a full or partial shipment for an order (deducts stock in ascending `product_id` order).
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/orders/{order_id}/shipments",
+    operation_id = "createAdminOrderShipment",
+    tag = "admin",
+    params(("order_id" = Uuid, Path, description = "Order UUID")),
+    request_body = CreateAdminShipmentRequestDto,
+    responses(
+        (status = 201, description = "Shipment created", body = AdminShipmentDetailDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Order not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Order not shippable or qty exceeds remaining", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Validation error or virtual item", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn post_order_shipment(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    AdminPath(order_id): AdminPath<Uuid>,
+    AdminJson(body): AdminJson<CreateAdminShipmentRequestDto>,
+) -> Result<(StatusCode, Json<AdminShipmentDetailDto>), ApiError> {
+    let instance = format!("/api/admin/v1/orders/{order_id}/shipments");
+    let items = match body.items {
+        Some(list) => {
+            let mut parsed = Vec::with_capacity(list.len());
+            for item in list {
+                let qty = parse_decimal(&item.qty, "items.qty")
+                    .map_err(|err| ApiError::from(err).with_instance(&instance))?;
+                parsed.push(ShipmentItemInput {
+                    order_item_id: item.order_item_id,
+                    qty,
+                });
+            }
+            Some(parsed)
+        }
+        None => None,
+    };
+
+    let input = CreateShipmentInput {
+        items,
+        source_code: body.source_code,
+        carrier_code: body.carrier_code,
+        method_code: body.method_code,
+        mark_as_shipped: body.mark_as_shipped,
+        tracks: body
+            .tracks
+            .into_iter()
+            .map(|t| ShipmentTrackInput {
+                carrier_code: t.carrier_code,
+                tracking_number: t.tracking_number,
+                tracking_url: t.tracking_url,
+            })
+            .collect(),
+        comment: body.comment,
+        actor_admin_id: Some(auth.session.admin.id),
+        actor_name: Some(admin_actor_name(&auth)),
+    };
+
+    let detail = create_shipment(&state.db, order_id, &input)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(&instance))?;
+    Ok((StatusCode::CREATED, Json(detail.into())))
+}
+
+/// Transition a shipment's status (`shipped`, `in_transit`, `delivered`, `returned`, `canceled`).
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/shipments/{id}/transition",
+    operation_id = "transitionAdminShipment",
+    tag = "admin",
+    params(("id" = Uuid, Path, description = "Shipment UUID")),
+    request_body = TransitionAdminShipmentRequestDto,
+    responses(
+        (status = 200, description = "Shipment transitioned", body = AdminShipmentDetailDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Shipment not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Invalid shipment transition", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Validation error", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn post_transition_shipment(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    AdminPath(id): AdminPath<Uuid>,
+    AdminJson(body): AdminJson<TransitionAdminShipmentRequestDto>,
+) -> Result<Json<AdminShipmentDetailDto>, ApiError> {
+    let instance = format!("/api/admin/v1/shipments/{id}/transition");
+    let delivered_at = parse_opt_rfc3339(body.delivered_at.as_deref(), "delivered_at")
+        .map_err(|err| ApiError::from(err).with_instance(&instance))?;
+
+    let input = TransitionShipmentInput {
+        status: body.status.into(),
+        delivered_at,
+        comment: body.comment,
+        actor_admin_id: Some(auth.session.admin.id),
+        actor_name: Some(admin_actor_name(&auth)),
+    };
+
+    let detail = transition_shipment(&state.db, id, &input)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(&instance))?;
+    Ok(Json(detail.into()))
+}
+
+/// Add a tracking number to a shipment.
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/shipments/{id}/tracks",
+    operation_id = "addAdminShipmentTrack",
+    tag = "admin",
+    params(("id" = Uuid, Path, description = "Shipment UUID")),
+    request_body = ShipmentTrackInputDto,
+    responses(
+        (status = 201, description = "Tracking number added", body = AdminShipmentTrackDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Shipment not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Shipment does not accept tracking updates", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Validation error", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn post_shipment_track(
+    State(state): State<AppState>,
+    _auth: AuthenticatedAdmin,
+    AdminPath(id): AdminPath<Uuid>,
+    AdminJson(body): AdminJson<ShipmentTrackInputDto>,
+) -> Result<(StatusCode, Json<AdminShipmentTrackDto>), ApiError> {
+    let instance = format!("/api/admin/v1/shipments/{id}/tracks");
+    let input = ShipmentTrackInput {
+        carrier_code: body.carrier_code,
+        tracking_number: body.tracking_number,
+        tracking_url: body.tracking_url,
+    };
+    let track = add_shipment_track(&state.db, id, &input)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(&instance))?;
+    Ok((StatusCode::CREATED, Json(track.into())))
+}
+
+/// Remove a tracking number from a shipment before delivery.
+#[utoipa::path(
+    delete,
+    path = "/api/admin/v1/shipments/{id}/tracks/{track_id}",
+    operation_id = "deleteAdminShipmentTrack",
+    tag = "admin",
+    params(
+        ("id" = Uuid, Path, description = "Shipment UUID"),
+        ("track_id" = Uuid, Path, description = "Shipment track UUID")
+    ),
+    responses(
+        (status = 204, description = "Tracking number removed"),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Shipment or track not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Shipment no longer allows removing tracks", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn delete_shipment_track_handler(
+    State(state): State<AppState>,
+    _auth: AuthenticatedAdmin,
+    AdminPath((id, track_id)): AdminPath<(Uuid, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    let instance = format!("/api/admin/v1/shipments/{id}/tracks/{track_id}");
+    delete_shipment_track(&state.db, id, track_id)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(&instance))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ============================================================================
+// Invoices Endpoints
+// ============================================================================
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct AdminInvoiceListQuery {
+    pub q: Option<String>,
+    pub legal_entity_id: Option<Uuid>,
+    pub issued_from: Option<String>,
+    pub issued_to: Option<String>,
+    pub pdf_ready: Option<bool>,
+    pub page: Option<i64>,
+    pub per_page: Option<i64>,
+}
+
+/// Paginated global list of immutable invoices.
+#[utoipa::path(
+    get,
+    path = "/api/admin/v1/invoices",
+    operation_id = "listAdminInvoices",
+    tag = "admin",
+    params(AdminInvoiceListQuery),
+    responses(
+        (status = 200, description = "Paginated invoices", body = AdminInvoiceListResponseDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Invalid query parameter", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn get_invoices(
+    State(state): State<AppState>,
+    _auth: AuthenticatedAdmin,
+    AdminQuery(query): AdminQuery<AdminInvoiceListQuery>,
+) -> Result<Json<AdminInvoiceListResponseDto>, ApiError> {
+    let instance = "/api/admin/v1/invoices";
+    let issued_from = parse_opt_rfc3339(query.issued_from.as_deref(), "issued_from")
+        .map_err(|err| ApiError::from(err).with_instance(instance))?;
+    let issued_to = parse_opt_rfc3339(query.issued_to.as_deref(), "issued_to")
+        .map_err(|err| ApiError::from(err).with_instance(instance))?;
+
+    let filter = AdminInvoiceListFilter {
+        q: query.q,
+        legal_entity_id: query.legal_entity_id,
+        issued_from,
+        issued_to,
+        pdf_ready: query.pdf_ready,
+        page: query.page.unwrap_or(1),
+        per_page: query.per_page.unwrap_or(20),
+    };
+    let page = list_invoices(&state.db, &filter)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(instance))?;
+    Ok(Json(page.into()))
+}
+
+/// List all invoices issued for an order.
+#[utoipa::path(
+    get,
+    path = "/api/admin/v1/orders/{order_id}/invoices",
+    operation_id = "listAdminOrderInvoices",
+    tag = "admin",
+    params(("order_id" = Uuid, Path, description = "Order UUID")),
+    responses(
+        (status = 200, description = "Order invoices", body = AdminOrderInvoicesResponseDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Order not found", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn get_order_invoices(
+    State(state): State<AppState>,
+    _auth: AuthenticatedAdmin,
+    AdminPath(order_id): AdminPath<Uuid>,
+) -> Result<Json<AdminOrderInvoicesResponseDto>, ApiError> {
+    let items = list_order_invoices(&state.db, order_id)
+        .await
+        .map_err(|err| {
+            ApiError::from(err).with_instance(format!("/api/admin/v1/orders/{order_id}/invoices"))
+        })?;
+    Ok(Json(AdminOrderInvoicesResponseDto {
+        items: items.into_iter().map(Into::into).collect(),
+    }))
+}
+
+/// Issue a full or partial immutable invoice for a paid order.
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/orders/{order_id}/invoices",
+    operation_id = "issueAdminOrderInvoice",
+    tag = "admin",
+    params(("order_id" = Uuid, Path, description = "Order UUID")),
+    request_body = IssueAdminInvoiceRequestDto,
+    responses(
+        (status = 201, description = "Invoice issued", body = AdminInvoiceDetailDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Order not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Order not invoiceable or qty exceeds remaining", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Validation error", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn post_order_invoice(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    AdminPath(order_id): AdminPath<Uuid>,
+    AdminJson(body): AdminJson<IssueAdminInvoiceRequestDto>,
+) -> Result<(StatusCode, Json<AdminInvoiceDetailDto>), ApiError> {
+    let instance = format!("/api/admin/v1/orders/{order_id}/invoices");
+    let items = match body.items {
+        Some(list) => {
+            let mut parsed = Vec::with_capacity(list.len());
+            for item in list {
+                let qty = parse_decimal(&item.qty, "items.qty")
+                    .map_err(|err| ApiError::from(err).with_instance(&instance))?;
+                parsed.push(InvoiceItemInput {
+                    order_item_id: item.order_item_id,
+                    qty,
+                });
+            }
+            Some(parsed)
+        }
+        None => None,
+    };
+
+    let input = IssueInvoiceInput {
+        items,
+        include_shipping: body.include_shipping,
+        notes: body.notes,
+        actor_admin_id: Some(auth.session.admin.id),
+        actor_name: Some(admin_actor_name(&auth)),
+    };
+
+    let detail = issue_invoice(&state.db, order_id, &input)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(&instance))?;
+    Ok((StatusCode::CREATED, Json(detail.into())))
+}
+
+/// Detailed view of a single immutable invoice.
+#[utoipa::path(
+    get,
+    path = "/api/admin/v1/invoices/{id}",
+    operation_id = "getAdminInvoice",
+    tag = "admin",
+    params(("id" = Uuid, Path, description = "Invoice UUID")),
+    responses(
+        (status = 200, description = "Invoice detail", body = AdminInvoiceDetailDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Invoice not found", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn get_invoice_detail(
+    State(state): State<AppState>,
+    _auth: AuthenticatedAdmin,
+    AdminPath(id): AdminPath<Uuid>,
+) -> Result<Json<AdminInvoiceDetailDto>, ApiError> {
+    let detail = get_invoice(&state.db, id)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(format!("/api/admin/v1/invoices/{id}")))?;
+    Ok(Json(detail.into()))
+}
+
+// ============================================================================
+// Credit Memos & Payment Refunds Endpoints
+// ============================================================================
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct AdminCreditMemoListQuery {
+    pub q: Option<String>,
+    pub legal_entity_id: Option<Uuid>,
+    pub issued_from: Option<String>,
+    pub issued_to: Option<String>,
+    pub page: Option<i64>,
+    pub per_page: Option<i64>,
+}
+
+/// Paginated global list of immutable credit memos.
+#[utoipa::path(
+    get,
+    path = "/api/admin/v1/credit-memos",
+    operation_id = "listAdminCreditMemos",
+    tag = "admin",
+    params(AdminCreditMemoListQuery),
+    responses(
+        (status = 200, description = "Paginated credit memos", body = AdminCreditMemoListResponseDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Invalid query parameter", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn get_credit_memos(
+    State(state): State<AppState>,
+    _auth: AuthenticatedAdmin,
+    AdminQuery(query): AdminQuery<AdminCreditMemoListQuery>,
+) -> Result<Json<AdminCreditMemoListResponseDto>, ApiError> {
+    let instance = "/api/admin/v1/credit-memos";
+    let issued_from = parse_opt_rfc3339(query.issued_from.as_deref(), "issued_from")
+        .map_err(|err| ApiError::from(err).with_instance(instance))?;
+    let issued_to = parse_opt_rfc3339(query.issued_to.as_deref(), "issued_to")
+        .map_err(|err| ApiError::from(err).with_instance(instance))?;
+
+    let filter = AdminCreditMemoListFilter {
+        q: query.q,
+        legal_entity_id: query.legal_entity_id,
+        issued_from,
+        issued_to,
+        page: query.page.unwrap_or(1),
+        per_page: query.per_page.unwrap_or(20),
+    };
+    let page = list_credit_memos(&state.db, &filter)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(instance))?;
+    Ok(Json(page.into()))
+}
+
+/// List all credit memos issued for an order.
+#[utoipa::path(
+    get,
+    path = "/api/admin/v1/orders/{order_id}/credit-memos",
+    operation_id = "listAdminOrderCreditMemos",
+    tag = "admin",
+    params(("order_id" = Uuid, Path, description = "Order UUID")),
+    responses(
+        (status = 200, description = "Order credit memos", body = AdminOrderCreditMemosResponseDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Order not found", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn get_order_credit_memos(
+    State(state): State<AppState>,
+    _auth: AuthenticatedAdmin,
+    AdminPath(order_id): AdminPath<Uuid>,
+) -> Result<Json<AdminOrderCreditMemosResponseDto>, ApiError> {
+    let items = list_order_credit_memos(&state.db, order_id)
+        .await
+        .map_err(|err| {
+            ApiError::from(err)
+                .with_instance(format!("/api/admin/v1/orders/{order_id}/credit-memos"))
+        })?;
+    Ok(Json(AdminOrderCreditMemosResponseDto {
+        items: items.into_iter().map(Into::into).collect(),
+    }))
+}
+
+/// Issue a full or partial immutable credit memo attached to an invoice (`online` or `offline` refund).
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/orders/{order_id}/credit-memos",
+    operation_id = "createAdminOrderCreditMemo",
+    tag = "admin",
+    params(("order_id" = Uuid, Path, description = "Order UUID")),
+    request_body = CreateAdminCreditMemoRequestDto,
+    responses(
+        (status = 201, description = "Credit memo issued", body = AdminCreditMemoDetailDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Order or invoice not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Credit qty exceeds invoiced or refund exceeds paid amount", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Validation error or unsupported online refund", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn post_order_credit_memo(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    AdminPath(order_id): AdminPath<Uuid>,
+    AdminJson(body): AdminJson<CreateAdminCreditMemoRequestDto>,
+) -> Result<(StatusCode, Json<AdminCreditMemoDetailDto>), ApiError> {
+    let instance = format!("/api/admin/v1/orders/{order_id}/credit-memos");
+    let mut items = Vec::with_capacity(body.items.len());
+    for item in body.items {
+        let qty = parse_decimal(&item.qty, "items.qty")
+            .map_err(|err| ApiError::from(err).with_instance(&instance))?;
+        items.push(CreditMemoItemInput {
+            order_item_id: item.order_item_id,
+            qty,
+            return_to_stock: item.return_to_stock,
+        });
+    }
+
+    let shipping_refund_excl_tax = match body.shipping_refund_excl_tax {
+        Some(raw) if !raw.trim().is_empty() => parse_decimal(&raw, "shipping_refund_excl_tax")
+            .map_err(|err| ApiError::from(err).with_instance(&instance))?,
+        _ => Decimal::ZERO,
+    };
+
+    let adjustment = match body.adjustment {
+        Some(adj) => Some(CreditMemoAdjustmentInput {
+            amount_excl_tax: parse_decimal(&adj.amount_excl_tax, "adjustment.amount_excl_tax")
+                .map_err(|err| ApiError::from(err).with_instance(&instance))?,
+            label: adj.label,
+            tax_class_id: adj.tax_class_id,
+        }),
+        None => None,
+    };
+
+    let input = CreateCreditMemoInput {
+        invoice_id: body.invoice_id,
+        items,
+        shipping_refund_excl_tax,
+        adjustment,
+        refund_mode: body.refund_mode.into(),
+        mark_offline_settled: body.mark_offline_settled,
+        bank_reference: body.bank_reference,
+        reason: body.reason,
+        actor_admin_id: Some(auth.session.admin.id),
+        actor_name: Some(admin_actor_name(&auth)),
+    };
+
+    let detail = create_credit_memo(&state.db, &state.registry, order_id, &input)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(&instance))?;
+    Ok((StatusCode::CREATED, Json(detail.into())))
+}
+
+/// Detailed view of a single immutable credit memo.
+#[utoipa::path(
+    get,
+    path = "/api/admin/v1/credit-memos/{id}",
+    operation_id = "getAdminCreditMemo",
+    tag = "admin",
+    params(("id" = Uuid, Path, description = "Credit memo UUID")),
+    responses(
+        (status = 200, description = "Credit memo detail", body = AdminCreditMemoDetailDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Credit memo not found", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn get_credit_memo_detail(
+    State(state): State<AppState>,
+    _auth: AuthenticatedAdmin,
+    AdminPath(id): AdminPath<Uuid>,
+) -> Result<Json<AdminCreditMemoDetailDto>, ApiError> {
+    let detail = get_credit_memo(&state.db, id).await.map_err(|err| {
+        ApiError::from(err).with_instance(format!("/api/admin/v1/credit-memos/{id}"))
+    })?;
+    Ok(Json(detail.into()))
+}
+
+/// Confirm an offline (or failed-online fallback) `payment_refunds` row as `succeeded`.
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/payment-refunds/{id}/confirm",
+    operation_id = "confirmAdminPaymentRefund",
+    tag = "admin",
+    params(("id" = Uuid, Path, description = "Payment refund UUID")),
+    request_body = ConfirmPaymentRefundRequestDto,
+    responses(
+        (status = 200, description = "Payment refund confirmed", body = AdminCreditMemoRefundDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Payment refund not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Refund is already succeeded", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn post_confirm_payment_refund(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    AdminPath(id): AdminPath<Uuid>,
+    AdminJson(body): AdminJson<ConfirmPaymentRefundRequestDto>,
+) -> Result<Json<AdminCreditMemoRefundDto>, ApiError> {
+    let instance = format!("/api/admin/v1/payment-refunds/{id}/confirm");
+    let input = ConfirmPaymentRefundInput {
+        bank_reference: body.bank_reference,
+        comment: body.comment,
+        actor_admin_id: Some(auth.session.admin.id),
+        actor_name: Some(admin_actor_name(&auth)),
+    };
+    let summary = confirm_payment_refund(&state.db, id, &input)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(&instance))?;
+    let mu = summary.currency_code.default_minor_units();
+    Ok(Json(AdminCreditMemoRefundDto::from_summary(summary, mu)))
+}
+
+/// Re-enqueue a failed online PSP refund job (`payment.execute_refund`).
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/payment-refunds/{id}/retry",
+    operation_id = "retryAdminPaymentRefund",
+    tag = "admin",
+    params(("id" = Uuid, Path, description = "Payment refund UUID")),
+    responses(
+        (status = 200, description = "Refund retry enqueued", body = AdminCreditMemoRefundDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Payment refund not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Refund is not in failed status", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Provider does not support online refunds", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn post_retry_payment_refund(
+    State(state): State<AppState>,
+    _auth: AuthenticatedAdmin,
+    AdminPath(id): AdminPath<Uuid>,
+) -> Result<Json<AdminCreditMemoRefundDto>, ApiError> {
+    let instance = format!("/api/admin/v1/payment-refunds/{id}/retry");
+    let summary = retry_payment_refund(&state.db, &state.registry, id)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(&instance))?;
+    let mu = summary.currency_code.default_minor_units();
+    Ok(Json(AdminCreditMemoRefundDto::from_summary(summary, mu)))
+}
