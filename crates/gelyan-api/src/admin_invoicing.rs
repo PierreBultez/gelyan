@@ -6,7 +6,9 @@ use std::str::FromStr;
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use gelyan_core::accounting::facturx::download_pdf;
 use gelyan_core::{
     AdminCreditMemoListFilter, AdminInvoiceListFilter, ConfirmPaymentRefundInput,
     CreateCreditMemoInput, CreateShipmentInput, CreditMemoAdjustmentInput, CreditMemoItemInput,
@@ -17,6 +19,7 @@ use gelyan_core::{
     list_order_credit_memos, list_order_invoices, list_order_shipments, retry_payment_refund,
     transition_shipment,
 };
+use gelyan_ext::AccountingDocumentKind;
 use gelyan_types::{GelyanError, ProblemDetails};
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -730,4 +733,101 @@ pub async fn post_cancel_order_items(
     .await
     .map_err(|err| ApiError::from(err).with_instance(&instance))?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+struct FacturxPdfBody;
+
+impl utoipa::PartialSchema for FacturxPdfBody {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::schema::{KnownFormat, ObjectBuilder, SchemaFormat, Type};
+        ObjectBuilder::new()
+            .schema_type(Type::String)
+            .format(Some(SchemaFormat::KnownFormat(KnownFormat::Binary)))
+            .into()
+    }
+}
+
+impl utoipa::ToSchema for FacturxPdfBody {}
+
+/// Download a sealed invoice in Factur-X PDF/A-3b format.
+#[utoipa::path(
+    get,
+    path = "/api/admin/v1/invoices/{id}/pdf",
+    operation_id = "downloadAdminInvoicePdf",
+    tag = "admin",
+    params(("id" = Uuid, Path, description = "Invoice UUID")),
+    responses(
+        (status = 200, description = "Sealed Factur-X PDF", body = inline(FacturxPdfBody), content_type = "application/pdf",
+            headers(("Content-Disposition" = String, description = "Download filename"),
+                    ("ETag" = String, description = "Quoted SHA-256 digest"))),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Invoice not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "urn:gelyan:error:pdf_not_ready", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 500, description = "Sealed file missing or integrity check failed", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn get_invoice_pdf(
+    State(state): State<AppState>,
+    _auth: AuthenticatedAdmin,
+    AdminPath(id): AdminPath<Uuid>,
+) -> Result<Response, ApiError> {
+    accounting_pdf(&state, AccountingDocumentKind::Invoice, id).await
+}
+
+/// Download a sealed credit note in Factur-X PDF/A-3b format.
+#[utoipa::path(
+    get,
+    path = "/api/admin/v1/credit-memos/{id}/pdf",
+    operation_id = "downloadAdminCreditMemoPdf",
+    tag = "admin",
+    params(("id" = Uuid, Path, description = "Credit memo UUID")),
+    responses(
+        (status = 200, description = "Sealed Factur-X PDF", body = inline(FacturxPdfBody), content_type = "application/pdf",
+            headers(("Content-Disposition" = String, description = "Download filename"),
+                    ("ETag" = String, description = "Quoted SHA-256 digest"))),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Credit memo not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "urn:gelyan:error:pdf_not_ready", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 500, description = "Sealed file missing or integrity check failed", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn get_credit_memo_pdf(
+    State(state): State<AppState>,
+    _auth: AuthenticatedAdmin,
+    AdminPath(id): AdminPath<Uuid>,
+) -> Result<Response, ApiError> {
+    accounting_pdf(&state, AccountingDocumentKind::CreditMemo, id).await
+}
+
+async fn accounting_pdf(
+    state: &AppState,
+    kind: AccountingDocumentKind,
+    id: Uuid,
+) -> Result<Response, ApiError> {
+    let path = match kind {
+        AccountingDocumentKind::Invoice => "invoices",
+        AccountingDocumentKind::CreditMemo => "credit-memos",
+    };
+    let instance = format!("/api/admin/v1/{path}/{id}/pdf");
+    let storage = state.registry.media_storage().ok_or_else(|| {
+        ApiError::from(GelyanError::Internal {
+            message: "no MediaStorage backend is configured".to_owned(),
+        })
+        .with_instance(&instance)
+    })?;
+    let pdf = download_pdf(&state.db, storage.as_ref(), kind, id)
+        .await
+        .map_err(|error| ApiError::from(error).with_instance(&instance))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/pdf".to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}\"", pdf.filename),
+            ),
+            (header::ETAG, format!("\"{}\"", pdf.sha256)),
+        ],
+        pdf.bytes,
+    )
+        .into_response())
 }

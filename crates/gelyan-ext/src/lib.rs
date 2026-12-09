@@ -623,10 +623,48 @@ pub trait EmailTransport: Send + Sync {
     async fn send(&self, message: &EmailMessage) -> Result<(), GelyanError>;
 }
 
+/// Kind of issued accounting document carried by a Factur-X submission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountingDocumentKind {
+    Invoice,
+    CreditMemo,
+}
+
+/// Sealed Factur-X document and its extracted CII payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EInvoicingSubmissionRequest {
+    pub legal_entity_id: Uuid,
+    pub document_kind: AccountingDocumentKind,
+    pub document_id: Uuid,
+    pub document_number: String,
+    pub facturx_xml: Vec<u8>,
+    pub facturx_pdf: Vec<u8>,
+    pub pdf_sha256: String,
+}
+
+/// Provider reference and initial status, as returned by the accredited platform.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EInvoicingSubmissionResult {
+    pub external_id: String,
+    pub status: String,
+}
+
 /// E-invoicing PA / PDP connector trait (DGFiP v3.2 / AFNOR XP Z12-013 target).
 #[async_trait]
 pub trait EInvoicingProvider: Send + Sync {
     fn code(&self) -> &'static str;
+
+    async fn submit_document(
+        &self,
+        req: &EInvoicingSubmissionRequest,
+    ) -> Result<EInvoicingSubmissionResult, GelyanError>;
+
+    async fn fetch_status(
+        &self,
+        legal_entity_id: Uuid,
+        external_id: &str,
+    ) -> Result<String, GelyanError>;
 }
 
 /// Mutable hook context passed to [`CartHook::after_recalculate`].

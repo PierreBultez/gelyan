@@ -1,0 +1,78 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH document AS (\n            SELECT id, order_id, legal_entity_id, issued_at, shipping_vat_group, seller_snapshot,\n                   id AS invoice_id\n            FROM invoices WHERE id = $1 AND $2\n            UNION ALL\n            SELECT id, order_id, legal_entity_id, issued_at, shipping_vat_group, seller_snapshot,\n                   invoice_id\n            FROM credit_memos WHERE id = $1 AND NOT $2\n        )\n        SELECT COALESCE(d.seller_snapshot->>'timezone', le.timezone) AS \"timezone!\",\n               d.issued_at AS \"issued_at!\",\n               CASE WHEN $2 THEN NULL ELSE i.issued_at END AS \"referenced_at?\",\n               i.seller_snapshot->>'timezone' AS \"invoice_timezone?\",\n               d.shipping_vat_group AS \"shipping_vat_group?\",\n               o.shipping_address_snapshot AS \"shipping_address?: sqlx::types::Json<PostalAddress>\",\n               (SELECT max(s.delivered_at) FROM shipments s\n                WHERE s.order_id = d.order_id AND s.delivered_at <= d.issued_at) AS \"delivered_at?\",\n               COALESCE(\n                   (SELECT r.provider_code FROM payment_refunds r WHERE r.credit_memo_id = d.id AND NOT $2),\n                   (SELECT p.provider_code FROM order_payments p\n                    WHERE p.order_id = d.order_id AND p.amount_captured > 0\n                      AND NOT EXISTS (SELECT 1 FROM payment_refunds anomaly\n                                      WHERE anomaly.order_payment_id = p.id AND anomaly.credit_memo_id IS NULL)\n                    ORDER BY p.attempt_number, p.id LIMIT 1)\n               ) AS \"provider_code?\"\n        FROM document d\n        JOIN orders o ON o.id = d.order_id\n        JOIN legal_entities le ON le.id = d.legal_entity_id\n        JOIN invoices i ON i.id = d.invoice_id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "timezone!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "issued_at!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "referenced_at?",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "invoice_timezone?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "shipping_vat_group?",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "shipping_address?: sqlx::types::Json<PostalAddress>",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "orders",
+            "name": "shipping_address_snapshot"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "delivered_at?",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "provider_code?",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "3e73d28ca3ca09d3af61dc38bd648423fc77675bf9251f70bb28093678004625"
+}

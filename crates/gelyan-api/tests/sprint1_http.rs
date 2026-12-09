@@ -3,23 +3,33 @@
 //! and loopback-only Admin guard).
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 
 mod shipping_fixture;
 
 use axum::body::{Body, to_bytes};
 use axum::extract::ConnectInfo;
 use axum::http::{Method, Request, StatusCode, header};
+use axum::response::Response;
 use gelyan_api::dto::{
     AdminOrderDetailDto, AdminOrderListResponseDto, CartResponseDto, PlaceOrderResponseDto,
     ResolveRouteResponseDto, StorefrontBootstrapDto,
 };
-use gelyan_api::{CSRF_CLIENT_HEADER, build_admin_router, build_storefront_router};
-use gelyan_core::{CreateAdminInput, DEMO_PRODUCT_SLUG, create_admin_user, install_demo_data};
+use gelyan_api::{AppState, CSRF_CLIENT_HEADER, build_admin_router, build_storefront_router};
+use gelyan_core::accounting::facturx::recover_unsealed_documents;
+use gelyan_core::{
+    AsyncWorker, CreateAdminInput, CreateCreditMemoInput, CreditMemoItemInput, DEMO_PRODUCT_SLUG,
+    LocalMediaStorage, RefundMode, WorkerConfig, WorkerStepOutcome, create_admin_user,
+    create_credit_memo, install_demo_data, list_order_invoices,
+};
+use gelyan_ext::{GelyanBuilder, MediaStorage};
 use gelyan_types::{FulfillmentStatus, OrderStatus, PaymentStatus, ProblemDetails};
+use rust_decimal::Decimal;
 use serde_json::json;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use tower::ServiceExt;
+use uuid::Uuid;
 
 async fn connect_as_gelyan_app(migrator_pool: &PgPool) -> PgPool {
     let connect_options = (*migrator_pool.connect_options()).clone();
@@ -48,7 +58,7 @@ async fn full_http_vertical_slice_and_ssr_cache_headers_and_isolated_admin_route
     let app_pool = connect_as_gelyan_app(&pool).await;
     let state = shipping_fixture::checkout_state(app_pool.clone());
     let storefront_app = build_storefront_router(state.clone());
-    let admin_app = build_admin_router(state);
+    let admin_app = build_admin_router(state.clone());
 
     // 0. Storefront router MUST NOT mount `/api/admin/v1/*` at all (returns 404 even on loopback!).
     let resp_admin_on_storefront = storefront_app
@@ -405,4 +415,200 @@ async fn full_http_vertical_slice_and_ssr_cache_headers_and_isolated_admin_route
             .any(|h| h.created_by_admin_id == Some(admin_user.id)),
         "order_status_history must record authenticated admin id"
     );
+
+    assert_facturx_downloads(&pool, state, placed.order_id, &session_cookie).await;
+}
+
+async fn get_pdf(router: &axum::Router, uri: &str, cookie: Option<&str>) -> Response {
+    let mut request = Request::builder().uri(uri);
+    if let Some(cookie) = cookie {
+        request = request.header(header::COOKIE, cookie);
+    }
+    router
+        .clone()
+        .oneshot(with_peer(
+            request.body(Body::empty()).unwrap(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+        ))
+        .await
+        .unwrap()
+}
+
+async fn assert_facturx_downloads(
+    migrator: &PgPool,
+    mut state: AppState,
+    order_id: Uuid,
+    cookie: &str,
+) {
+    let root = std::env::temp_dir().join(format!("gelyan-facturx-http-{}", Uuid::new_v4()));
+    let storage = Arc::new(LocalMediaStorage::new(&root));
+    state.registry = Arc::new(
+        GelyanBuilder::new()
+            .with_media_storage(storage.clone())
+            .build()
+            .unwrap(),
+    );
+    let admin = build_admin_router(state.clone());
+    let storefront = build_storefront_router(state.clone());
+    let pool = &state.db;
+    let invoices = list_order_invoices(pool, order_id).await.unwrap();
+    let invoice = &invoices[0];
+    let credit = create_credit_memo(
+        pool,
+        &state.registry,
+        order_id,
+        &CreateCreditMemoInput {
+            invoice_id: invoice.id,
+            items: vec![CreditMemoItemInput {
+                order_item_id: invoice.items[0].order_item_id,
+                qty: Decimal::ONE,
+                return_to_stock: false,
+            }],
+            shipping_refund_excl_tax: Decimal::ZERO,
+            adjustment: None,
+            refund_mode: RefundMode::Offline,
+            mark_offline_settled: false,
+            bank_reference: None,
+            reason: Some("Retour partiel".to_owned()),
+            actor_admin_id: None,
+            actor_name: None,
+        },
+    )
+    .await
+    .unwrap();
+    let documents = [
+        ("invoices", invoice.id, invoice.invoice_number.as_str()),
+        (
+            "credit-memos",
+            credit.id,
+            credit.credit_memo_number.as_str(),
+        ),
+    ];
+    for (segment, id, _) in documents {
+        let uri = format!("/api/admin/v1/{segment}/{id}/pdf");
+        assert_eq!(
+            get_pdf(&admin, &uri, None).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let pending = get_pdf(&admin, &uri, Some(cookie)).await;
+        assert_eq!(pending.status(), StatusCode::CONFLICT);
+        assert_eq!(pending.headers()[header::CACHE_CONTROL], "no-store");
+        let body = to_bytes(pending.into_body(), 4096).await.unwrap();
+        let problem: ProblemDetails = serde_json::from_slice(&body).unwrap();
+        assert_eq!(problem.problem_type, "urn:gelyan:error:pdf_not_ready");
+    }
+
+    // Reconstruct work even when the completed P1.2a placeholder jobs have been purged.
+    sqlx::query("DELETE FROM async_jobs")
+        .execute(migrator)
+        .await
+        .unwrap();
+    assert_eq!(recover_unsealed_documents(pool).await.unwrap(), 2);
+    assert_eq!(recover_unsealed_documents(pool).await.unwrap(), 0);
+    let worker = AsyncWorker::new(pool.clone(), WorkerConfig::default(), &state.registry);
+    for _ in 0..2 {
+        assert!(matches!(
+            worker.process_one().await.unwrap(),
+            WorkerStepOutcome::Completed { .. }
+        ));
+    }
+    assert_eq!(recover_unsealed_documents(pool).await.unwrap(), 0);
+
+    for (segment, id, number) in documents {
+        let (key, sha): (String, String) = if segment == "invoices" {
+            sqlx::query_as("SELECT pdf_storage_key, pdf_sha256 FROM invoices WHERE id = $1")
+                .bind(id)
+                .fetch_one(pool)
+                .await
+                .unwrap()
+        } else {
+            sqlx::query_as("SELECT pdf_storage_key, pdf_sha256 FROM credit_memos WHERE id = $1")
+                .bind(id)
+                .fetch_one(pool)
+                .await
+                .unwrap()
+        };
+        assert!(key.starts_with(&format!(
+            "accounting/{}/{segment}/",
+            invoice.legal_entity_id
+        )));
+        assert!(key.ends_with(&format!("/{number}.pdf")));
+        let uri = format!("/api/admin/v1/{segment}/{id}/pdf");
+        let download = get_pdf(&admin, &uri, Some(cookie)).await;
+        assert_eq!(download.status(), StatusCode::OK);
+        assert_eq!(download.headers()[header::CONTENT_TYPE], "application/pdf");
+        assert_eq!(download.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(download.headers()[header::ETAG], format!("\"{sha}\""));
+        assert_eq!(
+            download.headers()[header::CONTENT_DISPOSITION],
+            format!("attachment; filename=\"{number}.pdf\"")
+        );
+        let bytes = to_bytes(download.into_body(), 1024 * 1024).await.unwrap();
+        assert!(bytes.starts_with(b"%PDF-"));
+
+        let public_uri = format!("/media/{key}");
+        assert_eq!(
+            get_pdf(&storefront, &public_uri, None).await.status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get_pdf(
+                &storefront,
+                &public_uri.replacen("accounting", "%61ccounting", 1),
+                None
+            )
+            .await
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+
+        // A repeated job acknowledges the existing seal even if its file became unreadable.
+        storage
+            .put(&key, b"tampered".to_vec(), "application/pdf")
+            .await
+            .unwrap();
+        let document_kind = if segment == "invoices" {
+            "invoice"
+        } else {
+            "credit_memo"
+        };
+        sqlx::query("INSERT INTO async_jobs (queue, job_type, payload) VALUES ('default', 'accounting.render_facturx_pdf', $1)")
+            .bind(json!({"document_type": document_kind, "document_id": id}))
+            .execute(pool).await.unwrap();
+        assert!(matches!(
+            worker.process_one().await.unwrap(),
+            WorkerStepOutcome::Completed { .. }
+        ));
+        assert_eq!(storage.get(&key).await.unwrap().unwrap(), b"tampered");
+        assert_eq!(
+            get_pdf(&admin, &uri, Some(cookie)).await.status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+
+        if segment == "invoices" {
+            // Age the fixture as migrator and use the runtime role for the real scrub.
+            sqlx::query("ALTER TABLE invoices DISABLE TRIGGER trg_invoices_immutable")
+                .execute(migrator)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE invoices SET issued_at = now() - interval '12 years', retention_until = now() - interval '1 day' WHERE id = $1")
+                .bind(id).execute(migrator).await.unwrap();
+            sqlx::query("ALTER TABLE invoices ENABLE TRIGGER trg_invoices_immutable")
+                .execute(migrator)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE invoices SET anonymized_at = now(), buyer_snapshot = '{\"anonymized\":true}' WHERE id = $1")
+                .bind(id).execute(pool).await.unwrap();
+            assert_eq!(
+                get_pdf(&admin, &uri, Some(cookie)).await.status(),
+                StatusCode::NOT_FOUND
+            );
+            assert!(matches!(
+                worker.process_one().await.unwrap(),
+                WorkerStepOutcome::Completed { .. }
+            ));
+            assert!(storage.get(&key).await.unwrap().is_none());
+        }
+    }
+    tokio::fs::remove_dir_all(root).await.unwrap();
 }

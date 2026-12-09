@@ -215,7 +215,7 @@ DATABASE_URL="postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gely
   ./scripts/check-all.sh
 ```
 
-The gate ends with **step 13, Playwright E2E + axe WCAG 2.1 AA** (`npm run test:e2e`, also runnable on
+**Step 13, Playwright E2E + axe WCAG 2.1 AA** (`npm run test:e2e`, also runnable on
 its own). It starts its own stack through `scripts/dev.sh --fresh --stripe-mock` on a disposable
 `gelyan_e2e` database and dedicated ports (API `8190`, storefront `4300`, Meilisearch `7790`,
 Stripe mock `12190`, state in `.gelyan-e2e/`), so it can run next to `npm run dev`. Requirements:
@@ -231,6 +231,17 @@ order, slug rename and category move 301s, the static 503 page, and axe WCAG 2.1
 an Art. L221-28 line), checkout (with validation errors), bank transfer confirmation, Stripe retry
 screen, Stripe return, open search suggestions, open mobile menu and the 503 page (plus the visible
 focus ring of the search field, which axe cannot check).
+
+**Step 14** runs `./scripts/check-facturx.sh`. Install a Java runtime, Poppler (`pdfdetach`),
+`curl`, `unzip` and Python 3 with `lxml`. The script downloads the pinned validators and writes the
+five fixture PDFs, extracted XMLs and validation reports to `target/facturx-validation/fixtures/`.
+
+On worker startup, Gelyan re-enqueues invoices and credit memos with an existing accounting record
+and no PDF seal. Configure the legal entity's identity, postal address and tax identifiers before
+issuing live documents. Billing identity and payment terms are frozen on issuance. If a P1.2a
+snapshot lacks a required tax identifier, its renderer job reports the missing field and leaves the
+PDF unsealed for accounting reconciliation. Serve downloads through the Admin API, and exclude
+`accounting/` from any reverse proxy static alias for `GELYAN_MEDIA_DIR`.
 
 Running the built SSR server on its own (`node dist/storefront-angular/server/server.mjs`) needs
 `GELYAN_API_INTERNAL_URL` pointing at your API (default `http://127.0.0.1:8080`, which may be another

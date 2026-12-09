@@ -278,7 +278,7 @@ Triggered either automatically on payment settlement (when `auto_invoice_on_paym
   - **Partial invoice**: allocates `row_discount_amount`, `row_total_excl_tax`, and `row_tax_amount` against the rounded cumulative target using `round_currency` (`MidpointAwayFromZero`). Each slice takes the difference between that target and the posted allocations. The final slice uses the exact outstanding balance. Historical over-allocation requiring a negative final slice triggers `accounting_proration_requires_reconciliation`.
   - Recomputes `tax_breakdown_snapshot` from the frozen line and shipping VAT groups, including the category, rate and exemption reason. The canonical JSON keys are `rate`, `vat_amount`, and `gross_total`. Existing immutable snapshots remain readable, including the earlier partial-document key aliases. Historical records without per-component groups use the available fiscal information in the aggregate snapshot. Issuance rejects an ambiguous legacy group with `accounting_vat_requires_reconciliation`.
 - **Frozen Snapshots**:
-  - `seller_snapshot`: captured from `legal_entities` at issuance time (`legal_name`, `siren`, `siret`, `vat_number`, `legal_address`, `contact_email`, `is_vat_exempt`, `vat_exemption_mention`, `invoice_footer_legal_notice`).
+  - `seller_snapshot`: captured from `legal_entities` at issuance time (`legal_name`, `siren`, `siret`, `vat_number`, `legal_address`, `contact_email`, `is_vat_exempt`, `vat_exemption_mention`, issue timezone, `invoice_payment_terms_text`, `invoice_footer_legal_notice`).
   - `buyer_snapshot`: captured from `orders` (`customer_email`, `customer_first_name`, `customer_last_name`, `billing_address_snapshot`, `buyer_company_name`, `buyer_siren`, `buyer_vat_number`).
 - **Atomic Transaction & Async PDF Job**:
   1. Lock `orders` row + `order_items`.
@@ -360,7 +360,7 @@ Every generated `factur-x.xml` MUST conform to **UN/CEFACT CrossIndustryInvoice 
   - `ram:IncludedNote` (`BT-22`): `notes` / `reason` / legal footer notices
 - **`ApplicableHeaderTradeAgreement`**:
   - `ram:BuyerReference` (`BT-10`): `order_number`
-  - `ram:SellerTradeParty` (`BG-4`): `legal_name` (`BT-27`), SIREN (`ram:SpecifiedLegalOrganization/ram:ID` with `schemeID="0002"`, `BT-30`), SIRET (`ram:ID` with `schemeID="0009"`, `BT-29`), postal address (`BG-5`), EU VAT number (`ram:SpecifiedTaxRegistration/ram:ID` `schemeID="VA"`, `BT-31`, omitted when `is_vat_exempt = true`)
+  - `ram:SellerTradeParty` (`BG-4`): `legal_name` (`BT-27`), SIREN (`ram:SpecifiedLegalOrganization/ram:ID` with `schemeID="0002"`, `BT-30`), SIRET (`ram:GlobalID` with `schemeID="0009"`, `BT-29`), postal address (`BG-5`), EU VAT number (`ram:SpecifiedTaxRegistration/ram:ID` `schemeID="VA"`, `BT-31`, omitted when `is_vat_exempt = true`). For the French franchise, the seller's tax identifier is the SIREN (`schemeID="FC"`, `BT-32`, BR-E-02).
   - `ram:BuyerTradeParty` (`BG-7`): `buyer_company_name` or `customer_first_name + customer_last_name` (`BT-44`), optional B2B `buyer_siren` (`schemeID="0002"`, `BT-47`), postal address (`BG-8`), optional `buyer_vat_number` (`schemeID="VA"`, `BT-48`)
   - `ram:BuyerOrderReferencedDocument/ram:IssuerAssignedID` (`BT-13`): `order_number`
 - **`ApplicableHeaderTradeDelivery`**:
@@ -382,10 +382,10 @@ Every generated `factur-x.xml` MUST conform to **UN/CEFACT CrossIndustryInvoice 
     - `TaxBasisTotalAmount` (`BT-109`) = `BT-106 - BT-107 + BT-108`
     - `TaxTotalAmount` (`BT-110`, with `currencyID`) = `tax_amount`
     - `RoundingAmount` (`BT-114`, emitted only when `rounding_amount != 0`) = `rounding_amount`
-    - `GrandTotalAmount` (`BT-112`) = `grand_total`
+    - `GrandTotalAmount` (`BT-112`) = `grand_total - rounding_amount` (BR-CO-15). The adjustment is added in `DuePayableAmount` (BR-CO-16).
     - `TotalPrepaidAmount` (`BT-113`) = `grand_total` (on paid invoices) → `DuePayableAmount` (`BT-115`) = `0.00` (on paid invoices) or `grand_total` (on credit memos)
   - **Credit Note Reference (`TypeCode = 381` only)**:
-    - `ram:InvoiceReferencedDocument` (`BG-25`): `ram:IssuerAssignedID` (`BT-25`) = parent `invoice_number`, `ram:FormattedIssueDateTime` (`BT-26`) = parent `issued_at` (`YYYYMMDD`, `format="102"`).
+    - `ram:InvoiceReferencedDocument` (`BG-3`): `ram:IssuerAssignedID` (`BT-25`) = parent `invoice_number`, `ram:FormattedIssueDateTime` (`BT-26`) = parent `issued_at` (`YYYYMMDD`, `format="102"`).
 - **`IncludedSupplyChainTradeLineItem` (`BG-25`)**:
   - One line per `invoice_items` / `credit_memo_items` row: sequential `LineID` (`1`, `2`, …), `ram:SpecifiedTradeProduct` (`SellerAssignedID = sku`, `Name = product_name`), net unit price (`BT-146`), billed quantity (`unitCode="C62"`), `ApplicableTradeTax` (`TypeCode="VAT"`, `CategoryCode`, `RateApplicablePercent`), `LineTotalAmount` (`BT-131` = `row_total_excl_tax`).
 - **Sign Convention on Credit Notes (`TypeCode = 381`)**:
@@ -415,7 +415,8 @@ Every generated `factur-x.xml` MUST conform to **UN/CEFACT CrossIndustryInvoice 
      - `accounting/{legal_entity_id}/invoices/{calendar_year}/{invoice_number}.pdf`
      - `accounting/{legal_entity_id}/credit-memos/{calendar_year}/{credit_memo_number}.pdf`
    - Worker computes lowercase hex `sha256` of the final PDF/A-3b bytes, calls `MediaStorage::put(..., "application/pdf")`, and executes the one-way `UPDATE invoices SET pdf_storage_key = $1, pdf_sha256 = $2 WHERE id = $3 AND pdf_storage_key IS NULL`.
-   - If the job retries after a crash where `MediaStorage::put` succeeded but the DB update did not, re-rendering overwrites the unsealed blob cleanly and seals the DB row. Once `pdf_storage_key IS NOT NULL`, the job is a no-op.
+   - A PostgreSQL session advisory lock serializes writes for each document, including reclaimed jobs. If a job retries after storage succeeds and the seal fails, the replacement PDF is written before the seal. A job that finds an existing seal completes immediately.
+   - Sealed documents stay private after issuance. Post-retention anonymization disables download and queues deletion of the binary in the same SQL transaction. The original key and digest stay on the immutable accounting row.
 
 ### 7.3. Automated CI Factur-X Validation Gate (Sprint P1.2b)
 

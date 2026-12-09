@@ -358,6 +358,18 @@ export function getAdminCreditMemoResource(id: Signal<string | undefined>,
 /**
  * @remarks httpResource is available in Angular 19.2 and later.
  */
+export function downloadAdminCreditMemoPdfResource(id: Signal<string | undefined>,
+  options: OrvalHttpResourceOptions<Blob, Blob> & { defaultValue: NoInfer<Blob> }): HttpResourceRef<Blob>;
+export function downloadAdminCreditMemoPdfResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<Blob, Blob>): HttpResourceRef<Blob | undefined>;
+export function downloadAdminCreditMemoPdfResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<Blob, Blob>): HttpResourceRef<Blob | undefined> {
+  return httpResource.blob<Blob>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/credit-memos/${id()}/pdf`, options)), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
 export function getAdminDashboardResource(options: OrvalHttpResourceOptions<AdminDashboardDto, unknown> & { defaultValue: NoInfer<AdminDashboardDto> }): HttpResourceRef<AdminDashboardDto>;
 export function getAdminDashboardResource(options?: OrvalHttpResourceOptions<AdminDashboardDto, unknown>): HttpResourceRef<AdminDashboardDto | undefined>;
 export function getAdminDashboardResource(options?: OrvalHttpResourceOptions<AdminDashboardDto, unknown>): HttpResourceRef<AdminDashboardDto | undefined> {
@@ -393,6 +405,18 @@ export function getAdminInvoiceResource(id: Signal<string | undefined>,
 export function getAdminInvoiceResource(id: Signal<string | undefined>,
   options?: OrvalHttpResourceOptions<AdminInvoiceDetailDto, unknown>): HttpResourceRef<AdminInvoiceDetailDto | undefined> {
   return httpResource<AdminInvoiceDetailDto>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/invoices/${id()}`, options)), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function downloadAdminInvoicePdfResource(id: Signal<string | undefined>,
+  options: OrvalHttpResourceOptions<Blob, Blob> & { defaultValue: NoInfer<Blob> }): HttpResourceRef<Blob>;
+export function downloadAdminInvoicePdfResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<Blob, Blob>): HttpResourceRef<Blob | undefined>;
+export function downloadAdminInvoicePdfResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<Blob, Blob>): HttpResourceRef<Blob | undefined> {
+  return httpResource.blob<Blob>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/invoices/${id()}/pdf`, options)), options);
 }
 
 /**
@@ -784,9 +808,11 @@ export type GetAdminConfigSchemaResourceResult = NonNullable<AdminConfigSchemaRe
 export type GetAdminConfigValuesResourceResult = NonNullable<AdminConfigValuesResponseDto>
 export type ListAdminCreditMemosResourceResult = NonNullable<AdminCreditMemoListResponseDto>
 export type GetAdminCreditMemoResourceResult = NonNullable<AdminCreditMemoDetailDto>
+export type DownloadAdminCreditMemoPdfResourceResult = NonNullable<Blob>
 export type GetAdminDashboardResourceResult = NonNullable<AdminDashboardDto>
 export type ListAdminInvoicesResourceResult = NonNullable<AdminInvoiceListResponseDto>
 export type GetAdminInvoiceResourceResult = NonNullable<AdminInvoiceDetailDto>
+export type DownloadAdminInvoicePdfResourceResult = NonNullable<Blob>
 export type ListAdminOrdersResourceResult = NonNullable<AdminOrderListResponseDto>
 export type ExportAdminOrdersCsvResourceResult = NonNullable<Blob>
 export type GetAdminOrderViewCountsResourceResult = NonNullable<AdminOrderViewCountsDto>

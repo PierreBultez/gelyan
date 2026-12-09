@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT enqueue_unsealed_facturx_documents() AS \"enqueued!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "enqueued!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "a3b2865f9b9f2774f0cb867fc2b71f660b1b4d03514e11f38985c160c8ad96d4"
+}

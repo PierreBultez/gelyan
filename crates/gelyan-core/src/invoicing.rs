@@ -566,7 +566,7 @@ fn canonical_tax_snapshot(mut snapshot: JsonValue) -> JsonValue {
     snapshot
 }
 
-fn snapshot_amount(entry: &JsonValue, key: &str) -> Option<Decimal> {
+pub(crate) fn snapshot_amount(entry: &JsonValue, key: &str) -> Option<Decimal> {
     let value = entry.get(key)?;
     value
         .as_str()
@@ -647,7 +647,7 @@ fn legacy_line_vat(
     })
 }
 
-fn legacy_shipping_vat(
+pub(crate) fn legacy_shipping_vat(
     snapshot: &JsonValue,
     base: Decimal,
     tax: Decimal,
@@ -1264,6 +1264,8 @@ pub async fn issue_invoice_in_tx(
         "is_vat_exempt": seller_is_vat_exempt,
         "vat_exemption_mention": seller_exemption_mention,
         "invoice_footer_legal_notice": invoicing_cfg.invoice_footer_legal_notice,
+        "invoice_payment_terms_text": invoicing_cfg.invoice_payment_terms_text,
+        "timezone": timezone,
     });
     let buyer_snapshot = json!({
         "customer_email": order_row.try_get::<String, _>("customer_email").map_err(db_err)?,
@@ -2245,7 +2247,10 @@ pub async fn create_credit_memo(
     })?;
 
     let invoice_number: String = inv_row.try_get("invoice_number").map_err(db_err)?;
-    let seller_snapshot: JsonValue = inv_row.try_get("seller_snapshot").map_err(db_err)?;
+    let mut seller_snapshot: JsonValue = inv_row.try_get("seller_snapshot").map_err(db_err)?;
+    if let Some(snapshot) = seller_snapshot.as_object_mut() {
+        snapshot.insert("timezone".to_owned(), json!(timezone));
+    }
     let buyer_snapshot: JsonValue = inv_row.try_get("buyer_snapshot").map_err(db_err)?;
     let invoice_tax_breakdown: JsonValue =
         inv_row.try_get("tax_breakdown_snapshot").map_err(db_err)?;
@@ -3848,21 +3853,5 @@ impl AsyncJobHandler for PaymentExecuteRefundHandler {
                 Err(err)
             }
         }
-    }
-}
-
-/// P1.2a placeholder handler for `accounting.render_facturx_pdf` so workers never enter a dead-letter
-/// retry loop before the full Factur-X PDF/A-3b + XMP renderer lands in Sprint P1.2b.
-pub struct DeferredFacturxRenderHandler;
-
-#[async_trait]
-impl AsyncJobHandler for DeferredFacturxRenderHandler {
-    async fn handle(&self, job: &ClaimedAsyncJob) -> Result<(), GelyanError> {
-        tracing::info!(
-            job_id = %job.id,
-            payload = %job.payload,
-            "accounting.render_facturx_pdf acknowledged (PDF/A-3b renderer arrives in Sprint P1.2b)"
-        );
-        Ok(())
     }
 }

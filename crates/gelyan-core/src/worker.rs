@@ -602,6 +602,23 @@ impl AsyncWorker {
             handlers.insert(JOB_TYPE_SEARCH_SYNC_SETTINGS.to_owned(), search_handler);
         }
         if let Some(storage) = registry.media_storage() {
+            use crate::accounting::facturx::{
+                FacturxPurgeHandler, JOB_TYPE_ACCOUNTING_PURGE_FACTURX_PDF,
+            };
+            handlers.insert(
+                JOB_TYPE_ACCOUNTING_PURGE_FACTURX_PDF.to_owned(),
+                Arc::new(FacturxPurgeHandler {
+                    pool: pool.clone(),
+                    storage: Arc::clone(&storage),
+                }),
+            );
+            handlers.insert(
+                crate::invoicing::JOB_TYPE_ACCOUNTING_RENDER_FACTURX_PDF.to_owned(),
+                Arc::new(crate::accounting::facturx::FacturxRenderHandler::new(
+                    pool.clone(),
+                    Arc::clone(&storage),
+                )),
+            );
             handlers.insert(
                 JOB_TYPE_MEDIA_CLEANUP.to_owned(),
                 Arc::new(MediaCleanupJobHandler {
@@ -610,10 +627,6 @@ impl AsyncWorker {
                 }),
             );
         }
-        handlers.insert(
-            crate::invoicing::JOB_TYPE_ACCOUNTING_RENDER_FACTURX_PDF.to_owned(),
-            Arc::new(crate::invoicing::DeferredFacturxRenderHandler),
-        );
         Self {
             pool,
             config,

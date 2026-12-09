@@ -1,0 +1,475 @@
+use std::collections::BTreeMap;
+
+use gelyan_ext::AccountingDocumentKind;
+use gelyan_types::GelyanError;
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
+use rust_decimal::Decimal;
+use serde_json::Value;
+use sqlx::PgPool;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::invoicing::{
+    ChannelInvoicingSettings, db_err, get_credit_memo, get_invoice, legacy_shipping_vat,
+    snapshot_amount,
+};
+
+use super::{
+    AllowanceCharge, Document, Line, Party, PaymentMeans, PostalAddress, Vat, VatBreakdown,
+    VatCategory, is_invoice, render_error,
+};
+
+struct DocumentContext {
+    timezone: String,
+    issued_at: OffsetDateTime,
+    referenced_at: Option<OffsetDateTime>,
+    invoice_timezone: Option<String>,
+    shipping_vat_group: Option<Value>,
+    shipping_address: Option<sqlx::types::Json<PostalAddress>>,
+    delivered_at: Option<OffsetDateTime>,
+    provider_code: Option<String>,
+}
+
+async fn document_context(
+    pool: &PgPool,
+    kind: AccountingDocumentKind,
+    id: Uuid,
+) -> Result<DocumentContext, GelyanError> {
+    sqlx::query_as!(
+        DocumentContext,
+        r#"
+        WITH document AS (
+            SELECT id, order_id, legal_entity_id, issued_at, shipping_vat_group, seller_snapshot,
+                   id AS invoice_id
+            FROM invoices WHERE id = $1 AND $2
+            UNION ALL
+            SELECT id, order_id, legal_entity_id, issued_at, shipping_vat_group, seller_snapshot,
+                   invoice_id
+            FROM credit_memos WHERE id = $1 AND NOT $2
+        )
+        SELECT COALESCE(d.seller_snapshot->>'timezone', le.timezone) AS "timezone!",
+               d.issued_at AS "issued_at!",
+               CASE WHEN $2 THEN NULL ELSE i.issued_at END AS "referenced_at?",
+               i.seller_snapshot->>'timezone' AS "invoice_timezone?",
+               d.shipping_vat_group AS "shipping_vat_group?",
+               o.shipping_address_snapshot AS "shipping_address?: sqlx::types::Json<PostalAddress>",
+               (SELECT max(s.delivered_at) FROM shipments s
+                WHERE s.order_id = d.order_id AND s.delivered_at <= d.issued_at) AS "delivered_at?",
+               COALESCE(
+                   (SELECT r.provider_code FROM payment_refunds r WHERE r.credit_memo_id = d.id AND NOT $2),
+                   (SELECT p.provider_code FROM order_payments p
+                    WHERE p.order_id = d.order_id AND p.amount_captured > 0
+                      AND NOT EXISTS (SELECT 1 FROM payment_refunds anomaly
+                                      WHERE anomaly.order_payment_id = p.id AND anomaly.credit_memo_id IS NULL)
+                    ORDER BY p.attempt_number, p.id LIMIT 1)
+               ) AS "provider_code?"
+        FROM document d
+        JOIN orders o ON o.id = d.order_id
+        JOIN legal_entities le ON le.id = d.legal_entity_id
+        JOIN invoices i ON i.id = d.invoice_id
+        "#,
+        id,
+        is_invoice(kind),
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(db_err)
+}
+
+pub(super) async fn load_document(
+    pool: &PgPool,
+    kind: AccountingDocumentKind,
+    id: Uuid,
+) -> Result<(Document, Uuid), GelyanError> {
+    let ctx = document_context(pool, kind, id).await?;
+    let (
+        number,
+        entity,
+        order,
+        currency,
+        minor_units,
+        seller,
+        buyer,
+        tax_snapshot,
+        subtotal,
+        discount,
+        shipping,
+        shipping_tax,
+        tax,
+        rounding,
+        grand,
+        notes,
+        reference,
+        adjustment,
+        mut lines,
+    ) = if is_invoice(kind) {
+        let row = get_invoice(pool, id).await?;
+        let lines = row
+            .items
+            .into_iter()
+            .map(|line| {
+                make_line(
+                    line.sku,
+                    line.product_name,
+                    line.qty,
+                    line.unit_price_excl_tax,
+                    line.row_total_excl_tax,
+                    &line.vat_category_code,
+                    line.tax_rate,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        (
+            row.invoice_number,
+            row.legal_entity_id,
+            row.order_number,
+            row.currency_code,
+            row.currency_minor_units,
+            row.seller_snapshot,
+            row.buyer_snapshot,
+            row.tax_breakdown_snapshot,
+            row.subtotal_excl_tax,
+            row.discount_amount,
+            row.shipping_excl_tax,
+            row.shipping_tax_amount,
+            row.tax_amount,
+            row.rounding_amount,
+            row.grand_total,
+            row.notes,
+            None,
+            None,
+            lines,
+        )
+    } else {
+        let row = get_credit_memo(pool, id).await?;
+        let lines = row
+            .items
+            .into_iter()
+            .map(|line| {
+                make_line(
+                    line.sku,
+                    line.product_name,
+                    line.qty,
+                    line.unit_price_excl_tax,
+                    line.row_total_excl_tax,
+                    &line.vat_category_code,
+                    line.tax_rate,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let reference = Some((
+            row.invoice_number,
+            local_date(
+                ctx.referenced_at
+                    .ok_or_else(|| render_error("missing parent invoice date"))?,
+                ctx.invoice_timezone.as_deref().unwrap_or(&ctx.timezone),
+            )?,
+        ));
+        let adjustment = if row.adjustment_amount.is_zero() {
+            None
+        } else {
+            Some(AllowanceCharge {
+                label: row
+                    .adjustment_label
+                    .ok_or_else(|| render_error("missing adjustment label"))?,
+                reason_code: None,
+                amount: row.adjustment_amount.abs(),
+                charge: row.adjustment_amount.is_sign_positive(),
+                vat: vat(&row.adjustment_vat_category_code, row.adjustment_tax_rate)?,
+            })
+        };
+        (
+            row.credit_memo_number,
+            row.legal_entity_id,
+            row.order_number,
+            row.currency_code,
+            row.currency_minor_units,
+            row.seller_snapshot,
+            row.buyer_snapshot,
+            row.tax_breakdown_snapshot,
+            row.subtotal_excl_tax,
+            row.discount_amount,
+            row.shipping_excl_tax,
+            row.shipping_tax_amount,
+            row.tax_amount,
+            Decimal::ZERO,
+            row.grand_total,
+            row.reason,
+            reference,
+            adjustment,
+            lines,
+        )
+    };
+    let issue_date = local_date(ctx.issued_at, &ctx.timezone)?;
+    let exemption = string(&seller, "vat_exemption_mention");
+    let mut charges: Vec<_> = adjustment.into_iter().collect();
+    if !shipping.is_zero() {
+        let shipping_vat = match ctx.shipping_vat_group {
+            Some(group) => snapshot_vat(&group)?,
+            None => {
+                let legacy = legacy_shipping_vat(
+                    &tax_snapshot,
+                    shipping,
+                    shipping_tax,
+                    minor_units,
+                    exemption.as_deref(),
+                )?;
+                vat(legacy.vat_category_code.as_str(), legacy.rate)?
+            }
+        };
+        charges.push(AllowanceCharge {
+            label: if is_invoice(kind) {
+                "Frais de port"
+            } else {
+                "Remboursement des frais de port"
+            }
+            .to_owned(),
+            reason_code: Some("FC"),
+            amount: shipping,
+            charge: true,
+            vat: shipping_vat,
+        });
+    }
+    let mut vat_groups = BTreeMap::new();
+    let groups = tax_snapshot
+        .as_array()
+        .ok_or_else(|| render_error("invalid VAT breakdown snapshot"))?;
+    for entry in groups {
+        let vat = snapshot_vat(entry)?;
+        vat_groups.insert(
+            vat,
+            VatBreakdown {
+                vat,
+                net: snapshot_amount(entry, "taxable_amount")
+                    .ok_or_else(|| render_error("missing taxable amount"))?,
+                tax: snapshot_amount(entry, "vat_amount")
+                    .ok_or_else(|| render_error("missing VAT amount"))?,
+                exemption_code: string(entry, "exemption_reason_code"),
+                exemption_text: string(entry, "exemption_mention"),
+            },
+        );
+    }
+    if lines.is_empty() {
+        // CII requires a line even for a shipping-only credit (BR-16). Keep the
+        // actual refund and its VAT in their document-level charge group.
+        let vat = charges
+            .first()
+            .ok_or_else(|| render_error("empty accounting document"))?
+            .vat;
+        lines.push(Line {
+            sku: String::new(),
+            name: "Régularisation sans retour d’article".to_owned(),
+            quantity: Decimal::ONE,
+            unit_price: Decimal::ZERO,
+            net: Decimal::ZERO,
+            vat,
+        });
+    }
+    for line in &lines {
+        // Fully discounted lines are omitted from Gelyan's zero-value tax snapshot.
+        let (code, text) = match line.vat.category {
+            VatCategory::E => (
+                Some(crate::tax::VATEX_FR_FRANCHISE.to_owned()),
+                exemption.clone(),
+            ),
+            VatCategory::G => (
+                Some("VATEX-EU-G".to_owned()),
+                Some("Exportation exonérée de TVA".to_owned()),
+            ),
+            VatCategory::K => (
+                Some("VATEX-EU-IC".to_owned()),
+                Some("Livraison intracommunautaire exonérée de TVA".to_owned()),
+            ),
+            VatCategory::AE => (
+                Some("VATEX-EU-AE".to_owned()),
+                Some("Autoliquidation de la TVA".to_owned()),
+            ),
+            VatCategory::O => (
+                Some("VATEX-EU-O".to_owned()),
+                Some("Hors champ de la TVA".to_owned()),
+            ),
+            VatCategory::S | VatCategory::Z => (None, None),
+        };
+        vat_groups.entry(line.vat).or_insert(VatBreakdown {
+            vat: line.vat,
+            net: Decimal::ZERO,
+            tax: Decimal::ZERO,
+            exemption_code: code,
+            exemption_text: text,
+        });
+    }
+    let vat_breakdown: Vec<_> = vat_groups.into_values().collect();
+    if !discount.is_zero() {
+        for entry in &vat_breakdown {
+            let line_base: Decimal = lines
+                .iter()
+                .filter(|l| l.vat == entry.vat)
+                .map(|l| l.net)
+                .sum();
+            let adjustment: Decimal = charges
+                .iter()
+                .filter(|c| c.vat == entry.vat)
+                .map(|c| if c.charge { c.amount } else { -c.amount })
+                .sum();
+            let amount = line_base + adjustment - entry.net;
+            if amount.is_sign_positive() && !amount.is_zero() {
+                charges.push(AllowanceCharge {
+                    label: "Remise".to_owned(),
+                    reason_code: None,
+                    amount,
+                    charge: false,
+                    vat: entry.vat,
+                });
+            }
+        }
+        let allocated: Decimal = charges
+            .iter()
+            .filter(|entry| entry.label == "Remise")
+            .map(|entry| entry.amount)
+            .sum();
+        if allocated != discount {
+            return Err(render_error(
+                "document discount does not reconcile with VAT",
+            ));
+        }
+    }
+
+    let default_payment_terms = ChannelInvoicingSettings::default().invoice_payment_terms_text;
+    let payment_terms = if is_invoice(kind) {
+        string(&seller, "invoice_payment_terms_text").unwrap_or(default_payment_terms)
+    } else {
+        "Avoir à rembourser selon les conditions de la commande.".to_owned()
+    };
+    let payment = match ctx.provider_code.as_deref() {
+        Some("stripe") => Some(PaymentMeans::Card),
+        Some("bank_transfer") => Some(PaymentMeans::BankTransfer),
+        _ => None,
+    };
+    let legal_footer = string(&seller, "invoice_footer_legal_notice");
+    let notes = notes
+        .filter(|note| note != &payment_terms)
+        .into_iter()
+        .collect();
+    let outside_scope = vat_breakdown
+        .iter()
+        .any(|entry| entry.vat.category == VatCategory::O);
+    let seller_vat_number = if outside_scope || seller["is_vat_exempt"].as_bool() == Some(true) {
+        None
+    } else {
+        string(&seller, "vat_number")
+    };
+    let buyer_name = string(&buyer, "buyer_company_name").unwrap_or_else(|| {
+        format!(
+            "{} {}",
+            buyer["customer_first_name"].as_str().unwrap_or_default(),
+            buyer["customer_last_name"].as_str().unwrap_or_default()
+        )
+        .trim()
+        .to_owned()
+    });
+    let doc = Document {
+        kind,
+        number,
+        order_number: order,
+        issue_date,
+        issued_at: ctx.issued_at,
+        referenced_invoice: reference,
+        seller: Party {
+            name: string(&seller, "legal_name")
+                .ok_or_else(|| render_error("missing legal entity name"))?,
+            address: address(&seller, "legal_address")?,
+            siren: string(&seller, "siren"),
+            siret: string(&seller, "siret"),
+            vat_number: seller_vat_number,
+        },
+        buyer: Party {
+            name: buyer_name,
+            address: address(&buyer, "billing_address_snapshot")?,
+            siren: string(&buyer, "buyer_siren"),
+            siret: None,
+            vat_number: (!outside_scope)
+                .then(|| string(&buyer, "buyer_vat_number"))
+                .flatten(),
+        },
+        delivery_address: ctx.shipping_address.map(|address| address.0),
+        delivery_date: ctx
+            .delivered_at
+            .map(|timestamp| local_date(timestamp, &ctx.timezone))
+            .transpose()?,
+        currency,
+        minor_units,
+        lines,
+        allowances_charges: charges,
+        vat_breakdown,
+        line_total: subtotal,
+        tax_total: tax,
+        rounding,
+        grand_total: grand,
+        payment,
+        payment_terms,
+        notes,
+        legal_footer,
+    };
+    Ok((doc, entity))
+}
+
+fn local_date(timestamp: OffsetDateTime, timezone: &str) -> Result<Date, GelyanError> {
+    let ts = Timestamp::from_nanosecond(timestamp.unix_timestamp_nanos()).map_err(render_error)?;
+    let tz = TimeZone::get(timezone).map_err(render_error)?;
+    Ok(tz.to_datetime(ts).date())
+}
+
+fn string(snapshot: &Value, key: &str) -> Option<String> {
+    snapshot[key]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn address(snapshot: &Value, key: &str) -> Result<PostalAddress, GelyanError> {
+    serde_json::from_value(snapshot[key].clone()).map_err(render_error)
+}
+
+fn snapshot_vat(entry: &Value) -> Result<Vat, GelyanError> {
+    let category = entry["vat_category_code"]
+        .as_str()
+        .ok_or_else(|| render_error("missing VAT category"))?;
+    let rate = snapshot_amount(entry, "rate").or_else(|| snapshot_amount(entry, "tax_rate"));
+    let rate = if category == "O" {
+        Decimal::ZERO
+    } else {
+        rate.ok_or_else(|| render_error("missing VAT rate"))?
+    };
+    vat(category, rate)
+}
+
+fn vat(category: &str, rate: Decimal) -> Result<Vat, GelyanError> {
+    let category =
+        serde_json::from_value(Value::String(category.to_owned())).map_err(render_error)?;
+    Ok(Vat { category, rate })
+}
+
+fn make_line(
+    sku: String,
+    name: String,
+    quantity: Decimal,
+    unit_price: Decimal,
+    net: Decimal,
+    category: &str,
+    rate: Decimal,
+) -> Result<Line, GelyanError> {
+    if quantity <= Decimal::ZERO || unit_price < Decimal::ZERO || net < Decimal::ZERO {
+        return Err(render_error(
+            "a line has non-positive quantity or negative prices",
+        ));
+    }
+    Ok(Line {
+        sku,
+        name,
+        quantity,
+        unit_price,
+        net,
+        vat: vat(category, rate)?,
+    })
+}
