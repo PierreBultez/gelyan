@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            tr.id,\n            tr.region_code,\n            tr.postcode_pattern,\n            tr.rate,\n            tr.name,\n            tr.priority,\n            ptc.vat_category_code,\n            ptc.exemption_mention,\n            ptc.exemption_reason_code\n        FROM tax_rules tr\n        JOIN tax_classes ptc ON ptc.id = tr.product_tax_class_id\n        JOIN tax_classes ctc ON ctc.id = tr.customer_tax_class_id\n        WHERE tr.product_tax_class_id = $1\n          AND ctc.code = $2\n          AND tr.country_code = $3\n          AND tr.valid_period @> now()\n        ",
+  "query": "\n        SELECT\n            tr.id,\n            tr.region_code,\n            tr.postcode_pattern,\n            tr.rate,\n            tr.name,\n            tr.priority,\n            ptc.vat_category_code,\n            ptc.exemption_mention,\n            ptc.exemption_reason_code\n        FROM tax_rules tr\n        JOIN tax_classes ptc ON ptc.id = tr.product_tax_class_id\n        JOIN tax_classes ctc ON ctc.id = tr.customer_tax_class_id\n        WHERE tr.product_tax_class_id = $1\n          AND ctc.code = $2\n          AND tr.country_code = $3\n          AND tr.valid_period @> COALESCE($4::timestamptz, now())\n        ",
   "describe": {
     "columns": [
       {
@@ -107,7 +107,8 @@
       "Left": [
         "Uuid",
         "Text",
-        "Bpchar"
+        "Bpchar",
+        "Timestamptz"
       ]
     },
     "nullable": [
@@ -122,5 +123,5 @@
       true
     ]
   },
-  "hash": "3770ae11f2be7ecc39939804e662df860436c3abbbb8a050872e88daf79048ad"
+  "hash": "d0b2d510378dadc55053847ab40a44672ac59098ff5c68078d73c141f28b9df2"
 }

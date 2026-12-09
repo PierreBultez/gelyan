@@ -1702,6 +1702,8 @@ pub(crate) struct RecalculatedCartContext {
     pub shipping_description: Option<String>,
     pub extension_data: serde_json::Value,
     pub items_meta: Vec<CartItemMeta>,
+    pub shipping_vat_group: Option<ResolvedTaxRate>,
+    pub sale_tax_context: serde_json::Value,
     pub calculation: CartCalculationOutput,
     /// Effective EU VAT country of the destination (`MC` -> `FR`, `GB BT*` -> `XI`), or `None`
     /// outside the EU VAT territory (DOM, COM, Åland, excluded postal zones, non-EU). Persisted on
@@ -2430,6 +2432,12 @@ pub(crate) async fn recalculate_cart_tx(
         _ => None,
     };
 
+    let shipping_vat_group = calc_shipping.as_ref().map(|shipping| shipping.tax.clone());
+    let sale_tax_context = json!({
+        "tax_country": effective_tax_country,
+        "customer_tax_class_code": customer_tax_class_code,
+        "use_destination_address": effective_tax_country.eq_ignore_ascii_case(&dest_country),
+    });
     let calc_output = calculate_cart_totals(&CartCalculationInput {
         currency,
         minor_units,
@@ -2712,6 +2720,8 @@ pub(crate) async fn recalculate_cart_tx(
         extension_data,
         items_meta,
         calculation: calc_output,
+        shipping_vat_group,
+        sale_tax_context,
         vat_destination_country: dest_territory.effective_country().map(str::to_owned),
     };
 

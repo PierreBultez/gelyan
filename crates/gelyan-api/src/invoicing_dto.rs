@@ -209,6 +209,12 @@ pub struct InvoiceItemInputDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CancelAdminOrderItemsRequestDto {
+    pub items: Vec<InvoiceItemInputDto>,
+    pub comment: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct IssueAdminInvoiceRequestDto {
     /// Omit to invoice all remaining uninvoiced quantities on the order.
     pub items: Option<Vec<InvoiceItemInputDto>>,

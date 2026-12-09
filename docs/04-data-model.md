@@ -1803,6 +1803,16 @@ CREATE INDEX idx_withdrawal_requests_email ON withdrawal_requests (LOWER(custome
 
 ---
 
+### P1.2a review hardening (migration 14)
+
+Order and accounting lines persist the frozen VAT group alongside canonical tax breakdowns. Orders retain the shipping VAT group and the sale tax jurisdiction. Existing records may have null per-component metadata and remain readable through their aggregate snapshots.
+
+Accounting headers are validated at issuance for their order, entity, currency and initial document state. Line triggers verify the parent order or credited invoice. The application role inserts business fields and updates permitted lifecycle fields. A partial unique index on `payment_refunds.credit_memo_id` enforces one linked refund while permitting payment anomalies without credit memos. Online credit refunds record a PSP attempt generation, first dispatch timestamp and definitive outcome under the order lock.
+
+A credit that releases a reservation increments `order_items.qty_released_by_credit`. Physical returns reference their dispatched `shipment_items.id` from the stock journal and keep the original source. Fulfillment and Admin completion use the remaining physical quantities and tracking state.
+
+The recovery function `enqueue_unsealed_facturx_documents()` derives durable rendering work from the accounting tables. Run it at renderer activation in P1.2b.
+
 ## 7. Domain E — Sessions, Transactional Job Outbox & Webhooks
 
 ```sql

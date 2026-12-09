@@ -51,6 +51,7 @@ import type {
   AdminVariantAxesResponseDto,
   AttachProductVariantsRequestDto,
   AttachableVariantCandidatesResponseDto,
+  CancelAdminOrderItemsRequestDto,
   CancelOrderRequestDto,
   CartResponseDto,
   CartShippingRatesResponseDto,
@@ -1781,6 +1782,11 @@ export type listAdminCreditMemosResponse200 = {
   status: 200
 }
 
+export type listAdminCreditMemosResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type listAdminCreditMemosResponse401 = {
   data: ProblemDetails
   status: 401
@@ -1791,10 +1797,15 @@ export type listAdminCreditMemosResponse422 = {
   status: 422
 }
 
+export type listAdminCreditMemosResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type listAdminCreditMemosResponseSuccess = (listAdminCreditMemosResponse200) & {
   headers: Headers;
 };
-export type listAdminCreditMemosResponseError = (listAdminCreditMemosResponse401 | listAdminCreditMemosResponse422) & {
+export type listAdminCreditMemosResponseError = (listAdminCreditMemosResponse400 | listAdminCreditMemosResponse401 | listAdminCreditMemosResponse422 | listAdminCreditMemosResponse429) & {
   headers: Headers;
 };
 
@@ -1843,6 +1854,11 @@ export type getAdminCreditMemoResponse200 = {
   status: 200
 }
 
+export type getAdminCreditMemoResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type getAdminCreditMemoResponse401 = {
   data: ProblemDetails
   status: 401
@@ -1853,10 +1869,15 @@ export type getAdminCreditMemoResponse404 = {
   status: 404
 }
 
+export type getAdminCreditMemoResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type getAdminCreditMemoResponseSuccess = (getAdminCreditMemoResponse200) & {
   headers: Headers;
 };
-export type getAdminCreditMemoResponseError = (getAdminCreditMemoResponse401 | getAdminCreditMemoResponse404) & {
+export type getAdminCreditMemoResponseError = (getAdminCreditMemoResponse400 | getAdminCreditMemoResponse401 | getAdminCreditMemoResponse404 | getAdminCreditMemoResponse429) & {
   headers: Headers;
 };
 
@@ -1954,6 +1975,11 @@ export type listAdminInvoicesResponse200 = {
   status: 200
 }
 
+export type listAdminInvoicesResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type listAdminInvoicesResponse401 = {
   data: ProblemDetails
   status: 401
@@ -1964,10 +1990,15 @@ export type listAdminInvoicesResponse422 = {
   status: 422
 }
 
+export type listAdminInvoicesResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type listAdminInvoicesResponseSuccess = (listAdminInvoicesResponse200) & {
   headers: Headers;
 };
-export type listAdminInvoicesResponseError = (listAdminInvoicesResponse401 | listAdminInvoicesResponse422) & {
+export type listAdminInvoicesResponseError = (listAdminInvoicesResponse400 | listAdminInvoicesResponse401 | listAdminInvoicesResponse422 | listAdminInvoicesResponse429) & {
   headers: Headers;
 };
 
@@ -2016,6 +2047,11 @@ export type getAdminInvoiceResponse200 = {
   status: 200
 }
 
+export type getAdminInvoiceResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type getAdminInvoiceResponse401 = {
   data: ProblemDetails
   status: 401
@@ -2026,10 +2062,15 @@ export type getAdminInvoiceResponse404 = {
   status: 404
 }
 
+export type getAdminInvoiceResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type getAdminInvoiceResponseSuccess = (getAdminInvoiceResponse200) & {
   headers: Headers;
 };
-export type getAdminInvoiceResponseError = (getAdminInvoiceResponse401 | getAdminInvoiceResponse404) & {
+export type getAdminInvoiceResponseError = (getAdminInvoiceResponse400 | getAdminInvoiceResponse401 | getAdminInvoiceResponse404 | getAdminInvoiceResponse429) & {
   headers: Headers;
 };
 
@@ -2904,9 +2945,105 @@ export const unholdAdminOrder = async (id: string,
 
 
 
+export type cancelAdminOrderItemsResponse204 = {
+  data: void
+  status: 204
+}
+
+export type cancelAdminOrderItemsResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type cancelAdminOrderItemsResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type cancelAdminOrderItemsResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type cancelAdminOrderItemsResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type cancelAdminOrderItemsResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type cancelAdminOrderItemsResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type cancelAdminOrderItemsResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type cancelAdminOrderItemsResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type cancelAdminOrderItemsResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type cancelAdminOrderItemsResponseSuccess = (cancelAdminOrderItemsResponse204) & {
+  headers: Headers;
+};
+export type cancelAdminOrderItemsResponseError = (cancelAdminOrderItemsResponse400 | cancelAdminOrderItemsResponse401 | cancelAdminOrderItemsResponse403 | cancelAdminOrderItemsResponse404 | cancelAdminOrderItemsResponse409 | cancelAdminOrderItemsResponse413 | cancelAdminOrderItemsResponse415 | cancelAdminOrderItemsResponse422 | cancelAdminOrderItemsResponse429) & {
+  headers: Headers;
+};
+
+export type cancelAdminOrderItemsResponse = (cancelAdminOrderItemsResponseSuccess | cancelAdminOrderItemsResponseError)
+
+export const getCancelAdminOrderItemsUrl = (orderId: string,) => {
+
+
+
+
+  return `/api/admin/v1/orders/${orderId}/cancel-items`
+}
+
+/**
+ * @summary Cancel specified uninvoiced and unshipped quantities on a confirmed order.
+ */
+export const cancelAdminOrderItems = async (orderId: string,
+    cancelAdminOrderItemsRequestDto: CancelAdminOrderItemsRequestDto, options?: RequestInit): Promise<cancelAdminOrderItemsResponse> => {
+
+  const res = await fetch(getCancelAdminOrderItemsUrl(orderId),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(cancelAdminOrderItemsRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: cancelAdminOrderItemsResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as cancelAdminOrderItemsResponse
+}
+
+
+
 export type listAdminOrderCreditMemosResponse200 = {
   data: AdminOrderCreditMemosResponseDto
   status: 200
+}
+
+export type listAdminOrderCreditMemosResponse400 = {
+  data: ProblemDetails
+  status: 400
 }
 
 export type listAdminOrderCreditMemosResponse401 = {
@@ -2919,10 +3056,15 @@ export type listAdminOrderCreditMemosResponse404 = {
   status: 404
 }
 
+export type listAdminOrderCreditMemosResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type listAdminOrderCreditMemosResponseSuccess = (listAdminOrderCreditMemosResponse200) & {
   headers: Headers;
 };
-export type listAdminOrderCreditMemosResponseError = (listAdminOrderCreditMemosResponse401 | listAdminOrderCreditMemosResponse404) & {
+export type listAdminOrderCreditMemosResponseError = (listAdminOrderCreditMemosResponse400 | listAdminOrderCreditMemosResponse401 | listAdminOrderCreditMemosResponse404 | listAdminOrderCreditMemosResponse429) & {
   headers: Headers;
 };
 
@@ -2964,9 +3106,19 @@ export type createAdminOrderCreditMemoResponse201 = {
   status: 201
 }
 
+export type createAdminOrderCreditMemoResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type createAdminOrderCreditMemoResponse401 = {
   data: ProblemDetails
   status: 401
+}
+
+export type createAdminOrderCreditMemoResponse403 = {
+  data: ProblemDetails
+  status: 403
 }
 
 export type createAdminOrderCreditMemoResponse404 = {
@@ -2979,15 +3131,30 @@ export type createAdminOrderCreditMemoResponse409 = {
   status: 409
 }
 
+export type createAdminOrderCreditMemoResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type createAdminOrderCreditMemoResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
 export type createAdminOrderCreditMemoResponse422 = {
   data: ProblemDetails
   status: 422
 }
 
+export type createAdminOrderCreditMemoResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type createAdminOrderCreditMemoResponseSuccess = (createAdminOrderCreditMemoResponse201) & {
   headers: Headers;
 };
-export type createAdminOrderCreditMemoResponseError = (createAdminOrderCreditMemoResponse401 | createAdminOrderCreditMemoResponse404 | createAdminOrderCreditMemoResponse409 | createAdminOrderCreditMemoResponse422) & {
+export type createAdminOrderCreditMemoResponseError = (createAdminOrderCreditMemoResponse400 | createAdminOrderCreditMemoResponse401 | createAdminOrderCreditMemoResponse403 | createAdminOrderCreditMemoResponse404 | createAdminOrderCreditMemoResponse409 | createAdminOrderCreditMemoResponse413 | createAdminOrderCreditMemoResponse415 | createAdminOrderCreditMemoResponse422 | createAdminOrderCreditMemoResponse429) & {
   headers: Headers;
 };
 
@@ -3030,6 +3197,11 @@ export type listAdminOrderInvoicesResponse200 = {
   status: 200
 }
 
+export type listAdminOrderInvoicesResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type listAdminOrderInvoicesResponse401 = {
   data: ProblemDetails
   status: 401
@@ -3040,10 +3212,15 @@ export type listAdminOrderInvoicesResponse404 = {
   status: 404
 }
 
+export type listAdminOrderInvoicesResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type listAdminOrderInvoicesResponseSuccess = (listAdminOrderInvoicesResponse200) & {
   headers: Headers;
 };
-export type listAdminOrderInvoicesResponseError = (listAdminOrderInvoicesResponse401 | listAdminOrderInvoicesResponse404) & {
+export type listAdminOrderInvoicesResponseError = (listAdminOrderInvoicesResponse400 | listAdminOrderInvoicesResponse401 | listAdminOrderInvoicesResponse404 | listAdminOrderInvoicesResponse429) & {
   headers: Headers;
 };
 
@@ -3085,9 +3262,19 @@ export type issueAdminOrderInvoiceResponse201 = {
   status: 201
 }
 
+export type issueAdminOrderInvoiceResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type issueAdminOrderInvoiceResponse401 = {
   data: ProblemDetails
   status: 401
+}
+
+export type issueAdminOrderInvoiceResponse403 = {
+  data: ProblemDetails
+  status: 403
 }
 
 export type issueAdminOrderInvoiceResponse404 = {
@@ -3100,15 +3287,30 @@ export type issueAdminOrderInvoiceResponse409 = {
   status: 409
 }
 
+export type issueAdminOrderInvoiceResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type issueAdminOrderInvoiceResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
 export type issueAdminOrderInvoiceResponse422 = {
   data: ProblemDetails
   status: 422
 }
 
+export type issueAdminOrderInvoiceResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type issueAdminOrderInvoiceResponseSuccess = (issueAdminOrderInvoiceResponse201) & {
   headers: Headers;
 };
-export type issueAdminOrderInvoiceResponseError = (issueAdminOrderInvoiceResponse401 | issueAdminOrderInvoiceResponse404 | issueAdminOrderInvoiceResponse409 | issueAdminOrderInvoiceResponse422) & {
+export type issueAdminOrderInvoiceResponseError = (issueAdminOrderInvoiceResponse400 | issueAdminOrderInvoiceResponse401 | issueAdminOrderInvoiceResponse403 | issueAdminOrderInvoiceResponse404 | issueAdminOrderInvoiceResponse409 | issueAdminOrderInvoiceResponse413 | issueAdminOrderInvoiceResponse415 | issueAdminOrderInvoiceResponse422 | issueAdminOrderInvoiceResponse429) & {
   headers: Headers;
 };
 
@@ -3151,6 +3353,11 @@ export type listAdminOrderShipmentsResponse200 = {
   status: 200
 }
 
+export type listAdminOrderShipmentsResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type listAdminOrderShipmentsResponse401 = {
   data: ProblemDetails
   status: 401
@@ -3161,10 +3368,15 @@ export type listAdminOrderShipmentsResponse404 = {
   status: 404
 }
 
+export type listAdminOrderShipmentsResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type listAdminOrderShipmentsResponseSuccess = (listAdminOrderShipmentsResponse200) & {
   headers: Headers;
 };
-export type listAdminOrderShipmentsResponseError = (listAdminOrderShipmentsResponse401 | listAdminOrderShipmentsResponse404) & {
+export type listAdminOrderShipmentsResponseError = (listAdminOrderShipmentsResponse400 | listAdminOrderShipmentsResponse401 | listAdminOrderShipmentsResponse404 | listAdminOrderShipmentsResponse429) & {
   headers: Headers;
 };
 
@@ -3206,9 +3418,19 @@ export type createAdminOrderShipmentResponse201 = {
   status: 201
 }
 
+export type createAdminOrderShipmentResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type createAdminOrderShipmentResponse401 = {
   data: ProblemDetails
   status: 401
+}
+
+export type createAdminOrderShipmentResponse403 = {
+  data: ProblemDetails
+  status: 403
 }
 
 export type createAdminOrderShipmentResponse404 = {
@@ -3221,15 +3443,30 @@ export type createAdminOrderShipmentResponse409 = {
   status: 409
 }
 
+export type createAdminOrderShipmentResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type createAdminOrderShipmentResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
 export type createAdminOrderShipmentResponse422 = {
   data: ProblemDetails
   status: 422
 }
 
+export type createAdminOrderShipmentResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type createAdminOrderShipmentResponseSuccess = (createAdminOrderShipmentResponse201) & {
   headers: Headers;
 };
-export type createAdminOrderShipmentResponseError = (createAdminOrderShipmentResponse401 | createAdminOrderShipmentResponse404 | createAdminOrderShipmentResponse409 | createAdminOrderShipmentResponse422) & {
+export type createAdminOrderShipmentResponseError = (createAdminOrderShipmentResponse400 | createAdminOrderShipmentResponse401 | createAdminOrderShipmentResponse403 | createAdminOrderShipmentResponse404 | createAdminOrderShipmentResponse409 | createAdminOrderShipmentResponse413 | createAdminOrderShipmentResponse415 | createAdminOrderShipmentResponse422 | createAdminOrderShipmentResponse429) & {
   headers: Headers;
 };
 
@@ -3395,9 +3632,19 @@ export type confirmAdminPaymentRefundResponse200 = {
   status: 200
 }
 
+export type confirmAdminPaymentRefundResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type confirmAdminPaymentRefundResponse401 = {
   data: ProblemDetails
   status: 401
+}
+
+export type confirmAdminPaymentRefundResponse403 = {
+  data: ProblemDetails
+  status: 403
 }
 
 export type confirmAdminPaymentRefundResponse404 = {
@@ -3410,10 +3657,25 @@ export type confirmAdminPaymentRefundResponse409 = {
   status: 409
 }
 
+export type confirmAdminPaymentRefundResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type confirmAdminPaymentRefundResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type confirmAdminPaymentRefundResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type confirmAdminPaymentRefundResponseSuccess = (confirmAdminPaymentRefundResponse200) & {
   headers: Headers;
 };
-export type confirmAdminPaymentRefundResponseError = (confirmAdminPaymentRefundResponse401 | confirmAdminPaymentRefundResponse404 | confirmAdminPaymentRefundResponse409) & {
+export type confirmAdminPaymentRefundResponseError = (confirmAdminPaymentRefundResponse400 | confirmAdminPaymentRefundResponse401 | confirmAdminPaymentRefundResponse403 | confirmAdminPaymentRefundResponse404 | confirmAdminPaymentRefundResponse409 | confirmAdminPaymentRefundResponse413 | confirmAdminPaymentRefundResponse415 | confirmAdminPaymentRefundResponse429) & {
   headers: Headers;
 };
 
@@ -3456,6 +3718,11 @@ export type markAdminPaymentRefundSucceededResponse200 = {
   status: 200
 }
 
+export type markAdminPaymentRefundSucceededResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type markAdminPaymentRefundSucceededResponse401 = {
   data: ProblemDetails
   status: 401
@@ -3476,10 +3743,25 @@ export type markAdminPaymentRefundSucceededResponse409 = {
   status: 409
 }
 
+export type markAdminPaymentRefundSucceededResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type markAdminPaymentRefundSucceededResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type markAdminPaymentRefundSucceededResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type markAdminPaymentRefundSucceededResponseSuccess = (markAdminPaymentRefundSucceededResponse200) & {
   headers: Headers;
 };
-export type markAdminPaymentRefundSucceededResponseError = (markAdminPaymentRefundSucceededResponse401 | markAdminPaymentRefundSucceededResponse403 | markAdminPaymentRefundSucceededResponse404 | markAdminPaymentRefundSucceededResponse409) & {
+export type markAdminPaymentRefundSucceededResponseError = (markAdminPaymentRefundSucceededResponse400 | markAdminPaymentRefundSucceededResponse401 | markAdminPaymentRefundSucceededResponse403 | markAdminPaymentRefundSucceededResponse404 | markAdminPaymentRefundSucceededResponse409 | markAdminPaymentRefundSucceededResponse413 | markAdminPaymentRefundSucceededResponse415 | markAdminPaymentRefundSucceededResponse429) & {
   headers: Headers;
 };
 
@@ -3522,9 +3804,19 @@ export type retryAdminPaymentRefundResponse200 = {
   status: 200
 }
 
+export type retryAdminPaymentRefundResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type retryAdminPaymentRefundResponse401 = {
   data: ProblemDetails
   status: 401
+}
+
+export type retryAdminPaymentRefundResponse403 = {
+  data: ProblemDetails
+  status: 403
 }
 
 export type retryAdminPaymentRefundResponse404 = {
@@ -3537,15 +3829,25 @@ export type retryAdminPaymentRefundResponse409 = {
   status: 409
 }
 
+export type retryAdminPaymentRefundResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
 export type retryAdminPaymentRefundResponse422 = {
   data: ProblemDetails
   status: 422
 }
 
+export type retryAdminPaymentRefundResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type retryAdminPaymentRefundResponseSuccess = (retryAdminPaymentRefundResponse200) & {
   headers: Headers;
 };
-export type retryAdminPaymentRefundResponseError = (retryAdminPaymentRefundResponse401 | retryAdminPaymentRefundResponse404 | retryAdminPaymentRefundResponse409 | retryAdminPaymentRefundResponse422) & {
+export type retryAdminPaymentRefundResponseError = (retryAdminPaymentRefundResponse400 | retryAdminPaymentRefundResponse401 | retryAdminPaymentRefundResponse403 | retryAdminPaymentRefundResponse404 | retryAdminPaymentRefundResponse409 | retryAdminPaymentRefundResponse413 | retryAdminPaymentRefundResponse422 | retryAdminPaymentRefundResponse429) & {
   headers: Headers;
 };
 
@@ -5146,9 +5448,19 @@ export type addAdminShipmentTrackResponse201 = {
   status: 201
 }
 
+export type addAdminShipmentTrackResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type addAdminShipmentTrackResponse401 = {
   data: ProblemDetails
   status: 401
+}
+
+export type addAdminShipmentTrackResponse403 = {
+  data: ProblemDetails
+  status: 403
 }
 
 export type addAdminShipmentTrackResponse404 = {
@@ -5161,15 +5473,30 @@ export type addAdminShipmentTrackResponse409 = {
   status: 409
 }
 
+export type addAdminShipmentTrackResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type addAdminShipmentTrackResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
 export type addAdminShipmentTrackResponse422 = {
   data: ProblemDetails
   status: 422
 }
 
+export type addAdminShipmentTrackResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type addAdminShipmentTrackResponseSuccess = (addAdminShipmentTrackResponse201) & {
   headers: Headers;
 };
-export type addAdminShipmentTrackResponseError = (addAdminShipmentTrackResponse401 | addAdminShipmentTrackResponse404 | addAdminShipmentTrackResponse409 | addAdminShipmentTrackResponse422) & {
+export type addAdminShipmentTrackResponseError = (addAdminShipmentTrackResponse400 | addAdminShipmentTrackResponse401 | addAdminShipmentTrackResponse403 | addAdminShipmentTrackResponse404 | addAdminShipmentTrackResponse409 | addAdminShipmentTrackResponse413 | addAdminShipmentTrackResponse415 | addAdminShipmentTrackResponse422 | addAdminShipmentTrackResponse429) & {
   headers: Headers;
 };
 
@@ -5212,9 +5539,19 @@ export type deleteAdminShipmentTrackResponse204 = {
   status: 204
 }
 
+export type deleteAdminShipmentTrackResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type deleteAdminShipmentTrackResponse401 = {
   data: ProblemDetails
   status: 401
+}
+
+export type deleteAdminShipmentTrackResponse403 = {
+  data: ProblemDetails
+  status: 403
 }
 
 export type deleteAdminShipmentTrackResponse404 = {
@@ -5227,10 +5564,15 @@ export type deleteAdminShipmentTrackResponse409 = {
   status: 409
 }
 
+export type deleteAdminShipmentTrackResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type deleteAdminShipmentTrackResponseSuccess = (deleteAdminShipmentTrackResponse204) & {
   headers: Headers;
 };
-export type deleteAdminShipmentTrackResponseError = (deleteAdminShipmentTrackResponse401 | deleteAdminShipmentTrackResponse404 | deleteAdminShipmentTrackResponse409) & {
+export type deleteAdminShipmentTrackResponseError = (deleteAdminShipmentTrackResponse400 | deleteAdminShipmentTrackResponse401 | deleteAdminShipmentTrackResponse403 | deleteAdminShipmentTrackResponse404 | deleteAdminShipmentTrackResponse409 | deleteAdminShipmentTrackResponse429) & {
   headers: Headers;
 };
 
@@ -5274,9 +5616,19 @@ export type transitionAdminShipmentResponse200 = {
   status: 200
 }
 
+export type transitionAdminShipmentResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
 export type transitionAdminShipmentResponse401 = {
   data: ProblemDetails
   status: 401
+}
+
+export type transitionAdminShipmentResponse403 = {
+  data: ProblemDetails
+  status: 403
 }
 
 export type transitionAdminShipmentResponse404 = {
@@ -5289,15 +5641,30 @@ export type transitionAdminShipmentResponse409 = {
   status: 409
 }
 
+export type transitionAdminShipmentResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type transitionAdminShipmentResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
 export type transitionAdminShipmentResponse422 = {
   data: ProblemDetails
   status: 422
 }
 
+export type transitionAdminShipmentResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type transitionAdminShipmentResponseSuccess = (transitionAdminShipmentResponse200) & {
   headers: Headers;
 };
-export type transitionAdminShipmentResponseError = (transitionAdminShipmentResponse401 | transitionAdminShipmentResponse404 | transitionAdminShipmentResponse409 | transitionAdminShipmentResponse422) & {
+export type transitionAdminShipmentResponseError = (transitionAdminShipmentResponse400 | transitionAdminShipmentResponse401 | transitionAdminShipmentResponse403 | transitionAdminShipmentResponse404 | transitionAdminShipmentResponse409 | transitionAdminShipmentResponse413 | transitionAdminShipmentResponse415 | transitionAdminShipmentResponse422 | transitionAdminShipmentResponse429) & {
   headers: Headers;
 };
 

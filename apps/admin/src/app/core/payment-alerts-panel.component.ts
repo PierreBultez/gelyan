@@ -23,6 +23,8 @@ export const PAYMENT_ALERT_REASON_LABELS: Record<PaymentAlertReasonDto, string> 
   unsupported_settled_currency: 'Paiement encaissé dans une devise non gérée',
   untracked_provider_refund: 'Remboursement effectué chez le prestataire sans trace dans Gelyan',
   refund_failed: 'Remboursement automatique échoué : le client n’a pas été remboursé',
+  credit_memo_refund_unknown: 'Remboursement à vérifier auprès du prestataire',
+  paid_order_items_canceled: 'Montant encaissé à régulariser après annulation d’articles',
   other: 'Anomalie de paiement',
 };
 

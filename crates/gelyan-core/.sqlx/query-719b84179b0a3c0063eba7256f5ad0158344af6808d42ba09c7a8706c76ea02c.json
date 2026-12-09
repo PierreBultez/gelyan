@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE payment_refunds\n        SET provider_refund_id = COALESCE($2, provider_refund_id),\n            updated_at = now()\n        WHERE id = $1\n          AND status = 'pending' AND credit_memo_id IS NULL\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "719b84179b0a3c0063eba7256f5ad0158344af6808d42ba09c7a8706c76ea02c"
+}

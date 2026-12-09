@@ -858,8 +858,262 @@ async fn art_293_b_exemption_prospective_toggle_and_multi_rate_breakdown_snapsho
         json!(true)
     );
 
+    // The historical exempt sale is invoiced and credited after the VAT regime changes.
+    let paid = confirm_bank_transfer(
+        &pool,
+        order_exempt.order_id,
+        &ConfirmBankTransferInput {
+            received_amount: order_exempt.grand_total,
+            bank_reference: None,
+            received_at: None,
+            comment: None,
+            admin_id: None,
+        },
+    )
+    .await
+    .expect("confirm exempt sale after regime change");
+    let invoice = gelyan_core::list_order_invoices(&pool, paid.id)
+        .await
+        .expect("invoices")
+        .remove(0);
+    let invoice = gelyan_core::get_invoice(&pool, invoice.id)
+        .await
+        .expect("frozen VAT invoice");
+    assert_eq!(invoice.seller_snapshot["is_vat_exempt"], true);
+    assert_eq!(
+        invoice.tax_breakdown_snapshot[0]["exemption_reason_code"],
+        "VATEX-FR-FRANCHISE"
+    );
+
+    let classes = list_tax_classes(&pool, None).await.expect("classes");
+    let standard = classes
+        .iter()
+        .find(|class| class.code == "product_standard")
+        .unwrap();
+    let registry = gelyan_ext::GelyanBuilder::new().build().expect("registry");
+    let credit = gelyan_core::create_credit_memo(
+        &pool,
+        &registry,
+        paid.id,
+        &gelyan_core::CreateCreditMemoInput {
+            invoice_id: invoice.id,
+            items: vec![gelyan_core::CreditMemoItemInput {
+                order_item_id: paid.items[0].id,
+                qty: Decimal::ONE,
+                return_to_stock: false,
+            }],
+            shipping_refund_excl_tax: Decimal::ZERO,
+            adjustment: Some(gelyan_core::CreditMemoAdjustmentInput {
+                amount_excl_tax: dec("-1"),
+                label: "Retained fee".to_owned(),
+                tax_class_id: Some(standard.id),
+            }),
+            refund_mode: gelyan_core::RefundMode::Offline,
+            mark_offline_settled: false,
+            bank_reference: None,
+            reason: None,
+            actor_admin_id: None,
+            actor_name: None,
+        },
+    )
+    .await
+    .expect("credit preserves Art. 293 B on explicit adjustment");
+    assert_eq!(credit.adjustment_tax_rate, Decimal::ZERO);
+    assert_eq!(credit.adjustment_tax_amount, Decimal::ZERO);
+    assert_eq!(
+        credit.tax_breakdown_snapshot[0]["exemption_reason_code"],
+        "VATEX-FR-FRANCHISE"
+    );
+
     let detail_normal_after = get_admin_order_detail(&pool, order_normal.order_id)
         .await
         .expect("normal order unchanged");
     assert_eq!(detail_normal_after.tax_breakdown_snapshot.len(), 2);
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn credit_memo_oss_reversal_uses_paris_issuance_year(owner: PgPool) {
+    use gelyan_core::{
+        CreateCreditMemoInput, CreditMemoAdjustmentInput, RefundMode, create_credit_memo,
+        list_order_invoices, tax::compute_oss_totals_tx,
+    };
+
+    let app = connect_as_gelyan_app(&owner).await;
+    let seeded = seed_baseline(&app).await.expect("seed");
+    let classes = list_tax_classes(&app, None).await.expect("tax classes");
+    let standard = classes
+        .iter()
+        .find(|class| class.code == "product_standard")
+        .unwrap();
+    let retail = classes
+        .iter()
+        .find(|class| class.code == "customer_retail")
+        .unwrap();
+    create_tax_rule(
+        &app,
+        &CreateTaxRuleInput {
+            product_tax_class_id: standard.id,
+            customer_tax_class_id: retail.id,
+            country_code: "DE".to_owned(),
+            region_code: String::new(),
+            postcode_pattern: String::new(),
+            rate: dec("19.00"),
+            name: "DE VAT".to_owned(),
+            priority: 0,
+            valid_from: datetime!(2020-01-01 00:00:00 UTC),
+            valid_to: None,
+        },
+    )
+    .await
+    .expect("destination rule");
+
+    let product = insert_test_product(
+        &app,
+        seeded.channel_id,
+        seeded.store_id,
+        "product_standard",
+        "CROSS-YEAR-OSS",
+        "120.00",
+    )
+    .await;
+    let token = add_cart_item(&app, None, None, product, dec("101"), json!({}))
+        .await
+        .expect("cart")
+        .cart_token
+        .unwrap();
+    let cart = update_cart_destination(&app, Some(&token), None, "DE", Some("10115"))
+        .await
+        .expect("German checkout");
+    assert_eq!(cart.cart.tax_breakdown[0].rate, "19.0000");
+    let destination = address("DE", "10115", None);
+    let order = place_order(
+        &app,
+        &PlaceOrderInput {
+            cart_token: token,
+            customer_email: "buyer@example.test".to_owned(),
+            customer_first_name: "Claire".to_owned(),
+            customer_last_name: "Dupont".to_owned(),
+            billing_address: destination.clone(),
+            shipping_address: Some(destination),
+            buyer_company_name: None,
+            buyer_siren: None,
+            buyer_vat_number: None,
+            payment_provider_code: "bank_transfer".to_owned(),
+            terms_accepted: true,
+            terms_version: "v1.0-fr".to_owned(),
+            expected_grand_total: cart.cart.grand_total,
+        },
+        &BankTransferProvider::demo(),
+    )
+    .await
+    .expect("sale");
+    confirm_bank_transfer(
+        &app,
+        order.order_id,
+        &ConfirmBankTransferInput {
+            received_amount: order.grand_total,
+            bank_reference: None,
+            received_at: None,
+            comment: None,
+            admin_id: None,
+        },
+    )
+    .await
+    .expect("capture");
+    let invoice = &list_order_invoices(&app, order.order_id)
+        .await
+        .expect("invoice")[0];
+    let (year, sale_base): (i16, Decimal) = sqlx::query_as(
+        "SELECT extract(year FROM created_at AT TIME ZONE 'Europe/Paris')::smallint,
+            subtotal_excl_tax + shipping_excl_tax FROM orders WHERE id = $1",
+    )
+    .bind(order.order_id)
+    .fetch_one(&app)
+    .await
+    .expect("original sale");
+    let (_, midnight) =
+        gelyan_types::calendar_year_bounds_utc(year, "Europe/Paris").expect("local bounds");
+
+    sqlx::raw_sql(
+        "CREATE SCHEMA oss_clock;
+         CREATE FUNCTION oss_clock.now() RETURNS timestamptz LANGUAGE sql STABLE AS
+         $$ SELECT COALESCE(NULLIF(current_setting('gelyan.test_issued_at', true), '')::timestamptz, pg_catalog.now()) $$;
+         GRANT USAGE ON SCHEMA oss_clock TO gelyan_app;
+         ALTER FUNCTION stamp_accounting_doc_issuance() SET search_path = oss_clock, pg_catalog, public, pg_temp;",
+    ).execute(&owner).await.expect("simulated issuance clock");
+
+    let registry = gelyan_ext::GelyanBuilder::new().build().expect("registry");
+    let credit_before = sale_base - dec("10050");
+    for (timestamp, amount) in [
+        (midnight - time::Duration::seconds(1), credit_before),
+        (midnight, dec("100")),
+    ] {
+        let options = (*owner.connect_options()).clone();
+        let clocked_app = sqlx::postgres::PgPoolOptions::new().after_connect(move |conn, _| {
+            Box::pin(async move {
+                sqlx::raw_sql("SET ROLE gelyan_app; SET search_path = oss_clock, pg_catalog, public, pg_temp;")
+                    .execute(&mut *conn).await?;
+                sqlx::query("SELECT set_config('gelyan.test_issued_at', $1::timestamptz::text, false)")
+                    .bind(timestamp).execute(conn).await?;
+                Ok(())
+            })
+        }).connect_with(options).await.expect("clocked pool");
+        let credit = create_credit_memo(
+            &clocked_app,
+            &registry,
+            order.order_id,
+            &CreateCreditMemoInput {
+                invoice_id: invoice.id,
+                items: vec![],
+                shipping_refund_excl_tax: Decimal::ZERO,
+                adjustment: Some(CreditMemoAdjustmentInput {
+                    amount_excl_tax: amount,
+                    label: "Issued credit".to_owned(),
+                    tax_class_id: Some(standard.id),
+                }),
+                refund_mode: RefundMode::Offline,
+                mark_offline_settled: false,
+                bank_reference: None,
+                reason: None,
+                actor_admin_id: None,
+                actor_name: None,
+            },
+        )
+        .await
+        .expect("credit issued using the original sale's VAT region");
+        assert_eq!(credit.issued_at, timestamp);
+        assert_eq!(credit.adjustment_tax_rate, dec("19"));
+        if timestamp == midnight {
+            let added = add_cart_item(&clocked_app, None, None, product, Decimal::ONE, json!({}))
+                .await
+                .expect("new-year basket");
+            sqlx::query("UPDATE carts SET expires_at = $2 WHERE id = $1")
+                .bind(added.cart.id)
+                .bind(midnight + time::Duration::days(1))
+                .execute(&clocked_app)
+                .await
+                .expect("clocked cart validity");
+            let destination = update_cart_destination(
+                &clocked_app,
+                added.cart_token.as_deref(),
+                None,
+                "DE",
+                Some("10115"),
+            )
+            .await
+            .expect("checkout uses previous calendar-year counter");
+            assert_eq!(destination.cart.tax_breakdown[0].rate, "19.0000");
+        }
+        clocked_app.close().await;
+    }
+    let legal_entity_id = invoice.legal_entity_id;
+    let mut tx = app.begin().await.expect("OSS read transaction");
+    let totals = compute_oss_totals_tx(&mut tx, legal_entity_id, "FR", "Europe/Paris", midnight)
+        .await
+        .expect("OSS totals");
+    assert_eq!(totals.previous_year_total_eur, dec("10050"));
+    assert_eq!(totals.current_year_total_eur, dec("-100"));
+    assert_eq!(totals.qualifying_orders_previous_year, 1);
+    assert_eq!(totals.qualifying_orders_current_year, 0);
+    assert!(totals.should_apply_destination_vat(false, dec("100")));
 }

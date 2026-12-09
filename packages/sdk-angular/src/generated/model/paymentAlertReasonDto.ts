@@ -19,5 +19,7 @@ export const PaymentAlertReasonDto = {
   unsupported_settled_currency: 'unsupported_settled_currency',
   untracked_provider_refund: 'untracked_provider_refund',
   refund_failed: 'refund_failed',
+  credit_memo_refund_unknown: 'credit_memo_refund_unknown',
+  paid_order_items_canceled: 'paid_order_items_canceled',
   other: 'other',
 } as const;

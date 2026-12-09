@@ -1,21 +1,10 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                    UPDATE payment_refunds pr\n                    SET status = $2, updated_at = now()\n                    FROM order_payments op\n                    JOIN orders o ON o.id = op.order_id,\n                    currencies cur\n                    WHERE pr.provider_code = 'stripe'\n                      AND pr.provider_refund_id = $1\n                      AND pr.status = 'pending'\n                      AND pr.order_payment_id = op.id\n                      AND cur.code = pr.currency_code\n                    RETURNING\n                        pr.id AS payment_refund_id,\n                        o.legal_entity_id,\n                        o.id AS order_id,\n                        pr.order_payment_id,\n                        pr.amount,\n                        pr.currency_code,\n                        cur.minor_units,\n                        now() AS \"settled_at!\"\n                    ",
+  "query": "\n        UPDATE payment_refunds pr\n        SET provider_refund_id = COALESCE($2, pr.provider_refund_id),\n            status = 'succeeded',\n            updated_at = now()\n        FROM order_payments op\n        JOIN orders o ON o.id = op.order_id,\n        currencies cur\n        WHERE pr.id = $1\n          AND pr.status = 'pending' AND pr.credit_memo_id IS NULL\n          AND pr.order_payment_id = op.id\n          AND cur.code = pr.currency_code\n        RETURNING\n            o.legal_entity_id,\n            o.id AS order_id,\n            pr.order_payment_id,\n            pr.amount,\n            pr.currency_code,\n            cur.minor_units,\n            now() AS \"settled_at!\"\n        ",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "payment_refund_id",
-        "type_info": "Uuid",
-        "origin": {
-          "Table": {
-            "table": "payment_refunds",
-            "name": "id"
-          }
-        }
-      },
-      {
-        "ordinal": 1,
         "name": "legal_entity_id",
         "type_info": "Uuid",
         "origin": {
@@ -26,7 +15,7 @@
         }
       },
       {
-        "ordinal": 2,
+        "ordinal": 1,
         "name": "order_id",
         "type_info": "Uuid",
         "origin": {
@@ -37,7 +26,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 2,
         "name": "order_payment_id",
         "type_info": "Uuid",
         "origin": {
@@ -48,7 +37,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 3,
         "name": "amount",
         "type_info": "Numeric",
         "origin": {
@@ -59,7 +48,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 4,
         "name": "currency_code",
         "type_info": "Bpchar",
         "origin": {
@@ -70,7 +59,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 5,
         "name": "minor_units",
         "type_info": "Int2",
         "origin": {
@@ -81,7 +70,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 6,
         "name": "settled_at!",
         "type_info": "Timestamptz",
         "origin": "Expression"
@@ -89,7 +78,7 @@
     ],
     "parameters": {
       "Left": [
-        "Text",
+        "Uuid",
         "Text"
       ]
     },
@@ -100,9 +89,8 @@
       false,
       false,
       false,
-      false,
       null
     ]
   },
-  "hash": "51d8bd4c3ce9ab38b548d21a4bb8bc9a3af701be59f4c9b813d0e444b713be49"
+  "hash": "b12b78acd66ff279a90e157e400d8a60fc8b222dfd5f8c78c517031b3f751558"
 }

@@ -69,6 +69,7 @@ import type {
   AdminVariantAxesResponseDto,
   AttachProductVariantsRequestDto,
   AttachableVariantCandidatesResponseDto,
+  CancelAdminOrderItemsRequestDto,
   CancelOrderRequestDto,
   CartResponseDto,
   CartShippingRatesResponseDto,
@@ -1886,6 +1887,47 @@ low stock, incomplete products, and live service health).
     return this.http.post<TData>(
       `/api/admin/v1/orders/${id}/unhold`,
       holdOrderRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Cancel specified uninvoiced and unshipped quantities on a confirmed order.
+ */
+ cancelAdminOrderItems<TData = void>(orderId: string,
+    cancelAdminOrderItemsRequestDto: CancelAdminOrderItemsRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ cancelAdminOrderItems<TData = void>(orderId: string,
+    cancelAdminOrderItemsRequestDto: CancelAdminOrderItemsRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ cancelAdminOrderItems<TData = void>(orderId: string,
+    cancelAdminOrderItemsRequestDto: CancelAdminOrderItemsRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  cancelAdminOrderItems<TData = void>(
+    orderId: string,
+    cancelAdminOrderItemsRequestDto: CancelAdminOrderItemsRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/orders/${orderId}/cancel-items`,
+      cancelAdminOrderItemsRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/orders/${orderId}/cancel-items`,
+      cancelAdminOrderItemsRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/orders/${orderId}/cancel-items`,
+      cancelAdminOrderItemsRequestDto,{
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
       }
@@ -4151,6 +4193,7 @@ export type HoldAdminOrderClientResult = NonNullable<AdminOrderDetailDto>
 export type RecordAdminLateWireRefundClientResult = NonNullable<AdminOrderDetailDto>
 export type TransitionAdminOrderClientResult = NonNullable<AdminOrderDetailDto>
 export type UnholdAdminOrderClientResult = NonNullable<AdminOrderDetailDto>
+export type CancelAdminOrderItemsClientResult = NonNullable<void>
 export type ListAdminOrderCreditMemosClientResult = NonNullable<AdminOrderCreditMemosResponseDto>
 export type CreateAdminOrderCreditMemoClientResult = NonNullable<AdminCreditMemoDetailDto>
 export type ListAdminOrderInvoicesClientResult = NonNullable<AdminOrderInvoicesResponseDto>

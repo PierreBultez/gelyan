@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        UPDATE payment_refunds pr\n        SET provider_refund_id = COALESCE($2, pr.provider_refund_id),\n            status = 'succeeded',\n            metadata = pr.metadata || jsonb_build_object('settled_manually_by_admin_id', $3::uuid),\n            updated_at = now()\n        FROM order_payments op\n        JOIN orders o ON o.id = op.order_id,\n        currencies cur\n        WHERE pr.id = $1\n          AND (pr.status = 'failed' OR (pr.status = 'pending' AND pr.provider_code = 'bank_transfer'))\n          AND pr.order_payment_id = op.id\n          AND cur.code = pr.currency_code\n        RETURNING\n            o.id AS order_id,\n            o.legal_entity_id,\n            o.order_status,\n            o.payment_status,\n            o.fulfillment_status,\n            pr.order_payment_id,\n            pr.amount,\n            pr.currency_code,\n            cur.minor_units\n        ",
+  "query": "\n        UPDATE payment_refunds pr\n        SET provider_refund_id = COALESCE($2, pr.provider_refund_id),\n            status = 'succeeded',\n            metadata = pr.metadata || jsonb_build_object('settled_manually_by_admin_id', $3::uuid),\n            updated_at = now()\n        FROM order_payments op\n        JOIN orders o ON o.id = op.order_id,\n        currencies cur\n        WHERE pr.id = $1\n          AND (pr.status = 'failed' OR (pr.status = 'pending' AND pr.provider_code = 'bank_transfer'))\n          AND pr.credit_memo_id IS NULL\n          AND pr.order_payment_id = op.id\n          AND cur.code = pr.currency_code\n        RETURNING\n            o.id AS order_id,\n            o.legal_entity_id,\n            o.order_status,\n            o.payment_status,\n            o.fulfillment_status,\n            pr.order_payment_id,\n            pr.amount,\n            pr.currency_code,\n            cur.minor_units\n        ",
   "describe": {
     "columns": [
       {
@@ -122,5 +122,5 @@
       false
     ]
   },
-  "hash": "8589a719fb6b5fef44db016f47a0835850129d2121f06e732ff75aa5f8ff58a9"
+  "hash": "1da57469b4f4817fe29f1af6285451016e31931ccb99c8e9c610db5c11d5c056"
 }

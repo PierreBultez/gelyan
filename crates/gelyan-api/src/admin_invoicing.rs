@@ -11,10 +11,11 @@ use gelyan_core::{
     AdminCreditMemoListFilter, AdminInvoiceListFilter, ConfirmPaymentRefundInput,
     CreateCreditMemoInput, CreateShipmentInput, CreditMemoAdjustmentInput, CreditMemoItemInput,
     InvoiceItemInput, IssueInvoiceInput, ShipmentItemInput, ShipmentTrackInput,
-    TransitionShipmentInput, add_shipment_track, confirm_payment_refund, create_credit_memo,
-    create_shipment, delete_shipment_track, get_credit_memo, get_invoice, issue_invoice,
-    list_credit_memos, list_invoices, list_order_credit_memos, list_order_invoices,
-    list_order_shipments, retry_payment_refund, transition_shipment,
+    TransitionShipmentInput, add_shipment_track, cancel_order_items_pre_invoice,
+    confirm_payment_refund, create_credit_memo, create_shipment, delete_shipment_track,
+    get_credit_memo, get_invoice, issue_invoice, list_credit_memos, list_invoices,
+    list_order_credit_memos, list_order_invoices, list_order_shipments, retry_payment_refund,
+    transition_shipment,
 };
 use gelyan_types::{GelyanError, ProblemDetails};
 use rust_decimal::Decimal;
@@ -29,9 +30,9 @@ use crate::invoicing_dto::{
     AdminCreditMemoDetailDto, AdminCreditMemoListResponseDto, AdminCreditMemoRefundDto,
     AdminInvoiceDetailDto, AdminInvoiceListResponseDto, AdminOrderCreditMemosResponseDto,
     AdminOrderInvoicesResponseDto, AdminOrderShipmentsResponseDto, AdminShipmentDetailDto,
-    AdminShipmentTrackDto, ConfirmPaymentRefundRequestDto, CreateAdminCreditMemoRequestDto,
-    CreateAdminShipmentRequestDto, IssueAdminInvoiceRequestDto, ShipmentTrackInputDto,
-    TransitionAdminShipmentRequestDto,
+    AdminShipmentTrackDto, CancelAdminOrderItemsRequestDto, ConfirmPaymentRefundRequestDto,
+    CreateAdminCreditMemoRequestDto, CreateAdminShipmentRequestDto, IssueAdminInvoiceRequestDto,
+    ShipmentTrackInputDto, TransitionAdminShipmentRequestDto,
 };
 use crate::security::AuthenticatedAdmin;
 use crate::{ApiError, AppState};
@@ -387,6 +388,7 @@ pub async fn post_order_invoice(
     AdminJson(body): AdminJson<IssueAdminInvoiceRequestDto>,
 ) -> Result<(StatusCode, Json<AdminInvoiceDetailDto>), ApiError> {
     let instance = format!("/api/admin/v1/orders/{order_id}/invoices");
+    crate::admin::require_payment_write_role(&auth, &instance)?;
     let items = match body.items {
         Some(list) => {
             let mut parsed = Vec::with_capacity(list.len());
@@ -546,6 +548,7 @@ pub async fn post_order_credit_memo(
     AdminJson(body): AdminJson<CreateAdminCreditMemoRequestDto>,
 ) -> Result<(StatusCode, Json<AdminCreditMemoDetailDto>), ApiError> {
     let instance = format!("/api/admin/v1/orders/{order_id}/credit-memos");
+    crate::admin::require_payment_write_role(&auth, &instance)?;
     let mut items = Vec::with_capacity(body.items.len());
     for item in body.items {
         let qty = parse_decimal(&item.qty, "items.qty")
@@ -638,6 +641,7 @@ pub async fn post_confirm_payment_refund(
     AdminJson(body): AdminJson<ConfirmPaymentRefundRequestDto>,
 ) -> Result<Json<AdminCreditMemoRefundDto>, ApiError> {
     let instance = format!("/api/admin/v1/payment-refunds/{id}/confirm");
+    crate::admin::require_payment_write_role(&auth, &instance)?;
     let input = ConfirmPaymentRefundInput {
         bank_reference: body.bank_reference,
         comment: body.comment,
@@ -668,13 +672,62 @@ pub async fn post_confirm_payment_refund(
 )]
 pub async fn post_retry_payment_refund(
     State(state): State<AppState>,
-    _auth: AuthenticatedAdmin,
+    auth: AuthenticatedAdmin,
     AdminPath(id): AdminPath<Uuid>,
 ) -> Result<Json<AdminCreditMemoRefundDto>, ApiError> {
     let instance = format!("/api/admin/v1/payment-refunds/{id}/retry");
+    crate::admin::require_payment_write_role(&auth, &instance)?;
     let summary = retry_payment_refund(&state.db, &state.registry, id)
         .await
         .map_err(|err| ApiError::from(err).with_instance(&instance))?;
     let mu = summary.currency_code.default_minor_units();
     Ok(Json(AdminCreditMemoRefundDto::from_summary(summary, mu)))
+}
+
+/// Cancel specified uninvoiced and unshipped quantities on a confirmed order.
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/orders/{order_id}/cancel-items",
+    operation_id = "cancelAdminOrderItems",
+    tag = "admin",
+    params(("order_id" = Uuid, Path, description = "Order UUID")),
+    request_body = CancelAdminOrderItemsRequestDto,
+    responses(
+        (status = 204, description = "Order quantities canceled"),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Order or item not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Order state or quantities disallow cancellation", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Validation error", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn post_cancel_order_items(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    AdminPath(order_id): AdminPath<Uuid>,
+    AdminJson(body): AdminJson<CancelAdminOrderItemsRequestDto>,
+) -> Result<StatusCode, ApiError> {
+    let instance = format!("/api/admin/v1/orders/{order_id}/cancel-items");
+    crate::admin::require_payment_write_role(&auth, &instance)?;
+    let items = body
+        .items
+        .into_iter()
+        .map(|item| {
+            parse_decimal(&item.qty, "items.qty").map(|qty| InvoiceItemInput {
+                order_item_id: item.order_item_id,
+                qty,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| ApiError::from(err).with_instance(&instance))?;
+    cancel_order_items_pre_invoice(
+        &state.db,
+        order_id,
+        &items,
+        body.comment.as_deref(),
+        Some(auth.session.admin.id),
+        Some(&admin_actor_name(&auth)),
+    )
+    .await
+    .map_err(|err| ApiError::from(err).with_instance(&instance))?;
+    Ok(StatusCode::NO_CONTENT)
 }

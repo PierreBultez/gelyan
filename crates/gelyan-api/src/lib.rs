@@ -315,6 +315,10 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
         )
         // Sprint P1.2a — Shipments, Immutable Invoices, Credit Memos & Refunds
         .route(
+            "/orders/{order_id}/cancel-items",
+            post(admin_invoicing::post_cancel_order_items),
+        )
+        .route(
             "/orders/{order_id}/shipments",
             get(admin_invoicing::get_order_shipments).post(admin_invoicing::post_order_shipment),
         )

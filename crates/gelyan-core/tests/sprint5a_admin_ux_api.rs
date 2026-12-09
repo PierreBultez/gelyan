@@ -352,7 +352,7 @@ async fn next_action_priority_dashboard_and_view_counts_stay_strictly_consistent
     .await
     .expect("record late wire");
 
-    // Order 5: paid & delivered -> complete (NOT needs_action)
+    // Order 5: shipped, untracked and ready for explicit completion.
     let o_complete = place_bank_order_custom(
         &app,
         demo.demo_product_id,
@@ -377,23 +377,55 @@ async fn next_action_priority_dashboard_and_view_counts_stay_strictly_consistent
     )
     .await
     .expect("confirm complete wire");
-    sqlx::query("UPDATE orders SET fulfillment_status = 'shipped' WHERE id = $1")
-        .bind(o_complete.order_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+    let shipment = gelyan_core::create_shipment(
+        &app,
+        o_complete.order_id,
+        &gelyan_core::CreateShipmentInput {
+            items: None,
+            source_code: None,
+            carrier_code: None,
+            method_code: None,
+            mark_as_shipped: true,
+            tracks: vec![gelyan_core::ShipmentTrackInput {
+                carrier_code: "postal".to_owned(),
+                tracking_number: "TRACKED-TEST".to_owned(),
+                tracking_url: None,
+            }],
+            comment: None,
+            actor_admin_id: Some(admin_id),
+            actor_name: None,
+        },
+    )
+    .await
+    .expect("tracked shipment");
+    let complete = gelyan_core::TransitionOrderAxesInput {
+        order_status: Some(gelyan_types::OrderStatus::Completed),
+        fulfillment_status: None,
+        comment: None,
+        admin_id: Some(admin_id),
+    };
     assert_eq!(
         get_admin_order_detail(&app, o_complete.order_id)
             .await
-            .unwrap()
+            .expect("tracked detail")
             .next_action,
-        OrderNextAction::Complete
+        OrderNextAction::None,
     );
-    sqlx::query("UPDATE orders SET fulfillment_status = 'delivered' WHERE id = $1")
-        .bind(o_complete.order_id)
-        .execute(&pool)
+    assert!(
+        gelyan_core::transition_order_axes(&app, o_complete.order_id, &complete)
+            .await
+            .is_err()
+    );
+    gelyan_core::delete_shipment_track(&app, shipment.id, shipment.tracks[0].id)
         .await
-        .expect("simulate P1.2 shipment");
+        .expect("remove erroneous tracking number");
+    assert_eq!(
+        get_admin_order_detail(&app, o_complete.order_id)
+            .await
+            .expect("untracked detail")
+            .next_action,
+        OrderNextAction::Complete,
+    );
 
     // Order 6: canceled cleanly (no anomaly) -> none (NOT needs_action)
     let o_canceled = place_bank_order_custom(
@@ -525,11 +557,27 @@ async fn next_action_priority_dashboard_and_view_counts_stay_strictly_consistent
     .await
     .expect("get dashboard");
 
-    assert_eq!(needs_action_total, 4);
-    assert_eq!(needs_action_rows.len(), 4);
+    assert_eq!(needs_action_total, 5);
+    assert_eq!(needs_action_rows.len(), 5);
     assert_eq!(counts.needs_action, needs_action_total);
     assert_eq!(dash.todo_total, needs_action_total);
-    assert_eq!(dash.todo.len(), 4);
+    assert_eq!(dash.todo.len(), 5);
+    assert!(
+        dash.todo
+            .iter()
+            .any(|item| item.order_id == o_complete.order_id
+                && item.next_action == OrderNextAction::Complete)
+    );
+    assert!(
+        needs_action_rows.iter().any(
+            |row| row.id == o_complete.order_id && row.next_action == OrderNextAction::Complete
+        )
+    );
+    let completed = gelyan_core::transition_order_axes(&app, o_complete.order_id, &complete)
+        .await
+        .expect("complete untracked shipment from projected action");
+    assert_eq!(completed.order_status, gelyan_types::OrderStatus::Completed);
+    assert_eq!(completed.next_action, OrderNextAction::None);
     assert_eq!(counts.all, 7);
     assert_eq!(counts.awaiting_payment, 1);
     assert_eq!(counts.to_ship, 1);

@@ -316,3 +316,308 @@ async fn payment_alerts_and_manual_refund_rule_over_http(owner: PgPool) {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn invoicing_authentication_roles_csrf_and_openapi(owner: PgPool) {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE gelyan_app").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect_with((*owner.connect_options()).clone())
+        .await
+        .expect("runtime pool");
+    let demo = install_demo_data(&owner).await.expect("demo fixtures");
+    let registry = Arc::new(GelyanBuilder::new().build().expect("registry"));
+    let config = Arc::new(ConfigService::from_registry(
+        owner.clone(),
+        MasterKey::generate(),
+        &registry,
+    ));
+    let app = build_app_router(
+        AppState::new(
+            pool.clone(),
+            registry,
+            config,
+            AppStateConfig {
+                cookie_secure: false,
+                ..AppStateConfig::default()
+            },
+        ),
+        &[],
+        None,
+    );
+    let mut sessions = Vec::new();
+    for role in ["operator", "admin", "super_admin"] {
+        let email = format!("{role}-invoicing@example.test");
+        let password = "InvoicingRoleTest!2026";
+        create_admin_user(
+            &owner,
+            &CreateAdminInput {
+                email: email.clone(),
+                password: password.to_owned(),
+                first_name: "Test".to_owned(),
+                last_name: "Invoicing".to_owned(),
+                role_code: role.to_owned(),
+            },
+        )
+        .await
+        .expect("create user");
+        sessions.push((role, login_cookie(&app, &email, password).await));
+    }
+
+    let absent = Uuid::now_v7();
+    let openapi: Value =
+        serde_json::from_str(&gelyan_api::openapi_json().expect("OpenAPI")).expect("OpenAPI JSON");
+    let operations = [
+        (Method::GET, "/orders/{order_id}/shipments", None, false),
+        (
+            Method::POST,
+            "/orders/{order_id}/shipments",
+            Some(json!({})),
+            false,
+        ),
+        (
+            Method::POST,
+            "/shipments/{id}/transition",
+            Some(json!({"status": "delivered"})),
+            false,
+        ),
+        (
+            Method::POST,
+            "/shipments/{id}/tracks",
+            Some(json!({"carrier_code": "postal", "tracking_number": "TEST"})),
+            false,
+        ),
+        (
+            Method::DELETE,
+            "/shipments/{id}/tracks/{track_id}",
+            None,
+            false,
+        ),
+        (Method::GET, "/invoices", None, false),
+        (Method::GET, "/orders/{order_id}/invoices", None, false),
+        (
+            Method::POST,
+            "/orders/{order_id}/invoices",
+            Some(json!({})),
+            true,
+        ),
+        (Method::GET, "/invoices/{id}", None, false),
+        (Method::GET, "/credit-memos", None, false),
+        (Method::GET, "/orders/{order_id}/credit-memos", None, false),
+        (
+            Method::POST,
+            "/orders/{order_id}/credit-memos",
+            Some(json!({"invoice_id": absent, "refund_mode": "offline"})),
+            true,
+        ),
+        (Method::GET, "/credit-memos/{id}", None, false),
+        (
+            Method::POST,
+            "/payment-refunds/{id}/confirm",
+            Some(json!({})),
+            true,
+        ),
+        (Method::POST, "/payment-refunds/{id}/retry", None, true),
+        (
+            Method::POST,
+            "/orders/{order_id}/cancel-items",
+            Some(json!({"items": [{"order_item_id": absent, "qty": "1"}]})),
+            true,
+        ),
+    ];
+    for (method, path, body, financial) in operations {
+        let openapi_path = format!("/api/admin/v1{path}");
+        let mut uri = openapi_path.clone();
+        for path_param in ["{id}", "{order_id}", "{track_id}"] {
+            uri = uri.replace(path_param, &absent.to_string());
+        }
+        let schema = &openapi["paths"][&openapi_path][method.as_str().to_lowercase()];
+        let mutation = method != Method::GET;
+        let csrf_required = schema["parameters"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|entry| entry["name"] == "X-Gelyan-Client" && entry["required"] == true);
+        assert!(
+            schema["security"][0]["adminSession"].is_array(),
+            "{method} {path}"
+        );
+        assert_eq!(csrf_required, mutation, "{method} {path}");
+        if mutation {
+            let denied = schema["responses"]["403"]["description"]
+                .as_str()
+                .expect("403");
+            assert!(denied.contains("csrf_header_missing"), "{method} {path}");
+            assert_eq!(
+                denied.contains("insufficient_role"),
+                financial,
+                "{method} {path}"
+            );
+        }
+        let send = |cookie: Option<&str>, csrf: bool| {
+            let mut request = Request::builder().method(method.clone()).uri(&uri);
+            if let Some(cookie) = cookie {
+                request = request.header(header::COOKIE, cookie);
+            }
+            if csrf {
+                request = request.header(CSRF_CLIENT_HEADER, "invoicing-matrix-test");
+            }
+            let request = match &body {
+                Some(body) => request
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string())),
+                None => request.body(Body::empty()),
+            }
+            .expect("request");
+            let app = app.clone();
+            async move {
+                let response = app.oneshot(request).await.expect("response");
+                assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+                let status = response.status();
+                let bytes = to_bytes(response.into_body(), 1 << 20).await.expect("body");
+                let payload: Value = serde_json::from_slice(&bytes).expect("JSON payload");
+                (status, payload)
+            }
+        };
+        let (anonymous, _) = send(None, mutation).await;
+        assert_eq!(anonymous, StatusCode::UNAUTHORIZED, "{method} {path}");
+        for (role, session) in &sessions {
+            if mutation {
+                let (status, payload) = send(Some(session), false).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{role} {method} {path}");
+                assert_eq!(payload["type"], "urn:gelyan:error:csrf_header_missing");
+            }
+            let (status, payload) = send(Some(session), mutation).await;
+            if financial && *role == "operator" {
+                assert_eq!(status, StatusCode::FORBIDDEN, "{role} {method} {path}");
+                assert_eq!(payload["type"], "urn:gelyan:error:insufficient_role");
+            } else if matches!(path, "/invoices" | "/credit-memos") {
+                assert_eq!(status, StatusCode::OK, "{role} {method} {path}");
+            } else {
+                assert_eq!(
+                    status,
+                    StatusCode::NOT_FOUND,
+                    "{role} {method} {path}: {payload}"
+                );
+            }
+        }
+    }
+
+    // Exercise the new amendment entry point and verify monetary data from successful writes.
+    sqlx::query(
+        "INSERT INTO config_values (scope_type, module_id, path, value_json)
+        VALUES ('global', 'core_sales_invoicing', 'auto_invoice_on_payment', 'false'::jsonb)",
+    )
+    .execute(&pool)
+    .await
+    .expect("manual invoicing");
+    let product = add_cart_item(
+        &pool,
+        None,
+        None,
+        demo.demo_product_id,
+        Decimal::TWO,
+        json!({}),
+    )
+    .await
+    .expect("cart");
+    let address = Address {
+        first_name: "Claire".to_owned(),
+        last_name: "Dupont".to_owned(),
+        company: None,
+        street_line1: "12 Rue de la Paix".to_owned(),
+        street_line2: None,
+        city: "Paris".to_owned(),
+        region: None,
+        postcode: "75002".to_owned(),
+        country_code: "FR".to_owned(),
+        phone: None,
+    };
+    let placed = place_order(
+        &pool,
+        &PlaceOrderInput {
+            cart_token: product.cart_token.expect("token"),
+            customer_email: "buyer@example.test".to_owned(),
+            customer_first_name: "Claire".to_owned(),
+            customer_last_name: "Dupont".to_owned(),
+            billing_address: address.clone(),
+            shipping_address: Some(address),
+            buyer_company_name: None,
+            buyer_siren: None,
+            buyer_vat_number: None,
+            payment_provider_code: "bank_transfer".to_owned(),
+            terms_accepted: true,
+            terms_version: "v1.0-fr".to_owned(),
+            expected_grand_total: product.cart.grand_total,
+        },
+        &BankTransferProvider::demo(),
+    )
+    .await
+    .expect("checkout");
+    let confirmed = gelyan_core::confirm_bank_transfer(
+        &pool,
+        placed.order_id,
+        &gelyan_core::ConfirmBankTransferInput {
+            received_amount: placed.grand_total,
+            bank_reference: None,
+            received_at: None,
+            comment: None,
+            admin_id: None,
+        },
+    )
+    .await
+    .expect("capture");
+    let admin = &sessions[1].1;
+    let post = async |suffix: &str, body: Value, status: StatusCode| {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/api/admin/v1/orders/{}/{suffix}", confirmed.id))
+                    .header(header::COOKIE, admin)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(CSRF_CLIENT_HEADER, "review-retest")
+                    .body(Body::from(body.to_string()))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let actual = response.status();
+        let body = to_bytes(response.into_body(), 1 << 20).await.expect("body");
+        assert_eq!(
+            actual,
+            status,
+            "response: {}",
+            String::from_utf8_lossy(&body)
+        );
+        if body.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&body).expect("JSON payload")
+        }
+    };
+    let item_id = confirmed.items[0].id;
+    post(
+        "cancel-items",
+        json!({"items": [{"order_item_id": item_id, "qty": "1"}]}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let invoice = post("invoices", json!({}), StatusCode::CREATED).await;
+    assert_eq!(invoice["items"][0]["qty"], "1");
+    assert!(invoice["grand_total"].is_string());
+    assert!(invoice["grand_total_display"].is_string());
+    let credit = post("credit-memos", json!({
+        "invoice_id": invoice["id"], "refund_mode": "offline", "items": [{"order_item_id": item_id, "qty": "1"}]
+    }), StatusCode::CREATED).await;
+    assert!(credit["grand_total"].is_string());
+    assert!(credit["grand_total_display"].is_string());
+    assert!(credit["refund"]["amount"].is_string());
+    assert!(credit["refund"]["amount_display"].is_string());
+}

@@ -239,6 +239,7 @@ impl OrderNextAction {
                 | Self::ResumeOnHold
                 | Self::IssueInvoice
                 | Self::PrepareShipment
+                | Self::Complete
         )
     }
 }

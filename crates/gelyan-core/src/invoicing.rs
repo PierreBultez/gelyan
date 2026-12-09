@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::str::FromStr;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -13,16 +12,25 @@ use gelyan_ext::{GelyanRegistry, PaymentRefundContext};
 use gelyan_types::{
     ConfigFieldSchemaWithMetadata, ConfigFieldType, ConfigI18nText, ConfigSectionCategory,
     ConfigSectionSchema, ConfigSectionSchemaWithMetadata, CurrencyCode, GelyanError, Money,
-    ScopeLevel, round_currency,
+    ScopeLevel, VatCategoryCode, round_currency,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
-use sqlx::{PgPool, Postgres, QueryBuilder, Row, Transaction};
+use sqlx::{PgPool, Postgres, QueryBuilder, Row, Transaction, types::Json};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::payments::JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY;
+use crate::credit_refunds::{
+    ProviderRefundUpdate, RefundSettlement, alert_credit_refund, credit_refund_can_confirm,
+    ensure_balance, lock_credit_refund, pending_credit_refunds, reconcile_credit_refund,
+    remaining_refundable, settle_credit_refund, summary,
+};
+use crate::order_stock::{
+    allocate_stock_release, log_stock_movement, order_stock_reservations, update_order_stock,
+};
+use crate::orders::emit_payment_settlement_event;
+use crate::tax::{ResolvedTaxRate, lookup_tax_rule_at_tx};
 use crate::worker::{AsyncJobHandler, ClaimedAsyncJob};
 use gelyan_types::calendar_year_in_timezone;
 
@@ -308,6 +316,8 @@ pub(crate) async fn load_channel_invoicing_settings_tx(
 
 /// Atomically allocate the next annual sequence number for `(legal_entity_id, entity_type, calendar_year)`.
 ///
+/// Channels format their own prefix against the shared annual counter. The sequence row's
+/// suffix and padding continue to apply across the entity.
 /// Must execute inside the same SQL transaction as document insertion so any rollback leaves zero gaps.
 pub(crate) async fn allocate_annual_sequence_tx(
     tx: &mut Transaction<'_, Postgres>,
@@ -322,7 +332,7 @@ pub(crate) async fn allocate_annual_sequence_tx(
         VALUES ($1, $2, $3, $4, 1)
         ON CONFLICT (legal_entity_id, entity_type, calendar_year)
         DO UPDATE SET current_value = sequences.current_value + 1
-        RETURNING prefix, suffix, pad_length, current_value
+        RETURNING suffix, pad_length, current_value
         "#,
     )
     .bind(legal_entity_id)
@@ -333,24 +343,23 @@ pub(crate) async fn allocate_annual_sequence_tx(
     .await
     .map_err(db_err)?;
 
-    let prefix: String = row.try_get("prefix").map_err(db_err)?;
     let suffix: String = row.try_get("suffix").map_err(db_err)?;
     let pad_length: i32 = row.try_get("pad_length").map_err(db_err)?;
     let current_value: i64 = row.try_get("current_value").map_err(db_err)?;
     let width = usize::try_from(pad_length).unwrap_or(6);
     Ok(format!(
-        "{prefix}{calendar_year}-{current_value:0width$}{suffix}"
+        "{default_prefix}{calendar_year}-{current_value:0width$}{suffix}"
     ))
 }
 
-fn db_err(err: sqlx::Error) -> GelyanError {
+pub(crate) fn db_err(err: sqlx::Error) -> GelyanError {
     tracing::error!(error = %err, "invoicing database error");
     GelyanError::Internal {
         message: "database operation failed".to_owned(),
     }
 }
 
-fn parse_currency(raw: &str) -> Result<CurrencyCode, GelyanError> {
+pub(crate) fn parse_currency(raw: &str) -> Result<CurrencyCode, GelyanError> {
     CurrencyCode::parse(raw.trim()).map_err(|err| GelyanError::Internal {
         message: format!("invalid currency code '{raw}': {err}"),
     })
@@ -367,6 +376,27 @@ pub struct ProratedLineAmounts {
     pub row_total_excl_tax: Decimal,
     pub row_tax_amount: Decimal,
     pub row_total_incl_tax: Decimal,
+}
+
+// Subtract posted amounts from the rounded cumulative target. If a historical slice
+// was rounded independently, leave its amount intact and catch up as the target grows.
+fn prorate_cumulative(
+    total: Decimal,
+    basis: Decimal,
+    end: Decimal,
+    posted: Decimal,
+    minor_units: u32,
+) -> Decimal {
+    if end >= basis {
+        total - posted
+    } else {
+        let target = round_currency(total * end / basis, minor_units);
+        if total.is_sign_negative() {
+            (target - posted).min(Decimal::ZERO)
+        } else {
+            (target - posted).max(Decimal::ZERO)
+        }
+    }
 }
 
 /// Deterministic residual-safe proration for partial invoices & partial credit memos.
@@ -390,28 +420,52 @@ pub fn prorate_line_amounts(
     req_qty: Decimal,
     minor_units: u32,
 ) -> ProratedLineAmounts {
-    if prior_qty + req_qty >= total_qty {
-        let row_discount_amount = total_discount - prior_discount;
-        let row_total_excl_tax = total_excl_tax - prior_excl_tax;
-        let row_tax_amount = total_tax - prior_tax;
-        let row_total_incl_tax = total_incl_tax - prior_incl_tax;
-        return ProratedLineAmounts {
-            row_discount_amount,
-            row_total_excl_tax,
-            row_tax_amount,
-            row_total_incl_tax,
-        };
-    }
+    let end_qty = prior_qty + req_qty;
+    let row_discount_amount = prorate_cumulative(
+        total_discount,
+        total_qty,
+        end_qty,
+        prior_discount,
+        minor_units,
+    );
+    let row_total_excl_tax = prorate_cumulative(
+        total_excl_tax,
+        total_qty,
+        end_qty,
+        prior_excl_tax,
+        minor_units,
+    );
+    let row_tax_amount = prorate_cumulative(total_tax, total_qty, end_qty, prior_tax, minor_units);
+    let row_total_incl_tax = if end_qty >= total_qty {
+        total_incl_tax - prior_incl_tax
+    } else {
+        row_total_excl_tax + row_tax_amount
+    };
 
-    let row_discount_amount = round_currency(total_discount * req_qty / total_qty, minor_units);
-    let row_total_excl_tax = round_currency(total_excl_tax * req_qty / total_qty, minor_units);
-    let row_tax_amount = round_currency(total_tax * req_qty / total_qty, minor_units);
-    let row_total_incl_tax = row_total_excl_tax + row_tax_amount;
     ProratedLineAmounts {
         row_discount_amount,
         row_total_excl_tax,
         row_tax_amount,
         row_total_incl_tax,
+    }
+}
+
+fn validate_prorated_line(amounts: ProratedLineAmounts) -> Result<(), GelyanError> {
+    if amounts.row_tax_amount.is_sign_negative()
+        || amounts.row_total_excl_tax.is_sign_negative()
+        || amounts.row_discount_amount.is_sign_negative()
+        || amounts.row_total_excl_tax + amounts.row_tax_amount != amounts.row_total_incl_tax
+    {
+        return Err(proration_requires_reconciliation());
+    }
+    Ok(())
+}
+
+fn proration_requires_reconciliation() -> GelyanError {
+    GelyanError::Conflict {
+        code: "accounting_proration_requires_reconciliation".to_owned(),
+        message: "historical installments must be reconciled before posting this allocation"
+            .to_owned(),
     }
 }
 
@@ -426,21 +480,7 @@ pub struct TaxBreakdownInputEntry {
     pub tax_amount: Decimal,
 }
 
-/// Canonical EN 16931 VAT breakdown group (`docs/specs/vat-and-rounding.md §2.9`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaxBreakdownEntry {
-    pub vat_category_code: String,
-    #[serde(with = "rust_decimal::serde::str")]
-    pub tax_rate: Decimal,
-    pub exemption_reason_code: Option<String>,
-    pub exemption_mention: Option<String>,
-    #[serde(with = "rust_decimal::serde::str")]
-    pub taxable_amount: Decimal,
-    #[serde(with = "rust_decimal::serde::str")]
-    pub tax_amount: Decimal,
-    #[serde(with = "rust_decimal::serde::str")]
-    pub total_incl_tax: Decimal,
-}
+pub use crate::tax::TaxBreakdownEntry;
 
 /// Group and canonically sort VAT entries by `(vat_category_code ASC, tax_rate DESC, exemption_reason_code ASC)`.
 #[must_use]
@@ -455,6 +495,10 @@ pub fn build_tax_breakdown(
         reason_code: Option<String>,
     }
 
+    let currency = CurrencyCode::EUR;
+    let display = |amount| {
+        Money::rounded(amount, currency, minor_units).display_with_minor_units(minor_units)
+    };
     let mut groups: BTreeMap<GroupKey, (Decimal, Decimal, Decimal, Option<String>)> =
         BTreeMap::new();
     for e in entries {
@@ -486,66 +530,162 @@ pub fn build_tax_breakdown(
             let tax_amount = round_currency(tax, minor_units);
             let total_incl_tax = taxable_amount + tax_amount;
             TaxBreakdownEntry {
-                vat_category_code: k.cat,
-                tax_rate: rate,
+                vat_category_code: serde_json::from_value(json!(k.cat))
+                    .unwrap_or(VatCategoryCode::S),
+                rate: crate::tax::format_tax_rate_4dp(rate),
+                name: k.cat,
                 exemption_reason_code: k.reason_code,
                 exemption_mention: mention,
-                taxable_amount,
-                tax_amount,
-                total_incl_tax,
+                taxable_amount: display(taxable_amount),
+                vat_amount: display(tax_amount),
+                gross_total: display(total_incl_tax),
             }
         })
         .collect()
 }
 
-/// Derive a line's EN 16931 `vat_category_code`, `exemption_reason_code`, and `exemption_mention`
-/// from the order's frozen `tax_breakdown_snapshot` and seller exemption status.
-fn infer_vat_meta_from_order(
-    tax_rate: Decimal,
-    order_tax_breakdown: &JsonValue,
-    seller_is_vat_exempt: bool,
-    seller_exemption_mention: Option<&str>,
-) -> (String, Option<String>, Option<String>) {
-    if let Some(arr) = order_tax_breakdown.as_array() {
-        for entry in arr {
-            let entry_rate = entry
-                .get("tax_rate")
-                .and_then(|v| {
-                    v.as_str()
-                        .and_then(|s| Decimal::from_str(s).ok())
-                        .or_else(|| v.as_i64().map(Decimal::from))
-                })
-                .unwrap_or(Decimal::ZERO);
-            if entry_rate == tax_rate {
-                let cat = entry
-                    .get("vat_category_code")
-                    .and_then(JsonValue::as_str)
-                    .unwrap_or(if tax_rate > Decimal::ZERO { "S" } else { "E" })
-                    .to_owned();
-                let reason_code = entry
-                    .get("exemption_reason_code")
-                    .and_then(JsonValue::as_str)
-                    .map(str::to_owned);
-                let mention = entry
-                    .get("exemption_mention")
-                    .and_then(JsonValue::as_str)
-                    .map(str::to_owned);
-                return (cat, reason_code, mention);
+fn canonical_tax_snapshot(mut snapshot: JsonValue) -> JsonValue {
+    if let Some(groups) = snapshot.as_array_mut() {
+        for entry in groups.iter_mut().filter_map(JsonValue::as_object_mut) {
+            for (legacy, canonical) in [
+                ("tax_rate", "rate"),
+                ("tax_amount", "vat_amount"),
+                ("total_incl_tax", "gross_total"),
+            ] {
+                if let Some(value) = entry.remove(legacy) {
+                    entry.entry(canonical).or_insert(value);
+                }
+            }
+            if !entry.contains_key("name")
+                && let Some(category) = entry.get("vat_category_code")
+            {
+                entry.insert("name".to_owned(), category.clone());
             }
         }
     }
+    snapshot
+}
 
-    if seller_is_vat_exempt {
-        return (
-            "E".to_owned(),
-            Some("VATEX-FR-FRANCHISE".to_owned()),
-            seller_exemption_mention.map(str::to_owned),
-        );
+fn snapshot_amount(entry: &JsonValue, key: &str) -> Option<Decimal> {
+    let value = entry.get(key)?;
+    value
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .or_else(|| value.as_i64().map(Decimal::from))
+}
+
+fn snapshot_groups(snapshot: &JsonValue) -> impl Iterator<Item = (&JsonValue, ResolvedTaxRate)> {
+    snapshot
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let rate =
+                snapshot_amount(entry, "rate").or_else(|| snapshot_amount(entry, "tax_rate"))?;
+            let category = serde_json::from_value(entry["vat_category_code"].clone()).ok()?;
+            Some((
+                entry,
+                ResolvedTaxRate {
+                    vat_category_code: category,
+                    rate,
+                    name: entry["name"].as_str().unwrap_or_default().to_owned(),
+                    exemption_reason_code: entry["exemption_reason_code"]
+                        .as_str()
+                        .map(str::to_owned),
+                    exemption_mention: entry["exemption_mention"].as_str().map(str::to_owned),
+                },
+            ))
+        })
+}
+
+fn legacy_vat_requires_reconciliation() -> GelyanError {
+    GelyanError::Conflict {
+        code: "accounting_vat_requires_reconciliation".to_owned(),
+        message:
+            "the historical VAT snapshot does not identify a unique tax group for this component"
+                .to_owned(),
     }
-    if tax_rate > Decimal::ZERO {
-        ("S".to_owned(), None, None)
-    } else {
-        ("Z".to_owned(), None, None)
+}
+
+fn legacy_line_vat(
+    snapshot: &JsonValue,
+    rate: Decimal,
+    category: Option<&str>,
+    franchise_mention: Option<&str>,
+) -> Result<ResolvedTaxRate, GelyanError> {
+    let mut matching = snapshot_groups(snapshot)
+        .map(|(_, group)| group)
+        .filter(|group| {
+            group.rate == rate && category.is_none_or(|cat| cat == group.vat_category_code.as_str())
+        });
+    if let Some(group) = matching.next() {
+        if matching.any(|other| {
+            other.vat_category_code != group.vat_category_code
+                || other.exemption_reason_code != group.exemption_reason_code
+                || other.exemption_mention != group.exemption_mention
+        }) {
+            return Err(legacy_vat_requires_reconciliation());
+        }
+        return Ok(group);
+    }
+
+    let vat_category_code = category
+        .and_then(|cat| serde_json::from_value(json!(cat)).ok())
+        .unwrap_or(if rate > Decimal::ZERO {
+            VatCategoryCode::S
+        } else if franchise_mention.is_some() {
+            VatCategoryCode::E
+        } else {
+            VatCategoryCode::Z
+        });
+    Ok(ResolvedTaxRate {
+        vat_category_code,
+        rate,
+        name: vat_category_code.as_str().to_owned(),
+        exemption_reason_code: franchise_mention.map(|_| crate::tax::VATEX_FR_FRANCHISE.to_owned()),
+        exemption_mention: franchise_mention.map(str::to_owned),
+    })
+}
+
+fn legacy_shipping_vat(
+    snapshot: &JsonValue,
+    base: Decimal,
+    tax: Decimal,
+    minor_units: u32,
+    franchise_mention: Option<&str>,
+) -> Result<ResolvedTaxRate, GelyanError> {
+    let mut groups = snapshot_groups(snapshot).map(|(_, group)| group);
+    let Some(first) = groups.next() else {
+        return if tax.is_zero() {
+            legacy_line_vat(snapshot, Decimal::ZERO, None, franchise_mention)
+        } else {
+            Err(legacy_vat_requires_reconciliation())
+        };
+    };
+    let Some(second) = groups.next() else {
+        return Ok(first);
+    };
+    let mut candidates = [first, second].into_iter().chain(groups).filter(|group| {
+        round_currency(base * group.rate / Decimal::ONE_HUNDRED, minor_units) == tax
+    });
+    match (candidates.next(), candidates.next()) {
+        (Some(group), None) => Ok(group),
+        _ => Err(legacy_vat_requires_reconciliation()),
+    }
+}
+
+fn breakdown_input(
+    group: &ResolvedTaxRate,
+    taxable_amount: Decimal,
+    tax_amount: Decimal,
+) -> TaxBreakdownInputEntry {
+    TaxBreakdownInputEntry {
+        vat_category_code: group.vat_category_code.as_str().to_owned(),
+        tax_rate: group.rate,
+        exemption_reason_code: group.exemption_reason_code.clone(),
+        exemption_mention: group.exemption_mention.clone(),
+        taxable_amount,
+        tax_amount,
     }
 }
 
@@ -674,9 +814,9 @@ pub async fn issue_invoice_in_tx(
             o.order_status, o.payment_status, o.fulfillment_status,
             o.currency_code, o.customer_email, o.customer_first_name, o.customer_last_name,
             o.buyer_company_name, o.buyer_siren, o.buyer_vat_number,
-            o.billing_address_snapshot, o.tax_breakdown_snapshot,
+            o.billing_address_snapshot, o.tax_breakdown_snapshot, o.contract_snapshot,
             o.subtotal_excl_tax, o.discount_amount,
-            o.shipping_excl_tax, o.shipping_incl_tax,
+            o.shipping_excl_tax, o.shipping_incl_tax, o.shipping_vat_group,
             o.tax_amount, o.grand_total,
             cur.minor_units,
             le.legal_name, le.siren, le.siret, le.vat_number, le.legal_address,
@@ -709,9 +849,15 @@ pub async fn issue_invoice_in_tx(
     let order_tax_breakdown: JsonValue = order_row
         .try_get("tax_breakdown_snapshot")
         .map_err(db_err)?;
-    let seller_is_vat_exempt: bool = order_row.try_get("is_vat_exempt").map_err(db_err)?;
-    let seller_exemption_mention: Option<String> =
-        order_row.try_get("vat_exemption_mention").map_err(db_err)?;
+    let contract: JsonValue = order_row.try_get("contract_snapshot").map_err(db_err)?;
+    let seller_is_vat_exempt = contract["seller"]["is_vat_exempt"]
+        .as_bool()
+        .unwrap_or(order_row.try_get("is_vat_exempt").map_err(db_err)?);
+    let seller_exemption_mention = if let Some(seller) = contract.get("seller") {
+        seller["vat_exemption_mention"].as_str().map(str::to_owned)
+    } else {
+        order_row.try_get("vat_exemption_mention").map_err(db_err)?
+    };
 
     if !matches!(order_status.as_str(), "confirmed" | "on_hold" | "completed")
         || !matches!(payment_status.as_str(), "paid" | "partially_refunded")
@@ -729,7 +875,7 @@ pub async fn issue_invoice_in_tx(
         SELECT
             id, sku, product_name, qty_ordered, qty_invoiced, qty_canceled,
             unit_price_excl_tax, tax_rate, row_tax_amount, row_discount_amount,
-            row_total_excl_tax, row_total_incl_tax
+            row_total_excl_tax, row_total_incl_tax, vat_group
         FROM order_items
         WHERE order_id = $1
         ORDER BY id ASC
@@ -796,6 +942,7 @@ pub async fn issue_invoice_in_tx(
         qty_canceled: Decimal,
         unit_price_excl_tax: Decimal,
         tax_rate: Decimal,
+        vat_group: Option<Json<ResolvedTaxRate>>,
         row_tax_amount: Decimal,
         row_discount_amount: Decimal,
         row_total_excl_tax: Decimal,
@@ -816,6 +963,7 @@ pub async fn issue_invoice_in_tx(
                 qty_canceled: r.try_get("qty_canceled").map_err(db_err)?,
                 unit_price_excl_tax: r.try_get("unit_price_excl_tax").map_err(db_err)?,
                 tax_rate: r.try_get("tax_rate").map_err(db_err)?,
+                vat_group: r.try_get("vat_group").map_err(db_err)?,
                 row_tax_amount: r.try_get("row_tax_amount").map_err(db_err)?,
                 row_discount_amount: r.try_get("row_discount_amount").map_err(db_err)?,
                 row_total_excl_tax: r.try_get("row_total_excl_tax").map_err(db_err)?,
@@ -888,6 +1036,21 @@ pub async fn issue_invoice_in_tx(
     let has_order_shipping =
         order_shipping_excl > Decimal::ZERO || order_shipping_tax > Decimal::ZERO;
 
+    let is_final_invoice = item_map.values().all(|item| {
+        requested.get(&item.id).copied().unwrap_or_default()
+            == item.qty_ordered - item.qty_invoiced - item.qty_canceled
+    });
+    if is_final_invoice
+        && has_order_shipping
+        && !shipping_already_invoiced
+        && input.include_shipping == Some(false)
+    {
+        return Err(GelyanError::Conflict {
+            code: "shipping_required_on_final_invoice".to_owned(),
+            message: "include outstanding shipping on the final invoice".to_owned(),
+        });
+    }
+
     let include_shipping = match input.include_shipping {
         Some(true) => {
             if shipping_already_invoiced && has_order_shipping {
@@ -932,6 +1095,7 @@ pub async fn issue_invoice_in_tx(
         unit_price_excl_tax: Decimal,
         tax_rate: Decimal,
         vat_category_code: String,
+        vat_group: ResolvedTaxRate,
         row_tax_amount: Decimal,
         row_discount_amount: Decimal,
         row_total_excl_tax: Decimal,
@@ -950,12 +1114,16 @@ pub async fn issue_invoice_in_tx(
                 message: "validated order item missing from map".to_owned(),
             });
         };
-        let (vat_cat, reason_code, mention) = infer_vat_meta_from_order(
-            oi.tax_rate,
-            &order_tax_breakdown,
-            seller_is_vat_exempt,
-            seller_exemption_mention.as_deref(),
-        );
+        let group = if let Some(group) = &oi.vat_group {
+            group.0.clone()
+        } else {
+            legacy_line_vat(
+                &order_tax_breakdown,
+                oi.tax_rate,
+                None,
+                seller_exemption_mention.as_deref(),
+            )?
+        };
 
         let prorated = if is_full_single_invoice {
             ProratedLineAmounts {
@@ -1019,16 +1187,14 @@ pub async fn issue_invoice_in_tx(
             )
         };
 
+        validate_prorated_line(prorated)?;
         subtotal_excl_tax += prorated.row_total_excl_tax;
         sum_line_tax += prorated.row_tax_amount;
-        tb_inputs.push(TaxBreakdownInputEntry {
-            vat_category_code: vat_cat.clone(),
-            tax_rate: oi.tax_rate,
-            exemption_reason_code: reason_code,
-            exemption_mention: mention,
-            taxable_amount: prorated.row_total_excl_tax,
-            tax_amount: prorated.row_tax_amount,
-        });
+        tb_inputs.push(breakdown_input(
+            &group,
+            prorated.row_total_excl_tax,
+            prorated.row_tax_amount,
+        ));
 
         computed_lines.push(ComputedInvoiceLine {
             order_item_id: oi.id,
@@ -1037,7 +1203,8 @@ pub async fn issue_invoice_in_tx(
             qty,
             unit_price_excl_tax: oi.unit_price_excl_tax,
             tax_rate: oi.tax_rate,
-            vat_category_code: vat_cat,
+            vat_category_code: group.vat_category_code.as_str().to_owned(),
+            vat_group: group,
             row_tax_amount: prorated.row_tax_amount,
             row_discount_amount: prorated.row_discount_amount,
             row_total_excl_tax: prorated.row_total_excl_tax,
@@ -1045,45 +1212,27 @@ pub async fn issue_invoice_in_tx(
         });
     }
 
-    if include_shipping && shipping_excl_tax > Decimal::ZERO {
-        let ship_rate = if shipping_excl_tax > Decimal::ZERO && shipping_tax_amount > Decimal::ZERO
+    let mut shipping_group = None;
+    if include_shipping {
+        let group = match order_row
+            .try_get::<Option<Json<ResolvedTaxRate>>, _>("shipping_vat_group")
+            .map_err(db_err)?
         {
-            round_currency(
-                shipping_tax_amount * Decimal::from(100) / shipping_excl_tax,
-                2,
-            )
-        } else {
-            Decimal::ZERO
+            Some(group) => group.0,
+            None => legacy_shipping_vat(
+                &order_tax_breakdown,
+                shipping_excl_tax,
+                shipping_tax_amount,
+                minor_units,
+                seller_exemption_mention.as_deref(),
+            )?,
         };
-        // Match nearest rate in order_tax_breakdown (e.g. 20.0000) to avoid 19.99/20.01 drift on small shipping.
-        let matched_ship_rate = order_tax_breakdown
-            .as_array()
-            .and_then(|arr| {
-                arr.iter()
-                    .filter_map(|e| {
-                        e.get("tax_rate")
-                            .and_then(JsonValue::as_str)
-                            .and_then(|s| Decimal::from_str(s).ok())
-                    })
-                    .min_by_key(|r| (*r - ship_rate).abs())
-            })
-            .filter(|r| (*r - ship_rate).abs() <= Decimal::new(100, 2))
-            .unwrap_or(ship_rate);
-
-        let (ship_cat, ship_reason, ship_mention) = infer_vat_meta_from_order(
-            matched_ship_rate,
-            &order_tax_breakdown,
-            seller_is_vat_exempt,
-            seller_exemption_mention.as_deref(),
-        );
-        tb_inputs.push(TaxBreakdownInputEntry {
-            vat_category_code: ship_cat,
-            tax_rate: matched_ship_rate,
-            exemption_reason_code: ship_reason,
-            exemption_mention: ship_mention,
-            taxable_amount: shipping_excl_tax,
-            tax_amount: shipping_tax_amount,
-        });
+        tb_inputs.push(breakdown_input(
+            &group,
+            shipping_excl_tax,
+            shipping_tax_amount,
+        ));
+        shipping_group = Some(group);
     }
 
     let tax_amount = sum_line_tax + shipping_tax_amount;
@@ -1166,9 +1315,9 @@ pub async fn issue_invoice_in_tx(
             invoice_number, legal_entity_id, order_id, currency_code,
             seller_snapshot, buyer_snapshot, tax_breakdown_snapshot,
             subtotal_excl_tax, discount_amount, shipping_excl_tax, shipping_tax_amount,
-            tax_amount, rounding_amount, grand_total, notes, retention_until
+            tax_amount, rounding_amount, grand_total, notes, shipping_vat_group
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, now() + interval '10 years')
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
         RETURNING id, retention_until, issued_at
         "#,
     )
@@ -1187,6 +1336,7 @@ pub async fn issue_invoice_in_tx(
     .bind(rounding_amount)
     .bind(grand_total)
     .bind(effective_notes.as_deref())
+    .bind(shipping_group.as_ref().map(Json))
     .fetch_one(&mut **tx)
     .await
     .map_err(db_err)?;
@@ -1202,9 +1352,9 @@ pub async fn issue_invoice_in_tx(
             INSERT INTO invoice_items (
                 invoice_id, order_item_id, sku, product_name, qty,
                 unit_price_excl_tax, tax_rate, vat_category_code,
-                row_tax_amount, row_discount_amount, row_total_excl_tax, row_total_incl_tax
+                row_tax_amount, row_discount_amount, row_total_excl_tax, row_total_incl_tax, vat_group
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
             RETURNING id
             "#,
         )
@@ -1220,6 +1370,7 @@ pub async fn issue_invoice_in_tx(
         .bind(line.row_discount_amount)
         .bind(line.row_total_excl_tax)
         .bind(line.row_total_incl_tax)
+        .bind(Json(&line.vat_group))
         .fetch_one(&mut **tx)
         .await
         .map_err(db_err)?;
@@ -1399,7 +1550,8 @@ pub async fn cancel_order_items_pre_invoice(
 
     let mut tx = pool.begin().await.map_err(db_err)?;
     let order_row = sqlx::query(
-        "SELECT order_status, payment_status, fulfillment_status FROM orders WHERE id = $1 FOR UPDATE",
+        "SELECT o.order_status, o.payment_status, o.channel_id, o.total_paid, o.currency_code, c.minor_units
+         FROM orders o JOIN currencies c ON c.code = o.currency_code WHERE o.id = $1 FOR UPDATE OF o",
     )
     .bind(order_id)
     .fetch_optional(&mut *tx)
@@ -1411,11 +1563,13 @@ pub async fn cancel_order_items_pre_invoice(
 
     let order_status: String = order_row.try_get("order_status").map_err(db_err)?;
     let payment_status: String = order_row.try_get("payment_status").map_err(db_err)?;
-    if !matches!(order_status.as_str(), "confirmed" | "on_hold") {
+    let channel_id = order_row.try_get("channel_id").map_err(db_err)?;
+    let settings = load_channel_invoicing_settings_tx(&mut tx, channel_id).await?;
+    if order_status != "confirmed" || settings.auto_invoice_on_payment {
         return Err(GelyanError::Conflict {
             code: "invalid_order_state".to_owned(),
             message: format!(
-                "pre-invoice partial cancellation is not allowed when order_status={order_status}"
+                "pre-invoice line cancellation requires a confirmed order and disabled automatic invoicing (order status: {order_status})"
             ),
         });
     }
@@ -1432,11 +1586,15 @@ pub async fn cancel_order_items_pre_invoice(
         *req.entry(line.order_item_id).or_insert(Decimal::ZERO) += line.qty;
     }
 
-    let mut stock_releases: BTreeMap<(Uuid, String), Decimal> = BTreeMap::new();
+    let mut reservations = order_stock_reservations(&mut tx, order_id).await?;
+    let mut stock_releases = BTreeMap::new();
+    let mut canceled_gross = Decimal::ZERO;
+    let minor_units = order_row.try_get::<i16, _>("minor_units").map_err(db_err)? as u32;
     for (&oi_id, &qty) in &req {
         let row = sqlx::query(
             r#"
-            SELECT id, product_id, product_type, sku, qty_ordered, qty_invoiced, qty_shipped, qty_canceled
+            SELECT id, product_id, product_type, sku, qty_ordered, qty_invoiced, qty_shipped, qty_canceled,
+                   row_total_excl_tax, row_tax_amount
             FROM order_items
             WHERE id = $1 AND order_id = $2
             FOR UPDATE
@@ -1483,39 +1641,62 @@ pub async fn cancel_order_items_pre_invoice(
             .await
             .map_err(db_err)?;
 
-        if let Some(pid) = product_id {
-            *stock_releases
-                .entry((pid, "default".to_owned()))
-                .or_insert(Decimal::ZERO) += qty;
+        let product_type: &str = row.try_get("product_type").map_err(db_err)?;
+        if let Some(pid) = product_id
+            && !matches!(product_type, "virtual" | "downloadable")
+        {
+            allocate_stock_release(&mut reservations, &mut stock_releases, pid, qty)?;
+        }
+        let remaining = cancelable - qty;
+        for column in ["row_total_excl_tax", "row_tax_amount"] {
+            let total: Decimal = row.try_get(column).map_err(db_err)?;
+            canceled_gross += round_currency(total * cancelable / qty_ordered, minor_units)
+                - round_currency(total * remaining / qty_ordered, minor_units);
         }
     }
 
-    for ((product_id, source_code), qty) in &stock_releases {
-        sqlx::query(
-            r#"
-            UPDATE inventory_items
-            SET reserved_qty = GREATEST(0, reserved_qty - $1),
-                updated_at = now()
-            WHERE product_id = $2 AND source_code = $3
-            "#,
-        )
-        .bind(qty)
-        .bind(product_id)
-        .bind(source_code)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
+    let remaining_items: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM order_items WHERE order_id = $1 AND qty_ordered > qty_canceled)",
+    )
+    .bind(order_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    if !remaining_items {
+        return Err(GelyanError::Conflict {
+            code: "invalid_order_state".to_owned(),
+            message: "partial cancellation must leave at least one active order item".to_owned(),
+        });
+    }
 
-        sqlx::query(
-            r#"
-            INSERT INTO inventory_reservations (product_id, source_code, order_id, qty_delta, reason)
-            VALUES ($1, $2, $3, $4, 'order_item_canceled')
-            "#,
+    for ((product_id, source_code), qty) in stock_releases {
+        update_order_stock(&mut tx, product_id, &source_code, -qty, Decimal::ZERO).await?;
+        log_stock_movement(
+            &mut tx,
+            order_id,
+            product_id,
+            &source_code,
+            -qty,
+            "order_item_canceled",
+            None,
         )
-        .bind(product_id)
-        .bind(source_code)
-        .bind(order_id)
-        .bind(-*qty)
+        .await?;
+    }
+
+    let paid: Decimal = order_row.try_get("total_paid").map_err(db_err)?;
+    if canceled_gross > Decimal::ZERO && paid > Decimal::ZERO {
+        let currency = parse_currency(order_row.try_get("currency_code").map_err(db_err)?)?;
+        let payload = json!({
+            "reason": "paid_order_items_canceled",
+            "order_id": order_id,
+            "amount": Money::rounded(canceled_gross, currency, minor_units).display_with_minor_units(minor_units),
+            "currency_code": currency.as_str(),
+        });
+        sqlx::query(
+            "INSERT INTO async_jobs (queue, job_type, payload, max_attempts) VALUES ('default', $1, $2, 3)",
+        )
+        .bind(crate::payments::JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY)
+        .bind(payload)
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
@@ -1630,7 +1811,9 @@ pub async fn get_invoice(pool: &PgPool, invoice_id: Uuid) -> Result<InvoiceDetai
         currency_minor_units: row.try_get::<i16, _>("minor_units").map_err(db_err)? as u32,
         seller_snapshot: row.try_get("seller_snapshot").map_err(db_err)?,
         buyer_snapshot: row.try_get("buyer_snapshot").map_err(db_err)?,
-        tax_breakdown_snapshot: row.try_get("tax_breakdown_snapshot").map_err(db_err)?,
+        tax_breakdown_snapshot: canonical_tax_snapshot(
+            row.try_get("tax_breakdown_snapshot").map_err(db_err)?,
+        ),
         subtotal_excl_tax: row.try_get("subtotal_excl_tax").map_err(db_err)?,
         discount_amount: row.try_get("discount_amount").map_err(db_err)?,
         shipping_excl_tax: row.try_get("shipping_excl_tax").map_err(db_err)?,
@@ -2006,12 +2189,16 @@ pub async fn create_credit_memo(
         SELECT
             o.id, o.order_number, o.legal_entity_id, o.channel_id, o.store_id,
             o.order_status, o.payment_status, o.fulfillment_status,
-            o.currency_code, o.total_paid, o.total_refunded,
+            o.currency_code, o.total_paid, o.total_refunded, o.created_at, o.sale_tax_context,
+            o.shipping_address_snapshot, o.billing_address_snapshot, o.vat_destination_country,
+            o.tax_breakdown_snapshot,
+            ch.default_country AS origin_country,
             cur.minor_units,
             le.timezone
         FROM orders o
         JOIN currencies cur ON cur.code = o.currency_code
         JOIN legal_entities le ON le.id = o.legal_entity_id
+        JOIN channels ch ON ch.id = o.channel_id
         WHERE o.id = $1
         FOR UPDATE OF o
         "#,
@@ -2042,7 +2229,7 @@ pub async fn create_credit_memo(
         r#"
         SELECT
             id, invoice_number, order_id, seller_snapshot, buyer_snapshot,
-            tax_breakdown_snapshot, shipping_excl_tax, shipping_tax_amount, grand_total
+            tax_breakdown_snapshot, shipping_excl_tax, shipping_tax_amount, shipping_vat_group, grand_total
         FROM invoices
         WHERE id = $1 AND order_id = $2
         FOR UPDATE
@@ -2077,16 +2264,22 @@ pub async fn create_credit_memo(
     // Lock captured payment for this order.
     let payment_row = sqlx::query(
         r#"
-        SELECT id, provider_code, status, amount_captured, amount_refunded
-        FROM order_payments
-        WHERE order_id = $1
-          AND status IN ('captured', 'partially_refunded', 'refunded')
-        ORDER BY attempt_number DESC
+        SELECT op.id, op.provider_code, op.amount_captured, op.amount_refunded
+        FROM order_payments op
+        WHERE op.order_id = $1 AND op.currency_code = $2 AND op.amount_captured = $3
+          AND op.status IN ('captured', 'partially_refunded', 'refunded')
+          AND NOT EXISTS (
+              SELECT 1 FROM payment_refunds anomaly
+              WHERE anomaly.order_payment_id = op.id AND anomaly.credit_memo_id IS NULL
+          )
+        ORDER BY op.attempt_number ASC
         LIMIT 1
         FOR UPDATE
         "#,
     )
     .bind(order_id)
+    .bind(currency.as_str())
+    .bind(total_paid)
     .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?
@@ -2122,7 +2315,8 @@ pub async fn create_credit_memo(
     // Load locked order_items.
     let oi_rows = sqlx::query(
         r#"
-        SELECT id, product_id, product_type, sku, qty_invoiced, qty_refunded
+        SELECT id, product_id, product_type, sku, qty_invoiced, qty_refunded,
+               qty_ordered - qty_canceled - qty_shipped - qty_released_by_credit AS unshipped
         FROM order_items
         WHERE order_id = $1
         ORDER BY id ASC
@@ -2140,6 +2334,7 @@ pub async fn create_credit_memo(
         sku: String,
         qty_invoiced: Decimal,
         qty_refunded: Decimal,
+        unshipped: Decimal,
     }
     let mut oi_map: BTreeMap<Uuid, LockedOi> = BTreeMap::new();
     for r in oi_rows {
@@ -2152,6 +2347,7 @@ pub async fn create_credit_memo(
                 sku: r.try_get("sku").map_err(db_err)?,
                 qty_invoiced: r.try_get("qty_invoiced").map_err(db_err)?,
                 qty_refunded: r.try_get("qty_refunded").map_err(db_err)?,
+                unshipped: r.try_get("unshipped").map_err(db_err)?,
             },
         );
     }
@@ -2161,7 +2357,7 @@ pub async fn create_credit_memo(
         r#"
         SELECT
             order_item_id, sku, product_name, qty, unit_price_excl_tax,
-            tax_rate, vat_category_code, row_tax_amount, row_discount_amount,
+            tax_rate, vat_category_code, vat_group, row_tax_amount, row_discount_amount,
             row_total_excl_tax, row_total_incl_tax
         FROM invoice_items
         WHERE invoice_id = $1
@@ -2179,6 +2375,7 @@ pub async fn create_credit_memo(
         unit_price_excl_tax: Decimal,
         tax_rate: Decimal,
         vat_category_code: String,
+        vat_group: Option<Json<ResolvedTaxRate>>,
         row_tax_amount: Decimal,
         row_discount_amount: Decimal,
         row_total_excl_tax: Decimal,
@@ -2196,6 +2393,7 @@ pub async fn create_credit_memo(
                 unit_price_excl_tax: r.try_get("unit_price_excl_tax").map_err(db_err)?,
                 tax_rate: r.try_get("tax_rate").map_err(db_err)?,
                 vat_category_code: r.try_get("vat_category_code").map_err(db_err)?,
+                vat_group: r.try_get("vat_group").map_err(db_err)?,
                 row_tax_amount: r.try_get("row_tax_amount").map_err(db_err)?,
                 row_discount_amount: r.try_get("row_discount_amount").map_err(db_err)?,
                 row_total_excl_tax: r.try_get("row_total_excl_tax").map_err(db_err)?,
@@ -2260,21 +2458,7 @@ pub async fn create_credit_memo(
     let prior_inv_grand_credited: Decimal =
         prior_cm_totals.try_get("prior_grand").map_err(db_err)?;
 
-    // Also include pending/succeeded payment_refunds on this order so concurrent credit memos
-    // cannot over-refund beyond total_paid.
-    let pending_refunds_total: Decimal = sqlx::query_scalar(
-        r#"
-        SELECT COALESCE(SUM(pr.amount), 0::numeric)
-        FROM payment_refunds pr
-        JOIN order_payments op ON op.id = pr.order_payment_id
-        WHERE op.order_id = $1
-          AND pr.status = 'pending'
-        "#,
-    )
-    .bind(order_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db_err)?;
+    let pending_refunds_total = pending_credit_refunds(&mut tx, order_payment_id).await?;
 
     // Validate requested credit memo items.
     struct ComputedCmLine {
@@ -2285,11 +2469,13 @@ pub async fn create_credit_memo(
         unit_price_excl_tax: Decimal,
         tax_rate: Decimal,
         vat_category_code: String,
+        vat_group: ResolvedTaxRate,
         row_tax_amount: Decimal,
         row_discount_amount: Decimal,
         row_total_excl_tax: Decimal,
         row_total_incl_tax: Decimal,
         returned_to_stock: bool,
+        released_qty: Decimal,
     }
 
     let mut req_map: BTreeMap<Uuid, (Decimal, bool)> = BTreeMap::new();
@@ -2310,7 +2496,9 @@ pub async fn create_credit_memo(
 
     let mut computed_lines: Vec<ComputedCmLine> = Vec::with_capacity(req_map.len());
     let mut tb_inputs: Vec<TaxBreakdownInputEntry> = Vec::with_capacity(req_map.len() + 2);
-    let mut restock_map: BTreeMap<(Uuid, String), Decimal> = BTreeMap::new();
+    let mut reservations = order_stock_reservations(&mut tx, order_id).await?;
+    let mut releases = BTreeMap::new();
+    let mut returns: BTreeMap<(Uuid, String), Vec<(Uuid, Decimal)>> = BTreeMap::new();
 
     let mut subtotal_excl_tax = Decimal::ZERO;
     let mut sum_line_tax = Decimal::ZERO;
@@ -2378,27 +2566,38 @@ pub async fn create_credit_memo(
             minor_units,
         );
 
-        let (_, reason_code, mention) = infer_vat_meta_from_order(
-            inv_line.tax_rate,
-            &invoice_tax_breakdown,
-            seller_is_vat_exempt,
-            seller_exemption_mention.as_deref(),
-        );
+        let group = if let Some(group) = &inv_line.vat_group {
+            group.0.clone()
+        } else {
+            legacy_line_vat(
+                &invoice_tax_breakdown,
+                inv_line.tax_rate,
+                Some(&inv_line.vat_category_code),
+                seller_exemption_mention.as_deref(),
+            )?
+        };
+        validate_prorated_line(prorated)?;
         subtotal_excl_tax += prorated.row_total_excl_tax;
         sum_line_tax += prorated.row_tax_amount;
-        tb_inputs.push(TaxBreakdownInputEntry {
-            vat_category_code: inv_line.vat_category_code.clone(),
-            tax_rate: inv_line.tax_rate,
-            exemption_reason_code: reason_code,
-            exemption_mention: mention,
-            taxable_amount: prorated.row_total_excl_tax,
-            tax_amount: prorated.row_tax_amount,
-        });
+        tb_inputs.push(breakdown_input(
+            &group,
+            prorated.row_total_excl_tax,
+            prorated.row_tax_amount,
+        ));
 
-        if return_to_stock && let Some(pid) = oi.product_id {
-            *restock_map
-                .entry((pid, "default".to_owned()))
-                .or_insert(Decimal::ZERO) += qty;
+        let mut released_qty = Decimal::ZERO;
+        let mut physically_returned = false;
+        if return_to_stock {
+            released_qty = qty.min(oi.unshipped);
+            if let Some(pid) = oi.product_id {
+                allocate_stock_release(&mut reservations, &mut releases, pid, released_qty)?;
+                let return_qty = qty - released_qty;
+                if return_qty > Decimal::ZERO {
+                    record_return_allocations(&mut tx, &mut returns, oi_id, pid, return_qty)
+                        .await?;
+                    physically_returned = true;
+                }
+            }
         }
 
         computed_lines.push(ComputedCmLine {
@@ -2408,18 +2607,19 @@ pub async fn create_credit_memo(
             qty,
             unit_price_excl_tax: inv_line.unit_price_excl_tax,
             tax_rate: inv_line.tax_rate,
-            vat_category_code: inv_line.vat_category_code.clone(),
+            vat_category_code: group.vat_category_code.as_str().to_owned(),
+            vat_group: group,
             row_tax_amount: prorated.row_tax_amount,
             row_discount_amount: prorated.row_discount_amount,
             row_total_excl_tax: prorated.row_total_excl_tax,
             row_total_incl_tax: prorated.row_total_incl_tax,
-            returned_to_stock: return_to_stock,
+            returned_to_stock: physically_returned,
+            released_qty,
         });
     }
 
     // Shipping refund validation & tax proration.
     let remaining_ship_excl = inv_shipping_excl - prior_ship_excl;
-    let remaining_ship_tax = inv_shipping_tax - prior_ship_tax;
     let shipping_excl_tax = round_currency(input.shipping_refund_excl_tax, minor_units);
     if shipping_excl_tax > remaining_ship_excl {
         return Err(GelyanError::Conflict {
@@ -2431,176 +2631,89 @@ pub async fn create_credit_memo(
     }
     let shipping_tax_amount = if shipping_excl_tax.is_zero() {
         Decimal::ZERO
-    } else if shipping_excl_tax == remaining_ship_excl {
-        remaining_ship_tax
-    } else if inv_shipping_excl > Decimal::ZERO {
-        round_currency(
-            inv_shipping_tax * shipping_excl_tax / inv_shipping_excl,
+    } else {
+        prorate_cumulative(
+            inv_shipping_tax,
+            inv_shipping_excl,
+            prior_ship_excl + shipping_excl_tax,
+            prior_ship_tax,
             minor_units,
         )
-    } else {
-        Decimal::ZERO
     };
 
-    if shipping_excl_tax > Decimal::ZERO {
-        let ship_rate = if shipping_tax_amount > Decimal::ZERO {
-            round_currency(
-                shipping_tax_amount * Decimal::from(100) / shipping_excl_tax,
-                2,
-            )
-        } else {
-            Decimal::ZERO
-        };
-        let matched_rate = invoice_tax_breakdown
-            .as_array()
-            .and_then(|arr| {
-                arr.iter()
-                    .filter_map(|e| {
-                        e.get("tax_rate")
-                            .and_then(JsonValue::as_str)
-                            .and_then(|s| Decimal::from_str(s).ok())
-                    })
-                    .min_by_key(|r| (*r - ship_rate).abs())
-            })
-            .filter(|r| (*r - ship_rate).abs() <= Decimal::new(100, 2))
-            .unwrap_or(ship_rate);
-        let (cat, reason_code, mention) = infer_vat_meta_from_order(
-            matched_rate,
-            &invoice_tax_breakdown,
-            seller_is_vat_exempt,
-            seller_exemption_mention.as_deref(),
-        );
-        tb_inputs.push(TaxBreakdownInputEntry {
-            vat_category_code: cat,
-            tax_rate: matched_rate,
-            exemption_reason_code: reason_code,
-            exemption_mention: mention,
-            taxable_amount: shipping_excl_tax,
-            tax_amount: shipping_tax_amount,
-        });
+    if shipping_tax_amount.is_sign_negative() {
+        return Err(proration_requires_reconciliation());
     }
 
-    // Adjustment calculation with explicit VAT rate/category.
-    let (
-        adjustment_amount,
-        adjustment_tax_rate,
-        adjustment_vat_category_code,
-        adjustment_tax_amount,
-        adjustment_label,
-        adj_reason_code,
-        adj_mention,
-    ) = if let Some(adj) = &input.adjustment
+    let mut shipping_group = None;
+    if !shipping_excl_tax.is_zero() {
+        let group = match inv_row
+            .try_get::<Option<Json<ResolvedTaxRate>>, _>("shipping_vat_group")
+            .map_err(db_err)?
+        {
+            Some(group) => group.0,
+            None => {
+                let order_breakdown = order_row
+                    .try_get("tax_breakdown_snapshot")
+                    .map_err(db_err)?;
+                legacy_shipping_vat(
+                    &order_breakdown,
+                    inv_shipping_excl,
+                    inv_shipping_tax,
+                    minor_units,
+                    seller_exemption_mention.as_deref(),
+                )?
+            }
+        };
+        tb_inputs.push(breakdown_input(
+            &group,
+            shipping_excl_tax,
+            shipping_tax_amount,
+        ));
+        shipping_group = Some(group);
+    }
+
+    let mut adjustment_amount = Decimal::ZERO;
+    let mut adjustment_tax_rate = Decimal::ZERO;
+    let mut adjustment_tax_amount = Decimal::ZERO;
+    let mut adjustment_vat_category_code = if seller_is_vat_exempt { "E" } else { "S" }.to_owned();
+    let mut adjustment_label = None;
+    if let Some(adj) = &input.adjustment
         && !adj.amount_excl_tax.is_zero()
     {
-        let amt = round_currency(adj.amount_excl_tax, minor_units);
-        let (rate, cat, r_code, mention) = if seller_is_vat_exempt {
-            (
+        let majority = match snapshot_groups(&invoice_tax_breakdown)
+            .max_by_key(|(entry, _)| snapshot_amount(entry, "taxable_amount").unwrap_or_default())
+        {
+            Some((_, group)) => group,
+            None => legacy_line_vat(
+                &invoice_tax_breakdown,
                 Decimal::ZERO,
-                "E".to_owned(),
-                Some("VATEX-FR-FRANCHISE".to_owned()),
-                seller_exemption_mention.clone(),
-            )
-        } else if let Some(tc_id) = adj.tax_class_id {
-            // Look up active rate for this product tax class (fallback to majority rate on invoice).
-            let tc_row = sqlx::query(
-                r#"
-                SELECT tc.vat_category_code, tc.exemption_reason_code, tc.exemption_mention,
-                       (
-                           SELECT tr.rate
-                           FROM tax_rules tr
-                           WHERE tr.product_tax_class_id = tc.id
-                             AND tr.valid_period @> now()
-                           ORDER BY tr.priority DESC, tr.id ASC
-                           LIMIT 1
-                       ) AS rate
-                FROM tax_classes tc
-                WHERE tc.id = $1 AND tc.class_type = 'product'
-                "#,
-            )
-            .bind(tc_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(db_err)?
-            .ok_or_else(|| GelyanError::NotFound {
-                resource: format!("tax_class {tc_id}"),
-            })?;
-            let rate = tc_row
-                .try_get::<Option<Decimal>, _>("rate")
-                .map_err(db_err)?
-                .unwrap_or(Decimal::ZERO);
-            let cat = tc_row
-                .try_get::<Option<String>, _>("vat_category_code")
-                .map_err(db_err)?
-                .unwrap_or_else(|| if rate > Decimal::ZERO { "S" } else { "Z" }.to_owned());
-            let r_code: Option<String> = tc_row.try_get("exemption_reason_code").map_err(db_err)?;
-            let mention: Option<String> = tc_row.try_get("exemption_mention").map_err(db_err)?;
-            (rate, cat, r_code, mention)
-        } else {
-            // Default to the invoice's majority VAT group (largest taxable_amount).
-            let mut best = (Decimal::ZERO, "S".to_owned(), None, None, Decimal::MIN);
-            if let Some(arr) = invoice_tax_breakdown.as_array() {
-                for entry in arr {
-                    let base = entry
-                        .get("taxable_amount")
-                        .and_then(JsonValue::as_str)
-                        .and_then(|s| Decimal::from_str(s).ok())
-                        .unwrap_or(Decimal::ZERO);
-                    if base >= best.4 {
-                        let rate = entry
-                            .get("tax_rate")
-                            .and_then(JsonValue::as_str)
-                            .and_then(|s| Decimal::from_str(s).ok())
-                            .unwrap_or(Decimal::ZERO);
-                        let cat = entry
-                            .get("vat_category_code")
-                            .and_then(JsonValue::as_str)
-                            .unwrap_or(if rate > Decimal::ZERO { "S" } else { "E" })
-                            .to_owned();
-                        let rc = entry
-                            .get("exemption_reason_code")
-                            .and_then(JsonValue::as_str)
-                            .map(str::to_owned);
-                        let m = entry
-                            .get("exemption_mention")
-                            .and_then(JsonValue::as_str)
-                            .map(str::to_owned);
-                        best = (rate, cat, rc, m, base);
-                    }
-                }
-            }
-            (best.0, best.1, best.2, best.3)
+                None,
+                seller_exemption_mention.as_deref(),
+            )?,
         };
-        let adj_tax = round_currency(amt * rate / Decimal::from(100), minor_units);
-        (
-            amt,
-            rate,
-            cat,
-            adj_tax,
-            Some(adj.label.trim().to_owned()),
-            r_code,
-            mention,
-        )
-    } else {
-        (
-            Decimal::ZERO,
-            Decimal::ZERO,
-            if seller_is_vat_exempt { "E" } else { "S" }.to_owned(),
-            Decimal::ZERO,
-            None,
-            None,
-            None,
-        )
-    };
+        let group = if let Some(class_id) = adj.tax_class_id
+            && !seller_is_vat_exempt
+            && !matches!(majority.vat_category_code.as_str(), "G" | "K")
+        {
+            resolve_adjustment_tax(&mut tx, &order_row, class_id).await?
+        } else {
+            majority
+        };
 
-    if !adjustment_amount.is_zero() {
-        tb_inputs.push(TaxBreakdownInputEntry {
-            vat_category_code: adjustment_vat_category_code.clone(),
-            tax_rate: adjustment_tax_rate,
-            exemption_reason_code: adj_reason_code,
-            exemption_mention: adj_mention,
-            taxable_amount: adjustment_amount,
-            tax_amount: adjustment_tax_amount,
-        });
+        adjustment_amount = round_currency(adj.amount_excl_tax, minor_units);
+        adjustment_tax_rate = group.rate;
+        adjustment_tax_amount = round_currency(
+            adjustment_amount * group.rate / Decimal::ONE_HUNDRED,
+            minor_units,
+        );
+        adjustment_vat_category_code = group.vat_category_code.as_str().to_owned();
+        adjustment_label = Some(adj.label.trim().to_owned());
+        tb_inputs.push(breakdown_input(
+            &group,
+            adjustment_amount,
+            adjustment_tax_amount,
+        ));
     }
 
     let discount_amount = Decimal::ZERO;
@@ -2622,7 +2735,9 @@ pub async fn create_credit_memo(
     }
 
     let remaining_invoice_balance = inv_grand_total - prior_inv_grand_credited;
-    let remaining_order_refundable = total_paid - total_refunded - pending_refunds_total;
+    let remaining_order_refundable = (total_paid - total_refunded)
+        .min(payment_amount_captured - payment_amount_refunded)
+        - pending_refunds_total;
     if grand_total > remaining_invoice_balance || grand_total > remaining_order_refundable {
         return Err(GelyanError::Conflict {
             code: "refund_exceeds_paid_amount".to_owned(),
@@ -2671,7 +2786,7 @@ pub async fn create_credit_memo(
             subtotal_excl_tax, discount_amount, shipping_excl_tax, shipping_tax_amount,
             adjustment_amount, adjustment_tax_amount, adjustment_tax_rate,
             adjustment_vat_category_code, adjustment_label, reason,
-            tax_amount, grand_total, retention_until
+            tax_amount, grand_total, shipping_vat_group
         )
         VALUES (
             $1, $2, $3, $4, $5,
@@ -2679,7 +2794,7 @@ pub async fn create_credit_memo(
             $9, $10, $11, $12,
             $13, $14, $15,
             $16, $17, $18,
-            $19, $20, now() + interval '10 years'
+            $19, $20, $21
         )
         RETURNING id, retention_until, issued_at
         "#,
@@ -2704,6 +2819,7 @@ pub async fn create_credit_memo(
     .bind(reason_norm.as_deref())
     .bind(tax_amount)
     .bind(grand_total)
+    .bind(shipping_group.as_ref().map(Json))
     .fetch_one(&mut *tx)
     .await
     .map_err(db_err)?;
@@ -2720,9 +2836,9 @@ pub async fn create_credit_memo(
                 credit_memo_id, order_item_id, sku, product_name, qty,
                 unit_price_excl_tax, tax_rate, vat_category_code,
                 row_tax_amount, row_discount_amount, row_total_excl_tax, row_total_incl_tax,
-                returned_to_stock
+                returned_to_stock, vat_group
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
             RETURNING id
             "#,
         )
@@ -2739,13 +2855,15 @@ pub async fn create_credit_memo(
         .bind(line.row_total_excl_tax)
         .bind(line.row_total_incl_tax)
         .bind(line.returned_to_stock)
+        .bind(Json(&line.vat_group))
         .fetch_one(&mut *tx)
         .await
         .map_err(db_err)?;
 
-        sqlx::query("UPDATE order_items SET qty_refunded = qty_refunded + $2 WHERE id = $1")
+        sqlx::query("UPDATE order_items SET qty_refunded = qty_refunded + $2, qty_released_by_credit = qty_released_by_credit + $3 WHERE id = $1")
             .bind(line.order_item_id)
             .bind(line.qty)
+            .bind(line.released_qty)
             .execute(&mut *tx)
             .await
             .map_err(db_err)?;
@@ -2768,37 +2886,50 @@ pub async fn create_credit_memo(
         });
     }
 
-    // Restock physical items in strictly ascending (product_id ASC, source_code ASC) order.
-    for ((product_id, source_code), qty) in &restock_map {
-        sqlx::query(
-            r#"
-            UPDATE inventory_items
-            SET quantity = quantity + $1,
-                updated_at = now()
-            WHERE product_id = $2 AND source_code = $3
-            "#,
-        )
-        .bind(qty)
-        .bind(product_id)
-        .bind(source_code)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-
-        sqlx::query(
-            r#"
-            INSERT INTO inventory_reservations (product_id, source_code, order_id, qty_delta, reason)
-            VALUES ($1, $2, $3, $4, 'credit_memo_restock')
-            "#,
-        )
-        .bind(product_id)
-        .bind(source_code)
-        .bind(order_id)
-        .bind(*qty)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
+    // Lock each inventory row once, in (product, source) order, for both kinds of movement.
+    let mut movements: BTreeMap<_, _> = releases
+        .into_iter()
+        .map(|(key, qty)| (key, (qty, Vec::new())))
+        .collect();
+    for (key, rows) in returns {
+        movements.entry(key).or_default().1 = rows;
     }
+    for ((product_id, source), (released, returned)) in movements {
+        let added = returned.iter().map(|(_, qty)| *qty).sum();
+        update_order_stock(&mut tx, product_id, &source, -released, added).await?;
+        if !released.is_zero() {
+            log_stock_movement(
+                &mut tx,
+                order_id,
+                product_id,
+                &source,
+                -released,
+                "credit_memo_reservation_release",
+                None,
+            )
+            .await?;
+        }
+        for (shipment_item_id, qty) in returned {
+            log_stock_movement(
+                &mut tx,
+                order_id,
+                product_id,
+                &source,
+                qty,
+                "credit_memo_shipment_return",
+                Some(shipment_item_id),
+            )
+            .await?;
+        }
+    }
+    let fulfillment_status = if computed_lines
+        .iter()
+        .any(|line| !line.released_qty.is_zero())
+    {
+        crate::shipments::sync_order_fulfillment_status_tx(&mut tx, order_id).await?
+    } else {
+        fulfillment_status
+    };
 
     // Create linked payment_refunds row.
     let bank_ref = input
@@ -2807,12 +2938,12 @@ pub async fn create_credit_memo(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let refund_initial_status =
-        if input.refund_mode == RefundMode::Offline && input.mark_offline_settled {
-            "succeeded"
-        } else {
-            "pending"
-        };
+    let settled_offline = input.refund_mode == RefundMode::Offline && input.mark_offline_settled;
+    let refund_initial_status = if settled_offline {
+        "succeeded"
+    } else {
+        "pending"
+    };
     let refund_metadata = json!({
         "refund_mode": input.refund_mode.as_str(),
         "credit_memo_number": credit_memo_number,
@@ -2835,7 +2966,7 @@ pub async fn create_credit_memo(
     .bind(&provider_code)
     .bind(currency.as_str())
     .bind(grand_total)
-    .bind(refund_initial_status)
+    .bind("pending")
     .bind(&refund_metadata)
     .fetch_one(&mut *tx)
     .await
@@ -2843,67 +2974,35 @@ pub async fn create_credit_memo(
 
     let refund_id: Uuid = refund_row.try_get("id").map_err(db_err)?;
     let refund_created_at: OffsetDateTime = refund_row.try_get("created_at").map_err(db_err)?;
-    let refund_updated_at: OffsetDateTime = refund_row.try_get("updated_at").map_err(db_err)?;
-
+    let mut refund_updated_at: OffsetDateTime = refund_row.try_get("updated_at").map_err(db_err)?;
     let mut next_payment_status = payment_status.clone();
-    if refund_initial_status == "succeeded" {
-        let new_payment_refunded = payment_amount_refunded + grand_total;
-        let next_op_status = if new_payment_refunded >= payment_amount_captured {
+    let mut settlement_event = None;
+    if settled_offline {
+        let row = lock_credit_refund(&mut tx, refund_id)
+            .await?
+            .ok_or_else(|| refund_not_found(refund_id))?;
+        let (refund, event) = settle_credit_refund(
+            &mut tx,
+            &row,
+            RefundSettlement {
+                provider_refund_id: None,
+                metadata: &json!({"confirmed_offline": true}),
+                comment: "Credit memo refund confirmed offline at issuance",
+                actor_name: input.actor_name.as_deref(),
+                admin_id: input.actor_admin_id,
+            },
+        )
+        .await?;
+        refund_updated_at = refund.updated_at;
+        settlement_event = event;
+        next_payment_status = if total_refunded + grand_total == total_paid {
             "refunded"
         } else {
             "partially_refunded"
-        };
-        sqlx::query(
-            r#"
-            UPDATE order_payments
-            SET amount_refunded = $2,
-                status = $3,
-                updated_at = now()
-            WHERE id = $1
-            "#,
-        )
-        .bind(order_payment_id)
-        .bind(new_payment_refunded)
-        .bind(next_op_status)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-
-        let new_order_refunded = total_refunded + grand_total;
-        next_payment_status = if new_order_refunded >= total_paid {
-            "refunded".to_owned()
-        } else {
-            "partially_refunded".to_owned()
-        };
-        sqlx::query(
-            r#"
-            UPDATE orders
-            SET total_refunded = $2,
-                payment_status = $3,
-                updated_at = now()
-            WHERE id = $1
-            "#,
-        )
-        .bind(order_id)
-        .bind(new_order_refunded)
-        .bind(&next_payment_status)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
+        }
+        .to_owned();
     } else if input.refund_mode == RefundMode::Online {
-        let exec_payload = json!({
-            "payment_refund_id": refund_id,
-            "order_id": order_id,
-            "credit_memo_id": credit_memo_id,
-        });
-        sqlx::query(
-            "INSERT INTO async_jobs (queue, job_type, payload, max_attempts) VALUES ('default', $1, $2, 5)",
-        )
-        .bind(JOB_TYPE_PAYMENT_EXECUTE_REFUND)
-        .bind(exec_payload)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
+        enqueue_credit_refund(&mut tx, refund_id, 1).await?;
     }
 
     // Enqueue async Factur-X PDF/A-3 rendering job for credit memo (rendered in P1.2b).
@@ -2953,6 +3052,9 @@ pub async fn create_credit_memo(
     .map_err(db_err)?;
 
     tx.commit().await.map_err(db_err)?;
+    if let Some(event) = settlement_event {
+        emit_payment_settlement_event(&event);
+    }
 
     Ok(CreditMemoDetail {
         id: credit_memo_id,
@@ -3002,6 +3104,95 @@ pub async fn create_credit_memo(
 }
 
 /// Fetch a single immutable credit memo with its items and linked refund summary.
+async fn record_return_allocations(
+    tx: &mut Transaction<'_, Postgres>,
+    movements: &mut BTreeMap<(Uuid, String), Vec<(Uuid, Decimal)>>,
+    order_item_id: Uuid,
+    product_id: Uuid,
+    mut qty: Decimal,
+) -> Result<(), GelyanError> {
+    let rows = sqlx::query(
+        "SELECT si.id, s.source_code,
+            si.qty - COALESCE((SELECT SUM(qty_delta) FROM inventory_reservations
+                WHERE shipment_item_id = si.id AND reason = 'credit_memo_shipment_return'), 0) AS available
+         FROM shipment_items si JOIN shipments s ON s.id = si.shipment_id
+         WHERE si.order_item_id = $1 AND s.shipped_at IS NOT NULL
+           AND s.status NOT IN ('created', 'canceled')
+         ORDER BY s.source_code, s.shipped_at, si.id",
+    )
+    .bind(order_item_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    for row in rows {
+        let available: Decimal = row.try_get("available").map_err(db_err)?;
+        let take = qty.min(available);
+        if take > Decimal::ZERO {
+            movements
+                .entry((product_id, row.try_get("source_code").map_err(db_err)?))
+                .or_default()
+                .push((row.try_get("id").map_err(db_err)?, take));
+            qty -= take;
+        }
+        if qty.is_zero() {
+            return Ok(());
+        }
+    }
+    Err(GelyanError::Conflict {
+        code: "credit_memo_stock_not_returnable".to_owned(),
+        message: "cancel any undispatched shipment before releasing its reservation, or dispatch it before recording a return".to_owned(),
+    })
+}
+
+async fn resolve_adjustment_tax(
+    tx: &mut Transaction<'_, Postgres>,
+    order: &sqlx::postgres::PgRow,
+    tax_class_id: Uuid,
+) -> Result<ResolvedTaxRate, GelyanError> {
+    let context = order
+        .try_get::<Option<JsonValue>, _>("sale_tax_context")
+        .map_err(db_err)?
+        .unwrap_or_default();
+    let origin: &str = order.try_get("origin_country").map_err(db_err)?;
+    let dest: Option<&str> = order.try_get("vat_destination_country").map_err(db_err)?;
+    let country = context["tax_country"]
+        .as_str()
+        .or(dest)
+        .unwrap_or(origin)
+        .trim();
+    let customer_class = context["customer_tax_class_code"]
+        .as_str()
+        .unwrap_or("customer_retail");
+    let address = if context["use_destination_address"].as_bool().unwrap_or(true) {
+        order
+            .try_get::<Option<JsonValue>, _>("shipping_address_snapshot")
+            .map_err(db_err)?
+            .unwrap_or(order.try_get("billing_address_snapshot").map_err(db_err)?)
+    } else {
+        JsonValue::Null
+    };
+    let rule = lookup_tax_rule_at_tx(
+        tx,
+        tax_class_id,
+        customer_class,
+        country,
+        address["region"].as_str().unwrap_or_default(),
+        address["postcode"].as_str().unwrap_or_default(),
+        Some(order.try_get("created_at").map_err(db_err)?),
+    )
+    .await?
+    .ok_or_else(|| GelyanError::NotFound {
+        resource: format!("sales tax rule for tax class {tax_class_id}"),
+    })?;
+    Ok(ResolvedTaxRate {
+        vat_category_code: rule.vat_category_code,
+        rate: rule.rate,
+        name: rule.name,
+        exemption_reason_code: rule.exemption_reason_code,
+        exemption_mention: rule.exemption_mention,
+    })
+}
+
 pub async fn get_credit_memo(
     pool: &PgPool,
     credit_memo_id: Uuid,
@@ -3124,7 +3315,9 @@ pub async fn get_credit_memo(
         currency_minor_units: row.try_get::<i16, _>("minor_units").map_err(db_err)? as u32,
         seller_snapshot: row.try_get("seller_snapshot").map_err(db_err)?,
         buyer_snapshot: row.try_get("buyer_snapshot").map_err(db_err)?,
-        tax_breakdown_snapshot: row.try_get("tax_breakdown_snapshot").map_err(db_err)?,
+        tax_breakdown_snapshot: canonical_tax_snapshot(
+            row.try_get("tax_breakdown_snapshot").map_err(db_err)?,
+        ),
         subtotal_excl_tax: row.try_get("subtotal_excl_tax").map_err(db_err)?,
         discount_amount: row.try_get("discount_amount").map_err(db_err)?,
         shipping_excl_tax: row.try_get("shipping_excl_tax").map_err(db_err)?,
@@ -3290,296 +3483,177 @@ fn apply_credit_memo_filters(qb: &mut QueryBuilder<Postgres>, filter: &AdminCred
 /// updating `order_payments.amount_refunded`, `orders.total_refunded`, and `orders.payment_status`.
 pub async fn confirm_payment_refund(
     pool: &PgPool,
-    payment_refund_id: Uuid,
+    refund_id: Uuid,
     input: &ConfirmPaymentRefundInput,
 ) -> Result<CreditMemoRefundSummary, GelyanError> {
+    confirm_credit_refund(pool, refund_id, input, None, false)
+        .await?
+        .map(|(refund, _)| refund)
+        .ok_or_else(|| refund_not_found(refund_id))
+}
+
+pub(crate) async fn confirm_credit_refund(
+    pool: &PgPool,
+    refund_id: Uuid,
+    input: &ConfirmPaymentRefundInput,
+    provider_refund_id: Option<&str>,
+    allow_replay: bool,
+) -> Result<Option<(CreditMemoRefundSummary, Uuid)>, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
-
-    let refund_row = sqlx::query(
-        r#"
-        SELECT
-            pr.id, pr.order_payment_id, pr.credit_memo_id, pr.provider_code,
-            pr.provider_refund_id, pr.currency_code, pr.amount, pr.status, pr.metadata,
-            pr.created_at
-        FROM payment_refunds pr
-        WHERE pr.id = $1
-        FOR UPDATE
-        "#,
-    )
-    .bind(payment_refund_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(db_err)?
-    .ok_or_else(|| GelyanError::NotFound {
-        resource: format!("payment_refund {payment_refund_id}"),
-    })?;
-
-    let status: String = refund_row.try_get("status").map_err(db_err)?;
-    if status == "succeeded" {
+    let Some(row) = lock_credit_refund(&mut tx, refund_id).await? else {
+        return Ok(None);
+    };
+    let order_id: Uuid = row.try_get("order_id").map_err(db_err)?;
+    let status: &str = row.try_get("status").map_err(db_err)?;
+    if status == "succeeded" && allow_replay {
+        return Ok(Some((
+            summary(
+                &row,
+                status.to_owned(),
+                row.try_get("updated_at").map_err(db_err)?,
+            )?,
+            order_id,
+        )));
+    }
+    if !credit_refund_can_confirm(&row)? {
         return Err(GelyanError::Conflict {
-            code: "refund_not_confirmable".to_owned(),
-            message: format!("payment refund {payment_refund_id} is already succeeded"),
+            code: if status == "succeeded" {
+                "refund_not_confirmable"
+            } else {
+                "refund_in_progress_at_provider"
+            }
+            .to_owned(),
+            message: format!(
+                "payment refund {refund_id} cannot be confirmed offline in its current state"
+            ),
         });
     }
-
-    let order_payment_id: Uuid = refund_row.try_get("order_payment_id").map_err(db_err)?;
-    let amount: Decimal = refund_row.try_get("amount").map_err(db_err)?;
-    let provider_code: String = refund_row.try_get("provider_code").map_err(db_err)?;
-    let provider_refund_id: Option<String> =
-        refund_row.try_get("provider_refund_id").map_err(db_err)?;
-    let cur_raw: String = refund_row.try_get("currency_code").map_err(db_err)?;
-    let currency = parse_currency(&cur_raw)?;
-    let meta: JsonValue = refund_row.try_get("metadata").map_err(db_err)?;
-    let created_at: OffsetDateTime = refund_row.try_get("created_at").map_err(db_err)?;
-
-    let op_row = sqlx::query(
-        r#"
-        SELECT op.order_id, op.amount_captured, op.amount_refunded,
-               o.order_status, o.fulfillment_status, o.total_paid, o.total_refunded
-        FROM order_payments op
-        JOIN orders o ON o.id = op.order_id
-        WHERE op.id = $1
-        FOR UPDATE OF op, o
-        "#,
-    )
-    .bind(order_payment_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db_err)?;
-
-    let order_id: Uuid = op_row.try_get("order_id").map_err(db_err)?;
-    let amount_captured: Decimal = op_row.try_get("amount_captured").map_err(db_err)?;
-    let amount_refunded: Decimal = op_row.try_get("amount_refunded").map_err(db_err)?;
-    let order_status: String = op_row.try_get("order_status").map_err(db_err)?;
-    let fulfillment_status: String = op_row.try_get("fulfillment_status").map_err(db_err)?;
-    let total_paid: Decimal = op_row.try_get("total_paid").map_err(db_err)?;
-    let total_refunded: Decimal = op_row.try_get("total_refunded").map_err(db_err)?;
-
-    let bank_ref = input
+    if status == "failed" {
+        let reserved =
+            pending_credit_refunds(&mut tx, row.try_get("order_payment_id").map_err(db_err)?)
+                .await?;
+        ensure_balance(
+            row.try_get("amount").map_err(db_err)?,
+            remaining_refundable(&row)? - reserved,
+        )?;
+    }
+    let bank_reference = input
         .bank_reference
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let patch_meta = json!({
-        "confirmed_offline": true,
-        "bank_reference": bank_ref,
-        "confirm_comment": input.comment.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-    });
-
-    let updated_at: OffsetDateTime = sqlx::query_scalar(
-        r#"
-        UPDATE payment_refunds
-        SET status = 'succeeded',
-            metadata = metadata || $2,
-            updated_at = now()
-        WHERE id = $1
-        RETURNING updated_at
-        "#,
-    )
-    .bind(payment_refund_id)
-    .bind(&patch_meta)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db_err)?;
-
-    // Only project onto order_payments & orders when the payment was actually captured
-    // (excludes late-webhook refunds on already-canceled orders).
-    let mut next_order_payment_status = "refunded".to_owned();
-    if amount_captured > Decimal::ZERO && total_paid > Decimal::ZERO {
-        let new_op_refunded = amount_refunded + amount;
-        let next_op_status = if new_op_refunded >= amount_captured {
-            "refunded"
-        } else {
-            "partially_refunded"
-        };
-        sqlx::query(
-            r#"
-            UPDATE order_payments
-            SET amount_refunded = $2,
-                status = $3,
-                updated_at = now()
-            WHERE id = $1
-            "#,
-        )
-        .bind(order_payment_id)
-        .bind(new_op_refunded)
-        .bind(next_op_status)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-
-        let new_order_refunded = total_refunded + amount;
-        next_order_payment_status = if new_order_refunded >= total_paid {
-            "refunded".to_owned()
-        } else {
-            "partially_refunded".to_owned()
-        };
-        sqlx::query(
-            r#"
-            UPDATE orders
-            SET total_refunded = $2,
-                payment_status = $3,
-                updated_at = now()
-            WHERE id = $1
-            "#,
-        )
-        .bind(order_id)
-        .bind(new_order_refunded)
-        .bind(&next_order_payment_status)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-    }
-
     let comment = input
         .comment
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| match bank_ref {
-            Some(r) => format!("Refund confirmed offline (ref: {r})"),
-            None => "Refund confirmed offline by Admin".to_owned(),
-        });
-    sqlx::query(
-        r#"
-        INSERT INTO order_status_history (
-            order_id, order_status, payment_status, fulfillment_status,
-            comment, actor_origin, actor_name, created_by_admin_id
-        )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-        "#,
+        .filter(|s| !s.is_empty());
+    let metadata = json!({
+        "confirmed_offline": true,
+        "bank_reference": bank_reference,
+        "settled_manually_by_admin_id": input.actor_admin_id,
+    });
+    let (refund, event) = settle_credit_refund(
+        &mut tx,
+        &row,
+        RefundSettlement {
+            provider_refund_id,
+            metadata: &metadata,
+            comment: comment.unwrap_or("Credit memo refund confirmed offline"),
+            actor_name: input.actor_name.as_deref(),
+            admin_id: input.actor_admin_id,
+        },
     )
-    .bind(order_id)
-    .bind(&order_status)
-    .bind(&next_order_payment_status)
-    .bind(&fulfillment_status)
-    .bind(&comment)
-    .bind(if input.actor_admin_id.is_some() {
-        "admin"
-    } else {
-        "system"
-    })
-    .bind(input.actor_name.as_deref())
-    .bind(input.actor_admin_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(db_err)?;
-
+    .await?;
     tx.commit().await.map_err(db_err)?;
-
-    let refund_mode = meta
-        .get("refund_mode")
-        .and_then(JsonValue::as_str)
-        .unwrap_or("offline")
-        .to_owned();
-    Ok(CreditMemoRefundSummary {
-        id: payment_refund_id,
-        order_payment_id,
-        provider_code,
-        provider_refund_id,
-        refund_mode,
-        status: "succeeded".to_owned(),
-        amount,
-        currency_code: currency,
-        created_at,
-        updated_at,
-    })
+    if let Some(event) = event {
+        emit_payment_settlement_event(&event);
+    }
+    Ok(Some((refund, order_id)))
 }
 
-/// Re-enqueue a failed online `payment_refunds` row for async PSP execution.
+fn refund_not_found(refund_id: Uuid) -> GelyanError {
+    GelyanError::NotFound {
+        resource: format!("credit memo refund {refund_id}"),
+    }
+}
+
+async fn enqueue_credit_refund(
+    tx: &mut Transaction<'_, Postgres>,
+    refund_id: Uuid,
+    attempt: i32,
+) -> Result<(), GelyanError> {
+    sqlx::query(
+        "INSERT INTO async_jobs (queue, job_type, payload, max_attempts) VALUES ('default', $1, $2, 5)",
+    )
+    .bind(JOB_TYPE_PAYMENT_EXECUTE_REFUND)
+    .bind(json!({"payment_refund_id": refund_id, "psp_attempt": attempt}))
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
+
+/// Reserve the balance and enqueue a new attempt after a definitive PSP failure.
 pub async fn retry_payment_refund(
     pool: &PgPool,
     registry: &GelyanRegistry,
-    payment_refund_id: Uuid,
+    refund_id: Uuid,
 ) -> Result<CreditMemoRefundSummary, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
-
-    let row = sqlx::query(
-        r#"
-        SELECT
-            pr.id, pr.order_payment_id, pr.credit_memo_id, pr.provider_code,
-            pr.provider_refund_id, pr.currency_code, pr.amount, pr.status, pr.metadata,
-            pr.created_at, pr.updated_at, op.order_id
-        FROM payment_refunds pr
-        JOIN order_payments op ON op.id = pr.order_payment_id
-        WHERE pr.id = $1
-        FOR UPDATE OF pr
-        "#,
-    )
-    .bind(payment_refund_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(db_err)?
-    .ok_or_else(|| GelyanError::NotFound {
-        resource: format!("payment_refund {payment_refund_id}"),
-    })?;
-
-    let status: String = row.try_get("status").map_err(db_err)?;
-    if status != "failed" {
+    let row = lock_credit_refund(&mut tx, refund_id)
+        .await?
+        .ok_or_else(|| refund_not_found(refund_id))?;
+    let status: &str = row.try_get("status").map_err(db_err)?;
+    if status != "failed" || !row.try_get::<bool, _>("psp_terminal").map_err(db_err)? {
         return Err(GelyanError::Conflict {
             code: "refund_not_confirmable".to_owned(),
-            message: format!("only failed refunds can be retried (current status: {status})"),
+            message: "only a definitively failed online refund can be retried".to_owned(),
         });
     }
 
-    let provider_code: String = row.try_get("provider_code").map_err(db_err)?;
-    let supports = registry
-        .payment_provider(&provider_code)
-        .map(|p| p.supports_online_refund())
-        .unwrap_or(false);
-    if !supports {
+    let provider_code: &str = row.try_get("provider_code").map_err(db_err)?;
+    if !registry
+        .payment_provider(provider_code)
+        .is_some_and(|p| p.supports_online_refund())
+    {
         return Err(GelyanError::Validation {
             code: "online_refund_not_supported".to_owned(),
             message: format!("payment provider '{provider_code}' does not support online refunds"),
             fields: BTreeMap::new(),
         });
     }
-
-    let order_id: Uuid = row.try_get("order_id").map_err(db_err)?;
-    let credit_memo_id: Option<Uuid> = row.try_get("credit_memo_id").map_err(db_err)?;
-    let payload = json!({
-        "payment_refund_id": payment_refund_id,
-        "order_id": order_id,
-        "credit_memo_id": credit_memo_id,
-    });
-    sqlx::query(
-        "INSERT INTO async_jobs (queue, job_type, payload, max_attempts) VALUES ('default', $1, $2, 5)",
+    let reserved =
+        pending_credit_refunds(&mut tx, row.try_get("order_payment_id").map_err(db_err)?).await?;
+    ensure_balance(
+        row.try_get("amount").map_err(db_err)?,
+        remaining_refundable(&row)? - reserved,
+    )?;
+    let updated = sqlx::query(
+        "UPDATE payment_refunds SET status = 'pending', psp_attempt = psp_attempt + 1,
+            psp_terminal = FALSE, psp_started_at = NULL, provider_refund_id = NULL, updated_at = now(),
+            metadata = CASE WHEN provider_refund_id IS NULL THEN metadata ELSE
+                jsonb_set(metadata, '{previous_psp_ids}', COALESCE(metadata->'previous_psp_ids', '[]'::jsonb)
+                    || jsonb_build_array(provider_refund_id)) END
+         WHERE id = $1 RETURNING psp_attempt, updated_at",
     )
-    .bind(JOB_TYPE_PAYMENT_EXECUTE_REFUND)
-    .bind(payload)
-    .execute(&mut *tx)
-    .await
-    .map_err(db_err)?;
-
-    let updated_at: OffsetDateTime = sqlx::query_scalar(
-        "UPDATE payment_refunds SET metadata = metadata || jsonb_build_object('retry_enqueued_at', now()), updated_at = now() WHERE id = $1 RETURNING updated_at",
-    )
-    .bind(payment_refund_id)
+    .bind(refund_id)
     .fetch_one(&mut *tx)
     .await
     .map_err(db_err)?;
-
+    enqueue_credit_refund(
+        &mut tx,
+        refund_id,
+        updated.try_get("psp_attempt").map_err(db_err)?,
+    )
+    .await?;
+    let mut result = summary(
+        &row,
+        "pending".to_owned(),
+        updated.try_get("updated_at").map_err(db_err)?,
+    )?;
+    result.provider_refund_id = None;
     tx.commit().await.map_err(db_err)?;
-
-    let cur_raw: String = row.try_get("currency_code").map_err(db_err)?;
-    let meta: JsonValue = row.try_get("metadata").map_err(db_err)?;
-    Ok(CreditMemoRefundSummary {
-        id: payment_refund_id,
-        order_payment_id: row.try_get("order_payment_id").map_err(db_err)?,
-        provider_code,
-        provider_refund_id: row.try_get("provider_refund_id").map_err(db_err)?,
-        refund_mode: meta
-            .get("refund_mode")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("online")
-            .to_owned(),
-        status,
-        amount: row.try_get("amount").map_err(db_err)?,
-        currency_code: parse_currency(&cur_raw)?,
-        created_at: row.try_get("created_at").map_err(db_err)?,
-        updated_at,
-    })
+    Ok(result)
 }
 
 // ============================================================================
@@ -3612,38 +3686,53 @@ impl AsyncJobHandler for PaymentExecuteRefundHandler {
                 message: "payment.execute_refund payload missing payment_refund_id".to_owned(),
             })?;
 
-        // Phase 1: short read outside any long-lived transaction.
-        let row = sqlx::query(
-            r#"
-            SELECT
-                pr.id, pr.order_payment_id, pr.credit_memo_id, pr.provider_code,
-                pr.currency_code, pr.amount, pr.status, pr.metadata,
-                op.provider_transaction_id, op.metadata AS payment_metadata,
-                op.order_id, o.channel_id, o.store_id,
-                cur.minor_units
-            FROM payment_refunds pr
-            JOIN order_payments op ON op.id = pr.order_payment_id
-            JOIN orders o ON o.id = op.order_id
-            JOIN currencies cur ON cur.code = pr.currency_code
-            WHERE pr.id = $1
-            "#,
-        )
-        .bind(refund_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(db_err)?;
-
-        let Some(row) = row else {
+        let attempt = job.payload["psp_attempt"]
+            .as_i64()
+            .and_then(|n| i32::try_from(n).ok())
+            .unwrap_or(1);
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let Some(row) = lock_credit_refund(&mut tx, refund_id).await? else {
             return Ok(());
         };
-
-        let status: String = row.try_get("status").map_err(db_err)?;
-        if status == "succeeded" {
+        let refund_metadata: JsonValue = row.try_get("metadata").map_err(db_err)?;
+        if row.try_get::<&str, _>("status").map_err(db_err)? != "pending"
+            || row.try_get::<i32, _>("psp_attempt").map_err(db_err)? != attempt
+            || row
+                .try_get::<Option<&str>, _>("provider_refund_id")
+                .map_err(db_err)?
+                .is_some()
+            || refund_metadata["refund_mode"] != "online"
+        {
             return Ok(());
         }
+        let first_dispatch = row
+            .try_get::<Option<OffsetDateTime>, _>("psp_started_at")
+            .map_err(db_err)?
+            .is_none()
+            && job.attempts == 1;
+        // Never replay an indeterminate Stripe POST after its idempotency key may have expired.
+        let can_send: bool = sqlx::query_scalar(
+            "UPDATE payment_refunds SET psp_started_at = COALESCE(psp_started_at, now()) WHERE id = $1
+             RETURNING now() - psp_started_at < interval '23 hours'",
+        )
+        .bind(refund_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if !can_send {
+            alert_credit_refund(
+                &mut tx,
+                &row,
+                "credit_memo_refund_unknown",
+                "PSP idempotency window elapsed",
+            )
+            .await?;
+            tx.commit().await.map_err(db_err)?;
+            return Ok(());
+        }
+        tx.commit().await.map_err(db_err)?;
 
         let provider_code: String = row.try_get("provider_code").map_err(db_err)?;
-        let order_payment_id: Uuid = row.try_get("order_payment_id").map_err(db_err)?;
         let order_id: Uuid = row.try_get("order_id").map_err(db_err)?;
         let channel_id: Uuid = row.try_get("channel_id").map_err(db_err)?;
         let store_id: Uuid = row.try_get("store_id").map_err(db_err)?;
@@ -3662,7 +3751,6 @@ impl AsyncJobHandler for PaymentExecuteRefundHandler {
             .get("charge_id")
             .and_then(JsonValue::as_str)
             .map(str::to_owned);
-        let refund_metadata: JsonValue = row.try_get("metadata").map_err(db_err)?;
         let reason = refund_metadata
             .get("reason")
             .and_then(JsonValue::as_str)
@@ -3687,186 +3775,76 @@ impl AsyncJobHandler for PaymentExecuteRefundHandler {
             payment_intent_id,
             charge_id,
             reason,
-            idempotency_key: format!("refund:{refund_id}"),
+            idempotency_key: if attempt == 1 {
+                format!("refund:{refund_id}")
+            } else {
+                format!("refund:{refund_id}:{attempt}")
+            },
         };
 
-        // Phase 2: external PSP HTTP call strictly outside any SQL transaction!
-        match provider.execute_refund(&ctx).await {
+        let result = provider.execute_refund(&ctx).await;
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let Some(row) = lock_credit_refund(&mut tx, refund_id).await? else {
+            return Ok(());
+        };
+        match result {
             Ok(result) => {
-                // Phase 3: short ACID SQL transaction to record refund & project order totals.
-                let mut tx = self.pool.begin().await.map_err(db_err)?;
-                let current_status: String = sqlx::query_scalar(
-                    "SELECT status FROM payment_refunds WHERE id = $1 FOR UPDATE",
+                let settlement = reconcile_credit_refund(
+                    &mut tx,
+                    &row,
+                    ProviderRefundUpdate {
+                        attempt,
+                        provider_refund_id: &result.provider_refund_id,
+                        status: result.status.as_deref().unwrap_or("pending"),
+                        metadata: &result.metadata,
+                    },
                 )
-                .bind(refund_id)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(db_err)?;
-                if current_status == "succeeded" {
-                    tx.commit().await.map_err(db_err)?;
-                    return Ok(());
-                }
-
-                let settled_now = result
-                    .status
-                    .as_deref()
-                    .map(|s| s.eq_ignore_ascii_case("succeeded"))
-                    .unwrap_or(true);
-
-                if settled_now {
-                    sqlx::query(
-                        r#"
-                        UPDATE payment_refunds
-                        SET status = 'succeeded',
-                            provider_refund_id = COALESCE(provider_refund_id, $2),
-                            metadata = metadata || $3,
-                            updated_at = now()
-                        WHERE id = $1
-                        "#,
-                    )
-                    .bind(refund_id)
-                    .bind(&result.provider_refund_id)
-                    .bind(&result.metadata)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(db_err)?;
-
-                    let op_row = sqlx::query(
-                        r#"
-                        SELECT op.amount_captured, op.amount_refunded,
-                               o.order_status, o.fulfillment_status, o.total_paid, o.total_refunded
-                        FROM order_payments op
-                        JOIN orders o ON o.id = op.order_id
-                        WHERE op.id = $1
-                        FOR UPDATE OF op, o
-                        "#,
-                    )
-                    .bind(order_payment_id)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(db_err)?;
-
-                    let amount_captured: Decimal =
-                        op_row.try_get("amount_captured").map_err(db_err)?;
-                    let amount_refunded: Decimal =
-                        op_row.try_get("amount_refunded").map_err(db_err)?;
-                    let order_status: String = op_row.try_get("order_status").map_err(db_err)?;
-                    let fulfillment_status: String =
-                        op_row.try_get("fulfillment_status").map_err(db_err)?;
-                    let total_paid: Decimal = op_row.try_get("total_paid").map_err(db_err)?;
-                    let total_refunded: Decimal =
-                        op_row.try_get("total_refunded").map_err(db_err)?;
-
-                    let new_op_refunded = amount_refunded + amount;
-                    let next_op_status = if new_op_refunded >= amount_captured {
-                        "refunded"
-                    } else {
-                        "partially_refunded"
-                    };
-                    sqlx::query(
-                        "UPDATE order_payments SET amount_refunded = $2, status = $3, updated_at = now() WHERE id = $1",
-                    )
-                    .bind(order_payment_id)
-                    .bind(new_op_refunded)
-                    .bind(next_op_status)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(db_err)?;
-
-                    let new_order_refunded = total_refunded + amount;
-                    let next_order_payment_status = if new_order_refunded >= total_paid {
-                        "refunded"
-                    } else {
-                        "partially_refunded"
-                    };
-                    sqlx::query(
-                        "UPDATE orders SET total_refunded = $2, payment_status = $3, updated_at = now() WHERE id = $1",
-                    )
-                    .bind(order_id)
-                    .bind(new_order_refunded)
-                    .bind(next_order_payment_status)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(db_err)?;
-
-                    let comment = format!(
-                        "Online refund succeeded via {provider_code} (ref: {})",
-                        result.provider_refund_id
-                    );
-                    sqlx::query(
-                        r#"
-                        INSERT INTO order_status_history (
-                            order_id, order_status, payment_status, fulfillment_status, comment
-                        )
-                        VALUES ($1, $2, $3, $4, $5)
-                        "#,
-                    )
-                    .bind(order_id)
-                    .bind(&order_status)
-                    .bind(next_order_payment_status)
-                    .bind(&fulfillment_status)
-                    .bind(&comment)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(db_err)?;
-                } else {
-                    sqlx::query(
-                        r#"
-                        UPDATE payment_refunds
-                        SET provider_refund_id = COALESCE(provider_refund_id, $2),
-                            metadata = metadata || $3,
-                            updated_at = now()
-                        WHERE id = $1
-                        "#,
-                    )
-                    .bind(refund_id)
-                    .bind(&result.provider_refund_id)
-                    .bind(&result.metadata)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(db_err)?;
-                }
-
+                .await?;
                 tx.commit().await.map_err(db_err)?;
+                if let Some(settlement) = settlement {
+                    emit_payment_settlement_event(&settlement);
+                }
                 Ok(())
             }
             Err(err) => {
-                if job.attempts >= job.max_attempts {
-                    let mut tx = self.pool.begin().await.map_err(db_err)?;
-                    let err_meta = json!({ "last_error": err.to_string() });
+                let pending = row.try_get::<&str, _>("status").map_err(db_err)? == "pending"
+                    && row.try_get::<i32, _>("psp_attempt").map_err(db_err)? == attempt
+                    && row
+                        .try_get::<Option<&str>, _>("provider_refund_id")
+                        .map_err(db_err)?
+                        .is_none();
+                if !pending {
+                    return Ok(());
+                }
+                if first_dispatch && matches!(err, GelyanError::Validation { .. }) {
                     sqlx::query(
-                        r#"
-                        UPDATE payment_refunds
-                        SET status = CASE WHEN status = 'pending' THEN 'failed' ELSE status END,
-                            metadata = metadata || $2,
-                            updated_at = now()
-                        WHERE id = $1
-                        "#,
+                        "UPDATE payment_refunds SET status = 'failed', psp_terminal = TRUE,
+                        updated_at = now() WHERE id = $1",
                     )
                     .bind(refund_id)
-                    .bind(&err_meta)
                     .execute(&mut *tx)
                     .await
                     .map_err(db_err)?;
-
-                    let alert_payload = json!({
-                        "reason": "credit_memo_refund_failed",
-                        "order_id": order_id,
-                        "payment_refund_id": refund_id,
-                        "provider_code": provider_code,
-                        "error": err.to_string(),
-                    });
-                    sqlx::query(
-                        "INSERT INTO async_jobs (queue, job_type, payload, max_attempts) VALUES ('default', $1, $2, 3)",
+                    alert_credit_refund(
+                        &mut tx,
+                        &row,
+                        "credit_memo_refund_failed",
+                        &err.to_string(),
                     )
-                    .bind(JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY)
-                    .bind(alert_payload)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(db_err)?;
-
+                    .await?;
                     tx.commit().await.map_err(db_err)?;
+                    return Ok(());
                 }
+                if job.attempts >= job.max_attempts {
+                    alert_credit_refund(
+                        &mut tx,
+                        &row,
+                        "credit_memo_refund_unknown",
+                        &err.to_string(),
+                    )
+                    .await?;
+                }
+                tx.commit().await.map_err(db_err)?;
                 Err(err)
             }
         }

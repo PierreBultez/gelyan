@@ -118,6 +118,7 @@ export * from './attachableVariantCandidateDtoOptionValues';
 export * from './attachableVariantCandidatesResponseDto';
 export * from './attachProductVariantsRequestDto';
 export * from './bankTransferInstructionsDto';
+export * from './cancelAdminOrderItemsRequestDto';
 export * from './cancelOrderRequestDto';
 export * from './cartDto';
 export * from './cartItemDto';

@@ -13,12 +13,13 @@ use gelyan_types::{CurrencyCode, GelyanError, Money};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::cart::hash_opaque_token;
 use crate::catalog::parse_currency;
+use crate::credit_refunds::{ProviderRefundUpdate, lock_credit_refund, reconcile_credit_refund};
 use crate::orders::{PaymentSettlementEvent, emit_payment_settlement_event};
 
 /// Threshold after which a `'pending'` `order_payments` row with `provider_transaction_id IS NULL`
@@ -1218,8 +1219,11 @@ pub async fn process_stripe_webhook_event(
     event: &StripeWebhookEvent,
 ) -> Result<WebhookProcessOutcome, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
-    let outcome = process_stripe_webhook_event_in_tx(&mut tx, event).await?;
+    let (outcome, settlement) = process_stripe_webhook_event_transaction(&mut tx, event).await?;
     tx.commit().await.map_err(db_err)?;
+    if let Some(settlement) = settlement {
+        emit_payment_settlement_event(&settlement);
+    }
     Ok(outcome)
 }
 
@@ -1229,6 +1233,15 @@ pub async fn process_stripe_webhook_event_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     event: &StripeWebhookEvent,
 ) -> Result<WebhookProcessOutcome, GelyanError> {
+    process_stripe_webhook_event_transaction(tx, event)
+        .await
+        .map(|(outcome, _)| outcome)
+}
+
+async fn process_stripe_webhook_event_transaction(
+    tx: &mut Transaction<'_, Postgres>,
+    event: &StripeWebhookEvent,
+) -> Result<(WebhookProcessOutcome, Option<PaymentSettlementEvent>), GelyanError> {
     // Layer 1 — Idempotent webhook_events insert inside the SAME transaction (`§6.5`).
     let webhook_event_id: Option<Uuid> = sqlx::query_scalar!(
         r#"
@@ -1246,9 +1259,10 @@ pub async fn process_stripe_webhook_event_in_tx(
     .map_err(db_err)?;
 
     let Some(webhook_event_id) = webhook_event_id else {
-        return Ok(WebhookProcessOutcome::Duplicate);
+        return Ok((WebhookProcessOutcome::Duplicate, None));
     };
 
+    let mut settlement = None;
     let outcome = match &event.kind {
         StripeWebhookEventKind::CheckoutSessionCompleted {
             session_id,
@@ -1362,90 +1376,109 @@ pub async fn process_stripe_webhook_event_in_tx(
             provider_refund_id,
             status,
         } => {
-            let mapped_status = match status.to_ascii_lowercase().as_str() {
-                "succeeded" => Some("succeeded"),
-                "failed" | "canceled" => Some("failed"),
-                _ => None,
-            };
-            if let Some(target_status) = mapped_status {
-                // Guard with `AND pr.status = 'pending'` so terminal `succeeded` refunds can NEVER
-                // be downgraded back to `failed` on out-of-order webhooks (`m5`).
-                let transitioned = sqlx::query!(
-                    r#"
-                    UPDATE payment_refunds pr
-                    SET status = $2, updated_at = now()
-                    FROM order_payments op
-                    JOIN orders o ON o.id = op.order_id,
-                    currencies cur
-                    WHERE pr.provider_code = 'stripe'
-                      AND pr.provider_refund_id = $1
-                      AND pr.status = 'pending'
-                      AND pr.order_payment_id = op.id
-                      AND cur.code = pr.currency_code
-                    RETURNING
-                        pr.id AS payment_refund_id,
-                        o.legal_entity_id,
-                        o.id AS order_id,
-                        pr.order_payment_id,
-                        pr.amount,
-                        pr.currency_code,
-                        cur.minor_units,
-                        now() AS "settled_at!"
-                    "#,
-                    provider_refund_id.as_str(),
-                    target_status,
-                )
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(db_err)?;
+            let correlation_id = event.raw_payload["payment_refund_id"]
+                .as_str()
+                .and_then(|id| id.parse::<Uuid>().ok());
+            let correlated_order = event.raw_payload["refund_order_id"]
+                .as_str()
+                .and_then(|id| id.parse::<Uuid>().ok());
+            let attempt = event.raw_payload["refund_attempt"]
+                .as_str()
+                .and_then(|n| n.parse::<i32>().ok());
+            let provider_status = status.to_ascii_lowercase();
+            let refund = sqlx::query(
+                r#"
+                SELECT pr.id, pr.credit_memo_id,
+                       pr.provider_refund_id = $1 AS by_reference,
+                       (pr.metadata->'previous_psp_ids') ? $1 AS previous_reference
+                FROM payment_refunds pr JOIN order_payments op ON op.id = pr.order_payment_id
+                WHERE pr.provider_code = 'stripe'
+                  AND (pr.provider_refund_id = $1 OR (pr.metadata->'previous_psp_ids') ? $1
+                       OR (pr.id = $2 AND op.order_id = $3))
+                ORDER BY (pr.provider_refund_id = $1) DESC NULLS LAST
+                LIMIT 1
+                "#,
+            )
+            .bind(provider_refund_id)
+            .bind(correlation_id)
+            .bind(correlated_order)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db_err)?;
 
-                if let Some(r) = transitioned {
-                    if target_status == "succeeded" {
-                        let currency = parse_currency(&r.currency_code)?;
-                        emit_payment_settlement_event(&PaymentSettlementEvent {
-                            legal_entity_id: r.legal_entity_id,
-                            order_id: r.order_id,
-                            order_payment_id: r.order_payment_id,
-                            payment_refund_id: Some(r.payment_refund_id),
-                            event_kind: "refund_succeeded",
-                            amount: Money::rounded(r.amount, currency, r.minor_units as u32),
-                            settled_at: r.settled_at,
-                        });
+            if let Some(refund) = refund {
+                let refund_id: Uuid = refund.try_get("id").map_err(db_err)?;
+                let credit_memo_id: Option<Uuid> =
+                    refund.try_get("credit_memo_id").map_err(db_err)?;
+                let by_reference = refund
+                    .try_get::<Option<bool>, _>("by_reference")
+                    .map_err(db_err)?
+                    .unwrap_or(false);
+                let old_reference = refund
+                    .try_get::<Option<bool>, _>("previous_reference")
+                    .map_err(db_err)?
+                    .unwrap_or(false);
+                if credit_memo_id.is_some() {
+                    if !old_reference && let Some(row) = lock_credit_refund(tx, refund_id).await? {
+                        let amount: Decimal = row.try_get("amount").map_err(db_err)?;
+                        let currency =
+                            parse_currency(row.try_get("currency_code").map_err(db_err)?)?;
+                        let minor_units =
+                            row.try_get::<i16, _>("minor_units").map_err(db_err)? as u32;
+                        let matches_amount = event.raw_payload["refund_amount"].as_i64()
+                            == Money::rounded(amount, currency, minor_units)
+                                .to_minor_units(minor_units);
+                        let matches_currency = event.raw_payload["refund_currency"]
+                            .as_str()
+                            .is_some_and(|code| currency.as_str().eq_ignore_ascii_case(code));
+                        // Early delivery must carry the refund metadata and the expected amount and currency.
+                        if by_reference || (matches_amount && matches_currency) {
+                            let attempt = if by_reference {
+                                row.try_get("psp_attempt").map_err(db_err)?
+                            } else {
+                                attempt.unwrap_or(1)
+                            };
+                            settlement = reconcile_credit_refund(
+                                tx,
+                                &row,
+                                ProviderRefundUpdate {
+                                    attempt,
+                                    provider_refund_id,
+                                    status: &provider_status,
+                                    metadata: &json!({}),
+                                },
+                            )
+                            .await?;
+                        }
                     }
                 } else {
-                    // Distinguish already-terminal Gelyan refunds from untracked Stripe Dashboard refunds (`m5`).
-                    let known: bool = sqlx::query_scalar!(
-                        r#"
-                        SELECT EXISTS(
-                            SELECT 1 FROM payment_refunds
-                            WHERE provider_code = 'stripe'
-                              AND provider_refund_id = $1
-                        ) AS "exists!"
-                        "#,
-                        provider_refund_id.as_str(),
+                    reconcile_anomaly_refund_webhook(
+                        tx,
+                        refund_id,
+                        provider_refund_id,
+                        &provider_status,
                     )
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(db_err)?;
-
-                    if !known {
-                        let alert_payload = json!({
-                            "reason": "untracked_provider_refund",
-                            "provider_code": "stripe",
-                            "provider_refund_id": provider_refund_id,
-                            "status": target_status,
-                            "stripe_event_id": event.external_event_id,
-                        });
-                        sqlx::query!(
-                            "INSERT INTO async_jobs (queue, job_type, payload, max_attempts) VALUES ('default', $1, $2, 3)",
-                            JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY,
-                            alert_payload,
-                        )
-                        .execute(&mut **tx)
-                        .await
-                        .map_err(db_err)?;
-                    }
+                    .await?;
                 }
+            } else if matches!(
+                provider_status.as_str(),
+                "succeeded" | "failed" | "canceled"
+            ) {
+                let alert_payload = json!({
+                    "reason": "untracked_provider_refund",
+                    "provider_code": "stripe",
+                    "provider_refund_id": provider_refund_id,
+                    "status": provider_status,
+                    "stripe_event_id": event.external_event_id,
+                });
+                sqlx::query!(
+                    "INSERT INTO async_jobs (queue, job_type, payload, max_attempts) VALUES ('default', $1, $2, 3)",
+                    JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY,
+                    alert_payload,
+                )
+                .execute(&mut **tx)
+                .await
+                .map_err(db_err)?;
             }
             WebhookProcessOutcome::RefundReconciled {
                 provider_refund_id: provider_refund_id.clone(),
@@ -1462,7 +1495,7 @@ pub async fn process_stripe_webhook_event_in_tx(
     .await
     .map_err(db_err)?;
 
-    Ok(outcome)
+    Ok((outcome, settlement))
 }
 
 async fn resolve_order_id_tx(
@@ -1497,6 +1530,58 @@ async fn resolve_order_id_tx(
         return Ok(Some(id));
     }
     Ok(None)
+}
+
+async fn reconcile_anomaly_refund_webhook(
+    tx: &mut Transaction<'_, Postgres>,
+    refund_id: Uuid,
+    provider_refund_id: &str,
+    status: &str,
+) -> Result<(), GelyanError> {
+    let target_status = match status {
+        "failed" | "canceled" => "failed",
+        "succeeded" => "succeeded",
+        _ => "pending",
+    };
+    let transitioned = sqlx::query(
+        "UPDATE payment_refunds SET status = $3, updated_at = now(),
+            provider_refund_id = COALESCE(provider_refund_id, $2)
+         WHERE id = $1 AND credit_memo_id IS NULL AND status = 'pending'
+           AND (provider_refund_id IS NULL OR provider_refund_id = $2) RETURNING id",
+    )
+    .bind(refund_id)
+    .bind(provider_refund_id)
+    .bind(target_status)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    if transitioned.is_some() && target_status == "succeeded" {
+        let row = sqlx::query(
+            "SELECT o.legal_entity_id, o.id AS order_id, pr.order_payment_id, pr.amount,
+                    pr.currency_code, c.minor_units, pr.updated_at
+             FROM payment_refunds pr JOIN order_payments op ON op.id = pr.order_payment_id
+             JOIN orders o ON o.id = op.order_id JOIN currencies c ON c.code = pr.currency_code
+             WHERE pr.id = $1",
+        )
+        .bind(refund_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db_err)?;
+        emit_payment_settlement_event(&PaymentSettlementEvent {
+            legal_entity_id: row.try_get("legal_entity_id").map_err(db_err)?,
+            order_id: row.try_get("order_id").map_err(db_err)?,
+            order_payment_id: row.try_get("order_payment_id").map_err(db_err)?,
+            payment_refund_id: Some(refund_id),
+            event_kind: "refund_succeeded",
+            amount: Money::rounded(
+                row.try_get("amount").map_err(db_err)?,
+                parse_currency(row.try_get("currency_code").map_err(db_err)?)?,
+                row.try_get::<i16, _>("minor_units").map_err(db_err)? as u32,
+            ),
+            settled_at: row.try_get("updated_at").map_err(db_err)?,
+        });
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1644,7 +1729,10 @@ async fn reconcile_stripe_capture_tx(
     .map_err(db_err)?;
 
     let order_payment_id = if let Some(row) = existing_by_session {
-        if row.status == "captured" {
+        if matches!(
+            row.status.as_str(),
+            "captured" | "partially_refunded" | "refunded"
+        ) {
             // Already captured by an earlier webhook or sync reconciliation — idempotent no-op!
             return Ok(WebhookProcessOutcome::Duplicate);
         }
@@ -1682,7 +1770,10 @@ async fn reconcile_stripe_capture_tx(
         .await
         .map_err(db_err)?
     {
-        if row.status == "captured" {
+        if matches!(
+            row.status.as_str(),
+            "captured" | "partially_refunded" | "refunded"
+        ) {
             return Ok(WebhookProcessOutcome::Duplicate);
         }
         sqlx::query!(
@@ -2173,7 +2264,7 @@ pub async fn record_payment_refund_provider_id(
         SET provider_refund_id = COALESCE($2, provider_refund_id),
             updated_at = now()
         WHERE id = $1
-          AND status = 'pending'
+          AND status = 'pending' AND credit_memo_id IS NULL
         "#,
         payment_refund_id,
         provider_refund_id,
@@ -2201,7 +2292,7 @@ pub async fn mark_payment_refund_succeeded(
         JOIN orders o ON o.id = op.order_id,
         currencies cur
         WHERE pr.id = $1
-          AND pr.status = 'pending'
+          AND pr.status = 'pending' AND pr.credit_memo_id IS NULL
           AND pr.order_payment_id = op.id
           AND cur.code = pr.currency_code
         RETURNING
@@ -2253,7 +2344,7 @@ pub async fn mark_payment_refund_failed(
                 metadata = metadata || $2,
                 updated_at = now()
             WHERE id = $1
-              AND status = 'pending'
+              AND status = 'pending' AND credit_memo_id IS NULL
             RETURNING id, order_payment_id, provider_code, amount, currency_code
         )
         INSERT INTO async_jobs (queue, job_type, payload, max_attempts)

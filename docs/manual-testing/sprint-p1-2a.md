@@ -85,3 +85,36 @@ Stop `npm run dev` (`Ctrl+C`) and remove the temporary cookie jar:
 ```bash
 rm -f /tmp/gelyan_p12a.cookies
 ```
+
+### Retest after fix
+
+Use a disposable PostgreSQL 18 cluster. These runs used PostgreSQL 18.7 on local port 35446 and databases `gelyan_pr46_checks` and `gelyan_pr46_e2e`.
+
+1. Run the full gate on the disposable databases.
+
+   ```bash
+   DATABASE_URL=postgresql://gelyan_migrator@127.0.0.1:35446/gelyan_pr46_checks \
+     GELYAN_DEV_PG=127.0.0.1:35446 E2E_DB=gelyan_pr46_e2e ./scripts/check-all.sh
+   ```
+
+   Observed: the full Definition of Done passed, including 279 Rust tests, SQLx cache verification, regenerated and compiled SDKs, dependency and npm license checks, 277 Vitest tests, production builds, SSR hydration, and 62 Playwright scenarios with axe coverage at 375 px and 1280 px.
+
+2. Run the impacted cases directly.
+
+   ```bash
+   DATABASE_URL=postgresql://gelyan_migrator@127.0.0.1:35446/gelyan_pr46_checks SQLX_OFFLINE=true \
+     cargo test -p gelyan-api --test review_lot_d_http -p gelyan-core \
+       --test p1_2a_invoicing_shipments --test sprint4_vat_oss --test sprint5a_admin_ux_api
+   ```
+
+   Observed: all 23 tests passed. The matrix exercises application-role issuance guards and exact retention, concurrent shipment transition and pickup-point scrubbing, gapless rollback and live SQL issuance around Paris midnight, two channel prefixes on the shared sequence, pre-invoice cancellation and the captured-balance alert, stock reservations and physical returns, Stripe and bank-transfer auto-invoicing, and concurrent credits, webhooks and refund retries. The HTTP cases verify session, role, CSRF and cache behavior for the existing invoicing operations and the new cancellation route.
+
+3. Verify the migration on a disposable database already at version 13. The upgrade fixture used an issued invoice, a linked credit memo and a sent Stripe refund job plus a separate anomaly refund.
+
+   ```bash
+   (cd crates/gelyan-core && GELYAN_CORE_DATABASE_URL=postgresql://gelyan_migrator@127.0.0.1:35446/gelyan_pr46_upgrade sqlx migrate run)
+   ```
+
+   Observed: migration 14 applied. The accounting numbers and stored snapshots stayed intact. The linked PSP refund retained its original dispatch window and the separate anomaly refund remained unlinked. Factur-X recovery returned 2 on its first call and 0 on its second call for these two unsealed documents.
+
+See [the review evidence matrix](pr-46-review.md) for the individual scenarios.

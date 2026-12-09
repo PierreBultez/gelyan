@@ -34,6 +34,10 @@ pub enum PaymentAlertReason {
     UntrackedProviderRefund,
     /// An automatic refund failed permanently: the customer has not been paid back.
     RefundFailed,
+    /// The PSP has not confirmed the outcome of an online credit refund.
+    CreditMemoRefundUnknown,
+    /// The captured balance includes quantities canceled before invoicing.
+    PaidOrderItemsCanceled,
     /// A reason this version does not know (forward compatibility with newer modules).
     Other,
 }
@@ -48,7 +52,9 @@ impl PaymentAlertReason {
             "currency_mismatch" => Self::CurrencyMismatch,
             "unsupported_settled_currency" => Self::UnsupportedSettledCurrency,
             "untracked_provider_refund" => Self::UntrackedProviderRefund,
-            "refund_failed" => Self::RefundFailed,
+            "refund_failed" | "credit_memo_refund_failed" => Self::RefundFailed,
+            "credit_memo_refund_unknown" => Self::CreditMemoRefundUnknown,
+            "paid_order_items_canceled" => Self::PaidOrderItemsCanceled,
             _ => Self::Other,
         }
     }
@@ -62,7 +68,7 @@ pub struct AdminPaymentAlertView {
     pub order_id: Option<Uuid>,
     pub order_number: Option<String>,
     pub payment_refund_id: Option<Uuid>,
-    /// Amount of the linked refund, formatted for the order's store locale.
+    /// Amount to reconcile, formatted for the order's store locale.
     pub amount_display: Option<String>,
     pub created_at: OffsetDateTime,
     pub acknowledged_at: Option<OffsetDateTime>,
@@ -182,7 +188,7 @@ macro_rules! alert_select_sql {
         r#"
     SELECT
         pa.id, pa.reason, pa.order_id, o.order_number, pa.payment_refund_id,
-        pr.amount AS refund_amount, pr.currency_code AS refund_currency, cur.minor_units,
+        pr.amount AS refund_amount, cur.code AS refund_currency, cur.minor_units, pa.details,
         COALESCE(s.locale, $1) AS locale,
         pa.created_at, pa.acknowledged_at,
         NULLIF(BTRIM(CONCAT_WS(' ', au.first_name, au.last_name)), '') AS acknowledged_by_display
@@ -190,7 +196,7 @@ macro_rules! alert_select_sql {
     LEFT JOIN orders o ON o.id = pa.order_id
     LEFT JOIN stores s ON s.id = o.store_id
     LEFT JOIN payment_refunds pr ON pr.id = pa.payment_refund_id
-    LEFT JOIN currencies cur ON cur.code = pr.currency_code
+    LEFT JOIN currencies cur ON cur.code = COALESCE(pr.currency_code, o.currency_code)
     LEFT JOIN admin_users au ON au.id = pa.acknowledged_by_admin_id
 "#
     };
@@ -263,7 +269,14 @@ pub async fn acknowledge_payment_alert(
 
 fn alert_from_row(row: &sqlx::postgres::PgRow) -> Result<AdminPaymentAlertView, GelyanError> {
     let reason: String = row.try_get("reason").map_err(db_err)?;
-    let amount: Option<Decimal> = row.try_get("refund_amount").map_err(db_err)?;
+    let reason = PaymentAlertReason::from_code(&reason);
+    let mut amount: Option<Decimal> = row.try_get("refund_amount").map_err(db_err)?;
+    if reason == PaymentAlertReason::PaidOrderItemsCanceled {
+        let details: serde_json::Value = row.try_get("details").map_err(db_err)?;
+        amount = details["amount"]
+            .as_str()
+            .and_then(|amount| amount.parse().ok());
+    }
     let currency: Option<String> = row.try_get("refund_currency").map_err(db_err)?;
     let minor_units: Option<i16> = row.try_get("minor_units").map_err(db_err)?;
     let locale: String = row.try_get("locale").map_err(db_err)?;
@@ -283,7 +296,7 @@ fn alert_from_row(row: &sqlx::postgres::PgRow) -> Result<AdminPaymentAlertView, 
     };
     Ok(AdminPaymentAlertView {
         id: row.try_get("id").map_err(db_err)?,
-        reason: PaymentAlertReason::from_code(&reason),
+        reason,
         order_id: row.try_get("order_id").map_err(db_err)?,
         order_number: row.try_get("order_number").map_err(db_err)?,
         payment_refund_id: row.try_get("payment_refund_id").map_err(db_err)?,

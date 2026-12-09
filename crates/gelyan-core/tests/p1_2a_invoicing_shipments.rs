@@ -23,7 +23,7 @@ use gelyan_ext::{
 use gelyan_payment_bank_transfer::BankTransferProvider;
 use gelyan_types::{
     Address, CurrencyCode, FulfillmentStatus, GelyanError, Money, OrderNextAction, OrderStatus,
-    PaymentStatus, calendar_year_in_timezone, round_currency,
+    PaymentStatus, round_currency,
 };
 use proptest::prelude::*;
 use rust_decimal::Decimal;
@@ -101,13 +101,22 @@ async fn place_and_pay_bank_order(
     admin_id: Uuid,
     items: &[(Uuid, Decimal)],
 ) -> gelyan_core::AdminOrderDetail {
+    place_and_pay_bank_order_on_store(app, admin_id, items, None).await
+}
+
+async fn place_and_pay_bank_order_on_store(
+    app: &PgPool,
+    admin_id: Uuid,
+    items: &[(Uuid, Decimal)],
+    store_code: Option<&str>,
+) -> gelyan_core::AdminOrderDetail {
     let mut cart_token: Option<String> = None;
     let mut last_total = Money::new(Decimal::ZERO, CurrencyCode::EUR);
     for (product_id, qty) in items {
         let out = add_cart_item(
             app,
             cart_token.as_deref(),
-            None,
+            store_code,
             *product_id,
             *qty,
             json!({}),
@@ -185,8 +194,8 @@ async fn t1_accounting_immutability_under_gelyan_app(migrator: PgPool) {
         .await
         .unwrap_err();
     assert!(
-        err.to_string().contains("immutable"),
-        "expected immutability error, got: {err}"
+        err.to_string().contains("permission denied"),
+        "expected privilege rejection, got: {err}"
     );
 
     // 2. DELETE on invoices -> rejected (permission denied or trigger).
@@ -252,10 +261,10 @@ async fn t1_accounting_immutability_under_gelyan_app(migrator: PgPool) {
                 invoice_number, legal_entity_id, order_id, currency_code,
                 seller_snapshot, buyer_snapshot, tax_breakdown_snapshot,
                 subtotal_excl_tax, discount_amount, shipping_excl_tax, shipping_tax_amount,
-                tax_amount, rounding_amount, grand_total, retention_until
+                tax_amount, rounding_amount, grand_total
             )
             VALUES ('INV-EMPTY-1', $1, $2, 'EUR', '{}'::jsonb, '{}'::jsonb, '[]'::jsonb,
-                    0, 0, 0, 0, 0, 0, 0, now() + interval '11 years')
+                    0, 0, 0, 0, 0, 0, 0)
             "#,
         )
         .bind(inv.legal_entity_id)
@@ -281,10 +290,10 @@ async fn t1_accounting_immutability_under_gelyan_app(migrator: PgPool) {
                 invoice_number, legal_entity_id, order_id, currency_code,
                 seller_snapshot, buyer_snapshot, tax_breakdown_snapshot,
                 subtotal_excl_tax, discount_amount, shipping_excl_tax, shipping_tax_amount,
-                tax_amount, rounding_amount, grand_total, retention_until
+                tax_amount, rounding_amount, grand_total
             )
             VALUES ('INV-BAD-1', $1, $2, 'EUR', '{}'::jsonb, '{}'::jsonb, '[]'::jsonb,
-                    99, 0, 0, 0, 2, 0, 101, now() + interval '11 years')
+                    99, 0, 0, 0, 2, 0, 101)
             RETURNING id
             "#,
         )
@@ -341,6 +350,122 @@ async fn t1_accounting_immutability_under_gelyan_app(migrator: PgPool) {
             .contains("immutable once generated"),
         "expected immutable PDF error, got: {second_seal_err}"
     );
+
+    let other = place_and_pay_bank_order(&app, admin_id, &[(product_id, Decimal::ONE)]).await;
+    let registry = GelyanBuilder::new().build().expect("registry");
+    let credit = create_credit_memo(
+        &app,
+        &registry,
+        order.id,
+        &CreateCreditMemoInput {
+            invoice_id: inv.id,
+            items: vec![CreditMemoItemInput {
+                order_item_id: order.items[0].id,
+                qty: Decimal::ONE,
+                return_to_stock: false,
+            }],
+            shipping_refund_excl_tax: Decimal::ZERO,
+            adjustment: None,
+            refund_mode: RefundMode::Offline,
+            mark_offline_settled: false,
+            bank_reference: None,
+            reason: None,
+            actor_admin_id: None,
+            actor_name: None,
+        },
+    )
+    .await
+    .expect("credit memo");
+    for (table, ref_column, id) in [
+        ("invoices", "invoice_number", inv.id),
+        ("credit_memos", "credit_memo_number", credit.id),
+    ] {
+        let invoice_column = if table == "credit_memos" {
+            ", invoice_id"
+        } else {
+            ""
+        };
+        let request = format!(
+            "INSERT INTO {table} ({ref_column}, order_id, legal_entity_id, currency_code,
+                seller_snapshot, buyer_snapshot, tax_breakdown_snapshot, subtotal_excl_tax,
+                tax_amount, grand_total, pdf_storage_key, pdf_sha256 {invoice_column})
+             SELECT 'FORGED-SEAL', order_id, legal_entity_id, currency_code,
+                seller_snapshot, buyer_snapshot, tax_breakdown_snapshot, subtotal_excl_tax,
+                tax_amount, grand_total, 'forged.pdf', repeat('a',64) {invoice_column}
+             FROM {table} WHERE id = $1"
+        );
+        let privilege = sqlx::query(sqlx::AssertSqlSafe(request.as_str()))
+            .bind(id)
+            .execute(&app)
+            .await
+            .expect_err("application cannot insert a seal");
+        assert_eq!(
+            privilege
+                .as_database_error()
+                .and_then(|err| err.code())
+                .as_deref(),
+            Some("42501")
+        );
+        let trigger = sqlx::query(sqlx::AssertSqlSafe(request.as_str()))
+            .bind(id)
+            .execute(&migrator)
+            .await
+            .expect_err("trigger rejects forged seal even for owner");
+        assert_eq!(
+            trigger
+                .as_database_error()
+                .and_then(|err| err.code())
+                .as_deref(),
+            Some("23514")
+        );
+        let request = format!(
+            "INSERT INTO {table} ({ref_column}, order_id, legal_entity_id, currency_code,
+                seller_snapshot, buyer_snapshot, tax_breakdown_snapshot, subtotal_excl_tax,
+                tax_amount, grand_total {invoice_column})
+             SELECT 'FORGED-BUYER', order_id, legal_entity_id, currency_code,
+                seller_snapshot, jsonb_build_object('anonymized', true), tax_breakdown_snapshot,
+                subtotal_excl_tax, tax_amount, grand_total {invoice_column}
+             FROM {table} WHERE id = $1"
+        );
+        let bad_buyer = sqlx::query(sqlx::AssertSqlSafe(request.as_str()))
+            .bind(id)
+            .execute(&app)
+            .await
+            .expect_err("canonical scrub snapshot forbidden at issuance");
+        assert_eq!(
+            bad_buyer
+                .as_database_error()
+                .and_then(|err| err.code())
+                .as_deref(),
+            Some("23514")
+        );
+    }
+    let foreign_invoice = sqlx::query(
+        "INSERT INTO credit_memos (credit_memo_number, order_id, invoice_id, legal_entity_id, currency_code,
+                seller_snapshot, buyer_snapshot, tax_breakdown_snapshot, subtotal_excl_tax, tax_amount, grand_total)
+         SELECT 'FORGED-ORDER', $2, invoice_id, legal_entity_id, currency_code,
+                seller_snapshot, buyer_snapshot, tax_breakdown_snapshot, subtotal_excl_tax, tax_amount, grand_total
+         FROM credit_memos WHERE id = $1",
+    ).bind(credit.id).bind(other.id).execute(&app).await.expect_err("credit memo and invoice must share order");
+    assert_eq!(
+        foreign_invoice
+            .as_database_error()
+            .and_then(|err| err.code())
+            .as_deref(),
+        Some("23503")
+    );
+    let duplicate = sqlx::query(
+        "INSERT INTO payment_refunds (credit_memo_id, order_payment_id, provider_code, currency_code, amount, status)
+         SELECT credit_memo_id, order_payment_id, provider_code, currency_code, amount, 'pending'
+         FROM payment_refunds WHERE credit_memo_id = $1",
+    ).bind(credit.id).execute(&app).await.expect_err("one refund per credit");
+    assert_eq!(
+        duplicate
+            .as_database_error()
+            .and_then(|err| err.code())
+            .as_deref(),
+        Some("23505")
+    );
 }
 
 // ============================================================================
@@ -358,11 +483,56 @@ async fn t2_retention_and_gdpr_anonymization(migrator: PgPool) {
     let invoices = list_order_invoices(&app, order.id).await.expect("invoices");
     let inv = &invoices[0];
 
-    // Verify retention_until >= issued_at + 10 years (fiscal year-end + 10y).
-    assert!(
-        inv.retention_until >= inv.issued_at + Duration::days(3650),
-        "invoice retention_until must be at least 10 years from fiscal year-end"
-    );
+    let exact: OffsetDateTime = sqlx::query_scalar(
+        "SELECT compute_statutory_retention_until(legal_entity_id, issued_at) FROM invoices WHERE id = $1",
+    ).bind(inv.id).fetch_one(&app).await.expect("fiscal retention");
+    assert_eq!(inv.retention_until, exact);
+
+    let registry = GelyanBuilder::new().build().expect("registry");
+    let credit = create_credit_memo(
+        &app,
+        &registry,
+        order.id,
+        &CreateCreditMemoInput {
+            invoice_id: inv.id,
+            items: vec![],
+            shipping_refund_excl_tax: Decimal::ZERO,
+            adjustment: Some(CreditMemoAdjustmentInput {
+                amount_excl_tax: Decimal::ONE,
+                label: "Adjustment".to_owned(),
+                tax_class_id: None,
+            }),
+            refund_mode: RefundMode::Offline,
+            mark_offline_settled: false,
+            bank_reference: None,
+            reason: None,
+            actor_admin_id: None,
+            actor_name: None,
+        },
+    )
+    .await
+    .expect("credit");
+    let credit_exact: OffsetDateTime = sqlx::query_scalar(
+        "SELECT compute_statutory_retention_until(legal_entity_id, issued_at) FROM credit_memos WHERE id = $1",
+    ).bind(credit.id).fetch_one(&app).await.expect("fiscal credit retention");
+    assert_eq!(credit.retention_until, credit_exact);
+
+    sqlx::query("DELETE FROM async_jobs WHERE job_type = 'accounting.render_facturx_pdf'")
+        .execute(&migrator)
+        .await
+        .expect("simulate housekeeping of completed placeholder jobs");
+    for expected in [2_i64, 0] {
+        let recovered: i64 = sqlx::query_scalar("SELECT enqueue_unsealed_facturx_documents()")
+            .fetch_one(&app)
+            .await
+            .expect("recover missing render jobs");
+        assert_eq!(recovered, expected);
+    }
+    let recovered: Vec<String> = sqlx::query_scalar(
+        "SELECT payload->>'document_id' FROM async_jobs WHERE job_type = 'accounting.render_facturx_pdf'",
+    ).fetch_all(&app).await.expect("recovered jobs");
+    assert!(recovered.contains(&inv.id.to_string()));
+    assert!(recovered.contains(&credit.id.to_string()));
 
     // Anonymization BEFORE retention_until must be rejected on invoices.
     let early_err = sqlx::query(
@@ -400,6 +570,13 @@ async fn t2_retention_and_gdpr_anonymization(migrator: PgPool) {
     )
     .await
     .expect("create shipment");
+
+    sqlx::query("UPDATE shipments SET pickup_point_snapshot = $2 WHERE id = $1")
+        .bind(shipment.id)
+        .bind(json!({"name": "Relay with customer details"}))
+        .execute(&migrator)
+        .await
+        .expect("set pickup snapshot");
 
     // Simulate a deferred delivery far in the future via migrator to verify trg_shipments_extend_order_retention.
     let future_delivery = OffsetDateTime::now_utc() + Duration::days(400);
@@ -441,6 +618,44 @@ async fn t2_retention_and_gdpr_anonymization(migrator: PgPool) {
         .await
         .expect("re-enable order guard");
 
+    let mut anonymization = app.begin().await.expect("anonymization transaction");
+    sqlx::query("SELECT id FROM orders WHERE id = $1 FOR UPDATE")
+        .bind(order.id)
+        .execute(&mut *anonymization)
+        .await
+        .expect("lock parent order for scrub");
+    let shipping_app = app.clone();
+    let shipment_id = shipment.id;
+    let transition = tokio::spawn(async move {
+        transition_shipment(
+            &shipping_app,
+            shipment_id,
+            &TransitionShipmentInput {
+                status: ShipmentStatus::Returned,
+                delivered_at: None,
+                comment: None,
+                actor_admin_id: None,
+                actor_name: None,
+            },
+        )
+        .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+                    AND wait_event_type = 'Lock' AND query LIKE '%SELECT id, order_status, payment_status, created_at%')",
+            ).fetch_one(&migrator).await.expect("inspect blocked transition");
+            if waiting { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await.expect("shipment transition waits on order");
+    sqlx::query("SELECT id FROM shipments WHERE id = $1 FOR UPDATE NOWAIT")
+        .bind(shipment_id)
+        .execute(&mut *anonymization)
+        .await
+        .expect("waiting transition does not hold shipment lock");
+
     sqlx::query(
         r#"
         UPDATE orders
@@ -461,17 +676,25 @@ async fn t2_retention_and_gdpr_anonymization(migrator: PgPool) {
         "#,
     )
     .bind(order.id)
-    .execute(&app)
+    .execute(&mut *anonymization)
     .await
     .expect("post-retention order anonymization must succeed");
+    anonymization.commit().await.expect("commit scrub");
+    transition
+        .await
+        .expect("transition task")
+        .expect("transition after scrub");
 
-    let scrubbed_addr: serde_json::Value =
-        sqlx::query_scalar("SELECT shipping_address_snapshot FROM shipments WHERE id = $1")
-            .bind(shipment.id)
-            .fetch_one(&app)
-            .await
-            .expect("shipment addr");
+    let (scrubbed_addr, scrubbed_pickup): (serde_json::Value, Option<serde_json::Value>) =
+        sqlx::query_as(
+            "SELECT shipping_address_snapshot, pickup_point_snapshot FROM shipments WHERE id = $1",
+        )
+        .bind(shipment.id)
+        .fetch_one(&app)
+        .await
+        .expect("shipment snapshots");
     assert_eq!(scrubbed_addr, json!({"anonymized": true}));
+    assert_eq!(scrubbed_pickup, None);
 }
 
 // ============================================================================
@@ -555,30 +778,76 @@ async fn t3_concurrency_gapless_sequences_and_rollover(migrator: PgPool) {
     assert!(nums[1].ends_with("-000002"), "got {:?}", nums);
     assert!(nums[2].ends_with("-000003"), "got {:?}", nums);
 
-    // 3. Invalid issuance (already fully invoiced) rolls back without consuming sequence 4.
-    let err = issue_invoice(&app, o3.id, &IssueInvoiceInput::default())
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, GelyanError::Conflict { ref code, .. } if code == "order_not_invoiceable")
-    );
-
+    // Force a deferred failure after document insertion and sequence allocation.
+    sqlx::raw_sql(
+        "CREATE FUNCTION fail_invoice_at_commit() RETURNS trigger LANGUAGE plpgsql AS
+         $$ BEGIN RAISE EXCEPTION 'forced commit failure'; END; $$;
+         CREATE CONSTRAINT TRIGGER fail_invoice_at_commit AFTER INSERT ON invoices
+         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_invoice_at_commit();",
+    )
+    .execute(&migrator)
+    .await
+    .expect("add deferred failure");
     let o4 = place_and_pay_bank_order(&app, admin_id, &[(products[0], Decimal::ONE)]).await;
-    let inv4 = issue_invoice(&app, o4.id, &IssueInvoiceInput::default())
-        .await
-        .expect("inv 4");
+    assert!(issue_invoice(&app, o4.id, &inv_default).await.is_err());
+    let current: i64 =
+        sqlx::query_scalar("SELECT current_value FROM sequences WHERE entity_type = 'invoice'")
+            .fetch_one(&app)
+            .await
+            .expect("sequence after rollback");
+    assert_eq!(current, 3);
     assert!(
-        inv4.invoice_number.ends_with("-000004"),
-        "expected gapless 000004, got {}",
-        inv4.invoice_number
+        list_order_invoices(&app, o4.id)
+            .await
+            .expect("rolled-back documents")
+            .is_empty()
     );
+    sqlx::query("DROP TRIGGER fail_invoice_at_commit ON invoices")
+        .execute(&migrator)
+        .await
+        .expect("remove deferred failure");
+    let inv4 = issue_invoice(&app, o4.id, &inv_default)
+        .await
+        .expect("invoice after rollback");
+    assert!(inv4.invoice_number.ends_with("-000004"));
 
-    // 4. Jan-1 Europe/Paris rollover: 2026-12-31T23:30:00Z is 2027-01-01T00:30:00+01:00 in Europe/Paris.
-    let rollover_ts = OffsetDateTime::from_unix_timestamp(1_798_759_800).expect("ts"); // 2026-12-31T23:30:00Z
-    assert_eq!(
-        calendar_year_in_timezone(rollover_ts, "Europe/Paris").expect("paris year"),
-        2027
-    );
+    // Inject the transaction clock inside this isolated database. Real issuance and
+    // line triggers still run, including their same-transaction and retention checks.
+    sqlx::raw_sql(
+        "CREATE SCHEMA issuance_clock;
+         CREATE FUNCTION issuance_clock.now() RETURNS timestamptz LANGUAGE sql STABLE AS
+         $$ SELECT COALESCE(NULLIF(current_setting('gelyan.test_issued_at', true), '')::timestamptz, pg_catalog.now()) $$;
+         GRANT USAGE ON SCHEMA issuance_clock TO gelyan_app;
+         ALTER FUNCTION stamp_accounting_doc_issuance() SET search_path = issuance_clock, pg_catalog, public, pg_temp;
+         ALTER FUNCTION enforce_invoice_item_same_tx() SET search_path = issuance_clock, pg_catalog, public, pg_temp;",
+    ).execute(&migrator).await.expect("test clock");
+    for (instant, year) in [
+        ("2036-12-31 22:59:59+00", 2036_i16),
+        ("2036-12-31 23:00:00+00", 2037_i16),
+    ] {
+        let order = place_and_pay_bank_order(&app, admin_id, &[(products[0], Decimal::ONE)]).await;
+        let mut tx = app.begin().await.expect("issuance transaction");
+        sqlx::query("SET LOCAL search_path = issuance_clock, pg_catalog, public, pg_temp")
+            .execute(&mut *tx)
+            .await
+            .expect("test clock search path");
+        let timestamp: OffsetDateTime =
+            sqlx::query_scalar("SELECT set_config('gelyan.test_issued_at', $1, true)::timestamptz")
+                .bind(instant)
+                .fetch_one(&mut *tx)
+                .await
+                .expect("clock instant");
+        let invoice = gelyan_core::invoicing::issue_invoice_in_tx(&mut tx, order.id, &inv_default)
+            .await
+            .expect("actual invoice at test instant");
+        tx.commit().await.expect("committed at calendar boundary");
+        assert_eq!(invoice.issued_at, timestamp);
+        assert_eq!(invoice.invoice_number, format!("INV-{year}-000001"));
+        let sequence: i64 = sqlx::query_scalar(
+            "SELECT current_value FROM sequences WHERE legal_entity_id = $1 AND entity_type = 'invoice' AND calendar_year = $2",
+        ).bind(invoice.legal_entity_id).bind(year).fetch_one(&app).await.expect("annual sequence");
+        assert_eq!(sequence, 1);
+    }
 
     // 5. Concurrent shipments on overlapping products in opposite order -> zero deadlocks!
     let ship_in_1 = CreateShipmentInput {
@@ -627,6 +896,115 @@ async fn t3_concurrency_gapless_sequences_and_rollover(migrator: PgPool) {
     );
     s1.expect("shipment 1");
     s2.expect("shipment 2");
+
+    let order = place_and_pay_bank_order(&app, admin_id, &[(products[0], Decimal::from(2))]).await;
+    let original_payment = order.total_paid;
+    let cancel_items = [gelyan_core::InvoiceItemInput {
+        order_item_id: order.items[0].id,
+        qty: Decimal::ONE,
+    }];
+    gelyan_core::cancel_order_items_pre_invoice(
+        &app,
+        order.id,
+        &cancel_items,
+        None,
+        Some(admin_id),
+        None,
+    )
+    .await
+    .expect("cancel unpaid-to-invoice quantity after capture");
+    let amended = get_admin_order_detail(&app, order.id)
+        .await
+        .expect("amended order");
+    assert_eq!(amended.items[0].qty_canceled, "1");
+    assert_eq!(amended.total_paid, original_payment);
+    let qty_released: Decimal = sqlx::query_scalar(
+        "SELECT qty_delta FROM inventory_reservations
+        WHERE order_id = $1 AND reason = 'order_item_canceled'",
+    )
+    .bind(order.id)
+    .fetch_one(&app)
+    .await
+    .expect("partial cancellation reservation release");
+    assert_eq!(qty_released, -Decimal::ONE);
+    let invoice = issue_invoice(&app, order.id, &inv_default)
+        .await
+        .expect("invoice remaining quantity");
+    assert_eq!(invoice.items[0].qty, Decimal::ONE);
+    let alert: serde_json::Value = sqlx::query_scalar(
+        "SELECT payload FROM async_jobs
+        WHERE payload->>'reason' = 'paid_order_items_canceled' AND payload->>'order_id' = $1",
+    )
+    .bind(order.id.to_string())
+    .fetch_one(&app)
+    .await
+    .expect("reconcile captured balance");
+    assert_eq!(
+        alert["amount"],
+        Money::rounded(
+            original_payment.amount - invoice.grand_total,
+            CurrencyCode::EUR,
+            2
+        )
+        .display_with_minor_units(2)
+    );
+
+    let channel_two: Uuid = sqlx::query_scalar(
+        "INSERT INTO channels (legal_entity_id, code, name, base_currency, default_country, default_tax_included)
+         SELECT legal_entity_id, 'second', 'Second channel', base_currency, default_country, default_tax_included
+         FROM channels WHERE legal_entity_id = $1 RETURNING id",
+    ).bind(inv4.legal_entity_id).fetch_one(&migrator).await.expect("second channel of same legal entity");
+    let store_two: Uuid = sqlx::query_scalar("INSERT INTO stores (channel_id, code, name, base_url, is_default)
+        VALUES ($1, 'second-store', 'Second store', 'https://second.example.test', true) RETURNING id")
+        .bind(channel_two).fetch_one(&migrator).await.expect("second store");
+    sqlx::query("INSERT INTO product_channels (product_id, channel_id) VALUES ($1, $2)")
+        .bind(products[0])
+        .bind(channel_two)
+        .execute(&migrator)
+        .await
+        .expect("enable second channel");
+    sqlx::query("INSERT INTO product_prices (product_id, channel_id, currency_code, tax_included, price, valid_period)
+        SELECT product_id, $2, currency_code, tax_included, price, valid_period FROM product_prices
+        WHERE product_id = $1 AND customer_group_id IS NULL LIMIT 1")
+        .bind(products[0]).bind(channel_two).execute(&migrator).await.expect("second channel pricing");
+    sqlx::query(
+        "INSERT INTO product_translations (product_id, store_id, name, slug)
+        SELECT product_id, $2, name, slug FROM product_translations WHERE product_id = $1 LIMIT 1",
+    )
+    .bind(products[0])
+    .bind(store_two)
+    .execute(&migrator)
+    .await
+    .expect("second store translation");
+    sqlx::query(
+        "INSERT INTO config_values (scope_type, scope_id, module_id, path, value_json)
+        VALUES ('channel', $1, 'core_sales_invoicing', 'invoice_prefix', $2)",
+    )
+    .bind(channel_two)
+    .bind(json!("SECOND-"))
+    .execute(&app)
+    .await
+    .expect("configure second prefix");
+    let second = place_and_pay_bank_order_on_store(
+        &app,
+        admin_id,
+        &[(products[0], Decimal::ONE)],
+        Some("second-store"),
+    )
+    .await;
+    let second_invoice = issue_invoice(&app, second.id, &inv_default)
+        .await
+        .expect("second channel invoice");
+    assert!(second_invoice.invoice_number.starts_with("SECOND-"));
+    assert!(second_invoice.invoice_number.ends_with("-000006"));
+    assert_eq!(second_invoice.legal_entity_id, inv4.legal_entity_id);
+    assert!(
+        gelyan_core::get_invoice(&app, inv4.id)
+            .await
+            .expect("historical number")
+            .invoice_number
+            .ends_with("-000004")
+    );
 }
 
 // ============================================================================
@@ -909,8 +1287,12 @@ async fn t4_shipments_lifecycle_and_virtual_orders(migrator: PgPool) {
 // T5 — Credit Memos, Restock, Offline Confirmation & Online PSP Refund Worker
 // ============================================================================
 
+#[derive(Default)]
 struct MockOnlinePaymentProvider {
-    recorded_idempotency_keys: Arc<Mutex<Vec<String>>>,
+    recorded_idempotency_keys: Mutex<Vec<String>>,
+    next_status: Mutex<Option<&'static str>>,
+    started: tokio::sync::Notify,
+    release: tokio::sync::Notify,
 }
 
 #[async_trait]
@@ -939,9 +1321,31 @@ impl PaymentProvider for MockOnlinePaymentProvider {
             .lock()
             .expect("lock")
             .push(ctx.idempotency_key.clone());
+        let status = self
+            .next_status
+            .lock()
+            .expect("lock")
+            .take()
+            .unwrap_or("pending");
+        if status == "early_webhook" {
+            self.started.notify_one();
+            self.release.notified().await;
+        } else if status == "unknown" {
+            return Err(GelyanError::Internal {
+                message: "mock transport error".to_owned(),
+            });
+        }
+        let provider_refund_id = mock_refund_id(&ctx.idempotency_key);
         Ok(PaymentRefundResult {
-            provider_refund_id: format!("re_mock_{}", ctx.payment_refund_id.simple()),
-            status: Some("succeeded".to_owned()),
+            provider_refund_id,
+            status: Some(
+                if status == "early_webhook" {
+                    "pending"
+                } else {
+                    status
+                }
+                .to_owned(),
+            ),
             metadata: json!({ "mock": true }),
         })
     }
@@ -959,6 +1363,39 @@ impl PaymentProvider for MockOnlinePaymentProvider {
     }
 }
 
+fn mock_refund_id(idempotency_key: &str) -> String {
+    format!("re_mock_{}", idempotency_key.replace(':', "_"))
+}
+
+async fn stripe_refund_event(
+    pool: &PgPool,
+    refund: &gelyan_core::CreditMemoRefundSummary,
+    order_id: Uuid,
+    attempt: i32,
+    status: &str,
+) {
+    let key = if attempt == 1 {
+        format!("refund:{}", refund.id)
+    } else {
+        format!("refund:{}:{attempt}", refund.id)
+    };
+    gelyan_core::process_stripe_webhook_event(pool, &gelyan_core::StripeWebhookEvent {
+        external_event_id: format!("evt_refund_{}", Uuid::now_v7()),
+        event_type: "refund.updated".to_owned(),
+        raw_payload: json!({
+            "payment_refund_id": refund.id,
+            "refund_order_id": order_id,
+            "refund_attempt": attempt.to_string(),
+            "refund_amount": Money::rounded(refund.amount, refund.currency_code, 2).to_minor_units(2).expect("Stripe amount"),
+            "refund_currency": refund.currency_code.as_str(),
+        }),
+        kind: gelyan_core::StripeWebhookEventKind::RefundUpdated {
+            provider_refund_id: mock_refund_id(&key),
+            status: status.to_owned(),
+        },
+    }).await.expect("refund webhook");
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn t5_credit_memos_restock_and_online_offline_refunds(migrator: PgPool) {
     let _demo = install_demo_data(&migrator).await.expect("install demo");
@@ -966,13 +1403,11 @@ async fn t5_credit_memos_restock_and_online_offline_refunds(migrator: PgPool) {
     let admin_id = create_test_admin(&migrator).await;
     let product_id = find_first_physical_product_with_stock(&app).await;
 
-    let recorded_keys = Arc::new(Mutex::new(Vec::new()));
+    let stripe = Arc::new(MockOnlinePaymentProvider::default());
     let registry = Arc::new(
         GelyanBuilder::new()
             .register_payment_provider(Arc::new(BankTransferProvider::demo()))
-            .register_payment_provider(Arc::new(MockOnlinePaymentProvider {
-                recorded_idempotency_keys: Arc::clone(&recorded_keys),
-            }))
+            .register_payment_provider(stripe.clone())
             .build()
             .expect("registry"),
     );
@@ -1009,8 +1444,8 @@ async fn t5_credit_memos_restock_and_online_offline_refunds(migrator: PgPool) {
         matches!(online_err, GelyanError::Validation { ref code, .. } if code == "online_refund_not_supported")
     );
 
-    let qty_before_restock: Decimal = sqlx::query_scalar(
-        "SELECT quantity FROM inventory_items WHERE product_id = $1 AND source_code = 'default'",
+    let stock_before_credit: (Decimal, Decimal) = sqlx::query_as(
+        "SELECT quantity, reserved_qty FROM inventory_items WHERE product_id = $1 AND source_code = 'default'",
     )
     .bind(product_id)
     .fetch_one(&app)
@@ -1049,15 +1484,28 @@ async fn t5_credit_memos_restock_and_online_offline_refunds(migrator: PgPool) {
     let refund = cm.refund.as_ref().expect("refund");
     assert_eq!(refund.status, "pending");
 
-    // Verify stock was incremented by 1.
-    let qty_after_restock: Decimal = sqlx::query_scalar(
-        "SELECT quantity FROM inventory_items WHERE product_id = $1 AND source_code = 'default'",
+    let stock_after_credit: (Decimal, Decimal) = sqlx::query_as(
+        "SELECT quantity, reserved_qty FROM inventory_items WHERE product_id = $1 AND source_code = 'default'",
     )
     .bind(product_id)
     .fetch_one(&app)
     .await
-    .expect("qty after");
-    assert_eq!(qty_after_restock, qty_before_restock + Decimal::ONE);
+    .expect("stock after credit");
+    assert_eq!(
+        stock_after_credit,
+        (stock_before_credit.0, stock_before_credit.1 - Decimal::ONE)
+    );
+    assert!(!cm.items[0].returned_to_stock);
+    let release: Decimal = sqlx::query_scalar(
+        "SELECT qty_delta FROM inventory_reservations
+         WHERE order_id = $1 AND reason = 'credit_memo_reservation_release'",
+    )
+    .bind(order.id)
+    .fetch_one(&app)
+    .await
+    .expect("credit release journal");
+    assert_eq!(release, -Decimal::ONE);
+    assert_eq!(cm.adjustment_tax_rate, Decimal::from(20));
 
     // Order next_action must surface `review_refund` while offline refund is pending!
     let detail_pending = get_admin_order_detail(&app, order.id)
@@ -1096,6 +1544,26 @@ async fn t5_credit_memos_restock_and_online_offline_refunds(migrator: PgPool) {
         1
     );
 
+    let shipped = create_shipment(
+        &app,
+        order.id,
+        &CreateShipmentInput {
+            items: None,
+            source_code: None,
+            carrier_code: None,
+            method_code: None,
+            mark_as_shipped: true,
+            tracks: vec![],
+            comment: None,
+            actor_admin_id: None,
+            actor_name: None,
+        },
+    )
+    .await
+    .expect("ship only the unit still reserved");
+    assert_eq!(shipped.items[0].qty, Decimal::ONE);
+    assert_eq!(shipped.source_code, "default");
+
     // Refunding more than total_paid must be rejected with 409 refund_exceeds_paid_amount.
     let over_err = create_credit_memo(
         &app,
@@ -1129,13 +1597,77 @@ async fn t5_credit_memos_restock_and_online_offline_refunds(migrator: PgPool) {
         "expected 409 refund_exceeds_paid_amount, got: {over_err:?}"
     );
 
+    let credit_shipped = create_credit_memo(
+        &app,
+        &registry,
+        order.id,
+        &CreateCreditMemoInput {
+            invoice_id: inv.id,
+            items: vec![CreditMemoItemInput {
+                order_item_id: order.items[0].id,
+                qty: Decimal::ONE,
+                return_to_stock: true,
+            }],
+            shipping_refund_excl_tax: Decimal::ZERO,
+            adjustment: None,
+            refund_mode: RefundMode::Offline,
+            mark_offline_settled: false,
+            bank_reference: None,
+            reason: None,
+            actor_admin_id: None,
+            actor_name: None,
+        },
+    )
+    .await
+    .expect("return shipped item");
+    assert!(credit_shipped.items[0].returned_to_stock);
+    let journal: (String, Decimal) = sqlx::query_as(
+        "SELECT source_code, qty_delta FROM inventory_reservations WHERE shipment_item_id = $1",
+    )
+    .bind(shipped.items[0].id)
+    .fetch_one(&app)
+    .await
+    .expect("return journal");
+    assert_eq!(journal, ("default".to_owned(), Decimal::ONE));
+
+    let contested = place_and_pay_bank_order(&app, admin_id, &[(product_id, Decimal::ONE)]).await;
+    let invoice = &list_order_invoices(&app, contested.id)
+        .await
+        .expect("contested invoice")[0];
+    let contention = CreateCreditMemoInput {
+        invoice_id: invoice.id,
+        items: vec![CreditMemoItemInput {
+            order_item_id: contested.items[0].id,
+            qty: Decimal::ONE,
+            return_to_stock: false,
+        }],
+        shipping_refund_excl_tax: Decimal::ZERO,
+        adjustment: None,
+        refund_mode: RefundMode::Offline,
+        mark_offline_settled: false,
+        bank_reference: None,
+        reason: None,
+        actor_admin_id: None,
+        actor_name: None,
+    };
+    let (left, right) = tokio::join!(
+        create_credit_memo(&app, &registry, contested.id, &contention),
+        create_credit_memo(&app, &registry, contested.id, &contention),
+    );
+    assert_ne!(left.is_ok(), right.is_ok());
+    assert_eq!(
+        list_order_credit_memos(&app, contested.id)
+            .await
+            .expect("one contested credit")
+            .len(),
+        1
+    );
+
     // Part B: Stripe order -> online refund executed outside SQL tx by PaymentExecuteRefundHandler.
-    let cart = add_cart_item(&app, None, None, product_id, Decimal::ONE, json!({}))
+    let cart = add_cart_item(&app, None, None, product_id, Decimal::from(3), json!({}))
         .await
         .expect("cart");
-    let stripe_provider = MockOnlinePaymentProvider {
-        recorded_idempotency_keys: Arc::clone(&recorded_keys),
-    };
+
     let placed_stripe = place_order(
         &app,
         &PlaceOrderInput {
@@ -1153,105 +1685,231 @@ async fn t5_credit_memos_restock_and_online_offline_refunds(migrator: PgPool) {
             terms_version: "v1.0-fr".to_owned(),
             expected_grand_total: cart.cart.grand_total,
         },
-        &stripe_provider,
+        stripe.as_ref(),
     )
     .await
     .expect("place stripe order");
 
-    // Simulate Stripe capture on order_payments & orders, then issue invoice.
-    sqlx::query(
-        r#"
-        UPDATE order_payments
-        SET status = 'captured',
-            amount_captured = $2,
-            metadata = metadata || '{"payment_intent_id": "pi_mock_123"}'::jsonb,
-            updated_at = now()
-        WHERE order_id = $1
-        "#,
+    let amount_minor = placed_stripe
+        .grand_total
+        .to_minor_units(2)
+        .expect("Stripe amount");
+    let session_id: String = sqlx::query_scalar(
+        "SELECT provider_transaction_id FROM order_payments WHERE order_id = $1",
     )
     .bind(placed_stripe.order_id)
-    .bind(placed_stripe.grand_total.amount)
-    .execute(&app)
+    .fetch_one(&app)
     .await
-    .expect("capture stripe payment");
-    sqlx::query(
-        r#"
-        UPDATE orders
-        SET order_status = 'confirmed',
-            payment_status = 'paid',
-            total_paid = $2,
-            payment_settled_at = now(),
-            expires_at = NULL,
-            updated_at = now()
-        WHERE id = $1
-        "#,
-    )
-    .bind(placed_stripe.order_id)
-    .bind(placed_stripe.grand_total.amount)
-    .execute(&app)
-    .await
-    .expect("mark stripe order paid");
-
-    let stripe_inv = issue_invoice(&app, placed_stripe.order_id, &IssueInvoiceInput::default())
+    .expect("Stripe session");
+    for (attempt, session) in [(1, session_id), (2, "cs_test_excess".to_owned())] {
+        let outcome = gelyan_core::process_stripe_webhook_event(
+            &app,
+            &gelyan_core::StripeWebhookEvent {
+                external_event_id: format!("evt_capture_{attempt}"),
+                event_type: "checkout.session.completed".to_owned(),
+                raw_payload: json!({}),
+                kind: gelyan_core::StripeWebhookEventKind::CheckoutSessionCompleted {
+                    session_id: session,
+                    payment_status: "paid".to_owned(),
+                    amount_total_minor: amount_minor,
+                    currency: "eur".to_owned(),
+                    order_id: Some(placed_stripe.order_id),
+                    attempt_number: Some(attempt),
+                    payment_intent_id: Some(format!("pi_test_{attempt}")),
+                    charge_id: None,
+                },
+            },
+        )
         .await
-        .expect("issue stripe invoice");
+        .expect("Stripe capture webhook");
+        if attempt == 1 {
+            assert!(matches!(
+                outcome,
+                gelyan_core::WebhookProcessOutcome::Captured { .. }
+            ));
+        } else {
+            assert!(matches!(
+                outcome,
+                gelyan_core::WebhookProcessOutcome::AnomalyRefundQueued { .. }
+            ));
+        }
+    }
+    let invoices = list_order_invoices(&app, placed_stripe.order_id)
+        .await
+        .expect("Stripe invoices");
+    assert_eq!(invoices.len(), 1);
+    let stripe_inv = gelyan_core::get_invoice(&app, invoices[0].id)
+        .await
+        .expect("auto-invoiced on capture");
     let stripe_detail = get_admin_order_detail(&app, placed_stripe.order_id)
         .await
         .expect("stripe detail");
 
-    let stripe_cm = create_credit_memo(
-        &app,
-        &registry,
-        placed_stripe.order_id,
-        &CreateCreditMemoInput {
-            invoice_id: stripe_inv.id,
-            items: vec![CreditMemoItemInput {
-                order_item_id: stripe_detail.items[0].id,
-                qty: Decimal::ONE,
-                return_to_stock: false,
-            }],
-            shipping_refund_excl_tax: stripe_inv.shipping_excl_tax,
-            adjustment: None,
-            refund_mode: RefundMode::Online,
-            mark_offline_settled: false,
-            bank_reference: None,
-            reason: Some("Remboursement intégral Stripe".to_owned()),
-            actor_admin_id: Some(admin_id),
-            actor_name: None,
+    let order_id = stripe_detail.id;
+    let input = CreateCreditMemoInput {
+        invoice_id: stripe_inv.id,
+        items: vec![CreditMemoItemInput {
+            order_item_id: stripe_detail.items[0].id,
+            qty: Decimal::ONE,
+            return_to_stock: false,
+        }],
+        shipping_refund_excl_tax: Decimal::ZERO,
+        adjustment: None,
+        refund_mode: RefundMode::Online,
+        mark_offline_settled: false,
+        bank_reference: None,
+        reason: None,
+        actor_admin_id: Some(admin_id),
+        actor_name: None,
+    };
+    let worker = AsyncWorker::new(
+        app.clone(),
+        WorkerConfig {
+            queue: "refund-test".to_owned(),
+            ..WorkerConfig::default()
         },
+        &registry,
     )
-    .await
-    .expect("create stripe online credit memo");
-    let stripe_refund_id = stripe_cm.refund.as_ref().expect("refund").id;
-
-    // Drain async_jobs with AsyncWorker wired to PaymentExecuteRefundHandler.
-    let worker = AsyncWorker::new(app.clone(), WorkerConfig::default(), &registry).with_handler(
+    .with_handler(
         JOB_TYPE_PAYMENT_EXECUTE_REFUND,
         Arc::new(PaymentExecuteRefundHandler::new(
             app.clone(),
             Arc::clone(&registry),
         )),
     );
-    for _ in 0..10 {
-        match worker.process_one().await.expect("worker tick") {
-            WorkerStepOutcome::Idle => break,
-            _ => continue,
-        }
-    }
+    let isolate_jobs = async || {
+        sqlx::query("UPDATE async_jobs SET queue = 'refund-test' WHERE job_type = $1 AND status = 'pending'")
+            .bind(JOB_TYPE_PAYMENT_EXECUTE_REFUND)
+            .execute(&app).await.expect("isolate refund job");
+    };
+    let new_credit = async || {
+        create_credit_memo(&app, &registry, order_id, &input)
+            .await
+            .expect("online credit")
+            .refund
+            .expect("linked refund")
+    };
+    let confirm = ConfirmPaymentRefundInput {
+        bank_reference: Some("VIR-STRIPE-FALLBACK".to_owned()),
+        comment: None,
+        actor_admin_id: Some(admin_id),
+        actor_name: None,
+    };
 
-    {
-        let keys = recorded_keys.lock().expect("lock");
+    let first = new_credit().await;
+    assert_eq!(first.order_payment_id, stripe_detail.payments[0].id);
+    assert_ne!(first.order_payment_id, stripe_detail.payments[1].id);
+    isolate_jobs().await;
+    let outcome = worker.process_one().await.expect("refund worker tick");
+    assert!(
+        matches!(outcome, WorkerStepOutcome::Completed { .. }),
+        "{outcome:?}"
+    );
+    assert!(
+        confirm_payment_refund(&app, first.id, &confirm)
+            .await
+            .is_err()
+    );
+    stripe_refund_event(&app, &first, order_id, 1, "succeeded").await;
+    stripe_refund_event(&app, &first, order_id, 1, "succeeded").await;
+
+    let second = new_credit().await;
+    *stripe.next_status.lock().expect("mock status") = Some("early_webhook");
+    isolate_jobs().await;
+    let (outcome, ()) = tokio::join!(worker.process_one(), async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), stripe.started.notified())
+            .await
+            .expect("PSP reached outside transaction");
         assert!(
-            keys.contains(&format!("refund:{stripe_refund_id}")),
-            "expected Idempotency-Key refund:{stripe_refund_id}, got {keys:?}"
+            confirm_payment_refund(&app, second.id, &confirm)
+                .await
+                .is_err()
         );
-    }
+        stripe_refund_event(&app, &second, order_id, 1, "succeeded").await;
+        stripe.release.notify_one();
+    });
+    assert!(matches!(
+        outcome.expect("worker result"),
+        WorkerStepOutcome::Completed { .. }
+    ));
 
-    let stripe_after = get_admin_order_detail(&app, placed_stripe.order_id)
+    let third = new_credit().await;
+    *stripe.next_status.lock().expect("mock status") = Some("failed");
+    isolate_jobs().await;
+    assert!(matches!(
+        worker.process_one().await.expect("failure"),
+        WorkerStepOutcome::Completed { .. }
+    ));
+    let (retry1, retry2) = tokio::join!(
+        gelyan_core::retry_payment_refund(&app, &registry, third.id),
+        gelyan_core::retry_payment_refund(&app, &registry, third.id),
+    );
+    assert_ne!(retry1.is_ok(), retry2.is_ok());
+    let jobs: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM async_jobs WHERE job_type = $1 AND payload @> $2")
+            .bind(JOB_TYPE_PAYMENT_EXECUTE_REFUND)
+            .bind(json!({"payment_refund_id": third.id, "psp_attempt": 2}))
+            .fetch_one(&app)
+            .await
+            .expect("retry jobs");
+    assert_eq!(jobs, 1);
+    assert!(
+        confirm_payment_refund(&app, third.id, &confirm)
+            .await
+            .is_err()
+    );
+    stripe_refund_event(&app, &third, order_id, 1, "succeeded").await;
+    *stripe.next_status.lock().expect("mock status") = Some("unknown");
+    isolate_jobs().await;
+    sqlx::query(
+        "UPDATE async_jobs SET max_attempts = 1 WHERE queue = 'refund-test' AND status = 'pending'",
+    )
+    .execute(&app)
+    .await
+    .expect("test retry exhaustion");
+    assert!(matches!(
+        worker.process_one().await.expect("unknown Stripe outcome"),
+        WorkerStepOutcome::DeadLettered { .. }
+    ));
+    assert!(
+        confirm_payment_refund(&app, third.id, &confirm)
+            .await
+            .is_err()
+    );
+    stripe_refund_event(&app, &third, order_id, 2, "canceled").await;
+    let (manual, duplicate) = tokio::join!(
+        gelyan_core::complete_admin_payment_refund(&app, third.id, None, None, Some(admin_id)),
+        gelyan_core::complete_admin_payment_refund(&app, third.id, None, None, Some(admin_id)),
+    );
+    manual.expect("offline fallback");
+    duplicate.expect("idempotent legacy replay");
+
+    let keys = stripe
+        .recorded_idempotency_keys
+        .lock()
+        .expect("keys")
+        .clone();
+    assert!(keys.contains(&format!("refund:{}", first.id)));
+    assert!(keys.contains(&format!("refund:{}:2", third.id)));
+    let detail = get_admin_order_detail(&app, order_id)
         .await
-        .expect("stripe after");
-    assert_eq!(stripe_after.payment_status, PaymentStatus::Refunded);
-    assert_eq!(stripe_after.total_refunded.amount, stripe_cm.grand_total);
+        .expect("order after settlement");
+    let credited = first.amount + second.amount + third.amount;
+    assert_eq!(detail.total_refunded.amount, credited);
+    assert_eq!(detail.payments[0].amount_refunded.amount, credited);
+    assert!(detail.payments[1].amount_refunded.amount.is_zero());
+    assert_eq!(
+        detail
+            .history
+            .iter()
+            .filter(|entry| entry
+                .comment
+                .as_deref()
+                .is_some_and(|comment| comment.contains("refund settled")
+                    || comment.contains("refund confirmed")))
+            .count(),
+        3
+    );
 }
 
 // ============================================================================
@@ -1358,9 +2016,356 @@ proptest! {
             ],
             minor_units,
         );
-        let sum_tb_base: Decimal = breakdown.iter().map(|b| b.taxable_amount).sum();
-        let sum_tb_tax: Decimal = breakdown.iter().map(|b| b.tax_amount).sum();
+        let sum_tb_base: Decimal = breakdown.iter().map(|b| b.taxable_amount.parse::<Decimal>().expect("VAT base")).sum();
+        let sum_tb_tax: Decimal = breakdown.iter().map(|b| b.vat_amount.parse::<Decimal>().expect("VAT amount")).sum();
         prop_assert_eq!(sum_tb_base, p1a.row_total_excl_tax + p1b.row_total_excl_tax);
         prop_assert_eq!(sum_tb_tax, p1a.row_tax_amount + p1b.row_tax_amount);
     }
+}
+
+#[test]
+fn t6_five_cent_rounded_slices_preserve_small_vat() {
+    for vat in [Decimal::new(1, 2), Decimal::new(3, 2)] {
+        let base = Decimal::new(15, 2);
+        let mut posted_base = Decimal::ZERO;
+        let mut posted_vat = Decimal::ZERO;
+        let mut posted_gross = Decimal::ZERO;
+        for previous in 0..5 {
+            let slice = prorate_line_amounts(
+                Decimal::from(5),
+                Decimal::ZERO,
+                base,
+                vat,
+                base + vat,
+                Decimal::from(previous),
+                Decimal::ZERO,
+                posted_base,
+                posted_vat,
+                posted_gross,
+                Decimal::ONE,
+                2,
+            );
+            assert!(!slice.row_tax_amount.is_sign_negative());
+            assert_eq!(
+                slice.row_total_excl_tax + slice.row_tax_amount,
+                slice.row_total_incl_tax
+            );
+            posted_base += slice.row_total_excl_tax;
+            posted_vat += slice.row_tax_amount;
+            posted_gross += slice.row_total_incl_tax;
+        }
+        assert_eq!(
+            (posted_base, posted_vat, posted_gross),
+            (base, vat, base + vat)
+        );
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn t6_final_invoice_shipping_and_cumulative_shipping_credits(migrator: PgPool) {
+    install_demo_data(&migrator).await.expect("install demo");
+    let app = connect_as_gelyan_app(&migrator).await;
+    let admin_id = create_test_admin(&migrator).await;
+    sqlx::query(
+        "INSERT INTO config_values (scope_type, module_id, path, value_json)
+        VALUES ('global', 'core_sales_invoicing', 'auto_invoice_on_payment', 'false'::jsonb)",
+    )
+    .execute(&app)
+    .await
+    .expect("manual invoicing");
+
+    let provider = BankTransferProvider::demo();
+    let product = find_first_physical_product_with_stock(&app).await;
+    let added = add_cart_item(&app, None, None, product, Decimal::from(5), json!({}))
+        .await
+        .expect("cart");
+    let token = added.cart_token.expect("cart token");
+    let addr = fr_addr();
+    gelyan_core::update_cart_destination(&app, Some(&token), None, "FR", Some(&addr.postcode))
+        .await
+        .expect("shipping destination");
+    let carriers: Vec<Arc<dyn gelyan_ext::ShippingCarrier>> = vec![Arc::new(
+        gelyan_shipping_standard::StandardShippingCarrier::new(
+            gelyan_shipping_standard::StandardShippingConfig {
+                flat_rate_price: Decimal::new(18, 2),
+                ..gelyan_shipping_standard::StandardShippingConfig::default()
+            },
+        )
+        .expect("shipping method"),
+    )];
+    let cart = gelyan_core::select_cart_shipping_method(
+        &app,
+        &token,
+        "standard",
+        "flat_rate",
+        &carriers,
+        &[],
+    )
+    .await
+    .expect("select flat shipping");
+    let order = gelyan_core::place_order_with_services(
+        &app,
+        &PlaceOrderInput {
+            cart_token: token,
+            customer_email: "shipping@example.test".to_owned(),
+            customer_first_name: "Camille".to_owned(),
+            customer_last_name: "Dupont".to_owned(),
+            billing_address: addr.clone(),
+            shipping_address: Some(addr),
+            buyer_company_name: None,
+            buyer_siren: None,
+            buyer_vat_number: None,
+            payment_provider_code: "bank_transfer".to_owned(),
+            terms_accepted: true,
+            terms_version: "v1.0-fr".to_owned(),
+            expected_grand_total: cart.cart.grand_total,
+        },
+        &provider,
+        &carriers,
+        Some(("standard", "flat_rate")),
+        &[],
+    )
+    .await
+    .expect("checkout with shipping");
+    let paid = confirm_bank_transfer(
+        &app,
+        order.order_id,
+        &ConfirmBankTransferInput {
+            received_amount: order.grand_total,
+            bank_reference: None,
+            received_at: None,
+            comment: None,
+            admin_id: Some(admin_id),
+        },
+    )
+    .await
+    .expect("payment");
+
+    let slice = IssueInvoiceInput {
+        items: Some(vec![gelyan_core::InvoiceItemInput {
+            order_item_id: paid.items[0].id,
+            qty: Decimal::ONE,
+        }]),
+        include_shipping: Some(false),
+        ..IssueInvoiceInput::default()
+    };
+    let mut invoiced = Decimal::ZERO;
+    let mut partial = Vec::new();
+    for _ in 0..4 {
+        let invoice = issue_invoice(&app, paid.id, &slice)
+            .await
+            .expect("partial invoice");
+        assert!(invoice.shipping_excl_tax.is_zero());
+        invoiced += invoice.grand_total;
+        partial.push(invoice);
+    }
+    let failure = issue_invoice(&app, paid.id, &slice)
+        .await
+        .expect_err("shipping cannot be left behind");
+    assert!(
+        matches!(failure, GelyanError::Conflict { code, .. } if code == "shipping_required_on_final_invoice")
+    );
+    let final_invoice = issue_invoice(&app, paid.id, &IssueInvoiceInput::default())
+        .await
+        .expect("invoice remaining items and shipping");
+    assert_eq!(final_invoice.shipping_excl_tax, Decimal::new(15, 2));
+    assert_eq!(final_invoice.shipping_tax_amount, Decimal::new(3, 2));
+    assert_eq!(
+        invoiced + final_invoice.grand_total,
+        order.grand_total.amount
+    );
+    assert_eq!(final_invoice.tax_breakdown_snapshot[0]["rate"], "20.0000");
+
+    let registry = GelyanBuilder::new().build().expect("registry");
+    let mut refunded_shipping_vat = Decimal::ZERO;
+    for _ in 0..5 {
+        let credit = create_credit_memo(
+            &app,
+            &registry,
+            paid.id,
+            &CreateCreditMemoInput {
+                invoice_id: final_invoice.id,
+                items: vec![],
+                shipping_refund_excl_tax: Decimal::new(3, 2),
+                adjustment: None,
+                refund_mode: RefundMode::Offline,
+                mark_offline_settled: false,
+                bank_reference: None,
+                reason: None,
+                actor_admin_id: None,
+                actor_name: None,
+            },
+        )
+        .await
+        .expect("shipping credit");
+        assert!(credit.shipping_tax_amount >= Decimal::ZERO);
+        assert_eq!(
+            credit.grand_total,
+            credit.shipping_excl_tax + credit.tax_amount
+        );
+        assert_eq!(credit.tax_breakdown_snapshot[0]["rate"], "20.0000");
+        refunded_shipping_vat += credit.shipping_tax_amount;
+    }
+    assert_eq!(refunded_shipping_vat, final_invoice.shipping_tax_amount);
+    let adjusted = create_credit_memo(
+        &app,
+        &registry,
+        paid.id,
+        &CreateCreditMemoInput {
+            invoice_id: partial[0].id,
+            items: vec![],
+            shipping_refund_excl_tax: Decimal::ZERO,
+            adjustment: Some(CreditMemoAdjustmentInput {
+                amount_excl_tax: Decimal::new(5, 2),
+                label: "Partial invoice adjustment".to_owned(),
+                tax_class_id: None,
+            }),
+            refund_mode: RefundMode::Offline,
+            mark_offline_settled: false,
+            bank_reference: None,
+            reason: None,
+            actor_admin_id: None,
+            actor_name: None,
+        },
+    )
+    .await
+    .expect("default partial invoice VAT rate");
+    assert_eq!(adjusted.adjustment_tax_rate, Decimal::from(20));
+    assert_eq!(adjusted.adjustment_tax_amount, Decimal::new(1, 2));
+}
+
+#[test]
+fn t6_canonical_zero_rate_groups_keep_their_exemptions() {
+    let groups = build_tax_breakdown(
+        &["VATEX-FR-FRANCHISE", "VATEX-FR-CGI261"].map(|reason| TaxBreakdownInputEntry {
+            vat_category_code: "E".to_owned(),
+            tax_rate: Decimal::ZERO,
+            exemption_reason_code: Some(reason.to_owned()),
+            exemption_mention: Some(reason.to_owned()),
+            taxable_amount: Decimal::ONE,
+            tax_amount: Decimal::ZERO,
+        }),
+        2,
+    );
+    let snapshot = serde_json::to_value(groups).expect("canonical snapshot");
+    let entries = snapshot.as_array().expect("groups");
+    assert_eq!(entries.len(), 2);
+    assert_ne!(
+        entries[0]["exemption_reason_code"],
+        entries[1]["exemption_reason_code"]
+    );
+    for entry in entries {
+        assert_eq!(entry["rate"], "0.0000");
+        assert_eq!(entry["vat_amount"], "0.00");
+        assert_eq!(entry["gross_total"], "1.00");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn t4_shipment_and_credit_use_the_orders_reserved_source(migrator: PgPool) {
+    install_demo_data(&migrator).await.expect("install demo");
+    let app = connect_as_gelyan_app(&migrator).await;
+    let admin = create_test_admin(&migrator).await;
+    let product = find_first_physical_product_with_stock(&app).await;
+    let order = place_and_pay_bank_order(&app, admin, &[(product, Decimal::ONE)]).await;
+    sqlx::query(
+        "INSERT INTO inventory_items (product_id, source_code, quantity, reserved_qty)
+        VALUES ($1, 'overflow', 10, 1)",
+    )
+    .bind(product)
+    .execute(&migrator)
+    .await
+    .expect("unrelated source reservation");
+    let mut input = CreateShipmentInput {
+        items: None,
+        source_code: Some("overflow".to_owned()),
+        carrier_code: None,
+        method_code: None,
+        mark_as_shipped: false,
+        tracks: vec![],
+        comment: None,
+        actor_admin_id: None,
+        actor_name: None,
+    };
+    assert!(
+        matches!(create_shipment(&app, order.id, &input).await, Err(GelyanError::Conflict { code, .. })
+        if code == "insufficient_order_reservation")
+    );
+
+    // Seed a stock allocation sourced from overflow while preserving the original ledger.
+    let mut tx = migrator.begin().await.expect("fixture transaction");
+    sqlx::query("UPDATE inventory_items SET reserved_qty = reserved_qty + CASE source_code
+        WHEN 'default' THEN -1 ELSE 1 END WHERE product_id = $1 AND source_code IN ('default', 'overflow')")
+        .bind(product).execute(&mut *tx).await.expect("transfer fixture reservation");
+    sqlx::query("INSERT INTO inventory_reservations (product_id, source_code, order_id, qty_delta, reason)
+        VALUES ($1, 'default', $2, -1, 'source_reallocation'), ($1, 'overflow', $2, 1, 'source_reallocation')")
+        .bind(product).bind(order.id).execute(&mut *tx).await.expect("reallocate fixture");
+    tx.commit().await.expect("reservation transferred");
+
+    let draft = create_shipment(&app, order.id, &input)
+        .await
+        .expect("ship from reserved source");
+    assert_eq!(draft.source_code, "overflow");
+    transition_shipment(
+        &app,
+        draft.id,
+        &TransitionShipmentInput {
+            status: ShipmentStatus::Canceled,
+            delivered_at: None,
+            comment: None,
+            actor_admin_id: None,
+            actor_name: None,
+        },
+    )
+    .await
+    .expect("restore the same source reservation");
+    input.source_code = None;
+    input.mark_as_shipped = true;
+    let sent = create_shipment(&app, order.id, &input)
+        .await
+        .expect("dispatch from order's only available source");
+    assert_eq!(sent.source_code, "overflow");
+
+    let invoice = &list_order_invoices(&app, order.id).await.expect("invoice")[0];
+    let registry = GelyanBuilder::new().build().expect("registry");
+    create_credit_memo(
+        &app,
+        &registry,
+        order.id,
+        &CreateCreditMemoInput {
+            invoice_id: invoice.id,
+            items: vec![CreditMemoItemInput {
+                order_item_id: order.items[0].id,
+                qty: Decimal::ONE,
+                return_to_stock: true,
+            }],
+            shipping_refund_excl_tax: Decimal::ZERO,
+            adjustment: None,
+            refund_mode: RefundMode::Offline,
+            mark_offline_settled: false,
+            bank_reference: None,
+            reason: None,
+            actor_admin_id: None,
+            actor_name: None,
+        },
+    )
+    .await
+    .expect("physical return");
+    let movements: Vec<(String, Decimal)> = sqlx::query_as(
+        "SELECT reason, qty_delta FROM inventory_reservations WHERE order_id = $1 AND source_code = 'overflow'
+           AND reason <> 'source_reallocation' ORDER BY id",
+    ).bind(order.id).fetch_all(&app).await.expect("overflow journal");
+    assert_eq!(
+        movements,
+        [
+            ("shipment_created".to_owned(), -Decimal::ONE),
+            ("shipment_canceled".to_owned(), Decimal::ONE),
+            ("shipment_created".to_owned(), -Decimal::ONE),
+            ("credit_memo_shipment_return".to_owned(), Decimal::ONE),
+        ]
+    );
+    let (physical, reserved): (Decimal, Decimal) = sqlx::query_as(
+        "SELECT quantity, reserved_qty FROM inventory_items WHERE product_id = $1 AND source_code = 'overflow'",
+    ).bind(product).fetch_one(&app).await.expect("stock balances");
+    assert_eq!((physical, reserved), (Decimal::TEN, Decimal::ONE));
 }

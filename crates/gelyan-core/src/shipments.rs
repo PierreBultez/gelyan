@@ -173,7 +173,7 @@ fn is_physical_product_type(product_type: &str) -> bool {
     !matches!(product_type, "virtual" | "downloadable")
 }
 
-/// Returns `true` if the order has zero remaining physical items (`qty_ordered - qty_canceled > 0`)
+/// Returns `true` if the order has zero remaining physical items (`qty_ordered - qty_canceled - qty_released_by_credit > 0`)
 /// and transitions `orders.fulfillment_status` to `'delivered'` when so.
 pub(crate) async fn auto_deliver_virtual_order_tx(
     tx: &mut Transaction<'_, Postgres>,
@@ -185,7 +185,7 @@ pub(crate) async fn auto_deliver_virtual_order_tx(
         FROM order_items
         WHERE order_id = $1
           AND product_type NOT IN ('virtual', 'downloadable')
-          AND (qty_ordered - qty_canceled) > 0
+          AND (qty_ordered - qty_canceled - qty_released_by_credit) > 0
         "#,
     )
     .bind(order_id)
@@ -220,7 +220,7 @@ pub(crate) async fn sync_order_fulfillment_status_tx(
 ) -> Result<String, GelyanError> {
     let rows = sqlx::query(
         r#"
-        SELECT product_type, qty_ordered, qty_shipped, qty_canceled
+        SELECT product_type, qty_ordered, qty_shipped, qty_canceled, qty_released_by_credit
         FROM order_items
         WHERE order_id = $1
         "#,
@@ -239,7 +239,8 @@ pub(crate) async fn sync_order_fulfillment_status_tx(
         let qty_ordered: Decimal = row.try_get("qty_ordered").map_err(db_err)?;
         let qty_shipped: Decimal = row.try_get("qty_shipped").map_err(db_err)?;
         let qty_canceled: Decimal = row.try_get("qty_canceled").map_err(db_err)?;
-        let active_qty = qty_ordered - qty_canceled;
+        let released: Decimal = row.try_get("qty_released_by_credit").map_err(db_err)?;
+        let active_qty = qty_ordered - qty_canceled - released;
         if is_physical_product_type(&product_type) && active_qty > Decimal::ZERO {
             has_physical = true;
             if qty_shipped > Decimal::ZERO {
@@ -487,7 +488,7 @@ pub async fn create_shipment(
 
     let order_item_rows = sqlx::query(
         r#"
-        SELECT id, product_id, product_type, sku, qty_ordered, qty_shipped, qty_canceled
+        SELECT id, product_id, product_type, sku, qty_ordered, qty_shipped, qty_canceled, qty_released_by_credit
         FROM order_items
         WHERE order_id = $1
         ORDER BY id ASC
@@ -520,7 +521,11 @@ pub async fn create_shipment(
                 product_id: r.try_get("product_id").map_err(db_err)?,
                 product_type: r.try_get("product_type").map_err(db_err)?,
                 sku: r.try_get("sku").map_err(db_err)?,
-                remaining: qty_ordered - qty_shipped - qty_canceled,
+                remaining: qty_ordered
+                    - qty_shipped
+                    - qty_canceled
+                    - r.try_get::<Decimal, _>("qty_released_by_credit")
+                        .map_err(db_err)?,
             },
         );
     }
@@ -580,16 +585,14 @@ pub async fn create_shipment(
         }
     }
 
-    let source_code = input
+    let preferred_source = input
         .source_code
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("default")
-        .to_owned();
-
+        .filter(|s| !s.is_empty());
+    let reservations = crate::order_stock::order_stock_reservations(&mut tx, order_id).await?;
     // Validate all requested items and build deterministic (product_id ASC, source_code ASC) stock deductions.
-    let mut stock_deductions: BTreeMap<(Uuid, String), Decimal> = BTreeMap::new();
+    let mut stock_deductions: BTreeMap<Uuid, Decimal> = BTreeMap::new();
     for (&order_item_id, &qty) in &requested {
         let Some(oi) = item_map.get(&order_item_id) else {
             return Err(GelyanError::NotFound {
@@ -618,12 +621,34 @@ pub async fn create_shipment(
             });
         }
         if let Some(pid) = oi.product_id {
-            let entry = stock_deductions
-                .entry((pid, source_code.clone()))
-                .or_insert(Decimal::ZERO);
-            *entry += qty;
+            *stock_deductions.entry(pid).or_default() += qty;
         }
     }
+
+    let source_covers_shipment = |source: &str| {
+        stock_deductions.iter().all(|(product_id, qty)| {
+            reservations
+                .get(&(*product_id, source.to_owned()))
+                .is_some_and(|available| available >= qty)
+        })
+    };
+    let selected_source = if let Some(source) = preferred_source {
+        source_covers_shipment(source).then_some(source)
+    } else if source_covers_shipment("default") {
+        Some("default")
+    } else {
+        reservations
+            .keys()
+            .map(|(_, source)| source.as_str())
+            .find(|source| source_covers_shipment(source))
+    };
+    let source_code = selected_source
+        .ok_or_else(|| GelyanError::Conflict {
+            code: "insufficient_order_reservation".to_owned(),
+            message: "requested shipment quantities are not reserved on a single matching source"
+                .to_owned(),
+        })?
+        .to_owned();
 
     // Validate optional tracks before mutating DB.
     for track in &input.tracks {
@@ -641,49 +666,19 @@ pub async fn create_shipment(
         }
     }
 
-    // Deduct stock in strictly ascending (product_id ASC, source_code ASC) order (BTreeMap guarantees order).
-    for ((product_id, src), qty) in &stock_deductions {
-        let updated: Option<Uuid> = sqlx::query_scalar(
-            r#"
-            UPDATE inventory_items
-            SET quantity = quantity - $1,
-                reserved_qty = reserved_qty - $1,
-                updated_at = now()
-            WHERE product_id = $2
-              AND source_code = $3
-              AND reserved_qty >= $1
-            RETURNING id
-            "#,
+    for (&product_id, &qty) in &stock_deductions {
+        crate::order_stock::update_order_stock(&mut tx, product_id, &source_code, -qty, -qty)
+            .await?;
+        crate::order_stock::log_stock_movement(
+            &mut tx,
+            order_id,
+            product_id,
+            &source_code,
+            -qty,
+            "shipment_created",
+            None,
         )
-        .bind(qty)
-        .bind(product_id)
-        .bind(src)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db_err)?;
-
-        if updated.is_none() {
-            return Err(GelyanError::Conflict {
-                code: "shipment_qty_exceeds_remaining".to_owned(),
-                message: format!(
-                    "insufficient reserved stock for product {product_id} at source {src}"
-                ),
-            });
-        }
-
-        sqlx::query(
-            r#"
-            INSERT INTO inventory_reservations (product_id, source_code, order_id, qty_delta, reason)
-            VALUES ($1, $2, $3, $4, 'shipment_created')
-            "#,
-        )
-        .bind(product_id)
-        .bind(src)
-        .bind(order_id)
-        .bind(-*qty)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
+        .await?;
     }
 
     // Acquire annual shipment sequence number in legal_entities.timezone.
@@ -871,6 +866,20 @@ pub async fn transition_shipment(
 ) -> Result<ShipmentDetail, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
 
+    let order_row = sqlx::query(
+        r#"
+        SELECT id, order_status, payment_status, created_at
+        FROM orders
+        WHERE id = (SELECT order_id FROM shipments WHERE id = $1)
+        FOR UPDATE
+        "#,
+    )
+    .bind(shipment_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| shipment_not_found(shipment_id))?;
+
     let shipment_row = sqlx::query(
         r#"
         SELECT id, shipment_number, order_id, source_code, status, shipped_at, delivered_at
@@ -903,19 +912,6 @@ pub async fn transition_shipment(
             ),
         });
     }
-
-    let order_row = sqlx::query(
-        r#"
-        SELECT id, order_status, payment_status, created_at
-        FROM orders
-        WHERE id = $1
-        FOR UPDATE
-        "#,
-    )
-    .bind(order_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db_err)?;
 
     let mut order_status: String = order_row.try_get("order_status").map_err(db_err)?;
     let payment_status: String = order_row.try_get("payment_status").map_err(db_err)?;
@@ -990,37 +986,18 @@ pub async fn transition_shipment(
                 }
             }
 
-            for ((product_id, src), qty) in &stock_restorations {
-                sqlx::query(
-                    r#"
-                    UPDATE inventory_items
-                    SET quantity = quantity + $1,
-                        reserved_qty = reserved_qty + $1,
-                        updated_at = now()
-                    WHERE product_id = $2
-                      AND source_code = $3
-                    "#,
+            for ((product_id, src), qty) in stock_restorations {
+                crate::order_stock::update_order_stock(&mut tx, product_id, &src, qty, qty).await?;
+                crate::order_stock::log_stock_movement(
+                    &mut tx,
+                    order_id,
+                    product_id,
+                    &src,
+                    qty,
+                    "shipment_canceled",
+                    None,
                 )
-                .bind(qty)
-                .bind(product_id)
-                .bind(src)
-                .execute(&mut *tx)
-                .await
-                .map_err(db_err)?;
-
-                sqlx::query(
-                    r#"
-                    INSERT INTO inventory_reservations (product_id, source_code, order_id, qty_delta, reason)
-                    VALUES ($1, $2, $3, $4, 'shipment_canceled')
-                    "#,
-                )
-                .bind(product_id)
-                .bind(src)
-                .bind(order_id)
-                .bind(*qty)
-                .execute(&mut *tx)
-                .await
-                .map_err(db_err)?;
+                .await?;
             }
         }
         ShipmentStatus::InTransit | ShipmentStatus::Returned | ShipmentStatus::Created => {}
@@ -1149,17 +1126,7 @@ pub async fn add_shipment_track(
     }
 
     let mut tx = pool.begin().await.map_err(db_err)?;
-    let status_raw: Option<String> =
-        sqlx::query_scalar("SELECT status FROM shipments WHERE id = $1 FOR UPDATE")
-            .bind(shipment_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(db_err)?;
-    let Some(status_raw) = status_raw else {
-        return Err(GelyanError::NotFound {
-            resource: format!("shipment {shipment_id}"),
-        });
-    };
+    let status_raw = lock_shipment_for_tracking(&mut tx, shipment_id).await?;
     if matches!(status_raw.as_str(), "delivered" | "returned" | "canceled") {
         return Err(GelyanError::Conflict {
             code: "invalid_shipment_transition".to_owned(),
@@ -1207,17 +1174,7 @@ pub async fn delete_shipment_track(
     track_id: Uuid,
 ) -> Result<(), GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
-    let status_raw: Option<String> =
-        sqlx::query_scalar("SELECT status FROM shipments WHERE id = $1 FOR UPDATE")
-            .bind(shipment_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(db_err)?;
-    let Some(status_raw) = status_raw else {
-        return Err(GelyanError::NotFound {
-            resource: format!("shipment {shipment_id}"),
-        });
-    };
+    let status_raw = lock_shipment_for_tracking(&mut tx, shipment_id).await?;
     if !matches!(status_raw.as_str(), "created" | "shipped" | "in_transit") {
         return Err(GelyanError::Conflict {
             code: "invalid_shipment_transition".to_owned(),
@@ -1242,4 +1199,30 @@ pub async fn delete_shipment_track(
 
     tx.commit().await.map_err(db_err)?;
     Ok(())
+}
+
+fn shipment_not_found(shipment_id: Uuid) -> GelyanError {
+    GelyanError::NotFound {
+        resource: format!("shipment {shipment_id}"),
+    }
+}
+
+async fn lock_shipment_for_tracking(
+    tx: &mut Transaction<'_, Postgres>,
+    shipment_id: Uuid,
+) -> Result<String, GelyanError> {
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM orders WHERE id = (SELECT order_id FROM shipments WHERE id = $1) FOR UPDATE",
+    )
+    .bind(shipment_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| shipment_not_found(shipment_id))?;
+    sqlx::query_scalar("SELECT status FROM shipments WHERE id = $1 FOR UPDATE")
+        .bind(shipment_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db_err)?
+        .ok_or_else(|| shipment_not_found(shipment_id))
 }

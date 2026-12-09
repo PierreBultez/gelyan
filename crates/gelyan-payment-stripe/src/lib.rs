@@ -401,6 +401,34 @@ impl StripePaymentProvider {
         amount_minor: i64,
         reason: &str,
     ) -> Result<(String, Option<String>), GelyanError> {
+        let idempotency_key = format!("refund:{payment_refund_id}");
+        self.execute_refund_with_key(
+            channel_id,
+            store_id,
+            payment_refund_id,
+            order_id,
+            payment_intent_id,
+            charge_id,
+            amount_minor,
+            reason,
+            &idempotency_key,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_refund_with_key(
+        &self,
+        channel_id: Option<Uuid>,
+        store_id: Option<Uuid>,
+        payment_refund_id: Uuid,
+        order_id: Uuid,
+        payment_intent_id: Option<&str>,
+        charge_id: Option<&str>,
+        amount_minor: i64,
+        reason: &str,
+        idempotency_key: &str,
+    ) -> Result<(String, Option<String>), GelyanError> {
         let cfg = self.resolve_effective_config(channel_id, store_id).await?;
         if cfg.secret_key.trim().is_empty() {
             tracing::error!(order_id = %order_id, "cannot execute Stripe refund: secret_key missing");
@@ -430,14 +458,16 @@ impl StripePaymentProvider {
         }
 
         let url = format!("{}/v1/refunds", cfg.api_base_url.trim_end_matches('/'));
-        let idempotency_key = format!("refund:{payment_refund_id}");
+        if let Some(attempt) = idempotency_key.split(':').nth(2) {
+            form.push(("metadata[gelyan_psp_attempt]", attempt.to_owned()));
+        }
         let body = encode_form_urlencoded(&form);
 
         let resp = self
             .http
             .post(&url)
             .bearer_auth(cfg.secret_key.trim())
-            .header("Idempotency-Key", &idempotency_key)
+            .header("Idempotency-Key", idempotency_key)
             .header("Content-Type", "application/x-www-form-urlencoded")
             .body(body)
             .send()
@@ -928,7 +958,7 @@ impl PaymentProvider for StripePaymentProvider {
             .ok_or_else(|| GelyanError::Internal {
                 message: "refund amount overflowed Stripe integer minor units".to_owned(),
             })?;
-        let (provider_refund_id, status) = StripePaymentProvider::execute_refund(
+        let (provider_refund_id, status) = StripePaymentProvider::execute_refund_with_key(
             self,
             Some(ctx.channel_id),
             Some(ctx.store_id),
@@ -938,6 +968,7 @@ impl PaymentProvider for StripePaymentProvider {
             ctx.charge_id.as_deref(),
             amount_minor,
             &ctx.reason,
+            &ctx.idempotency_key,
         )
         .await?;
         Ok(PaymentRefundResult {
@@ -1420,7 +1451,7 @@ pub fn parse_stripe_webhook_event(raw_body: &[u8]) -> Result<StripeWebhookEvent,
                 order_id: meta_order_id,
             }
         }
-        "refund.created" | "refund.updated" => {
+        "refund.created" | "refund.updated" | "charge.refund.updated" => {
             let provider_refund_id = required_str(obj, "id")?;
             let status = obj
                 .get("status")
@@ -1458,9 +1489,20 @@ pub fn parse_stripe_webhook_event(raw_body: &[u8]) -> Result<StripeWebhookEvent,
 
     // GDPR PII minimization (`M15`): strip `customer_details`, `customer_email`, `billing_details`,
     // `shipping_details`, names, addresses, and phones before persisting into `webhook_events.payload`.
+    let refund_object = match event_type.as_str() {
+        "refund.created" | "refund.updated" | "charge.refund.updated" => Some(obj),
+        "charge.refunded" => obj.pointer("/refunds/data/0"),
+        _ => None,
+    };
+    let refund_metadata = refund_object.and_then(|refund| refund.get("metadata"));
     let minimized_payload = json!({
         "id": external_event_id,
         "type": event_type,
+        "payment_refund_id": refund_metadata.and_then(|m| m.get("payment_refund_id")).and_then(serde_json::Value::as_str),
+        "refund_attempt": refund_metadata.and_then(|m| m.get("gelyan_psp_attempt")).and_then(serde_json::Value::as_str),
+        "refund_order_id": refund_metadata.and_then(|m| m.get("order_id")).and_then(serde_json::Value::as_str),
+        "refund_amount": refund_object.and_then(|r| r.get("amount")).and_then(serde_json::Value::as_i64),
+        "refund_currency": refund_object.and_then(|r| r.get("currency")).and_then(serde_json::Value::as_str),
         "object_id": obj.get("id").and_then(serde_json::Value::as_str),
         "status": obj.get("status").and_then(serde_json::Value::as_str),
         "payment_status": obj.get("payment_status").and_then(serde_json::Value::as_str),
