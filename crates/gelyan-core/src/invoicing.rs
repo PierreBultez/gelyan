@@ -12,7 +12,7 @@ use gelyan_ext::{GelyanRegistry, PaymentRefundContext};
 use gelyan_types::{
     ConfigFieldSchemaWithMetadata, ConfigFieldType, ConfigI18nText, ConfigSectionCategory,
     ConfigSectionSchema, ConfigSectionSchemaWithMetadata, CurrencyCode, GelyanError, Money,
-    ScopeLevel, VatCategoryCode, round_currency,
+    PaymentRefundStatus, ScopeLevel, VatCategoryCode, round_currency,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -761,6 +761,7 @@ pub struct InvoiceItemDetail {
     pub sku: String,
     pub product_name: String,
     pub qty: Decimal,
+    pub qty_creditable: Decimal,
     pub unit_price_excl_tax: Decimal,
     pub tax_rate: Decimal,
     pub vat_category_code: String,
@@ -1391,6 +1392,7 @@ pub async fn issue_invoice_in_tx(
             sku: line.sku.clone(),
             product_name: line.product_name.clone(),
             qty: line.qty,
+            qty_creditable: line.qty,
             unit_price_excl_tax: line.unit_price_excl_tax,
             tax_rate: line.tax_rate,
             vat_category_code: line.vat_category_code.clone(),
@@ -1769,12 +1771,22 @@ pub async fn get_invoice(pool: &PgPool, invoice_id: Uuid) -> Result<InvoiceDetai
     let item_rows = sqlx::query(
         r#"
         SELECT
-            id, invoice_id, order_item_id, sku, product_name, qty,
-            unit_price_excl_tax, tax_rate, vat_category_code,
-            row_tax_amount, row_discount_amount, row_total_excl_tax, row_total_incl_tax
-        FROM invoice_items
-        WHERE invoice_id = $1
-        ORDER BY id ASC
+            ii.id, ii.invoice_id, ii.order_item_id, ii.sku, ii.product_name, ii.qty,
+            ii.unit_price_excl_tax, ii.tax_rate, ii.vat_category_code,
+            ii.row_tax_amount, ii.row_discount_amount, ii.row_total_excl_tax, ii.row_total_incl_tax,
+            LEAST(ii.qty - COALESCE(credited.qty, 0), oi.qty_invoiced - oi.qty_refunded)
+                AS qty_creditable
+        FROM invoice_items ii
+        JOIN order_items oi ON oi.id = ii.order_item_id
+        LEFT JOIN (
+            SELECT cmi.order_item_id, SUM(cmi.qty) AS qty
+            FROM credit_memos cm
+            JOIN credit_memo_items cmi ON cmi.credit_memo_id = cm.id
+            WHERE cm.invoice_id = $1
+            GROUP BY cmi.order_item_id
+        ) credited ON credited.order_item_id = ii.order_item_id
+        WHERE ii.invoice_id = $1
+        ORDER BY ii.id ASC
         "#,
     )
     .bind(invoice_id)
@@ -1791,6 +1803,7 @@ pub async fn get_invoice(pool: &PgPool, invoice_id: Uuid) -> Result<InvoiceDetai
             sku: r.try_get("sku").map_err(db_err)?,
             product_name: r.try_get("product_name").map_err(db_err)?,
             qty: r.try_get("qty").map_err(db_err)?,
+            qty_creditable: r.try_get("qty_creditable").map_err(db_err)?,
             unit_price_excl_tax: r.try_get("unit_price_excl_tax").map_err(db_err)?,
             tax_rate: r.try_get("tax_rate").map_err(db_err)?,
             vat_category_code: r.try_get("vat_category_code").map_err(db_err)?,
@@ -2054,7 +2067,7 @@ pub struct CreditMemoRefundSummary {
     pub provider_code: String,
     pub provider_refund_id: Option<String>,
     pub refund_mode: String,
-    pub status: String,
+    pub status: PaymentRefundStatus,
     pub amount: Decimal,
     pub currency_code: CurrencyCode,
     pub created_at: OffsetDateTime,
@@ -2096,7 +2109,7 @@ pub struct CreditMemoSummary {
     pub currency_minor_units: u32,
     pub grand_total: Decimal,
     pub pdf_ready: bool,
-    pub refund_status: Option<String>,
+    pub refund_status: Option<PaymentRefundStatus>,
     pub issued_at: OffsetDateTime,
 }
 
@@ -2945,9 +2958,9 @@ pub async fn create_credit_memo(
         .map(str::to_owned);
     let settled_offline = input.refund_mode == RefundMode::Offline && input.mark_offline_settled;
     let refund_initial_status = if settled_offline {
-        "succeeded"
+        PaymentRefundStatus::Succeeded
     } else {
-        "pending"
+        PaymentRefundStatus::Pending
     };
     let refund_metadata = json!({
         "refund_mode": input.refund_mode.as_str(),
@@ -3027,9 +3040,10 @@ pub async fn create_credit_memo(
     .map_err(db_err)?;
 
     let history_comment = format!(
-        "Credit memo {credit_memo_number} issued ({}, refund: {} / {refund_initial_status})",
+        "Credit memo {credit_memo_number} issued ({}, refund: {} / {})",
         Money::rounded(grand_total, currency, minor_units).display_with_minor_units(minor_units),
-        input.refund_mode
+        input.refund_mode,
+        refund_initial_status.as_str(),
     );
     sqlx::query(
         r#"
@@ -3099,7 +3113,7 @@ pub async fn create_credit_memo(
             provider_code,
             provider_refund_id: None,
             refund_mode: input.refund_mode.as_str().to_owned(),
-            status: refund_initial_status.to_owned(),
+            status: refund_initial_status,
             amount: grand_total,
             currency_code: currency,
             created_at: refund_created_at,
@@ -3296,7 +3310,7 @@ pub async fn get_credit_memo(
                 provider_code: r.try_get("provider_code").map_err(db_err)?,
                 provider_refund_id: r.try_get("provider_refund_id").map_err(db_err)?,
                 refund_mode: mode,
-                status: r.try_get("status").map_err(db_err)?,
+                status: PaymentRefundStatus::parse(r.try_get("status").map_err(db_err)?)?,
                 amount: r.try_get("amount").map_err(db_err)?,
                 currency_code: parse_currency(&cur_raw)?,
                 created_at: r.try_get("created_at").map_err(db_err)?,
@@ -3447,7 +3461,11 @@ pub async fn list_credit_memos(
             currency_minor_units: r.try_get::<i16, _>("minor_units").map_err(db_err)? as u32,
             grand_total: r.try_get("grand_total").map_err(db_err)?,
             pdf_ready: r.try_get("pdf_ready").map_err(db_err)?,
-            refund_status: r.try_get("refund_status").map_err(db_err)?,
+            refund_status: r
+                .try_get::<Option<&str>, _>("refund_status")
+                .map_err(db_err)?
+                .map(PaymentRefundStatus::parse)
+                .transpose()?,
             issued_at: r.try_get("issued_at").map_err(db_err)?,
         });
     }
@@ -3514,7 +3532,7 @@ pub(crate) async fn confirm_credit_refund(
         return Ok(Some((
             summary(
                 &row,
-                status.to_owned(),
+                PaymentRefundStatus::Succeeded,
                 row.try_get("updated_at").map_err(db_err)?,
             )?,
             order_id,
@@ -3653,7 +3671,7 @@ pub async fn retry_payment_refund(
     .await?;
     let mut result = summary(
         &row,
-        "pending".to_owned(),
+        PaymentRefundStatus::Pending,
         updated.try_get("updated_at").map_err(db_err)?,
     )?;
     result.provider_refund_id = None;

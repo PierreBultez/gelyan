@@ -31,6 +31,7 @@ import {
 import {
   type AdminOrderDetailDto,
   type AdminPaymentRefundDto,
+  type OrderNextAction,
   GelyanAPIService,
   getAdminOrderResource,
   listAdminOrdersResource,
@@ -43,6 +44,8 @@ import { formatAdminDate, formatAdminDateTime } from '../core/admin-dates';
 import { AdminOrderUpdatesService } from '../core/admin-order-updates.service';
 import {
   fulfillmentStatusLabel,
+  NEXT_ACTION_BANNER_LABELS,
+  type AdminStatusFamily,
   orderStatusLabel,
   PAYMENT_ATTEMPT_LABELS,
   paymentStatusLabel,
@@ -73,6 +76,9 @@ import {
   type ConfirmCancelDialogResult,
 } from './confirm-cancel-dialog.component';
 import { OrderContractDialogComponent } from './order-contract-dialog.component';
+import { OrderCreditMemosSectionComponent } from './order-credit-memos-section.component';
+import { OrderInvoicesSectionComponent } from './order-invoices-section.component';
+import { OrderShipmentsSectionComponent } from './order-shipments-section.component';
 
 function decimalInputError(value: string) {
   return value && normalizeAdminDecimal(value) === null
@@ -100,6 +106,9 @@ const QUANTITY = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 4 });
     AdminIconComponent,
     AdminStatusBadgeComponent,
     PaymentAlertsPanelComponent,
+    OrderShipmentsSectionComponent,
+    OrderInvoicesSectionComponent,
+    OrderCreditMemosSectionComponent,
   ],
   templateUrl: './order-detail-page.component.html',
   styles: `
@@ -234,6 +243,9 @@ export class OrderDetailPageComponent {
 
   private readonly paymentPanel = viewChild<ElementRef<HTMLElement>>('paymentPanel');
   private readonly wireAmount = viewChild<ElementRef<HTMLInputElement>>('wireAmount');
+  private readonly shipmentsSection = viewChild(OrderShipmentsSectionComponent);
+  private readonly invoicesSection = viewChild(OrderInvoicesSectionComponent);
+  private readonly creditMemosSection = viewChild(OrderCreditMemosSectionComponent);
   protected readonly busy = signal(false);
   protected readonly actionMessage = signal<string | null>(null);
   protected readonly actionError = signal<string | null>(null);
@@ -286,6 +298,57 @@ export class OrderDetailPageComponent {
         this.focusPayment();
       }
     });
+  }
+
+  protected readonly nextActionBanner = NEXT_ACTION_BANNER_LABELS;
+
+  protected hasNextActionBanner(order: AdminOrderDetailDto): boolean {
+    return !!order.next_action && order.next_action !== 'none';
+  }
+
+  protected bannerTitle(action: string): string {
+    return (NEXT_ACTION_BANNER_LABELS[action as OrderNextAction] ?? '').toLowerCase();
+  }
+
+  protected nextActionBannerFamily(action: OrderNextAction): AdminStatusFamily {
+    switch (action) {
+      case 'review_refund':
+        return 'danger';
+      case 'resume_on_hold':
+        return 'warn';
+      case 'complete':
+        return 'done';
+      case 'issue_invoice':
+      case 'prepare_shipment':
+      case 'confirm_bank_transfer':
+        return 'info';
+      default:
+        return 'neutral';
+    }
+  }
+
+  /** Primary action of the « Prochaine étape » banner for the P1.2 next actions (spec §1.4). */
+  protected startNextAction(order: AdminOrderDetailDto): void {
+    switch (order.next_action) {
+      case 'issue_invoice':
+        this.invoicesSection()?.openIssueDialog();
+        break;
+      case 'prepare_shipment':
+        this.shipmentsSection()?.openCreateDialog();
+        break;
+      default:
+        break;
+    }
+  }
+
+  protected onPostPaymentChanged(): void {
+    this.orderResource.reload();
+    this.orderUpdates.notify();
+  }
+
+  protected onInvoiceIssued(): void {
+    this.creditMemosSection()?.refreshInvoices();
+    this.onPostPaymentChanged();
   }
 
   protected canHold(order: AdminOrderDetailDto): boolean {

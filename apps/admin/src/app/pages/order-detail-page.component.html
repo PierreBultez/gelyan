@@ -85,7 +85,7 @@
             }
             @if (secondaryComplete) {
               <button mat-menu-item type="button" (click)="completeOrder(order.id)">
-                Clôturer la commande
+                {{ nextActionBanner.complete }}
               </button>
             }
             @if (canCancelPreInvoice(order)) {
@@ -131,7 +131,7 @@
                 [disabled]="busy()"
                 (click)="completeOrder(order.id)"
               >
-                Clôturer la commande
+                {{ nextActionBanner.complete }}
               </button>
             }
           }
@@ -147,6 +147,28 @@
               </button>
             }
           }
+          @case ('issue_invoice') {
+            @if (auth.canWritePayments()) {
+              <button
+                matButton="filled"
+                type="button"
+                [disabled]="busy()"
+                (click)="startNextAction(order)"
+              >
+                Émettre la facture
+              </button>
+            }
+          }
+          @case ('prepare_shipment') {
+            <button
+              matButton="filled"
+              type="button"
+              [disabled]="busy()"
+              (click)="startNextAction(order)"
+            >
+              Préparer l'expédition
+            </button>
+          }
         }
       </div>
     </header>
@@ -158,6 +180,24 @@
           Sans virement, la commande expire le {{ dateTime(order.expires_at) }} et les
           {{ reservedUnits() }} unités réservées retournent en stock.
         }
+      </gelyan-admin-alert>
+    } @else if (hasNextActionBanner(order)) {
+      <gelyan-admin-alert
+        [family]="nextActionBannerFamily(order.next_action)"
+        [title]="'Prochaine étape : ' + bannerTitle(order.next_action)"
+        data-testid="next-action-banner"
+      >
+        {{
+          order.next_action === 'issue_invoice'
+            ? "Il reste des quantités non facturées sur cette commande."
+            : order.next_action === 'prepare_shipment'
+              ? "Il reste des articles physiques à expédier."
+              : order.next_action === 'complete'
+                ? 'La commande est livrée et réglée. Vous pouvez la marquer comme terminée.'
+                : order.next_action === 'review_refund'
+                  ? 'Un remboursement demande votre attention dans le panneau Paiement.'
+                  : 'Reprenez la commande là où elle a été laissée.'
+        }}
       </gelyan-admin-alert>
     }
     <gelyan-admin-payment-alerts-panel [orderId]="order.id" />
@@ -533,6 +573,24 @@
             </div>
           }
         </section>
+
+        <gelyan-admin-order-shipments-section
+          [orderId]="order.id"
+          [order]="order"
+          (changed)="onPostPaymentChanged()"
+        />
+
+        <gelyan-admin-order-invoices-section
+          [orderId]="order.id"
+          [order]="order"
+          (changed)="onInvoiceIssued()"
+        />
+
+        <gelyan-admin-order-credit-memos-section
+          [orderId]="order.id"
+          [order]="order"
+          (changed)="onPostPaymentChanged()"
+        />
 
         <section
           class="space-y-4 rounded-lg border border-line bg-surface p-4"

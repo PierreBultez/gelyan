@@ -489,6 +489,8 @@ Added with backwards-compatible defaults on `PaymentProvider` in `crates/gelyan-
 
 All endpoints live under `/api/admin/v1`, require an Admin session, emit `Cache-Control: no-store`, and are exported via `utoipa` 6 → Orval 8 (`sdk-core` + `sdk-angular`). Mutations require the `X-Gelyan-Client` CSRF header. `operator`, `admin` and `super_admin` can read documents and mutate shipments. Invoice issuance, pre-invoice cancellation and credit or refund mutations require `admin` or `super_admin`. The P1.2b PDF download operations use the same authentication and cache rules. Monetary fields always expose both exact decimal strings and server-formatted `*_display` strings.
 
+Admin order items expose `qty_shippable` as a decimal string using the balance in §4.1 (zero for virtual items). Admin invoice items expose `qty_creditable` as a decimal string using both quantity limits in §6.1. Refund responses use the `PaymentRefundStatus` enum (`pending`, `succeeded`, `failed`).
+
 ### 9.1. Endpoints
 
 | Method & Path | Purpose |
@@ -547,7 +549,7 @@ Built on the provisional **Gelyan Admin** theme ([docs/design/gelyan-admin/READM
    - **Action Banner** driven by server-computed `next_action` (« Émettre la facture », « Préparer l'expédition », « Marquer la commande terminée », « Examiner le remboursement »).
    - **Expéditions** section: list of shipments with status badges, tracking numbers (add/remove), « Nouvelle expédition » dialog (quantity inputs per physical item, virtual items clearly marked « Article virtuel — non expédié », optional initial tracking number + « Marquer comme expédiée »), and status action buttons (« Expédier », « Marquer livrée », « Annuler l'expédition »).
    - **Factures** section: list of issued invoices with number, date (`fr-FR`), `grand_total_display`, PDF readiness badge, and « Télécharger Factur-X (PDF) » button + « Émettre une facture » dialog when uninvoiced quantities remain.
-   - **Avoirs & Remboursements** section: list of issued credit memos with number, parent invoice, `grand_total_display`, linked `payment_refunds` status badge (« Remboursé », « En attente », « Échec »), « Confirmer le remboursement » / « Réessayer » buttons, « Télécharger l'avoir (PDF) », and « Créer un avoir » dialog (select invoice, qty per line + « Remettre en stock » checkbox, shipping refund, optional positive/negative adjustment + VAT rate selector, `online` vs `offline` mode, live summary).
+   - **Avoirs & Remboursements** section: list of issued credit memos with number, parent invoice, `grand_total_display`, linked `payment_refunds` status badge (« Remboursé », « En attente », « Échec »), « Confirmer le remboursement » / « Réessayer » buttons, « Télécharger l'avoir (PDF) », and « Créer un avoir » dialog (select invoice, qty per line + « Remettre en stock » checkbox, shipping refund, optional positive/negative adjustment + VAT rate selector, refund mode, live summary). The dialog shows the selected invoice's remaining quantities. For a bank transfer, it defaults to offline refund and can record a previously completed return wire with an optional bank reference.
 2. **Global Navigation Lists**:
    - Add « Factures » (`/invoices`) and « Avoirs » (`/credit-memos`) under the **Ventes** sidebar group (alongside « Commandes ») for quick accounting lookup, search by document number/order number/customer, date range filter, and one-click Factur-X PDF download.
 3. **Copy & Accessibility**:

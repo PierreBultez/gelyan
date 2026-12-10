@@ -8,7 +8,7 @@ use gelyan_core::{
     InvoiceDetail, InvoiceItemDetail, InvoiceSummary, PaginatedCreditMemos, PaginatedInvoices,
     RefundMode, ShipmentDetail, ShipmentItemDetail, ShipmentStatus, ShipmentTrackDetail,
 };
-use gelyan_types::{CurrencyCode, Money};
+use gelyan_types::{CurrencyCode, Money, PaymentRefundStatus};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
@@ -288,6 +288,8 @@ pub struct AdminInvoiceItemDto {
     pub sku: String,
     pub product_name: String,
     pub qty: String,
+    /// Quantity still eligible for a credit memo against this invoice line.
+    pub qty_creditable: String,
     pub unit_price_excl_tax: String,
     pub unit_price_excl_tax_display: String,
     pub tax_rate: String,
@@ -316,6 +318,7 @@ impl AdminInvoiceItemDto {
             sku: i.sku,
             product_name: i.product_name,
             qty: i.qty.normalize().to_string(),
+            qty_creditable: i.qty_creditable.normalize().to_string(),
             unit_price_excl_tax: unit_excl,
             unit_price_excl_tax_display: unit_excl_d,
             tax_rate: i.tax_rate.normalize().to_string(),
@@ -487,7 +490,7 @@ pub struct AdminCreditMemoRefundDto {
     pub provider_code: String,
     pub provider_refund_id: Option<String>,
     pub refund_mode: String,
-    pub status: String,
+    pub status: PaymentRefundStatus,
     pub amount: String,
     pub amount_display: String,
     pub currency_code: String,
@@ -583,7 +586,7 @@ pub struct AdminCreditMemoSummaryDto {
     pub grand_total: String,
     pub grand_total_display: String,
     pub pdf_ready: bool,
-    pub refund_status: Option<String>,
+    pub refund_status: Option<PaymentRefundStatus>,
     pub issued_at: String,
 }
 

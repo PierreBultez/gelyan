@@ -19,8 +19,8 @@ pub use money::{
     format_rate_display_for_locale, round_currency,
 };
 pub use order::{
-    Address, FulfillmentStatus, OrderNextAction, OrderPaymentStatus, OrderStatus, PaymentStatus,
-    VatCategoryCode,
+    Address, FulfillmentStatus, OrderNextAction, OrderPaymentStatus, OrderStatus,
+    PaymentRefundStatus, PaymentStatus, VatCategoryCode,
 };
 pub use scope::{Scope, ScopeLevel};
 pub use time_utils::{

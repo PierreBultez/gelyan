@@ -157,7 +157,7 @@ Payment method titles come from the API (`method_title`); « Carte (Stripe) » a
 | `confirm_bank_transfer` | `payment_status = pending` and the latest attempt is a pending `bank_transfer` and the order is `pending` or `on_hold` | Confirmer le virement (todo) | « Confirmer la réception du virement » (scrolls to and focuses the payment panel) |
 | `resume_on_hold` | `order_status = on_hold` | Suspendue · reprendre (warn) | « Lever la suspension » |
 | `prepare_shipment` | `order_status = confirmed`, `payment_status = paid`, `fulfillment_status = unfulfilled` | Préparer l'envoi (info) | none in Sprint 5 (informative note: shipments arrive in P1.2) |
-| `complete` | confirmed, settled, and delivered or returned. Explicit closure of non-tracked shipments lands with P1.2. | — | « Clôturer la commande » |
+| `complete` | confirmed, settled, and delivered or returned, when manual completion is available | — | « Marquer la commande terminée » |
 | `none` | otherwise | — | none |
 
 `needs_action` = `review_refund | confirm_bank_transfer | resume_on_hold | prepare_shipment`. The same SQL predicate feeds the dashboard, the « À traiter » view and the counter (one function in `gelyan-core`, tested once).

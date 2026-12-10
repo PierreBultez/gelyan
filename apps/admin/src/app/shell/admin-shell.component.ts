@@ -53,7 +53,11 @@ const FIRST_PARTY_NAV: readonly ShellNavGroup[] = [
   {
     id: 'sales',
     label: 'Ventes',
-    entries: [{ id: 'orders', label: 'Commandes', path: '/orders', icon: 'orders' }],
+    entries: [
+      { id: 'orders', label: 'Commandes', path: '/orders', icon: 'orders' },
+      { id: 'invoices', label: 'Factures', path: '/invoices', icon: 'invoice' },
+      { id: 'credit-memos', label: 'Avoirs', path: '/credit-memos', icon: 'receipt' },
+    ],
   },
   {
     id: 'catalog',
@@ -86,8 +90,8 @@ const FIRST_PARTY_NAV: readonly ShellNavGroup[] = [
 ];
 
 const KNOWN_ICONS: ReadonlySet<string> = new Set<AdminIconName>([
-  'dashboard', 'orders', 'products', 'categories', 'attributes', 'stores', 'payments',
-  'shipping', 'tax', 'search', 'extensions',
+  'dashboard', 'orders', 'invoice', 'receipt', 'products', 'categories', 'attributes', 'stores',
+  'payments', 'shipping', 'tax', 'search', 'extensions',
 ]);
 
 /** Builds the sidebar groups: first-party entries + extension routes, empty groups hidden. */

@@ -108,6 +108,8 @@ describe('AdminShellComponent (README §4)', () => {
     for (const label of [
       'Tableau de bord',
       'Commandes',
+      'Factures',
+      'Avoirs',
       'Produits',
       'Catégories',
       'Attributs',
@@ -120,9 +122,11 @@ describe('AdminShellComponent (README §4)', () => {
     ]) {
       expect(text).toContain(label);
     }
-    for (const p1 of ['Factures', 'Expéditions', 'Rétractations', 'Import CSV', 'Pages légales', 'Équipe']) {
+    for (const p1 of ['Expéditions', 'Rétractations', 'Import CSV', 'Pages légales', 'Équipe']) {
       expect(text).not.toContain(p1);
     }
+    expect(nav.querySelector('a[href="/invoices"]')).not.toBeNull();
+    expect(nav.querySelector('a[href="/credit-memos"]')).not.toBeNull();
     const group = (id: string) => nav.querySelector(`[data-nav-group="${id}"]`)?.textContent ?? '';
     expect(group('customers')).toContain('CRM VIP');
     expect(group('extensions')).toContain('Fidélité');

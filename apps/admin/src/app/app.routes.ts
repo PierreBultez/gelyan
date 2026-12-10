@@ -45,6 +45,22 @@ export const routes: Routes = [
       import('./pages/order-detail-page.component').then((m) => m.OrderDetailPageComponent),
   },
   {
+    path: 'invoices',
+    title: 'Factures · Gelyan Admin',
+    canActivate: [adminAuthGuard],
+    loadComponent: () =>
+      import('./pages/invoices-list-page.component').then((m) => m.InvoicesListPageComponent),
+  },
+  {
+    path: 'credit-memos',
+    title: 'Avoirs · Gelyan Admin',
+    canActivate: [adminAuthGuard],
+    loadComponent: () =>
+      import('./pages/credit-memos-list-page.component').then(
+        (m) => m.CreditMemosListPageComponent,
+      ),
+  },
+  {
     path: 'products',
     title: 'Produits · Gelyan Admin',
     canActivate: [adminAuthGuard],

@@ -8,6 +8,7 @@
 import type { AdminPaymentRefundDtoMetadata } from './adminPaymentRefundDtoMetadata';
 import type { CurrencyCode } from './currencyCode';
 import type { Money } from './money';
+import type { PaymentRefundStatus } from './paymentRefundStatus';
 
 export interface AdminPaymentRefundDto {
   amount: Money;
@@ -28,6 +29,6 @@ export interface AdminPaymentRefundDto {
   provider_code: string;
   /** @nullable */
   provider_refund_id?: string | null;
-  status: string;
+  status: PaymentRefundStatus;
   updated_at: string;
 }

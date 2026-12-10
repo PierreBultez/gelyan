@@ -14,7 +14,9 @@ mkdir -p "$tools" "$artifacts"
 download() {
   local name="$1" digest="$2" url="$3"
   if [[ ! -f "$tools/$name" ]]; then
-    curl -fsSL --retry 3 "$url" -o "$tools/$name.tmp"
+    # CI runners are often rate-limited (HTTP 429) by GitHub/Maven/PyPI right after
+    # runner provisioning; retry 429/5xx with a fixed backoff instead of failing the gate.
+    curl -fsSL --retry 8 --retry-delay 10 --retry-max-time 300 "$url" -o "$tools/$name.tmp"
     mv "$tools/$name.tmp" "$tools/$name"
   fi
   printf '%s  %s\n' "$digest" "$tools/$name" | sha256sum --check --status

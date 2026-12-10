@@ -1,6 +1,6 @@
 //! Credit-memo refund reconciliation. Anomaly refunds use the independent payment workflow.
 
-use gelyan_types::{GelyanError, Money};
+use gelyan_types::{GelyanError, Money, PaymentRefundStatus};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
@@ -110,7 +110,7 @@ pub(crate) fn credit_refund_can_confirm(row: &PgRow) -> Result<bool, GelyanError
 
 pub(crate) fn summary(
     row: &PgRow,
-    status: String,
+    status: PaymentRefundStatus,
     updated_at: OffsetDateTime,
 ) -> Result<CreditMemoRefundSummary, GelyanError> {
     let metadata: Value = row.try_get("metadata").map_err(db_err)?;
@@ -150,7 +150,7 @@ pub(crate) async fn settle_credit_refund(
         return Ok((
             summary(
                 row,
-                current_status.to_owned(),
+                PaymentRefundStatus::Succeeded,
                 row.try_get("updated_at").map_err(db_err)?,
             )?,
             None,
@@ -207,7 +207,7 @@ pub(crate) async fn settle_credit_refund(
     .await
     .map_err(db_err)?;
 
-    let mut result = summary(row, "succeeded".to_owned(), updated_at)?;
+    let mut result = summary(row, PaymentRefundStatus::Succeeded, updated_at)?;
     if result.provider_refund_id.is_none() {
         result.provider_refund_id = settlement.provider_refund_id.map(str::to_owned);
     }
