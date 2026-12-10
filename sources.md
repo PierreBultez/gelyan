@@ -54,3 +54,12 @@ Public documentation and primary texts reviewed on 10 December 2026. The referen
 - Meilisearch Community Edition (MIT): https://www.meilisearch.com/docs
 - Angular v22, SSR transfer cache (`HTTP_TRANSFER_CACHE_ORIGIN_MAP`), `allowedHosts` & Angular CLI MCP: https://angular.dev/events/v22 · https://angular.dev/guide/ssr · https://angular.dev/api/ssr/node/AngularNodeAppEngine · https://angular.dev/ai/mcp
 - Orval 8 (`httpResource` + `fetch`): https://github.com/orval-labs/orval
+
+## KulaMail integration
+
+Public provider references reviewed on 10 December 2026 for the optional P1.3e connector.
+
+- [API authentication, errors and idempotency](https://kulamail.com/docs/api/introduction) and [transactional email endpoint and attachments](https://kulamail.com/docs/api/emails).
+- [Signed webhooks](https://kulamail.com/docs/api/webhooks) and [test spaces and simulated recipients](https://kulamail.com/docs/api/test-spaces).
+- [SMTP relay](https://kulamail.com/docs/api/smtp), [domain verification and suppressions](https://kulamail.com/docs/api/domains-and-suppressions) and [merchant spaces](https://kulamail.com/docs/api/spaces).
+- [Data processing agreement](https://kulamail.com/legal/dpa) and [subprocessors](https://kulamail.com/legal/subprocessors).

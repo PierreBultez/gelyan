@@ -6,7 +6,7 @@
 
 1. A guest who bought two items can declare a withdrawal for one or both, keep a dated copy, and contact the shop even if the order number contains a typo. The merchant receives a case to investigate. Matching it, receiving a parcel and refunding the buyer are separate actions.
 2. A verified shopper can obtain their personal data and request erasure. Their ordinary customer profile disappears immediately on verified erasure. The merchant can explain exactly which records remain, who can see them and when they will be disposed of.
-3. A real store sends transactional messages from committed business events. A demo never sends external mail. A merchant can distinguish a queued receipt, a transport failure and a successful handoff, and act on each.
+3. A real store sends transactional messages from committed business events. A demo never sends external mail. A merchant can distinguish a queued receipt, a transport failure and a successful handoff. Stores that connect KulaMail also see delivery and rejection events in the Admin.
 4. The storefront exposes the warranty and mediation information before purchase. Optional trackers respect the visitor's choice and announced reductions use an evidenced prior price.
 
 ### Starting point
@@ -111,6 +111,8 @@ Perform network I/O after commit. Retry transient failures with bounded backoff 
 
 **Demo and tests.** Select an in-process capture/suppression transport before opening any SMTP connection. Neither real recipients nor SMTP credentials can override demo mode. A captured message is labelled simulated, never marked as externally sent. Use synthetic data for previews, include a real multipart/PDF test against a loopback capture service, and verify zero outbound network attempts in demo. A production transport outage raises an alert while intake continues.
 
+**Provider choice.** Ship the generic encrypted SMTP transport in P1.3a. [P1.3e adds KulaMail](kulamail-integration.md) as an optional API transport, with signed delivery feedback, reconciliation and a guided Admin setup. Keep the queue, templates, recipient checks, proof and sealed PDF logic shared. A provider change cannot automatically re-route a delivery with uncertain acceptance.
+
 ## 5. Other storefront obligations in the roadmap
 
 | Deliverable | Acceptance in P1.3d |
@@ -136,5 +138,6 @@ All new API operations use RFC 9457, OpenAPI and both generated Orval SDKs. Pers
 | G2 | Under the runtime DB role, deny pre-deadline erasure and ordinary reads of archived data, including direct IDs, CSV, PDF and stale mail. Exercise fiscal boundary/DST, leap year, deferred delivery and a younger credit memo. Inject a mid-scrub failure, roll back every affected field, then retry. Test controlled history redaction, blob deletion retry and restore/replay. | P1.3c |
 | L1 | At 375 and 1280 px, keyboard and axe WCAG 2.1 AA checks cover filing, receipt and Admin review. Confirm the full guarantee and real mediator are reachable before purchase, optional trackers stay silent on refusal, and only substantiated price cuts have a badge. | P1.3b/d |
 | L2 | Rehearse native, explicit external, demo and pre-production withdrawal configurations. A real B2C shop never falls back to a waiting page. During a mail outage, durable submissions accumulate and are recovered with their original times. | P1.3d |
+| K1–K4 | Verify KulaMail setup and dispatch, signed feedback, operational recovery and a controlled provider validation. See [KulaMail acceptance](kulamail-integration.md#5-acceptance). | P1.3e |
 
 Run SQL invariants as real PostgreSQL 18 `#[sqlx::test]` cases under the application role. Use deterministic clocks, concurrency tests and synthetic recipients. Each implementation PR supplies its executed manual walkthrough under [manual testing](../manual-testing/README.md). Nothing in this specification marks an implementation sprint complete.

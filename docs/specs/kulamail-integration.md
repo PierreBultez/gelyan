@@ -1,0 +1,53 @@
+# KulaMail transactional email integration
+
+**P1.3e proposal for review · 10 December 2026.** The connector sends the [P1.3 transactional messages](withdrawal-privacy-and-transactional-emails.md#4-transactional-mail) and brings delivery events into the Gelyan Admin. The [public provider references](../../sources.md#kulamail-integration) define its external contract.
+
+## 1. Merchant setup
+
+In Settings, offer **SMTP personnalisé** and **KulaMail**. SMTP is the default transport choice for a new configuration. Require a deliberate provider selection and a successful test before switching an active store. Keep capture mode for demos and local development.
+
+- The merchant creates their own KulaMail account, verifies a sending domain and connects one live KulaMail space per Gelyan legal entity. Allow dedicated test credentials for a non-production environment. Display the verified sender and space, separate live and test credentials and use the existing scoped configuration and encrypted secret storage.
+- Guide the merchant through domain verification, API key entry, a synthetic test email and registration of the signed webhook. Use `GET /v1/me` to check the space binding before any test send. Show the endpoint URL, last verified webhook and dispatch result. With an explicitly granted full-access space key, show domain checks and permit creation or repair of that space's webhook via the public API. With a send-only key the merchant can register the webhook in KulaMail and paste its secret into Gelyan. Keep credentials server-side, write-only in the Admin and independently rotatable. If the merchant enables full-access operations, store that key separately from the worker's send-only key. Restrict changes to settings administrators and record who changed them.
+- To show that the setup works, distinguish acceptance by KulaMail from verification of the signed callback. Show invalid keys, unverified sending domains, quota errors and missing callbacks separately. The merchant manages DNS, the KulaMail subscription and account ownership.
+- Use the published space APIs and the merchant's credentials. A joint tutorial, referral arrangement, shared account provisioning or co-branding would require agreement with KulaMail. Keep provisioning and marketing campaigns outside this sprint.
+
+## 2. Sending and recovery
+
+Implement a dedicated HTTP adapter behind `EmailTransport`, using the project’s existing HTTP client and KulaMail’s published HTTPS API origin. Use the same event, worker, localized MiniJinja message, verified Factur-X bytes and delivery intent as SMTP. Send the original text and HTML and optional PDF to `POST /v1/emails`, with a stable `Idempotency-Key` derived from the logical delivery, no open/click tracking and no provider-side template. Keep the provider, space and idempotency key fixed for a delivery once attempted. Bind only the verified recipient, approved sender and required content. Include a random, non-personal correlation ID in provider tags for callbacks arriving before the send response is stored.
+
+Persist the returned provider message ID under the tenant, space and live/test mode. Treat a queued response as provider acceptance. Surface `SUPPRESSED` as a blocked delivery. Bound and back off retries of temporary errors with the same idempotency key, honoring a valid retry hint when available. Put invalid credentials, an unverified domain, an invalid attachment or an exhausted quota into an actionable failed or blocked state. Treat a timeout after dispatch as uncertain. Retry the original request with the same idempotency key and check the returned message. Before any redelivery under a different key or provider, reconcile the original outcome through a verified callback, the status API or the provider activity screen. Avoid automatic fallback across transports after a possibly accepted request. Explicitly changing the address or provider requires an audited decision after resolving the prior outcome and checking the recipient again. Never mutate the underlying order, refund or case as a side effect of delivery.
+
+Verify the PDF digest before attaching the sealed file and enforce KulaMail's documented limits. Reject oversize and unsupported attachments visibly and preserve the original document. Use private customer or Admin workflows for correcting the failure. Keep the original withdrawal statement in Gelyan, with its filing time and durable receipt snapshot, independently of KulaMail's content retention.
+
+## 3. Webhooks, reconciliation and the Admin
+
+Expose a dedicated KulaMail callback per connection using an opaque endpoint identifier. Verify the `Mailler-Signature` HMAC over the raw body with the connection secret, constant-time comparison and the documented five-minute timestamp tolerance before parsing the event. Scope every accepted event to the configured connection, provider space and live/test mode. Acknowledge only after committing a minimal event record. Deduplicate by provider event ID within the connection and process asynchronously. Retain the provider message ID, event ID, event type, provider time and a sanitized reason. Avoid retaining raw payloads, recipient addresses, subjects and credentials in webhook logs.
+
+| Provider signal | Admin outcome |
+| --- | --- |
+| Local delivery intent before provider acceptance | « En attente d’envoi » |
+| API result `QUEUED`, or webhook `email.sent` | « Accepté par KulaMail » or « Envoyé par KulaMail », according to the confirmed stage |
+| Webhook `email.delivered` | « Accepté par la messagerie destinataire » |
+| Delivery event `DELAYED` through the status API | « Livraison retardée » |
+| Webhook `email.bounced` | « Rejeté par la messagerie », with a transient, permanent or refused reason when provided |
+| Webhook `email.complained` or API `SUPPRESSED` | « Signalé comme indésirable » or « Envoi bloqué » |
+| Uncertain network result, provider failure or rejection | « À vérifier » or « Échec d’envoi », with the appropriate recovery action |
+
+Use the provider event time and allowed transitions so late or duplicate events preserve the current outcome. A complaint after delivery remains visible. An early webhook can be linked after the response arrives without inventing a delivery from unrecognized IDs. Ignore engagement events for transactional status. When a full-access space key is available, reconcile stale messages with `GET /v1/emails/{id}`. If the send response was lost before recording the provider ID, use `GET /v1/emails` with the exact correlation tag and transactional stream filter. Rate-limit these lookups and treat zero or multiple matches as unresolved. If callbacks are missing and the integration uses a send-only key, show the status as unconfirmed and give the operator a direct route to validate it in KulaMail. Provide an overview of stopped, rejected and stale priority messages, with a filtered history and permission-scoped details on the withdrawal case or order. Show only localized labels and dates. SMTP displays the confirmed relay handoff when no delivery events are available.
+
+For a failed statutory receipt, keep the legal filing timestamp and surface the original proof and an operator recovery action. Make a missing or uncertain delivery visible promptly. Record the replacement or alternative durable handoff through the case with its actual date and time. A hard-bounced address cannot be retried as if the failure were transient.
+
+## 4. Privacy and operation
+
+The merchant's setup guide documents the [processing agreement](https://kulamail.com/legal/dpa), [subprocessors](https://kulamail.com/legal/subprocessors), the provider’s stated 30-day transactional content retention and the steps for a data-subject request. Include relevant provider records in verified access or erasure work as appropriate, track any processor action and keep Gelyan's own legal evidence subject to its retention policy. Restrict who can see delivery metadata, and apply the same archive checks to feedback, manual resend and reconciliation. The worker must not submit an expired export link or an archived PDF after access to it is withdrawn. Do not fetch provider message bodies to reconcile delivery and do not sync recipients to a marketing list.
+
+## 5. Acceptance
+
+| Case | Expected evidence |
+| --- | --- |
+| K1 · Configure and send | Verify invalid/live/test keys and a non-verified sender. Send synthetic text/HTML, the original sealed Factur-X PDF and a withdrawal receipt. Confirm the PDF digest, the receipt content/time, disabled tracking and no external sends in demo. |
+| K2 · Handle feedback | Use signed test events for accepted, delivered, delayed, bounced and blocked cases. Exercise duplicates, out-of-order delivery, a callback before the HTTP response, incorrect signatures and wrong space/mode. Verify Admin labels, scoped permissions and one timeline. |
+| K3 · Recover | Simulate a timeout after acceptance, a quota or suppression failure and a disabled webhook. Verify safe retries, reconciliation without exposing content, an operator alert for a stale withdrawal receipt and deliberate recovery with no duplicated business action. |
+| K4 · Validate the real provider | Use a merchant-authorized KulaMail test space and synthetic addresses for callbacks, with the documented simulated delivery, bounce and complaint outcomes. Verify a separate controlled real mailbox receives a correct PDF and receipt using an approved sending domain. Keep marketing tracking off and record the results without keys or customer data. |
+
+KulaMail test spaces can deliver a real test copy to account members. Use the provider’s synthetic recipients for automated tests against a KulaMail test space. The everyday local suite uses a provider stub and simulated callbacks. Live provider verification needs an account, a verified sender and an explicitly approved test mailbox.

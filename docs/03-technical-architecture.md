@@ -192,6 +192,8 @@ Gelyan models order lifecycle with **three orthogonal axes** instead of conflati
 
 The public filing transaction records the immutable declaration, server time and receipt intent even when the order is unknown. A case handler can later link a verified order and use the P1.2 financial services. The existing outbox owns retries and lease fencing. SMTP runs after commit through `EmailTransport`. A stable message identifier supports reconciliation after an uncertain handoff. Demo mode selects a transport that cannot deliver externally. See the [mail contract and event matrix](specs/withdrawal-privacy-and-transactional-emails.md#4-transactional-mail).
 
+The optional [KulaMail adapter](specs/kulamail-integration.md) uses the same worker and message templates. It submits outside SQL transactions and records a provider message ID. A separate signed callback records delivery feedback and updates a tenant-scoped projection for the Admin.
+
 ---
 
 ## 6. EN 16931 VAT, Art. 293 B, EU OSS & Omnibus Calculation Model

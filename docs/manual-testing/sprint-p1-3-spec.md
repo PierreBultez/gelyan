@@ -29,11 +29,21 @@ Expect six sections and eight acceptance cases. Walk through a guest submitting 
 ## 4. Check the work left
 
 ```bash
-rg -n '^### P1\.3 delivery plan|^\| \*\*P1\.3[a-d] ' docs/05-roadmap-and-sprints.md
+rg -n '^### P1\.3 delivery plan|^\| \*\*P1\.3[a-e] ' docs/05-roadmap-and-sprints.md
 rg 'data-id="p1-3' docs/roadmap-poster.html
 ```
 
-Expect four sprint rows with dependencies and exit tests. On the poster, only `p1-3-spec` has the HTML `checked` attribute. None of P1.3a–d is marked delivered. Guest-tracking and reset mail activation is assigned to P1.4.
+Expect five sprint rows with dependencies and exit tests. On the poster, only `p1-3-spec` has the HTML `checked` attribute. None of P1.3a–e is marked delivered. Guest-tracking and reset mail activation is assigned to P1.4.
+
+## Retest after fix
+
+Verify the KulaMail connector plan with the following command.
+
+```bash
+rg -n '^## [1-5]\. |^\| K[1-4] ·|SMTP personnalisé|email.delivered|email.bounced|SMTP is the default' docs/specs/kulamail-integration.md
+```
+
+Expect five sections and cases K1–K4. Check that SMTP stays the default and the optional connector distinguishes acceptance, delay, delivery and rejection. Confirm that acceptance requires a signed callback test and a controlled mailbox test using synthetic data. These are implementation acceptance cases.
 
 ## 5. Reproduce the repository gate
 
