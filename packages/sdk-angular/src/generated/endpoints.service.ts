@@ -1315,6 +1315,40 @@ paths, and generates automatic 301 redirects for the category and all descendant
   }
 
 /**
+ * @summary Download a sealed credit note in Factur-X PDF/A-3b format.
+ */
+ downloadAdminCreditMemoPdf(id: string, options?: HttpClientBodyOptions): Observable<Blob>;
+ downloadAdminCreditMemoPdf(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<Blob>>;
+ downloadAdminCreditMemoPdf(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<Blob>>;
+  downloadAdminCreditMemoPdf(
+    id: string, options?: HttpClientObserveOptions): Observable<Blob | HttpEvent<Blob> | AngularHttpResponse<Blob>> {
+    if (options?.observe === 'events') {
+      return this.http.get(
+      `/api/admin/v1/credit-memos/${id}/pdf`,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',}
+    ) as Observable<HttpEvent<Blob>>;
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get(
+      `/api/admin/v1/credit-memos/${id}/pdf`,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',}
+    ) as Observable<AngularHttpResponse<Blob>>;
+    }
+
+    return this.http.get(
+      `/api/admin/v1/credit-memos/${id}/pdf`,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',}
+    ) as Observable<Blob>;
+  }
+
+/**
  * @summary Fetch the task-oriented Admin dashboard ("À traiter", 7-day KPIs, recent orders, EU OSS,
 low stock, incomplete products, and live service health).
  */
@@ -1417,6 +1451,40 @@ low stock, incomplete products, and live service health).
         observe: 'body',
       }
     );
+  }
+
+/**
+ * @summary Download a sealed invoice in Factur-X PDF/A-3b format.
+ */
+ downloadAdminInvoicePdf(id: string, options?: HttpClientBodyOptions): Observable<Blob>;
+ downloadAdminInvoicePdf(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<Blob>>;
+ downloadAdminInvoicePdf(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<Blob>>;
+  downloadAdminInvoicePdf(
+    id: string, options?: HttpClientObserveOptions): Observable<Blob | HttpEvent<Blob> | AngularHttpResponse<Blob>> {
+    if (options?.observe === 'events') {
+      return this.http.get(
+      `/api/admin/v1/invoices/${id}/pdf`,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',}
+    ) as Observable<HttpEvent<Blob>>;
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get(
+      `/api/admin/v1/invoices/${id}/pdf`,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',}
+    ) as Observable<AngularHttpResponse<Blob>>;
+    }
+
+    return this.http.get(
+      `/api/admin/v1/invoices/${id}/pdf`,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',}
+    ) as Observable<Blob>;
   }
 
 /**
@@ -4178,9 +4246,11 @@ export type GetAdminConfigValuesClientResult = NonNullable<AdminConfigValuesResp
 export type UpdateAdminConfigValuesClientResult = NonNullable<AdminConfigValuesResponseDto>
 export type ListAdminCreditMemosClientResult = NonNullable<AdminCreditMemoListResponseDto>
 export type GetAdminCreditMemoClientResult = NonNullable<AdminCreditMemoDetailDto>
+export type DownloadAdminCreditMemoPdfClientResult = NonNullable<Blob>
 export type GetAdminDashboardClientResult = NonNullable<AdminDashboardDto>
 export type ListAdminInvoicesClientResult = NonNullable<AdminInvoiceListResponseDto>
 export type GetAdminInvoiceClientResult = NonNullable<AdminInvoiceDetailDto>
+export type DownloadAdminInvoicePdfClientResult = NonNullable<Blob>
 export type UpdateAdminLegalEntityTaxRegimeClientResult = NonNullable<AdminLegalEntityTaxRegimeDto>
 export type ListAdminOrdersClientResult = NonNullable<AdminOrderListResponseDto>
 export type ExportAdminOrdersCsvClientResult = NonNullable<Blob>

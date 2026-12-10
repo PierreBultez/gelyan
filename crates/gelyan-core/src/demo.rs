@@ -110,6 +110,20 @@ pub async fn install_demo_data_with_media(
 
     let mut tx = pool.begin().await.map_err(db_err)?;
 
+    // The disposable demo has its own clearly marked seller for its accounting documents.
+    sqlx::query!(
+        r#"UPDATE legal_entities
+           SET legal_name = 'Kopang — Démonstration', siren = '000000000',
+               siret = '00000000000000', vat_number = 'FR12000000000',
+               legal_address = '{"street_line1":"1 rue de la Démonstration","city":"Paris","postcode":"75001","country_code":"FR"}'::jsonb
+           WHERE id = $1 AND legal_name = 'Default Legal Entity'
+               AND siren IS NULL AND siret IS NULL AND vat_number IS NULL"#,
+        baseline.legal_entity_id,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
     let std_tax_class_id: Uuid =
         sqlx::query_scalar!("SELECT id FROM tax_classes WHERE code = 'product_standard'")
             .fetch_one(&mut *tx)

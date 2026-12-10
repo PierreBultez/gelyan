@@ -1914,6 +1914,89 @@ export const getAdminCreditMemo = async (id: string, options?: RequestInit): Pro
 
 
 
+export type downloadAdminCreditMemoPdfResponse200 = {
+  data: Blob
+  status: 200
+}
+
+export type downloadAdminCreditMemoPdfResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type downloadAdminCreditMemoPdfResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type downloadAdminCreditMemoPdfResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type downloadAdminCreditMemoPdfResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type downloadAdminCreditMemoPdfResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type downloadAdminCreditMemoPdfResponse500 = {
+  data: ProblemDetails
+  status: 500
+}
+
+export type downloadAdminCreditMemoPdfResponseSuccess = (downloadAdminCreditMemoPdfResponse200) & {
+  headers: Headers;
+};
+export type downloadAdminCreditMemoPdfResponseError = (downloadAdminCreditMemoPdfResponse400 | downloadAdminCreditMemoPdfResponse401 | downloadAdminCreditMemoPdfResponse404 | downloadAdminCreditMemoPdfResponse409 | downloadAdminCreditMemoPdfResponse429 | downloadAdminCreditMemoPdfResponse500) & {
+  headers: Headers;
+};
+
+export const getDownloadAdminCreditMemoPdfUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/credit-memos/${id}/pdf`
+}
+
+/**
+ * @summary Download a sealed credit note in Factur-X PDF/A-3b format.
+ */
+export const downloadAdminCreditMemoPdf = async (id: string, options?: RequestInit): Promise<downloadAdminCreditMemoPdfResponseSuccess> => {
+
+  const res = await fetch(getDownloadAdminCreditMemoPdfUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+  if (!res.ok) {
+    const errorBody = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+    const err: globalThis.Error & {info?: downloadAdminCreditMemoPdfResponseError['data'], status?: number} = new globalThis.Error();
+    err.status = res.status;
+    try {
+      err.info = errorBody ? JSON.parse(errorBody) : {};
+    } catch (cause) {
+      Object.defineProperty(err, 'cause', { value: cause, configurable: true, writable: true });
+    }
+    throw err;
+  }
+  const body = [204, 205, 304].includes(res.status) ? null : await res.blob();
+  const data: downloadAdminCreditMemoPdfResponseSuccess['data'] = body as downloadAdminCreditMemoPdfResponseSuccess['data']
+  return { data, status: res.status, headers: res.headers } as downloadAdminCreditMemoPdfResponseSuccess
+}
+
+
+
 export type getAdminDashboardResponse200 = {
   data: AdminDashboardDto
   status: 200
@@ -2103,6 +2186,89 @@ export const getAdminInvoice = async (id: string, options?: RequestInit): Promis
 
   const data: getAdminInvoiceResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as getAdminInvoiceResponse
+}
+
+
+
+export type downloadAdminInvoicePdfResponse200 = {
+  data: Blob
+  status: 200
+}
+
+export type downloadAdminInvoicePdfResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type downloadAdminInvoicePdfResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type downloadAdminInvoicePdfResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type downloadAdminInvoicePdfResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type downloadAdminInvoicePdfResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type downloadAdminInvoicePdfResponse500 = {
+  data: ProblemDetails
+  status: 500
+}
+
+export type downloadAdminInvoicePdfResponseSuccess = (downloadAdminInvoicePdfResponse200) & {
+  headers: Headers;
+};
+export type downloadAdminInvoicePdfResponseError = (downloadAdminInvoicePdfResponse400 | downloadAdminInvoicePdfResponse401 | downloadAdminInvoicePdfResponse404 | downloadAdminInvoicePdfResponse409 | downloadAdminInvoicePdfResponse429 | downloadAdminInvoicePdfResponse500) & {
+  headers: Headers;
+};
+
+export const getDownloadAdminInvoicePdfUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/invoices/${id}/pdf`
+}
+
+/**
+ * @summary Download a sealed invoice in Factur-X PDF/A-3b format.
+ */
+export const downloadAdminInvoicePdf = async (id: string, options?: RequestInit): Promise<downloadAdminInvoicePdfResponseSuccess> => {
+
+  const res = await fetch(getDownloadAdminInvoicePdfUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+  if (!res.ok) {
+    const errorBody = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+    const err: globalThis.Error & {info?: downloadAdminInvoicePdfResponseError['data'], status?: number} = new globalThis.Error();
+    err.status = res.status;
+    try {
+      err.info = errorBody ? JSON.parse(errorBody) : {};
+    } catch (cause) {
+      Object.defineProperty(err, 'cause', { value: cause, configurable: true, writable: true });
+    }
+    throw err;
+  }
+  const body = [204, 205, 304].includes(res.status) ? null : await res.blob();
+  const data: downloadAdminInvoicePdfResponseSuccess['data'] = body as downloadAdminInvoicePdfResponseSuccess['data']
+  return { data, status: res.status, headers: res.headers } as downloadAdminInvoicePdfResponseSuccess
 }
 
 

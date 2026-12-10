@@ -85,6 +85,21 @@ jobs:
         run: |
           (cd crates/gelyan-core && sqlx migrate run && cargo sqlx prepare --check -- --all-targets)
 
+      - name: Validate Factur-X 1.07.3 fixtures (veraPDF, XSD and EN 16931 Schematron)
+        env:
+          PYTHON: /usr/bin/python3
+        run: |
+          sudo apt-get install -y default-jre-headless poppler-utils python3-lxml unzip
+          ./scripts/check-facturx.sh
+
+      - name: Upload Factur-X validation reports and fixtures
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: facturx-validation
+          path: target/facturx-validation/fixtures/
+          if-no-files-found: ignore
+
       - name: Install native Meilisearch Community Edition v1.59.0 (MIT, never the Enterprise binary)
         run: |
           mkdir -p "$HOME/.local/bin"

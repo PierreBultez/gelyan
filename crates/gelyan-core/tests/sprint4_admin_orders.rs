@@ -1,12 +1,13 @@
 use std::str::FromStr;
+use std::sync::Arc;
 
 use gelyan_core::{
-    AdminOrderListFilter, AsyncWorker, ConfirmBankTransferInput, CreateAdminInput, PlaceOrderInput,
-    RecordLateWireRefundInput, TransitionOrderAxesInput, WorkerConfig, WorkerStepOutcome,
-    add_cart_item, add_order_comment, cancel_order, complete_admin_payment_refund,
-    confirm_bank_transfer, create_admin_user, get_admin_order_detail, hold_order,
-    install_demo_data, list_admin_orders, place_order, record_late_bank_transfer_refund,
-    transition_order_axes, unhold_order,
+    AdminOrderListFilter, AsyncWorker, ConfirmBankTransferInput, CreateAdminInput,
+    LocalMediaStorage, PlaceOrderInput, RecordLateWireRefundInput, TransitionOrderAxesInput,
+    WorkerConfig, WorkerStepOutcome, add_cart_item, add_order_comment, cancel_order,
+    complete_admin_payment_refund, confirm_bank_transfer, create_admin_user,
+    get_admin_order_detail, hold_order, install_demo_data, list_admin_orders, place_order,
+    record_late_bank_transfer_refund, transition_order_axes, unhold_order,
 };
 use gelyan_ext::GelyanBuilder;
 use gelyan_payment_bank_transfer::BankTransferProvider;
@@ -259,7 +260,11 @@ async fn admin_hold_unhold_orthogonal_fulfillment_and_audit_comments(migrator_po
 
     // 6. Every outbox event written above (placed, held, unheld, paid…) has a worker route:
     //    draining the queue completes them all, none is retried or dead-lettered (review M1).
-    let registry = GelyanBuilder::new().build().expect("registry");
+    let media_dir = std::env::temp_dir().join(format!("gelyan-order-worker-{}", Uuid::new_v4()));
+    let registry = GelyanBuilder::new()
+        .with_media_storage(Arc::new(LocalMediaStorage::new(&media_dir)))
+        .build()
+        .expect("registry");
     let worker = AsyncWorker::new(pool.clone(), WorkerConfig::default(), &registry);
     let mut completed = Vec::new();
     loop {
@@ -282,6 +287,9 @@ async fn admin_hold_unhold_orthogonal_fulfillment_and_audit_comments(migrator_po
     .await
     .expect("count stuck jobs");
     assert_eq!(stuck, 0);
+    tokio::fs::remove_dir_all(media_dir)
+        .await
+        .expect("clean up test media");
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]

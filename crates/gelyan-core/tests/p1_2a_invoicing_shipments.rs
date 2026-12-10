@@ -17,8 +17,8 @@ use gelyan_core::{
     prorate_line_amounts, transition_shipment,
 };
 use gelyan_ext::{
-    GelyanBuilder, PaymentInitiationContext, PaymentInitiationResult, PaymentProvider,
-    PaymentRefundContext, PaymentRefundResult,
+    GelyanBuilder, MediaStorage, PaymentInitiationContext, PaymentInitiationResult,
+    PaymentProvider, PaymentRefundContext, PaymentRefundResult,
 };
 use gelyan_payment_bank_transfer::BankTransferProvider;
 use gelyan_types::{
@@ -2368,4 +2368,129 @@ async fn t4_shipment_and_credit_use_the_orders_reserved_source(migrator: PgPool)
         "SELECT quantity, reserved_qty FROM inventory_items WHERE product_id = $1 AND source_code = 'overflow'",
     ).bind(product).fetch_one(&app).await.expect("stock balances");
     assert_eq!((physical, reserved), (Decimal::TEN, Decimal::ONE));
+}
+
+// ============================================================================
+// P1.2b review — orphaned Factur-X blob sweep (review finding on storage.rs)
+// ============================================================================
+
+#[sqlx::test(migrations = "./migrations")]
+async fn p12b_orphaned_facturx_blob_sweep_removes_unreferenced_blob(migrator: PgPool) {
+    let _demo = install_demo_data(&migrator).await.expect("install demo");
+    let app = connect_as_gelyan_app(&migrator).await;
+    let admin_id = create_test_admin(&app).await;
+    let product_id = find_first_physical_product_with_stock(&app).await;
+    let order = place_and_pay_bank_order(&app, admin_id, &[(product_id, Decimal::ONE)]).await;
+    let invoices = list_order_invoices(&app, order.id).await.expect("invoices");
+    let inv = &invoices[0];
+
+    let root = std::env::temp_dir().join(format!("gelyan-facturx-sweep-{}", Uuid::new_v4()));
+    let storage = Arc::new(gelyan_core::media::LocalMediaStorage::new(&root));
+
+    // Simulate a render job that wrote the blob, then dead-lettered before the seal UPDATE.
+    sqlx::query(
+        "UPDATE async_jobs SET status = 'dead' WHERE job_type = 'accounting.render_facturx_pdf'",
+    )
+    .execute(&migrator)
+    .await
+    .expect("dead-letter render job");
+    let key: String = sqlx::query_scalar(
+        r#"
+        SELECT format('accounting/%s/invoices/%s/%s.pdf', i.legal_entity_id,
+               EXTRACT(YEAR FROM (i.issued_at AT TIME ZONE COALESCE(i.seller_snapshot->>'timezone', le.timezone))::date)::int,
+               i.invoice_number)
+        FROM invoices i
+        JOIN legal_entities le ON le.id = i.legal_entity_id
+        WHERE i.id = $1
+        "#,
+    )
+    .bind(inv.id)
+    .fetch_one(&app)
+    .await
+    .expect("deterministic storage key");
+    storage
+        .put(&key, b"orphaned pdf".to_vec(), "application/pdf")
+        .await
+        .expect("put orphan blob");
+
+    let removed =
+        gelyan_core::accounting::facturx::sweep_orphaned_facturx_blobs(&app, storage.as_ref())
+            .await
+            .expect("sweep");
+    assert!(removed >= 1, "the orphaned blob must be swept");
+    assert!(storage.get(&key).await.unwrap().is_none());
+
+    // A sealed document's blob is never swept: re-render, seal, sweep again.
+    sqlx::query("DELETE FROM async_jobs WHERE job_type <> 'accounting.render_facturx_pdf'")
+        .execute(&migrator)
+        .await
+        .expect("clear other jobs");
+    assert_eq!(
+        gelyan_core::accounting::facturx::recover_unsealed_documents(&app)
+            .await
+            .expect("re-enqueue"),
+        1
+    );
+    let registry = GelyanBuilder::new()
+        .with_media_storage(storage.clone())
+        .build()
+        .expect("registry");
+    let worker = AsyncWorker::new(app.clone(), WorkerConfig::default(), &registry);
+    assert!(matches!(
+        worker.process_one().await.unwrap(),
+        WorkerStepOutcome::Completed { .. }
+    ));
+    let sealed: Option<String> =
+        sqlx::query_scalar("SELECT pdf_storage_key FROM invoices WHERE id = $1")
+            .bind(inv.id)
+            .fetch_one(&app)
+            .await
+            .expect("sealed key");
+    assert_eq!(sealed.as_deref(), Some(key.as_str()));
+    assert!(storage.get(&key).await.unwrap().is_some());
+    let removed =
+        gelyan_core::accounting::facturx::sweep_orphaned_facturx_blobs(&app, storage.as_ref())
+            .await
+            .expect("second sweep");
+    assert_eq!(removed, 0);
+    assert!(storage.get(&key).await.unwrap().is_some());
+
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+// ============================================================================
+// P1.2b review — EXECUTE hardening on the Factur-X functions (migration 0015)
+// ============================================================================
+
+#[sqlx::test(migrations = "./migrations")]
+async fn p12b_facturx_functions_execute_grants_follow_hardening_pattern(migrator: PgPool) {
+    // The runtime role keeps EXECUTE on both functions.
+    let app = connect_as_gelyan_app(&migrator).await;
+    let enqueued: i64 = sqlx::query_scalar("SELECT enqueue_unsealed_facturx_documents()")
+        .fetch_one(&app)
+        .await
+        .expect("gelyan_app may call enqueue_unsealed_facturx_documents");
+    assert_eq!(enqueued, 0);
+
+    // PUBLIC no longer holds the default EXECUTE grant (non-privileged roles get
+    // "permission denied"), while gelyan_app is granted explicitly.
+    for function in [
+        "enqueue_unsealed_facturx_documents()",
+        "enqueue_anonymized_facturx_cleanup()",
+    ] {
+        let public: bool =
+            sqlx::query_scalar("SELECT has_function_privilege('public', $1, 'EXECUTE')")
+                .bind(function)
+                .fetch_one(&migrator)
+                .await
+                .expect("has_function_privilege public");
+        assert!(!public, "PUBLIC must not EXECUTE {function}");
+        let app_role: bool =
+            sqlx::query_scalar("SELECT has_function_privilege('gelyan_app', $1, 'EXECUTE')")
+                .bind(function)
+                .fetch_one(&migrator)
+                .await
+                .expect("has_function_privilege gelyan_app");
+        assert!(app_role, "gelyan_app must EXECUTE {function}");
+    }
 }

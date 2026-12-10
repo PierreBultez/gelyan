@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT pdf_storage_key FROM invoices WHERE id = $1 AND $2 AND anonymized_at IS NOT NULL\n            UNION ALL\n            SELECT pdf_storage_key FROM credit_memos WHERE id = $1 AND NOT $2 AND anonymized_at IS NOT NULL\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "pdf_storage_key",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "54ccb3647c3d0a2a3adb21ce51eefaf80ef8782fbd9634ee53a84e65f7625e89"
+}

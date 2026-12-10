@@ -6,6 +6,7 @@
 //!
 //! Strictly zero Axum / HTTP framework dependencies.
 
+pub mod accounting;
 pub mod attributes;
 pub mod auth;
 pub mod cart;
@@ -106,8 +107,8 @@ pub use invoicing::{
     CONFIG_INVOICE_PAYMENT_TERMS_TEXT, CONFIG_INVOICE_PREFIX, CONFIG_SHIPMENT_PREFIX,
     ChannelInvoicingSettings, ConfirmPaymentRefundInput, CreateCreditMemoInput,
     CreditMemoAdjustmentInput, CreditMemoDetail, CreditMemoItemDetail, CreditMemoItemInput,
-    CreditMemoRefundSummary, CreditMemoSummary, DeferredFacturxRenderHandler, INVOICING_MODULE_ID,
-    InvoiceDetail, InvoiceItemDetail, InvoiceItemInput, InvoiceSummary, IssueInvoiceInput,
+    CreditMemoRefundSummary, CreditMemoSummary, INVOICING_MODULE_ID, InvoiceDetail,
+    InvoiceItemDetail, InvoiceItemInput, InvoiceSummary, IssueInvoiceInput,
     JOB_TYPE_ACCOUNTING_RENDER_FACTURX_PDF, JOB_TYPE_PAYMENT_EXECUTE_REFUND, PaginatedCreditMemos,
     PaginatedInvoices, PaymentExecuteRefundHandler, ProratedLineAmounts, RefundMode,
     TaxBreakdownInputEntry, build_tax_breakdown, cancel_order_items_pre_invoice,

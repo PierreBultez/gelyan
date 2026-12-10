@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE legal_entities\n           SET legal_name = 'Kopang — Démonstration', siren = '000000000',\n               siret = '00000000000000', vat_number = 'FR12000000000',\n               legal_address = '{\"street_line1\":\"1 rue de la Démonstration\",\"city\":\"Paris\",\"postcode\":\"75001\",\"country_code\":\"FR\"}'::jsonb\n           WHERE id = $1 AND legal_name = 'Default Legal Entity'\n               AND siren IS NULL AND siret IS NULL AND vat_number IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "638eb9a71780e5cbf9568811c8cb9534bf490f040c77f70391363afc9c8a65ae"
+}

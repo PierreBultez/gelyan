@@ -17,6 +17,8 @@ export default defineConfig({
             // Keep the downloadable response binary and decode JSON Problem Details on failures.
             fetch: { forceSuccessResponse: true },
           },
+          downloadAdminInvoicePdf: { fetch: { forceSuccessResponse: true } },
+          downloadAdminCreditMemoPdf: { fetch: { forceSuccessResponse: true } },
         },
       },
     },

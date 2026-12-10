@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE credit_memos SET pdf_storage_key = $1, pdf_sha256 = $2\n                    WHERE id = $3 AND pdf_storage_key IS NULL AND anonymized_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4aa979ac4c712585475e4aee3e670bda123e960715c99b29cfa05e26cf77b602"
+}

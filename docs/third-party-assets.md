@@ -34,6 +34,19 @@ This file records the **non-code assets** shipped with Gelyan, which those tools
 
 Same rules as the storefront: self-hosted only, never Google Fonts, never `@fontsource/*`.
 
+## Accounting documents — Factur-X
+
+| Asset | Use | Origin and licence |
+| :--- | :--- | :--- |
+| `crates/gelyan-core/src/accounting/facturx/assets/Inter-Regular.ttf` | Embedded Inter 4.001 Latin, static weight 400, with the original optical-size axis | SIL OFL-1.1 notice adjacent. Derived using `fonttools ttLib.woff2 decompress` and `fonttools varLib.instancer … wght=400` from the byte-identical self-hosted storefront subset above. |
+| `sRGB-v4.icc` | PDF/A-3b output intent and sRGB color space | [Compact ICC Profiles](https://github.com/saucecontrol/Compact-ICC-Profiles), CC0-1.0, bundled by `krilla` with its notice under `icc/`. |
+
+The verification script downloads the Factur-X 1.07.3 EN 16931 profile XSDs distributed with
+[factur-x 3.9](https://pypi.org/project/factur-x/3.9/), the [European Commission CII validation artifacts
+1.3.15](https://github.com/ConnectingEurope/eInvoicing-EN16931/releases/tag/validation-1.3.15),
+Saxon-HE 10.9 (MPL-2.0) and veraPDF Greenfield 1.30.4 (GPL-3.0-or-later / MPL-2.0). Their SHA-256
+digests are pinned in `scripts/check-facturx.sh`. These are local and CI test inputs.
+
 ## Brand marks & icons
 
 | Asset | Origin | Licence |

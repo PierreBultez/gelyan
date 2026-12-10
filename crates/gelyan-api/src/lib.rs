@@ -340,6 +340,7 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
             get(admin_invoicing::get_order_invoices).post(admin_invoicing::post_order_invoice),
         )
         .route("/invoices/{id}", get(admin_invoicing::get_invoice_detail))
+        .route("/invoices/{id}/pdf", get(admin_invoicing::get_invoice_pdf))
         .route("/credit-memos", get(admin_invoicing::get_credit_memos))
         .route(
             "/orders/{order_id}/credit-memos",
@@ -349,6 +350,10 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
         .route(
             "/credit-memos/{id}",
             get(admin_invoicing::get_credit_memo_detail),
+        )
+        .route(
+            "/credit-memos/{id}/pdf",
+            get(admin_invoicing::get_credit_memo_pdf),
         )
         .route(
             "/payment-refunds/{id}/confirm",

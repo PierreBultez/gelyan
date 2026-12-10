@@ -70,4 +70,7 @@ else
   npm run test:e2e
 fi
 
+echo "==> 14. Validating five Factur-X PDFs and their embedded CII XML"
+./scripts/check-facturx.sh
+
 echo "ALL DEFINITION-OF-DONE CHECKS PASSED."

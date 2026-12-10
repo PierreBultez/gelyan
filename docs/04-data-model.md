@@ -1811,7 +1811,10 @@ Accounting headers are validated at issuance for their order, entity, currency a
 
 A credit that releases a reservation increments `order_items.qty_released_by_credit`. Physical returns reference their dispatched `shipment_items.id` from the stock journal and keep the original source. Fulfillment and Admin completion use the remaining physical quantities and tracking state.
 
-The recovery function `enqueue_unsealed_facturx_documents()` derives durable rendering work from the accounting tables. Run it at renderer activation in P1.2b.
+The server calls `enqueue_unsealed_facturx_documents()` when enabling the Factur-X worker. Migration 15
+excludes anonymized documents from recovery and queues deletion of sealed PDFs when the accounting
+buyer snapshot is anonymized after statutory retention. The seal remains immutable. Admin downloads
+check `anonymized_at` and verify the sealed SHA-256 before sending bytes.
 
 ## 7. Domain E — Sessions, Transactional Job Outbox & Webhooks
 

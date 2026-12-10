@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE invoices SET pdf_storage_key = $1, pdf_sha256 = $2\n                    WHERE id = $3 AND pdf_storage_key IS NULL AND anonymized_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fad4853b2be151c6bf49750a4db3fe8df8ae13cfd36e7504138280b916e690bd"
+}

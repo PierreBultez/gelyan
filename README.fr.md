@@ -47,6 +47,7 @@ La documentation technique complète se trouve dans `docs/` (en anglais) :
 - [Spécification — Checkout, Machine à États Commande & Paiements](docs/specs/checkout-and-payment-state-machine.md)
 - [Design System Kopang « Granite »](docs/design/kopang/README.md) · [Refonte UX de l'Admin Gelyan](docs/design/gelyan-admin/README.md) · [Ressources tierces & licences](docs/third-party-assets.md)
 - [Installation locale](docs/development-setup.md) (`npm run dev -- --fresh [--stripe-mock]`, `npm run test:e2e`) · [Recettes manuelles](docs/manual-testing/README.md)
+- [Factures et avoirs Factur-X](docs/specs/invoicing-and-credit-memos.md) · Valide les cinq fixtures PDF/A-3b et EN 16931 avec `./scripts/check-facturx.sh`.
 - [sources.md](sources.md) — Sources publiques approuvées (méthode Clean Room).
 - [AGENTS.md](AGENTS.md) — Directives agnostiques et méthode Clean Room.
 

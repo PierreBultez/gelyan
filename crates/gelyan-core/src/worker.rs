@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration as StdDuration;
 
 use async_trait::async_trait;
-use gelyan_ext::{GelyanRegistry, OrderEvent, OrderEventKind, OrderEventSubscriber};
+use gelyan_ext::{GelyanRegistry, MediaStorage, OrderEvent, OrderEventKind, OrderEventSubscriber};
 use gelyan_types::GelyanError;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -579,6 +579,7 @@ pub struct AsyncWorker {
     config: WorkerConfig,
     handlers: HashMap<String, Arc<dyn AsyncJobHandler>>,
     order_subscribers: Vec<Arc<dyn OrderEventSubscriber>>,
+    media_storage: Option<Arc<dyn MediaStorage>>,
     heartbeat: Option<WorkerHeartbeat>,
 }
 
@@ -601,7 +602,25 @@ impl AsyncWorker {
             );
             handlers.insert(JOB_TYPE_SEARCH_SYNC_SETTINGS.to_owned(), search_handler);
         }
-        if let Some(storage) = registry.media_storage() {
+        let media_storage = registry.media_storage();
+        if let Some(storage) = media_storage.clone() {
+            use crate::accounting::facturx::{
+                FacturxPurgeHandler, JOB_TYPE_ACCOUNTING_PURGE_FACTURX_PDF,
+            };
+            handlers.insert(
+                JOB_TYPE_ACCOUNTING_PURGE_FACTURX_PDF.to_owned(),
+                Arc::new(FacturxPurgeHandler {
+                    pool: pool.clone(),
+                    storage: Arc::clone(&storage),
+                }),
+            );
+            handlers.insert(
+                crate::invoicing::JOB_TYPE_ACCOUNTING_RENDER_FACTURX_PDF.to_owned(),
+                Arc::new(crate::accounting::facturx::FacturxRenderHandler::new(
+                    pool.clone(),
+                    Arc::clone(&storage),
+                )),
+            );
             handlers.insert(
                 JOB_TYPE_MEDIA_CLEANUP.to_owned(),
                 Arc::new(MediaCleanupJobHandler {
@@ -610,15 +629,12 @@ impl AsyncWorker {
                 }),
             );
         }
-        handlers.insert(
-            crate::invoicing::JOB_TYPE_ACCOUNTING_RENDER_FACTURX_PDF.to_owned(),
-            Arc::new(crate::invoicing::DeferredFacturxRenderHandler),
-        );
         Self {
             pool,
             config,
             handlers,
             order_subscribers: registry.order_event_subscribers().to_vec(),
+            media_storage,
             heartbeat: None,
         }
     }
@@ -821,6 +837,22 @@ impl AsyncWorker {
                         tracing::info!(?report, "async_jobs / sessions / carts housekeeping done")
                     }
                     Err(err) => tracing::error!(error = %err, "housekeeping failed"),
+                }
+                if let Some(storage) = &self.media_storage {
+                    match crate::accounting::facturx::sweep_orphaned_facturx_blobs(
+                        &self.pool,
+                        storage.as_ref(),
+                    )
+                    .await
+                    {
+                        Ok(removed) if removed > 0 => {
+                            tracing::info!(removed, "swept orphaned Factur-X blobs")
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            tracing::error!(error = %err, "orphaned Factur-X blob sweep failed")
+                        }
+                    }
                 }
             }
             ticks = ticks.wrapping_add(1);

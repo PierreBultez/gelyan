@@ -58,6 +58,7 @@
 
 - **Rust**: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo deny check licenses advisories`, `cargo test` (unit + `proptest` + `#[sqlx::test]` on native PostgreSQL 18+).
 - **API & SDKs** *(if API changed)*: `openapi.json`, `packages/sdk-core`, and `packages/sdk-angular` regenerated via Orval 8 and compiling under TypeScript `~6.0`.
+- **Factur-X**: `./scripts/check-facturx.sh` validates PDF/A-3b with veraPDF and the embedded XML with the Factur-X XSD and EN 16931 Schematron.
 - **Frontend** *(if `apps/*` or `packages/*` changed)*: Vitest green, npm license audit green, strict build clean, Playwright + axe WCAG 2.1 AA green on storefront changes (`npm run test:e2e`: disposable `gelyan_e2e` DB, native Meilisearch CE, local Stripe mock, system Chrome, 375 + 1280 px).
 - **Shared config**: **Never ignore `AGENTS.md` or `.mcp.json` in `.gitignore`**. Keep `docs/` in sync.
 

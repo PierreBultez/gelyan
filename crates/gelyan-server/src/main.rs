@@ -10,6 +10,7 @@ use std::time::Duration;
 use gelyan_api::{
     ApiModuleExtension, AppState, AppStateConfig, DEFAULT_TRUSTED_PROXIES, TrustedProxies,
 };
+use gelyan_core::accounting::facturx::recover_unsealed_documents;
 use gelyan_core::{
     AsyncWorker, ConfigService, JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY,
     JOB_TYPE_PAYMENT_EXECUTE_REFUND, JOB_TYPE_STRIPE_EXECUTE_REFUND,
@@ -591,8 +592,10 @@ async fn serve() -> Result<(), GelyanError> {
             )
             .with_handler(
                 JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY,
-                Arc::new(PaymentAnomalyAlertHandler::new(pool)),
+                Arc::new(PaymentAnomalyAlertHandler::new(pool.clone())),
             );
+        let recovered = recover_unsealed_documents(&pool).await?;
+        tracing::info!(recovered, "recovered unsealed Factur-X documents");
         let worker_task = worker.run(shutdown_rx);
         tokio::try_join!(http_srv, worker_task)?;
     } else {
