@@ -48,7 +48,7 @@ All architecture and specification documents live in `docs/`:
 - [Kopang « Granite » Design System](docs/design/kopang/README.md) · [Gelyan Admin UX redesign](docs/design/gelyan-admin/README.md) · [Third-party assets & licences](docs/third-party-assets.md)
 - [Development setup](docs/development-setup.md) (`npm run dev -- --fresh [--stripe-mock]`, `npm run test:e2e`) · [Manual test walkthroughs](docs/manual-testing/README.md)
 - [Factur-X invoices and credit notes](docs/specs/invoicing-and-credit-memos.md) · Validate the five PDF/A-3b and EN 16931 fixtures with `./scripts/check-facturx.sh`.
-- [P1.3 withdrawal, privacy rights and transactional mail](docs/specs/withdrawal-privacy-and-transactional-emails.md) · [Planned sprints](docs/05-roadmap-and-sprints.md#p13-delivery-plan) · [Comparison with Magento](docs/research/p1-3-magento.md) · [KulaMail integration](docs/specs/kulamail-integration.md). Specification under review.
+- [P1.3 withdrawal, privacy rights and transactional mail](docs/specs/withdrawal-privacy-and-transactional-emails.md) · [Planned sprints](docs/05-roadmap-and-sprints.md#p13-delivery-plan) · [Comparison with Magento](docs/research/p1-3-magento.md) · [KulaMail integration](docs/specs/kulamail-integration.md). Specification under review. **P1.3a transactional emails delivered** — [manual walkthrough](docs/manual-testing/sprint-p1-3a.md).
 - [sources.md](sources.md) — Approved public references for Clean Room specifications.
 - [AGENTS.md](AGENTS.md) — Agent-agnostic engineering rules & Clean Room workflow.
 
