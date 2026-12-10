@@ -125,7 +125,7 @@
                       matButton="outlined"
                       type="button"
                       [disabled]="downloading() !== null"
-                      [attr.aria-label]="'Télécharger Factur-X (PDF) ' + invoice.invoice_number"
+                      [attr.aria-label]="'PDF Factur-X de la facture ' + invoice.invoice_number"
                       (click)="downloadPdf(invoice)"
                     >
                       <gelyan-admin-icon name="invoice" /> PDF

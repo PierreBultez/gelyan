@@ -120,7 +120,7 @@
                       matButton="outlined"
                       type="button"
                       [disabled]="downloading() !== null"
-                      [attr.aria-label]="'Télécharger le PDF de l’avoir ' + memo.credit_memo_number"
+                      [attr.aria-label]="'PDF de l’avoir ' + memo.credit_memo_number"
                       (click)="downloadPdf(memo)"
                     >
                       <gelyan-admin-icon name="receipt" /> PDF
