@@ -70,6 +70,7 @@ describe('unsavedChangesGuard (README §2.5)', () => {
       'products/:id/variants/wizard',
       'products/new',
       'settings/extensions',
+      'settings/mail',
       'settings/payments',
       'settings/search',
       'settings/shipping',

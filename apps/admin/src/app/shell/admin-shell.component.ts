@@ -57,6 +57,7 @@ const FIRST_PARTY_NAV: readonly ShellNavGroup[] = [
       { id: 'orders', label: 'Commandes', path: '/orders', icon: 'orders' },
       { id: 'invoices', label: 'Factures', path: '/invoices', icon: 'invoice' },
       { id: 'credit-memos', label: 'Avoirs', path: '/credit-memos', icon: 'receipt' },
+      { id: 'mail', label: 'E-mails', path: '/mail', icon: 'mail' },
     ],
   },
   {
@@ -78,6 +79,7 @@ const FIRST_PARTY_NAV: readonly ShellNavGroup[] = [
       { id: 'settings-shipping', label: 'Livraison', path: '/settings/shipping', icon: 'shipping' },
       { id: 'settings-tax', label: 'Fiscalité (TVA)', path: '/settings/tax', icon: 'tax' },
       { id: 'settings-search', label: 'Recherche', path: '/settings/search', icon: 'search' },
+      { id: 'settings-mail', label: 'E-mails', path: '/settings/mail', icon: 'mail' },
       {
         id: 'settings-extensions',
         label: 'Extensions',
@@ -90,8 +92,8 @@ const FIRST_PARTY_NAV: readonly ShellNavGroup[] = [
 ];
 
 const KNOWN_ICONS: ReadonlySet<string> = new Set<AdminIconName>([
-  'dashboard', 'orders', 'invoice', 'receipt', 'products', 'categories', 'attributes', 'stores',
-  'payments', 'shipping', 'tax', 'search', 'extensions',
+  'dashboard', 'orders', 'invoice', 'receipt', 'mail', 'products', 'categories', 'attributes',
+  'stores', 'payments', 'shipping', 'tax', 'search', 'extensions',
 ]);
 
 /** Builds the sidebar groups: first-party entries + extension routes, empty groups hidden. */

@@ -19,6 +19,8 @@ import type {
   AdminDashboardDto,
   AdminInvoiceDetailDto,
   AdminInvoiceListResponseDto,
+  AdminMailOutboxDetailDto,
+  AdminMailOutboxListResponseDto,
   AdminOrderCreditMemosResponseDto,
   AdminOrderDetailDto,
   AdminOrderInvoicesResponseDto,
@@ -49,6 +51,7 @@ import type {
   ListAdminAttachableVariantCandidatesParams,
   ListAdminCreditMemosParams,
   ListAdminInvoicesParams,
+  ListAdminMailOutboxParams,
   ListAdminOrdersParams,
   ListAdminPaymentAlertsParams,
   ListAdminProductsParams,
@@ -417,6 +420,37 @@ export function downloadAdminInvoicePdfResource(id: Signal<string | undefined>,
 export function downloadAdminInvoicePdfResource(id: Signal<string | undefined>,
   options?: OrvalHttpResourceOptions<Blob, Blob>): HttpResourceRef<Blob | undefined> {
   return httpResource.blob<Blob>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/invoices/${id()}/pdf`, options)), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function listAdminMailOutboxResource(params: Signal<ListAdminMailOutboxParams | undefined> | undefined,
+  options: OrvalHttpResourceOptions<AdminMailOutboxListResponseDto, unknown> & { defaultValue: NoInfer<AdminMailOutboxListResponseDto> }): HttpResourceRef<AdminMailOutboxListResponseDto>;
+export function listAdminMailOutboxResource(params?: Signal<ListAdminMailOutboxParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminMailOutboxListResponseDto, unknown>): HttpResourceRef<AdminMailOutboxListResponseDto | undefined>;
+export function listAdminMailOutboxResource(params?: Signal<ListAdminMailOutboxParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminMailOutboxListResponseDto, unknown>): HttpResourceRef<AdminMailOutboxListResponseDto | undefined> {
+  return httpResource<AdminMailOutboxListResponseDto>(() => {
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/mail/outbox`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function getAdminMailOutboxItemResource(id: Signal<string | undefined>,
+  options: OrvalHttpResourceOptions<AdminMailOutboxDetailDto, unknown> & { defaultValue: NoInfer<AdminMailOutboxDetailDto> }): HttpResourceRef<AdminMailOutboxDetailDto>;
+export function getAdminMailOutboxItemResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<AdminMailOutboxDetailDto, unknown>): HttpResourceRef<AdminMailOutboxDetailDto | undefined>;
+export function getAdminMailOutboxItemResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<AdminMailOutboxDetailDto, unknown>): HttpResourceRef<AdminMailOutboxDetailDto | undefined> {
+  return httpResource<AdminMailOutboxDetailDto>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/mail/outbox/${id()}`, options)), options);
 }
 
 /**
@@ -813,6 +847,8 @@ export type GetAdminDashboardResourceResult = NonNullable<AdminDashboardDto>
 export type ListAdminInvoicesResourceResult = NonNullable<AdminInvoiceListResponseDto>
 export type GetAdminInvoiceResourceResult = NonNullable<AdminInvoiceDetailDto>
 export type DownloadAdminInvoicePdfResourceResult = NonNullable<Blob>
+export type ListAdminMailOutboxResourceResult = NonNullable<AdminMailOutboxListResponseDto>
+export type GetAdminMailOutboxItemResourceResult = NonNullable<AdminMailOutboxDetailDto>
 export type ListAdminOrdersResourceResult = NonNullable<AdminOrderListResponseDto>
 export type ExportAdminOrdersCsvResourceResult = NonNullable<Blob>
 export type GetAdminOrderViewCountsResourceResult = NonNullable<AdminOrderViewCountsDto>

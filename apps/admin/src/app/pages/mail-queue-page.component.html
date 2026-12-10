@@ -1,0 +1,169 @@
+<nav
+  aria-label="Fil d'Ariane"
+  class="mb-4 flex flex-wrap items-baseline gap-2 text-sm text-text-muted"
+>
+  <a routerLink="/dashboard" class="text-link underline">Ventes</a>
+  <span aria-hidden="true">/</span> <span aria-current="page">E-mails</span>
+</nav>
+<header class="mb-5 flex flex-wrap items-start justify-between gap-3">
+  <div>
+    <h1 class="text-xl font-semibold">File d’envoi des e-mails</h1>
+    <p class="mt-1 text-text-muted">
+      Envois transactionnels (confirmation de commande, facture, avis d’expédition) : en attente,
+      envoyé, échec ou à vérifier, avec relance sûre.
+    </p>
+  </div>
+  <p class="text-sm text-text-muted" role="status" aria-live="polite">
+    Mise à jour automatique · {{ stamp() }} ({{ elapsed() }})
+  </p>
+</header>
+<div class="space-y-4">
+  @if (loadError(); as message) {
+    <gelyan-admin-alert family="danger">{{ message }}</gelyan-admin-alert>
+  }
+  <section
+    class="min-w-0 overflow-hidden rounded-lg border border-line bg-surface"
+    aria-label="File d'envoi des e-mails"
+  >
+    <div class="border-b border-line">
+      <div class="flex flex-wrap items-center gap-2 p-3">
+        <mat-form-field
+          appearance="outline"
+          subscriptSizing="dynamic"
+          class="min-w-0 grow sm:max-w-96"
+        >
+          <mat-label>Rechercher un envoi</mat-label>
+          <gelyan-admin-icon name="search" matPrefix class="ml-3" />
+          <input
+            matInput
+            type="search"
+            [formField]="searchForm.q"
+            (input)="onSearchInput($any($event.target).value)"
+            placeholder="Destinataire, identifiant de message…"
+            data-testid="mail-queue-search"
+          />
+        </mat-form-field>
+        <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-56">
+          <mat-label>État</mat-label>
+          <mat-select
+            [value]="filters().status ?? ''"
+            (selectionChange)="onStatusChange($event.value)"
+            data-testid="mail-queue-status-filter"
+          >
+            <mat-option value="">Tous les états</mat-option>
+            @for (option of statusOptions; track option.value) {
+              <mat-option [value]="option.value">{{ option.label }}</mat-option>
+            }
+          </mat-select>
+        </mat-form-field>
+        @if (filters().q || filters().status) {
+          <button matButton type="button" (click)="clearFilters()">Effacer les filtres</button>
+        }
+      </div>
+    </div>
+    @if (outbox(); as list) {
+      @if (list.items.length) {
+        <div class="overflow-x-auto" tabindex="0" role="region" aria-label="File d'envoi">
+          <table class="w-full text-left text-sm">
+            <thead class="bg-surface-2">
+              <tr>
+                <th scope="col">Créé le</th>
+                <th scope="col">Message</th>
+                <th scope="col">Destinataire</th>
+                <th scope="col">État</th>
+                <th scope="col" class="text-right">Tentatives</th>
+                <th scope="col">Remis au transport</th>
+                <th scope="col"><span class="sr-only">Actions</span></th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-line">
+              @for (item of list.items; track item.id) {
+                @let status = statusLabel(item.status, item.transport_code);
+                <tr>
+                  <td class="whitespace-nowrap">{{ date(item.created_at) }}</td>
+                  <td>
+                    <button
+                      type="button"
+                      class="text-left font-medium text-link underline"
+                      (click)="toggleDetail(item.id)"
+                      [attr.aria-expanded]="selectedId() === item.id"
+                    >
+                      {{ templateLabel(item.template_id) }}
+                    </button>
+                    <span class="block text-xs text-text-muted">v{{ item.template_version }}</span>
+                  </td>
+                  <td class="max-w-56 truncate">
+                    {{ item.recipient_email }}
+                    <span class="block text-xs text-text-muted">{{ item.recipient_role }}</span>
+                  </td>
+                  <td>
+                    <gelyan-admin-status-badge [label]="status.label" [family]="status.family" />
+                    @if (item.failure_category; as category) {
+                      <span class="mt-1 block text-xs text-text-muted">
+                        {{ failureLabel(category) }}
+                      </span>
+                    }
+                  </td>
+                  <td class="text-right tabular-nums">{{ item.attempts }}/{{ item.max_attempts }}</td>
+                  <td class="whitespace-nowrap">
+                    {{ item.handed_off_at ? date(item.handed_off_at) : '—' }}
+                  </td>
+                  <td class="text-right">
+                    @if (canRetry(item)) {
+                      <button
+                        matButton
+                        type="button"
+                        (click)="retry(item)"
+                        [disabled]="retrying() === item.id"
+                        [attr.data-testid]="'mail-retry-' + item.id"
+                      >
+                        Relancer
+                      </button>
+                    }
+                  </td>
+                </tr>
+                @if (selectedId() === item.id) {
+                  <tr class="bg-surface-2">
+                    <td colspan="7" class="p-4 text-sm">
+                      <dl class="grid gap-x-8 gap-y-2 sm:grid-cols-2">
+                        <div>
+                          <dt class="text-xs text-text-muted">Identifiant de message (stable)</dt>
+                          <dd class="font-mono break-all">{{ item.message_id }}</dd>
+                        </div>
+                        <div>
+                          <dt class="text-xs text-text-muted">Transport</dt>
+                          <dd>{{ item.transport_code ?? '—' }}</dd>
+                        </div>
+                        <div>
+                          <dt class="text-xs text-text-muted">Prochaine tentative</dt>
+                          <dd>{{ date(item.run_at) }}</dd>
+                        </div>
+                        <div>
+                          <dt class="text-xs text-text-muted">Contexte</dt>
+                          <dd>{{ item.context_label ?? '—' }}</dd>
+                        </div>
+                        @if (item.last_error; as err) {
+                          <div class="sm:col-span-2">
+                            <dt class="text-xs text-text-muted">Dernière erreur (assainie)</dt>
+                            <dd class="break-all">{{ err }}</dd>
+                          </div>
+                        }
+                      </dl>
+                    </td>
+                  </tr>
+                }
+              }
+            </tbody>
+          </table>
+        </div>
+      } @else {
+        <p class="p-6 text-sm text-text-muted" data-testid="mail-queue-empty">
+          Aucun envoi ne correspond à ces filtres.
+        </p>
+      }
+      <p class="border-t border-line p-3 text-sm text-text-muted">
+        {{ list.total }} envoi(s) au total.
+      </p>
+    }
+  </section>
+</div>

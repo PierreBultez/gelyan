@@ -312,3 +312,59 @@ const PRODUCT_TAX_CLASS_LABELS: Readonly<Record<string, string>> = {
 export function productTaxClassLabel(code: string, name: string): string {
   return PRODUCT_TAX_CLASS_LABELS[code] ?? name;
 }
+
+// ============================================================================
+// P1.3a — File d'envoi des e-mails transactionnels (états « en attente », « envoyé »,
+// « échec », « à vérifier » ; un envoi capturé en démo est libellé « simulation »).
+// ============================================================================
+
+/** Delivery states of `email_outbox` (API codes never reach the screen raw). */
+export type AdminMailOutboxStatus = 'pending' | 'in_progress' | 'sent' | 'failed' | 'uncertain';
+
+export const MAIL_OUTBOX_STATUS_LABELS: Readonly<Record<AdminMailOutboxStatus, AdminStatusLabel>> = {
+  pending: { label: 'En attente d’envoi', family: 'todo' },
+  in_progress: { label: 'Envoi en cours', family: 'info' },
+  sent: { label: 'Envoyé', family: 'done' },
+  failed: { label: 'Échec d’envoi', family: 'danger' },
+  uncertain: { label: 'À vérifier', family: 'warn' },
+};
+
+/** Libellé quand le transport est la capture (démo / dev) : jamais « envoyé » en externe. */
+export const MAIL_CAPTURE_LABEL: AdminStatusLabel = {
+  label: 'Simulation (capture, aucun envoi externe)',
+  family: 'neutral',
+};
+
+export function mailOutboxStatusLabel(
+  status: string,
+  transportCode: string | null | undefined,
+): AdminStatusLabel {
+  if (status === 'sent' && transportCode === 'capture') {
+    return MAIL_CAPTURE_LABEL;
+  }
+  return lookup(MAIL_OUTBOX_STATUS_LABELS, status);
+}
+
+export const MAIL_TEMPLATE_LABELS: Readonly<Record<string, string>> = {
+  order_confirmation: 'Confirmation de commande',
+  invoice: 'Facture (PDF scellé)',
+  shipment_tracking: 'Avis d’expédition',
+  guest_tracking_link: 'Lien de suivi invité',
+  password_reset: 'Réinitialisation du mot de passe',
+  withdrawal_acknowledgment: 'Accusé de rétractation',
+};
+
+export function mailTemplateLabel(code: string): string {
+  return MAIL_TEMPLATE_LABELS[code] ?? code;
+}
+
+export const MAIL_FAILURE_CATEGORY_LABELS: Readonly<Record<string, string>> = {
+  transient: 'Erreur temporaire',
+  permanent: 'Erreur permanente',
+  uncertain: 'Issue incertaine (peut-être accepté)',
+};
+
+export function mailFailureCategoryLabel(code: string | null | undefined): string | null {
+  if (!code) return null;
+  return MAIL_FAILURE_CATEGORY_LABELS[code] ?? code;
+}

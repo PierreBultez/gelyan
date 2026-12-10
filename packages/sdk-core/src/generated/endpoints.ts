@@ -26,6 +26,8 @@ import type {
   AdminInvoiceListResponseDto,
   AdminLegalEntityTaxRegimeDto,
   AdminLoginRequestDto,
+  AdminMailOutboxDetailDto,
+  AdminMailOutboxListResponseDto,
   AdminOrderCreditMemosResponseDto,
   AdminOrderDetailDto,
   AdminOrderInvoicesResponseDto,
@@ -84,6 +86,7 @@ import type {
   ListAdminAttachableVariantCandidatesParams,
   ListAdminCreditMemosParams,
   ListAdminInvoicesParams,
+  ListAdminMailOutboxParams,
   ListAdminOrdersParams,
   ListAdminPaymentAlertsParams,
   ListAdminProductsParams,
@@ -2335,6 +2338,187 @@ export const updateAdminLegalEntityTaxRegime = async (id: string,
 
   const data: updateAdminLegalEntityTaxRegimeResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as updateAdminLegalEntityTaxRegimeResponse
+}
+
+
+
+export type listAdminMailOutboxResponse200 = {
+  data: AdminMailOutboxListResponseDto
+  status: 200
+}
+
+export type listAdminMailOutboxResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type listAdminMailOutboxResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type listAdminMailOutboxResponseSuccess = (listAdminMailOutboxResponse200) & {
+  headers: Headers;
+};
+export type listAdminMailOutboxResponseError = (listAdminMailOutboxResponse401 | listAdminMailOutboxResponse422) & {
+  headers: Headers;
+};
+
+export type listAdminMailOutboxResponse = (listAdminMailOutboxResponseSuccess | listAdminMailOutboxResponseError)
+
+export const getListAdminMailOutboxUrl = (params?: ListAdminMailOutboxParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/admin/v1/mail/outbox?${stringifiedParams}` : `/api/admin/v1/mail/outbox`
+}
+
+/**
+ * @summary List the transactional mail delivery queue (newest first), optionally filtered.
+ */
+export const listAdminMailOutbox = async (params?: ListAdminMailOutboxParams, options?: RequestInit): Promise<listAdminMailOutboxResponse> => {
+
+  const res = await fetch(getListAdminMailOutboxUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: listAdminMailOutboxResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as listAdminMailOutboxResponse
+}
+
+
+
+export type getAdminMailOutboxItemResponse200 = {
+  data: AdminMailOutboxDetailDto
+  status: 200
+}
+
+export type getAdminMailOutboxItemResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type getAdminMailOutboxItemResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type getAdminMailOutboxItemResponseSuccess = (getAdminMailOutboxItemResponse200) & {
+  headers: Headers;
+};
+export type getAdminMailOutboxItemResponseError = (getAdminMailOutboxItemResponse401 | getAdminMailOutboxItemResponse404) & {
+  headers: Headers;
+};
+
+export type getAdminMailOutboxItemResponse = (getAdminMailOutboxItemResponseSuccess | getAdminMailOutboxItemResponseError)
+
+export const getGetAdminMailOutboxItemUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/mail/outbox/${id}`
+}
+
+/**
+ * @summary Get one delivery intent with its full state (status, attempts, handoff time, sanitized
+failure category, transport).
+ */
+export const getAdminMailOutboxItem = async (id: string, options?: RequestInit): Promise<getAdminMailOutboxItemResponse> => {
+
+  const res = await fetch(getGetAdminMailOutboxItemUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getAdminMailOutboxItemResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getAdminMailOutboxItemResponse
+}
+
+
+
+export type retryAdminMailOutboxItemResponse200 = {
+  data: AdminMailOutboxDetailDto
+  status: 200
+}
+
+export type retryAdminMailOutboxItemResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type retryAdminMailOutboxItemResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type retryAdminMailOutboxItemResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type retryAdminMailOutboxItemResponseSuccess = (retryAdminMailOutboxItemResponse200) & {
+  headers: Headers;
+};
+export type retryAdminMailOutboxItemResponseError = (retryAdminMailOutboxItemResponse401 | retryAdminMailOutboxItemResponse404 | retryAdminMailOutboxItemResponse409) & {
+  headers: Headers;
+};
+
+export type retryAdminMailOutboxItemResponse = (retryAdminMailOutboxItemResponseSuccess | retryAdminMailOutboxItemResponseError)
+
+export const getRetryAdminMailOutboxItemUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/mail/outbox/${id}/retry`
+}
+
+/**
+ * The message is re-dispatched with the SAME stable `message_id` (transport-side
+ * deduplication on an uncertain handoff) and the business action is never repeated.
+ * `sent` rows and rows still in flight are rejected with `409`.
+ * @summary Safe manual retry of a `failed` or « à vérifier » (`uncertain`) delivery.
+ */
+export const retryAdminMailOutboxItem = async (id: string, options?: RequestInit): Promise<retryAdminMailOutboxItemResponse> => {
+
+  const res = await fetch(getRetryAdminMailOutboxItemUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: retryAdminMailOutboxItemResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as retryAdminMailOutboxItemResponse
 }
 
 

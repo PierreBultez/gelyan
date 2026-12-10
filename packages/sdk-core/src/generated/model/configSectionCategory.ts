@@ -19,5 +19,6 @@ export const ConfigSectionCategory = {
   shipping: 'shipping',
   tax: 'tax',
   search: 'search',
+  mail: 'mail',
   extensions: 'extensions',
 } as const;
