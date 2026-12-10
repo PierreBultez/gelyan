@@ -109,7 +109,20 @@ At 375 px and 1280 px on `/invoices`, `/credit-memos`, `/orders/:id` and each op
 ✅ Expected: no horizontal scroll; axe WCAG 2.1 AA reports zero violations (also covered
 automatically by `e2e/tests/13-admin-p1-2-invoicing-shipments.spec.ts`).
 
-## 5. Cleanup
+## 5. Retest after fix (CI run #48505881515)
+
+The first CI run failed in `13-admin-p1-2-invoicing-shipments.spec.ts`: the shipment and credit-memo
+tests navigated on a fresh page without the admin session cookie (only the sign-in test had one), so the
+app redirected to `/login` and `#order-shipments-panel` never appeared. Fixed by restoring
+`storageState.cookies` before those navigations, and by marking **both** shipments delivered (only the
+second was, so `fulfillment_status` never reached `delivered` and the « Marquer la commande terminée »
+banner never appeared).
+
+- Re-run: `npm run test:e2e` (all 5 tests of `13-admin-p1-2-invoicing-shipments.spec.ts` must pass).
+- Impacted scenarios: only 4.3 (expéditions → terminée) and 4.4 (avoir + remboursement) in §4; the
+  expected results are unchanged.
+
+## 6. Cleanup
 
 ```bash
 # stop the dev stack (Ctrl+C in the npm run dev terminal), then drop the disposable database

@@ -112,10 +112,11 @@ test('Admin: sign in, see the invoice and download its Factur-X PDF', async ({ p
 });
 
 test('Admin: partial shipment with tracking, then the final shipment, delivered → completed', async ({ page }) => {
+  await page.context().addCookies(storageState.cookies);
   await page.goto(admin(`/orders/${orderId}`));
   const shipmentsPanel = page.locator('#order-shipments-panel');
   await expect(shipmentsPanel.getByRole('heading', { name: 'Expéditions' })).toBeVisible();
-  await expect(page.getByTestId('next-action-banner')).toContainText("Préparer l'expédition");
+  await expect(page.getByTestId('next-action-banner')).toContainText("préparer l'expédition");
 
   // Partial shipment: 1 of 2 units, with an initial tracking number, marked as shipped.
   await shipmentsPanel.getByTestId('new-shipment-button').click();
@@ -136,7 +137,13 @@ test('Admin: partial shipment with tracking, then the final shipment, delivered 
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(shipmentsPanel.locator('[data-shipment^="SHP-"]')).toHaveCount(2);
 
-  // Transitions on the second shipment: created → shipped → in_transit → delivered.
+  // Transitions: first shipment shipped → in_transit → delivered; second created → shipped → in_transit → delivered.
+  const first = shipmentsPanel.locator('[data-shipment^="SHP-"]').nth(0);
+  await first.getByRole('button', { name: 'En transit' }).click();
+  await expect(first).toContainText('En transit');
+  await first.getByRole('button', { name: 'Marquer livrée' }).click();
+  await expect(first).toContainText('Livrée');
+
   const second = shipmentsPanel.locator('[data-shipment^="SHP-"]').nth(1);
   await second.getByRole('button', { name: 'Expédier' }).click();
   await expect(second).toContainText('Expédiée');
@@ -146,7 +153,7 @@ test('Admin: partial shipment with tracking, then the final shipment, delivered 
   await expect(second).toContainText('Livrée');
 
   // Both shipments delivered → the banner now offers « Marquer la commande terminée ».
-  await expect(page.getByTestId('next-action-banner')).toContainText('Marquer la commande terminée');
+  await expect(page.getByTestId('next-action-banner')).toContainText('marquer la commande terminée');
   await page.getByRole('button', { name: 'Marquer la commande terminée' }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Commande clôturée' }).first()).toBeVisible();
 
@@ -157,6 +164,7 @@ test('Admin: partial shipment with tracking, then the final shipment, delivered 
 });
 
 test('Admin: partial credit memo with restock + Stripe online refund, then download the avoir PDF', async ({ page }) => {
+  await page.context().addCookies(storageState.cookies);
   await page.goto(admin(`/orders/${orderId}`));
   const memosPanel = page.locator('#order-credit-memos-panel');
   await expect(memosPanel.getByRole('heading', { name: 'Avoirs & Remboursements' })).toBeVisible();
