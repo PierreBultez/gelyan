@@ -123,7 +123,7 @@ test('Admin: partial shipment with tracking, then the final shipment, delivered 
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('heading', { name: 'Nouvelle expédition' })).toBeVisible();
   await dialog.locator('input[inputmode="decimal"]').first().fill('1');
-  await dialog.locator('#trackNumber').fill('FR-E2E-P12C-001');
+  await dialog.getByRole('textbox', { name: 'Numéro de suivi initial (optionnel)' }).fill('FR-E2E-P12C-001');
   await dialog.getByTestId('mark-as-shipped').click();
   await dialog.getByTestId('create-shipment-submit').click();
   await expect(dialog).toHaveCount(0);
