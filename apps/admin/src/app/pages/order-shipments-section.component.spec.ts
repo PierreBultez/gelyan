@@ -40,6 +40,7 @@ function makeOrder(overrides: Partial<AdminOrderDetailDto> = {}): AdminOrderDeta
         qty_shipped: '0',
         qty_invoiced: '2',
         qty_refunded: '0',
+        qty_shippable: '2',
       },
       {
         id: 'oi-2',
@@ -51,6 +52,7 @@ function makeOrder(overrides: Partial<AdminOrderDetailDto> = {}): AdminOrderDeta
         qty_shipped: '0',
         qty_invoiced: '1',
         qty_refunded: '0',
+        qty_shippable: '0',
       },
     ],
     ...overrides,
@@ -111,6 +113,8 @@ describe('OrderShipmentsSectionComponent', () => {
     expect(text).toContain('SHP-2026-000001');
     expect(text).toContain('FR123456789');
     expect(text).toContain('Créée');
+    expect(text).toContain('Colissimo');
+    expect(text).not.toContain('colissimo');
     expect(text).not.toContain('created');
     fixture.destroy();
   });
@@ -134,6 +138,7 @@ describe('OrderShipmentsSectionComponent', () => {
             qty_shipped: '2',
             qty_invoiced: '2',
             qty_refunded: '0',
+            qty_shippable: '0',
           },
         ],
       } as Partial<AdminOrderDetailDto>),
@@ -142,13 +147,29 @@ describe('OrderShipmentsSectionComponent', () => {
     allShipped.destroy();
   });
 
+  it('hides shipment creation for a fully refunded order and after all reservations are released', async () => {
+    const refunded = await create(makeOrder({ payment_status: 'refunded' }));
+    expect(refunded.nativeElement.querySelector('[data-testid="new-shipment-button"]')).toBeNull();
+    refunded.destroy();
+
+    const paid = makeOrder();
+    const released = await create(makeOrder({
+      payment_status: 'partially_refunded',
+      items: [{ ...paid.items[0], qty_refunded: '2', qty_shippable: '0' }],
+    }));
+    expect(released.nativeElement.querySelector('[data-testid="new-shipment-button"]')).toBeNull();
+    released.destroy();
+  });
+
   it('shows transition buttons per status and posts the transition', async () => {
     const fixture = await create(makeOrder());
     const component = apiOf(fixture);
-    expect(component.transitionsOf('created')).toEqual(['shipped', 'canceled']);
+    expect(component.transitionsOf('created')).toEqual(['shipped', 'delivered', 'canceled']);
+    expect(component.transitionsOf('shipped')).toEqual(['in_transit', 'delivered', 'returned']);
     expect(component.transitionsOf('in_transit')).toEqual(['delivered', 'returned']);
     expect(component.transitionsOf('delivered')).toEqual(['returned']);
     expect(component.transitionsOf('canceled')).toEqual([]);
+    expect(component.transitionsOf('returned')).toEqual([]);
     expect(component.transitionLabel('delivered')).toBe('Marquer livrée');
 
     const pending = component.transition(SHIPMENTS.items[0], 'shipped');
@@ -179,7 +200,10 @@ describe('OrderShipmentsSectionComponent', () => {
     const fixture = await create(makeOrder());
     const component = apiOf(fixture);
     expect(component.canEditTracks(SHIPMENTS.items[0])).toBe(true);
+    expect(component.canEditTracks({ ...SHIPMENTS.items[0], status: 'shipped' })).toBe(true);
+    expect(component.canEditTracks({ ...SHIPMENTS.items[0], status: 'in_transit' })).toBe(true);
     expect(component.canEditTracks({ ...SHIPMENTS.items[0], status: 'delivered' })).toBe(false);
+    expect(component.canEditTracks({ ...SHIPMENTS.items[0], status: 'returned' })).toBe(false);
     expect(component.canEditTracks({ ...SHIPMENTS.items[0], status: 'canceled' })).toBe(false);
     fixture.destroy();
   });

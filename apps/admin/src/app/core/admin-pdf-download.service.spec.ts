@@ -22,6 +22,7 @@ describe('AdminPdfDownloadService', () => {
   let anchor: HTMLAnchorElement;
 
   beforeEach(() => {
+    vi.useFakeTimers();
     createdUrls = [];
     revokedUrls = [];
     clicks = 0;
@@ -52,7 +53,9 @@ describe('AdminPdfDownloadService', () => {
     service = TestBed.inject(AdminPdfDownloadService);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await vi.runOnlyPendingTimersAsync();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -64,6 +67,8 @@ describe('AdminPdfDownloadService', () => {
     expect(api.downloadAdminInvoicePdf).toHaveBeenCalledWith('inv-1');
     expect(anchor.download).toBe('INV-2026-000001.pdf');
     expect(clicks).toBe(1);
+    expect(revokedUrls).toEqual([]);
+    await vi.runOnlyPendingTimersAsync();
     expect(revokedUrls).toEqual(['blob:mock']);
   });
 

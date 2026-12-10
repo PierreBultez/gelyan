@@ -9,8 +9,9 @@ Factur-X PDF downloads with `409 pdf_not_ready` handling, Playwright E2E and axe
 ## 1. Prerequisites & automated gate
 
 Native PostgreSQL 18+, native Meilisearch CE, system Chrome, Rust/Cargo, Node.js — zero Docker.
-Run the full Definition of Done on the disposable E2E stack (the script provisions its own
-`gelyan_e2e` database, Meilisearch and Stripe mock):
+Set `DATABASE_URL` (or `MIGRATOR_DATABASE_URL`) to an existing disposable database owned by
+`gelyan_migrator` on a cluster provisioned for development. The Playwright stage creates its own
+`gelyan_e2e` database and starts Meilisearch and the Stripe mock.
 
 ```bash
 ./scripts/check-all.sh
@@ -23,38 +24,35 @@ TypeScript builds, Vitest, SSR smoke and Playwright + axe all pass.
 The P1.2c-specific gates, executed on this branch:
 
 ```bash
-npm run test:admin        # 195 Vitest tests green (34 files), incl. the new sections, dialogs, lists, PDF service and status-label map
+npm run test:admin        # Vitest for sections, dialogs, lists, PDF service and status labels
 npm run build:admin       # strict Angular v22 build clean → dist/admin
 npm run audit:licenses    # OK: All npm runtime and dev/build licenses comply with AGENTS.md
-npx playwright test -c e2e/playwright.config.ts --list   # 67 E2E tests in 13 files, incl. 13-admin-p1-2-invoicing-shipments.spec.ts (5 tests)
+npm run test:e2e -- 13-admin-p1-2-invoicing-shipments.spec.ts  # P1.2c journeys and accessibility
 npm run test:e2e          # full Playwright + axe WCAG 2.1 AA run on the disposable gelyan_e2e stack (requires PostgreSQL 18+, Meilisearch CE, system Chrome)
 ```
 
 ## 2. Disposable environment
 
 ```bash
-npm run dev -- --fresh    # disposable gelyan_dev database, API on 8090, storefront on 4200, Meilisearch on 7700, Stripe mock on 12111
+npm run dev -- --fresh --stripe-mock    # disposable gelyan_dev on ports 8090, 4200, 7700 and 12111
 ```
 
 Expected: the server migrates `gelyan_dev`, seeds the demo catalog (Kopang), creates the owner admin
 `owner@gelyan.local` / `OwnerPassword!2026`, and serves `http://127.0.0.1:8090` (API),
-`http://127.0.0.1:4200` (storefront) and `http://127.0.0.1:4201` (admin, via `npm run start:admin`).
+`http://127.0.0.1:4200` (storefront) and `http://127.0.0.1:8090/admin/` (admin).
 
 ## 3. Start services
 
-```bash
-npm run dev -- --fresh          # starts API + worker + Meilisearch + Stripe mock on the dev ports
-npm run start:admin             # admin on http://127.0.0.1:4201 (proxies /api to 8090)
-```
+Keep the dev stack from §2 running. Open `http://127.0.0.1:8090/health` and
+`http://127.0.0.1:8090/admin/login` in the browser.
 
-Expected: `GET http://127.0.0.1:8090/health` answers `ok`; the admin login page loads at
-`http://127.0.0.1:4201/admin/login`.
+✅ Expected: health answers `ok` and the admin login page is available on the same origin.
 
 ## 4. Scenarios
 
 ### 4.1 Sign in and open a paid order (browser)
 
-1. Open `http://127.0.0.1:4201/admin/login`, sign in with `owner@gelyan.local` / `OwnerPassword!2026`.
+1. Open `http://127.0.0.1:8090/admin/login`, sign in with `owner@gelyan.local` / `OwnerPassword!2026`.
 2. In the storefront (`http://127.0.0.1:4200`), add « Chaussure toile été écru » twice to the cart,
    check out with Stripe (the dev Stripe mock) and pay.
 3. Back in the admin, open the order from **Tableau de bord → À traiter** or `/orders`.
@@ -76,13 +74,15 @@ rendering shows the snackbar « Le PDF Factur-X est encore en cours de générat
 
 ### 4.3 Expéditions — partial then final shipment, delivered (browser)
 
-1. Click **« Nouvelle expédition »**: enter quantity `1` (of 2), a tracking number, tick
-   **« Marquer comme expédiée »**, then **« Créer l'expédition »**.
-2. ✅ The shipment `SHP-YYYY-NNNNNN` appears with badge **« Expédiée »** and the tracking number.
-3. Click **« Nouvelle expédition »** again, leave quantities empty (ships the rest), create.
-4. On the second shipment click **« Expédier »** → **« En transit »** → **« Marquer livrée »**.
-5. ✅ Badge **« Livrée »**; the banner switches to **« Marquer la commande terminée »**; click it.
-6. ✅ The order badge becomes **« Terminée »**; the dashboard « À traiter » count decreases.
+1. Click **« Nouvelle expédition »**. Enter quantity `1` (of 2) and fill the **« Numéro de suivi
+   initial (optionnel) »** field. Tick **« Marquer comme expédiée »** and click **« Créer l'expédition »**.
+2. ✅ The shipment `SHP-YYYY-NNNNNN` appears with badge **« Expédiée »**, the tracking number and a
+   readable carrier name.
+3. Click **« Nouvelle expédition »** again, leave quantities empty to ship the rest and create it.
+4. On each shipment, click **« Marquer livrée »** directly. The first is **« Expédiée »**, the
+   second is **« Créée »** before delivery.
+5. ✅ Both shipments show **« Livrée »**. The final delivery completes the order automatically.
+   The next-action banner disappears and the order badge reads **« Terminée »**.
 
 ### 4.4 Avoirs & Remboursements — partial credit memo with restock + online refund (browser)
 
@@ -98,35 +98,60 @@ rendering shows the snackbar « Le PDF Factur-X est encore en cours de générat
 
 1. Open `/invoices`: search `q=INV-`, filter by date range and by **PDF prêt / en cours**; each row
    links to its order and offers the PDF button.
-2. Open `/credit-memos`: same filters plus the refund badge (« Remboursé », « En attente », « Échec »).
+2. Open `/credit-memos`: search by number and filter by date range. Check the refund badge
+   (« Remboursé », « En attente », « Échec »).
 
 ✅ Expected: French labels everywhere (no raw API codes, no ISO dates), `*_display` amounts verbatim.
 
 ### 4.6 Accessibility (browser)
 
-At 375 px and 1280 px on `/invoices`, `/credit-memos`, `/orders/:id` and each open dialog:
+At 375 px and 1280 px on `/invoices`, `/credit-memos`, and `/orders/:id`, check the page and open
+**« Nouvelle expédition »**, **« Émettre une facture »**, and **« Créer un avoir »** on a paid order
+with at least one invoice, uninvoiced quantities, and unshipped quantities. The targeted Playwright
+run in §1 creates this fixture using a bank transfer and a partial invoice.
 
 ✅ Expected: no horizontal scroll; axe WCAG 2.1 AA reports zero violations (also covered
 automatically by `e2e/tests/13-admin-p1-2-invoicing-shipments.spec.ts`).
 
-## 5. Retest after fix (CI run #48505881515)
+## 5. Retest after fix
 
-The first CI run failed in `13-admin-p1-2-invoicing-shipments.spec.ts`: the shipment and credit-memo
-tests navigated on a fresh page without the admin session cookie (only the sign-in test had one), so the
-app redirected to `/login` and `#order-shipments-panel` never appeared. Fixed by restoring
-`storageState.cookies` before those navigations, and by marking **both** shipments delivered (only the
-second was, so `fulfillment_status` never reached `delivered` and the « Marquer la commande terminée »
-banner never appeared).
+### CI follow-ups
 
-- Re-run: `npm run test:e2e` (all 5 tests of `13-admin-p1-2-invoicing-shipments.spec.ts` must pass).
-- Impacted scenarios: only 4.3 (expéditions → terminée) and 4.4 (avoir + remboursement) in §4; the
-  expected results are unchanged.
+- **#48505881515 / `e335aa8`** (§4.3–4.4). The shipment and credit-memo journeys reuse the sign-in
+  session cookies. Both shipments are delivered before testing order completion.
+- **#48511244561 / `5121a8f`** (§4.3). Fill tracking by the accessible name **« Numéro de suivi
+  initial (optionnel) »** and verify the submitted number appears.
+- **#48514980861 / `24bb3d8`** (§4.3). After the final delivery, verify the order reaches
+  `completed` / `delivered`, the badge reads **« Terminée »**, and the banner disappears.
+- **PDF button accessible names / `1bc2004`** (§4.5–4.6). On both global lists, the button's
+  accessible name starts with **« PDF »**, and the download still produces the named document.
+- **Factur-X validator downloads / `877833e`**. The existing CI gate in `scripts/check-facturx.sh`
+  retries tool downloads on transient rate limits. Its validation still checks all five fixtures.
+
+### Review follow-up
+
+1. Repeat §4.3 with a paid order. Verify direct delivery from **« Créée »** and **« Expédiée »**.
+   An **« Expédiée »** shipment also offers **« Marquer retournée »**. After return, tracking controls
+   disappear. A fully refunded order offers no new shipment.
+2. Repeat §4.2 and §4.5 with a ready PDF. Each click starts a named download. With an operator
+   account (`ops@gelyan.local` / `OperatorPassword!2026`), shipment actions and document reads are
+   available. Invoice, credit memo and refund mutation buttons are hidden, including the invoice
+   shortcut in the order header. The Admin Vitest suite also checks that authorized users can issue
+   an invoice for a suspended or completed order with uninvoiced quantities and an eligible payment.
+3. In the targeted Playwright run, the paid bank-transfer order starts with a partial invoice. After
+   the three dialog audits in §4.6, issue the second invoice. In **« Créer un avoir »**, switch invoices
+   and verify quantities reset and values above that invoice's remaining quantity are rejected.
+4. Keep **« Hors ligne (virement) »**, select **« Le virement de remboursement a déjà été effectué »**,
+   optionally fill **« Référence bancaire (optionnelle) »**, and issue the credit memo with
+   **« Remettre en stock »** on one unshipped unit. It immediately shows **« Remboursé »**. The credited
+   invoice has no remaining creditable unit, the first invoice still has one, and only one of the
+   two units remains shippable. Without the settlement checkbox, confirm a pending wire separately.
 
 ## 6. Cleanup
 
 ```bash
 # stop the dev stack (Ctrl+C in the npm run dev terminal), then drop the disposable database
-psql -h 127.0.0.1 -U gelyan_migrator -c 'DROP DATABASE IF EXISTS gelyan_dev;'
+psql -h 127.0.0.1 -U gelyan_migrator -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS gelyan_dev;'
 ```
 
 Expected: the disposable database is gone; the owner's `gelyan` database was never touched.

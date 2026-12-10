@@ -5,6 +5,7 @@
  * Gelyan open-source e-commerce engine REST API (Storefront, Search, Admin Auth, Multi-Scope Config, Hybrid Catalog, Categories, Omnibus Pricing, Media, and Orders).
  * OpenAPI spec version: 0.1.0
  */
+import type { PaymentRefundStatus } from './paymentRefundStatus';
 
 export interface AdminCreditMemoRefundDto {
   amount: string;
@@ -17,6 +18,6 @@ export interface AdminCreditMemoRefundDto {
   /** @nullable */
   provider_refund_id?: string | null;
   refund_mode: string;
-  status: string;
+  status: PaymentRefundStatus;
   updated_at: string;
 }

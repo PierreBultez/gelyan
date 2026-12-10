@@ -10,6 +10,7 @@ import {
 } from '@gelyan/sdk-angular';
 
 import { formatAdminDate } from '../core/admin-dates';
+import { AdminAuthService } from '../core/admin-auth.service';
 import { pdfReadinessLabel } from '../core/admin-status-labels';
 import { AdminPdfDownloadService } from '../core/admin-pdf-download.service';
 import { AdminAlertComponent } from '../ui/admin-alert.component';
@@ -102,6 +103,7 @@ export class OrderInvoicesSectionComponent {
   readonly changed = output<void>();
 
   private readonly dialog = inject(MatDialog);
+  private readonly auth = inject(AdminAuthService);
   private readonly snackbar = inject(MatSnackBar);
   private readonly pdf = inject(AdminPdfDownloadService);
 
@@ -133,13 +135,15 @@ export class OrderInvoicesSectionComponent {
   protected canIssue(): boolean {
     const order = this.order();
     return (
-      order.order_status === 'confirmed' &&
+      this.auth.canWritePayments() &&
+      ['confirmed', 'on_hold', 'completed'].includes(order.order_status) &&
       ['paid', 'partially_refunded'].includes(order.payment_status) &&
       this.invoiceableLines().length > 0
     );
   }
 
   openIssueDialog(): void {
+    if (!this.canIssue()) return;
     const ref = this.dialog.open(OrderInvoiceDialogComponent, {
       data: { orderId: this.orderId(), lines: this.invoiceableLines() },
       width: '720px',

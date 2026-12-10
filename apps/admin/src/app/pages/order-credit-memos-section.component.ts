@@ -13,6 +13,7 @@ import {
 import { firstValueFrom } from 'rxjs';
 
 import { formatAdminDate } from '../core/admin-dates';
+import { AdminAuthService } from '../core/admin-auth.service';
 import { pdfReadinessLabel, refundStatusLabel } from '../core/admin-status-labels';
 import { AdminPdfDownloadService } from '../core/admin-pdf-download.service';
 import { translateAdminApiError } from '../core/admin-error';
@@ -137,6 +138,7 @@ export class OrderCreditMemosSectionComponent {
   readonly changed = output<void>();
 
   private readonly api = inject(GelyanAPIService);
+  private readonly auth = inject(AdminAuthService);
   private readonly dialog = inject(MatDialog);
   private readonly snackbar = inject(MatSnackBar);
   private readonly pdf = inject(AdminPdfDownloadService);
@@ -156,24 +158,31 @@ export class OrderCreditMemosSectionComponent {
   protected readonly refundLabel = refundStatusLabel;
   protected readonly date = formatAdminDate;
 
+  refreshInvoices(): void {
+    this.invoicesResource.reload();
+  }
+
   protected canCreate(): boolean {
     const order = this.order();
     return (
+      this.auth.canWritePayments() &&
       ['confirmed', 'completed'].includes(order.order_status) &&
       ['paid', 'partially_refunded', 'refunded'].includes(order.payment_status) &&
+      !this.invoicesResource.isLoading() &&
       this.invoices().length > 0
     );
   }
 
   protected canConfirmRefund(memo: AdminCreditMemoDetailDto): boolean {
-    return memo.refund?.status === 'pending' && memo.refund.refund_mode === 'offline';
+    return this.auth.canWritePayments() && memo.refund?.status === 'pending' && memo.refund.refund_mode === 'offline';
   }
 
   protected canRetryRefund(memo: AdminCreditMemoDetailDto): boolean {
-    return memo.refund?.status === 'failed' && memo.refund.refund_mode === 'online';
+    return this.auth.canWritePayments() && memo.refund?.status === 'failed' && memo.refund.refund_mode === 'online';
   }
 
   protected openCreateDialog(): void {
+    if (!this.canCreate()) return;
     const ref = this.dialog.open(OrderCreditMemoDialogComponent, {
       data: {
         orderId: this.orderId(),
@@ -196,7 +205,7 @@ export class OrderCreditMemosSectionComponent {
   }
 
   protected async confirmRefund(memo: AdminCreditMemoDetailDto): Promise<void> {
-    if (!memo.refund) return;
+    if (!this.canConfirmRefund(memo) || !memo.refund) return;
     const ref = this.dialog.open<
       ConfirmActionDialogComponent,
       { title: string; message: string; confirmLabel: string; inputLabel: string },
@@ -228,7 +237,7 @@ export class OrderCreditMemosSectionComponent {
   }
 
   protected async retryRefund(memo: AdminCreditMemoDetailDto): Promise<void> {
-    if (!memo.refund) return;
+    if (!this.canRetryRefund(memo) || !memo.refund) return;
     await this.run(
       () => firstValueFrom(this.api.retryAdminPaymentRefund(memo.refund!.id)),
       'Le remboursement en ligne est relancé.',
@@ -262,7 +271,7 @@ export class OrderCreditMemosSectionComponent {
 
   private reload(): void {
     this.memosResource.reload();
-    this.invoicesResource.reload();
+    this.refreshInvoices();
     this.changed.emit();
   }
 

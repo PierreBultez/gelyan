@@ -5,6 +5,7 @@ import type {
   OrderPaymentStatus,
   OrderStatus,
   OssAlertLevelDto,
+  PaymentRefundStatus,
   PaymentStatus,
   ProductCompletenessIssueDto,
   ProductTypeDto,
@@ -194,15 +195,34 @@ export const PAYMENT_ATTEMPT_LABELS: Readonly<Record<OrderPaymentStatus, AdminSt
 };
 
 /** `payment_refunds` status badges (spec §9.1): « Remboursé », « En attente », « Échec ». */
-export type RefundStatusCode = 'pending' | 'succeeded' | 'failed';
-export const REFUND_STATUS_LABELS: Readonly<Record<RefundStatusCode, AdminStatusLabel>> = {
+export const REFUND_STATUS_LABELS: Readonly<Record<PaymentRefundStatus, AdminStatusLabel>> = {
   pending: { label: 'En attente', family: 'todo' },
   succeeded: { label: 'Remboursé', family: 'done' },
   failed: { label: 'Échec', family: 'danger' },
 };
 
-export function refundStatusLabel(code: string): AdminStatusLabel {
+export function refundStatusLabel(code: PaymentRefundStatus): AdminStatusLabel {
   return lookup(REFUND_STATUS_LABELS, code);
+}
+
+const CARRIER_LABELS = new Map([
+  ['standard', 'Livraison standard'],
+  ['colissimo', 'Colissimo'],
+  ['chronopost', 'Chronopost'],
+  ['mondial_relay', 'Mondial Relay'],
+  ['dhl', 'DHL'],
+  ['ups', 'UPS'],
+  ['fedex', 'FedEx'],
+  ['autre', 'Autre transporteur'],
+]);
+
+export function shippingCarrierLabel(code: string): string {
+  const words = code.replace(/[_-]+/g, ' ').trim();
+  return CARRIER_LABELS.get(code) ?? (words ? words[0].toLocaleUpperCase('fr-FR') + words.slice(1) : 'Autre transporteur');
+}
+
+export function shippingCarrierOptions(...codes: (string | null | undefined)[]): string[] {
+  return [...new Set([...codes.filter((code): code is string => !!code), ...CARRIER_LABELS.keys()])];
 }
 
 const UNKNOWN: AdminStatusLabel = { label: 'Statut inconnu', family: 'neutral' };

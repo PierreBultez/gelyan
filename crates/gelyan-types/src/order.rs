@@ -148,6 +148,37 @@ impl FromStr for FulfillmentStatus {
     }
 }
 
+/// Settlement status of a row in `payment_refunds`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PaymentRefundStatus {
+    Pending,
+    Succeeded,
+    Failed,
+}
+
+impl PaymentRefundStatus {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, crate::GelyanError> {
+        match raw {
+            "pending" => Ok(Self::Pending),
+            "succeeded" => Ok(Self::Succeeded),
+            "failed" => Ok(Self::Failed),
+            _ => Err(crate::GelyanError::Internal {
+                message: format!("unknown payment_refunds status '{raw}'"),
+            }),
+        }
+    }
+}
+
 /// Individual payment attempt status in `order_payments`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]

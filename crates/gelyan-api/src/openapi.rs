@@ -2,7 +2,7 @@ use gelyan_types::{
     Address, ConfigFieldSchemaWithMetadata, ConfigFieldType, ConfigI18nText, ConfigSectionCategory,
     ConfigSectionSchemaWithMetadata, ConfigSelectOptionWithMetadata, CurrencyCode,
     FulfillmentStatus, GelyanError, Money, OrderNextAction, OrderPaymentStatus, OrderStatus,
-    PaymentStatus, ProblemDetails, Scope, ScopeLevel, VatCategoryCode,
+    PaymentRefundStatus, PaymentStatus, ProblemDetails, Scope, ScopeLevel, VatCategoryCode,
 };
 use utoipa::OpenApi;
 
@@ -431,6 +431,7 @@ impl utoipa::Modify for AdminHttpContract {
             PaymentStatus,
             FulfillmentStatus,
             OrderPaymentStatus,
+            PaymentRefundStatus,
             OrderNextAction,
             VatCategoryCode,
             ProblemDetails,

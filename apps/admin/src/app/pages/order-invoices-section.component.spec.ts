@@ -7,6 +7,7 @@ import { type AdminOrderDetailDto, GelyanAPIService } from '@gelyan/sdk-angular'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AdminPdfDownloadService } from '../core/admin-pdf-download.service';
+import { AdminAuthService } from '../core/admin-auth.service';
 import { OrderInvoicesSectionComponent } from './order-invoices-section.component';
 
 function makeOrder(overrides: Record<string, unknown> = {}): AdminOrderDetailDto {
@@ -72,8 +73,10 @@ const INVOICES = {
 describe('OrderInvoicesSectionComponent', () => {
   let http: HttpTestingController;
   let pdf: { downloadInvoicePdf: ReturnType<typeof vi.fn> };
+  let canWritePayments: boolean;
 
   beforeEach(() => {
+    canWritePayments = true;
     pdf = { downloadInvoicePdf: vi.fn().mockResolvedValue({ ok: true, notReady: false }) };
     TestBed.configureTestingModule({
       imports: [OrderInvoicesSectionComponent],
@@ -82,6 +85,7 @@ describe('OrderInvoicesSectionComponent', () => {
         provideHttpClientTesting(),
         provideRouter([]),
         { provide: AdminPdfDownloadService, useValue: pdf },
+        { provide: AdminAuthService, useValue: { canWritePayments: () => canWritePayments } },
       ],
     });
     http = TestBed.inject(HttpTestingController);
@@ -145,6 +149,22 @@ describe('OrderInvoicesSectionComponent', () => {
     fixture.detectChanges();
     expect(dialog.openDialogs.length).toBe(1);
     dialog.openDialogs[0].close(false);
+    fixture.destroy();
+  });
+
+  it.each(['on_hold', 'completed'])('allows authorized admins to invoice %s orders', async (order_status) => {
+    const fixture = await create(makeOrder({ order_status, payment_status: 'partially_refunded' }));
+    expect(fixture.nativeElement.querySelector('[data-testid="issue-invoice-button"]')).not.toBeNull();
+    fixture.destroy();
+  });
+
+  it('keeps invoice reads available when the admin cannot issue invoices', async () => {
+    canWritePayments = false;
+    const fixture = await create(makeOrder());
+    expect(fixture.nativeElement.querySelector('[data-testid="issue-invoice-button"]')).toBeNull();
+    expect(fixture.nativeElement.querySelector('[data-invoice]')).not.toBeNull();
+    fixture.componentInstance.openIssueDialog();
+    expect(TestBed.inject(MatDialog).openDialogs).toHaveLength(0);
     fixture.destroy();
   });
 

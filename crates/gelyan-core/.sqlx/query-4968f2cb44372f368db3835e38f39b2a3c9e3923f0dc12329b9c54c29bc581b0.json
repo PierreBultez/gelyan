@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            id, product_id, product_type, sku, product_name,\n            qty_ordered, qty_invoiced, qty_shipped, qty_refunded, qty_canceled,\n            unit_price_excl_tax, unit_price_incl_tax, tax_rate,\n            row_discount_amount, row_tax_amount, row_total_excl_tax, row_total_incl_tax,\n            attributes_snapshot\n        FROM order_items\n        WHERE order_id = $1\n        ORDER BY id ASC\n        ",
+  "query": "\n        SELECT\n            id, product_id, product_type, sku, product_name,\n            qty_ordered, qty_invoiced, qty_shipped, qty_refunded, qty_canceled,\n            CASE WHEN product_type = 'virtual' THEN 0\n                 ELSE qty_ordered - qty_canceled - qty_shipped - qty_released_by_credit\n            END AS \"qty_shippable!\",\n            unit_price_excl_tax, unit_price_incl_tax, tax_rate,\n            row_discount_amount, row_tax_amount, row_total_excl_tax, row_total_incl_tax,\n            attributes_snapshot\n        FROM order_items\n        WHERE order_id = $1\n        ORDER BY id ASC\n        ",
   "describe": {
     "columns": [
       {
@@ -115,6 +115,12 @@
       },
       {
         "ordinal": 10,
+        "name": "qty_shippable!",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
         "name": "unit_price_excl_tax",
         "type_info": "Numeric",
         "origin": {
@@ -125,7 +131,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "unit_price_incl_tax",
         "type_info": "Numeric",
         "origin": {
@@ -136,7 +142,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 13,
         "name": "tax_rate",
         "type_info": "Numeric",
         "origin": {
@@ -147,7 +153,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "row_discount_amount",
         "type_info": "Numeric",
         "origin": {
@@ -158,7 +164,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "row_tax_amount",
         "type_info": "Numeric",
         "origin": {
@@ -169,7 +175,7 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "row_total_excl_tax",
         "type_info": "Numeric",
         "origin": {
@@ -180,7 +186,7 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "row_total_incl_tax",
         "type_info": "Numeric",
         "origin": {
@@ -191,7 +197,7 @@
         }
       },
       {
-        "ordinal": 17,
+        "ordinal": 18,
         "name": "attributes_snapshot",
         "type_info": "Jsonb",
         "origin": {
@@ -218,6 +224,7 @@
       false,
       false,
       false,
+      null,
       false,
       false,
       false,
@@ -228,5 +235,5 @@
       false
     ]
   },
-  "hash": "c3d3153dd70cb80fd9a5af01ddbbca9b3a9666641df8e75f8a69b2384b26abfa"
+  "hash": "4968f2cb44372f368db3835e38f39b2a3c9e3923f0dc12329b9c54c29bc581b0"
 }

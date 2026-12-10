@@ -182,7 +182,7 @@ describe('OrderDetailPageComponent', () => {
 
   it.each([
     ['resume_on_hold', 'on_hold', 'paid', 'unfulfilled', ['Lever la suspension']],
-    ['complete', 'confirmed', 'paid', 'delivered', ['Clôturer la commande']],
+    ['complete', 'confirmed', 'paid', 'delivered', ['Marquer la commande terminée']],
     ['none', 'canceled', 'unpaid', 'unfulfilled', []],
   ])('shows the primary action for %s', async (action, status, payment, fulfillment, expected) => {
     await setup('super_admin');
@@ -619,7 +619,7 @@ describe('OrderDetailPageComponent', () => {
     );
   });
 
-  it('hides « Clôturer la commande » for shipped orders and allows it for delivered or returned orders', async () => {
+  it('hides « Marquer la commande terminée » for shipped orders and allows it for delivered or returned orders', async () => {
     await setup();
     const fixture = TestBed.createComponent(OrderDetailPageComponent);
     const component = fixture.componentInstance as unknown as {
@@ -649,7 +649,7 @@ describe('OrderDetailPageComponent', () => {
     expect(component.canComplete(delivered)).toBe(true);
     expect(component.canComplete(returned)).toBe(true);
 
-    // Also verify the « Autres actions » menu for the shipped order does not include « Clôturer la commande »
+    // Also verify the « Autres actions » menu for the shipped order does not include « Marquer la commande terminée »
     fixture.componentRef.setInput('id', 'order-shipped');
     fixture.detectChanges();
     httpMock.expectOne('/api/admin/v1/orders/order-shipped').flush(shipped);
@@ -660,7 +660,7 @@ describe('OrderDetailPageComponent', () => {
     fixture.detectChanges();
     const overlay = TestBed.inject(OverlayContainer).getContainerElement();
     expect(overlay.textContent).toContain('Suspendre la commande');
-    expect(overlay.textContent).not.toContain('Clôturer la commande');
+    expect(overlay.textContent).not.toContain('Marquer la commande terminée');
   });
 
   it('renders human-readable variant selected_options on order lines without raw JSON', async () => {

@@ -345,7 +345,10 @@ async fn admin_cancel_unpaid_on_hold_releases_stock_and_late_wire_records_refund
     assert!(with_refund.has_payment_anomaly);
     assert_eq!(with_refund.refunds.len(), 1);
     assert!(with_refund.refunds[0].credit_memo_id.is_none());
-    assert_eq!(with_refund.refunds[0].status, "pending");
+    assert_eq!(
+        with_refund.refunds[0].status,
+        gelyan_types::PaymentRefundStatus::Pending
+    );
 
     // `C4`: replaying the SAME bank reference is idempotent (409), never a duplicate refund row.
     let replay_err = record_late_bank_transfer_refund(
@@ -414,7 +417,10 @@ async fn admin_cancel_unpaid_on_hold_releases_stock_and_late_wire_records_refund
     )
     .await
     .expect("complete refund");
-    assert_eq!(completed.refunds[0].status, "succeeded");
+    assert_eq!(
+        completed.refunds[0].status,
+        gelyan_types::PaymentRefundStatus::Succeeded
+    );
     assert_eq!(
         completed.refunds[0].provider_refund_id.as_deref(),
         Some("SEPA-RET-001")

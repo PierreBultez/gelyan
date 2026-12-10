@@ -19,6 +19,8 @@ export interface AdminOrderItemDto {
   qty_invoiced: string;
   qty_ordered: string;
   qty_refunded: string;
+  /** Physical quantity still eligible for shipment after credit memo stock releases. */
+  qty_shippable: string;
   qty_shipped: string;
   rate_display: string;
   row_discount_amount: Money;

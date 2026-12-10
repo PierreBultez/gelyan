@@ -8,6 +8,7 @@ import { of } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AdminPdfDownloadService } from '../core/admin-pdf-download.service';
+import { AdminAuthService } from '../core/admin-auth.service';
 import { OrderCreditMemosSectionComponent } from './order-credit-memos-section.component';
 
 function makeOrder(): AdminOrderDetailDto {
@@ -84,8 +85,10 @@ const MEMOS = { items: [memo({ id: 'ref-1', status: 'pending', refund_mode: 'off
 describe('OrderCreditMemosSectionComponent', () => {
   let http: HttpTestingController;
   let pdf: { downloadCreditMemoPdf: ReturnType<typeof vi.fn> };
+  let canWritePayments: boolean;
 
   beforeEach(() => {
+    canWritePayments = true;
     pdf = { downloadCreditMemoPdf: vi.fn().mockResolvedValue({ ok: true, notReady: false }) };
     TestBed.configureTestingModule({
       imports: [OrderCreditMemosSectionComponent],
@@ -94,6 +97,7 @@ describe('OrderCreditMemosSectionComponent', () => {
         provideHttpClientTesting(),
         provideRouter([]),
         { provide: AdminPdfDownloadService, useValue: pdf },
+        { provide: AdminAuthService, useValue: { canWritePayments: () => canWritePayments } },
       ],
     });
     http = TestBed.inject(HttpTestingController);
@@ -112,6 +116,15 @@ describe('OrderCreditMemosSectionComponent', () => {
     fixture.detectChanges();
     return fixture;
   }
+
+  it('shows credit memos while hiding financial mutations from a read-only role', async () => {
+    canWritePayments = false;
+    const fixture = await create();
+    expect(fixture.nativeElement.querySelector('[data-credit-memo]')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('[data-testid="create-credit-memo-button"]')).toBeNull();
+    expect(fixture.nativeElement.textContent).not.toContain('Confirmer le remboursement');
+    fixture.destroy();
+  });
 
   it('lists credit memos with refund badge « En attente » and pending PDF badge', async () => {
     const fixture = await create();

@@ -12,6 +12,8 @@ export interface AdminInvoiceItemDto {
   order_item_id: string;
   product_name: string;
   qty: string;
+  /** Quantity still eligible for a credit memo against this invoice line. */
+  qty_creditable: string;
   row_discount_amount: string;
   row_discount_amount_display: string;
   row_tax_amount: string;

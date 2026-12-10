@@ -1,4 +1,5 @@
-import { type BrowserContext, expect as baseExpect, type Page } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+import { type BrowserContext, expect as baseExpect, type Locator, type Page } from '@playwright/test';
 
 import {
   E2E,
@@ -27,6 +28,7 @@ const PRODUCT_PATH = 'chaussure-toile-ete-ecru';
 
 let orderId = '';
 let orderNumber = '';
+let bankOrderId = '';
 let storageState: Awaited<ReturnType<BrowserContext['storageState']>>;
 
 const admin = (path: string) => `${E2E.apiUrl}/admin${path}`;
@@ -39,6 +41,19 @@ async function expectReflow(page: Page, width: number, label: string): Promise<v
 async function audit(page: Page, width: number, label: string): Promise<void> {
   await expectNoAxeViolations(page, `${label} at ${width}px`);
   await expectReflow(page, width, `${label} at ${width}px`);
+}
+
+async function auditDialog(page: Page, trigger: Locator, width: number, name: string): Promise<void> {
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name });
+  await expect(dialog).toBeVisible();
+  await audit(page, width, name);
+  for (const container of [dialog, dialog.locator('mat-dialog-content')]) {
+    const overflows = await container.evaluate((element) => element.scrollWidth > element.clientWidth);
+    expect(overflows, `horizontal overflow in ${name} at ${width}px`).toBe(false);
+  }
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
 }
 
 /** Poll an admin API read until `predicate` holds (worker renders PDFs / executes refunds async). */
@@ -91,24 +106,18 @@ test('Admin: sign in, see the invoice and download its Factur-X PDF', async ({ p
 
   // The auto-issued invoice appears; its PDF is sealed asynchronously by the worker.
   const api = await adminApi();
-  let invoiceId = '';
   await until(async () => {
     const res = await (await api.get(`/api/admin/v1/orders/${orderId}/invoices`)).json();
-    const invoice = (res.items as { id: string; invoice_number: string; pdf_ready: boolean }[])[0];
-    if (!invoice) return false;
-    invoiceId = invoice.id;
-    return invoice.pdf_ready === true;
+    return res.items[0]?.pdf_ready === true;
   }, 'invoice PDF ready');
   await api.dispose();
 
-  await expect(invoicesPanel.locator('[data-invoice]').first()).toContainText(/INV-\d{4}-\d{6}/);
-  await expect(invoicesPanel).toContainText('PDF Factur-X prêt');
-
-  const pdfResponse = await apiFetchPdf(page, `/api/admin/v1/invoices/${invoiceId}/pdf`);
-  expect(pdfResponse.status()).toBe(200);
-  expect(pdfResponse.headers()['content-type']).toContain('application/pdf');
-  const buffer = await pdfResponse.body();
-  expect(buffer.subarray(0, 5).toString('latin1')).toBe('%PDF-');
+  await page.reload();
+  const invoice = invoicesPanel.locator('[data-invoice]').first();
+  await expect(invoice).toContainText(/INV-\d{4}-\d{6}/);
+  await expect(invoice).toContainText('PDF Factur-X prêt');
+  const number = await invoice.getAttribute('data-invoice');
+  await expectPdfDownload(page, invoice.getByRole('button', { name: 'Télécharger Factur-X (PDF)' }), `${number}.pdf`);
 });
 
 test('Admin: partial shipment with tracking, then the final shipment, delivered → completed', async ({ page }) => {
@@ -137,18 +146,14 @@ test('Admin: partial shipment with tracking, then the final shipment, delivered 
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(shipmentsPanel.locator('[data-shipment^="SHP-"]')).toHaveCount(2);
 
-  // Transitions: first shipment shipped → in_transit → delivered; second created → shipped → in_transit → delivered.
+  // Both allowed direct delivery paths: shipped → delivered and created → delivered.
   const first = shipmentsPanel.locator('[data-shipment^="SHP-"]').nth(0);
-  await first.getByRole('button', { name: 'En transit' }).click();
-  await expect(first).toContainText('En transit');
+  await expect(first.getByRole('button', { name: 'Marquer retournée' })).toBeVisible();
   await first.getByRole('button', { name: 'Marquer livrée' }).click();
   await expect(first).toContainText('Livrée');
 
   const second = shipmentsPanel.locator('[data-shipment^="SHP-"]').nth(1);
-  await second.getByRole('button', { name: 'Expédier' }).click();
-  await expect(second).toContainText('Expédiée');
-  await second.getByRole('button', { name: 'En transit' }).click();
-  await expect(second).toContainText('En transit');
+  await expect(second.getByRole('button', { name: 'Expédier' })).toBeVisible();
   await second.getByRole('button', { name: 'Marquer livrée' }).click();
   await expect(second).toContainText('Livrée');
 
@@ -188,26 +193,65 @@ test('Admin: partial credit memo with restock + Stripe online refund, then downl
 
   // The Stripe-mock refund is executed by the worker: poll until the credit note PDF is sealed.
   const api = await adminApi();
-  let memoId = '';
   await until(async () => {
     const res = await (await api.get(`/api/admin/v1/orders/${orderId}/credit-memos`)).json();
-    const memo = (res.items as { id: string; credit_memo_number: string; pdf_ready: boolean; refund?: { status: string } }[])[0];
-    if (!memo) return false;
-    memoId = memo.id;
-    return memo.pdf_ready === true && memo.refund?.status === 'succeeded';
+    const memo = res.items[0];
+    return memo?.pdf_ready === true && memo.refund?.status === 'succeeded';
   }, 'credit memo PDF ready + refund succeeded');
   await api.dispose();
   await page.reload();
   await expect(memosPanel.locator('[data-credit-memo^="CM-"]')).toHaveCount(1);
   await expect(memosPanel).toContainText('Remboursé');
 
-  const pdfResponse = await apiFetchPdf(page, `/api/admin/v1/credit-memos/${memoId}/pdf`);
-  expect(pdfResponse.status()).toBe(200);
-  const buffer = await pdfResponse.body();
-  expect(buffer.subarray(0, 5).toString('latin1')).toBe('%PDF-');
+  const memo = memosPanel.locator('[data-credit-memo^="CM-"]');
+  const number = await memo.getAttribute('data-credit-memo');
+  await expectPdfDownload(page, memo.getByRole('button', { name: "Télécharger l'avoir (PDF)" }), `${number}.pdf`);
 });
 
-test('Admin: global lists /invoices and /credit-memos + axe WCAG 2.1 AA and reflow at 375 & 1280 px', async ({ browser }) => {
+test('Admin: prepare a paid bank-transfer order with both unshipped and uninvoiced units', async ({ page }) => {
+  await dismissCookieNotice(page);
+  await addToCart(page, PRODUCT_PATH);
+  await addToCart(page, PRODUCT_PATH);
+  await page.goto('/checkout');
+  await fillCheckoutForm(page, 'virement-p12c@example.test');
+  await choose(page, 'radio', /Colis suivi France/);
+  await choose(page, 'radio', /Virement bancaire/);
+  await choose(page, 'checkbox', /conditions générales de vente/);
+  await page.getByRole('button', { name: 'Commande avec obligation de paiement' }).click();
+  await expect(page).toHaveURL(/\/order-confirmation\?order=ORD-\d{4}-\d{6}$/);
+  const number = (await page.getByTestId('order-number').textContent())!.trim();
+
+  const api = await adminApi();
+  const configPath = '/api/admin/v1/config/values';
+  const configField = { module_id: 'core_sales_invoicing', path: 'auto_invoice_on_payment' };
+  try {
+    const bootstrap = await (await page.request.get(`${E2E.apiUrl}/api/store/v1/bootstrap`)).json();
+    const scope = { scope_type: 'channel', scope_id: bootstrap.channel_id };
+    const config = await api.put(configPath, { data: { ...scope, updates: [{ ...configField, value: false }] } });
+    await expect(config).toBeOK();
+    try {
+      const orders = await (await api.get(`/api/admin/v1/orders?q=${number}`)).json();
+      bankOrderId = orders.items.find((order: { order_number: string }) => order.order_number === number).id;
+      const orderPath = `/api/admin/v1/orders/${bankOrderId}`;
+      const order = await (await api.get(orderPath)).json();
+      const payment = await api.post(`${orderPath}/confirm-bank-transfer`, {
+        data: { received_amount: order.grand_total, bank_reference: 'VIR-E2E-P12C' },
+      });
+      await expect(payment).toBeOK();
+      const invoice = await api.post(`${orderPath}/invoices`, {
+        data: { items: [{ order_item_id: order.items[0].id, qty: '1' }], include_shipping: false },
+      });
+      await expect(invoice).toBeOK();
+    } finally {
+      const restored = await api.put(configPath, { data: { ...scope, updates: [{ ...configField, inherit: true }] } });
+      await expect(restored).toBeOK();
+    }
+  } finally {
+    await api.dispose();
+  }
+});
+
+test('Admin: lists, order detail, and all three open dialogs pass axe and reflow at 375 & 1280 px', async ({ browser }) => {
   for (const viewport of VIEWPORTS) {
     const context = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height } });
     const page = await context.newPage();
@@ -229,20 +273,60 @@ test('Admin: global lists /invoices and /credit-memos + axe WCAG 2.1 AA and refl
     await expect(page.getByRole('heading', { name: orderNumber })).toBeVisible();
     await audit(page, viewport.width, '/orders/:id');
 
-    // The « Nouvelle expédition » dialog in its open state.
-    const shipmentsPanel = page.locator('#order-shipments-panel');
-    if (await shipmentsPanel.getByTestId('new-shipment-button').isVisible().catch(() => false)) {
-      await shipmentsPanel.getByTestId('new-shipment-button').click();
-      await audit(page, viewport.width, 'dialog Nouvelle expédition');
-      await page.keyboard.press('Escape');
-    }
+    await page.goto(admin(`/orders/${bankOrderId}`));
+    await auditDialog(page, page.getByTestId('new-shipment-button'), viewport.width, 'Nouvelle expédition');
+    await auditDialog(page, page.getByTestId('issue-invoice-button'), viewport.width, 'Émettre une facture');
+    await auditDialog(page, page.getByTestId('create-credit-memo-button'), viewport.width, 'Créer un avoir');
     await context.close();
   }
 });
 
-/** Authenticated PDF GET through the admin session (cookie + anti-CSRF header). */
-async function apiFetchPdf(page: Page, path: string) {
-  return page.request.get(`${E2E.apiUrl}${path}`, {
-    headers: { 'X-Gelyan-Client': 'e2e' },
-  });
+test('Admin: credit memo uses the selected invoice; a completed return wire settles immediately', async ({ page }) => {
+  await page.context().addCookies(storageState.cookies);
+  await page.goto(admin(`/orders/${bankOrderId}`));
+  const invoices = page.locator('#order-invoices-panel [data-invoice]');
+  await page.getByTestId('issue-invoice-button').click();
+  await page.getByTestId('issue-invoice-submit').click();
+  await expect(invoices).toHaveCount(2);
+  const secondNumber = (await invoices.nth(1).getAttribute('data-invoice'))!;
+
+  const openCredit = page.getByTestId('create-credit-memo-button');
+  await openCredit.click();
+  const dialog = page.getByRole('dialog', { name: 'Créer un avoir' });
+  const quantity = dialog.getByRole('textbox', { name: /Quantité à rembourser/ });
+  await quantity.fill('1');
+  await dialog.getByTestId('invoice-select').click();
+  await page.getByRole('option', { name: new RegExp(secondNumber) }).click();
+  await expect(quantity).toHaveValue('');
+  await quantity.fill('1,0001');
+  await expect(dialog.getByTestId('create-credit-memo-submit')).toBeDisabled();
+  await quantity.fill('1');
+  await expect(dialog.getByRole('radio', { name: /^Hors ligne/ })).toBeChecked();
+  await expect(dialog.getByRole('radio', { name: /^En ligne/ })).toBeDisabled();
+  await dialog.getByRole('checkbox', { name: 'Remettre en stock' }).check();
+  await dialog.getByRole('checkbox', { name: 'Le virement de remboursement a déjà été effectué' }).check();
+  await dialog.getByRole('textbox', { name: 'Référence bancaire (optionnelle)' }).fill('VIR-RET-E2E-P12C');
+  await dialog.getByTestId('create-credit-memo-submit').click();
+  await expect(dialog).toHaveCount(0);
+  const credit = page.locator('#order-credit-memos-panel [data-credit-memo]');
+  await expect(credit).toContainText(secondNumber);
+  await expect(credit).toContainText('Remboursé');
+
+  await openCredit.click();
+  await expect(quantity).toBeVisible(); // First invoice still has one refundable unit.
+  await dialog.getByTestId('invoice-select').click();
+  await page.getByRole('option', { name: new RegExp(secondNumber) }).click();
+  await expect(quantity).toHaveCount(0); // Second invoice is fully credited.
+  await dialog.getByRole('button', { name: 'Annuler', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+
+  await page.getByTestId('new-shipment-button').click();
+  await expect(page.getByRole('dialog', { name: 'Nouvelle expédition' })).toContainText('1 restante(s)');
+});
+
+async function expectPdfDownload(page: Page, trigger: Locator, filename: string): Promise<void> {
+  const [download] = await Promise.all([page.waitForEvent('download'), trigger.click()]);
+  expect(download.suggestedFilename()).toBe(filename);
+  const pdf = await readFile(await download.path());
+  expect(pdf.subarray(0, 5).toString('latin1')).toBe('%PDF-');
 }

@@ -23,8 +23,8 @@ use gelyan_core::{
 use gelyan_ext::BankTransferInstructions;
 use gelyan_types::{
     Address, ConfigFieldType, ConfigSectionSchemaWithMetadata, CurrencyCode, FulfillmentStatus,
-    Money, OrderNextAction, OrderPaymentStatus, OrderStatus, PaymentStatus, ScopeLevel,
-    VatCategoryCode,
+    Money, OrderNextAction, OrderPaymentStatus, OrderStatus, PaymentRefundStatus, PaymentStatus,
+    ScopeLevel, VatCategoryCode,
 };
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -1328,6 +1328,8 @@ pub struct AdminOrderItemDto {
     pub qty_shipped: String,
     pub qty_refunded: String,
     pub qty_canceled: String,
+    /// Physical quantity still eligible for shipment after credit memo stock releases.
+    pub qty_shippable: String,
     pub unit_price_excl_tax: Money,
     pub unit_price_incl_tax: Money,
     #[schema(example = "79,90\u{202F}€")]
@@ -1357,6 +1359,7 @@ impl From<AdminOrderItemView> for AdminOrderItemDto {
             qty_shipped: v.qty_shipped,
             qty_refunded: v.qty_refunded,
             qty_canceled: v.qty_canceled,
+            qty_shippable: v.qty_shippable,
             unit_price_excl_tax: v.unit_price_excl_tax,
             unit_price_incl_tax: v.unit_price_incl_tax,
             unit_price_incl_tax_display: v.unit_price_incl_tax_display,
@@ -1456,7 +1459,7 @@ pub struct AdminPaymentRefundDto {
     #[schema(example = "79,90\u{202F}€")]
     pub amount_display: String,
     #[schema(example = "pending")]
-    pub status: String,
+    pub status: PaymentRefundStatus,
     /// Whether `POST /payment-refunds/{id}/mark-succeeded` is allowed: bank-transfer refunds that
     /// are not yet settled, and PSP refunds the worker marked `failed`. A PSP refund still
     /// `pending` is being executed by the worker and returns `409 refund_in_progress_at_provider`.

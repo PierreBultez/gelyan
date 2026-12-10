@@ -6,6 +6,7 @@ import {
   OrderStatus,
   OssAlertLevelDto,
   PaymentAlertReasonDto,
+  PaymentRefundStatus,
   PaymentStatus,
   ProductCompletenessIssueDto,
   ProductTypeDto,
@@ -47,6 +48,7 @@ import {
   productStatusLabel,
   refundStatusLabel,
   shipmentStatusLabel,
+  shippingCarrierLabel,
 } from './admin-status-labels';
 
 /** Exhaustive against the generated SDK enums: a new API code fails this test until it is labelled. */
@@ -68,6 +70,7 @@ describe('admin-status-labels (README §5.1)', () => {
     ['SwatchDisplayModeDto', SwatchDisplayModeDto, SWATCH_DISPLAY_MODE_LABELS],
     ['PaymentAlertReasonDto', PaymentAlertReasonDto, PAYMENT_ALERT_REASON_LABELS],
     ['ShipmentStatusDto', ShipmentStatusDto, SHIPMENT_STATUS_LABELS],
+    ['PaymentRefundStatus', PaymentRefundStatus, REFUND_STATUS_LABELS],
   ];
 
   for (const [name, sdkEnum, labels] of cases) {
@@ -88,17 +91,21 @@ describe('admin-status-labels (README §5.1)', () => {
   });
 
   it('labels every refund status and PDF readiness state in French', () => {
-    expect(Object.keys(REFUND_STATUS_LABELS).sort()).toEqual(['failed', 'pending', 'succeeded']);
     expect(REFUND_STATUS_LABELS.succeeded.label).toBe('Remboursé');
     expect(REFUND_STATUS_LABELS.pending.label).toBe('En attente');
     expect(REFUND_STATUS_LABELS.failed.label).toBe('Échec');
     expect(refundStatusLabel('succeeded').label).toBe('Remboursé');
-    expect(refundStatusLabel('unknown_code').label).toBe('Statut inconnu');
     expect(pdfReadinessLabel(true)).toEqual(PDF_READINESS_LABELS.ready);
     expect(pdfReadinessLabel(false)).toEqual(PDF_READINESS_LABELS.pending);
     expect(shipmentStatusLabel('in_transit').label).toBe('En transit');
     expect(shipmentStatusLabel('delivered').family).toBe('done');
     expect(shipmentStatusLabel('nope').label).toBe('Statut inconnu');
+  });
+
+  it('uses carrier names and formats unfamiliar carrier codes as readable labels', () => {
+    expect(shippingCarrierLabel('mondial_relay')).toBe('Mondial Relay');
+    expect(shippingCarrierLabel('regional_express')).toBe('Regional express');
+    expect(shippingCarrierLabel('')).toBe('Autre transporteur');
   });
 
   it('uses the verbatim French labels and badge families of the handoff', () => {

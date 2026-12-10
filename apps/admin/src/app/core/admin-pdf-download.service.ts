@@ -56,9 +56,12 @@ export class AdminPdfDownloadService {
       anchor.href = url;
       anchor.download = fileName;
       this.document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      URL.revokeObjectURL(url);
+      try {
+        anchor.click();
+      } finally {
+        anchor.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 0);
+      }
       return { ok: true, notReady: false };
     } catch (error) {
       if (

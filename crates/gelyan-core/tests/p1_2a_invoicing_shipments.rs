@@ -1482,7 +1482,7 @@ async fn t5_credit_memos_restock_and_online_offline_refunds(migrator: PgPool) {
     .expect("create offline credit memo");
     assert!(cm.credit_memo_number.starts_with("CM-"));
     let refund = cm.refund.as_ref().expect("refund");
-    assert_eq!(refund.status, "pending");
+    assert_eq!(refund.status, gelyan_types::PaymentRefundStatus::Pending);
 
     let stock_after_credit: (Decimal, Decimal) = sqlx::query_as(
         "SELECT quantity, reserved_qty FROM inventory_items WHERE product_id = $1 AND source_code = 'default'",
@@ -1512,6 +1512,11 @@ async fn t5_credit_memos_restock_and_online_offline_refunds(migrator: PgPool) {
         .await
         .expect("detail");
     assert_eq!(detail_pending.next_action, OrderNextAction::ReviewRefund);
+    assert_eq!(detail_pending.items[0].qty_shippable, "1");
+    let updated = gelyan_core::get_invoice(&app, inv.id)
+        .await
+        .expect("updated invoice");
+    assert_eq!(updated.items[0].qty_creditable, Decimal::ONE);
 
     // Confirm offline refund via Admin endpoint helper.
     let confirmed = confirm_payment_refund(
@@ -1526,7 +1531,10 @@ async fn t5_credit_memos_restock_and_online_offline_refunds(migrator: PgPool) {
     )
     .await
     .expect("confirm offline refund");
-    assert_eq!(confirmed.status, "succeeded");
+    assert_eq!(
+        confirmed.status,
+        gelyan_types::PaymentRefundStatus::Succeeded
+    );
 
     let detail_after = get_admin_order_detail(&app, order.id)
         .await

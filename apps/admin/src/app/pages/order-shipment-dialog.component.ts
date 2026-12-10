@@ -12,6 +12,7 @@ import {
 } from '@angular/material/dialog';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
+import { MatSelectModule } from '@angular/material/select';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import {
   type CreateAdminShipmentRequestDto,
@@ -22,6 +23,7 @@ import { firstValueFrom } from 'rxjs';
 
 import { normalizeAdminDecimal } from '../core/admin-decimal';
 import { translateAdminApiError } from '../core/admin-error';
+import { shippingCarrierLabel, shippingCarrierOptions } from '../core/admin-status-labels';
 import { type ShippableLine } from './order-shipments-section.component';
 
 export interface OrderShipmentDialogData {
@@ -53,6 +55,7 @@ interface LineModel {
     MatDialogTitle,
     MatFormFieldModule,
     MatInputModule,
+    MatSelectModule,
   ],
   template: `
     <h2 mat-dialog-title>Nouvelle expédition</h2>
@@ -97,7 +100,12 @@ interface LineModel {
         <div class="grid gap-3 sm:grid-cols-2">
           <mat-form-field appearance="outline" subscriptSizing="dynamic">
             <mat-label>Transporteur</mat-label>
-            <input matInput type="text" [formField]="shipmentForm.carrier" />
+            <mat-select [formField]="shipmentForm.carrier">
+              <mat-option value="">Transporteur de la commande</mat-option>
+              @for (code of carrierOptions; track code) {
+                <mat-option [value]="code">{{ carrierLabel(code) }}</mat-option>
+              }
+            </mat-select>
           </mat-form-field>
           <mat-form-field appearance="outline" subscriptSizing="dynamic">
             <mat-label>Numéro de suivi initial (optionnel)</mat-label>
@@ -135,6 +143,8 @@ export class OrderShipmentDialogComponent {
 
   protected readonly busy = signal(false);
   protected readonly error = signal<string | null>(null);
+  protected readonly carrierOptions = shippingCarrierOptions(this.data.carrier);
+  protected readonly carrierLabel = shippingCarrierLabel;
 
   private readonly model = signal({
     lines: this.data.lines.map((line) => ({ order_item_id: line.order_item_id, qty: '' })),
@@ -183,7 +193,7 @@ export class OrderShipmentDialogComponent {
       tracks: values.tracking.trim()
         ? [
             {
-              carrier_code: values.carrier.trim() || 'autre',
+              carrier_code: values.carrier.trim() || this.data.carrier || 'autre',
               tracking_number: values.tracking.trim(),
             },
           ]

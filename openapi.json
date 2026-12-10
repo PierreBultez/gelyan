@@ -11616,7 +11616,7 @@
             "type": "string"
           },
           "status": {
-            "type": "string"
+            "$ref": "#/components/schemas/PaymentRefundStatus"
           },
           "updated_at": {
             "type": "string"
@@ -11689,9 +11689,13 @@
             "type": "boolean"
           },
           "refund_status": {
-            "type": [
-              "string",
-              "null"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PaymentRefundStatus"
+              },
+              {
+                "type": "null"
+              }
             ]
           }
         }
@@ -12202,6 +12206,7 @@
           "sku",
           "product_name",
           "qty",
+          "qty_creditable",
           "unit_price_excl_tax",
           "unit_price_excl_tax_display",
           "tax_rate",
@@ -12233,6 +12238,10 @@
           },
           "qty": {
             "type": "string"
+          },
+          "qty_creditable": {
+            "type": "string",
+            "description": "Quantity still eligible for a credit memo against this invoice line."
           },
           "row_discount_amount": {
             "type": "string"
@@ -12724,6 +12733,7 @@
           "qty_shipped",
           "qty_refunded",
           "qty_canceled",
+          "qty_shippable",
           "unit_price_excl_tax",
           "unit_price_incl_tax",
           "unit_price_incl_tax_display",
@@ -12765,6 +12775,10 @@
           },
           "qty_refunded": {
             "type": "string"
+          },
+          "qty_shippable": {
+            "type": "string",
+            "description": "Physical quantity still eligible for shipment after credit memo stock releases."
           },
           "qty_shipped": {
             "type": "string"
@@ -13438,8 +13452,7 @@
             ]
           },
           "status": {
-            "type": "string",
-            "example": "pending"
+            "$ref": "#/components/schemas/PaymentRefundStatus"
           },
           "updated_at": {
             "type": "string",
@@ -16856,6 +16869,15 @@
             "format": "date-time"
           }
         }
+      },
+      "PaymentRefundStatus": {
+        "type": "string",
+        "description": "Settlement status of a row in `payment_refunds`.",
+        "enum": [
+          "pending",
+          "succeeded",
+          "failed"
+        ]
       },
       "PaymentStatus": {
         "type": "string",

@@ -72,7 +72,11 @@ interface CreditLineModel {
       <form [formRoot]="creditForm" id="creditForm" (ngSubmit)="submit()">
         <mat-form-field appearance="outline" subscriptSizing="dynamic" class="block">
           <mat-label>Facture concernée</mat-label>
-          <mat-select [formField]="creditForm.invoiceId" data-testid="invoice-select">
+          <mat-select
+            [value]="model().invoiceId"
+            (selectionChange)="selectInvoice($event.value)"
+            data-testid="invoice-select"
+          >
             @for (invoice of data.invoices; track invoice.id) {
               <mat-option [value]="invoice.id">
                 {{ invoice.invoice_number }} · {{ invoice.grand_total_display }}
@@ -85,7 +89,7 @@ interface CreditLineModel {
           <legend class="text-xs font-semibold tracking-wide text-text-muted uppercase">
             Lignes à rembourser
           </legend>
-          @for (line of creditableLines(); track line.order_item_id; let i = $index) {
+          @for (line of creditableLines(); track line; let i = $index) {
             <div class="flex flex-wrap items-center gap-3 rounded-md border border-line p-3">
               <div class="min-w-0 flex-1 basis-52">
                 <p class="text-sm font-medium">{{ line.product_name }}</p>
@@ -105,17 +109,24 @@ interface CreditLineModel {
                   [attr.aria-label]="'Quantité à rembourser pour ' + line.product_name"
                   [formField]="creditForm.lines[i].qty"
                 />
+                <mat-error>
+                  @for (issue of creditForm.lines[i].qty().errors(); track issue.kind) {
+                    {{ issue.message }}
+                  }
+                </mat-error>
               </mat-form-field>
-              @if (line.product_type !== 'virtual') {
+              @if (line.product_type && line.product_type !== 'virtual') {
                 <mat-checkbox [formField]="creditForm.lines[i].returnToStock">
                   Remettre en stock
                 </mat-checkbox>
               }
             </div>
+          } @empty {
+            <p class="text-sm text-text-muted">Aucune quantité à rembourser sur cette facture.</p>
           }
         </fieldset>
 
-        <mat-form-field appearance="outline" subscriptSizing="dynamic" class="block w-64">
+        <mat-form-field appearance="outline" subscriptSizing="dynamic" class="block w-full">
           <mat-label>Remboursement des frais de port HT (0 par défaut)</mat-label>
           <input
             matInput
@@ -163,14 +174,29 @@ interface CreditLineModel {
           <legend class="text-xs font-semibold tracking-wide text-text-muted uppercase">
             Mode de remboursement
           </legend>
-          <mat-radio-group [formField]="creditForm.refundMode" class="flex flex-col gap-1">
-            <mat-radio-button value="online" data-testid="refund-online">
+          <mat-radio-group
+            [formField]="creditForm.refundMode"
+            aria-label="Mode de remboursement"
+            class="flex flex-col gap-1"
+          >
+            <mat-radio-button value="online" data-testid="refund-online" [disabled]="!supportsOnlineRefund">
               En ligne (Stripe) — remboursement automatique sur le paiement d'origine
             </mat-radio-button>
             <mat-radio-button value="offline" data-testid="refund-offline">
               Hors ligne (virement) — à confirmer manuellement une fois le virement effectué
             </mat-radio-button>
           </mat-radio-group>
+          @if (model().refundMode === 'offline') {
+            <mat-checkbox [formField]="creditForm.offlineSettled">
+              Le virement de remboursement a déjà été effectué
+            </mat-checkbox>
+            @if (model().offlineSettled) {
+              <mat-form-field appearance="outline" subscriptSizing="dynamic" class="block">
+                <mat-label>Référence bancaire (optionnelle)</mat-label>
+                <input matInput type="text" [formField]="creditForm.bankReference" />
+              </mat-form-field>
+            }
+          }
         </fieldset>
 
         <mat-form-field appearance="outline" subscriptSizing="dynamic" class="block">
@@ -196,6 +222,9 @@ interface CreditLineModel {
               }
             </li>
             <li>Mode de remboursement : {{ summary().mode }}</li>
+            @if (model().refundMode === 'offline' && model().offlineSettled) {
+              <li>Virement déjà effectué</li>
+            }
           </ul>
         </aside>
 
@@ -234,24 +263,7 @@ export class OrderCreditMemoDialogComponent {
   protected readonly busy = signal(false);
   protected readonly error = signal<string | null>(null);
 
-  /** Order lines with refundable (invoiced, not yet refunded) quantities. */
-  protected readonly creditableLines = computed(() => {
-    const invoicedIds = new Set(
-      this.data.invoices.flatMap((invoice) => invoice.items.map((item) => item.order_item_id)),
-    );
-    return this.data.order.items
-      .filter((item) => invoicedIds.has(item.id))
-      .map((item) => ({
-        order_item_id: item.id,
-        product_name: item.product_name,
-        sku: item.sku,
-        product_type: item.product_type,
-        qty_remaining: String(
-          Math.max(0, Number(item.qty_invoiced) - Number(item.qty_refunded)),
-        ),
-      }))
-      .filter((line) => Number(line.qty_remaining) > 0);
-  });
+  protected readonly supportsOnlineRefund = this.capturedProvider() === 'stripe';
 
   protected readonly model = signal({
     invoiceId: this.data.invoices[0]?.id ?? '',
@@ -261,20 +273,51 @@ export class OrderCreditMemoDialogComponent {
     adjustmentAmount: '',
     adjustmentLabel: '',
     adjustmentTaxClassId: '',
-    refundMode: 'online' as RefundModeDto,
+    refundMode: (this.supportsOnlineRefund ? 'online' : 'offline') as RefundModeDto,
+    offlineSettled: false,
+    bankReference: '',
     reason: '',
   });
 
+  private readonly orderItems = new Map(this.data.order.items.map((item) => [item.id, item]));
+  private readonly creditableByInvoice = new Map(this.data.invoices.map((invoice) => [
+    invoice.id,
+    invoice.items
+      .filter((item) => Number(item.qty_creditable) > 0)
+      .map((item) => ({
+        order_item_id: item.order_item_id,
+        product_name: item.product_name,
+        sku: item.sku,
+        product_type: this.orderItems.get(item.order_item_id)?.product_type,
+        qty_remaining: item.qty_creditable,
+      })),
+  ]));
+  protected readonly creditableLines = computed(
+    () => this.creditableByInvoice.get(this.model().invoiceId) ?? [],
+  );
+
   protected readonly creditForm = form(this.model, (path) => {
     required(path.invoiceId);
+    validate(path.refundMode, ({ value }) =>
+      value() === 'online' && !this.supportsOnlineRefund
+        ? { kind: 'refundMode', message: 'Ce paiement doit être remboursé hors ligne.' }
+        : null,
+    );
     applyEach(path.lines, (linePath) => {
-      validate(linePath.qty, ({ value }) => {
+      validate(linePath.qty, ({ value, valueOf }) => {
         const raw = value().trim();
         if (!raw) return null;
         const normalized = normalizeAdminDecimal(raw, { maxFractionDigits: 4 });
-        return normalized === null || Number(normalized) <= 0
-          ? { kind: 'quantity', message: 'Saisissez une quantité valide (nombre positif).' }
-          : null;
+        if (normalized === null || Number(normalized) <= 0) {
+          return { kind: 'quantity', message: 'Saisissez une quantité strictement positive.' };
+        }
+        const line = this.creditableLines().find(
+          (item) => item.order_item_id === valueOf(linePath.order_item_id),
+        );
+        if (!line || Number(normalized) > Number(line.qty_remaining)) {
+          return { kind: 'quantityLimit', message: 'La quantité remboursable est dépassée.' };
+        }
+        return null;
       });
     });
     validate(path.shippingRefund, ({ value }) => {
@@ -301,14 +344,40 @@ export class OrderCreditMemoDialogComponent {
   });
 
   constructor() {
-    this.model.update((model) => ({
-      ...model,
-      lines: this.creditableLines().map((line) => ({
+    this.selectInvoice(this.model().invoiceId);
+  }
+
+  protected selectInvoice(invoiceId: string): void {
+    this.creditForm().reset({
+      ...this.model(),
+      invoiceId,
+      lines: (this.creditableByInvoice.get(invoiceId) ?? []).map((line) => ({
         order_item_id: line.order_item_id,
         qty: '',
         returnToStock: false,
       })),
-    }));
+      shippingRefund: '',
+      adjustmentEnabled: false,
+      adjustmentAmount: '',
+      adjustmentLabel: '',
+      adjustmentTaxClassId: '',
+      offlineSettled: false,
+      bankReference: '',
+    });
+    this.error.set(null);
+  }
+
+  private capturedProvider(): string | undefined {
+    const order = this.data.order;
+    const anomalyPayments = new Set(
+      order.refunds.filter((refund) => !refund.credit_memo_id).map((refund) => refund.order_payment_id),
+    );
+    return order.payments.find((payment) =>
+      ['captured', 'partially_refunded', 'refunded'].includes(payment.status) &&
+      payment.amount_captured.amount === order.total_paid.amount &&
+      payment.currency_code === order.total_paid.currency &&
+      !anomalyPayments.has(payment.id),
+    )?.provider_code;
   }
 
   protected hasContent(): boolean {
@@ -329,7 +398,6 @@ export class OrderCreditMemoDialogComponent {
   protected readonly summary = computed(() => {
     const model = this.model();
     const invoice = this.data.invoices.find((candidate) => candidate.id === model.invoiceId);
-    const lines = this.creditableLines();
     let totalQty = 0;
     let restocked = 0;
     for (let i = 0; i < model.lines.length; i++) {
@@ -361,22 +429,16 @@ export class OrderCreditMemoDialogComponent {
     if (this.busy() || this.creditForm().invalid() || !this.hasContent()) return;
     const values = this.model();
     const items: CreditMemoItemInputDto[] = [];
-    for (let i = 0; i < values.lines.length; i++) {
-      const raw = values.lines[i].qty.trim();
+    for (const [index, item] of values.lines.entries()) {
+      const raw = item.qty.trim();
       if (!raw) continue;
       const qty = normalizeAdminDecimal(raw, { maxFractionDigits: 4 });
       if (qty === null) return;
-      const line = this.creditableLines()[i];
-      if (Number(qty) > Number(line.qty_remaining)) {
-        this.error.set(
-          `La quantité pour ${line.product_name} dépasse les ${line.qty_remaining} remboursable(s).`,
-        );
-        return;
-      }
+      const line = this.creditableLines()[index];
       items.push({
-        order_item_id: values.lines[i].order_item_id,
+        order_item_id: item.order_item_id,
         qty,
-        return_to_stock: line.product_type !== 'virtual' && values.lines[i].returnToStock,
+        return_to_stock: !!line.product_type && line.product_type !== 'virtual' && item.returnToStock,
       });
     }
     const shipping = values.shippingRefund.trim()
@@ -387,6 +449,9 @@ export class OrderCreditMemoDialogComponent {
       items,
       shipping_refund_excl_tax: shipping,
       refund_mode: values.refundMode,
+      ...(values.refundMode === 'offline' && values.offlineSettled
+        ? { mark_offline_settled: true, bank_reference: values.bankReference.trim() || null }
+        : {}),
       reason: values.reason.trim() || null,
       adjustment:
         values.adjustmentEnabled && values.adjustmentAmount.trim()

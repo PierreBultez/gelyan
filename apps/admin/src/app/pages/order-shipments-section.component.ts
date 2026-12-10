@@ -13,6 +13,7 @@ import { MatDialog, MatDialogModule } from '@angular/material/dialog';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
 import { MatMenuModule } from '@angular/material/menu';
+import { MatSelectModule } from '@angular/material/select';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import {
   type AdminOrderDetailDto,
@@ -25,7 +26,7 @@ import { firstValueFrom } from 'rxjs';
 
 import { formatAdminDateTime } from '../core/admin-dates';
 import { translateAdminApiError } from '../core/admin-error';
-import { shipmentStatusLabel } from '../core/admin-status-labels';
+import { shipmentStatusLabel, shippingCarrierLabel, shippingCarrierOptions } from '../core/admin-status-labels';
 import { AdminAlertComponent } from '../ui/admin-alert.component';
 import { AdminStatusBadgeComponent } from '../ui/admin-status-badge.component';
 import {
@@ -44,8 +45,8 @@ export interface ShippableLine {
 }
 
 const TRANSITIONS: Readonly<Record<ShipmentStatusDto, readonly ShipmentStatusDto[]>> = {
-  created: ['shipped', 'canceled'],
-  shipped: ['in_transit'],
+  created: ['shipped', 'delivered', 'canceled'],
+  shipped: ['in_transit', 'delivered', 'returned'],
   in_transit: ['delivered', 'returned'],
   delivered: ['returned'],
   returned: [],
@@ -57,7 +58,7 @@ const TRANSITION_LABELS: Readonly<Record<ShipmentStatusDto, string>> = {
   shipped: 'Expédier',
   in_transit: 'En transit',
   delivered: 'Marquer livrée',
-  returned: 'Retournée',
+  returned: 'Marquer retournée',
   canceled: "Annuler l'expédition",
 };
 
@@ -76,6 +77,7 @@ const TRANSITION_LABELS: Readonly<Record<ShipmentStatusDto, string>> = {
     MatFormFieldModule,
     MatInputModule,
     MatMenuModule,
+    MatSelectModule,
     AdminAlertComponent,
     AdminStatusBadgeComponent,
   ],
@@ -114,7 +116,7 @@ const TRANSITION_LABELS: Readonly<Record<ShipmentStatusDto, string>> = {
                     <strong class="font-mono">{{ shipment.shipment_number }}</strong>
                     <gelyan-admin-status-badge [label]="status.label" [family]="status.family" />
                     <span class="text-text-muted">
-                      {{ shipment.carrier_code }} · créée le {{ dateTime(shipment.created_at) }}
+                      {{ carrierLabel(shipment.carrier_code) }} · créée le {{ dateTime(shipment.created_at) }}
                       @if (shipment.delivered_at) {
                         · livrée le {{ dateTime(shipment.delivered_at) }}
                       }
@@ -156,7 +158,7 @@ const TRANSITION_LABELS: Readonly<Record<ShipmentStatusDto, string>> = {
                       @for (track of shipment.tracks; track track.id) {
                         <li class="flex flex-wrap items-center gap-2 text-sm">
                           <span class="font-mono">{{ track.tracking_number }}</span>
-                          <span class="text-text-muted">{{ track.carrier_code }}</span>
+                          <span class="text-text-muted">{{ carrierLabel(track.carrier_code) }}</span>
                           @if (track.tracking_url) {
                             <a
                               class="text-link underline"
@@ -193,12 +195,11 @@ const TRANSITION_LABELS: Readonly<Record<ShipmentStatusDto, string>> = {
                       >
                         <mat-form-field appearance="outline" subscriptSizing="dynamic" class="min-w-40 flex-1 basis-40">
                           <mat-label>Transporteur</mat-label>
-                          <input
-                            matInput
-                            id="trackCarrier"
-                            type="text"
-                            [formField]="trackForm.carrier"
-                          />
+                          <mat-select [formField]="trackForm.carrier">
+                            @for (code of carrierOptions(shipment.carrier_code); track code) {
+                              <mat-option [value]="code">{{ carrierLabel(code) }}</mat-option>
+                            }
+                          </mat-select>
                         </mat-form-field>
                         <mat-form-field appearance="outline" subscriptSizing="dynamic" class="min-w-40 flex-1 basis-40">
                           <mat-label>Numéro de suivi</mat-label>
@@ -230,7 +231,7 @@ const TRANSITION_LABELS: Readonly<Record<ShipmentStatusDto, string>> = {
                         matButton
                         type="button"
                         [disabled]="busy()"
-                        (click)="addingTrackFor.set(shipment.id)"
+                        (click)="startAddingTrack(shipment)"
                       >
                         Ajouter un numéro de suivi
                       </button>
@@ -276,6 +277,8 @@ export class OrderShipmentsSectionComponent {
   });
 
   protected readonly shipmentLabel = shipmentStatusLabel;
+  protected readonly carrierLabel = shippingCarrierLabel;
+  protected readonly carrierOptions = shippingCarrierOptions;
   protected readonly dateTime = formatAdminDateTime;
 
   /** All order lines; physical lines with quantities still to ship are shippable (spec §1.2). */
@@ -285,12 +288,7 @@ export class OrderShipmentsSectionComponent {
       product_name: item.product_name,
       sku: item.sku,
       product_type: item.product_type,
-      qty_remaining: String(
-        Math.max(
-          0,
-          Number(item.qty_ordered) - Number(item.qty_canceled) - Number(item.qty_shipped),
-        ),
-      ),
+      qty_remaining: item.qty_shippable,
     })),
   );
 
@@ -310,7 +308,7 @@ export class OrderShipmentsSectionComponent {
     const order = this.order();
     return (
       ['confirmed', 'completed'].includes(order.order_status) &&
-      ['paid', 'partially_refunded', 'refunded'].includes(order.payment_status) &&
+      ['paid', 'partially_refunded'].includes(order.payment_status) &&
       this.shippableLines().length > 0
     );
   }
@@ -324,7 +322,12 @@ export class OrderShipmentsSectionComponent {
   }
 
   protected canEditTracks(shipment: AdminShipmentDetailDto): boolean {
-    return shipment.status !== 'delivered' && shipment.status !== 'canceled';
+    return ['created', 'shipped', 'in_transit'].includes(shipment.status);
+  }
+
+  protected startAddingTrack(shipment: AdminShipmentDetailDto): void {
+    this.trackModel.set({ carrier: shipment.carrier_code || 'autre', number: '' });
+    this.addingTrackFor.set(shipment.id);
   }
 
   openCreateDialog(): void {

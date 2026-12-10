@@ -245,6 +245,7 @@ export class OrderDetailPageComponent {
   private readonly wireAmount = viewChild<ElementRef<HTMLInputElement>>('wireAmount');
   private readonly shipmentsSection = viewChild(OrderShipmentsSectionComponent);
   private readonly invoicesSection = viewChild(OrderInvoicesSectionComponent);
+  private readonly creditMemosSection = viewChild(OrderCreditMemosSectionComponent);
   protected readonly busy = signal(false);
   protected readonly actionMessage = signal<string | null>(null);
   protected readonly actionError = signal<string | null>(null);
@@ -343,6 +344,11 @@ export class OrderDetailPageComponent {
   protected onPostPaymentChanged(): void {
     this.orderResource.reload();
     this.orderUpdates.notify();
+  }
+
+  protected onInvoiceIssued(): void {
+    this.creditMemosSection()?.refreshInvoices();
+    this.onPostPaymentChanged();
   }
 
   protected canHold(order: AdminOrderDetailDto): boolean {

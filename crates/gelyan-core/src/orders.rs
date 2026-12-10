@@ -13,8 +13,8 @@ use gelyan_ext::{
 };
 use gelyan_types::{
     Address, CurrencyCode, FulfillmentStatus, GelyanError, Money, OrderNextAction,
-    OrderPaymentStatus, OrderStatus, PaymentStatus, calendar_year_in_timezone, fits_minor_units,
-    format_rate, round_currency,
+    OrderPaymentStatus, OrderStatus, PaymentRefundStatus, PaymentStatus, calendar_year_in_timezone,
+    fits_minor_units, format_rate, round_currency,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -328,6 +328,7 @@ pub struct AdminOrderItemView {
     pub qty_shipped: String,
     pub qty_refunded: String,
     pub qty_canceled: String,
+    pub qty_shippable: String,
     pub unit_price_excl_tax: Money,
     pub unit_price_incl_tax: Money,
     pub unit_price_incl_tax_display: String,
@@ -382,7 +383,7 @@ pub struct AdminPaymentRefundView {
     pub currency_code: CurrencyCode,
     pub amount: Money,
     pub amount_display: String,
-    pub status: String,
+    pub status: PaymentRefundStatus,
     /// Whether an Admin may settle this refund by hand (`mark-succeeded`), see
     /// [`refund_can_be_settled_manually`].
     pub can_mark_succeeded: bool,
@@ -3672,6 +3673,9 @@ pub async fn get_admin_order_detail(
         SELECT
             id, product_id, product_type, sku, product_name,
             qty_ordered, qty_invoiced, qty_shipped, qty_refunded, qty_canceled,
+            CASE WHEN product_type = 'virtual' THEN 0
+                 ELSE qty_ordered - qty_canceled - qty_shipped - qty_released_by_credit
+            END AS "qty_shippable!",
             unit_price_excl_tax, unit_price_incl_tax, tax_rate,
             row_discount_amount, row_tax_amount, row_total_excl_tax, row_total_incl_tax,
             attributes_snapshot
@@ -3702,6 +3706,7 @@ pub async fn get_admin_order_detail(
                 qty_shipped: it.qty_shipped.normalize().to_string(),
                 qty_refunded: it.qty_refunded.normalize().to_string(),
                 qty_canceled: it.qty_canceled.normalize().to_string(),
+                qty_shippable: it.qty_shippable.normalize().to_string(),
                 unit_price_excl_tax: Money::rounded(it.unit_price_excl_tax, currency, minor_units),
                 unit_price_incl_tax: unit_incl,
                 unit_price_incl_tax_display: fmt(unit_incl),
@@ -3810,7 +3815,7 @@ pub async fn get_admin_order_detail(
             amount: rf_money,
             amount_display: rf_display,
             can_mark_succeeded,
-            status: rf.status,
+            status: PaymentRefundStatus::parse(&rf.status)?,
             metadata: rf.metadata,
             created_at: rf.created_at,
             updated_at: rf.updated_at,
