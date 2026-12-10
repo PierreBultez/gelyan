@@ -152,14 +152,16 @@ test('Admin: partial shipment with tracking, then the final shipment, delivered 
   await second.getByRole('button', { name: 'Marquer livrée' }).click();
   await expect(second).toContainText('Livrée');
 
-  // Both shipments delivered → the banner now offers « Marquer la commande terminée ».
-  await expect(page.getByTestId('next-action-banner')).toContainText('marquer la commande terminée');
-  await page.getByRole('button', { name: 'Marquer la commande terminée' }).click();
-  await expect(page.getByRole('status').filter({ hasText: 'Commande clôturée' }).first()).toBeVisible();
+  // The final delivery of a fully-invoiced paid order auto-completes the order (spec §1.3.3):
+  // the « Prochaine étape » banner disappears and the order badge reads « Terminée ».
+  await expect(page.getByTestId('next-action-banner')).toHaveCount(0);
+  await expect(page.locator('header').getByText('Terminée').first()).toBeVisible();
 
   const api = await adminApi();
-  const detail = await (await api.get(`/api/admin/v1/orders/${orderId}`)).json();
-  expect([detail.order_status, detail.fulfillment_status]).toEqual(['completed', 'delivered']);
+  await until(async () => {
+    const detail = await (await api.get(`/api/admin/v1/orders/${orderId}`)).json();
+    return detail.order_status === 'completed' && detail.fulfillment_status === 'delivered';
+  }, 'order auto-completed after final delivery');
   await api.dispose();
 });
 
