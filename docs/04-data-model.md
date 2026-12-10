@@ -1779,27 +1779,32 @@ BEGIN
     END IF;
 END $$;
 
--- [P1] EU 2-Step Online Withdrawal Requests (Art. D221-5, effective June 19, 2026)
+-- [P1.3b proposal] EU 2-Step Online Withdrawal Requests (Art. D221-5, effective June 19, 2026)
 -- Accessible WITHOUT login; order_id is NULLABLE so mistyped references are STILL legally recorded and acknowledged.
 CREATE TABLE withdrawal_requests (
     id                        UUID PRIMARY KEY DEFAULT uuidv7(),
+    store_id                  UUID NOT NULL REFERENCES stores(id) ON DELETE RESTRICT,
+    submission_key            UUID NOT NULL,
     order_id                  UUID NULL REFERENCES orders(id) ON DELETE RESTRICT,
-    submitted_order_reference TEXT NOT NULL,    -- Exact order reference submitted by the shopper
+    submitted_order_reference TEXT NOT NULL,    -- As submitted, including other details identifying the contract
     customer_name             TEXT NOT NULL,    -- Full customer name submitted on the withdrawal form
     customer_email            TEXT NOT NULL,
     requested_items           JSONB NULL,       -- Optional specific items; NULL = full order withdrawal
     reason                    TEXT NULL,
     status                    TEXT NOT NULL DEFAULT 'submitted' CHECK (status IN ('submitted', 'matched', 'approved', 'rejected', 'completed')),
-    confirmed_at              TIMESTAMPTZ NOT NULL, -- Step-2 explicit confirmation timestamp (date & time)
-    durable_receipt_sent_at   TIMESTAMPTZ NULL,     -- Mandatory durable acknowledgment timestamp
-    durable_receipt_content   JSONB NULL,           -- Full durable receipt content (reference, name, items, exact date & time)
+    confirmed_at              TIMESTAMPTZ NOT NULL DEFAULT now(), -- Stamped by the database at submission
+    durable_receipt_sent_at   TIMESTAMPTZ NULL,     -- Actual transport handoff, independent of filing time
+    durable_receipt_content   JSONB NOT NULL,       -- Frozen statement and time, recorded before acknowledgment
     created_at                TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at                TIMESTAMPTZ NOT NULL DEFAULT now()
+    updated_at                TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (store_id, submission_key)
 );
 
 CREATE INDEX idx_withdrawal_requests_order ON withdrawal_requests (order_id);
 CREATE INDEX idx_withdrawal_requests_email ON withdrawal_requests (LOWER(customer_email));
 ```
+
+This sketch is scheduled for a future migration. P1.3b must also enforce same-merchant matching, database-stamped immutable declarations and one delivery intent per submission. Keep decisions, line quantities, linked credits, delivery attempts and finite case retention separate from the original statement. P1.3c owns restricted access and disposal, including unmatched cases with no parent order. See the [submission and archive contracts](specs/withdrawal-privacy-and-transactional-emails.md).
 
 ---
 
@@ -1891,4 +1896,6 @@ Order history backfills known portal/admin origins when the legacy row contains 
 | **P0 review (Lot E)** | One-time scrub of converted carts (PII columns, `extension_data`, `cart_items`), `chk_carts_converted_no_pii`, partial indexes `idx_carts_closed_updated` / `idx_carts_active_expires` (no new table) | GDPR Tier 1: a converted cart is never a second copy of the order's personal data, and `purge_housekeeping` deletes aged converted / abandoned / long-expired carts under `gelyan_app` (`orders.cart_id` set to NULL without tripping the order guards). |
 | **P1.1 (after spec)** | `product_variant_axes` + `ALTER TABLE attribute_definitions` (`display_mode`, `update_preview_image`, `use_product_image_for_swatch`, `show_in_product_list`) + `ALTER TABLE attribute_options` (`swatch_image_variants`) + `ALTER TABLE products` (`variant_combination_key`, unique parent combination index, hierarchy & configurable guards) + updated views `admin_product_health` & `admin_catalog_public_price` | Spec `docs/specs/configurable-products-and-swatches.md` approved before Sprint P1.1a. Enforces 1:N parent-variant hierarchy, combination uniqueness, GPSR inheritance, and parent price/stock aggregation. |
 | **P1.2a (delivered)** | `shipments`, `shipment_items`, `shipment_tracks` (+ `trg_shipments_extend_order_retention` & `SECURITY DEFINER` `scrub_order_children_on_anonymization()`), `invoices`, `invoice_items`, `credit_memos`, `credit_memo_items` (+ FK `payment_refunds.credit_memo_id`) | Migration 13 (`20260101000013_p1_2_invoicing_credit_memos_shipments.sql`): EN 16931 columns (`rounding_amount`, `notes`, `vat_category_code`, `adjustment_tax_rate`, `adjustment_vat_category_code`, `adjustment_label`, `reason`, `returned_to_stock`), hardened `created_xid` + `issued_at = now()` line locks, deferred total checks, JSONB whitelist immutability + one-way `pdf_storage_key`/`pdf_sha256` seal, and `gelyan_app` revocations. |
-| **P1.3 → P1.6 (after specs)** | `customer_addresses`, `withdrawal_requests`, `sales_rules`, `sales_rule_coupons`, `sales_rule_usages`, `cms_pages`, `cms_page_translations`, `admin_audit_logs` | Every remaining P1 table is introduced **only after** its dedicated Clean Room spec in `docs/specs/` is approved. |
+| **P1.3a–c (planned)** | Delivery intents over existing `async_jobs` (a), `withdrawal_requests` and review records (b), `customer_addresses`, privacy requests and restricted archive access (c) | Introduce only the forward migrations required by each approved sprint. Keep existing accounting triggers and the private PDF purge. Verify access and expiry under real runtime grants. |
+| **P1.3e (planned)** | Provider routing and IDs on delivery intents, scoped KulaMail connections, minimal delivery event records | The [connector spec](specs/kulamail-integration.md) keeps credentials in encrypted scoped configuration, deduplicates events per connection and stores no raw callback payloads. |
+| **P1.4 → P1.6 (after specs)** | `sales_rules`, `sales_rule_coupons`, `sales_rule_usages`, `cms_pages`, `cms_page_translations`, `admin_audit_logs` | Every remaining P1 table is introduced **only after** its dedicated Clean Room spec in `docs/specs/` is approved. |

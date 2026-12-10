@@ -154,7 +154,7 @@ Customer is addressed with **« vous »**. Short, factual, verb-first buttons, e
 | Order confirmed | Commande enregistrée. Un e-mail de suivi vous sera envoyé à l'expédition. |
 | Bank transfer warning | Indiquez la référence {ref} dans le libellé du virement. Sans virement reçu le {date}, la commande sera annulée. |
 | Withdrawal link / button | Renoncer au contrat ici |
-| Withdrawal step 2 | Confirmer la rétractation *(to validate against `docs/specs` before P1)* |
+| Withdrawal step 2 | Confirmer la rétractation |
 | Demo banner | Kopang est une marque fictive. Aucune commande n'est expédiée ni débitée. |
 | Cookie banner | Ce site utilise seulement les cookies indispensables à son fonctionnement : panier, connexion, sécurité. Aucun cookie publicitaire ni de mesure d'audience, donc aucun consentement à donner. — J'ai compris |
 | 404 | Page introuvable · Cette page n'existe pas ou a été déplacée. |
@@ -166,7 +166,7 @@ Customer is addressed with **« vous »**. Short, factual, verb-first buttons, e
 - ~~Wordmark and favicon PNG exports~~ — done in Sprint 4b (`apps/storefront-angular/public/`: `favicon.svg`, `favicon.ico` 16/32, `apple-touch-icon.png` 180, `icon-192/512.png`, `manifest.webmanifest`).
 - ~~Exact `mat.*-overrides()` token names~~ — done in Sprint 4b without Sass: `apps/storefront-angular/src/styles/kopang-material.css` maps every `--mat-sys-*` system variable (and the form-field / select / snack-bar component tokens) onto the Kopang tokens.
 - Storefront mapping notes (Sprint 4b): text fields, checkboxes and choice cards are native controls styled with the canvas `.kp-*` classes (label above the field, exactly as the mockups); Material is used for the country `mat-select`, the toast (`MatSnackBar`) and the CDK accordion / clipboard. The add-to-cart button reads « Ajouter au panier » without « · {total} »: the line total is not returned by the product API and the frontend never computes money.
-- Withdrawal step-2 wording and the 2-step flow to be specified in `docs/specs/` before P1.
+- The [P1.3 withdrawal specification](../../specs/withdrawal-privacy-and-transactional-emails.md#2-receiving-a-withdrawal) defines the confirmation control, compact-footer entry, editable declaration and printable receipt. Implementation is planned for P1.3b.
 - INPI / EUIPO clearance of the name "Kopang" before any public release (unchanged).
 
 ## 9. P1.1 additions — configurable products, swatches, virtual products (mockups 2026-12-08)
