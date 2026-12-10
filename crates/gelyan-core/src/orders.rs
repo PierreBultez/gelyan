@@ -1195,6 +1195,10 @@ async fn place_order_inner(
 
     let contract_snapshot = json!({
         "terms_version": input.terms_version.trim(),
+        // P1.3a: the durable contract information (L221-13) and the model withdrawal form
+        // (D221-5) are FROZEN in their sale-time version inside the contract snapshot.
+        "contract_info_version": crate::mail::CONTRACT_INFO_VERSION,
+        "withdrawal_form_version": crate::mail::WITHDRAWAL_FORM_VERSION,
         "seller": {
             "legal_name": ctx.legal_entity_name,
             "siren": ctx.legal_entity_siren,
@@ -1490,6 +1494,22 @@ async fn place_order_inner(
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
+
+    // (g2) P1.3a: durable order-confirmation email intent, written in the SAME transaction
+    // (a rollback sends nothing; the unique key makes a replayed event a no-op). No backfill
+    // for pre-existing orders: only newly placed orders enqueue this intent.
+    crate::mail::enqueue_order_confirmation_tx(
+        &mut tx,
+        order_id,
+        &crate::mail::outbox::MailEventScope {
+            legal_entity_id: ctx.legal_entity_id,
+            channel_id: ctx.channel_id,
+            store_id: ctx.store_id,
+            recipient_email: input.customer_email.trim().to_owned(),
+            origin: ctx.store_base_url.clone(),
+        },
+    )
+    .await?;
 
     tx.commit().await.map_err(db_err)?;
 

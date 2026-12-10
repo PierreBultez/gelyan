@@ -608,19 +608,209 @@ pub trait MediaStorage: Send + Sync {
     async fn delete(&self, storage_key: &str) -> Result<(), GelyanError>;
 }
 
-/// Transactional email message payload.
+/// A typed MIME attachment carried by an [`EmailMessage`] (e.g. a sealed Factur-X PDF).
+///
+/// `content_type` is a full MIME type (`application/pdf`, …); `bytes` are sent verbatim.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EmailMessage {
-    pub to: String,
-    pub subject: String,
-    pub text_body: String,
-    pub html_body: Option<String>,
+pub struct EmailAttachment {
+    pub filename: String,
+    pub content_type: String,
+    /// Raw attachment bytes (binary-safe; transports encode them, e.g. base64 in MIME).
+    pub bytes: Vec<u8>,
 }
 
-/// Transactional email transport trait (`lettre` in P1; suppressed in Demo Mode).
+/// Transactional email message payload.
+///
+/// The sender (`from`), `reply_to`, locale and trusted storefront origin are resolved from
+/// scoped configuration by the mail service; `scope` lets the transport resolve its own
+/// scoped credentials (SMTP user/password, or a future HTTP provider such as KulaMail in
+/// P1.3e) without ever receiving a secret in the message.
+///
+/// `message_id` is the STABLE logical message identifier (reused verbatim as the SMTP
+/// `Message-ID` header and as the provider idempotency key on redelivery), so a transport
+/// that may already have accepted a previous attempt can deduplicate instead of duplicating.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailMessage {
+    /// Scope of the shop the message belongs to (drives per-scope transport credentials).
+    pub scope: Scope,
+    /// Envelope + header sender, e.g. `"Boutique <no-reply@example.fr>"`.
+    pub from: String,
+    /// Optional `Reply-To` header.
+    pub reply_to: Option<String>,
+    pub to: String,
+    pub subject: String,
+    /// Complete plain-text body (never empty: text is the fallback of every message).
+    pub text_body: String,
+    /// Optional HTML body (already escaped at render time; no tracking pixel, no promo).
+    pub html_body: Option<String>,
+    /// Typed MIME attachments (sealed PDFs).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<EmailAttachment>,
+    /// Stable logical message identifier (Message-ID / idempotency), unique per delivery intent.
+    pub message_id: String,
+}
+
+/// Sanitized failure classification of a transport call.
+///
+/// The raw error text is NEVER persisted: it can embed the recipient address or credentials.
+/// Only this category (plus a scrubbed short detail) reaches the outbox row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmailFailureCategory {
+    /// Temporary failure (connection, 4xx): safe to retry with bounded backoff.
+    Transient,
+    /// Permanent failure (5xx rejection, auth error, invalid recipient): never auto-retried.
+    Permanent,
+    /// The transport MAY already have accepted the message (timeout after dispatch, worker
+    /// crash after acceptance): the row goes « à vérifier » and is never auto-resent.
+    Uncertain,
+}
+
+impl EmailFailureCategory {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Transient => "transient",
+            Self::Permanent => "permanent",
+            Self::Uncertain => "uncertain",
+        }
+    }
+}
+
+/// Typed error returned by [`EmailTransport::send`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmailTransportError {
+    pub category: EmailFailureCategory,
+    /// Short detail with recipient addresses and credentials scrubbed before persistence.
+    pub detail: String,
+}
+
+impl EmailTransportError {
+    #[must_use]
+    pub fn transient(detail: impl Into<String>) -> Self {
+        Self {
+            category: EmailFailureCategory::Transient,
+            detail: detail.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn permanent(detail: impl Into<String>) -> Self {
+        Self {
+            category: EmailFailureCategory::Permanent,
+            detail: detail.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn uncertain(detail: impl Into<String>) -> Self {
+        Self {
+            category: EmailFailureCategory::Uncertain,
+            detail: detail.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for EmailTransportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({})", self.category.as_str(), self.detail)
+    }
+}
+
+impl std::error::Error for EmailTransportError {}
+
+/// Receipt returned when the transport accepted the message for delivery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailSendReceipt {
+    /// Provider-side message id when the transport exposes one (SMTP: none; KulaMail P1.3e: yes).
+    pub provider_message_id: Option<String>,
+}
+
+/// Transactional email transport trait.
+///
+/// Implementations: the encrypted `lettre` SMTP transport (`smtp`), the in-process capture
+/// transport used by demos, local development and tests (`capture`), and — from P1.3e — an
+/// HTTP provider adapter (KulaMail) that reuses the same message contract, the stable
+/// `message_id` and the same [`EmailTransportError`] classification, without any refactor.
+///
+/// **Contract**: `send` performs network I/O and MUST only be called after the business
+/// transaction has committed. A returned [`EmailFailureCategory::Uncertain`] error means the
+/// message may already have been accepted: the caller must mark the delivery « à vérifier »
+/// and must never automatically resend.
 #[async_trait]
 pub trait EmailTransport: Send + Sync {
-    async fn send(&self, message: &EmailMessage) -> Result<(), GelyanError>;
+    /// Stable transport code (`"smtp"`, `"capture"`, …) selected by scoped configuration.
+    fn code(&self) -> &'static str;
+
+    async fn send(&self, message: &EmailMessage) -> Result<EmailSendReceipt, EmailTransportError>;
+}
+
+/// A message captured in memory instead of being sent over the network.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapturedEmail {
+    /// Always `true`: a captured message is labelled simulated, never externally sent.
+    pub simulated: bool,
+    pub message: EmailMessage,
+}
+
+/// In-process capture transport for demos, local development and tests.
+///
+/// It opens NO network connection: in demo mode it is selected before any SMTP connection,
+/// and neither real recipients nor SMTP credentials can override that choice. Captured
+/// messages are inspectable via [`CaptureEmailTransport::captured`].
+#[derive(Debug, Default)]
+pub struct CaptureEmailTransport {
+    captured: std::sync::Mutex<Vec<CapturedEmail>>,
+}
+
+impl CaptureEmailTransport {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// All captured messages in arrival order.
+    pub fn captured(&self) -> Vec<CapturedEmail> {
+        self.captured
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    /// Number of captured messages.
+    pub fn len(&self) -> usize {
+        self.captured.lock().map(|g| g.len()).unwrap_or(0)
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.captured.lock() {
+            guard.clear();
+        }
+    }
+}
+
+#[async_trait]
+impl EmailTransport for CaptureEmailTransport {
+    fn code(&self) -> &'static str {
+        "capture"
+    }
+
+    async fn send(&self, message: &EmailMessage) -> Result<EmailSendReceipt, EmailTransportError> {
+        if let Ok(mut guard) = self.captured.lock() {
+            guard.push(CapturedEmail {
+                simulated: true,
+                message: message.clone(),
+            });
+        }
+        Ok(EmailSendReceipt {
+            provider_message_id: None,
+        })
+    }
 }
 
 /// Kind of issued accounting document carried by a Factur-X submission.
@@ -848,6 +1038,7 @@ pub struct GelyanRegistry {
     shipping_carriers: BTreeMap<&'static str, Arc<dyn ShippingCarrier>>,
     search_engine: Option<Arc<dyn SearchEngine>>,
     media_storage: Option<Arc<dyn MediaStorage>>,
+    email_transports: BTreeMap<&'static str, Arc<dyn EmailTransport>>,
     cart_hooks: Vec<Arc<dyn CartHook>>,
     checkout_hooks: Vec<Arc<dyn CheckoutHook>>,
     order_event_subscribers: Vec<Arc<dyn OrderEventSubscriber>>,
@@ -858,11 +1049,13 @@ impl std::fmt::Debug for GelyanRegistry {
         let module_ids: Vec<&str> = self.modules.iter().map(|m| m.id()).collect();
         let payment_codes: Vec<&str> = self.payment_providers.keys().copied().collect();
         let carrier_codes: Vec<&str> = self.shipping_carriers.keys().copied().collect();
+        let transport_codes: Vec<&str> = self.email_transports.keys().copied().collect();
         f.debug_struct("GelyanRegistry")
             .field("modules", &module_ids)
             .field("config_sections_count", &self.config_sections.len())
             .field("payment_providers", &payment_codes)
             .field("shipping_carriers", &carrier_codes)
+            .field("email_transports", &transport_codes)
             .field("cart_hooks_count", &self.cart_hooks.len())
             .field("checkout_hooks_count", &self.checkout_hooks.len())
             .field(
@@ -932,6 +1125,17 @@ impl GelyanRegistry {
         self.media_storage.clone()
     }
 
+    /// Look up a registered email transport by its stable code (e.g. `"smtp"`, `"capture"`).
+    #[must_use]
+    pub fn email_transport(&self, code: &str) -> Option<Arc<dyn EmailTransport>> {
+        self.email_transports.get(code).cloned()
+    }
+
+    /// Iterate over all registered email transports in deterministic code order.
+    pub fn email_transports(&self) -> impl Iterator<Item = &Arc<dyn EmailTransport>> {
+        self.email_transports.values()
+    }
+
     /// Registered cart recalculation hooks in deterministic execution order.
     #[must_use]
     pub fn cart_hooks(&self) -> &[Arc<dyn CartHook>] {
@@ -959,6 +1163,7 @@ pub struct GelyanBuilder {
     shipping_carriers: Vec<Arc<dyn ShippingCarrier>>,
     search_engine: Option<Arc<dyn SearchEngine>>,
     media_storage: Option<Arc<dyn MediaStorage>>,
+    email_transports: Vec<Arc<dyn EmailTransport>>,
     cart_hooks: Vec<Arc<dyn CartHook>>,
     checkout_hooks: Vec<Arc<dyn CheckoutHook>>,
     order_event_subscribers: Vec<Arc<dyn OrderEventSubscriber>>,
@@ -1002,6 +1207,14 @@ impl GelyanBuilder {
     #[must_use]
     pub fn with_media_storage(mut self, storage: Arc<dyn MediaStorage>) -> Self {
         self.media_storage = Some(storage);
+        self
+    }
+
+    /// Register an available [`EmailTransport`] under its stable [`EmailTransport::code`]
+    /// (e.g. `"smtp"`, `"capture"`; a P1.3e HTTP provider such as KulaMail registers here too).
+    #[must_use]
+    pub fn with_email_transport(mut self, transport: Arc<dyn EmailTransport>) -> Self {
+        self.email_transports.push(transport);
         self
     }
 
@@ -1136,6 +1349,18 @@ impl GelyanBuilder {
             }
         }
 
+        let mut email_transports = BTreeMap::new();
+        for transport in self.email_transports {
+            let code = transport.code();
+            if email_transports.insert(code, transport).is_some() {
+                return Err(GelyanError::Validation {
+                    code: "duplicate_email_transport".to_owned(),
+                    message: format!("duplicate EmailTransport code '{code}'"),
+                    fields: BTreeMap::new(),
+                });
+            }
+        }
+
         let mut seen_subscribers = BTreeSet::new();
         for subscriber in &self.order_event_subscribers {
             if !seen_subscribers.insert(subscriber.id()) {
@@ -1155,6 +1380,7 @@ impl GelyanBuilder {
             shipping_carriers,
             search_engine: self.search_engine,
             media_storage: self.media_storage,
+            email_transports,
             cart_hooks: self.cart_hooks,
             checkout_hooks: self.checkout_hooks,
             order_event_subscribers: self.order_event_subscribers,

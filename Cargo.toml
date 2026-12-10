@@ -44,7 +44,10 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 ipnet = "2.11"
 jiff = { version = "1.1", features = ["serde"] }
 krilla = { version = "0.8.2", default-features = false }
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "pool", "builder", "hostname", "tokio1-rustls-tls"] }
+minijinja = { version = "3", features = ["serde"] }
 lopdf = { version = "0.48", default-features = false }
+mime = "0.3"
 proptest = "1.6"
 quick-xml = "0.42"
 rand = "0.9"

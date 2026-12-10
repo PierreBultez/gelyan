@@ -1,15 +1,21 @@
 use std::str::FromStr;
 use std::sync::Arc;
 
+use gelyan_core::mail::core_mail_config_section_with_metadata;
+use gelyan_core::mail::outbox::JOB_TYPE_EMAIL_DELIVER;
+use gelyan_core::mail::service::{MailJobHandler, MailService};
+use gelyan_core::mail::settings::{
+    CONFIG_MAIL_SENDER_EMAIL, CONFIG_MAIL_TRANSPORT, MAIL_MODULE_ID,
+};
 use gelyan_core::{
-    AdminOrderListFilter, AsyncWorker, ConfirmBankTransferInput, CreateAdminInput,
-    LocalMediaStorage, PlaceOrderInput, RecordLateWireRefundInput, TransitionOrderAxesInput,
-    WorkerConfig, WorkerStepOutcome, add_cart_item, add_order_comment, cancel_order,
-    complete_admin_payment_refund, confirm_bank_transfer, create_admin_user,
+    AdminOrderListFilter, AsyncWorker, ConfigService, ConfirmBankTransferInput, CreateAdminInput,
+    LocalMediaStorage, MasterKey, PlaceOrderInput, RecordLateWireRefundInput,
+    TransitionOrderAxesInput, WorkerConfig, WorkerStepOutcome, add_cart_item, add_order_comment,
+    cancel_order, complete_admin_payment_refund, confirm_bank_transfer, create_admin_user,
     get_admin_order_detail, hold_order, install_demo_data, list_admin_orders, place_order,
     record_late_bank_transfer_refund, transition_order_axes, unhold_order,
 };
-use gelyan_ext::GelyanBuilder;
+use gelyan_ext::{CaptureEmailTransport, EmailTransport, GelyanBuilder, MediaStorage};
 use gelyan_payment_bank_transfer::BankTransferProvider;
 use gelyan_types::{
     Address, CurrencyCode, FulfillmentStatus, GelyanError, Money, OrderStatus, PaymentStatus,
@@ -34,6 +40,55 @@ async fn connect_as_gelyan_app(migrator_pool: &PgPool) -> PgPool {
         .connect_with(connect_options)
         .await
         .expect("failed to build gelyan_app pool")
+}
+
+/// Mail dispatch handler wired to the capture transport in demo mode (zero external
+/// connections), so workers under test can run the `email.deliver` jobs that
+/// `place_order` enqueues atomically.
+async fn capture_mail_handler(
+    app: &PgPool,
+    media: Option<Arc<dyn MediaStorage>>,
+) -> Arc<MailJobHandler> {
+    let capture = Arc::new(CaptureEmailTransport::new());
+    let config = Arc::new(
+        ConfigService::new_with_metadata(
+            app.clone(),
+            MasterKey::generate(),
+            vec![core_mail_config_section_with_metadata()],
+        )
+        .expect("config service"),
+    );
+    for (path, value) in [
+        (CONFIG_MAIL_SENDER_EMAIL, json!("no-reply@kopang.test")),
+        (CONFIG_MAIL_TRANSPORT, json!("capture")),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO config_values (scope_type, module_id, path, value_json)
+               VALUES ('global', $1, $2, $3)
+               ON CONFLICT (scope_type, COALESCE(scope_id, '00000000-0000-0000-0000-000000000000'::uuid), module_id, path)
+               DO UPDATE SET value_json = EXCLUDED.value_json"#,
+        )
+        .bind(MAIL_MODULE_ID)
+        .bind(path)
+        .bind(value)
+        .execute(app)
+        .await
+        .expect("insert mail config");
+    }
+    let mail_registry = Arc::new(
+        GelyanBuilder::new()
+            .with_email_transport(capture.clone() as Arc<dyn EmailTransport>)
+            .build()
+            .expect("mail registry"),
+    );
+    let service = Arc::new(MailService::new(
+        app.clone(),
+        config,
+        mail_registry,
+        true,
+        media,
+    ));
+    Arc::new(MailJobHandler::new(service))
 }
 
 fn fr_addr() -> Address {
@@ -261,11 +316,19 @@ async fn admin_hold_unhold_orthogonal_fulfillment_and_audit_comments(migrator_po
     // 6. Every outbox event written above (placed, held, unheld, paid…) has a worker route:
     //    draining the queue completes them all, none is retried or dead-lettered (review M1).
     let media_dir = std::env::temp_dir().join(format!("gelyan-order-worker-{}", Uuid::new_v4()));
+    let media: Arc<dyn MediaStorage> = Arc::new(LocalMediaStorage::new(&media_dir));
     let registry = GelyanBuilder::new()
-        .with_media_storage(Arc::new(LocalMediaStorage::new(&media_dir)))
+        .with_media_storage(media.clone())
         .build()
         .expect("registry");
-    let worker = AsyncWorker::new(pool.clone(), WorkerConfig::default(), &registry);
+    let worker = AsyncWorker::new(pool.clone(), WorkerConfig::default(), &registry)
+        // `place_order` enqueues an `email.deliver` job in the same transaction (and the
+        // sealed invoice another one); route them through the capture transport (demo
+        // mode) so draining the queue completes them all.
+        .with_handler(
+            JOB_TYPE_EMAIL_DELIVER,
+            capture_mail_handler(&pool, Some(media)).await,
+        );
     let mut completed = Vec::new();
     loop {
         match worker.process_one().await.expect("worker step") {

@@ -19,6 +19,7 @@ pub mod db;
 pub mod demo;
 pub mod hooks;
 pub mod invoicing;
+pub mod mail;
 pub mod media;
 mod order_stock;
 pub mod orders;
@@ -116,6 +117,12 @@ pub use invoicing::{
     core_sales_invoicing_config_section_with_metadata, create_credit_memo, get_credit_memo,
     get_invoice, issue_invoice, issue_invoice_in_tx, list_credit_memos, list_invoices,
     list_order_credit_memos, list_order_invoices, prorate_line_amounts, retry_payment_refund,
+};
+pub use mail::{
+    CONTRACT_INFO_VERSION, EmailOutboxDetail, EmailOutboxFilter, EmailOutboxListItem,
+    EmailOutboxListResponse, JOB_TYPE_EMAIL_DELIVER, MailJobHandler, MailService,
+    WITHDRAWAL_FORM_VERSION, core_mail_config_section, core_mail_config_section_with_metadata,
+    get_email_outbox_detail, list_email_outbox, retry_email_outbox,
 };
 pub use media::{
     ALLOWED_MEDIA_ROLES, DEFAULT_AVIF_QUALITY, DEFAULT_AVIF_SPEED, DEFAULT_MAX_OUTPUT_EDGE,

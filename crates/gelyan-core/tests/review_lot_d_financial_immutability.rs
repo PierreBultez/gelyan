@@ -9,9 +9,15 @@
 
 use std::sync::Arc;
 
+use gelyan_core::mail::core_mail_config_section_with_metadata;
+use gelyan_core::mail::outbox::JOB_TYPE_EMAIL_DELIVER;
+use gelyan_core::mail::service::{MailJobHandler, MailService};
+use gelyan_core::mail::settings::{
+    CONFIG_MAIL_SENDER_EMAIL, CONFIG_MAIL_TRANSPORT, MAIL_MODULE_ID,
+};
 use gelyan_core::{
-    AsyncWorker, ConfirmBankTransferInput, CreateAdminInput, DashboardContext,
-    JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY, PaymentAlertListFilter, PaymentAlertReason,
+    AsyncWorker, ConfigService, ConfirmBankTransferInput, CreateAdminInput, DashboardContext,
+    JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY, MasterKey, PaymentAlertListFilter, PaymentAlertReason,
     PaymentAlertStatusFilter, PaymentAnomalyAlertHandler, PlaceOrderInput,
     RecordLateWireRefundInput, WorkerConfig, WorkerStepOutcome, acknowledge_payment_alert,
     add_cart_item, cancel_order, complete_admin_payment_refund, confirm_bank_transfer,
@@ -19,7 +25,7 @@ use gelyan_core::{
     list_payment_alerts, mark_payment_refund_failed, place_order, record_late_bank_transfer_refund,
     record_payment_alert, refund_can_be_settled_manually,
 };
-use gelyan_ext::GelyanBuilder;
+use gelyan_ext::{CaptureEmailTransport, EmailTransport, GelyanBuilder};
 use gelyan_payment_bank_transfer::BankTransferProvider;
 use gelyan_types::{Address, CurrencyCode, GelyanError, Money};
 use rust_decimal::Decimal;
@@ -83,6 +89,59 @@ async fn place_bank_order(app: &PgPool, product_id: Uuid) -> gelyan_core::PlaceO
     )
     .await
     .expect("place order")
+}
+
+/// Mail dispatch handler wired to the capture transport in demo mode (zero external
+/// connections), so workers under test can run the `email.deliver` jobs that
+/// `place_order` enqueues atomically.
+async fn capture_mail_handler(app: &PgPool) -> Arc<MailJobHandler> {
+    capture_mail_handler_with_media(app, None).await
+}
+
+async fn capture_mail_handler_with_media(
+    app: &PgPool,
+    media: Option<Arc<dyn gelyan_ext::MediaStorage>>,
+) -> Arc<MailJobHandler> {
+    let capture = Arc::new(CaptureEmailTransport::new());
+    let config = Arc::new(
+        ConfigService::new_with_metadata(
+            app.clone(),
+            MasterKey::generate(),
+            vec![core_mail_config_section_with_metadata()],
+        )
+        .expect("config service"),
+    );
+    for (path, value) in [
+        (CONFIG_MAIL_SENDER_EMAIL, json!("no-reply@kopang.test")),
+        (CONFIG_MAIL_TRANSPORT, json!("capture")),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO config_values (scope_type, module_id, path, value_json)
+               VALUES ('global', $1, $2, $3)
+               ON CONFLICT (scope_type, COALESCE(scope_id, '00000000-0000-0000-0000-000000000000'::uuid), module_id, path)
+               DO UPDATE SET value_json = EXCLUDED.value_json"#,
+        )
+        .bind(MAIL_MODULE_ID)
+        .bind(path)
+        .bind(value)
+        .execute(app)
+        .await
+        .expect("insert mail config");
+    }
+    let mail_registry = Arc::new(
+        GelyanBuilder::new()
+            .with_email_transport(capture.clone() as Arc<dyn EmailTransport>)
+            .build()
+            .expect("mail registry"),
+    );
+    let service = Arc::new(MailService::new(
+        app.clone(),
+        config,
+        mail_registry,
+        true,
+        media,
+    ));
+    Arc::new(MailJobHandler::new(service))
 }
 
 async fn create_test_admin(pool: &PgPool) -> Uuid {
@@ -459,10 +518,14 @@ async fn m11_payment_anomaly_alerts_are_persisted_idempotent_and_acknowledgeable
         .unwrap();
 
     let registry = GelyanBuilder::new().build().expect("registry");
-    let worker = AsyncWorker::new(app.clone(), WorkerConfig::default(), &registry).with_handler(
-        JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY,
-        Arc::new(PaymentAnomalyAlertHandler::new(app.clone())),
-    );
+    let worker = AsyncWorker::new(app.clone(), WorkerConfig::default(), &registry)
+        .with_handler(
+            JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY,
+            Arc::new(PaymentAnomalyAlertHandler::new(app.clone())),
+        )
+        // `place_order` enqueues an `email.deliver` job in the same transaction; the
+        // worker under test must dispatch it (capture transport, demo mode).
+        .with_handler(JOB_TYPE_EMAIL_DELIVER, capture_mail_handler(&app).await);
     for _ in 0..10 {
         match worker.process_one().await.expect("worker step") {
             WorkerStepOutcome::Idle => break,

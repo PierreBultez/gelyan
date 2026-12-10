@@ -1,0 +1,7 @@
+Bonjour {{ buyer.first_name }} {{ buyer.last_name }},
+
+Votre facture {{ invoice.number }} (commande {{ invoice.order_number }}), émise le {{ invoice.issued_at_display }}, est jointe à ce message en PDF (document Factur-X scellé).
+
+Montant total : {{ invoice.grand_total_display }}
+
+{{ shop.name }}

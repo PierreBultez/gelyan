@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="{{ locale }}">
+<head><meta charset="utf-8"><title>Confirmation de commande {{ order.number }} — {{ shop.name }}</title></head>
+<body style="font-family: sans-serif; color: #1a1a1a; line-height: 1.5;">
+  <p>Bonjour {{ buyer.first_name }} {{ buyer.last_name }},</p>
+  <p>Nous avons bien reçu votre commande <strong>{{ order.number }}</strong> passée le {{ order.created_at_display }} sur {{ shop.name }}.</p>
+
+  <p><strong>État du paiement :</strong> {{ order.payment_status_label }}</p>
+  {% if order.payment_status_code == "pending" and order.provider_code == "bank_transfer" %}
+  <p>Un virement bancaire est attendu pour un montant de <strong>{{ order.amount_due_display }}</strong>. Votre commande sera confirmée dès la réception des fonds ; aucun paiement n'a encore été enregistré.</p>
+  {% endif %}
+  {% if order.payment_status_code == "paid" %}
+  <p>Votre paiement a bien été enregistré.</p>
+  {% endif %}
+
+  <h2 style="font-size: 1.1em;">Récapitulatif de la commande</h2>
+  <table style="border-collapse: collapse;">
+    <thead>
+      <tr><th style="text-align: left; padding: 4px 12px 4px 0;">Article</th><th style="text-align: left; padding: 4px 12px 4px 0;">SKU</th><th style="text-align: right; padding: 4px 12px 4px 0;">Qté</th><th style="text-align: right; padding: 4px 0;">Prix unitaire</th><th style="text-align: right; padding: 4px 0;">Total</th></tr>
+    </thead>
+    <tbody>
+      {% for item in order.items %}
+      <tr><td style="padding: 4px 12px 4px 0;">{{ item.name }}</td><td style="padding: 4px 12px 4px 0;">{{ item.sku }}</td><td style="text-align: right; padding: 4px 12px 4px 0;">{{ item.qty }}</td><td style="text-align: right; padding: 4px 12px 4px 0;">{{ item.unit_price_display }}</td><td style="text-align: right; padding: 4px 0;">{{ item.row_total_display }}</td></tr>
+      {% endfor %}
+    </tbody>
+    <tfoot>
+      <tr><td colspan="4" style="text-align: right; padding: 4px 12px 4px 0;">Sous-total</td><td style="text-align: right; padding: 4px 0;">{{ order.subtotal_display }}</td></tr>
+      <tr><td colspan="4" style="text-align: right; padding: 4px 12px 4px 0;">Frais de livraison</td><td style="text-align: right; padding: 4px 0;">{{ order.shipping_display }}</td></tr>
+      <tr><td colspan="4" style="text-align: right; padding: 4px 12px 4px 0;">TVA</td><td style="text-align: right; padding: 4px 0;">{{ order.tax_display }}</td></tr>
+      {% if order.discount_display %}
+      <tr><td colspan="4" style="text-align: right; padding: 4px 12px 4px 0;">Remise</td><td style="text-align: right; padding: 4px 0;">-{{ order.discount_display }}</td></tr>
+      {% endif %}
+      <tr><td colspan="4" style="text-align: right; padding: 4px 12px 4px 0;"><strong>Total</strong></td><td style="text-align: right; padding: 4px 0;"><strong>{{ order.grand_total_display }}</strong></td></tr>
+    </tfoot>
+  </table>
+
+  <h2 style="font-size: 1.1em;">Informations contractuelles</h2>
+  <p>Conservées dans leur version au moment de la vente :</p>
+  <ul>
+    <li>Conditions générales acceptées : version {{ contract.terms_version }} (le {{ contract.terms_accepted_at_display }})</li>
+    <li>Formulaire de rétractation : version {{ contract.withdrawal_form_version }}</li>
+    <li>Informations contractuelles : version {{ contract.contract_info_version }}</li>
+  </ul>
+
+  <h2 style="font-size: 1.1em;">Droit de rétractation</h2>
+  <p>Vous pouvez renoncer à ce contrat sans donner de motif dans un délai de {{ withdrawal.days }} jours à compter de la réception des biens. Pour exercer ce droit, utilisez le <a href="{{ withdrawal.url }}">formulaire de rétractation en ligne</a> (référence de commande : {{ order.number }}).</p>
+
+  <p><a href="{{ shop.origin }}">{{ shop.name }}</a></p>
+</body>
+</html>

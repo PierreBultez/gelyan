@@ -11,13 +11,14 @@ use gelyan_api::{
     ApiModuleExtension, AppState, AppStateConfig, DEFAULT_TRUSTED_PROXIES, TrustedProxies,
 };
 use gelyan_core::accounting::facturx::recover_unsealed_documents;
+use gelyan_core::mail::{MailJobHandler, MailService, SmtpEmailTransport};
 use gelyan_core::{
-    AsyncWorker, ConfigService, JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY,
+    AsyncWorker, ConfigService, JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY, JOB_TYPE_EMAIL_DELIVER,
     JOB_TYPE_PAYMENT_EXECUTE_REFUND, JOB_TYPE_STRIPE_EXECUTE_REFUND,
     JOB_TYPE_STRIPE_EXPIRE_SESSION, LocalMediaStorage, MasterKey, PaymentAnomalyAlertHandler,
     PaymentExecuteRefundHandler, WorkerConfig, WorkerHeartbeat,
 };
-use gelyan_ext::GelyanBuilder;
+use gelyan_ext::{CaptureEmailTransport, EmailTransport, GelyanBuilder};
 use gelyan_payment_bank_transfer::{BANK_TRANSFER_CODE, BankTransferConfig, BankTransferProvider};
 use gelyan_payment_stripe::{
     StripeConfig, StripeExecuteRefundHandler, StripeExpireSessionHandler, StripePaymentProvider,
@@ -468,6 +469,15 @@ async fn serve() -> Result<(), GelyanError> {
         .map_or_else(|| PathBuf::from("var/media"), PathBuf::from);
     let media_storage = Arc::new(LocalMediaStorage::new(media_dir.clone()));
 
+    // P1.3a transactional mail transports. The capture transport is registered under
+    // "capture" and is ALWAYS selected first in demo mode (MailService forces it before any
+    // SMTP connection, whatever the configured transport or credentials say). The encrypted
+    // lettre SMTP transport is registered under "smtp" and resolves scoped credentials itself.
+    let capture_transport: Arc<CaptureEmailTransport> = Arc::new(CaptureEmailTransport::new());
+    let smtp_transport: Arc<dyn EmailTransport> = Arc::new(SmtpEmailTransport::new(
+        config_service.clone() as Arc<dyn gelyan_ext::ConfigResolver>,
+    ));
+
     let registry = Arc::new(
         first_party_builder(
             bank_transfer,
@@ -475,9 +485,25 @@ async fn serve() -> Result<(), GelyanError> {
             shipping_standard,
             meilisearch,
         )
-        .with_media_storage(media_storage)
+        .with_media_storage(media_storage.clone())
+        .with_email_transport(capture_transport.clone() as Arc<dyn EmailTransport>)
+        .with_email_transport(smtp_transport)
         .build()?,
     );
+
+    // P1.3a mail delivery service + worker handler (`email.deliver` jobs).
+    let mail_service = Arc::new(MailService::new(
+        pool.clone(),
+        config_service.clone(),
+        registry.clone(),
+        demo_mode,
+        Some(media_storage),
+    ));
+    if demo_mode {
+        tracing::info!(
+            "GELYAN_DEMO_MODE=true: transactional mail uses the in-process capture transport; zero external email connections"
+        );
+    }
 
     let worker_enabled = parse_bool_env(std::env::var("GELYAN_WORKER_ENABLED").ok(), true);
     let poll_ms = std::env::var("GELYAN_WORKER_POLL_MS")
@@ -593,6 +619,10 @@ async fn serve() -> Result<(), GelyanError> {
             .with_handler(
                 JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY,
                 Arc::new(PaymentAnomalyAlertHandler::new(pool.clone())),
+            )
+            .with_handler(
+                JOB_TYPE_EMAIL_DELIVER,
+                Arc::new(MailJobHandler::new(mail_service)),
             );
         let recovered = recover_unsealed_documents(&pool).await?;
         tracing::info!(recovered, "recovered unsealed Factur-X documents");

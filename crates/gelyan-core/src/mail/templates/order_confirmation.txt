@@ -1,0 +1,26 @@
+Bonjour {{ buyer.first_name }} {{ buyer.last_name }},
+
+Nous avons bien reçu votre commande {{ order.number }} passée le {{ order.created_at_display }} sur {{ shop.name }}.
+
+État du paiement : {{ order.payment_status_label }}
+{% if order.payment_status_code == "pending" and order.provider_code == "bank_transfer" %}Un virement bancaire est attendu pour un montant de {{ order.amount_due_display }}. Votre commande sera confirmée dès la réception des fonds ; aucun paiement n'a encore été enregistré.
+{% endif %}{% if order.payment_status_code == "paid" %}Votre paiement de {{ order.total_paid_display }} a bien été enregistré.
+{% endif %}
+Récapitulatif de la commande :
+{% for item in order.items %}  - {{ item.name }} ({{ item.sku }}) × {{ item.qty }} — {{ item.unit_price_display }} / unité, total {{ item.row_total_display }}
+{% endfor %}  Sous-total : {{ order.subtotal_display }}
+  Frais de livraison : {{ order.shipping_display }}
+  TVA : {{ order.tax_display }}
+{% if order.discount_display %}  Remise : -{{ order.discount_display }}
+{% endif %}  Total : {{ order.grand_total_display }}
+
+Informations contractuelles (conservées dans leur version du moment de la vente) :
+  Version des conditions générales acceptées : {{ contract.terms_version }} (acceptées le {{ contract.terms_accepted_at_display }})
+  Version du formulaire de rétractation : {{ contract.withdrawal_form_version }}
+  Version des informations contractuelles : {{ contract.contract_info_version }}
+
+Droit de rétractation (14 jours) : vous pouvez renoncer à ce contrat sans donner de motif dans un délai de {{ withdrawal.days }} jours à compter de la réception des biens. Pour exercer ce droit, utilisez le formulaire en ligne : {{ withdrawal.url }} (référence de commande : {{ order.number }}).
+
+Vous pouvez suivre votre commande sur {{ shop.origin }}.
+
+{{ shop.name }}

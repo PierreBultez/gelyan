@@ -1,0 +1,232 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT o.order_number, o.customer_email, o.customer_first_name, o.customer_last_name,\n               o.payment_status, o.currency_code, o.subtotal_incl_tax, o.shipping_incl_tax,\n               o.tax_amount, o.discount_amount, o.grand_total, o.total_paid,\n               o.contract_snapshot, o.terms_version, o.terms_accepted_at, o.created_at,\n               o.anonymized_at, le.timezone\n        FROM orders o\n        JOIN legal_entities le ON le.id = o.legal_entity_id\n        WHERE o.id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "order_number",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "orders",
+            "name": "order_number"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "customer_email",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "orders",
+            "name": "customer_email"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "customer_first_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "orders",
+            "name": "customer_first_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "customer_last_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "orders",
+            "name": "customer_last_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "payment_status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "orders",
+            "name": "payment_status"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "currency_code",
+        "type_info": "Bpchar",
+        "origin": {
+          "Table": {
+            "table": "orders",
+            "name": "currency_code"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "subtotal_incl_tax",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "orders",
+            "name": "subtotal_incl_tax"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "shipping_incl_tax",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "orders",
+            "name": "shipping_incl_tax"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "tax_amount",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "orders",
+            "name": "tax_amount"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "discount_amount",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "orders",
+            "name": "discount_amount"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "grand_total",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "orders",
+            "name": "grand_total"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "total_paid",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "orders",
+            "name": "total_paid"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "contract_snapshot",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "orders",
+            "name": "contract_snapshot"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "terms_version",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "orders",
+            "name": "terms_version"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "terms_accepted_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "orders",
+            "name": "terms_accepted_at"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "orders",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "anonymized_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "orders",
+            "name": "anonymized_at"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "timezone",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_entities",
+            "name": "timezone"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "a142a41ed7b6c42aa437bcfc65e861969918028bddf6a006d86baa590fd931ba"
+}

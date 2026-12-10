@@ -2984,6 +2984,211 @@
         }
       }
     },
+    "/api/admin/v1/mail/outbox": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the transactional mail delivery queue (newest first), optionally filtered.",
+        "operationId": "listAdminMailOutbox",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Filter by delivery status (`pending`, `in_progress`, `sent`, `failed`, `uncertain`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "template",
+            "in": "query",
+            "description": "Filter by template id (`order_confirmation`, `invoice`, `shipment_tracking`, …).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Free-text search on recipient email and message id.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Mail delivery queue",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminMailOutboxListResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid query parameter",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/mail/outbox/{id}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Get one delivery intent with its full state (status, attempts, handoff time, sanitized\nfailure category, transport).",
+        "operationId": "getAdminMailOutboxItem",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Delivery intent UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Delivery intent detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminMailOutboxDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/mail/outbox/{id}/retry": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Safe manual retry of a `failed` or « à vérifier » (`uncertain`) delivery.",
+        "description": "The message is re-dispatched with the SAME stable `message_id` (transport-side\ndeduplication on an uncertain handoff) and the business action is never repeated.\n`sent` rows and rows still in flight are rejected with `409`.",
+        "operationId": "retryAdminMailOutboxItem",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Delivery intent UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Retry enqueued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminMailOutboxDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not retryable (already sent or in flight)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/v1/orders": {
       "get": {
         "tags": [
@@ -12426,6 +12631,148 @@
           }
         }
       },
+      "AdminMailOutboxDetailDto": {
+        "type": "object",
+        "required": [
+          "item",
+          "idempotency_key",
+          "payload",
+          "updated_at"
+        ],
+        "properties": {
+          "idempotency_key": {
+            "type": "string"
+          },
+          "item": {
+            "$ref": "#/components/schemas/AdminMailOutboxItemDto"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "payload": {},
+          "provider_message_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AdminMailOutboxItemDto": {
+        "type": "object",
+        "description": "One delivery-intent row as shown in the Admin queue.",
+        "required": [
+          "id",
+          "template_id",
+          "template_version",
+          "recipient_role",
+          "recipient_email",
+          "status",
+          "attempts",
+          "max_attempts",
+          "message_id",
+          "handed_off_at",
+          "run_at",
+          "created_at"
+        ],
+        "properties": {
+          "attempts": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "context_label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "failure_category": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "handed_off_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Scrubbed short failure detail (no recipient, no credential)."
+          },
+          "max_attempts": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "message_id": {
+            "type": "string"
+          },
+          "recipient_email": {
+            "type": "string"
+          },
+          "recipient_role": {
+            "type": "string"
+          },
+          "run_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "description": "Delivery status: `pending` | `in_progress` | `sent` | `failed` | `uncertain`."
+          },
+          "template_id": {
+            "type": "string"
+          },
+          "template_version": {
+            "type": "string"
+          },
+          "transport_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`capture` means the message was captured in-process (demo/dev): labelled simulated,\nnever marked as externally sent."
+          }
+        }
+      },
+      "AdminMailOutboxListResponseDto": {
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminMailOutboxItemDto"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "AdminOrderCreditMemosResponseDto": {
         "type": "object",
         "required": [
@@ -15618,6 +15965,7 @@
           "shipping",
           "tax",
           "search",
+          "mail",
           "extensions"
         ]
       },

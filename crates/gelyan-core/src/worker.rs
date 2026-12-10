@@ -405,6 +405,9 @@ pub struct HousekeepingReport {
     pub purged_webhook_events: u64,
     pub purged_login_lockouts: u64,
     pub purged_carts: u64,
+    /// P1.3a: `email_outbox` rows in terminal `sent` state older than the retention window
+    /// (transient mail content is deleted after confirmed handoff; failed/uncertain stay visible).
+    pub purged_sent_emails: u64,
 }
 
 /// Purge `completed` jobs, expired/revoked `sessions`, aged `webhook_events` (90-day GDPR
@@ -488,12 +491,25 @@ pub async fn purge_housekeeping(
     .map_err(db_err)?
     .rows_affected();
 
+    // P1.3a: transient mail content — only 'sent' rows; failed/uncertain stay for operators.
+    let retention_days = i32::try_from(retention_secs / 86_400 + 1)
+        .unwrap_or(7)
+        .max(1);
+    let purged_sent_emails_i64: i64 = sqlx::query_scalar!(
+        r#"SELECT purge_sent_email_outbox($1) AS "purged!""#,
+        retention_days
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(db_err)?;
+
     Ok(HousekeepingReport {
         purged_jobs,
         purged_sessions,
         purged_webhook_events: u64::try_from(purged_webhook_events_i64).unwrap_or(0),
         purged_login_lockouts,
         purged_carts,
+        purged_sent_emails: u64::try_from(purged_sent_emails_i64).unwrap_or(0),
     })
 }
 

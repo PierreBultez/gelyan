@@ -32,6 +32,7 @@ pub enum ConfigSectionCategory {
     Shipping,
     Tax,
     Search,
+    Mail,
     #[default]
     Extensions,
 }

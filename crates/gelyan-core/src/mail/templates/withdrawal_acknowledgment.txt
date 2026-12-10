@@ -1,0 +1,13 @@
+Bonjour {{ declaration.given_name }} {{ declaration.family_name }},
+
+Nous accusons réception de votre déclaration de rétractation déposée le {{ case.confirmed_at_display }}.
+
+Référence de dossier : {{ case.reference }}
+Référence de commande indiquée : {{ declaration.submitted_order_reference }}
+{% if declaration.requested_items %}Articles concernés :
+{% for item in declaration.requested_items %}  - {{ item.description }} × {{ item.qty }}
+{% endfor %}{% endif %}{% if declaration.reason %}Motif indiqué : {{ declaration.reason }}
+{% endif %}
+Ce message vaut accusé de réception sur support durable. Il contient votre déclaration telle que déposée et son heure d'enregistrement.
+
+{{ shop.name }}

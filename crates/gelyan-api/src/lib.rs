@@ -6,11 +6,13 @@
 pub mod admin;
 pub mod admin_catalog;
 pub mod admin_invoicing;
+pub mod admin_mail;
 pub mod catalog_dto;
 pub mod dto;
 pub mod error;
 pub mod health;
 pub mod invoicing_dto;
+pub mod mail_dto;
 pub mod media_static;
 pub mod openapi;
 pub mod security;
@@ -307,6 +309,13 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
         .route(
             "/payment-refunds/{id}/mark-succeeded",
             post(admin::post_mark_payment_refund_succeeded),
+        )
+        // Sprint P1.3a — Transactional mail queue monitoring & safe retry
+        .route("/mail/outbox", get(admin_mail::get_mail_outbox))
+        .route("/mail/outbox/{id}", get(admin_mail::get_mail_outbox_item))
+        .route(
+            "/mail/outbox/{id}/retry",
+            post(admin_mail::post_retry_mail_outbox_item),
         )
         .route("/payment-alerts", get(admin::list_payment_alerts_handler))
         .route(

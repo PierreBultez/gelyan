@@ -6,7 +6,7 @@ use gelyan_ext::{AccountingDocumentKind, MediaStorage};
 use gelyan_types::GelyanError;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, postgres::PgAdvisoryLock};
+use sqlx::{Connection, PgPool, postgres::PgAdvisoryLock};
 use uuid::Uuid;
 
 use crate::invoicing::db_err;
@@ -119,6 +119,10 @@ pub async fn recover_unsealed_documents(pool: &PgPool) -> Result<i64, GelyanErro
 struct RenderJob {
     document_type: AccountingDocumentKind,
     document_id: Uuid,
+    /// P1.3a: only live-issued invoices (`issue_invoice_in_tx`) set this; recovery jobs never
+    /// mail historical invoices when they seal them.
+    #[serde(default)]
+    notify_on_seal: bool,
 }
 
 /// Renders and seals the immutable accounting document associated with a worker job.
@@ -140,6 +144,7 @@ impl AsyncJobHandler for FacturxRenderHandler {
         let RenderJob {
             document_type: kind,
             document_id: id,
+            notify_on_seal,
         } = serde_json::from_value(job.payload.clone()).map_err(render_error)?;
         {
             let mut conn = self.pool.acquire().await.map_err(db_err)?;
@@ -183,6 +188,9 @@ impl AsyncJobHandler for FacturxRenderHandler {
                 return Ok(());
             }
             self.storage.put(&key, pdf, "application/pdf").await?;
+            // The seal and the P1.3a invoice-email intent are written in the SAME transaction:
+            // a seal that commits always records its delivery intent; a rollback seals nothing.
+            let mut tx = guard.as_mut().begin().await.map_err(db_err)?;
             let sealed = if is_invoice(kind) {
                 sqlx::query!(
                     "UPDATE invoices SET pdf_storage_key = $1, pdf_sha256 = $2
@@ -191,7 +199,7 @@ impl AsyncJobHandler for FacturxRenderHandler {
                     sha256,
                     id,
                 )
-                .execute(guard.as_mut())
+                .execute(&mut *tx)
                 .await
             } else {
                 sqlx::query!(
@@ -201,10 +209,42 @@ impl AsyncJobHandler for FacturxRenderHandler {
                     sha256,
                     id,
                 )
-                .execute(guard.as_mut())
+                .execute(&mut *tx)
                 .await
             }
             .map_err(db_err)?;
+            if sealed.rows_affected() == 1 && notify_on_seal && is_invoice(kind) {
+                // Live-issued invoice: enqueue the email intent (sealed PDF attachment) in the
+                // same transaction as the seal. Recovery seals never set `notify_on_seal`.
+                let order = sqlx::query!(
+                    r#"SELECT i.order_id, o.customer_email, o.channel_id, o.store_id,
+                              o.legal_entity_id, s.base_url AS store_base_url
+                       FROM invoices i
+                       JOIN orders o ON o.id = i.order_id
+                       JOIN stores s ON s.id = o.store_id
+                       WHERE i.id = $1"#,
+                    id,
+                )
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
+                if let Some(order) = order {
+                    crate::mail::enqueue_invoice_sealed_tx(
+                        &mut tx,
+                        id,
+                        order.order_id,
+                        &crate::mail::outbox::MailEventScope {
+                            legal_entity_id: order.legal_entity_id,
+                            channel_id: order.channel_id,
+                            store_id: order.store_id,
+                            recipient_email: order.customer_email.clone(),
+                            origin: order.store_base_url.clone(),
+                        },
+                    )
+                    .await?;
+                }
+            }
+            tx.commit().await.map_err(db_err)?;
             if sealed.rows_affected() == 0 {
                 // Anonymization may happen while the storage write is in flight.
                 self.storage.delete(&key).await?;
@@ -306,6 +346,7 @@ impl AsyncJobHandler for FacturxPurgeHandler {
         let RenderJob {
             document_type,
             document_id,
+            notify_on_seal: _,
         } = serde_json::from_value(job.payload.clone()).map_err(render_error)?;
         let key = sqlx::query_scalar!(
             r#"

@@ -1,0 +1,9 @@
+Bonjour,
+
+Voici votre lien personnel et temporaire pour suivre votre commande {{ order.number }} sur {{ shop.name }} :
+
+{{ link.url }}
+
+Ce lien expire le {{ link.expires_at_display }} et ne peut être utilisé qu'une seule fois.
+
+{{ shop.name }}
