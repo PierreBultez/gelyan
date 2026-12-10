@@ -10,6 +10,7 @@ import {
   ProductCompletenessIssueDto,
   ProductTypeDto,
   SearchServiceStatusDto,
+  ShipmentStatusDto,
   StripeServiceModeDto,
   SwatchDisplayModeDto,
   WorkerServiceStatusDto,
@@ -21,16 +22,20 @@ import {
   BANK_TRANSFER_PENDING_LABEL,
   COMPLETENESS_LABELS,
   FULFILLMENT_STATUS_LABELS,
+  NEXT_ACTION_BANNER_LABELS,
   NEXT_ACTION_LABELS,
   ORDER_STATUS_LABELS,
   OSS_ALERT_LABELS,
   PAYMENT_ATTEMPT_LABELS,
   PAYMENT_STATUS_LABELS,
+  PDF_READINESS_LABELS,
   PRODUCT_STATUS_LABELS,
   PRODUCT_TYPE_FULL_LABELS,
   PRODUCT_TYPE_LABELS,
   PRODUCT_VISIBILITY_LABELS,
+  REFUND_STATUS_LABELS,
   SEARCH_SERVICE_LABELS,
+  SHIPMENT_STATUS_LABELS,
   STOCK_STATE_LABELS,
   STRIPE_MODE_LABELS,
   SWATCH_DISPLAY_MODE_LABELS,
@@ -38,7 +43,10 @@ import {
   fulfillmentStatusLabel,
   orderStatusLabel,
   paymentStatusLabel,
+  pdfReadinessLabel,
   productStatusLabel,
+  refundStatusLabel,
+  shipmentStatusLabel,
 } from './admin-status-labels';
 
 /** Exhaustive against the generated SDK enums: a new API code fails this test until it is labelled. */
@@ -59,6 +67,7 @@ describe('admin-status-labels (README §5.1)', () => {
     ['ProductTypeDto (full)', ProductTypeDto, PRODUCT_TYPE_FULL_LABELS],
     ['SwatchDisplayModeDto', SwatchDisplayModeDto, SWATCH_DISPLAY_MODE_LABELS],
     ['PaymentAlertReasonDto', PaymentAlertReasonDto, PAYMENT_ALERT_REASON_LABELS],
+    ['ShipmentStatusDto', ShipmentStatusDto, SHIPMENT_STATUS_LABELS],
   ];
 
   for (const [name, sdkEnum, labels] of cases) {
@@ -66,6 +75,31 @@ describe('admin-status-labels (README §5.1)', () => {
       expect(Object.keys(labels).sort()).toEqual(Object.values(sdkEnum).sort());
     });
   }
+
+  it('labels every next_action banner wording (spec §1.4)', () => {
+    expect(Object.keys(NEXT_ACTION_BANNER_LABELS).sort()).toEqual(Object.values(OrderNextAction).sort());
+    expect(NEXT_ACTION_BANNER_LABELS.issue_invoice).toBe('Émettre la facture');
+    expect(NEXT_ACTION_BANNER_LABELS.prepare_shipment).toBe("Préparer l'expédition");
+    expect(NEXT_ACTION_BANNER_LABELS.complete).toBe('Marquer la commande terminée');
+    expect(NEXT_ACTION_BANNER_LABELS.review_refund).toBe('Examiner le remboursement');
+    for (const label of Object.values(NEXT_ACTION_BANNER_LABELS)) {
+      expect(label).not.toMatch(/_/);
+    }
+  });
+
+  it('labels every refund status and PDF readiness state in French', () => {
+    expect(Object.keys(REFUND_STATUS_LABELS).sort()).toEqual(['failed', 'pending', 'succeeded']);
+    expect(REFUND_STATUS_LABELS.succeeded.label).toBe('Remboursé');
+    expect(REFUND_STATUS_LABELS.pending.label).toBe('En attente');
+    expect(REFUND_STATUS_LABELS.failed.label).toBe('Échec');
+    expect(refundStatusLabel('succeeded').label).toBe('Remboursé');
+    expect(refundStatusLabel('unknown_code').label).toBe('Statut inconnu');
+    expect(pdfReadinessLabel(true)).toEqual(PDF_READINESS_LABELS.ready);
+    expect(pdfReadinessLabel(false)).toEqual(PDF_READINESS_LABELS.pending);
+    expect(shipmentStatusLabel('in_transit').label).toBe('En transit');
+    expect(shipmentStatusLabel('delivered').family).toBe('done');
+    expect(shipmentStatusLabel('nope').label).toBe('Statut inconnu');
+  });
 
   it('uses the verbatim French labels and badge families of the handoff', () => {
     expect(ORDER_STATUS_LABELS.on_hold).toEqual({ label: 'Suspendue', family: 'warn' });

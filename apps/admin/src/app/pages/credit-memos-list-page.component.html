@@ -1,0 +1,150 @@
+<nav
+  aria-label="Fil d'Ariane"
+  class="mb-4 flex flex-wrap items-baseline gap-2 text-sm text-text-muted"
+>
+  <a routerLink="/dashboard" class="text-link underline">Ventes</a>
+  <span aria-hidden="true">/</span> <span aria-current="page">Avoirs</span>
+</nav>
+<header class="mb-5 flex flex-wrap items-start justify-between gap-3">
+  <div>
+    <h1 class="text-xl font-semibold">Avoirs</h1>
+    <p class="mt-1 text-text-muted">
+      Avoirs immuables émis sur facture, avec leur note de crédit Factur-X (EN 16931).
+    </p>
+  </div>
+  <p class="text-sm text-text-muted" role="status" aria-live="polite">
+    Mise à jour automatique · {{ stamp() }} ({{ elapsed() }})
+  </p>
+</header>
+<div class="space-y-4">
+  @if (loadError(); as message) {
+    <gelyan-admin-alert family="danger">{{ message }}</gelyan-admin-alert>
+  }
+  <section
+    class="min-w-0 overflow-hidden rounded-lg border border-line bg-surface"
+    aria-label="Liste des avoirs"
+  >
+    <div class="border-b border-line">
+      <div class="flex flex-wrap items-center gap-2 p-3">
+        <mat-form-field
+          appearance="outline"
+          subscriptSizing="dynamic"
+          class="min-w-0 grow sm:max-w-96"
+        >
+          <mat-label>Rechercher un avoir</mat-label>
+          <gelyan-admin-icon name="search" matPrefix class="ml-3" />
+          <input
+            matInput
+            type="search"
+            [formField]="searchForm.q"
+            (input)="onSearchInput($any($event.target).value)"
+            placeholder="N° d'avoir, n° de facture, n° de commande, client…"
+            data-testid="credit-memos-search"
+          />
+        </mat-form-field>
+        <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-44">
+          <mat-label>Émis du</mat-label>
+          <input
+            matInput
+            [matDatepicker]="fromPicker"
+            [value]="filters().issued_from ? calendarDateValue(filters().issued_from!) : null"
+            (dateChange)="setDate('issued_from', dayOf($event.value))"
+          />
+          <mat-datepicker-toggle matSuffix [for]="fromPicker" />
+          <mat-datepicker #fromPicker />
+        </mat-form-field>
+        <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-44">
+          <mat-label>Émis au</mat-label>
+          <input
+            matInput
+            [matDatepicker]="toPicker"
+            [value]="filters().issued_to ? calendarDateValue(filters().issued_to!) : null"
+            (dateChange)="setDate('issued_to', dayOf($event.value))"
+          />
+          <mat-datepicker-toggle matSuffix [for]="toPicker" />
+          <mat-datepicker #toPicker />
+        </mat-form-field>
+        @if (filters().q || filters().issued_from || filters().issued_to) {
+          <button matButton type="button" (click)="clearFilters()">Effacer les filtres</button>
+        }
+      </div>
+    </div>
+    @if (creditMemos(); as list) {
+      @if (list.items.length) {
+        <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Liste des avoirs">
+          <table class="credit-memos-table w-full text-left text-sm">
+            <thead class="bg-surface-2">
+              <tr>
+                <th scope="col">Numéro</th>
+                <th scope="col">Émis le</th>
+                <th scope="col">Client</th>
+                <th scope="col">Commande</th>
+                <th scope="col">Facture</th>
+                <th scope="col" class="text-right">Montant</th>
+                <th scope="col">Remboursement</th>
+                <th scope="col">PDF</th>
+                <th scope="col"><span class="sr-only">Télécharger</span></th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-line">
+              @for (memo of list.items; track memo.id) {
+                @let pdf = pdfLabel(memo.pdf_ready);
+                @let refund = memo.refund_status ? refundLabel(memo.refund_status) : null;
+                <tr>
+                  <td class="font-mono whitespace-nowrap">{{ memo.credit_memo_number }}</td>
+                  <td class="whitespace-nowrap">{{ date(memo.issued_at) }}</td>
+                  <td class="max-w-48 truncate">{{ memo.customer_name }} · {{ memo.customer_email }}</td>
+                  <td>
+                    <a
+                      class="font-mono text-link underline"
+                      [routerLink]="['/orders', memo.order_id]"
+                      >{{ memo.order_number }}</a
+                    >
+                  </td>
+                  <td class="font-mono">{{ memo.invoice_number }}</td>
+                  <td class="text-right whitespace-nowrap tabular-nums">
+                    {{ memo.grand_total_display }}
+                  </td>
+                  <td>
+                    @if (refund; as status) {
+                      <gelyan-admin-status-badge [label]="status.label" [family]="status.family" />
+                    } @else {
+                      <span class="text-text-muted">—</span>
+                    }
+                  </td>
+                  <td>
+                    <gelyan-admin-status-badge [label]="pdf.label" [family]="pdf.family" />
+                  </td>
+                  <td>
+                    <button
+                      matButton="outlined"
+                      type="button"
+                      [disabled]="downloading() !== null"
+                      [attr.aria-label]="'Télécharger le PDF de l’avoir ' + memo.credit_memo_number"
+                      (click)="downloadPdf(memo)"
+                    >
+                      <gelyan-admin-icon name="receipt" /> PDF
+                    </button>
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+        <mat-paginator
+          [length]="list.total"
+          [pageSize]="25"
+          [pageIndex]="filters().page"
+          [pageSizeOptions]="[25, 50, 100]"
+          (page)="onPage($event)"
+          aria-label="Pagination des avoirs"
+        />
+      } @else {
+        <p class="p-4 text-sm text-text-muted">
+          Aucun avoir ne correspond à ces filtres.
+          <button matButton type="button" (click)="clearFilters()">Effacer les filtres</button>
+        </p>
+      }
+    }
+  </section>
+</div>

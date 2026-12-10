@@ -14,7 +14,10 @@ import { vi } from 'vitest';
 import type { AdminOrderDetailDto } from '@gelyan/sdk-angular';
 
 import { AppComponent } from '../app.component';
+import { OrderCreditMemosSectionComponent } from '../pages/order-credit-memos-section.component';
 import { OrderDetailPageComponent } from '../pages/order-detail-page.component';
+import { OrderInvoicesSectionComponent } from '../pages/order-invoices-section.component';
+import { OrderShipmentsSectionComponent } from '../pages/order-shipments-section.component';
 import { OrdersListPageComponent } from '../pages/orders-list-page.component';
 import { AdminAuthService } from './admin-auth.service';
 import { PaymentAlertsPanelComponent } from './payment-alerts-panel.component';
@@ -23,6 +26,25 @@ import { PaymentAlertsPanelComponent } from './payment-alerts-panel.component';
 @Component({ selector: 'gelyan-admin-payment-alerts-panel', template: '' })
 class PaymentAlertsPanelStubComponent {
   readonly orderId = input<string | undefined>(undefined);
+}
+
+/** The P1.2 post-payment sections have their own specs; the order page renders them as inert stubs here. */
+@Component({ selector: 'gelyan-admin-order-shipments-section', template: '' })
+class OrderShipmentsSectionStubComponent {
+  readonly orderId = input.required<string>();
+  readonly order = input.required<unknown>();
+}
+
+@Component({ selector: 'gelyan-admin-order-invoices-section', template: '' })
+class OrderInvoicesSectionStubComponent {
+  readonly orderId = input.required<string>();
+  readonly order = input.required<unknown>();
+}
+
+@Component({ selector: 'gelyan-admin-order-credit-memos-section', template: '' })
+class OrderCreditMemosSectionStubComponent {
+  readonly orderId = input.required<string>();
+  readonly order = input.required<unknown>();
 }
 
 @Component({
@@ -92,8 +114,22 @@ describe('@gelyan/admin-sdk Standalone DI extension tokens', () => {
         add: { imports: [PaymentAlertsPanelStubComponent] },
       })
       .overrideComponent(OrderDetailPageComponent, {
-        remove: { imports: [PaymentAlertsPanelComponent] },
-        add: { imports: [PaymentAlertsPanelStubComponent] },
+        remove: {
+          imports: [
+            PaymentAlertsPanelComponent,
+            OrderShipmentsSectionComponent,
+            OrderInvoicesSectionComponent,
+            OrderCreditMemosSectionComponent,
+          ],
+        },
+        add: {
+          imports: [
+            PaymentAlertsPanelStubComponent,
+            OrderShipmentsSectionStubComponent,
+            OrderInvoicesSectionStubComponent,
+            OrderCreditMemosSectionStubComponent,
+          ],
+        },
       })
       .compileComponents();
 

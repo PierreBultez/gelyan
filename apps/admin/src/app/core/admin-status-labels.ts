@@ -9,6 +9,7 @@ import type {
   ProductCompletenessIssueDto,
   ProductTypeDto,
   SearchServiceStatusDto,
+  ShipmentStatusDto,
   StripeServiceModeDto,
   SwatchDisplayModeDto,
   WorkerServiceStatusDto,
@@ -72,6 +73,36 @@ export const NEXT_ACTION_LABELS: Readonly<Record<OrderNextAction, AdminStatusLab
   prepare_shipment: { label: "Préparer l'envoi", family: 'info' },
   complete: null,
   none: null,
+};
+
+/**
+ * Primary-action wording of the order detail « Prochaine étape » banner, driven by the
+ * server-computed `next_action` (spec §1.4).
+ */
+export const NEXT_ACTION_BANNER_LABELS: Readonly<Record<OrderNextAction, string>> = {
+  review_refund: 'Examiner le remboursement',
+  confirm_bank_transfer: 'Confirmer la réception du virement',
+  resume_on_hold: 'Lever la suspension',
+  issue_invoice: 'Émettre la facture',
+  prepare_shipment: "Préparer l'expédition",
+  complete: 'Marquer la commande terminée',
+  none: 'Aucune action en attente',
+};
+
+/** Shipment status badges (spec §2.1): text + colour, never the raw code. */
+export const SHIPMENT_STATUS_LABELS: Readonly<Record<ShipmentStatusDto, AdminStatusLabel>> = {
+  created: { label: 'Créée', family: 'neutral' },
+  shipped: { label: 'Expédiée', family: 'info' },
+  in_transit: { label: 'En transit', family: 'info' },
+  delivered: { label: 'Livrée', family: 'done' },
+  returned: { label: 'Retournée', family: 'warn' },
+  canceled: { label: 'Annulée', family: 'neutral' },
+};
+
+/** Factur-X PDF availability badge (spec §9.1 `pdf_ready`). */
+export const PDF_READINESS_LABELS: Readonly<Record<'ready' | 'pending', AdminStatusLabel>> = {
+  ready: { label: 'PDF Factur-X prêt', family: 'done' },
+  pending: { label: 'PDF en cours de génération', family: 'todo' },
 };
 
 export const PRODUCT_STATUS_LABELS: Readonly<Record<AdminProductStatus, AdminStatusLabel>> = {
@@ -162,10 +193,12 @@ export const PAYMENT_ATTEMPT_LABELS: Readonly<Record<OrderPaymentStatus, AdminSt
   voided: { label: 'Annulé', family: 'neutral' },
 };
 
-const REFUND_STATUS_LABELS: Readonly<Record<'pending' | 'succeeded' | 'failed', AdminStatusLabel>> = {
-  pending: { label: 'À rembourser', family: 'todo' },
+/** `payment_refunds` status badges (spec §9.1): « Remboursé », « En attente », « Échec ». */
+export type RefundStatusCode = 'pending' | 'succeeded' | 'failed';
+export const REFUND_STATUS_LABELS: Readonly<Record<RefundStatusCode, AdminStatusLabel>> = {
+  pending: { label: 'En attente', family: 'todo' },
   succeeded: { label: 'Remboursé', family: 'done' },
-  failed: { label: 'Échec du remboursement', family: 'danger' },
+  failed: { label: 'Échec', family: 'danger' },
 };
 
 export function refundStatusLabel(code: string): AdminStatusLabel {
@@ -195,6 +228,15 @@ export function paymentStatusLabel(code: string, openProviderCode?: string | nul
 
 export function fulfillmentStatusLabel(code: string): AdminStatusLabel {
   return lookup(FULFILLMENT_STATUS_LABELS, code);
+}
+
+export function shipmentStatusLabel(code: string): AdminStatusLabel {
+  return lookup(SHIPMENT_STATUS_LABELS, code);
+}
+
+/** PDF availability badge from the boolean `pdf_ready` flag. */
+export function pdfReadinessLabel(ready: boolean): AdminStatusLabel {
+  return ready ? PDF_READINESS_LABELS.ready : PDF_READINESS_LABELS.pending;
 }
 
 export function productStatusLabel(code: string): AdminStatusLabel {

@@ -12,6 +12,9 @@ import { vi } from 'vitest';
 import { AdminAuthService } from '../core/admin-auth.service';
 import { AdminOrderUpdatesService } from '../core/admin-order-updates.service';
 import { OrderContractDialogComponent } from './order-contract-dialog.component';
+import { OrderCreditMemosSectionComponent } from './order-credit-memos-section.component';
+import { OrderInvoicesSectionComponent } from './order-invoices-section.component';
+import { OrderShipmentsSectionComponent } from './order-shipments-section.component';
 import { OrderDetailPageComponent } from './order-detail-page.component';
 import { PaymentAlertsPanelComponent } from '../core/payment-alerts-panel.component';
 
@@ -19,6 +22,25 @@ import { PaymentAlertsPanelComponent } from '../core/payment-alerts-panel.compon
 @Component({ selector: 'gelyan-admin-payment-alerts-panel', template: '' })
 class PaymentAlertsPanelStubComponent {
   readonly orderId = input<string | undefined>(undefined);
+}
+
+/** The P1.2 post-payment sections have their own specs; the order page renders them as inert stubs here. */
+@Component({ selector: 'gelyan-admin-order-shipments-section', template: '' })
+class OrderShipmentsSectionStubComponent {
+  readonly orderId = input.required<string>();
+  readonly order = input.required<unknown>();
+}
+
+@Component({ selector: 'gelyan-admin-order-invoices-section', template: '' })
+class OrderInvoicesSectionStubComponent {
+  readonly orderId = input.required<string>();
+  readonly order = input.required<unknown>();
+}
+
+@Component({ selector: 'gelyan-admin-order-credit-memos-section', template: '' })
+class OrderCreditMemosSectionStubComponent {
+  readonly orderId = input.required<string>();
+  readonly order = input.required<unknown>();
 }
 
 @Component({ template: '<p>Widget de suivi</p>' })
@@ -133,8 +155,22 @@ describe('OrderDetailPageComponent', () => {
     })
       .overrideProvider(MatDialog, { useValue: { open: dialogOpenSpy } })
       .overrideComponent(OrderDetailPageComponent, {
-        remove: { imports: [PaymentAlertsPanelComponent] },
-        add: { imports: [PaymentAlertsPanelStubComponent] },
+        remove: {
+          imports: [
+            PaymentAlertsPanelComponent,
+            OrderShipmentsSectionComponent,
+            OrderInvoicesSectionComponent,
+            OrderCreditMemosSectionComponent,
+          ],
+        },
+        add: {
+          imports: [
+            PaymentAlertsPanelStubComponent,
+            OrderShipmentsSectionStubComponent,
+            OrderInvoicesSectionStubComponent,
+            OrderCreditMemosSectionStubComponent,
+          ],
+        },
       })
       .compileComponents();
     httpMock = TestBed.inject(HttpTestingController);
@@ -481,7 +517,8 @@ describe('OrderDetailPageComponent', () => {
     await fixture.whenStable();
     fixture.detectChanges();
     expect(TestBed.inject(AdminOrderUpdatesService).revision()).toBe(1);
-    expect(host.textContent).not.toContain('Prochaine étape');
+    expect(host.textContent).not.toContain('vérifier votre relevé bancaire');
+    expect(host.textContent).toContain("Prochaine étape : préparer l'expédition");
   });
 
   it('records a late wire for a canceled order with customer-facing wording', async () => {

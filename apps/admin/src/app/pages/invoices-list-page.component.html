@@ -1,0 +1,155 @@
+<nav
+  aria-label="Fil d'Ariane"
+  class="mb-4 flex flex-wrap items-baseline gap-2 text-sm text-text-muted"
+>
+  <a routerLink="/dashboard" class="text-link underline">Ventes</a>
+  <span aria-hidden="true">/</span> <span aria-current="page">Factures</span>
+</nav>
+<header class="mb-5 flex flex-wrap items-start justify-between gap-3">
+  <div>
+    <h1 class="text-xl font-semibold">Factures</h1>
+    <p class="mt-1 text-text-muted">
+      Factures immuables émises par commande, avec leur PDF Factur-X (EN 16931).
+    </p>
+  </div>
+  <p class="text-sm text-text-muted" role="status" aria-live="polite">
+    Mise à jour automatique · {{ stamp() }} ({{ elapsed() }})
+  </p>
+</header>
+<div class="space-y-4">
+  @if (loadError(); as message) {
+    <gelyan-admin-alert family="danger">{{ message }}</gelyan-admin-alert>
+  }
+  <section
+    class="min-w-0 overflow-hidden rounded-lg border border-line bg-surface"
+    aria-label="Liste des factures"
+  >
+    <div class="border-b border-line">
+      <div class="flex flex-wrap items-center gap-2 p-3">
+        <mat-form-field
+          appearance="outline"
+          subscriptSizing="dynamic"
+          class="min-w-0 grow sm:max-w-96"
+        >
+          <mat-label>Rechercher une facture</mat-label>
+          <gelyan-admin-icon name="search" matPrefix class="ml-3" />
+          <input
+            matInput
+            type="search"
+            [formField]="searchForm.q"
+            (input)="onSearchInput($any($event.target).value)"
+            placeholder="N° de facture, n° de commande, client, e-mail…"
+            data-testid="invoices-search"
+          />
+        </mat-form-field>
+        <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-44">
+          <mat-label>Émise du</mat-label>
+          <input
+            matInput
+            [matDatepicker]="fromPicker"
+            [value]="filters().issued_from ? calendarDateValue(filters().issued_from!) : null"
+            (dateChange)="setDate('issued_from', dayOf($event.value))"
+          />
+          <mat-datepicker-toggle matSuffix [for]="fromPicker" />
+          <mat-datepicker #fromPicker />
+        </mat-form-field>
+        <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-44">
+          <mat-label>Émise au</mat-label>
+          <input
+            matInput
+            [matDatepicker]="toPicker"
+            [value]="filters().issued_to ? calendarDateValue(filters().issued_to!) : null"
+            (dateChange)="setDate('issued_to', dayOf($event.value))"
+          />
+          <mat-datepicker-toggle matSuffix [for]="toPicker" />
+          <mat-datepicker #toPicker />
+        </mat-form-field>
+        <button matButton="outlined" type="button" [matMenuTriggerFor]="pdfMenu">
+          PDF
+        </button>
+        <mat-menu #pdfMenu="matMenu">
+          <button mat-menu-item type="button" (click)="changeFilters({ pdf_ready: null, page: 0 })">
+            Toutes
+          </button>
+          <button mat-menu-item type="button" (click)="changeFilters({ pdf_ready: true, page: 0 })">
+            PDF prêt
+          </button>
+          <button mat-menu-item type="button" (click)="changeFilters({ pdf_ready: false, page: 0 })">
+            PDF en cours
+          </button>
+        </mat-menu>
+        @if (filters().q || filters().issued_from || filters().issued_to || filters().pdf_ready !== null) {
+          <button matButton type="button" (click)="clearFilters()">
+            Effacer les filtres
+          </button>
+        }
+      </div>
+    </div>
+    @if (invoices(); as list) {
+      @if (list.items.length) {
+        <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Liste des factures">
+          <table class="invoices-table w-full text-left text-sm">
+            <thead class="bg-surface-2">
+              <tr>
+                <th scope="col">Numéro</th>
+                <th scope="col">Émise le</th>
+                <th scope="col">Client</th>
+                <th scope="col">Commande</th>
+                <th scope="col" class="text-right">Total TTC</th>
+                <th scope="col">PDF Factur-X</th>
+                <th scope="col"><span class="sr-only">Télécharger</span></th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-line">
+              @for (invoice of list.items; track invoice.id) {
+                @let pdf = pdfLabel(invoice.pdf_ready);
+                <tr>
+                  <td class="font-mono whitespace-nowrap">{{ invoice.invoice_number }}</td>
+                  <td class="whitespace-nowrap">{{ date(invoice.issued_at) }}</td>
+                  <td class="max-w-56 truncate">{{ invoice.customer_name }} · {{ invoice.customer_email }}</td>
+                  <td>
+                    <a
+                      class="font-mono text-link underline"
+                      [routerLink]="['/orders', invoice.order_id]"
+                      >{{ invoice.order_number }}</a
+                    >
+                  </td>
+                  <td class="text-right whitespace-nowrap tabular-nums">
+                    {{ invoice.grand_total_display }}
+                  </td>
+                  <td>
+                    <gelyan-admin-status-badge [label]="pdf.label" [family]="pdf.family" />
+                  </td>
+                  <td>
+                    <button
+                      matButton="outlined"
+                      type="button"
+                      [disabled]="downloading() !== null"
+                      [attr.aria-label]="'Télécharger Factur-X (PDF) ' + invoice.invoice_number"
+                      (click)="downloadPdf(invoice)"
+                    >
+                      <gelyan-admin-icon name="invoice" /> PDF
+                    </button>
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+        <mat-paginator
+          [length]="list.total"
+          [pageSize]="25"
+          [pageIndex]="filters().page"
+          [pageSizeOptions]="[25, 50, 100]"
+          (page)="onPage($event)"
+          aria-label="Pagination des factures"
+        />
+      } @else {
+        <p class="p-4 text-sm text-text-muted">
+          Aucune facture ne correspond à ces filtres.
+          <button matButton type="button" (click)="clearFilters()">Effacer les filtres</button>
+        </p>
+      }
+    }
+  </section>
+</div>
