@@ -48,6 +48,7 @@ La documentation technique complète se trouve dans `docs/` (en anglais) :
 - [Design System Kopang « Granite »](docs/design/kopang/README.md) · [Refonte UX de l'Admin Gelyan](docs/design/gelyan-admin/README.md) · [Ressources tierces & licences](docs/third-party-assets.md)
 - [Installation locale](docs/development-setup.md) (`npm run dev -- --fresh [--stripe-mock]`, `npm run test:e2e`) · [Recettes manuelles](docs/manual-testing/README.md)
 - [Factures et avoirs Factur-X](docs/specs/invoicing-and-credit-memos.md) · Valide les cinq fixtures PDF/A-3b et EN 16931 avec `./scripts/check-facturx.sh`.
+- [P1.3 — Rétractation, droits RGPD et emails transactionnels](docs/specs/withdrawal-privacy-and-transactional-emails.md) · [Sprints prévus](docs/05-roadmap-and-sprints.md#p13-delivery-plan) · [Comparaison avec Magento](docs/research/p1-3-magento.md). La spécification est proposée à la revue.
 - [sources.md](sources.md) — Sources publiques approuvées (méthode Clean Room).
 - [AGENTS.md](AGENTS.md) — Directives agnostiques et méthode Clean Room.
 
