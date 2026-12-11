@@ -72,6 +72,9 @@ import type {
   AdminTaxRuleDto,
   AdminTaxRulesResponseDto,
   AdminVariantAxesResponseDto,
+  ArchiveExceptionRequestDto,
+  ArchiveLookupDto,
+  ArchiveRecordDto,
   AttachProductVariantsRequestDto,
   AttachableVariantCandidatesResponseDto,
   CancelAdminOrderItemsRequestDto,
@@ -91,6 +94,8 @@ import type {
   CreateAdminShipmentRequestDto,
   CreateAdminTaxRuleRequestDto,
   CreatePaymentAttemptRequestDto,
+  DisposalHealthDto,
+  DownloadPrivacyExport200,
   ExportAdminOrdersCsvParams,
   GenerateVariantsRequestDto,
   GenerateVariantsResponseDto,
@@ -114,16 +119,40 @@ import type {
   ListAdminTaxClassesParams,
   ListAdminTaxRulesParams,
   ListAdminWithdrawalsParams,
+  ListPrivacyRequestsParams,
   MarkPaymentRefundSucceededRequestDto,
   MoveAdminCategoryRequestDto,
   PaymentAttemptResponseDto,
   PlaceOrderRequestDto,
   PlaceOrderResponseDto,
+  PrivacyAccessDto,
+  PrivacyAcknowledgementDto,
+  PrivacyAssistedVerificationDto,
+  PrivacyCapabilityDto,
+  PrivacyCloseDto,
+  PrivacyCreatedDto,
+  PrivacyErasureResultDto,
+  PrivacyExtensionDto,
+  PrivacyGrantDto,
+  PrivacyGrantRequestDto,
+  PrivacyHoldDto,
+  PrivacyHoldRequestDto,
+  PrivacyNoticeRequestDto,
+  PrivacyReasonDto,
+  PrivacyRecordDecisionDto,
+  PrivacyRecordLinkDto,
+  PrivacyRequestDetailDto,
+  PrivacyRequestDto,
+  PrivacyRequestSummaryDto,
+  PrivacyRevisionDto,
+  PrivacyVerificationResultDto,
   ProductMediaDto,
   RecordLateWireRefundRequestDto,
   ReorderAdminProductMediaRequestDto,
   ResolveRouteResponseDto,
   ResolveStorefrontPathParams,
+  RetentionPolicyDto,
+  RetentionPolicyUpdateDto,
   ScheduleTaxRateChangeRequestDto,
   ScheduledTaxRateChangeResponseDto,
   SearchStorefrontProductsParams,
@@ -2622,6 +2651,889 @@ permanently failed refunds), newest first, with the install-wide count of open a
     );
   }
 
+ getPrivacyAccess<TData = PrivacyAccessDto>( options?: HttpClientBodyOptions): Observable<TData>;
+ getPrivacyAccess<TData = PrivacyAccessDto>( options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getPrivacyAccess<TData = PrivacyAccessDto>( options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getPrivacyAccess<TData = PrivacyAccessDto>(
+     options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/privacy/access`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/privacy/access`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/privacy/access`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ closeArchiveException<TData = void>(id: string,
+    privacyReasonDto: PrivacyReasonDto, options?: HttpClientBodyOptions): Observable<TData>;
+ closeArchiveException<TData = void>(id: string,
+    privacyReasonDto: PrivacyReasonDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ closeArchiveException<TData = void>(id: string,
+    privacyReasonDto: PrivacyReasonDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  closeArchiveException<TData = void>(
+    id: string,
+    privacyReasonDto: PrivacyReasonDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/archive/exceptions/${id}/close`,
+      privacyReasonDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/archive/exceptions/${id}/close`,
+      privacyReasonDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/privacy/archive/exceptions/${id}/close`,
+      privacyReasonDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ readArchivedOrder<TData = ArchiveRecordDto>(archiveLookupDto: ArchiveLookupDto, options?: HttpClientBodyOptions): Observable<TData>;
+ readArchivedOrder<TData = ArchiveRecordDto>(archiveLookupDto: ArchiveLookupDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ readArchivedOrder<TData = ArchiveRecordDto>(archiveLookupDto: ArchiveLookupDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  readArchivedOrder<TData = ArchiveRecordDto>(
+    archiveLookupDto: ArchiveLookupDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/archive/lookup`,
+      archiveLookupDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/archive/lookup`,
+      archiveLookupDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/privacy/archive/lookup`,
+      archiveLookupDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ openArchiveException<TData = PrivacyCreatedDto>(id: string,
+    archiveExceptionRequestDto: ArchiveExceptionRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ openArchiveException<TData = PrivacyCreatedDto>(id: string,
+    archiveExceptionRequestDto: ArchiveExceptionRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ openArchiveException<TData = PrivacyCreatedDto>(id: string,
+    archiveExceptionRequestDto: ArchiveExceptionRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  openArchiveException<TData = PrivacyCreatedDto>(
+    id: string,
+    archiveExceptionRequestDto: ArchiveExceptionRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/archive/orders/${id}/exceptions`,
+      archiveExceptionRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/archive/orders/${id}/exceptions`,
+      archiveExceptionRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/privacy/archive/orders/${id}/exceptions`,
+      archiveExceptionRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ getDisposalHealth<TData = DisposalHealthDto>( options?: HttpClientBodyOptions): Observable<TData>;
+ getDisposalHealth<TData = DisposalHealthDto>( options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getDisposalHealth<TData = DisposalHealthDto>( options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getDisposalHealth<TData = DisposalHealthDto>(
+     options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/privacy/disposal/health`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/privacy/disposal/health`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/privacy/disposal/health`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ listPrivacyGrants<TData = PrivacyGrantDto[]>( options?: HttpClientBodyOptions): Observable<TData>;
+ listPrivacyGrants<TData = PrivacyGrantDto[]>( options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listPrivacyGrants<TData = PrivacyGrantDto[]>( options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listPrivacyGrants<TData = PrivacyGrantDto[]>(
+     options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/privacy/grants`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/privacy/grants`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/privacy/grants`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ createPrivacyGrant<TData = PrivacyCreatedDto>(privacyGrantRequestDto: PrivacyGrantRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ createPrivacyGrant<TData = PrivacyCreatedDto>(privacyGrantRequestDto: PrivacyGrantRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ createPrivacyGrant<TData = PrivacyCreatedDto>(privacyGrantRequestDto: PrivacyGrantRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  createPrivacyGrant<TData = PrivacyCreatedDto>(
+    privacyGrantRequestDto: PrivacyGrantRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/grants`,
+      privacyGrantRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/grants`,
+      privacyGrantRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/privacy/grants`,
+      privacyGrantRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ revokePrivacyGrant<TData = void>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ revokePrivacyGrant<TData = void>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ revokePrivacyGrant<TData = void>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  revokePrivacyGrant<TData = void>(
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/grants/${id}/revoke`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/grants/${id}/revoke`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/privacy/grants/${id}/revoke`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ listPrivacyHolds<TData = PrivacyHoldDto[]>( options?: HttpClientBodyOptions): Observable<TData>;
+ listPrivacyHolds<TData = PrivacyHoldDto[]>( options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listPrivacyHolds<TData = PrivacyHoldDto[]>( options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listPrivacyHolds<TData = PrivacyHoldDto[]>(
+     options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/privacy/holds`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/privacy/holds`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/privacy/holds`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ placePrivacyHold<TData = PrivacyCreatedDto>(privacyHoldRequestDto: PrivacyHoldRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ placePrivacyHold<TData = PrivacyCreatedDto>(privacyHoldRequestDto: PrivacyHoldRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ placePrivacyHold<TData = PrivacyCreatedDto>(privacyHoldRequestDto: PrivacyHoldRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  placePrivacyHold<TData = PrivacyCreatedDto>(
+    privacyHoldRequestDto: PrivacyHoldRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/holds`,
+      privacyHoldRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/holds`,
+      privacyHoldRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/privacy/holds`,
+      privacyHoldRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ releasePrivacyHold<TData = void>(id: string,
+    privacyReasonDto: PrivacyReasonDto, options?: HttpClientBodyOptions): Observable<TData>;
+ releasePrivacyHold<TData = void>(id: string,
+    privacyReasonDto: PrivacyReasonDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ releasePrivacyHold<TData = void>(id: string,
+    privacyReasonDto: PrivacyReasonDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  releasePrivacyHold<TData = void>(
+    id: string,
+    privacyReasonDto: PrivacyReasonDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/holds/${id}/release`,
+      privacyReasonDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/holds/${id}/release`,
+      privacyReasonDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/privacy/holds/${id}/release`,
+      privacyReasonDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ listPrivacyRequests<TData = PrivacyRequestSummaryDto[]>(params?: ListPrivacyRequestsParams, options?: HttpClientBodyOptions): Observable<TData>;
+ listPrivacyRequests<TData = PrivacyRequestSummaryDto[]>(params?: ListPrivacyRequestsParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listPrivacyRequests<TData = PrivacyRequestSummaryDto[]>(params?: ListPrivacyRequestsParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listPrivacyRequests<TData = PrivacyRequestSummaryDto[]>(
+    params?: ListPrivacyRequestsParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/privacy/requests`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/privacy/requests`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/privacy/requests`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+ fileAssistedPrivacyRequest<TData = PrivacyCreatedDto>(privacyRequestDto: PrivacyRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ fileAssistedPrivacyRequest<TData = PrivacyCreatedDto>(privacyRequestDto: PrivacyRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ fileAssistedPrivacyRequest<TData = PrivacyCreatedDto>(privacyRequestDto: PrivacyRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  fileAssistedPrivacyRequest<TData = PrivacyCreatedDto>(
+    privacyRequestDto: PrivacyRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests`,
+      privacyRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests`,
+      privacyRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests`,
+      privacyRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ getPrivacyRequest<TData = PrivacyRequestDetailDto>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ getPrivacyRequest<TData = PrivacyRequestDetailDto>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getPrivacyRequest<TData = PrivacyRequestDetailDto>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getPrivacyRequest<TData = PrivacyRequestDetailDto>(
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/privacy/requests/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/privacy/requests/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/privacy/requests/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ closePrivacyRequest<TData = void>(id: string,
+    privacyCloseDto: PrivacyCloseDto, options?: HttpClientBodyOptions): Observable<TData>;
+ closePrivacyRequest<TData = void>(id: string,
+    privacyCloseDto: PrivacyCloseDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ closePrivacyRequest<TData = void>(id: string,
+    privacyCloseDto: PrivacyCloseDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  closePrivacyRequest<TData = void>(
+    id: string,
+    privacyCloseDto: PrivacyCloseDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/close`,
+      privacyCloseDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/close`,
+      privacyCloseDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/close`,
+      privacyCloseDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ executePrivacyErasure<TData = PrivacyErasureResultDto>(id: string,
+    privacyRevisionDto: PrivacyRevisionDto, options?: HttpClientBodyOptions): Observable<TData>;
+ executePrivacyErasure<TData = PrivacyErasureResultDto>(id: string,
+    privacyRevisionDto: PrivacyRevisionDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ executePrivacyErasure<TData = PrivacyErasureResultDto>(id: string,
+    privacyRevisionDto: PrivacyRevisionDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  executePrivacyErasure<TData = PrivacyErasureResultDto>(
+    id: string,
+    privacyRevisionDto: PrivacyRevisionDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/erasure`,
+      privacyRevisionDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/erasure`,
+      privacyRevisionDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/erasure`,
+      privacyRevisionDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ preparePrivacyExport<TData = PrivacyCreatedDto>(id: string,
+    privacyRevisionDto: PrivacyRevisionDto, options?: HttpClientBodyOptions): Observable<TData>;
+ preparePrivacyExport<TData = PrivacyCreatedDto>(id: string,
+    privacyRevisionDto: PrivacyRevisionDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ preparePrivacyExport<TData = PrivacyCreatedDto>(id: string,
+    privacyRevisionDto: PrivacyRevisionDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  preparePrivacyExport<TData = PrivacyCreatedDto>(
+    id: string,
+    privacyRevisionDto: PrivacyRevisionDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/export`,
+      privacyRevisionDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/export`,
+      privacyRevisionDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/export`,
+      privacyRevisionDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ extendPrivacyDeadline<TData = void>(id: string,
+    privacyExtensionDto: PrivacyExtensionDto, options?: HttpClientBodyOptions): Observable<TData>;
+ extendPrivacyDeadline<TData = void>(id: string,
+    privacyExtensionDto: PrivacyExtensionDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ extendPrivacyDeadline<TData = void>(id: string,
+    privacyExtensionDto: PrivacyExtensionDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  extendPrivacyDeadline<TData = void>(
+    id: string,
+    privacyExtensionDto: PrivacyExtensionDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/extension`,
+      privacyExtensionDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/extension`,
+      privacyExtensionDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/extension`,
+      privacyExtensionDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ recordPrivacyRecipientNotice<TData = void>(id: string,
+    privacyNoticeRequestDto: PrivacyNoticeRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ recordPrivacyRecipientNotice<TData = void>(id: string,
+    privacyNoticeRequestDto: PrivacyNoticeRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ recordPrivacyRecipientNotice<TData = void>(id: string,
+    privacyNoticeRequestDto: PrivacyNoticeRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  recordPrivacyRecipientNotice<TData = void>(
+    id: string,
+    privacyNoticeRequestDto: PrivacyNoticeRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/recipient-notices`,
+      privacyNoticeRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/recipient-notices`,
+      privacyNoticeRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/recipient-notices`,
+      privacyNoticeRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ linkPrivacyRecord<TData = void>(id: string,
+    privacyRecordLinkDto: PrivacyRecordLinkDto, options?: HttpClientBodyOptions): Observable<TData>;
+ linkPrivacyRecord<TData = void>(id: string,
+    privacyRecordLinkDto: PrivacyRecordLinkDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ linkPrivacyRecord<TData = void>(id: string,
+    privacyRecordLinkDto: PrivacyRecordLinkDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  linkPrivacyRecord<TData = void>(
+    id: string,
+    privacyRecordLinkDto: PrivacyRecordLinkDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/records`,
+      privacyRecordLinkDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/records`,
+      privacyRecordLinkDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/records`,
+      privacyRecordLinkDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ decidePrivacyRecord<TData = void>(id: string,
+    privacyRecordDecisionDto: PrivacyRecordDecisionDto, options?: HttpClientBodyOptions): Observable<TData>;
+ decidePrivacyRecord<TData = void>(id: string,
+    privacyRecordDecisionDto: PrivacyRecordDecisionDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ decidePrivacyRecord<TData = void>(id: string,
+    privacyRecordDecisionDto: PrivacyRecordDecisionDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  decidePrivacyRecord<TData = void>(
+    id: string,
+    privacyRecordDecisionDto: PrivacyRecordDecisionDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/records/decision`,
+      privacyRecordDecisionDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/records/decision`,
+      privacyRecordDecisionDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/records/decision`,
+      privacyRecordDecisionDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ resendPrivacyVerification<TData = void>(id: string,
+    privacyRevisionDto: PrivacyRevisionDto, options?: HttpClientBodyOptions): Observable<TData>;
+ resendPrivacyVerification<TData = void>(id: string,
+    privacyRevisionDto: PrivacyRevisionDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ resendPrivacyVerification<TData = void>(id: string,
+    privacyRevisionDto: PrivacyRevisionDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  resendPrivacyVerification<TData = void>(
+    id: string,
+    privacyRevisionDto: PrivacyRevisionDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/resend-verification`,
+      privacyRevisionDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/resend-verification`,
+      privacyRevisionDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/resend-verification`,
+      privacyRevisionDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ verifyPrivacyRequestAssisted<TData = void>(id: string,
+    privacyAssistedVerificationDto: PrivacyAssistedVerificationDto, options?: HttpClientBodyOptions): Observable<TData>;
+ verifyPrivacyRequestAssisted<TData = void>(id: string,
+    privacyAssistedVerificationDto: PrivacyAssistedVerificationDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ verifyPrivacyRequestAssisted<TData = void>(id: string,
+    privacyAssistedVerificationDto: PrivacyAssistedVerificationDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  verifyPrivacyRequestAssisted<TData = void>(
+    id: string,
+    privacyAssistedVerificationDto: PrivacyAssistedVerificationDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/verify`,
+      privacyAssistedVerificationDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/verify`,
+      privacyAssistedVerificationDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/verify`,
+      privacyAssistedVerificationDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ listRetentionPolicies<TData = RetentionPolicyDto[]>( options?: HttpClientBodyOptions): Observable<TData>;
+ listRetentionPolicies<TData = RetentionPolicyDto[]>( options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listRetentionPolicies<TData = RetentionPolicyDto[]>( options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listRetentionPolicies<TData = RetentionPolicyDto[]>(
+     options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/privacy/retention-policies`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/privacy/retention-policies`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/privacy/retention-policies`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ updateRetentionPolicy<TData = void>(caseType: string,
+    retentionPolicyUpdateDto: RetentionPolicyUpdateDto, options?: HttpClientBodyOptions): Observable<TData>;
+ updateRetentionPolicy<TData = void>(caseType: string,
+    retentionPolicyUpdateDto: RetentionPolicyUpdateDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ updateRetentionPolicy<TData = void>(caseType: string,
+    retentionPolicyUpdateDto: RetentionPolicyUpdateDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  updateRetentionPolicy<TData = void>(
+    caseType: string,
+    retentionPolicyUpdateDto: RetentionPolicyUpdateDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.put<TData>(
+      `/api/admin/v1/privacy/retention-policies/${caseType}`,
+      retentionPolicyUpdateDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.put<TData>(
+      `/api/admin/v1/privacy/retention-policies/${caseType}`,
+      retentionPolicyUpdateDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.put<TData>(
+      `/api/admin/v1/privacy/retention-policies/${caseType}`,
+      retentionPolicyUpdateDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
 /**
  * @summary List products with optional search (`q`), `status`, `category_id`, `stock_state`, `on_sale`,
 `needs_completion`, and named `view` filters.
@@ -4490,6 +5402,108 @@ return immediately recalculated VAT / DOM / export totals.
     );
   }
 
+ downloadPrivacyExport<TData = DownloadPrivacyExport200>(privacyCapabilityDto: PrivacyCapabilityDto, options?: HttpClientBodyOptions): Observable<TData>;
+ downloadPrivacyExport<TData = DownloadPrivacyExport200>(privacyCapabilityDto: PrivacyCapabilityDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ downloadPrivacyExport<TData = DownloadPrivacyExport200>(privacyCapabilityDto: PrivacyCapabilityDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  downloadPrivacyExport<TData = DownloadPrivacyExport200>(
+    privacyCapabilityDto: PrivacyCapabilityDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/store/v1/privacy/exports/download`,
+      privacyCapabilityDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/store/v1/privacy/exports/download`,
+      privacyCapabilityDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/store/v1/privacy/exports/download`,
+      privacyCapabilityDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ submitPrivacyRequest<TData = PrivacyAcknowledgementDto>(privacyRequestDto: PrivacyRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ submitPrivacyRequest<TData = PrivacyAcknowledgementDto>(privacyRequestDto: PrivacyRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ submitPrivacyRequest<TData = PrivacyAcknowledgementDto>(privacyRequestDto: PrivacyRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  submitPrivacyRequest<TData = PrivacyAcknowledgementDto>(
+    privacyRequestDto: PrivacyRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/store/v1/privacy/requests`,
+      privacyRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/store/v1/privacy/requests`,
+      privacyRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/store/v1/privacy/requests`,
+      privacyRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ confirmPrivacyVerification<TData = PrivacyVerificationResultDto>(privacyCapabilityDto: PrivacyCapabilityDto, options?: HttpClientBodyOptions): Observable<TData>;
+ confirmPrivacyVerification<TData = PrivacyVerificationResultDto>(privacyCapabilityDto: PrivacyCapabilityDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ confirmPrivacyVerification<TData = PrivacyVerificationResultDto>(privacyCapabilityDto: PrivacyCapabilityDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  confirmPrivacyVerification<TData = PrivacyVerificationResultDto>(
+    privacyCapabilityDto: PrivacyCapabilityDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/store/v1/privacy/verifications`,
+      privacyCapabilityDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/store/v1/privacy/verifications`,
+      privacyCapabilityDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/store/v1/privacy/verifications`,
+      privacyCapabilityDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
 /**
  * @summary Cookieless storefront route resolver backed by `route_aliases`.
  */
@@ -4694,6 +5708,31 @@ export type AcknowledgeAdminPaymentAlertClientResult = NonNullable<AdminPaymentA
 export type ConfirmAdminPaymentRefundClientResult = NonNullable<AdminCreditMemoRefundDto>
 export type MarkAdminPaymentRefundSucceededClientResult = NonNullable<AdminOrderDetailDto>
 export type RetryAdminPaymentRefundClientResult = NonNullable<AdminCreditMemoRefundDto>
+export type GetPrivacyAccessClientResult = NonNullable<PrivacyAccessDto>
+export type CloseArchiveExceptionClientResult = NonNullable<void>
+export type ReadArchivedOrderClientResult = NonNullable<ArchiveRecordDto>
+export type OpenArchiveExceptionClientResult = NonNullable<PrivacyCreatedDto>
+export type GetDisposalHealthClientResult = NonNullable<DisposalHealthDto>
+export type ListPrivacyGrantsClientResult = NonNullable<PrivacyGrantDto[]>
+export type CreatePrivacyGrantClientResult = NonNullable<PrivacyCreatedDto>
+export type RevokePrivacyGrantClientResult = NonNullable<void>
+export type ListPrivacyHoldsClientResult = NonNullable<PrivacyHoldDto[]>
+export type PlacePrivacyHoldClientResult = NonNullable<PrivacyCreatedDto>
+export type ReleasePrivacyHoldClientResult = NonNullable<void>
+export type ListPrivacyRequestsClientResult = NonNullable<PrivacyRequestSummaryDto[]>
+export type FileAssistedPrivacyRequestClientResult = NonNullable<PrivacyCreatedDto>
+export type GetPrivacyRequestClientResult = NonNullable<PrivacyRequestDetailDto>
+export type ClosePrivacyRequestClientResult = NonNullable<void>
+export type ExecutePrivacyErasureClientResult = NonNullable<PrivacyErasureResultDto>
+export type PreparePrivacyExportClientResult = NonNullable<PrivacyCreatedDto>
+export type ExtendPrivacyDeadlineClientResult = NonNullable<void>
+export type RecordPrivacyRecipientNoticeClientResult = NonNullable<void>
+export type LinkPrivacyRecordClientResult = NonNullable<void>
+export type DecidePrivacyRecordClientResult = NonNullable<void>
+export type ResendPrivacyVerificationClientResult = NonNullable<void>
+export type VerifyPrivacyRequestAssistedClientResult = NonNullable<void>
+export type ListRetentionPoliciesClientResult = NonNullable<RetentionPolicyDto[]>
+export type UpdateRetentionPolicyClientResult = NonNullable<void>
 export type ListAdminProductsClientResult = NonNullable<AdminProductListResponseDto>
 export type CreateAdminProductClientResult = NonNullable<AdminProductDetailDto>
 export type GetAdminProductViewCountsClientResult = NonNullable<AdminProductViewCountsDto>
@@ -4743,6 +5782,9 @@ export type SelectCartShippingClientResult = NonNullable<CartResponseDto>
 export type GetCartShippingRatesClientResult = NonNullable<CartShippingRatesResponseDto>
 export type PlaceOrderClientResult = NonNullable<PlaceOrderResponseDto>
 export type CreateOrderPaymentAttemptClientResult = NonNullable<PaymentAttemptResponseDto>
+export type DownloadPrivacyExportClientResult = NonNullable<DownloadPrivacyExport200>
+export type SubmitPrivacyRequestClientResult = NonNullable<PrivacyAcknowledgementDto>
+export type ConfirmPrivacyVerificationClientResult = NonNullable<PrivacyVerificationResultDto>
 export type ResolveStorefrontPathClientResult = NonNullable<ResolveRouteResponseDto>
 export type SearchStorefrontProductsClientResult = NonNullable<StorefrontSearchResponseDto>
 export type SubmitWithdrawalClientResult = NonNullable<WithdrawalReceiptDto>

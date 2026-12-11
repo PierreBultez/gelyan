@@ -7087,6 +7087,1311 @@
         ]
       }
     },
+    "/api/admin/v1/privacy/access": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "getPrivacyAccess",
+        "responses": {
+          "200": {
+            "description": "What the current administrator may do",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrivacyAccessDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/privacy/archive/exceptions/{id}/close": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "closeArchiveException",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Exception id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivacyReasonDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Closed"
+          },
+          "404": {
+            "description": "Unknown or already closed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/privacy/archive/lookup": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "readArchivedOrder",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArchiveLookupDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "One restricted order (the read is audited with its purpose)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveRecordDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No restricted order with this number in the handler's channels",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Purpose missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/privacy/archive/orders/{id}/exceptions": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "openArchiveException",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Restricted order id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArchiveExceptionRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Temporary, audited reopening of one order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrivacyCreatedDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not a restricted order in the handler's channels",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid purpose or duration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/privacy/disposal/health": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "getDisposalHealth",
+        "responses": {
+          "200": {
+            "description": "Due records, failed deletions, holds and exceptions (counts only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DisposalHealthDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No privacy grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/privacy/grants": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "listPrivacyGrants",
+        "responses": {
+          "200": {
+            "description": "Active privacy grants",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PrivacyGrantDto"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Deployment owner only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "createPrivacyGrant",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivacyGrantRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Granted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrivacyCreatedDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Deployment owner only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Already granted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unknown administrator or channel",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/privacy/grants/{id}/revoke": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "revokePrivacyGrant",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Grant id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked"
+          },
+          "403": {
+            "description": "Deployment owner only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown or revoked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/privacy/holds": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "listPrivacyHolds",
+        "responses": {
+          "200": {
+            "description": "Active holds",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PrivacyHoldDto"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No privacy grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "placePrivacyHold",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivacyHoldRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Hold placed until its review date",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrivacyCreatedDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown record or no grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/privacy/holds/{id}/release": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "releasePrivacyHold",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Hold id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivacyReasonDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Released"
+          },
+          "404": {
+            "description": "Unknown or released",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/privacy/requests": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "listPrivacyRequests",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "open_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Requests in the handler's channels, masked addresses",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PrivacyRequestSummaryDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid filter",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "fileAssistedPrivacyRequest",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivacyRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Request filed for the person; a verification link was sent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrivacyCreatedDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No privacy grant for this channel",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/privacy/requests/{id}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "getPrivacyRequest",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Request id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Request detail (the read is audited)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrivacyRequestDetailDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown request or no grant for its channel",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/privacy/requests/{id}/close": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "closePrivacyRequest",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Request id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivacyCloseDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "404": {
+            "description": "Unknown request or no grant for its channel",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale revision or state does not allow the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/privacy/requests/{id}/erasure": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "executePrivacyErasure",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Request id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivacyRevisionDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Erasure executed (or replayed): what was erased and what stays",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrivacyErasureResultDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown request or no grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Identity review pending, copy not prepared first, hold, or stale revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/privacy/requests/{id}/export": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "preparePrivacyExport",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Request id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivacyRevisionDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Export stored privately; the download link was sent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrivacyCreatedDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown request or no grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Identity review pending, stale revision or export already available",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/privacy/requests/{id}/extension": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "extendPrivacyDeadline",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Request id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivacyExtensionDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "404": {
+            "description": "Unknown request or no grant for its channel",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale revision or state does not allow the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/privacy/requests/{id}/recipient-notices": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "recordPrivacyRecipientNotice",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Request id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivacyNoticeRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "404": {
+            "description": "Unknown request or no grant for its channel",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale revision or state does not allow the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/privacy/requests/{id}/records": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "linkPrivacyRecord",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Request id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivacyRecordLinkDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "404": {
+            "description": "Unknown request or no grant for its channel",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale revision or state does not allow the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/privacy/requests/{id}/records/decision": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "decidePrivacyRecord",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Request id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivacyRecordDecisionDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "404": {
+            "description": "Unknown request or no grant for its channel",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale revision or state does not allow the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/privacy/requests/{id}/resend-verification": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "resendPrivacyVerification",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Request id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivacyRevisionDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "404": {
+            "description": "Unknown request or no grant for its channel",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale revision or state does not allow the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/privacy/requests/{id}/verify": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "verifyPrivacyRequestAssisted",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Request id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivacyAssistedVerificationDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "404": {
+            "description": "Unknown request or no grant for its channel",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale revision or state does not allow the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/privacy/retention-policies": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "listRetentionPolicies",
+        "responses": {
+          "200": {
+            "description": "Evidence periods per case type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RetentionPolicyDto"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No privacy grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/privacy/retention-policies/{case_type}": {
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "updateRetentionPolicy",
+        "parameters": [
+          {
+            "name": "case_type",
+            "in": "path",
+            "description": "withdrawal_decided, withdrawal_unidentified or privacy_request",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetentionPolicyUpdateDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Updated"
+          },
+          "403": {
+            "description": "A deployment-wide grant is required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/v1/products": {
       "get": {
         "tags": [
@@ -11704,6 +13009,196 @@
           },
           "422": {
             "description": "Validation error, or `payment_provider_not_retryable` for an offline provider without a hosted payment session (e.g. bank transfer)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/privacy/exports/download": {
+      "post": {
+        "tags": [
+          "storefront"
+        ],
+        "operationId": "downloadPrivacyExport",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivacyCapabilityDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The JSON export (attachment, no-store)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Link unknown or export expired",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate exceeded",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/privacy/requests": {
+      "post": {
+        "tags": [
+          "storefront"
+        ],
+        "operationId": "submitPrivacyRequest",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivacyRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Request received; the same answer whatever exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrivacyAcknowledgementDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body exceeds the request limit",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Expected JSON",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid field",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Submission rate exceeded",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Intake unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/privacy/verifications": {
+      "post": {
+        "tags": [
+          "storefront"
+        ],
+        "operationId": "confirmPrivacyVerification",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivacyCapabilityDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The request is verified",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrivacyVerificationResultDto"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Link unknown, used, superseded or expired",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate exceeded",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16664,6 +18159,61 @@
           }
         }
       },
+      "ArchiveExceptionRequestDto": {
+        "type": "object",
+        "required": [
+          "purpose",
+          "reason",
+          "days"
+        ],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "format": "int64",
+            "maximum": 180,
+            "minimum": 1
+          },
+          "purpose": {
+            "type": "string",
+            "description": "`open_payment`, `open_delivery`, `open_refund`, `document_sealing` or `dispute`."
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 2000
+          }
+        },
+        "additionalProperties": false
+      },
+      "ArchiveLookupDto": {
+        "type": "object",
+        "required": [
+          "order_number",
+          "purpose"
+        ],
+        "properties": {
+          "order_number": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "purpose": {
+            "type": "string",
+            "description": "Why this archived record is read (recorded in the audit trail).",
+            "maxLength": 2000
+          }
+        },
+        "additionalProperties": false
+      },
+      "ArchiveRecordDto": {
+        "type": "object",
+        "required": [
+          "record"
+        ],
+        "properties": {
+          "record": {
+            "type": "object"
+          }
+        }
+      },
       "AttachProductVariantsRequestDto": {
         "type": "object",
         "required": [
@@ -18101,6 +19651,17 @@
         "maxLength": 3,
         "minLength": 3
       },
+      "DisposalHealthDto": {
+        "type": "object",
+        "required": [
+          "counts"
+        ],
+        "properties": {
+          "counts": {
+            "type": "object"
+          }
+        }
+      },
       "FulfillmentStatus": {
         "type": "string",
         "description": "Orthogonal Axis C — Physical fulfillment lifecycle status.",
@@ -18735,6 +20296,876 @@
           }
         }
       },
+      "PrivacyAccessDto": {
+        "type": "object",
+        "required": [
+          "handler",
+          "can_manage_grants"
+        ],
+        "properties": {
+          "can_manage_grants": {
+            "type": "boolean",
+            "description": "May manage privacy grants (deployment owner)."
+          },
+          "handler": {
+            "type": "boolean",
+            "description": "Holds an active privacy grant (queue, archive, holds, policies)."
+          }
+        }
+      },
+      "PrivacyAcknowledgementDto": {
+        "type": "object",
+        "required": [
+          "received_at",
+          "received_at_display",
+          "response_due_at",
+          "response_due_display",
+          "verification_minutes"
+        ],
+        "properties": {
+          "received_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "received_at_display": {
+            "type": "string"
+          },
+          "response_due_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "response_due_display": {
+            "type": "string"
+          },
+          "verification_minutes": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "PrivacyAssistedVerificationDto": {
+        "type": "object",
+        "required": [
+          "revision",
+          "evidence"
+        ],
+        "properties": {
+          "evidence": {
+            "type": "string",
+            "description": "Proportionate evidence of control (never an identity document by default).",
+            "maxLength": 2000
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PrivacyAuditDto": {
+        "type": "object",
+        "required": [
+          "action",
+          "recorded_at"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "actor_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "purpose": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recorded_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "target_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "PrivacyCapabilityDto": {
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "The token from the link's fragment (never sent in a URL).",
+            "maxLength": 200
+          }
+        },
+        "additionalProperties": false
+      },
+      "PrivacyCloseDto": {
+        "type": "object",
+        "required": [
+          "revision",
+          "outcome",
+          "reason"
+        ],
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "description": "`fulfilled`, `partially_fulfilled` or `refused`."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Reasoned answer sent to the person.",
+            "maxLength": 4000
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PrivacyCreatedDto": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "PrivacyErasureResultDto": {
+        "type": "object",
+        "required": [
+          "summary"
+        ],
+        "properties": {
+          "summary": {
+            "type": "object"
+          }
+        }
+      },
+      "PrivacyExportDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "scope",
+          "format_version",
+          "byte_size",
+          "created_at",
+          "expires_at",
+          "download_count"
+        ],
+        "properties": {
+          "byte_size": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "delete_failure_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "deleted_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "download_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "format_version": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "scope": {
+            "type": "string"
+          }
+        }
+      },
+      "PrivacyExtensionDto": {
+        "type": "object",
+        "required": [
+          "revision",
+          "months",
+          "reason"
+        ],
+        "properties": {
+          "months": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 or 2 additional months.",
+            "maximum": 2,
+            "minimum": 1
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PrivacyGrantDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "admin_user_id",
+          "admin_name",
+          "admin_email",
+          "reason",
+          "granted_at",
+          "granted_by_name"
+        ],
+        "properties": {
+          "admin_email": {
+            "type": "string"
+          },
+          "admin_name": {
+            "type": "string"
+          },
+          "admin_user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "channel_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "channel_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "granted_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "granted_by_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "PrivacyGrantRequestDto": {
+        "type": "object",
+        "required": [
+          "admin_email",
+          "reason"
+        ],
+        "properties": {
+          "admin_email": {
+            "type": "string",
+            "format": "email",
+            "maxLength": 254
+          },
+          "channel_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Omit for every channel of the deployment."
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 1000
+          }
+        },
+        "additionalProperties": false
+      },
+      "PrivacyHoldDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "target_type",
+          "target_id",
+          "reason",
+          "review_at",
+          "created_at",
+          "review_due"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "review_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "review_due": {
+            "type": "boolean"
+          },
+          "target_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "target_type": {
+            "type": "string"
+          }
+        }
+      },
+      "PrivacyHoldRequestDto": {
+        "type": "object",
+        "required": [
+          "target_type",
+          "target_id",
+          "reason",
+          "review_in_days"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "review_in_days": {
+            "type": "integer",
+            "format": "int64",
+            "maximum": 366,
+            "minimum": 1
+          },
+          "target_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "target_type": {
+            "type": "string",
+            "description": "`order`, `invoice`, `credit_memo`, `withdrawal`, `privacy_request` or `customer`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PrivacyMessageDto": {
+        "type": "object",
+        "required": [
+          "kind",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "delivery_status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "PrivacyNoticeDto": {
+        "type": "object",
+        "required": [
+          "recipient",
+          "action",
+          "note",
+          "recorded_at"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "recipient": {
+            "type": "string"
+          },
+          "recorded_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "PrivacyNoticeRequestDto": {
+        "type": "object",
+        "required": [
+          "recipient",
+          "action",
+          "note"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "`notified`, `not_required` or `impossible`."
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "recipient": {
+            "type": "string",
+            "maxLength": 200
+          }
+        },
+        "additionalProperties": false
+      },
+      "PrivacyReasonDto": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 2000
+          }
+        },
+        "additionalProperties": false
+      },
+      "PrivacyRecordDecisionDto": {
+        "type": "object",
+        "required": [
+          "revision",
+          "record_type",
+          "record_id",
+          "include",
+          "note"
+        ],
+        "properties": {
+          "include": {
+            "type": "boolean"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "record_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "record_type": {
+            "type": "string",
+            "description": "`customer`, `order` or `withdrawal`."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PrivacyRecordDto": {
+        "type": "object",
+        "required": [
+          "record_type",
+          "record_id",
+          "basis",
+          "decision",
+          "archived"
+        ],
+        "properties": {
+          "archived": {
+            "type": "boolean"
+          },
+          "basis": {
+            "type": "string"
+          },
+          "decision": {
+            "type": "string"
+          },
+          "holder_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "occurred_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "record_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "record_type": {
+            "type": "string"
+          }
+        }
+      },
+      "PrivacyRecordLinkDto": {
+        "type": "object",
+        "required": [
+          "revision",
+          "record_type",
+          "reference",
+          "note"
+        ],
+        "properties": {
+          "note": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "record_type": {
+            "type": "string",
+            "description": "`customer` (account address), `order` (order number) or `withdrawal` (case reference)."
+          },
+          "reference": {
+            "type": "string",
+            "maxLength": 254
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PrivacyRequestDetailDto": {
+        "type": "object",
+        "required": [
+          "summary",
+          "revision",
+          "retention",
+          "records",
+          "exports",
+          "messages",
+          "notices",
+          "audit"
+        ],
+        "properties": {
+          "audit": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrivacyAuditDto"
+            }
+          },
+          "closed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "details": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "erasure_summary": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "exports": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrivacyExportDto"
+            }
+          },
+          "extension_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "family_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "given_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrivacyMessageDto"
+            }
+          },
+          "notices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrivacyNoticeDto"
+            }
+          },
+          "order_references": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outcome_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrivacyRecordDto"
+            }
+          },
+          "reply_email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "retention": {
+            "type": "object",
+            "description": "What stays, why and until when (orders, documents, withdrawal files, exceptions)."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/PrivacyRequestSummaryDto"
+          },
+          "verification_evidence": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "verification_method": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "verified_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "PrivacyRequestDto": {
+        "type": "object",
+        "required": [
+          "rights",
+          "given_name",
+          "family_name",
+          "reply_email"
+        ],
+        "properties": {
+          "details": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 2000
+          },
+          "family_name": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "given_name": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "order_references": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional order numbers that help identify guest orders.",
+            "maxLength": 500
+          },
+          "reply_email": {
+            "type": "string",
+            "format": "email",
+            "description": "The address that receives the verification link and the answer.",
+            "maxLength": 254
+          },
+          "rights": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrivacyRightDto"
+            },
+            "maxItems": 3,
+            "minItems": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "PrivacyRequestSummaryDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "rights",
+          "origin",
+          "status",
+          "identity_status",
+          "received_at",
+          "due_at",
+          "extended",
+          "overdue",
+          "erasure_executed",
+          "disposed"
+        ],
+        "properties": {
+          "disposed": {
+            "type": "boolean"
+          },
+          "due_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "erasure_executed": {
+            "type": "boolean"
+          },
+          "extended": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "identity_status": {
+            "type": "string"
+          },
+          "masked_email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "origin": {
+            "type": "string"
+          },
+          "overdue": {
+            "type": "boolean"
+          },
+          "received_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "rights": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "PrivacyRevisionDto": {
+        "type": "object",
+        "required": [
+          "revision"
+        ],
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PrivacyRightDto": {
+        "type": "string",
+        "description": "A data subject right (GDPR Arts. 15, 20 and 17).",
+        "enum": [
+          "access",
+          "portability",
+          "erasure"
+        ]
+      },
+      "PrivacyVerificationResultDto": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "description": "`verified`."
+          }
+        }
+      },
       "ProblemDetails": {
         "allOf": [
           {
@@ -19068,6 +21499,57 @@
             "description": "Effective non-secret value (always omitted/`null` for `Secret` fields)."
           }
         }
+      },
+      "RetentionPolicyDto": {
+        "type": "object",
+        "required": [
+          "case_type",
+          "retention_days",
+          "justification",
+          "updated_at"
+        ],
+        "properties": {
+          "case_type": {
+            "type": "string"
+          },
+          "justification": {
+            "type": "string"
+          },
+          "retention_days": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_by_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "RetentionPolicyUpdateDto": {
+        "type": "object",
+        "required": [
+          "retention_days",
+          "justification"
+        ],
+        "properties": {
+          "justification": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "retention_days": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 3650,
+            "minimum": 30
+          }
+        },
+        "additionalProperties": false
       },
       "ScheduleTaxRateChangeRequestDto": {
         "type": "object",

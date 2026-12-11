@@ -15,6 +15,7 @@ pub mod invoicing_dto;
 pub mod mail_dto;
 pub mod media_static;
 pub mod openapi;
+mod privacy;
 pub mod security;
 pub mod static_admin;
 pub mod storefront;
@@ -67,6 +68,7 @@ pub struct AppState {
     pub admin_login_limiter: Arc<IpRateLimiter>,
     pub api_limiter: Arc<IpRateLimiter>,
     pub(crate) withdrawal_limiter: Arc<IpRateLimiter>,
+    pub(crate) privacy_limiter: Arc<IpRateLimiter>,
     pub cookie_secure: bool,
     pub session_ttl_hours: i64,
     pub worker_heartbeat: WorkerHeartbeat,
@@ -149,6 +151,7 @@ impl AppState {
                 Duration::from_secs(60),
             )),
             withdrawal_limiter: Arc::new(IpRateLimiter::new(12, Duration::from_secs(60))),
+            privacy_limiter: Arc::new(IpRateLimiter::new(10, Duration::from_secs(60))),
             cookie_secure: cfg.cookie_secure,
             session_ttl_hours: cfg.session_ttl_hours,
             worker_heartbeat: WorkerHeartbeat::configured(false, Duration::ZERO),
@@ -261,6 +264,7 @@ fn storefront_routes(state: &AppState) -> Router<AppState> {
                 ))
                 .layer(middleware::from_fn(security::disable_admin_cache)),
         )
+        .merge(privacy_storefront_routes(state))
         .route("/resolve", get(storefront::resolve_path))
         .route("/search", get(storefront::search_products))
         .route("/cart", get(storefront::get_cart))
@@ -287,6 +291,27 @@ fn storefront_routes(state: &AppState) -> Router<AppState> {
             state.clone(),
             security::rate_limit_api,
         ))
+}
+
+/// Privacy intake and capability endpoints: small bodies, their own rate limit, never cached,
+/// never leaking a referrer.
+fn privacy_storefront_routes(state: &AppState) -> Router<AppState> {
+    Router::new()
+        .route("/privacy/requests", post(privacy::post_privacy_request))
+        .route(
+            "/privacy/verifications",
+            post(privacy::post_privacy_verification),
+        )
+        .route(
+            "/privacy/exports/download",
+            post(privacy::post_privacy_export_download),
+        )
+        .layer(DefaultBodyLimit::max(16 * 1024))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            security::rate_limit_privacy,
+        ))
+        .layer(middleware::from_fn(security::privacy_response_headers))
 }
 
 fn admin_routes(state: &AppState) -> Router<AppState> {
@@ -346,6 +371,89 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
         .route(
             "/withdrawals/{id}/complete",
             post(withdrawals::complete_withdrawal),
+        )
+        // Sprint P1.3c — data subject rights and the restricted archive
+        .route("/privacy/access", get(privacy::get_privacy_access))
+        .route(
+            "/privacy/requests",
+            get(privacy::list_privacy_requests).post(privacy::post_assisted_privacy_request),
+        )
+        .route("/privacy/requests/{id}", get(privacy::get_privacy_request))
+        .route(
+            "/privacy/requests/{id}/resend-verification",
+            post(privacy::post_privacy_resend),
+        )
+        .route(
+            "/privacy/requests/{id}/verify",
+            post(privacy::post_privacy_verify),
+        )
+        .route(
+            "/privacy/requests/{id}/records",
+            post(privacy::post_privacy_record_link),
+        )
+        .route(
+            "/privacy/requests/{id}/records/decision",
+            post(privacy::post_privacy_record_decision),
+        )
+        .route(
+            "/privacy/requests/{id}/extension",
+            post(privacy::post_privacy_extension),
+        )
+        .route(
+            "/privacy/requests/{id}/export",
+            post(privacy::post_privacy_export),
+        )
+        .route(
+            "/privacy/requests/{id}/erasure",
+            post(privacy::post_privacy_erasure),
+        )
+        .route(
+            "/privacy/requests/{id}/recipient-notices",
+            post(privacy::post_privacy_notice),
+        )
+        .route(
+            "/privacy/requests/{id}/close",
+            post(privacy::post_privacy_close),
+        )
+        .route(
+            "/privacy/archive/lookup",
+            post(privacy::post_archive_lookup),
+        )
+        .route(
+            "/privacy/archive/orders/{id}/exceptions",
+            post(privacy::post_archive_exception),
+        )
+        .route(
+            "/privacy/archive/exceptions/{id}/close",
+            post(privacy::post_close_archive_exception),
+        )
+        .route(
+            "/privacy/holds",
+            get(privacy::list_privacy_holds).post(privacy::post_privacy_hold),
+        )
+        .route(
+            "/privacy/holds/{id}/release",
+            post(privacy::post_release_privacy_hold),
+        )
+        .route(
+            "/privacy/retention-policies",
+            get(privacy::list_retention_policies),
+        )
+        .route(
+            "/privacy/retention-policies/{case_type}",
+            put(privacy::put_retention_policy),
+        )
+        .route(
+            "/privacy/disposal/health",
+            get(privacy::get_disposal_health),
+        )
+        .route(
+            "/privacy/grants",
+            get(privacy::list_privacy_grants).post(privacy::post_privacy_grant),
+        )
+        .route(
+            "/privacy/grants/{id}/revoke",
+            post(privacy::post_revoke_privacy_grant),
         )
         .route("/mail/outbox", get(admin_mail::get_mail_outbox))
         .route(

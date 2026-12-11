@@ -54,6 +54,9 @@ import type {
   AdminTaxRuleDto,
   AdminTaxRulesResponseDto,
   AdminVariantAxesResponseDto,
+  ArchiveExceptionRequestDto,
+  ArchiveLookupDto,
+  ArchiveRecordDto,
   AttachProductVariantsRequestDto,
   AttachableVariantCandidatesResponseDto,
   CancelAdminOrderItemsRequestDto,
@@ -73,6 +76,8 @@ import type {
   CreateAdminShipmentRequestDto,
   CreateAdminTaxRuleRequestDto,
   CreatePaymentAttemptRequestDto,
+  DisposalHealthDto,
+  DownloadPrivacyExport200,
   ExportAdminOrdersCsvParams,
   GenerateVariantsRequestDto,
   GenerateVariantsResponseDto,
@@ -96,17 +101,41 @@ import type {
   ListAdminTaxClassesParams,
   ListAdminTaxRulesParams,
   ListAdminWithdrawalsParams,
+  ListPrivacyRequestsParams,
   MarkPaymentRefundSucceededRequestDto,
   MoveAdminCategoryRequestDto,
   PaymentAttemptResponseDto,
   PlaceOrderRequestDto,
   PlaceOrderResponseDto,
+  PrivacyAccessDto,
+  PrivacyAcknowledgementDto,
+  PrivacyAssistedVerificationDto,
+  PrivacyCapabilityDto,
+  PrivacyCloseDto,
+  PrivacyCreatedDto,
+  PrivacyErasureResultDto,
+  PrivacyExtensionDto,
+  PrivacyGrantDto,
+  PrivacyGrantRequestDto,
+  PrivacyHoldDto,
+  PrivacyHoldRequestDto,
+  PrivacyNoticeRequestDto,
+  PrivacyReasonDto,
+  PrivacyRecordDecisionDto,
+  PrivacyRecordLinkDto,
+  PrivacyRequestDetailDto,
+  PrivacyRequestDto,
+  PrivacyRequestSummaryDto,
+  PrivacyRevisionDto,
+  PrivacyVerificationResultDto,
   ProblemDetails,
   ProductMediaDto,
   RecordLateWireRefundRequestDto,
   ReorderAdminProductMediaRequestDto,
   ResolveRouteResponseDto,
   ResolveStorefrontPathParams,
+  RetentionPolicyDto,
+  RetentionPolicyUpdateDto,
   ScheduleTaxRateChangeRequestDto,
   ScheduledTaxRateChangeResponseDto,
   SearchStorefrontProductsParams,
@@ -4453,6 +4482,1326 @@ export const retryAdminPaymentRefund = async (id: string, options?: RequestInit)
 
 
 
+export type getPrivacyAccessResponse200 = {
+  data: PrivacyAccessDto
+  status: 200
+}
+
+export type getPrivacyAccessResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type getPrivacyAccessResponseSuccess = (getPrivacyAccessResponse200) & {
+  headers: Headers;
+};
+export type getPrivacyAccessResponseError = (getPrivacyAccessResponse401) & {
+  headers: Headers;
+};
+
+export type getPrivacyAccessResponse = (getPrivacyAccessResponseSuccess | getPrivacyAccessResponseError)
+
+export const getGetPrivacyAccessUrl = () => {
+
+
+
+
+  return `/api/admin/v1/privacy/access`
+}
+
+export const getPrivacyAccess = async ( options?: RequestInit): Promise<getPrivacyAccessResponse> => {
+
+  const res = await fetch(getGetPrivacyAccessUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getPrivacyAccessResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getPrivacyAccessResponse
+}
+
+
+
+export type closeArchiveExceptionResponse204 = {
+  data: void
+  status: 204
+}
+
+export type closeArchiveExceptionResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type closeArchiveExceptionResponseSuccess = (closeArchiveExceptionResponse204) & {
+  headers: Headers;
+};
+export type closeArchiveExceptionResponseError = (closeArchiveExceptionResponse404) & {
+  headers: Headers;
+};
+
+export type closeArchiveExceptionResponse = (closeArchiveExceptionResponseSuccess | closeArchiveExceptionResponseError)
+
+export const getCloseArchiveExceptionUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/privacy/archive/exceptions/${id}/close`
+}
+
+export const closeArchiveException = async (id: string,
+    privacyReasonDto: PrivacyReasonDto, options?: RequestInit): Promise<closeArchiveExceptionResponse> => {
+
+  const res = await fetch(getCloseArchiveExceptionUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(privacyReasonDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: closeArchiveExceptionResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as closeArchiveExceptionResponse
+}
+
+
+
+export type readArchivedOrderResponse200 = {
+  data: ArchiveRecordDto
+  status: 200
+}
+
+export type readArchivedOrderResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type readArchivedOrderResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type readArchivedOrderResponseSuccess = (readArchivedOrderResponse200) & {
+  headers: Headers;
+};
+export type readArchivedOrderResponseError = (readArchivedOrderResponse404 | readArchivedOrderResponse422) & {
+  headers: Headers;
+};
+
+export type readArchivedOrderResponse = (readArchivedOrderResponseSuccess | readArchivedOrderResponseError)
+
+export const getReadArchivedOrderUrl = () => {
+
+
+
+
+  return `/api/admin/v1/privacy/archive/lookup`
+}
+
+export const readArchivedOrder = async (archiveLookupDto: ArchiveLookupDto, options?: RequestInit): Promise<readArchivedOrderResponse> => {
+
+  const res = await fetch(getReadArchivedOrderUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(archiveLookupDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: readArchivedOrderResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as readArchivedOrderResponse
+}
+
+
+
+export type openArchiveExceptionResponse201 = {
+  data: PrivacyCreatedDto
+  status: 201
+}
+
+export type openArchiveExceptionResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type openArchiveExceptionResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type openArchiveExceptionResponseSuccess = (openArchiveExceptionResponse201) & {
+  headers: Headers;
+};
+export type openArchiveExceptionResponseError = (openArchiveExceptionResponse404 | openArchiveExceptionResponse422) & {
+  headers: Headers;
+};
+
+export type openArchiveExceptionResponse = (openArchiveExceptionResponseSuccess | openArchiveExceptionResponseError)
+
+export const getOpenArchiveExceptionUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/privacy/archive/orders/${id}/exceptions`
+}
+
+export const openArchiveException = async (id: string,
+    archiveExceptionRequestDto: ArchiveExceptionRequestDto, options?: RequestInit): Promise<openArchiveExceptionResponse> => {
+
+  const res = await fetch(getOpenArchiveExceptionUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(archiveExceptionRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: openArchiveExceptionResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as openArchiveExceptionResponse
+}
+
+
+
+export type getDisposalHealthResponse200 = {
+  data: DisposalHealthDto
+  status: 200
+}
+
+export type getDisposalHealthResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type getDisposalHealthResponseSuccess = (getDisposalHealthResponse200) & {
+  headers: Headers;
+};
+export type getDisposalHealthResponseError = (getDisposalHealthResponse404) & {
+  headers: Headers;
+};
+
+export type getDisposalHealthResponse = (getDisposalHealthResponseSuccess | getDisposalHealthResponseError)
+
+export const getGetDisposalHealthUrl = () => {
+
+
+
+
+  return `/api/admin/v1/privacy/disposal/health`
+}
+
+export const getDisposalHealth = async ( options?: RequestInit): Promise<getDisposalHealthResponse> => {
+
+  const res = await fetch(getGetDisposalHealthUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getDisposalHealthResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getDisposalHealthResponse
+}
+
+
+
+export type listPrivacyGrantsResponse200 = {
+  data: PrivacyGrantDto[]
+  status: 200
+}
+
+export type listPrivacyGrantsResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type listPrivacyGrantsResponseSuccess = (listPrivacyGrantsResponse200) & {
+  headers: Headers;
+};
+export type listPrivacyGrantsResponseError = (listPrivacyGrantsResponse403) & {
+  headers: Headers;
+};
+
+export type listPrivacyGrantsResponse = (listPrivacyGrantsResponseSuccess | listPrivacyGrantsResponseError)
+
+export const getListPrivacyGrantsUrl = () => {
+
+
+
+
+  return `/api/admin/v1/privacy/grants`
+}
+
+export const listPrivacyGrants = async ( options?: RequestInit): Promise<listPrivacyGrantsResponse> => {
+
+  const res = await fetch(getListPrivacyGrantsUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: listPrivacyGrantsResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as listPrivacyGrantsResponse
+}
+
+
+
+export type createPrivacyGrantResponse201 = {
+  data: PrivacyCreatedDto
+  status: 201
+}
+
+export type createPrivacyGrantResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type createPrivacyGrantResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type createPrivacyGrantResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type createPrivacyGrantResponseSuccess = (createPrivacyGrantResponse201) & {
+  headers: Headers;
+};
+export type createPrivacyGrantResponseError = (createPrivacyGrantResponse403 | createPrivacyGrantResponse409 | createPrivacyGrantResponse422) & {
+  headers: Headers;
+};
+
+export type createPrivacyGrantResponse = (createPrivacyGrantResponseSuccess | createPrivacyGrantResponseError)
+
+export const getCreatePrivacyGrantUrl = () => {
+
+
+
+
+  return `/api/admin/v1/privacy/grants`
+}
+
+export const createPrivacyGrant = async (privacyGrantRequestDto: PrivacyGrantRequestDto, options?: RequestInit): Promise<createPrivacyGrantResponse> => {
+
+  const res = await fetch(getCreatePrivacyGrantUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(privacyGrantRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: createPrivacyGrantResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as createPrivacyGrantResponse
+}
+
+
+
+export type revokePrivacyGrantResponse204 = {
+  data: void
+  status: 204
+}
+
+export type revokePrivacyGrantResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type revokePrivacyGrantResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type revokePrivacyGrantResponseSuccess = (revokePrivacyGrantResponse204) & {
+  headers: Headers;
+};
+export type revokePrivacyGrantResponseError = (revokePrivacyGrantResponse403 | revokePrivacyGrantResponse404) & {
+  headers: Headers;
+};
+
+export type revokePrivacyGrantResponse = (revokePrivacyGrantResponseSuccess | revokePrivacyGrantResponseError)
+
+export const getRevokePrivacyGrantUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/privacy/grants/${id}/revoke`
+}
+
+export const revokePrivacyGrant = async (id: string, options?: RequestInit): Promise<revokePrivacyGrantResponse> => {
+
+  const res = await fetch(getRevokePrivacyGrantUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: revokePrivacyGrantResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as revokePrivacyGrantResponse
+}
+
+
+
+export type listPrivacyHoldsResponse200 = {
+  data: PrivacyHoldDto[]
+  status: 200
+}
+
+export type listPrivacyHoldsResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type listPrivacyHoldsResponseSuccess = (listPrivacyHoldsResponse200) & {
+  headers: Headers;
+};
+export type listPrivacyHoldsResponseError = (listPrivacyHoldsResponse404) & {
+  headers: Headers;
+};
+
+export type listPrivacyHoldsResponse = (listPrivacyHoldsResponseSuccess | listPrivacyHoldsResponseError)
+
+export const getListPrivacyHoldsUrl = () => {
+
+
+
+
+  return `/api/admin/v1/privacy/holds`
+}
+
+export const listPrivacyHolds = async ( options?: RequestInit): Promise<listPrivacyHoldsResponse> => {
+
+  const res = await fetch(getListPrivacyHoldsUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: listPrivacyHoldsResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as listPrivacyHoldsResponse
+}
+
+
+
+export type placePrivacyHoldResponse201 = {
+  data: PrivacyCreatedDto
+  status: 201
+}
+
+export type placePrivacyHoldResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type placePrivacyHoldResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type placePrivacyHoldResponseSuccess = (placePrivacyHoldResponse201) & {
+  headers: Headers;
+};
+export type placePrivacyHoldResponseError = (placePrivacyHoldResponse404 | placePrivacyHoldResponse422) & {
+  headers: Headers;
+};
+
+export type placePrivacyHoldResponse = (placePrivacyHoldResponseSuccess | placePrivacyHoldResponseError)
+
+export const getPlacePrivacyHoldUrl = () => {
+
+
+
+
+  return `/api/admin/v1/privacy/holds`
+}
+
+export const placePrivacyHold = async (privacyHoldRequestDto: PrivacyHoldRequestDto, options?: RequestInit): Promise<placePrivacyHoldResponse> => {
+
+  const res = await fetch(getPlacePrivacyHoldUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(privacyHoldRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: placePrivacyHoldResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as placePrivacyHoldResponse
+}
+
+
+
+export type releasePrivacyHoldResponse204 = {
+  data: void
+  status: 204
+}
+
+export type releasePrivacyHoldResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type releasePrivacyHoldResponseSuccess = (releasePrivacyHoldResponse204) & {
+  headers: Headers;
+};
+export type releasePrivacyHoldResponseError = (releasePrivacyHoldResponse404) & {
+  headers: Headers;
+};
+
+export type releasePrivacyHoldResponse = (releasePrivacyHoldResponseSuccess | releasePrivacyHoldResponseError)
+
+export const getReleasePrivacyHoldUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/privacy/holds/${id}/release`
+}
+
+export const releasePrivacyHold = async (id: string,
+    privacyReasonDto: PrivacyReasonDto, options?: RequestInit): Promise<releasePrivacyHoldResponse> => {
+
+  const res = await fetch(getReleasePrivacyHoldUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(privacyReasonDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: releasePrivacyHoldResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as releasePrivacyHoldResponse
+}
+
+
+
+export type listPrivacyRequestsResponse200 = {
+  data: PrivacyRequestSummaryDto[]
+  status: 200
+}
+
+export type listPrivacyRequestsResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type listPrivacyRequestsResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type listPrivacyRequestsResponseSuccess = (listPrivacyRequestsResponse200) & {
+  headers: Headers;
+};
+export type listPrivacyRequestsResponseError = (listPrivacyRequestsResponse401 | listPrivacyRequestsResponse422) & {
+  headers: Headers;
+};
+
+export type listPrivacyRequestsResponse = (listPrivacyRequestsResponseSuccess | listPrivacyRequestsResponseError)
+
+export const getListPrivacyRequestsUrl = (params?: ListPrivacyRequestsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/admin/v1/privacy/requests?${stringifiedParams}` : `/api/admin/v1/privacy/requests`
+}
+
+export const listPrivacyRequests = async (params?: ListPrivacyRequestsParams, options?: RequestInit): Promise<listPrivacyRequestsResponse> => {
+
+  const res = await fetch(getListPrivacyRequestsUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: listPrivacyRequestsResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as listPrivacyRequestsResponse
+}
+
+
+
+export type fileAssistedPrivacyRequestResponse201 = {
+  data: PrivacyCreatedDto
+  status: 201
+}
+
+export type fileAssistedPrivacyRequestResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type fileAssistedPrivacyRequestResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type fileAssistedPrivacyRequestResponseSuccess = (fileAssistedPrivacyRequestResponse201) & {
+  headers: Headers;
+};
+export type fileAssistedPrivacyRequestResponseError = (fileAssistedPrivacyRequestResponse404 | fileAssistedPrivacyRequestResponse422) & {
+  headers: Headers;
+};
+
+export type fileAssistedPrivacyRequestResponse = (fileAssistedPrivacyRequestResponseSuccess | fileAssistedPrivacyRequestResponseError)
+
+export const getFileAssistedPrivacyRequestUrl = () => {
+
+
+
+
+  return `/api/admin/v1/privacy/requests`
+}
+
+export const fileAssistedPrivacyRequest = async (privacyRequestDto: PrivacyRequestDto, options?: RequestInit): Promise<fileAssistedPrivacyRequestResponse> => {
+
+  const res = await fetch(getFileAssistedPrivacyRequestUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(privacyRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: fileAssistedPrivacyRequestResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as fileAssistedPrivacyRequestResponse
+}
+
+
+
+export type getPrivacyRequestResponse200 = {
+  data: PrivacyRequestDetailDto
+  status: 200
+}
+
+export type getPrivacyRequestResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type getPrivacyRequestResponseSuccess = (getPrivacyRequestResponse200) & {
+  headers: Headers;
+};
+export type getPrivacyRequestResponseError = (getPrivacyRequestResponse404) & {
+  headers: Headers;
+};
+
+export type getPrivacyRequestResponse = (getPrivacyRequestResponseSuccess | getPrivacyRequestResponseError)
+
+export const getGetPrivacyRequestUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/privacy/requests/${id}`
+}
+
+export const getPrivacyRequest = async (id: string, options?: RequestInit): Promise<getPrivacyRequestResponse> => {
+
+  const res = await fetch(getGetPrivacyRequestUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getPrivacyRequestResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getPrivacyRequestResponse
+}
+
+
+
+export type closePrivacyRequestResponse204 = {
+  data: void
+  status: 204
+}
+
+export type closePrivacyRequestResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type closePrivacyRequestResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type closePrivacyRequestResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type closePrivacyRequestResponseSuccess = (closePrivacyRequestResponse204) & {
+  headers: Headers;
+};
+export type closePrivacyRequestResponseError = (closePrivacyRequestResponse404 | closePrivacyRequestResponse409 | closePrivacyRequestResponse422) & {
+  headers: Headers;
+};
+
+export type closePrivacyRequestResponse = (closePrivacyRequestResponseSuccess | closePrivacyRequestResponseError)
+
+export const getClosePrivacyRequestUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/privacy/requests/${id}/close`
+}
+
+export const closePrivacyRequest = async (id: string,
+    privacyCloseDto: PrivacyCloseDto, options?: RequestInit): Promise<closePrivacyRequestResponse> => {
+
+  const res = await fetch(getClosePrivacyRequestUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(privacyCloseDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: closePrivacyRequestResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as closePrivacyRequestResponse
+}
+
+
+
+export type executePrivacyErasureResponse200 = {
+  data: PrivacyErasureResultDto
+  status: 200
+}
+
+export type executePrivacyErasureResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type executePrivacyErasureResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type executePrivacyErasureResponseSuccess = (executePrivacyErasureResponse200) & {
+  headers: Headers;
+};
+export type executePrivacyErasureResponseError = (executePrivacyErasureResponse404 | executePrivacyErasureResponse409) & {
+  headers: Headers;
+};
+
+export type executePrivacyErasureResponse = (executePrivacyErasureResponseSuccess | executePrivacyErasureResponseError)
+
+export const getExecutePrivacyErasureUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/privacy/requests/${id}/erasure`
+}
+
+export const executePrivacyErasure = async (id: string,
+    privacyRevisionDto: PrivacyRevisionDto, options?: RequestInit): Promise<executePrivacyErasureResponse> => {
+
+  const res = await fetch(getExecutePrivacyErasureUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(privacyRevisionDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: executePrivacyErasureResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as executePrivacyErasureResponse
+}
+
+
+
+export type preparePrivacyExportResponse201 = {
+  data: PrivacyCreatedDto
+  status: 201
+}
+
+export type preparePrivacyExportResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type preparePrivacyExportResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type preparePrivacyExportResponseSuccess = (preparePrivacyExportResponse201) & {
+  headers: Headers;
+};
+export type preparePrivacyExportResponseError = (preparePrivacyExportResponse404 | preparePrivacyExportResponse409) & {
+  headers: Headers;
+};
+
+export type preparePrivacyExportResponse = (preparePrivacyExportResponseSuccess | preparePrivacyExportResponseError)
+
+export const getPreparePrivacyExportUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/privacy/requests/${id}/export`
+}
+
+export const preparePrivacyExport = async (id: string,
+    privacyRevisionDto: PrivacyRevisionDto, options?: RequestInit): Promise<preparePrivacyExportResponse> => {
+
+  const res = await fetch(getPreparePrivacyExportUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(privacyRevisionDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: preparePrivacyExportResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as preparePrivacyExportResponse
+}
+
+
+
+export type extendPrivacyDeadlineResponse204 = {
+  data: void
+  status: 204
+}
+
+export type extendPrivacyDeadlineResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type extendPrivacyDeadlineResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type extendPrivacyDeadlineResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type extendPrivacyDeadlineResponseSuccess = (extendPrivacyDeadlineResponse204) & {
+  headers: Headers;
+};
+export type extendPrivacyDeadlineResponseError = (extendPrivacyDeadlineResponse404 | extendPrivacyDeadlineResponse409 | extendPrivacyDeadlineResponse422) & {
+  headers: Headers;
+};
+
+export type extendPrivacyDeadlineResponse = (extendPrivacyDeadlineResponseSuccess | extendPrivacyDeadlineResponseError)
+
+export const getExtendPrivacyDeadlineUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/privacy/requests/${id}/extension`
+}
+
+export const extendPrivacyDeadline = async (id: string,
+    privacyExtensionDto: PrivacyExtensionDto, options?: RequestInit): Promise<extendPrivacyDeadlineResponse> => {
+
+  const res = await fetch(getExtendPrivacyDeadlineUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(privacyExtensionDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: extendPrivacyDeadlineResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as extendPrivacyDeadlineResponse
+}
+
+
+
+export type recordPrivacyRecipientNoticeResponse204 = {
+  data: void
+  status: 204
+}
+
+export type recordPrivacyRecipientNoticeResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type recordPrivacyRecipientNoticeResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type recordPrivacyRecipientNoticeResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type recordPrivacyRecipientNoticeResponseSuccess = (recordPrivacyRecipientNoticeResponse204) & {
+  headers: Headers;
+};
+export type recordPrivacyRecipientNoticeResponseError = (recordPrivacyRecipientNoticeResponse404 | recordPrivacyRecipientNoticeResponse409 | recordPrivacyRecipientNoticeResponse422) & {
+  headers: Headers;
+};
+
+export type recordPrivacyRecipientNoticeResponse = (recordPrivacyRecipientNoticeResponseSuccess | recordPrivacyRecipientNoticeResponseError)
+
+export const getRecordPrivacyRecipientNoticeUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/privacy/requests/${id}/recipient-notices`
+}
+
+export const recordPrivacyRecipientNotice = async (id: string,
+    privacyNoticeRequestDto: PrivacyNoticeRequestDto, options?: RequestInit): Promise<recordPrivacyRecipientNoticeResponse> => {
+
+  const res = await fetch(getRecordPrivacyRecipientNoticeUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(privacyNoticeRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: recordPrivacyRecipientNoticeResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as recordPrivacyRecipientNoticeResponse
+}
+
+
+
+export type linkPrivacyRecordResponse204 = {
+  data: void
+  status: 204
+}
+
+export type linkPrivacyRecordResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type linkPrivacyRecordResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type linkPrivacyRecordResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type linkPrivacyRecordResponseSuccess = (linkPrivacyRecordResponse204) & {
+  headers: Headers;
+};
+export type linkPrivacyRecordResponseError = (linkPrivacyRecordResponse404 | linkPrivacyRecordResponse409 | linkPrivacyRecordResponse422) & {
+  headers: Headers;
+};
+
+export type linkPrivacyRecordResponse = (linkPrivacyRecordResponseSuccess | linkPrivacyRecordResponseError)
+
+export const getLinkPrivacyRecordUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/privacy/requests/${id}/records`
+}
+
+export const linkPrivacyRecord = async (id: string,
+    privacyRecordLinkDto: PrivacyRecordLinkDto, options?: RequestInit): Promise<linkPrivacyRecordResponse> => {
+
+  const res = await fetch(getLinkPrivacyRecordUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(privacyRecordLinkDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: linkPrivacyRecordResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as linkPrivacyRecordResponse
+}
+
+
+
+export type decidePrivacyRecordResponse204 = {
+  data: void
+  status: 204
+}
+
+export type decidePrivacyRecordResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type decidePrivacyRecordResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type decidePrivacyRecordResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type decidePrivacyRecordResponseSuccess = (decidePrivacyRecordResponse204) & {
+  headers: Headers;
+};
+export type decidePrivacyRecordResponseError = (decidePrivacyRecordResponse404 | decidePrivacyRecordResponse409 | decidePrivacyRecordResponse422) & {
+  headers: Headers;
+};
+
+export type decidePrivacyRecordResponse = (decidePrivacyRecordResponseSuccess | decidePrivacyRecordResponseError)
+
+export const getDecidePrivacyRecordUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/privacy/requests/${id}/records/decision`
+}
+
+export const decidePrivacyRecord = async (id: string,
+    privacyRecordDecisionDto: PrivacyRecordDecisionDto, options?: RequestInit): Promise<decidePrivacyRecordResponse> => {
+
+  const res = await fetch(getDecidePrivacyRecordUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(privacyRecordDecisionDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: decidePrivacyRecordResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as decidePrivacyRecordResponse
+}
+
+
+
+export type resendPrivacyVerificationResponse204 = {
+  data: void
+  status: 204
+}
+
+export type resendPrivacyVerificationResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type resendPrivacyVerificationResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type resendPrivacyVerificationResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type resendPrivacyVerificationResponseSuccess = (resendPrivacyVerificationResponse204) & {
+  headers: Headers;
+};
+export type resendPrivacyVerificationResponseError = (resendPrivacyVerificationResponse404 | resendPrivacyVerificationResponse409 | resendPrivacyVerificationResponse422) & {
+  headers: Headers;
+};
+
+export type resendPrivacyVerificationResponse = (resendPrivacyVerificationResponseSuccess | resendPrivacyVerificationResponseError)
+
+export const getResendPrivacyVerificationUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/privacy/requests/${id}/resend-verification`
+}
+
+export const resendPrivacyVerification = async (id: string,
+    privacyRevisionDto: PrivacyRevisionDto, options?: RequestInit): Promise<resendPrivacyVerificationResponse> => {
+
+  const res = await fetch(getResendPrivacyVerificationUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(privacyRevisionDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: resendPrivacyVerificationResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as resendPrivacyVerificationResponse
+}
+
+
+
+export type verifyPrivacyRequestAssistedResponse204 = {
+  data: void
+  status: 204
+}
+
+export type verifyPrivacyRequestAssistedResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type verifyPrivacyRequestAssistedResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type verifyPrivacyRequestAssistedResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type verifyPrivacyRequestAssistedResponseSuccess = (verifyPrivacyRequestAssistedResponse204) & {
+  headers: Headers;
+};
+export type verifyPrivacyRequestAssistedResponseError = (verifyPrivacyRequestAssistedResponse404 | verifyPrivacyRequestAssistedResponse409 | verifyPrivacyRequestAssistedResponse422) & {
+  headers: Headers;
+};
+
+export type verifyPrivacyRequestAssistedResponse = (verifyPrivacyRequestAssistedResponseSuccess | verifyPrivacyRequestAssistedResponseError)
+
+export const getVerifyPrivacyRequestAssistedUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/privacy/requests/${id}/verify`
+}
+
+export const verifyPrivacyRequestAssisted = async (id: string,
+    privacyAssistedVerificationDto: PrivacyAssistedVerificationDto, options?: RequestInit): Promise<verifyPrivacyRequestAssistedResponse> => {
+
+  const res = await fetch(getVerifyPrivacyRequestAssistedUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(privacyAssistedVerificationDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: verifyPrivacyRequestAssistedResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as verifyPrivacyRequestAssistedResponse
+}
+
+
+
+export type listRetentionPoliciesResponse200 = {
+  data: RetentionPolicyDto[]
+  status: 200
+}
+
+export type listRetentionPoliciesResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type listRetentionPoliciesResponseSuccess = (listRetentionPoliciesResponse200) & {
+  headers: Headers;
+};
+export type listRetentionPoliciesResponseError = (listRetentionPoliciesResponse404) & {
+  headers: Headers;
+};
+
+export type listRetentionPoliciesResponse = (listRetentionPoliciesResponseSuccess | listRetentionPoliciesResponseError)
+
+export const getListRetentionPoliciesUrl = () => {
+
+
+
+
+  return `/api/admin/v1/privacy/retention-policies`
+}
+
+export const listRetentionPolicies = async ( options?: RequestInit): Promise<listRetentionPoliciesResponse> => {
+
+  const res = await fetch(getListRetentionPoliciesUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: listRetentionPoliciesResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as listRetentionPoliciesResponse
+}
+
+
+
+export type updateRetentionPolicyResponse204 = {
+  data: void
+  status: 204
+}
+
+export type updateRetentionPolicyResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type updateRetentionPolicyResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type updateRetentionPolicyResponseSuccess = (updateRetentionPolicyResponse204) & {
+  headers: Headers;
+};
+export type updateRetentionPolicyResponseError = (updateRetentionPolicyResponse403 | updateRetentionPolicyResponse422) & {
+  headers: Headers;
+};
+
+export type updateRetentionPolicyResponse = (updateRetentionPolicyResponseSuccess | updateRetentionPolicyResponseError)
+
+export const getUpdateRetentionPolicyUrl = (caseType: string,) => {
+
+
+
+
+  return `/api/admin/v1/privacy/retention-policies/${caseType}`
+}
+
+export const updateRetentionPolicy = async (caseType: string,
+    retentionPolicyUpdateDto: RetentionPolicyUpdateDto, options?: RequestInit): Promise<updateRetentionPolicyResponse> => {
+
+  const res = await fetch(getUpdateRetentionPolicyUrl(caseType),
+  {
+    ...options,
+    method: 'PUT',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(retentionPolicyUpdateDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: updateRetentionPolicyResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as updateRetentionPolicyResponse
+}
+
+
+
 export type listAdminProductsResponse200 = {
   data: AdminProductListResponseDto
   status: 200
@@ -7658,6 +9007,182 @@ export const createOrderPaymentAttempt = async (id: string,
 
   const data: createOrderPaymentAttemptResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as createOrderPaymentAttemptResponse
+}
+
+
+
+export type downloadPrivacyExportResponse200 = {
+  data: DownloadPrivacyExport200
+  status: 200
+}
+
+export type downloadPrivacyExportResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type downloadPrivacyExportResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type downloadPrivacyExportResponseSuccess = (downloadPrivacyExportResponse200) & {
+  headers: Headers;
+};
+export type downloadPrivacyExportResponseError = (downloadPrivacyExportResponse409 | downloadPrivacyExportResponse429) & {
+  headers: Headers;
+};
+
+export type downloadPrivacyExportResponse = (downloadPrivacyExportResponseSuccess | downloadPrivacyExportResponseError)
+
+export const getDownloadPrivacyExportUrl = () => {
+
+
+
+
+  return `/api/store/v1/privacy/exports/download`
+}
+
+export const downloadPrivacyExport = async (privacyCapabilityDto: PrivacyCapabilityDto, options?: RequestInit): Promise<downloadPrivacyExportResponse> => {
+
+  const res = await fetch(getDownloadPrivacyExportUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(privacyCapabilityDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: downloadPrivacyExportResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as downloadPrivacyExportResponse
+}
+
+
+
+export type submitPrivacyRequestResponse202 = {
+  data: PrivacyAcknowledgementDto
+  status: 202
+}
+
+export type submitPrivacyRequestResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type submitPrivacyRequestResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type submitPrivacyRequestResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type submitPrivacyRequestResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type submitPrivacyRequestResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type submitPrivacyRequestResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
+export type submitPrivacyRequestResponseSuccess = (submitPrivacyRequestResponse202) & {
+  headers: Headers;
+};
+export type submitPrivacyRequestResponseError = (submitPrivacyRequestResponse400 | submitPrivacyRequestResponse413 | submitPrivacyRequestResponse415 | submitPrivacyRequestResponse422 | submitPrivacyRequestResponse429 | submitPrivacyRequestResponse503) & {
+  headers: Headers;
+};
+
+export type submitPrivacyRequestResponse = (submitPrivacyRequestResponseSuccess | submitPrivacyRequestResponseError)
+
+export const getSubmitPrivacyRequestUrl = () => {
+
+
+
+
+  return `/api/store/v1/privacy/requests`
+}
+
+export const submitPrivacyRequest = async (privacyRequestDto: PrivacyRequestDto, options?: RequestInit): Promise<submitPrivacyRequestResponse> => {
+
+  const res = await fetch(getSubmitPrivacyRequestUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(privacyRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: submitPrivacyRequestResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as submitPrivacyRequestResponse
+}
+
+
+
+export type confirmPrivacyVerificationResponse200 = {
+  data: PrivacyVerificationResultDto
+  status: 200
+}
+
+export type confirmPrivacyVerificationResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type confirmPrivacyVerificationResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type confirmPrivacyVerificationResponseSuccess = (confirmPrivacyVerificationResponse200) & {
+  headers: Headers;
+};
+export type confirmPrivacyVerificationResponseError = (confirmPrivacyVerificationResponse409 | confirmPrivacyVerificationResponse429) & {
+  headers: Headers;
+};
+
+export type confirmPrivacyVerificationResponse = (confirmPrivacyVerificationResponseSuccess | confirmPrivacyVerificationResponseError)
+
+export const getConfirmPrivacyVerificationUrl = () => {
+
+
+
+
+  return `/api/store/v1/privacy/verifications`
+}
+
+export const confirmPrivacyVerification = async (privacyCapabilityDto: PrivacyCapabilityDto, options?: RequestInit): Promise<confirmPrivacyVerificationResponse> => {
+
+  const res = await fetch(getConfirmPrivacyVerificationUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(privacyCapabilityDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: confirmPrivacyVerificationResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as confirmPrivacyVerificationResponse
 }
 
 

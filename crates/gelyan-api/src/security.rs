@@ -259,6 +259,38 @@ pub async fn rate_limit_withdrawals(
     .await
 }
 
+/// Per-IP limit on privacy intake and capability endpoints (10/min).
+pub async fn rate_limit_privacy(
+    State(state): State<AppState>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    enforce_rate_limit(
+        &state.trusted_proxies,
+        &state.privacy_limiter,
+        request,
+        next,
+    )
+    .await
+}
+
+/// Privacy responses are never stored by a cache and never leak a referrer.
+pub async fn privacy_response_headers(request: Request<Body>, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
 async fn enforce_rate_limit(
     trusted_proxies: &TrustedProxies,
     limiter: &IpRateLimiter,
