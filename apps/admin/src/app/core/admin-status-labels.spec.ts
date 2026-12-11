@@ -21,6 +21,9 @@ import { PAYMENT_ALERT_REASON_LABELS } from './payment-alerts-panel.component';
 
 import {
   BANK_TRANSFER_PENDING_LABEL,
+  MAIL_FAILURE_CATEGORY_LABELS,
+  MAIL_OUTBOX_STATUS_LABELS,
+  MAIL_TEMPLATE_LABELS,
   COMPLETENESS_LABELS,
   FULFILLMENT_STATUS_LABELS,
   NEXT_ACTION_BANNER_LABELS,
@@ -42,6 +45,15 @@ import {
   SWATCH_DISPLAY_MODE_LABELS,
   WORKER_SERVICE_LABELS,
   fulfillmentStatusLabel,
+  mailFailureCategoryLabel,
+  MAIL_FAILURE_CODE_LABELS,
+  mailContextLabel,
+  mailFailureCodeLabel,
+  mailHealthLabel,
+  mailRecipientRoleLabel,
+  mailTransportLabel,
+  mailOutboxStatusLabel,
+  mailTemplateLabel,
   orderStatusLabel,
   paymentStatusLabel,
   pdfReadinessLabel,
@@ -138,5 +150,66 @@ describe('admin-status-labels (README §5.1)', () => {
     expect(paymentStatusLabel('pending', 'bank_transfer')).toBe(BANK_TRANSFER_PENDING_LABEL);
     expect(paymentStatusLabel('pending', 'stripe').label).toBe('Paiement attendu');
     expect(paymentStatusLabel('paid', 'bank_transfer').label).toBe('Payée');
+  });
+});
+
+describe('mail outbox labels (P1.3a)', () => {
+  it('labels every delivery state in French and never leaks raw codes', () => {
+    const labels = MAIL_OUTBOX_STATUS_LABELS;
+    expect(Object.keys(labels).sort()).toEqual(
+      ['failed', 'in_progress', 'pending', 'sending', 'sent', 'uncertain'].sort(),
+    );
+    for (const value of Object.values(labels)) {
+      expect(value.label).toMatch(/[A-ZÀ-Ü]/);
+    }
+    expect(mailOutboxStatusLabel('uncertain', 'smtp').label).toBe('À vérifier');
+    expect(mailOutboxStatusLabel('failed', 'smtp').label).toBe('Échec d’envoi');
+    expect(mailOutboxStatusLabel('pending', null).label).toBe('En attente d’envoi');
+    expect(mailOutboxStatusLabel('sent', 'smtp').label).toBe('Envoyé');
+    // Captured (demo/dev) is labelled simulated, never externally sent.
+    expect(mailOutboxStatusLabel('sent', 'capture').label).toContain('Simulation');
+    expect(mailOutboxStatusLabel('sent', 'capture').label).not.toBe('Envoyé');
+    expect(mailOutboxStatusLabel('whatever', null).label).toBe('Statut inconnu');
+  });
+
+  it('labels the six message templates and the failure categories', () => {
+    expect(Object.keys(MAIL_TEMPLATE_LABELS).sort()).toEqual(
+      [
+        'guest_tracking_link',
+        'invoice',
+        'order_confirmation',
+        'password_reset',
+        'shipment_tracking',
+        'withdrawal_acknowledgment',
+      ].sort(),
+    );
+    expect(mailTemplateLabel('invoice')).toBe('Facture (PDF scellé)');
+    expect(mailTemplateLabel('unknown_template')).toBe('Message transactionnel');
+    expect(mailFailureCategoryLabel('uncertain')).toBe('Issue incertaine (peut-être reçu)');
+    expect(mailFailureCategoryLabel('whatever')).toBe('Erreur d’envoi');
+    expect(mailFailureCategoryLabel(null)).toBeNull();
+  });
+
+  it('labels recipient roles, transports, contexts, failure codes and health without raw codes', () => {
+    expect(mailRecipientRoleLabel('order_contact')).toBe('Contact de la commande');
+    expect(mailRecipientRoleLabel('declared_guest')).toBe('Invité déclaré');
+    expect(mailRecipientRoleLabel('x_y')).toBe('Destinataire');
+    expect(mailTransportLabel('capture')).toBe('Simulation (capture locale)');
+    expect(mailTransportLabel('smtp')).toBe('Serveur SMTP');
+    expect(mailTransportLabel('acme_mail')).toBe('Module d’envoi installé');
+    expect(mailTransportLabel(null)).toBe('Pas encore choisi');
+    expect(mailContextLabel({ kind: 'invoice', reference: 'FA-2026-000001' })).toBe(
+      'Facture FA-2026-000001',
+    );
+    expect(mailContextLabel({ kind: 'shipment', reference: null })).toBe(
+      'Expédition (référence effacée)',
+    );
+    for (const [code, label] of Object.entries(MAIL_FAILURE_CODE_LABELS)) {
+      expect(mailFailureCodeLabel(code)).toBe(label);
+      expect(label).not.toContain('_');
+    }
+    expect(mailFailureCodeLabel('smtp_new_code')).toBe('Erreur d’envoi');
+    expect(mailHealthLabel('outage').label).toBe('Envois interrompus');
+    expect(mailHealthLabel('degraded').family).toBe('warn');
   });
 });

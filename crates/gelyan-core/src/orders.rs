@@ -1193,8 +1193,14 @@ async fn place_order_inner(
         })
         .collect();
 
+    // P1.3a: the terms, the contract information (L221-13) and the model withdrawal form
+    // (R221-1) are frozen by reference (id, version, SHA-256 of an immutable stored text) in
+    // the sale-time snapshot: a later change of the shop's texts never alters this contract.
+    let contract_documents =
+        crate::mail::freeze_contract_documents_tx(&mut tx, input.terms_version.trim()).await?;
     let contract_snapshot = json!({
         "terms_version": input.terms_version.trim(),
+        "contract_documents": contract_documents,
         "seller": {
             "legal_name": ctx.legal_entity_name,
             "siren": ctx.legal_entity_siren,
@@ -1490,6 +1496,22 @@ async fn place_order_inner(
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
+
+    // (g2) P1.3a: durable order-confirmation email intent, written in the SAME transaction
+    // (a rollback sends nothing; the unique key makes a replayed event a no-op). No backfill
+    // for pre-existing orders: only newly placed orders enqueue this intent.
+    crate::mail::enqueue_order_confirmation_tx(
+        &mut tx,
+        order_id,
+        &crate::mail::outbox::MailEventScope {
+            legal_entity_id: ctx.legal_entity_id,
+            channel_id: ctx.channel_id,
+            store_id: ctx.store_id,
+            recipient_email: input.customer_email.trim().to_owned(),
+            origin: ctx.store_base_url.clone(),
+        },
+    )
+    .await?;
 
     tx.commit().await.map_err(db_err)?;
 

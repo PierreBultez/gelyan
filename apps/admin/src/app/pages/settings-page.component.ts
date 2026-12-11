@@ -25,6 +25,7 @@ const PAGES: Readonly<Record<string, { title: string; description: string; icon:
   payments: { title: 'Paiements', description: 'Configurez les moyens de paiement proposés à vos clients.', icon: 'payments' },
   shipping: { title: 'Livraison', description: 'Définissez les modes de livraison et les tarifs proposés à vos clients.', icon: 'shipping' },
   search: { title: 'Recherche', description: 'Configurez la recherche en boutique et suivez son indexation.', icon: 'search' },
+  mail: { title: 'E-mails', description: 'Expéditeur, langue, transport et identifiants SMTP des e-mails transactionnels. En mode démo, aucun envoi externe n’est ouvert.', icon: 'mail' },
   extensions: { title: 'Extensions', description: 'Gérez les modules installés et ouvrez leurs pages de gestion.', icon: 'extensions' },
 };
 

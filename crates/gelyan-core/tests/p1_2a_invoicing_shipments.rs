@@ -644,7 +644,7 @@ async fn t2_retention_and_gdpr_anonymization(migrator: PgPool) {
         loop {
             let waiting: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
-                    AND wait_event_type = 'Lock' AND query LIKE '%SELECT id, order_status, payment_status, created_at%')",
+                    AND wait_event_type = 'Lock' AND query LIKE '%SELECT o.id, o.order_status, o.payment_status, o.created_at%')",
             ).fetch_one(&migrator).await.expect("inspect blocked transition");
             if waiting { break; }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;

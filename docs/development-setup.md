@@ -32,7 +32,11 @@ npm run dev -- --fresh --stripe-mock  # also start the local Stripe API mock (12
   by hand to a real host is kept.
 - Demo mode accepts orders against the placeholder CGV version `demo-v1.0-fr`. Outside demo mode set
   `GELYAN_TERMS_VERSION` once your CGV are published, else the checkout shows « Commandes en ligne
-  fermées » (`.env.example`).
+  fermées » (`.env.example`), together with `GELYAN_TERMS_FILE` (the full text, frozen at startup
+  and attached to every order confirmation e-mail; the server refuses to start without it).
+- E-mails in dev and demo are captured in-process (« Simulation »): no SMTP connection is ever
+  opened, whatever the mail settings say. The queue is at `/admin/mail` (roles `admin` and
+  `super_admin` only).
 
 - It uses its own database `gelyan_dev` (created on first run with the enriched demo fixture and two
   Admin accounts printed at startup: `super_admin` and `operator`), local dev media under

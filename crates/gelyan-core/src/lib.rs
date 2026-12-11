@@ -19,6 +19,7 @@ pub mod db;
 pub mod demo;
 pub mod hooks;
 pub mod invoicing;
+pub mod mail;
 pub mod media;
 mod order_stock;
 pub mod orders;
@@ -51,11 +52,11 @@ pub use attributes::{
 pub use auth::{
     ALLOWED_ADMIN_ROLES, AdminLoginResult, AdminUserView, AuthenticatedAdminSession,
     CATALOG_SCHEMA_WRITE_ROLES, CONFIG_WRITE_ROLES, CreateAdminInput,
-    DEFAULT_ADMIN_SESSION_TTL_HOURS, LOCKOUT_DURATION_MINUTES, MAX_FAILED_LOGIN_ATTEMPTS,
-    MIN_ADMIN_PASSWORD_LEN, PAYMENT_WRITE_ROLES, authenticate_admin, can_write_catalog_schema,
-    can_write_config, can_write_payments, create_admin_user, hash_password,
-    normalize_lockout_ip_cidr, revoke_admin_session, verify_admin_session, verify_password,
-    verify_password_off_runtime,
+    DEFAULT_ADMIN_SESSION_TTL_HOURS, LOCKOUT_DURATION_MINUTES, MAIL_QUEUE_ROLES,
+    MAX_FAILED_LOGIN_ATTEMPTS, MIN_ADMIN_PASSWORD_LEN, PAYMENT_WRITE_ROLES, authenticate_admin,
+    can_manage_mail_queue, can_write_catalog_schema, can_write_config, can_write_payments,
+    create_admin_user, hash_password, normalize_lockout_ip_cidr, revoke_admin_session,
+    verify_admin_session, verify_password, verify_password_off_runtime,
 };
 pub use cart::{
     CartItemView, CartView, CartWithToken, MAX_CART_ITEM_QTY, SelectedVariantOption,
@@ -116,6 +117,13 @@ pub use invoicing::{
     core_sales_invoicing_config_section_with_metadata, create_credit_memo, get_credit_memo,
     get_invoice, issue_invoice, issue_invoice_in_tx, list_credit_memos, list_invoices,
     list_order_credit_memos, list_order_invoices, prorate_line_amounts, retry_payment_refund,
+};
+pub use mail::{
+    CONTRACT_INFO_VERSION, EmailOutboxDetail, EmailOutboxFilter, EmailOutboxListItem,
+    EmailOutboxListResponse, JOB_TYPE_EMAIL_DELIVER, MailHealth, MailHealthStatus, MailJobHandler,
+    MailService, WITHDRAWAL_FORM_VERSION, WithdrawalDestination, core_mail_config_section,
+    core_mail_config_section_with_metadata, get_email_outbox_detail, list_email_outbox,
+    mail_delivery_health, retry_email_outbox,
 };
 pub use media::{
     ALLOWED_MEDIA_ROLES, DEFAULT_AVIF_QUALITY, DEFAULT_AVIF_SPEED, DEFAULT_MAX_OUTPUT_EDGE,

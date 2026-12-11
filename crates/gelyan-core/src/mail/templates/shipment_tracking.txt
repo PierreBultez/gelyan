@@ -1,0 +1,11 @@
+Bonjour {{ buyer.first_name }} {{ buyer.last_name }},
+
+Votre expédition {{ shipment.number }} (commande {{ shipment.order_number }}) a été envoyée le {{ shipment.shipped_at_display }}.
+
+Articles expédiés :
+{% for item in shipment.items %}  - {{ item.name }} × {{ item.qty }}
+{% endfor %}{% if shipment.tracks %}
+Suivi du colis :
+{% for track in shipment.tracks %}  - {{ track.carrier_label }} : numéro de suivi {{ track.tracking_number }}
+{% endfor %}{% endif %}
+{{ shop.name }} — {{ shop.origin }}

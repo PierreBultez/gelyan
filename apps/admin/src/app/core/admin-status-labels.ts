@@ -312,3 +312,169 @@ const PRODUCT_TAX_CLASS_LABELS: Readonly<Record<string, string>> = {
 export function productTaxClassLabel(code: string, name: string): string {
   return PRODUCT_TAX_CLASS_LABELS[code] ?? name;
 }
+
+// ============================================================================
+// P1.3a — File d'envoi des e-mails transactionnels (états « en attente », « envoyé »,
+// « échec », « à vérifier » ; un envoi capturé en démo est libellé « simulation »).
+// ============================================================================
+
+/** Delivery states of an e-mail intent (API codes never reach the screen raw). */
+export type AdminMailOutboxStatus =
+  | 'pending'
+  | 'in_progress'
+  | 'sending'
+  | 'sent'
+  | 'failed'
+  | 'uncertain';
+
+export const MAIL_OUTBOX_STATUS_LABELS: Readonly<Record<AdminMailOutboxStatus, AdminStatusLabel>> = {
+  pending: { label: 'En attente d’envoi', family: 'todo' },
+  in_progress: { label: 'Préparation en cours', family: 'info' },
+  sending: { label: 'Remise au serveur d’envoi', family: 'info' },
+  sent: { label: 'Envoyé', family: 'done' },
+  failed: { label: 'Échec d’envoi', family: 'danger' },
+  uncertain: { label: 'À vérifier', family: 'warn' },
+};
+
+export const MAIL_OUTBOX_STATUS_OPTIONS: readonly { value: AdminMailOutboxStatus; label: string }[] =
+  (Object.keys(MAIL_OUTBOX_STATUS_LABELS) as AdminMailOutboxStatus[]).map((value) => ({
+    value,
+    label: MAIL_OUTBOX_STATUS_LABELS[value].label,
+  }));
+
+export function isMailOutboxStatus(value: string | null | undefined): value is AdminMailOutboxStatus {
+  return !!value && Object.hasOwn(MAIL_OUTBOX_STATUS_LABELS, value);
+}
+
+/** Libellé quand le transport est la capture (démo / dev) : jamais « envoyé » en externe. */
+export const MAIL_CAPTURE_LABEL: AdminStatusLabel = {
+  label: 'Simulation (capture, aucun envoi externe)',
+  family: 'neutral',
+};
+
+export function mailOutboxStatusLabel(
+  status: string,
+  transportCode: string | null | undefined,
+): AdminStatusLabel {
+  if (status === 'sent' && transportCode === 'capture') {
+    return MAIL_CAPTURE_LABEL;
+  }
+  return lookup(MAIL_OUTBOX_STATUS_LABELS, status);
+}
+
+export const MAIL_TEMPLATE_LABELS: Readonly<Record<string, string>> = {
+  order_confirmation: 'Confirmation de commande',
+  invoice: 'Facture (PDF scellé)',
+  shipment_tracking: 'Avis d’expédition',
+  guest_tracking_link: 'Lien de suivi invité',
+  password_reset: 'Réinitialisation du mot de passe',
+  withdrawal_acknowledgment: 'Accusé de rétractation',
+};
+
+export const MAIL_TEMPLATE_OPTIONS: readonly { value: string; label: string }[] = Object.entries(
+  MAIL_TEMPLATE_LABELS,
+)
+  .filter(([value]) => ['order_confirmation', 'invoice', 'shipment_tracking'].includes(value))
+  .map(([value, label]) => ({ value, label }));
+
+export function mailTemplateLabel(code: string): string {
+  return MAIL_TEMPLATE_LABELS[code] ?? 'Message transactionnel';
+}
+
+export const MAIL_RECIPIENT_ROLE_LABELS: Readonly<Record<string, string>> = {
+  order_contact: 'Contact de la commande',
+  declared_guest: 'Invité déclaré',
+  account_holder: 'Titulaire du compte',
+};
+
+export function mailRecipientRoleLabel(code: string): string {
+  return MAIL_RECIPIENT_ROLE_LABELS[code] ?? 'Destinataire';
+}
+
+export function mailTransportLabel(code: string | null | undefined): string {
+  if (!code) return 'Pas encore choisi';
+  if (code === 'capture') return 'Simulation (capture locale)';
+  if (code === 'smtp') return 'Serveur SMTP';
+  return 'Module d’envoi installé';
+}
+
+export const MAIL_CONTEXT_KIND_LABELS: Readonly<Record<string, string>> = {
+  order: 'Commande',
+  invoice: 'Facture',
+  shipment: 'Expédition',
+};
+
+export function mailContextLabel(context: {
+  kind: string;
+  reference?: string | null;
+}): string {
+  const kind = MAIL_CONTEXT_KIND_LABELS[context.kind] ?? 'Document';
+  return context.reference ? `${kind} ${context.reference}` : `${kind} (référence effacée)`;
+}
+
+export const MAIL_FAILURE_CATEGORY_LABELS: Readonly<Record<string, string>> = {
+  transient: 'Erreur temporaire',
+  permanent: 'Erreur définitive',
+  uncertain: 'Issue incertaine (peut-être reçu)',
+};
+
+export function mailFailureCategoryLabel(code: string | null | undefined): string | null {
+  if (!code) return null;
+  return MAIL_FAILURE_CATEGORY_LABELS[code] ?? 'Erreur d’envoi';
+}
+
+/** Codes d'échec bornés renvoyés par l'API (jamais de texte libre du serveur SMTP). */
+export const MAIL_FAILURE_CODE_LABELS: Readonly<Record<string, string>> = {
+  config_invalid: 'Réglages d’envoi invalides',
+  config_unavailable: 'Réglages d’envoi indisponibles',
+  invalid_mail_config: 'Réglages d’envoi invalides',
+  transport_unavailable: 'Module d’envoi indisponible',
+  route_mismatch: 'Serveur d’envoi modifié pendant l’envoi',
+  relay_changed: 'Serveur d’envoi modifié depuis l’issue incertaine',
+  scope_mismatch: 'Boutique incohérente',
+  smtp_auth_failed: 'Identifiants SMTP refusés',
+  smtp_client_error: 'Erreur du client SMTP',
+  smtp_connect_failed: 'Connexion au serveur SMTP impossible',
+  smtp_connection_lost: 'Connexion SMTP interrompue',
+  smtp_outcome_unknown: 'Réponse du serveur SMTP inconnue',
+  smtp_rejected: 'Message refusé par le serveur SMTP',
+  smtp_starttls_unavailable: 'Chiffrement STARTTLS non proposé',
+  smtp_timeout_after_data: 'Délai dépassé après la transmission',
+  smtp_timeout_before_data: 'Délai dépassé avant la transmission',
+  smtp_tls_failed: 'Échec de la connexion chiffrée',
+  smtp_unexpected_reply: 'Réponse SMTP inattendue',
+  send_deadline_exceeded: 'Délai d’envoi dépassé',
+  invalid_message: 'Message invalide',
+  invalid_recipient: 'Adresse du destinataire invalide',
+  invalid_reply_to: 'Adresse de réponse invalide',
+  invalid_sender: 'Adresse d’expédition invalide',
+  invalid_attachment_type: 'Type de pièce jointe refusé',
+  attachment_integrity: 'Pièce jointe altérée (empreinte différente)',
+  attachment_invalid: 'Pièce jointe invalide',
+  attachment_missing: 'Pièce jointe introuvable',
+  attachment_unavailable: 'Pièce jointe momentanément indisponible',
+  pdf_not_ready: 'PDF pas encore scellé',
+  entitlement_revoked: 'Destinataire plus autorisé (données effacées)',
+  recipient_mismatch: 'Destinataire différent de la commande',
+  render_failed: 'Mise en forme du message impossible',
+  retries_exhausted: 'Nombre maximal de tentatives atteint',
+  lease_budget_exhausted: 'Tentatives interrompues trop souvent',
+  worker_interrupted_after_handoff: 'Envoi interrompu après la remise au serveur',
+  invalid_job_payload: 'Tâche d’envoi invalide',
+  internal_error: 'Erreur interne',
+};
+
+export function mailFailureCodeLabel(code: string | null | undefined): string | null {
+  if (!code) return null;
+  return MAIL_FAILURE_CODE_LABELS[code] ?? 'Erreur d’envoi';
+}
+
+export const MAIL_HEALTH_LABELS: Readonly<Record<string, AdminStatusLabel>> = {
+  ok: { label: 'Envois normaux', family: 'done' },
+  degraded: { label: 'Envois ralentis', family: 'warn' },
+  outage: { label: 'Envois interrompus', family: 'danger' },
+};
+
+export function mailHealthLabel(code: string): AdminStatusLabel {
+  return lookup(MAIL_HEALTH_LABELS, code);
+}

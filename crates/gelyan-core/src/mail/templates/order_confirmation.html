@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="{{ locale }}">
+<head><meta charset="utf-8"><title>Confirmation de commande {{ order.number }} — {{ shop.name }}</title></head>
+<body style="font-family: sans-serif; color: #1a1a1a; line-height: 1.5;">
+  <p>Bonjour {{ buyer.first_name }} {{ buyer.last_name }},</p>
+  <p>Nous avons bien reçu votre commande <strong>{{ order.number }}</strong> passée le {{ order.created_at_display }} sur {{ shop.name }}.</p>
+
+  <p><strong>État du paiement :</strong> {{ order.payment_status_label }}</p>
+  {% if order.payment_status_code == "pending" and order.provider_code == "bank_transfer" %}
+  <p>Un virement bancaire est attendu pour un montant de <strong>{{ order.amount_due_display }}</strong>. Votre commande sera confirmée dès la réception des fonds ; aucun paiement n'a encore été enregistré.</p>
+  {% endif %}
+  {% if order.payment_status_code == "paid" %}
+  <p>Votre paiement de {{ order.total_paid_display }} a bien été enregistré.</p>
+  {% endif %}
+
+  <h2 style="font-size: 1.1em;">Récapitulatif de la commande</h2>
+  <table style="border-collapse: collapse;">
+    <thead>
+      <tr><th style="text-align: left; padding: 4px 12px 4px 0;">Article</th><th style="text-align: left; padding: 4px 12px 4px 0;">Référence</th><th style="text-align: right; padding: 4px 12px 4px 0;">Qté</th><th style="text-align: right; padding: 4px 12px 4px 0;">Prix unitaire</th><th style="text-align: right; padding: 4px 0;">Total</th></tr>
+    </thead>
+    <tbody>
+      {% for item in order.items %}
+      <tr><td style="padding: 4px 12px 4px 0;">{{ item.name }}</td><td style="padding: 4px 12px 4px 0;">{{ item.sku }}</td><td style="text-align: right; padding: 4px 12px 4px 0;">{{ item.qty }}</td><td style="text-align: right; padding: 4px 12px 4px 0;">{{ item.unit_price_display }}</td><td style="text-align: right; padding: 4px 0;">{{ item.row_total_display }}</td></tr>
+      {% endfor %}
+    </tbody>
+    <tfoot>
+      <tr><td colspan="4" style="text-align: right; padding: 4px 12px 4px 0;">Sous-total</td><td style="text-align: right; padding: 4px 0;">{{ order.subtotal_display }}</td></tr>
+      <tr><td colspan="4" style="text-align: right; padding: 4px 12px 4px 0;">Frais de livraison</td><td style="text-align: right; padding: 4px 0;">{{ order.shipping_display }}</td></tr>
+      <tr><td colspan="4" style="text-align: right; padding: 4px 12px 4px 0;">TVA</td><td style="text-align: right; padding: 4px 0;">{{ order.tax_display }}</td></tr>
+      {% if order.has_discount %}
+      <tr><td colspan="4" style="text-align: right; padding: 4px 12px 4px 0;">Remise</td><td style="text-align: right; padding: 4px 0;">-{{ order.discount_display }}</td></tr>
+      {% endif %}
+      <tr><td colspan="4" style="text-align: right; padding: 4px 12px 4px 0;"><strong>Total</strong></td><td style="text-align: right; padding: 4px 0;"><strong>{{ order.grand_total_display }}</strong></td></tr>
+    </tfoot>
+  </table>
+  {% if order.withdrawal_excluded_items %}
+  <p><strong>Articles exclus du droit de rétractation :</strong></p>
+  <ul>
+    {% for item in order.withdrawal_excluded_items %}
+    <li>{{ item.name }}{% if item.reason %} ({{ item.reason }}){% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+
+  <p><strong>Vendeur :</strong> {{ seller.legal_name }}{% if seller.siren %}, SIREN {{ seller.siren }}{% endif %}{% if seller.vat_number %}, TVA {{ seller.vat_number }}{% endif %}{% if seller.address %}<br>Adresse : {{ seller.address }}{% endif %}<br>Contact : {{ shop.contact_email }}</p>
+
+  <h2 style="font-size: 1.1em;">Droit de rétractation ({{ withdrawal.days }} jours)</h2>
+  {% if withdrawal.url %}
+  <p>Pour vous rétracter, utilisez la <a href="{{ withdrawal.url }}">fonction de rétractation en ligne</a> (référence de commande : {{ order.number }}), ou envoyez le formulaire ci-dessous à {{ shop.contact_email }}.</p>
+  {% else %}
+  <p>Pour vous rétracter, envoyez le formulaire ci-dessous, ou toute déclaration dénuée d'ambiguïté, à {{ shop.contact_email }} en indiquant la référence de commande {{ order.number }}.</p>
+  {% endif %}
+
+  <h2 style="font-size: 1.1em;">Documents contractuels</h2>
+  <p>Dans leur version au moment de la vente :</p>
+  <ul>
+    <li>Conditions générales de vente version {{ contract.terms_version }}, acceptées le {{ contract.terms_accepted_at_display }} : texte intégral joint ({{ contract.terms_attachment }}, empreinte SHA-256 {{ contract.terms_sha256 }}).</li>
+    <li>Informations contractuelles version {{ contract.information_version }} et formulaire de rétractation version {{ contract.withdrawal_form_version }}, reproduits ci-dessous.</li>
+  </ul>
+  <pre style="white-space: pre-wrap; font-family: inherit; border-top: 1px solid #ccc; padding-top: 8px;">{{ contract.information_text }}</pre>
+  <pre style="white-space: pre-wrap; font-family: inherit; border-top: 1px solid #ccc; padding-top: 8px;">{{ contract.withdrawal_form_text }}</pre>
+
+  <p><a href="{{ shop.origin }}">{{ shop.name }}</a></p>
+</body>
+</html>

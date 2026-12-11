@@ -450,13 +450,16 @@ pub async fn create_shipment(
     let order_row = sqlx::query(
         r#"
         SELECT
-            o.id, o.order_number, o.legal_entity_id, o.channel_id,
+            o.id, o.order_number, o.legal_entity_id, o.channel_id, o.store_id,
+            o.customer_email,
             o.order_status, o.payment_status, o.fulfillment_status,
             o.shipping_carrier_code, o.shipping_method_code,
             o.shipping_address_snapshot, o.billing_address_snapshot, o.pickup_point_snapshot,
+            s.base_url AS store_base_url,
             le.timezone
         FROM orders o
         JOIN legal_entities le ON le.id = o.legal_entity_id
+        JOIN stores s ON s.id = o.store_id
         WHERE o.id = $1
         FOR UPDATE OF o
         "#,
@@ -473,6 +476,9 @@ pub async fn create_shipment(
     let payment_status: String = order_row.try_get("payment_status").map_err(db_err)?;
     let legal_entity_id: Uuid = order_row.try_get("legal_entity_id").map_err(db_err)?;
     let channel_id: Uuid = order_row.try_get("channel_id").map_err(db_err)?;
+    let store_id: Uuid = order_row.try_get("store_id").map_err(db_err)?;
+    let order_customer_email: String = order_row.try_get("customer_email").map_err(db_err)?;
+    let store_base_url: String = order_row.try_get("store_base_url").map_err(db_err)?;
     let timezone: String = order_row.try_get("timezone").map_err(db_err)?;
 
     if !matches!(order_status.as_str(), "confirmed" | "completed")
@@ -852,6 +858,24 @@ pub async fn create_shipment(
     .await
     .map_err(db_err)?;
 
+    // P1.3a: one dispatch notification per physical shipment actually sent (mark_as_shipped).
+    // A draft shipment (status 'created') never notifies.
+    if input.mark_as_shipped {
+        crate::mail::enqueue_shipment_dispatch_tx(
+            &mut tx,
+            shipment_id,
+            order_id,
+            &crate::mail::outbox::MailEventScope {
+                legal_entity_id,
+                channel_id,
+                store_id,
+                recipient_email: order_customer_email.clone(),
+                origin: store_base_url.clone(),
+            },
+        )
+        .await?;
+    }
+
     let detail = get_shipment_tx(&mut tx, shipment_id).await?;
     tx.commit().await.map_err(db_err)?;
     Ok(detail)
@@ -868,10 +892,13 @@ pub async fn transition_shipment(
 
     let order_row = sqlx::query(
         r#"
-        SELECT id, order_status, payment_status, created_at
-        FROM orders
-        WHERE id = (SELECT order_id FROM shipments WHERE id = $1)
-        FOR UPDATE
+        SELECT o.id, o.order_status, o.payment_status, o.created_at,
+               o.legal_entity_id, o.channel_id, o.store_id, o.customer_email,
+               s.base_url AS store_base_url
+        FROM orders o
+        JOIN stores s ON s.id = o.store_id
+        WHERE o.id = (SELECT order_id FROM shipments WHERE id = $1)
+        FOR UPDATE OF o
         "#,
     )
     .bind(shipment_id)
@@ -916,6 +943,11 @@ pub async fn transition_shipment(
     let mut order_status: String = order_row.try_get("order_status").map_err(db_err)?;
     let payment_status: String = order_row.try_get("payment_status").map_err(db_err)?;
     let order_created_at: OffsetDateTime = order_row.try_get("created_at").map_err(db_err)?;
+    let order_legal_entity_id: Uuid = order_row.try_get("legal_entity_id").map_err(db_err)?;
+    let order_channel_id: Uuid = order_row.try_get("channel_id").map_err(db_err)?;
+    let order_store_id: Uuid = order_row.try_get("store_id").map_err(db_err)?;
+    let order_customer_email: String = order_row.try_get("customer_email").map_err(db_err)?;
+    let order_store_base_url: String = order_row.try_get("store_base_url").map_err(db_err)?;
 
     let now_ts: OffsetDateTime = sqlx::query_scalar("SELECT now()")
         .fetch_one(&mut *tx)
@@ -926,9 +958,15 @@ pub async fn transition_shipment(
         shipment_row.try_get("shipped_at").map_err(db_err)?;
     let mut delivered_at: Option<OffsetDateTime> =
         shipment_row.try_get("delivered_at").map_err(db_err)?;
+    // P1.3a: true when this transition sets `shipped_at` for the first time (the physical
+    // shipment is actually dispatched: exactly one notification per shipment).
+    let mut first_dispatch = false;
 
     match input.status {
         ShipmentStatus::Shipped => {
+            if shipped_at.is_none() {
+                first_dispatch = true;
+            }
             shipped_at = Some(shipped_at.unwrap_or(now_ts));
         }
         ShipmentStatus::Delivered => {
@@ -944,6 +982,9 @@ pub async fn transition_shipment(
                     message: "invalid delivered_at timestamp".to_owned(),
                     fields,
                 });
+            }
+            if shipped_at.is_none() {
+                first_dispatch = true;
             }
             shipped_at = Some(shipped_at.unwrap_or(effective_delivered));
             delivered_at = Some(effective_delivered);
@@ -1020,6 +1061,24 @@ pub async fn transition_shipment(
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
+
+    // P1.3a: dispatch notification in the SAME transaction as the shipped transition; the
+    // unique key per shipment makes a worker replay or a repeated transition a no-op.
+    if first_dispatch {
+        crate::mail::enqueue_shipment_dispatch_tx(
+            &mut tx,
+            shipment_id,
+            order_id,
+            &crate::mail::outbox::MailEventScope {
+                legal_entity_id: order_legal_entity_id,
+                channel_id: order_channel_id,
+                store_id: order_store_id,
+                recipient_email: order_customer_email.clone(),
+                origin: order_store_base_url.clone(),
+            },
+        )
+        .await?;
+    }
 
     let next_fulfillment = sync_order_fulfillment_status_tx(&mut tx, order_id).await?;
 

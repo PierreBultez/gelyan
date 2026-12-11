@@ -37,6 +37,12 @@ export class AdminAuthService {
     return role === 'super_admin' || role === 'admin';
   });
 
+  /** `super_admin` and `admin` may read and retry the e-mail queue (`MAIL_QUEUE_ROLES`). */
+  readonly canManageMailQueue = computed(() => {
+    const role = this._admin()?.role_code;
+    return role === 'super_admin' || role === 'admin';
+  });
+
   /**
    * Verify whether the browser already holds a valid `HttpOnly` Admin session cookie.
    * Deduplicates concurrent route-guard invocations.

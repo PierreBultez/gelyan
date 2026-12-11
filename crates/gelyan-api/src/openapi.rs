@@ -9,6 +9,7 @@ use utoipa::OpenApi;
 use crate::admin;
 use crate::admin_catalog;
 use crate::admin_invoicing;
+use crate::admin_mail;
 use crate::catalog_dto::{
     AdminAttributeDefinitionDto, AdminAttributeListResponseDto, AdminAttributeOptionDto,
     AdminAttributeSetDto, AdminAttributeSetItemDto, AdminAttributeSetItemInputDto,
@@ -80,6 +81,10 @@ use crate::invoicing_dto::{
     ShipmentItemInputDto, ShipmentStatusDto, ShipmentTrackInputDto,
     TransitionAdminShipmentRequestDto,
 };
+use crate::mail_dto::{
+    AdminMailContextDto, AdminMailHealthDto, AdminMailOutboxDetailDto, AdminMailOutboxItemDto,
+    AdminMailOutboxListResponseDto, AdminMailOutboxSearchRequest, AdminMailRetryRequest,
+};
 use crate::storefront;
 
 struct AdminHttpContract;
@@ -133,6 +138,7 @@ impl utoipa::Modify for AdminHttpContract {
                     "/credit-memos",
                     "/payment-refunds/",
                     "/cancel-items",
+                    "/mail/",
                 ]
                 .iter()
                 .any(|segment| path.contains(segment));
@@ -420,6 +426,11 @@ impl utoipa::Modify for AdminHttpContract {
         admin_invoicing::post_confirm_payment_refund,
         admin_invoicing::post_retry_payment_refund,
         admin_invoicing::post_cancel_order_items,
+        admin_mail::get_mail_outbox,
+        admin_mail::post_search_mail_outbox,
+        admin_mail::get_mail_health,
+        admin_mail::get_mail_outbox_item,
+        admin_mail::post_retry_mail_outbox_item,
     ),
     components(
         schemas(
@@ -632,6 +643,13 @@ impl utoipa::Modify for AdminHttpContract {
             AdminCreditMemoListResponseDto,
             AdminCreditMemoDetailDto,
             AdminOrderCreditMemosResponseDto,
+            AdminMailOutboxItemDto,
+            AdminMailOutboxListResponseDto,
+            AdminMailOutboxDetailDto,
+            AdminMailContextDto,
+            AdminMailHealthDto,
+            AdminMailOutboxSearchRequest,
+            AdminMailRetryRequest,
         )
     ),
     tags(

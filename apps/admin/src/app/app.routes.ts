@@ -4,7 +4,7 @@ import { adminAuthGuard, adminGuestGuard } from './core/admin-auth.guard';
 import { unsavedChangesGuard } from './core/unsaved-changes.guard';
 
 /** One `/settings/<category>` page per `ConfigSectionSchema.category` (README §4.1). */
-const SETTINGS_CATEGORIES = ['stores', 'payments', 'shipping', 'search', 'extensions'] as const;
+const SETTINGS_CATEGORIES = ['stores', 'payments', 'shipping', 'search', 'mail', 'extensions'] as const;
 const CATEGORY_BY_SEGMENT: Readonly<
   Record<(typeof SETTINGS_CATEGORIES)[number], { category: string; title: string }>
 > = {
@@ -12,6 +12,7 @@ const CATEGORY_BY_SEGMENT: Readonly<
   payments: { category: 'payments', title: 'Paiements' },
   shipping: { category: 'shipping', title: 'Livraison' },
   search: { category: 'search', title: 'Recherche' },
+  mail: { category: 'mail', title: 'E-mails' },
   extensions: { category: 'extensions', title: 'Extensions' },
 };
 
@@ -59,6 +60,13 @@ export const routes: Routes = [
       import('./pages/credit-memos-list-page.component').then(
         (m) => m.CreditMemosListPageComponent,
       ),
+  },
+  {
+    path: 'mail',
+    title: 'E-mails · Gelyan Admin',
+    canActivate: [adminAuthGuard],
+    loadComponent: () =>
+      import('./pages/mail-queue-page.component').then((m) => m.MailQueuePageComponent),
   },
   {
     path: 'products',

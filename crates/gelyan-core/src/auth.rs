@@ -47,6 +47,18 @@ pub const CATALOG_SCHEMA_WRITE_ROLES: &[&str] = &["super_admin", "admin"];
 /// settlement). A dedicated `finance` role will arrive with full multi-role RBAC in P2.
 pub const PAYMENT_WRITE_ROLES: &[&str] = &["super_admin", "admin"];
 
+/// Roles allowed to read the transactional mail queue (recipient addresses, private delivery
+/// diagnostics) and to retry a delivery (P1.3a review #13). `operator` has no access: the
+/// queue exposes personal data and a retry re-sends a message to a customer. Every Admin is
+/// global until P2 RBAC introduces per-store assignments.
+pub const MAIL_QUEUE_ROLES: &[&str] = &["super_admin", "admin"];
+
+/// Whether `role_code` may read the mail queue and retry a delivery.
+#[must_use]
+pub fn can_manage_mail_queue(role_code: &str) -> bool {
+    MAIL_QUEUE_ROLES.contains(&role_code)
+}
+
 /// Whether `role_code` may modify `config_values`.
 #[must_use]
 pub fn can_write_config(role_code: &str) -> bool {

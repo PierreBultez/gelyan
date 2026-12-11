@@ -11,13 +11,17 @@ use gelyan_api::{
     ApiModuleExtension, AppState, AppStateConfig, DEFAULT_TRUSTED_PROXIES, TrustedProxies,
 };
 use gelyan_core::accounting::facturx::recover_unsealed_documents;
+use gelyan_core::mail::{
+    ContractDocumentKind, MailJobHandler, MailService, SmtpEmailTransport, SmtpProfileSource,
+    WithdrawalDestination, register_contract_document,
+};
 use gelyan_core::{
-    AsyncWorker, ConfigService, JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY,
+    AsyncWorker, ConfigService, JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY, JOB_TYPE_EMAIL_DELIVER,
     JOB_TYPE_PAYMENT_EXECUTE_REFUND, JOB_TYPE_STRIPE_EXECUTE_REFUND,
     JOB_TYPE_STRIPE_EXPIRE_SESSION, LocalMediaStorage, MasterKey, PaymentAnomalyAlertHandler,
     PaymentExecuteRefundHandler, WorkerConfig, WorkerHeartbeat,
 };
-use gelyan_ext::GelyanBuilder;
+use gelyan_ext::{CaptureEmailTransport, EmailTransport, GelyanBuilder};
 use gelyan_payment_bank_transfer::{BANK_TRANSFER_CODE, BankTransferConfig, BankTransferProvider};
 use gelyan_payment_stripe::{
     StripeConfig, StripeExecuteRefundHandler, StripeExpireSessionHandler, StripePaymentProvider,
@@ -131,6 +135,66 @@ where
         .map(|v| v.trim().to_owned())
         .filter(|v| !v.is_empty())
         .or_else(|| demo_mode.then(|| DEMO_TERMS_VERSION.to_owned()))
+}
+
+/// Placeholder CGV text of the demo store, frozen under [`DEMO_TERMS_VERSION`].
+const DEMO_TERMS_TEXT: &str = "\
+Conditions générales de vente — boutique de démonstration Gelyan (version demo-v1.0-fr)
+
+Cette boutique de démonstration ne conclut aucune vente réelle. Les commandes passées ici sont
+fictives : aucun paiement n'est encaissé et aucun produit n'est expédié.
+";
+
+/// Maximum size of `GELYAN_TERMS_FILE` (the `contract_documents.content_text` bound).
+const MAX_TERMS_FILE_CHARS: usize = 500_000;
+
+/// Text of the published CGV version, registered as an immutable contract document at start-up
+/// so every order freezes it (P1.3a review #1). Outside demo mode a published version
+/// (`GELYAN_TERMS_VERSION`) requires its text (`GELYAN_TERMS_FILE`, UTF-8 plain text).
+fn resolve_terms_document<F, R>(
+    demo_mode: bool,
+    terms_version: Option<&str>,
+    get_env: F,
+    read_file: R,
+) -> Result<Option<(String, String)>, GelyanError>
+where
+    F: Fn(&str) -> Option<String>,
+    R: Fn(&str) -> std::io::Result<String>,
+{
+    let Some(version) = terms_version else {
+        return Ok(None);
+    };
+    let invalid = |message: String| GelyanError::Validation {
+        code: "invalid_terms_file".to_owned(),
+        message,
+        fields: BTreeMap::new(),
+    };
+    match get_env("GELYAN_TERMS_FILE")
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+    {
+        Some(path) => {
+            let text = read_file(&path)
+                .map_err(|err| invalid(format!("GELYAN_TERMS_FILE cannot be read: {err}")))?;
+            if text.trim().is_empty() {
+                return Err(invalid("GELYAN_TERMS_FILE is empty".to_owned()));
+            }
+            if text.chars().count() > MAX_TERMS_FILE_CHARS {
+                return Err(invalid(format!(
+                    "GELYAN_TERMS_FILE exceeds {MAX_TERMS_FILE_CHARS} characters"
+                )));
+            }
+            Ok(Some((version.to_owned(), text)))
+        }
+        None if demo_mode && version == DEMO_TERMS_VERSION => {
+            Ok(Some((version.to_owned(), DEMO_TERMS_TEXT.to_owned())))
+        }
+        None => Err(GelyanError::Validation {
+            code: "missing_terms_file".to_owned(),
+            message: "GELYAN_TERMS_VERSION is set but GELYAN_TERMS_FILE is not: the text of the published CGV must be frozen with every order (Art. L221-13 du Code de la consommation). Set GELYAN_TERMS_FILE to the UTF-8 text of that version".to_owned(),
+            fields: BTreeMap::new(),
+        }),
+    }
 }
 
 /// Online withdrawal function required by Art. D221-5 du Code de la consommation (review m25).
@@ -414,6 +478,13 @@ async fn serve() -> Result<(), GelyanError> {
 
     let master_key = load_master_key(demo_mode, |k| std::env::var(k).ok())?;
     let withdrawal_url = resolve_withdrawal_url(demo_mode, |k| std::env::var(k).ok())?;
+    let terms_version = resolve_terms_version(demo_mode, |k| std::env::var(k).ok());
+    let terms_document = resolve_terms_document(
+        demo_mode,
+        terms_version.as_deref(),
+        |k| std::env::var(k).ok(),
+        |path| std::fs::read_to_string(path),
+    )?;
     let bank_transfer_base = build_bank_transfer_provider(demo_mode, |k| std::env::var(k).ok())?;
     let stripe_base = build_stripe_provider(demo_mode, |k| std::env::var(k).ok())?;
     if demo_mode && std::env::var("GELYAN_BANK_TRANSFER_IBAN").is_err() {
@@ -468,6 +539,24 @@ async fn serve() -> Result<(), GelyanError> {
         .map_or_else(|| PathBuf::from("var/media"), PathBuf::from);
     let media_storage = Arc::new(LocalMediaStorage::new(media_dir.clone()));
 
+    if let Some((version, text)) = &terms_document {
+        let reference =
+            register_contract_document(&pool, ContractDocumentKind::Terms, version, text).await?;
+        tracing::info!(version = %reference.version, sha256 = %reference.sha256, "published CGV frozen");
+    }
+
+    // P1.3a transactional mail transports. The capture transport is registered under
+    // "capture" and is ALWAYS selected first in demo mode (MailService forces it before any
+    // SMTP connection, whatever the configured transport or credentials say). The encrypted
+    // lettre SMTP transport is registered under "smtp" and resolves scoped credentials itself.
+    // Capture keeps outcomes only (no content, no address), bounded in count and age.
+    let capture_transport: Arc<CaptureEmailTransport> = Arc::new(
+        CaptureEmailTransport::result_only(256, Duration::from_secs(3600)),
+    );
+    let smtp_transport: Arc<dyn EmailTransport> = Arc::new(SmtpEmailTransport::new(
+        config_service.clone() as Arc<dyn SmtpProfileSource>,
+    ));
+
     let registry = Arc::new(
         first_party_builder(
             bank_transfer,
@@ -475,7 +564,9 @@ async fn serve() -> Result<(), GelyanError> {
             shipping_standard,
             meilisearch,
         )
-        .with_media_storage(media_storage)
+        .with_media_storage(media_storage.clone())
+        .with_email_transport(capture_transport.clone() as Arc<dyn EmailTransport>)
+        .with_email_transport(smtp_transport)
         .build()?,
     );
 
@@ -490,6 +581,35 @@ async fn serve() -> Result<(), GelyanError> {
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(60)
         .max(5);
+
+    let worker_cfg = WorkerConfig {
+        poll_interval: Duration::from_millis(poll_ms),
+        expiry_sweep_interval: Duration::from_secs(expiry_sweep_secs),
+        ..WorkerConfig::default()
+    };
+
+    // P1.3a mail delivery service + worker handler (`email.deliver` jobs). The confirmation
+    // only links the withdrawal function when one is really operational.
+    let withdrawal_destination = withdrawal_url.clone().map_or(
+        WithdrawalDestination::NotAnnounced,
+        WithdrawalDestination::External,
+    );
+    let mail_service = Arc::new(
+        MailService::new(
+            pool.clone(),
+            config_service.clone(),
+            registry.clone(),
+            demo_mode,
+            Some(media_storage),
+        )
+        .with_withdrawal_destination(withdrawal_destination)
+        .with_worker_policy(&worker_cfg),
+    );
+    if demo_mode {
+        tracing::info!(
+            "GELYAN_DEMO_MODE=true: transactional mail uses the in-process capture transport; zero external email connections"
+        );
+    }
 
     let default_state_cfg = AppStateConfig::default();
     let api_max_per_min = resolve_rate_limit_env(
@@ -511,7 +631,7 @@ async fn serve() -> Result<(), GelyanError> {
         config_service,
         AppStateConfig {
             demo_mode,
-            terms_version: resolve_terms_version(demo_mode, |k| std::env::var(k).ok()),
+            terms_version,
             withdrawal_url,
             trusted_proxies,
             cookie_secure,
@@ -565,11 +685,6 @@ async fn serve() -> Result<(), GelyanError> {
     };
 
     if worker_enabled {
-        let worker_cfg = WorkerConfig {
-            poll_interval: Duration::from_millis(poll_ms),
-            expiry_sweep_interval: Duration::from_secs(expiry_sweep_secs),
-            ..WorkerConfig::default()
-        };
         let worker = AsyncWorker::new(pool.clone(), worker_cfg, &registry)
             .with_heartbeat(worker_heartbeat)
             .with_handler(
@@ -593,6 +708,10 @@ async fn serve() -> Result<(), GelyanError> {
             .with_handler(
                 JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY,
                 Arc::new(PaymentAnomalyAlertHandler::new(pool.clone())),
+            )
+            .with_handler(
+                JOB_TYPE_EMAIL_DELIVER,
+                Arc::new(MailJobHandler::new(mail_service)),
             );
         let recovered = recover_unsealed_documents(&pool).await?;
         tracing::info!(recovered, "recovered unsealed Factur-X documents");
@@ -633,6 +752,94 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn code_of(err: GelyanError) -> String {
+        match err {
+            GelyanError::Validation { code, .. } => code,
+            other => panic!("unexpected error {other:?}"),
+        }
+    }
+
+    #[test]
+    fn published_terms_require_their_full_text_outside_demo() {
+        let no_env = |_: &str| None;
+        let unreadable =
+            |_: &str| -> std::io::Result<String> { Err(std::io::ErrorKind::NotFound.into()) };
+        // No CGV published: nothing to freeze (orders are closed elsewhere).
+        assert_eq!(
+            resolve_terms_document(false, None, no_env, unreadable).expect("ok"),
+            None
+        );
+        // A published version without its text refuses to start.
+        assert_eq!(
+            code_of(
+                resolve_terms_document(false, Some("cgv-2027-01"), no_env, unreadable)
+                    .expect_err("missing")
+            ),
+            "missing_terms_file"
+        );
+        let file = |k: &str| (k == "GELYAN_TERMS_FILE").then(|| "/etc/gelyan/cgv.txt".to_owned());
+        assert_eq!(
+            code_of(
+                resolve_terms_document(false, Some("cgv-2027-01"), file, unreadable)
+                    .expect_err("unreadable")
+            ),
+            "invalid_terms_file"
+        );
+        assert_eq!(
+            code_of(
+                resolve_terms_document(false, Some("cgv-2027-01"), file, |_: &str| Ok(
+                    "  \n".to_owned()
+                ))
+                .expect_err("empty")
+            ),
+            "invalid_terms_file"
+        );
+        let huge = "a".repeat(MAX_TERMS_FILE_CHARS + 1);
+        assert_eq!(
+            code_of(
+                resolve_terms_document(
+                    false,
+                    Some("cgv-2027-01"),
+                    file,
+                    |_: &str| Ok(huge.clone())
+                )
+                .expect_err("too long")
+            ),
+            "invalid_terms_file"
+        );
+        assert_eq!(
+            resolve_terms_document(false, Some("cgv-2027-01"), file, |p: &str| {
+                assert_eq!(p, "/etc/gelyan/cgv.txt");
+                Ok("Conditions générales de vente…".to_owned())
+            })
+            .expect("ok"),
+            Some((
+                "cgv-2027-01".to_owned(),
+                "Conditions générales de vente…".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn demo_mode_freezes_the_built_in_placeholder_terms_only_for_the_demo_version() {
+        let no_env = |_: &str| None;
+        let unreadable =
+            |_: &str| -> std::io::Result<String> { Err(std::io::ErrorKind::NotFound.into()) };
+        let (version, text) =
+            resolve_terms_document(true, Some(DEMO_TERMS_VERSION), no_env, unreadable)
+                .expect("ok")
+                .expect("demo terms");
+        assert_eq!(version, DEMO_TERMS_VERSION);
+        assert_eq!(text, DEMO_TERMS_TEXT);
+        assert_eq!(
+            code_of(
+                resolve_terms_document(true, Some("cgv-2027-01"), no_env, unreadable)
+                    .expect_err("custom version")
+            ),
+            "missing_terms_file"
+        );
+    }
 
     #[test]
     fn non_demo_server_refuses_unconfigured_enabled_bank_transfer() {

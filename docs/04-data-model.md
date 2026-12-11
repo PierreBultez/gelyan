@@ -1873,6 +1873,39 @@ CREATE TABLE webhook_events (
 );
 ```
 
+### P1.3a — Transactional e-mail delivery (migration 16, delivered)
+
+Migration `20260101000016_p1_3a_transactional_emails.sql` adds the delivery layer specified in
+[`specs/withdrawal-privacy-and-transactional-emails.md` §4](specs/withdrawal-privacy-and-transactional-emails.md#4-transactional-mail).
+Business transactions write the intent; the existing `async_jobs` worker hands it to an
+`EmailTransport` **after commit**.
+
+| Table / function | Purpose | Runtime grants (`gelyan_app`) |
+| :--- | :--- | :--- |
+| `contract_documents` | Immutable texts frozen at sale time (`terms`, `contract_information`, `withdrawal_form`): one `(kind, version)` = one text forever, `content_sha256` checked on insert. `orders.contract_snapshot.contract_documents` references them by id + SHA-256. | `SELECT, INSERT` (no `UPDATE`/`DELETE`) |
+| `email_outbox` | The durable intent: identifiers only, **no address, no content**. `idempotency_key` unique per (event, recipient role, purpose); stable `message_id`; state `pending → in_progress → sending → sent / failed / uncertain`; lease (`locked_job_id`, `locked_at`), real attempts (`attempts`, `attempt_base`, `max_attempts`), `last_attempt_at`, `accepted_at`, relay identity (`transport_code`, `relay_id`), bounded diagnostics (`failure_category`, `failure_code`, `smtp_reply_code`, never free SMTP text). | `INSERT, SELECT, UPDATE` (no `DELETE`) |
+| `email_outbox_recipients` | Private, erasable operational copy of the address (one row per intent). It can be set to `NULL`, never replaced. | `INSERT, SELECT, UPDATE` |
+| `invoice_seal_notifications` | Durable "mail this invoice once sealed" decision taken at issuance; consumed exactly once by the Factur-X seal (initial job **or** recovery). Historical invoices have none, so recovery never mails them. | `INSERT, SELECT, UPDATE` |
+| `uq_async_jobs_active_email_delivery` | At most one `pending`/`processing` `email.deliver` job per intent: concurrent retries cannot race. | — |
+| `purge_email_outbox()` | `SECURITY DEFINER`, **no parameter** (the runtime role cannot choose a window). Erases recipient copies 30 days after acceptance, 90 days after the last change of a failed/uncertain/stale delivery, and at once when the source order is anonymized; deletes minimal intents 400 days after their last change (deduplication proof beyond every replay horizon). | `EXECUTE` only |
+
+Row invariants (CHECK + `trg_email_outbox_intent_guard`):
+
+- the intent columns (event, template, scope, recipient role, payload, `message_id`,
+  `idempotency_key`) never change;
+- a lease exists exactly while the row is `in_progress` or `sending`; `sending` requires a started
+  attempt through a recorded relay; `sent` ⇔ `accepted_at` set, with relay and attempt, and no
+  failure; `failed` / `uncertain` always carry a fixed failure code;
+- `max_attempts` and `attempt_base` are frozen except by the manual retry, which re-opens a
+  `failed` / `uncertain` row as `pending` with `attempt_base = attempts` (bounded budget);
+- after an **uncertain** outcome the relay cannot change unless the operator explicitly accepted
+  it (`accept_relay_change`); a transient failure may move to a new relay.
+
+Personal data: the address lives only in `email_outbox_recipients` and is re-checked against the
+source order at each attempt (`entitlement_revoked` once the order is anonymized). The Admin
+queue is restricted to `MAIL_QUEUE_ROLES` (`super_admin`, `admin`); its search term travels only
+in a POST body (`/mail/outbox/search`).
+
 ---
 
 Sprint 5 defines `admin_product_health` and `admin_catalog_public_price` as security-invoker
@@ -1896,6 +1929,7 @@ Order history backfills known portal/admin origins when the legacy row contains 
 | **P0 review (Lot E)** | One-time scrub of converted carts (PII columns, `extension_data`, `cart_items`), `chk_carts_converted_no_pii`, partial indexes `idx_carts_closed_updated` / `idx_carts_active_expires` (no new table) | GDPR Tier 1: a converted cart is never a second copy of the order's personal data, and `purge_housekeeping` deletes aged converted / abandoned / long-expired carts under `gelyan_app` (`orders.cart_id` set to NULL without tripping the order guards). |
 | **P1.1 (after spec)** | `product_variant_axes` + `ALTER TABLE attribute_definitions` (`display_mode`, `update_preview_image`, `use_product_image_for_swatch`, `show_in_product_list`) + `ALTER TABLE attribute_options` (`swatch_image_variants`) + `ALTER TABLE products` (`variant_combination_key`, unique parent combination index, hierarchy & configurable guards) + updated views `admin_product_health` & `admin_catalog_public_price` | Spec `docs/specs/configurable-products-and-swatches.md` approved before Sprint P1.1a. Enforces 1:N parent-variant hierarchy, combination uniqueness, GPSR inheritance, and parent price/stock aggregation. |
 | **P1.2a (delivered)** | `shipments`, `shipment_items`, `shipment_tracks` (+ `trg_shipments_extend_order_retention` & `SECURITY DEFINER` `scrub_order_children_on_anonymization()`), `invoices`, `invoice_items`, `credit_memos`, `credit_memo_items` (+ FK `payment_refunds.credit_memo_id`) | Migration 13 (`20260101000013_p1_2_invoicing_credit_memos_shipments.sql`): EN 16931 columns (`rounding_amount`, `notes`, `vat_category_code`, `adjustment_tax_rate`, `adjustment_vat_category_code`, `adjustment_label`, `reason`, `returned_to_stock`), hardened `created_xid` + `issued_at = now()` line locks, deferred total checks, JSONB whitelist immutability + one-way `pdf_storage_key`/`pdf_sha256` seal, and `gelyan_app` revocations. |
-| **P1.3a–c (planned)** | Delivery intents over existing `async_jobs` (a), `withdrawal_requests` and review records (b), `customer_addresses`, privacy requests and restricted archive access (c) | Introduce only the forward migrations required by each approved sprint. Keep existing accounting triggers and the private PDF purge. Verify access and expiry under real runtime grants. |
+| **P1.3a (delivered)** | `contract_documents`, `email_outbox`, `email_outbox_recipients`, `invoice_seal_notifications`, unique index `uq_async_jobs_active_email_delivery`, `purge_email_outbox()` | Migration 16 (`20260101000016_p1_3a_transactional_emails.sql`): frozen sale-time documents, PII-free delivery intents over the existing `async_jobs` worker, erasable recipient copy, fixed-window SQL purge, durable invoice-seal mail decision (see §7 *P1.3a*). |
+| **P1.3b–c (planned)** | `withdrawal_requests` and review records (b), `customer_addresses`, privacy requests and restricted archive access (c) | Introduce only the forward migrations required by each approved sprint. Keep existing accounting triggers and the private PDF purge. Verify access and expiry under real runtime grants. |
 | **P1.3e (planned)** | Provider routing and IDs on delivery intents, scoped KulaMail connections, minimal delivery event records | The [connector spec](specs/kulamail-integration.md) keeps credentials in encrypted scoped configuration, deduplicates events per connection and stores no raw callback payloads. |
 | **P1.4 → P1.6 (after specs)** | `sales_rules`, `sales_rule_coupons`, `sales_rule_usages`, `cms_pages`, `cms_page_translations`, `admin_audit_logs` | Every remaining P1 table is introduced **only after** its dedicated Clean Room spec in `docs/specs/` is approved. |

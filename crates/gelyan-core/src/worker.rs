@@ -405,6 +405,11 @@ pub struct HousekeepingReport {
     pub purged_webhook_events: u64,
     pub purged_login_lockouts: u64,
     pub purged_carts: u64,
+    /// P1.3a: recipient copies erased (30 days after acceptance, 90 days otherwise, or at
+    /// once when the order is anonymized).
+    pub erased_email_recipients: u64,
+    /// P1.3a: minimal outbox intents deleted 400 days after their last change.
+    pub purged_email_intents: u64,
 }
 
 /// Purge `completed` jobs, expired/revoked `sessions`, aged `webhook_events` (90-day GDPR
@@ -488,12 +493,22 @@ pub async fn purge_housekeeping(
     .map_err(db_err)?
     .rows_affected();
 
+    // P1.3a: fixed-window outbox housekeeping (windows are owned by the SQL function, not by
+    // the runtime role): recipient copies are erased first, minimal intents much later.
+    let (erased_email_recipients, purged_email_intents): (i64, i64) =
+        sqlx::query_as("SELECT erased_recipients, purged_intents FROM purge_email_outbox()")
+            .fetch_one(pool)
+            .await
+            .map_err(db_err)?;
+
     Ok(HousekeepingReport {
         purged_jobs,
         purged_sessions,
         purged_webhook_events: u64::try_from(purged_webhook_events_i64).unwrap_or(0),
         purged_login_lockouts,
         purged_carts,
+        erased_email_recipients: u64::try_from(erased_email_recipients).unwrap_or(0),
+        purged_email_intents: u64::try_from(purged_email_intents).unwrap_or(0),
     })
 }
 

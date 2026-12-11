@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="{{ locale }}">
+<head><meta charset="utf-8"><title>Suivi de commande {{ order.number }} — {{ shop.name }}</title></head>
+<body style="font-family: sans-serif; color: #1a1a1a; line-height: 1.5;">
+  <p>Bonjour,</p>
+  <p>Voici votre <a href="{{ link.url }}">lien personnel et temporaire</a> pour suivre votre commande <strong>{{ order.number }}</strong> sur {{ shop.name }}.</p>
+  <p>Ce lien expire le {{ link.expires_at_display }}.</p>
+  <p><a href="{{ shop.origin }}">{{ shop.name }}</a></p>
+</body>
+</html>

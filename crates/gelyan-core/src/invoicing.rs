@@ -1404,6 +1404,14 @@ pub async fn issue_invoice_in_tx(
     }
 
     // Enqueue async Factur-X PDF/A-3 rendering job (rendered in P1.2b).
+    // P1.3a: the decision to mail this invoice once sealed is recorded durably here, in the
+    // issuance transaction. A seal produced later by a recovery job (whose payload is rebuilt
+    // by SQL) still finds this row; historical invoices have none and are never mailed.
+    sqlx::query("INSERT INTO invoice_seal_notifications (invoice_id) VALUES ($1)")
+        .bind(invoice_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
     let pdf_job_payload = json!({
         "document_type": "invoice",
         "document_id": invoice_id,
