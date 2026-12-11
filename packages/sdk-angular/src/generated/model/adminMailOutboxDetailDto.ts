@@ -11,9 +11,11 @@ export interface AdminMailOutboxDetailDto {
   idempotency_key: string;
   item: AdminMailOutboxItemDto;
   /** @nullable */
-  last_error?: string | null;
-  payload: unknown;
-  /** @nullable */
   provider_message_id?: string | null;
+  /**
+     * Non-secret identity of the relay used by the last attempt.
+     * @nullable
+     */
+  relay_id?: string | null;
   updated_at: string;
 }

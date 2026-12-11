@@ -2984,6 +2984,118 @@
         }
       }
     },
+    "/api/admin/v1/mail/health": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Delivery health indicator (operator alert while order intake continues).",
+        "operationId": "getAdminMailHealth",
+        "responses": {
+          "200": {
+            "description": "Delivery health",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminMailHealthDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing X-Gelyan-Client anti-CSRF header or insufficient role (requires admin or super_admin)",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
     "/api/admin/v1/mail/outbox": {
       "get": {
         "tags": [
@@ -2995,7 +3107,7 @@
           {
             "name": "status",
             "in": "query",
-            "description": "Filter by delivery status (`pending`, `in_progress`, `sent`, `failed`, `uncertain`).",
+            "description": "Filter by delivery status (`pending`, `in_progress`, `sending`, `sent`, `failed`,\n`uncertain`).",
             "required": false,
             "schema": {
               "type": "string"
@@ -3011,17 +3123,19 @@
             }
           },
           {
-            "name": "q",
+            "name": "store_id",
             "in": "query",
-            "description": "Free-text search on recipient email and message id.",
+            "description": "Filter by store.",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "uuid"
             }
           },
           {
             "name": "limit",
             "in": "query",
+            "description": "Page size (1–100, default 25).",
             "required": false,
             "schema": {
               "type": "integer",
@@ -3031,6 +3145,7 @@
           {
             "name": "offset",
             "in": "query",
+            "description": "Rows to skip (≥ 0).",
             "required": false,
             "schema": {
               "type": "integer",
@@ -3041,6 +3156,14 @@
         "responses": {
           "200": {
             "description": "Mail delivery queue",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -3049,8 +3172,52 @@
               }
             }
           },
+          "400": {
+            "description": "Malformed or unknown query parameter (a search term is never accepted in the URL)",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing X-Gelyan-Client anti-CSRF header or insufficient role (requires admin or super_admin)",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3060,7 +3227,39 @@
             }
           },
           "422": {
-            "description": "Invalid query parameter",
+            "description": "Invalid filter value (unknown status or template)",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3069,7 +3268,199 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
+    "/api/admin/v1/mail/outbox/search": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Search the queue by recipient address, message id or business reference. The term is sent\nin the body so that a customer address never appears in a URL.",
+        "operationId": "searchAdminMailOutbox",
+        "parameters": [
+          {
+            "name": "X-Gelyan-Client",
+            "in": "header",
+            "description": "Client identifier required for Admin mutations",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminMailOutboxSearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Matching deliveries",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminMailOutboxListResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON body",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing X-Gelyan-Client anti-CSRF header or insufficient role (requires admin or super_admin)",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the allowed size",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Body is not application/json",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid filter (unknown field, status or template, search term over 100 characters)",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
       }
     },
     "/api/admin/v1/mail/outbox/{id}": {
@@ -3077,7 +3468,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Get one delivery intent with its full state (status, attempts, handoff time, sanitized\nfailure category, transport).",
+        "summary": "Get one delivery intent with its full state.",
         "operationId": "getAdminMailOutboxItem",
         "parameters": [
           {
@@ -3094,6 +3485,14 @@
         "responses": {
           "200": {
             "description": "Delivery intent detail",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -3102,8 +3501,52 @@
               }
             }
           },
+          "400": {
+            "description": "Malformed delivery intent id",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing X-Gelyan-Client anti-CSRF header or insufficient role (requires admin or super_admin)",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3114,6 +3557,38 @@
           },
           "404": {
             "description": "Not found",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3122,7 +3597,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
       }
     },
     "/api/admin/v1/mail/outbox/{id}/retry": {
@@ -3131,7 +3611,7 @@
           "admin"
         ],
         "summary": "Safe manual retry of a `failed` or « à vérifier » (`uncertain`) delivery.",
-        "description": "The message is re-dispatched with the SAME stable `message_id` (transport-side\ndeduplication on an uncertain handoff) and the business action is never repeated.\n`sent` rows and rows still in flight are rejected with `409`.",
+        "description": "The retry is reserved atomically (one active job per intent): a concurrent request gets\n`409 not_retryable`, a `sent` intent `409 already_sent`. The message keeps its stable\n`message_id` and the business action is never repeated. When the effective relay changed\nsince an uncertain attempt, a retry without `accept_relay_change: true` sends nothing and\nreturns the intent to « à vérifier » (`relay_changed`, `requires_relay_decision`).",
         "operationId": "retryAdminMailOutboxItem",
         "parameters": [
           {
@@ -3143,11 +3623,38 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "X-Gelyan-Client",
+            "in": "header",
+            "description": "Client identifier required for Admin mutations",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminMailRetryRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
-            "description": "Retry enqueued",
+            "description": "Retry reserved",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -3156,8 +3663,52 @@
               }
             }
           },
+          "400": {
+            "description": "Malformed delivery intent id or JSON body",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing X-Gelyan-Client anti-CSRF header or insufficient role (requires admin or super_admin)",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3168,6 +3719,14 @@
           },
           "404": {
             "description": "Not found",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3177,7 +3736,93 @@
             }
           },
           "409": {
-            "description": "Not retryable (already sent or in flight)",
+            "description": "Already sent, or not retryable (in flight or concurrent retry)",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the allowed size",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Body is not application/json",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unknown body field",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3186,7 +3831,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
       }
     },
     "/api/admin/v1/orders": {
@@ -12631,12 +13281,83 @@
           }
         }
       },
+      "AdminMailContextDto": {
+        "type": "object",
+        "description": "Business record an intent belongs to.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "`order` | `invoice` | `shipment`."
+          },
+          "order_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "reference": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Order, invoice or shipment number."
+          }
+        }
+      },
+      "AdminMailHealthDto": {
+        "type": "object",
+        "description": "Operator indicator of transactional mail delivery.",
+        "required": [
+          "status",
+          "failed_count",
+          "uncertain_count",
+          "due_count",
+          "recent_transport_failures",
+          "checked_at"
+        ],
+        "properties": {
+          "checked_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "due_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "failed_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "oldest_due_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "recent_transport_failures": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "status": {
+            "type": "string",
+            "description": "`ok` | `degraded` | `outage`."
+          },
+          "uncertain_count": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "AdminMailOutboxDetailDto": {
         "type": "object",
         "required": [
           "item",
           "idempotency_key",
-          "payload",
           "updated_at"
         ],
         "properties": {
@@ -12646,18 +13367,18 @@
           "item": {
             "$ref": "#/components/schemas/AdminMailOutboxItemDto"
           },
-          "last_error": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "payload": {},
           "provider_message_id": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "relay_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Non-secret identity of the relay used by the last attempt."
           },
           "updated_at": {
             "type": "string",
@@ -12670,28 +13391,34 @@
         "description": "One delivery-intent row as shown in the Admin queue.",
         "required": [
           "id",
+          "store_id",
           "template_id",
           "template_version",
           "recipient_role",
-          "recipient_email",
           "status",
           "attempts",
           "max_attempts",
           "message_id",
-          "handed_off_at",
-          "run_at",
+          "context",
+          "requires_relay_decision",
           "created_at"
         ],
         "properties": {
-          "attempts": {
-            "type": "integer",
-            "format": "int32"
-          },
-          "context_label": {
+          "accepted_at": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "format": "date-time",
+            "description": "Transport acceptance (status `sent` only)."
+          },
+          "attempts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Real handoff attempts in the current budget."
+          },
+          "context": {
+            "$ref": "#/components/schemas/AdminMailContextDto"
           },
           "created_at": {
             "type": "string",
@@ -12701,22 +13428,27 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "`transient` | `permanent` | `uncertain`."
           },
-          "handed_off_at": {
-            "type": "string",
-            "format": "date-time"
+          "failure_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Bounded failure code (`smtp_rejected`, `entitlement_revoked`, …): never free text."
           },
           "id": {
             "type": "string",
             "format": "uuid"
           },
-          "last_error": {
+          "last_attempt_at": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Scrubbed short failure detail (no recipient, no credential)."
+            "format": "date-time",
+            "description": "Start of the last handoff attempt."
           },
           "max_attempts": {
             "type": "integer",
@@ -12725,19 +13457,43 @@
           "message_id": {
             "type": "string"
           },
+          "next_attempt_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Next scheduled try (status `pending` only)."
+          },
           "recipient_email": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent once the private copy is erased or the order anonymized."
           },
           "recipient_role": {
-            "type": "string"
-          },
-          "run_at": {
             "type": "string",
-            "format": "date-time"
+            "description": "`order_contact` | `declared_guest` | `account_holder`."
+          },
+          "requires_relay_decision": {
+            "type": "boolean",
+            "description": "A retry requires `accept_relay_change: true`."
+          },
+          "smtp_reply_code": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
           },
           "status": {
             "type": "string",
-            "description": "Delivery status: `pending` | `in_progress` | `sent` | `failed` | `uncertain`."
+            "description": "`pending` | `in_progress` | `sending` | `sent` | `failed` | `uncertain`."
+          },
+          "store_id": {
+            "type": "string",
+            "format": "uuid"
           },
           "template_id": {
             "type": "string"
@@ -12750,7 +13506,7 @@
               "string",
               "null"
             ],
-            "description": "`capture` means the message was captured in-process (demo/dev): labelled simulated,\nnever marked as externally sent."
+            "description": "`capture` = captured in-process (demo/dev), shown as « simulé »."
           }
         }
       },
@@ -12772,6 +13528,71 @@
             "format": "int64"
           }
         }
+      },
+      "AdminMailOutboxSearchRequest": {
+        "type": "object",
+        "description": "Body of `POST /api/admin/v1/mail/outbox/search`.",
+        "properties": {
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "default": null
+          },
+          "offset": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "default": null
+          },
+          "q": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Recipient address, message id or order/invoice/shipment number (≤ 100 characters).",
+            "default": null
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "store_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "default": null
+          },
+          "template": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "additionalProperties": false
+      },
+      "AdminMailRetryRequest": {
+        "type": "object",
+        "description": "Body of `POST /api/admin/v1/mail/outbox/{id}/retry`.",
+        "properties": {
+          "accept_relay_change": {
+            "type": "boolean",
+            "description": "Required (`true`) when the intent is « à vérifier » and the effective relay changed\nsince the uncertain attempt: the operator explicitly accepts that the new relay may\ndeliver a duplicate (no transport-side deduplication across relays).",
+            "default": false
+          }
+        },
+        "additionalProperties": false
       },
       "AdminOrderCreditMemosResponseDto": {
         "type": "object",

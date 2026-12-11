@@ -19,8 +19,10 @@ import type {
   AdminDashboardDto,
   AdminInvoiceDetailDto,
   AdminInvoiceListResponseDto,
+  AdminMailHealthDto,
   AdminMailOutboxDetailDto,
   AdminMailOutboxListResponseDto,
+  AdminMailOutboxSearchRequest,
   AdminOrderCreditMemosResponseDto,
   AdminOrderDetailDto,
   AdminOrderInvoicesResponseDto,
@@ -425,6 +427,15 @@ export function downloadAdminInvoicePdfResource(id: Signal<string | undefined>,
 /**
  * @remarks httpResource is available in Angular 19.2 and later.
  */
+export function getAdminMailHealthResource(options: OrvalHttpResourceOptions<AdminMailHealthDto, unknown> & { defaultValue: NoInfer<AdminMailHealthDto> }): HttpResourceRef<AdminMailHealthDto>;
+export function getAdminMailHealthResource(options?: OrvalHttpResourceOptions<AdminMailHealthDto, unknown>): HttpResourceRef<AdminMailHealthDto | undefined>;
+export function getAdminMailHealthResource(options?: OrvalHttpResourceOptions<AdminMailHealthDto, unknown>): HttpResourceRef<AdminMailHealthDto | undefined> {
+  return httpResource<AdminMailHealthDto>(() => applyOrvalRequestExtension(`/api/admin/v1/mail/health`, options), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
 export function listAdminMailOutboxResource(params: Signal<ListAdminMailOutboxParams | undefined> | undefined,
   options: OrvalHttpResourceOptions<AdminMailOutboxListResponseDto, unknown> & { defaultValue: NoInfer<AdminMailOutboxListResponseDto> }): HttpResourceRef<AdminMailOutboxListResponseDto>;
 export function listAdminMailOutboxResource(params?: Signal<ListAdminMailOutboxParams | undefined>,
@@ -436,6 +447,26 @@ export function listAdminMailOutboxResource(params?: Signal<ListAdminMailOutboxP
     const request = ({
       url: `/api/admin/v1/mail/outbox`,
       params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function searchAdminMailOutboxResource(adminMailOutboxSearchRequest: Signal<AdminMailOutboxSearchRequest | undefined>,
+  options: OrvalHttpResourceOptions<AdminMailOutboxListResponseDto, unknown> & { defaultValue: NoInfer<AdminMailOutboxListResponseDto> }): HttpResourceRef<AdminMailOutboxListResponseDto>;
+export function searchAdminMailOutboxResource(adminMailOutboxSearchRequest: Signal<AdminMailOutboxSearchRequest | undefined>,
+  options?: OrvalHttpResourceOptions<AdminMailOutboxListResponseDto, unknown>): HttpResourceRef<AdminMailOutboxListResponseDto | undefined>;
+export function searchAdminMailOutboxResource(adminMailOutboxSearchRequest: Signal<AdminMailOutboxSearchRequest | undefined>,
+  options?: OrvalHttpResourceOptions<AdminMailOutboxListResponseDto, unknown>): HttpResourceRef<AdminMailOutboxListResponseDto | undefined> {
+  return httpResource<AdminMailOutboxListResponseDto>(() => {
+    if (adminMailOutboxSearchRequest() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/mail/outbox/search`,
+      method: 'POST',
+      body: adminMailOutboxSearchRequest()
     });
     return applyOrvalRequestExtension(request, options);
   }, options);
@@ -847,7 +878,9 @@ export type GetAdminDashboardResourceResult = NonNullable<AdminDashboardDto>
 export type ListAdminInvoicesResourceResult = NonNullable<AdminInvoiceListResponseDto>
 export type GetAdminInvoiceResourceResult = NonNullable<AdminInvoiceDetailDto>
 export type DownloadAdminInvoicePdfResourceResult = NonNullable<Blob>
+export type GetAdminMailHealthResourceResult = NonNullable<AdminMailHealthDto>
 export type ListAdminMailOutboxResourceResult = NonNullable<AdminMailOutboxListResponseDto>
+export type SearchAdminMailOutboxResourceResult = NonNullable<AdminMailOutboxListResponseDto>
 export type GetAdminMailOutboxItemResourceResult = NonNullable<AdminMailOutboxDetailDto>
 export type ListAdminOrdersResourceResult = NonNullable<AdminOrderListResponseDto>
 export type ExportAdminOrdersCsvResourceResult = NonNullable<Blob>

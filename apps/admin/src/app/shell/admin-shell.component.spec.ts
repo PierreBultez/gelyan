@@ -63,6 +63,7 @@ describe('AdminShellComponent (README §4)', () => {
           useValue: {
             admin: signal({ first_name: 'Ada', last_name: 'Lovelace', role_code: 'admin' }),
             isAuthenticated: signal(true),
+            canManageMailQueue: signal(true),
             logout,
           },
         },
@@ -193,6 +194,16 @@ describe('AdminShellComponent (README §4)', () => {
   it('builds groups from extensions only when they have entries', () => {
     const groups = buildShellNav([]);
     expect(groups.map((g) => g.id)).toEqual(['home', 'sales', 'catalog', 'settings']);
+  });
+
+  it('hides the e-mail queue from operators (MAIL_QUEUE_ROLES) but keeps it for admins', () => {
+    const sales = (access: { canManageMailQueue: boolean }) =>
+      buildShellNav([], access)
+        .find((g) => g.id === 'sales')
+        ?.entries.map((e) => e.path);
+    expect(sales({ canManageMailQueue: true })).toContain('/mail');
+    expect(sales({ canManageMailQueue: false })).not.toContain('/mail');
+    expect(sales({ canManageMailQueue: false })).toContain('/orders');
   });
   it('keeps a persistent side navigation from 1024 px, without the mobile top bar', async () => {
     const fixture = await render([STORE('fr', 'Boutique France', true)], true);

@@ -46,6 +46,12 @@ import {
   WORKER_SERVICE_LABELS,
   fulfillmentStatusLabel,
   mailFailureCategoryLabel,
+  MAIL_FAILURE_CODE_LABELS,
+  mailContextLabel,
+  mailFailureCodeLabel,
+  mailHealthLabel,
+  mailRecipientRoleLabel,
+  mailTransportLabel,
   mailOutboxStatusLabel,
   mailTemplateLabel,
   orderStatusLabel,
@@ -151,7 +157,7 @@ describe('mail outbox labels (P1.3a)', () => {
   it('labels every delivery state in French and never leaks raw codes', () => {
     const labels = MAIL_OUTBOX_STATUS_LABELS;
     expect(Object.keys(labels).sort()).toEqual(
-      ['failed', 'in_progress', 'pending', 'sent', 'uncertain'].sort(),
+      ['failed', 'in_progress', 'pending', 'sending', 'sent', 'uncertain'].sort(),
     );
     for (const value of Object.values(labels)) {
       expect(value.label).toMatch(/[A-ZÀ-Ü]/);
@@ -178,8 +184,32 @@ describe('mail outbox labels (P1.3a)', () => {
       ].sort(),
     );
     expect(mailTemplateLabel('invoice')).toBe('Facture (PDF scellé)');
-    expect(mailTemplateLabel('unknown_template')).toBe('unknown_template');
-    expect(mailFailureCategoryLabel('uncertain')).toBe('Issue incertaine (peut-être accepté)');
+    expect(mailTemplateLabel('unknown_template')).toBe('Message transactionnel');
+    expect(mailFailureCategoryLabel('uncertain')).toBe('Issue incertaine (peut-être reçu)');
+    expect(mailFailureCategoryLabel('whatever')).toBe('Erreur d’envoi');
     expect(mailFailureCategoryLabel(null)).toBeNull();
+  });
+
+  it('labels recipient roles, transports, contexts, failure codes and health without raw codes', () => {
+    expect(mailRecipientRoleLabel('order_contact')).toBe('Contact de la commande');
+    expect(mailRecipientRoleLabel('declared_guest')).toBe('Invité déclaré');
+    expect(mailRecipientRoleLabel('x_y')).toBe('Destinataire');
+    expect(mailTransportLabel('capture')).toBe('Simulation (capture locale)');
+    expect(mailTransportLabel('smtp')).toBe('Serveur SMTP');
+    expect(mailTransportLabel('acme_mail')).toBe('Module d’envoi installé');
+    expect(mailTransportLabel(null)).toBe('Pas encore choisi');
+    expect(mailContextLabel({ kind: 'invoice', reference: 'FA-2026-000001' })).toBe(
+      'Facture FA-2026-000001',
+    );
+    expect(mailContextLabel({ kind: 'shipment', reference: null })).toBe(
+      'Expédition (référence effacée)',
+    );
+    for (const [code, label] of Object.entries(MAIL_FAILURE_CODE_LABELS)) {
+      expect(mailFailureCodeLabel(code)).toBe(label);
+      expect(label).not.toContain('_');
+    }
+    expect(mailFailureCodeLabel('smtp_new_code')).toBe('Erreur d’envoi');
+    expect(mailHealthLabel('outage').label).toBe('Envois interrompus');
+    expect(mailHealthLabel('degraded').family).toBe('warn');
   });
 });

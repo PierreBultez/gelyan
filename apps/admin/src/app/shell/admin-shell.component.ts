@@ -31,6 +31,8 @@ interface ShellNavEntry {
   readonly path: string;
   readonly icon: AdminIconName;
   readonly exact?: boolean;
+  /** Entry shown only to roles allowed to manage the e-mail queue. */
+  readonly mailQueueOnly?: boolean;
 }
 
 interface ShellNavGroup {
@@ -57,7 +59,7 @@ const FIRST_PARTY_NAV: readonly ShellNavGroup[] = [
       { id: 'orders', label: 'Commandes', path: '/orders', icon: 'orders' },
       { id: 'invoices', label: 'Factures', path: '/invoices', icon: 'invoice' },
       { id: 'credit-memos', label: 'Avoirs', path: '/credit-memos', icon: 'receipt' },
-      { id: 'mail', label: 'E-mails', path: '/mail', icon: 'mail' },
+      { id: 'mail', label: 'E-mails', path: '/mail', icon: 'mail', mailQueueOnly: true },
     ],
   },
   {
@@ -99,6 +101,7 @@ const KNOWN_ICONS: ReadonlySet<string> = new Set<AdminIconName>([
 /** Builds the sidebar groups: first-party entries + extension routes, empty groups hidden. */
 export function buildShellNav(
   extensions: readonly AdminNavRouteExtension[],
+  access: { readonly canManageMailQueue: boolean } = { canManageMailQueue: true },
 ): readonly ShellNavGroup[] {
   const sorted = [...extensions].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   return FIRST_PARTY_NAV.map((group) => {
@@ -110,7 +113,8 @@ export function buildShellNav(
         path: ext.path.startsWith('/') ? ext.path : `/${ext.path}`,
         icon: (ext.icon && KNOWN_ICONS.has(ext.icon) ? ext.icon : 'extensions') as AdminIconName,
       }));
-    return { ...group, entries: [...group.entries, ...extra] };
+    const own = group.entries.filter((entry) => !entry.mailQueueOnly || access.canManageMailQueue);
+    return { ...group, entries: [...own, ...extra] };
   }).filter((group) => group.entries.length > 0);
 }
 
@@ -283,7 +287,9 @@ export class AdminShellComponent {
     { initialValue: true },
   );
   protected readonly navGroups = computed(() =>
-    buildShellNav(flattenAdminExtensions(this.navExtensions)),
+    buildShellNav(flattenAdminExtensions(this.navExtensions), {
+      canManageMailQueue: this.auth.canManageMailQueue(),
+    }),
   );
   protected readonly stores = computed(() => this.scope.allStores().filter((s) => s.is_active));
   protected readonly workingStore = this.scope.workingStore;

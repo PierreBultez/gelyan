@@ -44,8 +44,11 @@ import type {
   AdminInvoiceListResponseDto,
   AdminLegalEntityTaxRegimeDto,
   AdminLoginRequestDto,
+  AdminMailHealthDto,
   AdminMailOutboxDetailDto,
   AdminMailOutboxListResponseDto,
+  AdminMailOutboxSearchRequest,
+  AdminMailRetryRequest,
   AdminOrderCreditMemosResponseDto,
   AdminOrderDetailDto,
   AdminOrderInvoicesResponseDto,
@@ -1532,6 +1535,40 @@ low stock, incomplete products, and live service health).
   }
 
 /**
+ * @summary Delivery health indicator (operator alert while order intake continues).
+ */
+ getAdminMailHealth<TData = AdminMailHealthDto>( options?: HttpClientBodyOptions): Observable<TData>;
+ getAdminMailHealth<TData = AdminMailHealthDto>( options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getAdminMailHealth<TData = AdminMailHealthDto>( options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getAdminMailHealth<TData = AdminMailHealthDto>(
+     options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/mail/health`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/mail/health`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/mail/health`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
  * @summary List the transactional mail delivery queue (newest first), optionally filtered.
  */
  listAdminMailOutbox<TData = AdminMailOutboxListResponseDto>(params?: ListAdminMailOutboxParams, options?: HttpClientBodyOptions): Observable<TData>;
@@ -1568,8 +1605,45 @@ low stock, incomplete products, and live service health).
   }
 
 /**
- * @summary Get one delivery intent with its full state (status, attempts, handoff time, sanitized
-failure category, transport).
+ * @summary Search the queue by recipient address, message id or business reference. The term is sent
+in the body so that a customer address never appears in a URL.
+ */
+ searchAdminMailOutbox<TData = AdminMailOutboxListResponseDto>(adminMailOutboxSearchRequest: AdminMailOutboxSearchRequest, options?: HttpClientBodyOptions): Observable<TData>;
+ searchAdminMailOutbox<TData = AdminMailOutboxListResponseDto>(adminMailOutboxSearchRequest: AdminMailOutboxSearchRequest, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ searchAdminMailOutbox<TData = AdminMailOutboxListResponseDto>(adminMailOutboxSearchRequest: AdminMailOutboxSearchRequest, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  searchAdminMailOutbox<TData = AdminMailOutboxListResponseDto>(
+    adminMailOutboxSearchRequest: AdminMailOutboxSearchRequest, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/mail/outbox/search`,
+      adminMailOutboxSearchRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/mail/outbox/search`,
+      adminMailOutboxSearchRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/mail/outbox/search`,
+      adminMailOutboxSearchRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Get one delivery intent with its full state.
  */
  getAdminMailOutboxItem<TData = AdminMailOutboxDetailDto>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
  getAdminMailOutboxItem<TData = AdminMailOutboxDetailDto>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
@@ -1603,20 +1677,26 @@ failure category, transport).
   }
 
 /**
- * The message is re-dispatched with the SAME stable `message_id` (transport-side
- * deduplication on an uncertain handoff) and the business action is never repeated.
- * `sent` rows and rows still in flight are rejected with `409`.
+ * The retry is reserved atomically (one active job per intent): a concurrent request gets
+ * `409 not_retryable`, a `sent` intent `409 already_sent`. The message keeps its stable
+ * `message_id` and the business action is never repeated. When the effective relay changed
+ * since an uncertain attempt, a retry without `accept_relay_change: true` sends nothing and
+ * returns the intent to « à vérifier » (`relay_changed`, `requires_relay_decision`).
  * @summary Safe manual retry of a `failed` or « à vérifier » (`uncertain`) delivery.
  */
- retryAdminMailOutboxItem<TData = AdminMailOutboxDetailDto>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
- retryAdminMailOutboxItem<TData = AdminMailOutboxDetailDto>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
- retryAdminMailOutboxItem<TData = AdminMailOutboxDetailDto>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+ retryAdminMailOutboxItem<TData = AdminMailOutboxDetailDto>(id: string,
+    adminMailRetryRequest: AdminMailRetryRequest, options?: HttpClientBodyOptions): Observable<TData>;
+ retryAdminMailOutboxItem<TData = AdminMailOutboxDetailDto>(id: string,
+    adminMailRetryRequest: AdminMailRetryRequest, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ retryAdminMailOutboxItem<TData = AdminMailOutboxDetailDto>(id: string,
+    adminMailRetryRequest: AdminMailRetryRequest, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
   retryAdminMailOutboxItem<TData = AdminMailOutboxDetailDto>(
-    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    id: string,
+    adminMailRetryRequest: AdminMailRetryRequest, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
     if (options?.observe === 'events') {
       return this.http.post<TData>(
       `/api/admin/v1/mail/outbox/${id}/retry`,
-      undefined,{
+      adminMailRetryRequest,{
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'events',
       }
@@ -1626,7 +1706,7 @@ failure category, transport).
     if (options?.observe === 'response') {
       return this.http.post<TData>(
       `/api/admin/v1/mail/outbox/${id}/retry`,
-      undefined,{
+      adminMailRetryRequest,{
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'response',
       }
@@ -1635,7 +1715,7 @@ failure category, transport).
 
     return this.http.post<TData>(
       `/api/admin/v1/mail/outbox/${id}/retry`,
-      undefined,{
+      adminMailRetryRequest,{
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
       }
@@ -4366,7 +4446,9 @@ export type ListAdminInvoicesClientResult = NonNullable<AdminInvoiceListResponse
 export type GetAdminInvoiceClientResult = NonNullable<AdminInvoiceDetailDto>
 export type DownloadAdminInvoicePdfClientResult = NonNullable<Blob>
 export type UpdateAdminLegalEntityTaxRegimeClientResult = NonNullable<AdminLegalEntityTaxRegimeDto>
+export type GetAdminMailHealthClientResult = NonNullable<AdminMailHealthDto>
 export type ListAdminMailOutboxClientResult = NonNullable<AdminMailOutboxListResponseDto>
+export type SearchAdminMailOutboxClientResult = NonNullable<AdminMailOutboxListResponseDto>
 export type GetAdminMailOutboxItemClientResult = NonNullable<AdminMailOutboxDetailDto>
 export type RetryAdminMailOutboxItemClientResult = NonNullable<AdminMailOutboxDetailDto>
 export type ListAdminOrdersClientResult = NonNullable<AdminOrderListResponseDto>

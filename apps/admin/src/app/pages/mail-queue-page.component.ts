@@ -1,63 +1,90 @@
 import { DOCUMENT } from '@angular/common';
+import { HttpErrorResponse } from '@angular/common/http';
 import { Component, computed, DestroyRef, inject, signal } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { FormField, form, maxLength } from '@angular/forms/signals';
 import { MatButtonModule } from '@angular/material/button';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
+import { MatPaginatorIntl, MatPaginatorModule, type PageEvent } from '@angular/material/paginator';
 import { MatSelectModule } from '@angular/material/select';
 import { MatSnackBar } from '@angular/material/snack-bar';
-import { MatTableModule } from '@angular/material/table';
-import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { ActivatedRoute, type ParamMap, Router, RouterLink } from '@angular/router';
 import {
   type AdminMailOutboxItemDto,
+  type AdminMailOutboxSearchRequest,
   GelyanAPIService,
-  listAdminMailOutboxResource,
+  getAdminMailHealthResource,
+  searchAdminMailOutboxResource,
 } from '@gelyan/sdk-angular';
-import { Subject, debounceTime, firstValueFrom, interval } from 'rxjs';
-import { filter } from 'rxjs';
+import { Subject, debounce, filter, firstValueFrom, interval, of, timer } from 'rxjs';
 
 import {
-  type AdminMailOutboxStatus,
-  mailFailureCategoryLabel,
-  mailOutboxStatusLabel,
-  mailTemplateLabel,
-} from '../core/admin-status-labels';
-import {
-  formatAdminDate as fmtDate,
+  formatAdminDateTime,
   formatAdminElapsed,
   formatAdminRefreshTime,
 } from '../core/admin-dates';
+import {
+  type AdminMailOutboxStatus,
+  MAIL_OUTBOX_STATUS_OPTIONS,
+  MAIL_TEMPLATE_LABELS,
+  MAIL_TEMPLATE_OPTIONS,
+  isMailOutboxStatus,
+  mailContextLabel,
+  mailFailureCategoryLabel,
+  mailFailureCodeLabel,
+  mailHealthLabel,
+  mailOutboxStatusLabel,
+  mailRecipientRoleLabel,
+  mailTemplateLabel,
+  mailTransportLabel,
+} from '../core/admin-status-labels';
 import { AdminAlertComponent } from '../ui/admin-alert.component';
 import { AdminIconComponent } from '../ui/admin-icon.component';
 import { AdminStatusBadgeComponent } from '../ui/admin-status-badge.component';
 
 const REFRESH_INTERVAL = 30_000;
-const PER_PAGE = 25;
+const PAGE_SIZES = [25, 50, 100] as const;
+const SEARCH_DEBOUNCE_MS = 300;
 
+/** Filtres partageables par l'URL : jamais le terme de recherche (adresse e-mail possible). */
 interface MailFilters {
-  q: string | null;
-  status: AdminMailOutboxStatus | null;
+  readonly status: AdminMailOutboxStatus | null;
+  readonly template: string | null;
+  readonly page: number;
+  readonly size: number;
 }
 
-function readFilters(query: import('@angular/router').ParamMap): MailFilters {
-  const q = query.get('q')?.trim() || null;
-  const statusRaw = query.get('status')?.trim() || null;
-  const status: AdminMailOutboxStatus | null =
-    statusRaw === 'pending' ||
-    statusRaw === 'in_progress' ||
-    statusRaw === 'sent' ||
-    statusRaw === 'failed' ||
-    statusRaw === 'uncertain'
-      ? statusRaw
-      : null;
-  return { q, status };
+function readFilters(query: ParamMap): MailFilters {
+  const status = query.get('status');
+  const template = query.get('template');
+  const size = Number(query.get('size'));
+  return {
+    status: isMailOutboxStatus(status) ? status : null,
+    template: template && Object.hasOwn(MAIL_TEMPLATE_LABELS, template) ? template : null,
+    page: Math.max(0, Math.trunc(Number(query.get('page')) || 0)),
+    size: (PAGE_SIZES as readonly number[]).includes(size) ? size : PAGE_SIZES[0],
+  };
+}
+
+function frenchPaginator(): MatPaginatorIntl {
+  const intl = new MatPaginatorIntl();
+  intl.itemsPerPageLabel = 'Envois par page';
+  intl.previousPageLabel = 'Précédent';
+  intl.nextPageLabel = 'Suivant';
+  intl.firstPageLabel = 'Première page';
+  intl.lastPageLabel = 'Dernière page';
+  intl.getRangeLabel = (page, size, total) =>
+    total && size
+      ? `${page * size + 1}–${Math.min((page + 1) * size, total)} sur ${total}`
+      : `0 sur ${total}`;
+  return intl;
 }
 
 /**
- * File d'envoi des e-mails transactionnels (P1.3a) : états « en attente », « envoyé »,
- * « échec », « à vérifier », avec relance sûre (même identifiant de message, jamais
- * d'action métier rejouée). Thème Gelyan Admin, libellés FR, dates fr-FR.
+ * File d'envoi des e-mails transactionnels (P1.3a). Réservée aux rôles « admin » et
+ * « super_admin ». La recherche passe dans le corps d'une requête POST et reste en mémoire :
+ * aucune adresse e-mail dans l'URL, l'historique ou les journaux d'accès.
  */
 @Component({
   selector: 'gelyan-admin-mail-queue-page',
@@ -66,13 +93,14 @@ function readFilters(query: import('@angular/router').ParamMap): MailFilters {
     MatButtonModule,
     MatFormFieldModule,
     MatInputModule,
+    MatPaginatorModule,
     MatSelectModule,
-    MatTableModule,
     RouterLink,
     AdminAlertComponent,
     AdminIconComponent,
     AdminStatusBadgeComponent,
   ],
+  providers: [{ provide: MatPaginatorIntl, useFactory: frenchPaginator }],
   templateUrl: './mail-queue-page.component.html',
 })
 export class MailQueuePageComponent {
@@ -90,54 +118,70 @@ export class MailQueuePageComponent {
     equal: (a, b) => JSON.stringify(a) === JSON.stringify(b),
   });
 
-  private readonly resource = listAdminMailOutboxResource(
-    computed(() => {
-      const filters = this.filters();
-      return {
-        q: filters.q ?? undefined,
-        status: filters.status ?? undefined,
-        limit: PER_PAGE,
-        offset: 0,
-      };
-    }),
-  );
-  protected readonly outbox = computed(() =>
-    this.resource.hasValue() ? this.resource.value() : null,
-  );
-  protected readonly loadError = computed(() =>
-    this.resource.error() ? 'Impossible de charger la file d’envoi.' : null,
-  );
-  protected readonly lastRefresh = signal(new Date());
-
-  protected readonly selectedId = signal<string | null>(null);
-  protected readonly retrying = signal<string | null>(null);
-
+  /** Terme de recherche effectif (après anti-rebond), en mémoire uniquement. */
+  protected readonly searchTerm = signal('');
   private readonly searchModel = signal({ q: '' });
-  private readonly searchChanges = new Subject<string>();
   protected readonly searchForm = form(this.searchModel, (path) => {
     maxLength(path.q, 100);
   });
+  private readonly searchChanges = new Subject<string>();
 
-  protected readonly date = fmtDate;
+  private readonly request = computed<AdminMailOutboxSearchRequest>(() => {
+    const filters = this.filters();
+    const q = this.searchTerm();
+    return {
+      status: filters.status ?? undefined,
+      template: filters.template ?? undefined,
+      q: q || undefined,
+      limit: filters.size,
+      offset: filters.page * filters.size,
+    };
+  });
+  private readonly resource = searchAdminMailOutboxResource(this.request);
+  protected readonly outbox = computed(() =>
+    this.resource.hasValue() ? this.resource.value() : null,
+  );
+  protected readonly loadError = computed(() => {
+    const error = this.resource.error();
+    if (!error) return null;
+    if (error instanceof HttpErrorResponse && error.status === 403) {
+      return 'La file d’envoi est réservée aux administrateurs.';
+    }
+    return 'Impossible de charger la file d’envoi.';
+  });
+
+  private readonly healthResource = getAdminMailHealthResource();
+  protected readonly health = computed(() =>
+    this.healthResource.hasValue() ? (this.healthResource.value() ?? null) : null,
+  );
+
+  protected readonly lastRefresh = signal(new Date());
+  protected readonly selectedId = signal<string | null>(null);
+  protected readonly retrying = signal<string | null>(null);
+
+  protected readonly date = formatAdminDateTime;
   protected readonly stamp = () => formatAdminRefreshTime(this.lastRefresh());
   protected readonly elapsed = () => formatAdminElapsed(this.lastRefresh());
   protected readonly statusLabel = mailOutboxStatusLabel;
   protected readonly templateLabel = mailTemplateLabel;
-  protected readonly failureLabel = mailFailureCategoryLabel;
-
-  protected readonly statusOptions: readonly { value: AdminMailOutboxStatus; label: string }[] = [
-    { value: 'pending', label: 'En attente d’envoi' },
-    { value: 'in_progress', label: 'Envoi en cours' },
-    { value: 'sent', label: 'Envoyé' },
-    { value: 'failed', label: 'Échec d’envoi' },
-    { value: 'uncertain', label: 'À vérifier' },
-  ];
+  protected readonly failureCategoryLabel = mailFailureCategoryLabel;
+  protected readonly failureCodeLabel = mailFailureCodeLabel;
+  protected readonly roleLabel = mailRecipientRoleLabel;
+  protected readonly transportLabel = mailTransportLabel;
+  protected readonly contextLabel = mailContextLabel;
+  protected readonly healthLabel = mailHealthLabel;
+  protected readonly statusOptions = MAIL_OUTBOX_STATUS_OPTIONS;
+  protected readonly templateOptions = MAIL_TEMPLATE_OPTIONS;
+  protected readonly pageSizes = PAGE_SIZES;
 
   constructor() {
-    this.searchChanges.pipe(debounceTime(300)).subscribe((q) => {
-      void this.changeFilters({ q: q.trim() || null });
-    });
-    this.searchModel.set({ q: this.filters().q ?? '' });
+    // Un champ vidé s'applique tout de suite (annule l'anti-rebond en cours).
+    this.searchChanges
+      .pipe(
+        debounce((q) => (q.trim() ? timer(SEARCH_DEBOUNCE_MS) : of(0))),
+        takeUntilDestroyed(this.destroy),
+      )
+      .subscribe((q) => this.applySearch(q));
     interval(REFRESH_INTERVAL)
       .pipe(
         filter(() => this.document.visibilityState === 'visible'),
@@ -150,20 +194,47 @@ export class MailQueuePageComponent {
     this.searchChanges.next(value);
   }
 
+  private applySearch(raw: string): void {
+    const q = raw.trim();
+    if (q.length > 100 || q === this.searchTerm()) return;
+    this.searchTerm.set(q);
+    if (this.filters().page !== 0) void this.changeFilters({ page: 0 });
+  }
+
   protected onStatusChange(value: AdminMailOutboxStatus | ''): void {
-    void this.changeFilters({ status: value || null });
+    void this.changeFilters({ status: value || null, page: 0 });
+  }
+
+  protected onTemplateChange(value: string): void {
+    void this.changeFilters({ template: value || null, page: 0 });
+  }
+
+  protected onPage(event: PageEvent): void {
+    const sizeChanged = event.pageSize !== this.filters().size;
+    void this.changeFilters({ page: sizeChanged ? 0 : event.pageIndex, size: event.pageSize });
+  }
+
+  protected hasFilters(): boolean {
+    const filters = this.filters();
+    return !!(filters.status || filters.template || this.searchTerm() || this.searchModel().q);
   }
 
   protected clearFilters(): void {
     this.searchModel.set({ q: '' });
-    void this.changeFilters({ q: null, status: null });
+    this.searchChanges.next('');
+    void this.changeFilters({ status: null, template: null, page: 0 });
   }
 
   private async changeFilters(patch: Partial<MailFilters>): Promise<void> {
     const next = { ...this.filters(), ...patch };
     await this.router.navigate([], {
       relativeTo: this.route,
-      queryParams: { q: next.q, status: next.status },
+      queryParams: {
+        status: next.status,
+        template: next.template,
+        page: next.page || null,
+        size: next.size === PAGE_SIZES[0] ? null : next.size,
+      },
       replaceUrl: true,
     });
   }
@@ -171,6 +242,7 @@ export class MailQueuePageComponent {
   protected refresh(): void {
     this.lastRefresh.set(new Date());
     this.resource.reload();
+    this.healthResource.reload();
   }
 
   protected toggleDetail(id: string): void {
@@ -181,22 +253,42 @@ export class MailQueuePageComponent {
     return item.status === 'failed' || item.status === 'uncertain';
   }
 
-  protected async retry(item: AdminMailOutboxItemDto): Promise<void> {
+  protected oldestDue(seconds: number | null | undefined): string {
+    if (seconds == null) return '';
+    const minutes = Math.max(1, Math.round(seconds / 60));
+    return minutes >= 60
+      ? `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')}`
+      : `${minutes} min`;
+  }
+
+  protected async retry(item: AdminMailOutboxItemDto, acceptRelayChange: boolean): Promise<void> {
     if (!this.canRetry(item) || this.retrying()) return;
     this.retrying.set(item.id);
     try {
-      // Relance sûre : même message_id stable, aucune action métier rejouée.
-      await firstValueFrom(this.api.retryAdminMailOutboxItem(item.id));
-      this.snackbar.open('Relance programmée (même identifiant de message).', 'Fermer', {
-        duration: 4000,
-      });
-      this.refresh();
-    } catch {
-      this.snackbar.open('Relance impossible : l’envoi n’est pas dans un état relançable.', 'Fermer', {
-        duration: 5000,
-      });
+      // Relance sûre : même identifiant de message, aucune action métier rejouée.
+      const result = await firstValueFrom(
+        this.api.retryAdminMailOutboxItem(item.id, { accept_relay_change: acceptRelayChange }),
+      );
+      const message =
+        result.item.status === 'pending'
+          ? 'Relance programmée (même identifiant de message).'
+          : 'Relance non programmée : la file a été mise à jour.';
+      this.snackbar.open(message, 'Fermer', { duration: 4000 });
+    } catch (error) {
+      const code =
+        error instanceof HttpErrorResponse
+          ? String(error.error?.type ?? '').replace('urn:gelyan:error:', '')
+          : '';
+      const message =
+        code === 'already_sent'
+          ? 'Cet e-mail a déjà été envoyé : aucune relance nécessaire.'
+          : code === 'insufficient_role'
+            ? 'Relance réservée aux administrateurs.'
+            : 'Relance impossible : l’envoi n’est plus dans un état relançable.';
+      this.snackbar.open(message, 'Fermer', { duration: 5000 });
     } finally {
       this.retrying.set(null);
+      this.refresh();
     }
   }
 }

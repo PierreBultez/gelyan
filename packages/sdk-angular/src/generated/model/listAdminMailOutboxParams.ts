@@ -7,12 +7,17 @@
  */
 
 export type ListAdminMailOutboxParams = {
-  /** Filter by delivery status (`pending`, `in_progress`, `sent`, `failed`, `uncertain`). */
+  /**
+   * Filter by delivery status (`pending`, `in_progress`, `sending`, `sent`, `failed`,
+   * `uncertain`).
+   */
   status?: string;
   /** Filter by template id (`order_confirmation`, `invoice`, `shipment_tracking`, …). */
   template?: string;
-  /** Free-text search on recipient email and message id. */
-  q?: string;
+  /** Filter by store. */
+  store_id?: string;
+  /** Page size (1–100, default 25). */
   limit?: number;
+  /** Rows to skip (≥ 0). */
   offset?: number;
 };

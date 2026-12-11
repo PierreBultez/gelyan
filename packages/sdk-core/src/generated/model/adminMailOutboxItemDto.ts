@@ -5,36 +5,62 @@
  * Gelyan open-source e-commerce engine REST API (Storefront, Search, Admin Auth, Multi-Scope Config, Hybrid Catalog, Categories, Omnibus Pricing, Media, and Orders).
  * OpenAPI spec version: 0.1.0
  */
+import type { AdminMailContextDto } from './adminMailContextDto';
 
 /**
  * One delivery-intent row as shown in the Admin queue.
  */
 export interface AdminMailOutboxItemDto {
-  attempts: number;
-  /** @nullable */
-  context_label?: string | null;
-  created_at: string;
-  /** @nullable */
-  failure_category?: string | null;
-  handed_off_at: string;
-  id: string;
   /**
-     * Scrubbed short failure detail (no recipient, no credential).
+     * Transport acceptance (status `sent` only).
      * @nullable
      */
-  last_error?: string | null;
+  accepted_at?: string | null;
+  /** Real handoff attempts in the current budget. */
+  attempts: number;
+  context: AdminMailContextDto;
+  created_at: string;
+  /**
+     * `transient` | `permanent` | `uncertain`.
+     * @nullable
+     */
+  failure_category?: string | null;
+  /**
+     * Bounded failure code (`smtp_rejected`, `entitlement_revoked`, …): never free text.
+     * @nullable
+     */
+  failure_code?: string | null;
+  id: string;
+  /**
+     * Start of the last handoff attempt.
+     * @nullable
+     */
+  last_attempt_at?: string | null;
   max_attempts: number;
   message_id: string;
-  recipient_email: string;
+  /**
+     * Next scheduled try (status `pending` only).
+     * @nullable
+     */
+  next_attempt_at?: string | null;
+  /**
+     * Absent once the private copy is erased or the order anonymized.
+     * @nullable
+     */
+  recipient_email?: string | null;
+  /** `order_contact` | `declared_guest` | `account_holder`. */
   recipient_role: string;
-  run_at: string;
-  /** Delivery status: `pending` | `in_progress` | `sent` | `failed` | `uncertain`. */
+  /** A retry requires `accept_relay_change: true`. */
+  requires_relay_decision: boolean;
+  /** @nullable */
+  smtp_reply_code?: number | null;
+  /** `pending` | `in_progress` | `sending` | `sent` | `failed` | `uncertain`. */
   status: string;
+  store_id: string;
   template_id: string;
   template_version: string;
   /**
-     * `capture` means the message was captured in-process (demo/dev): labelled simulated,
-     * never marked as externally sent.
+     * `capture` = captured in-process (demo/dev), shown as « simulé ».
      * @nullable
      */
   transport_code?: string | null;
