@@ -266,6 +266,21 @@ describe('OrderCreditMemoDialogComponent', () => {
     fixture.destroy();
   });
 
+  it('links the credit memo to the case when it was opened from a withdrawal', async () => {
+    data = { ...DATA, withdrawalId: 'case-73' };
+    const fixture = await create();
+    const qty: HTMLInputElement = fixture.nativeElement.querySelector('input[inputmode=decimal]');
+    qty.value = '1';
+    qty.dispatchEvent(new Event('input'));
+    const component = fixture.componentInstance as unknown as { submit(): Promise<void> };
+    const pending = component.submit();
+    const request = http.expectOne({ method: 'POST', url: '/api/admin/v1/orders/order-1/credit-memos' });
+    expect(request.request.body.withdrawal_id).toBe('case-73');
+    request.flush({ id: 'linked-credit' });
+    await pending;
+    fixture.destroy();
+  });
+
   it('only offers offline refunds for a bank transfer and can record an already settled refund', async () => {
     data = {
       ...DATA,

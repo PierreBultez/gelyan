@@ -22,6 +22,45 @@ pub(super) fn deadline(start: Date, information_missing: bool) -> Option<(Date, 
     Some((ordinary, ordinary_shifted))
 }
 
+/// Precompute exact local starting days for the queue's four-day deadline window.
+/// Local dates on Earth differ from UTC by at most one day.
+pub(super) fn due_days(now: OffsetDateTime) -> serde_json::Value {
+    let Some(utc_today) = local_date(now, &TimeZone::UTC) else {
+        return serde_json::json!([]);
+    };
+    let mut days = Vec::new();
+    for shift in [-1, 0, 1] {
+        let Ok(today) = utc_today.checked_add(Span::new().days(shift)) else {
+            continue;
+        };
+        let Ok(through) = today.checked_add(Span::new().days(3)) else {
+            continue;
+        };
+        for informed in [false, true] {
+            let Ok(mut start) =
+                through.checked_sub(Span::new().months(if informed { 0 } else { 12 }))
+            else {
+                continue;
+            };
+            while let Some((end, _)) = deadline(start, !informed) {
+                if end < today {
+                    break;
+                }
+                if end <= through {
+                    days.push(serde_json::json!({
+                        "today": today.to_string(), "period_start": start.to_string(), "informed": informed,
+                    }));
+                }
+                let Ok(previous) = start.yesterday() else {
+                    break;
+                };
+                start = previous;
+            }
+        }
+    }
+    serde_json::json!(days)
+}
+
 fn next_working_day(date: Date) -> Option<(Date, bool)> {
     let mut end = date;
     while matches!(end.weekday(), Weekday::Saturday | Weekday::Sunday) || public_holiday(end) {
@@ -65,6 +104,21 @@ mod tests {
     use super::*;
     use jiff::civil::date;
     use time::macros::datetime;
+
+    #[test]
+    fn queue_days_include_shifted_dates_and_missing_information() {
+        let window = due_days(datetime!(2026-05-01 11:00 UTC));
+        let days = window.as_array().unwrap();
+        assert!(days.contains(&serde_json::json!({
+            "today": "2026-05-01", "period_start": "2026-04-17", "informed": true,
+        })));
+        assert!(days.contains(&serde_json::json!({
+            "today": "2026-05-01", "period_start": "2025-04-18", "informed": false,
+        })));
+        assert!(!days.contains(&serde_json::json!({
+            "today": "2026-05-01", "period_start": "2026-04-21", "informed": true,
+        })));
+    }
 
     #[test]
     fn local_calendar_and_statutory_extension() {

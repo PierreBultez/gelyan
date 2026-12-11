@@ -600,7 +600,7 @@ async fn serve() -> Result<(), GelyanError> {
         && withdrawal_url.is_none()
         && gelyan_core::withdrawals::filing_schema_ready(&pool).await?
     {
-        let store_id = gelyan_core::withdrawals::default_store_id(&pool).await?;
+        let store_id = gelyan_core::withdrawals::default_filing_store_id(&pool).await?;
         if let Some(store_id) = store_id {
             let scope = Scope::Store(store_id);
             let settings =

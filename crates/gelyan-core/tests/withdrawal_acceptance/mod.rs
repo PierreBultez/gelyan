@@ -512,3 +512,179 @@ async fn e2_withdrawal_recovers_from_a_real_loopback_smtp_refusal(pool: PgPool) 
     assert!(message.contains("UTC+"));
     assert_eq!(state(&app, id).await.status, "sent");
 }
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn unpaid_withdrawal_completion_preserves_cancellation_invariants(pool: PgPool) {
+    gelyan_core::install_demo_data(&pool).await.unwrap();
+    let app = connect_as_gelyan_app(&pool).await;
+    let admin = create_test_admin(&app).await;
+    let product = first_physical_product(&app).await;
+    let reserved = || {
+        sqlx::query_scalar::<_, Decimal>(
+            "SELECT COALESCE(SUM(reserved_qty), 0) FROM inventory_items WHERE product_id = $1",
+        )
+        .bind(product)
+        .fetch_one(&app)
+    };
+    for (accepted, already_canceled) in [(2, false), (1, false), (2, true)] {
+        let baseline = reserved().await.unwrap();
+        let cart = add_cart_item(&app, None, None, product, Decimal::TWO, json!({}))
+            .await
+            .unwrap();
+        let (order, number, _) =
+            place_bank_order_from_cart(&app, "unpaid@example.invalid", "v1.0-fr", cart).await;
+        assert_eq!(reserved().await.unwrap(), baseline + Decimal::TWO);
+        let id = submit(&app, Uuid::new_v4(), declaration(&number))
+            .await
+            .unwrap()
+            .case_reference;
+        review::match_order(
+            &app,
+            command(id, admin, 0),
+            Some(&number),
+            "Confirmation de la commande",
+        )
+        .await
+        .unwrap();
+        let file = review::detail(&app, id, None).await.unwrap();
+        review::decide(
+            &app,
+            command(id, admin, 1),
+            vec![review::LineDecision {
+                order_item_id: file.order_lines[0].id,
+                accepted_qty: accepted,
+                rejected_qty: 0,
+                reason: "Rétractation avant paiement".into(),
+            }],
+            None,
+        )
+        .await
+        .unwrap();
+        if already_canceled {
+            gelyan_core::orders::cancel_order(
+                &app,
+                order,
+                Some("Annulation manuelle"),
+                Some(admin),
+            )
+            .await
+            .unwrap();
+            assert_eq!(reserved().await.unwrap(), baseline);
+        }
+        let result = review::complete(&app, command(id, admin, 2), "Aucun colis expédié").await;
+        let status: String = sqlx::query_scalar("SELECT order_status FROM orders WHERE id = $1")
+            .bind(order)
+            .fetch_one(&app)
+            .await
+            .unwrap();
+        let file = review::detail(&app, id, None).await.unwrap();
+        if accepted == 1 {
+            assert!(
+                matches!(result, Err(GelyanError::Conflict { code, .. }) if code == "withdrawal_unpaid_partial")
+            );
+            assert_eq!(status, "pending");
+            assert_eq!(file.summary.status, "approved");
+            assert_eq!(file.revision, 2);
+            assert_eq!(reserved().await.unwrap(), baseline + Decimal::TWO);
+        } else {
+            result.unwrap();
+            assert_eq!(status, "canceled");
+            assert_eq!(file.summary.status, "completed");
+            assert_eq!(reserved().await.unwrap(), baseline);
+            let cancellations: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM order_status_history WHERE order_id = $1 AND order_status = 'canceled'",
+            ).bind(order).fetch_one(&app).await.unwrap();
+            assert_eq!(cancellations, 1);
+        }
+    }
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn invalid_store_origin_disables_filing_without_disclosing_configuration(pool: PgPool) {
+    gelyan_core::seed_baseline(&pool).await.unwrap();
+    let app = connect_as_gelyan_app(&pool).await;
+    assert!(
+        gelyan_core::withdrawals::default_filing_store_id(&app)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    sqlx::query("UPDATE stores SET base_url = 'http://shop.example.invalid/private-config'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        gelyan_core::withdrawals::default_filing_store_id(&app)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let result = submit(&app, Uuid::new_v4(), declaration("INCONNU")).await;
+    assert!(
+        matches!(result, Err(GelyanError::ServiceUnavailable { message }) if message == "withdrawal intake is unavailable")
+    );
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM withdrawal_requests")
+        .fetch_one(&app)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn deadline_queue_filters_live_deliveries_before_paginating(pool: PgPool) {
+    gelyan_core::install_demo_data(&pool).await.unwrap();
+    let app = connect_as_gelyan_app(&pool).await;
+    let admin = create_test_admin(&app).await;
+    register_terms(&app, "v1.0-fr", TERMS_V1).await;
+    let mut due = Vec::new();
+    for days in [14_i32, 60, 14] {
+        let (order, number, _) = place_bank_order(&app, "buyer@example.invalid", "v1.0-fr").await;
+        let id = submit(&app, Uuid::new_v4(), declaration(&number))
+            .await
+            .unwrap()
+            .case_reference;
+        review::match_order(
+            &app,
+            command(id, admin, 0),
+            Some(&number),
+            "Confirmation de la commande",
+        )
+        .await
+        .unwrap();
+        let file = review::detail(&app, id, None).await.unwrap();
+        assert!(file.summary.deadline.is_none());
+        sqlx::query(
+            "WITH shipment AS (
+                INSERT INTO shipments (shipment_number, order_id, legal_entity_id, carrier_code,
+                    method_code, shipping_address_snapshot, status, shipped_at, delivered_at)
+                SELECT o.order_number, o.id, o.legal_entity_id, 'standard', 'standard', o.shipping_address_snapshot,
+                       'delivered', receipt.day, receipt.day
+                FROM orders o JOIN legal_entities le ON le.id = o.legal_entity_id
+                CROSS JOIN LATERAL (
+                    SELECT ((now() AT TIME ZONE le.timezone)::date - $2)::timestamp AT TIME ZONE le.timezone AS day
+                ) receipt
+                WHERE o.id = $1 RETURNING id
+             )
+             INSERT INTO shipment_items (shipment_id, order_item_id, qty)
+             SELECT id, $3, 1 FROM shipment",
+        ).bind(order).bind(days).bind(file.order_lines[0].id).execute(&pool).await.unwrap();
+        if days == 14 {
+            due.push(id);
+        }
+    }
+
+    let mut filter = review::Filter {
+        due_soon: true,
+        ..Default::default()
+    };
+    let page = review::list(&app, &filter).await.unwrap();
+    assert_eq!(
+        page.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [due[1], due[0]]
+    );
+    assert!(page.iter().all(|row| row.deadline.is_some()));
+    filter.offset = 1;
+    assert_eq!(review::list(&app, &filter).await.unwrap()[0].id, due[0]);
+    filter.offset = 2;
+    assert!(review::list(&app, &filter).await.unwrap().is_empty());
+}

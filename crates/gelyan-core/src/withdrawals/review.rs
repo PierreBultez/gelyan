@@ -8,7 +8,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use time::{Date, Month, OffsetDateTime};
 use uuid::Uuid;
 
-use super::deadline::{deadline, local_date};
+use super::deadline::{deadline, due_days, local_date};
 use super::{Receipt, StoredDeclaration, bounded, db_error, invalid_field};
 
 #[derive(Default)]
@@ -158,57 +158,50 @@ pub async fn list(pool: &PgPool, filter: &Filter) -> Result<Vec<Summary>, Gelyan
         .execute(&mut *tx)
         .await
         .map_err(db_error)?;
-    if !filter.due_soon {
-        return queue_page(&mut tx, filter, filter.offset).await;
-    }
-
-    // Delivery information can arrive after matching. Apply the same live civil-calendar
-    // calculation as the case detail, including for cases with no deadline at matching time.
-    let mut rows = Vec::new();
-    let mut skipped = 0;
-    let mut page_offset = 0;
-    loop {
-        let page = queue_page(&mut tx, filter, page_offset).await?;
-        let page_len = page.len();
-        for mut row in page {
-            let Some(order_id) = row.order_id else {
-                continue;
-            };
-            let timing = review_timing(&mut tx, row.id, order_id).await?;
-            if !timing.due_soon {
-                continue;
-            }
-            if skipped < filter.offset {
-                skipped += 1;
-                continue;
-            }
-            row.deadline = timing.deadline;
-            row.review_flags = timing.flags;
-            rows.push(row);
-            if rows.len() == 50 {
-                return Ok(rows);
+    let days = if filter.due_soon {
+        let now = sqlx::query_scalar("SELECT now()")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        due_days(now)
+    } else {
+        serde_json::json!([])
+    };
+    let mut rows = queue_page(&mut tx, filter, &days).await?;
+    if filter.due_soon {
+        let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
+        let facts = timing_facts(&mut tx, &ids).await?;
+        let mut timings: BTreeMap<_, _> = facts
+            .into_iter()
+            .map(|fact| Ok((fact.id, timing_from_facts(&fact)?)))
+            .collect::<Result<_, GelyanError>>()?;
+        for row in &mut rows {
+            if let Some(timing) = timings.remove(&row.id) {
+                row.deadline = timing.deadline;
+                row.review_flags.extend(timing.flags);
             }
         }
-        if page_len < 50 {
-            return Ok(rows);
-        }
-        page_offset += 50;
     }
+    tx.commit().await.map_err(db_error)?;
+    Ok(rows)
 }
 
 async fn queue_page(
     tx: &mut Transaction<'_, Postgres>,
     filter: &Filter,
-    offset: i64,
+    days: &serde_json::Value,
 ) -> Result<Vec<Summary>, GelyanError> {
     sqlx::query_as::<_, Summary>(
         "SELECT w.id, w.confirmed_at, r.status, r.order_id, o.order_number,
-                r.deadline, r.review_flags,
+                r.deadline, CASE WHEN $4 THEN ARRAY[]::text[] ELSE r.review_flags END ||
+                    CASE WHEN delivery.withdrawal_id IS NULL THEN ARRAY[]::text[]
+                         ELSE ARRAY['shipping_refund_pending'] END AS review_flags,
                 COALESCE(e.status, history.status) AS receipt_status,
                 COALESCE(e.transport_code, history.transport) AS receipt_transport
          FROM withdrawal_reviews r JOIN withdrawal_requests w ON w.id = r.withdrawal_id
          JOIN stores s ON s.id = r.store_id JOIN channels c ON c.id = s.channel_id
          LEFT JOIN orders o ON o.id = r.order_id
+         LEFT JOIN withdrawal_delivery_refund_review delivery ON delivery.withdrawal_id = r.withdrawal_id
          LEFT JOIN email_outbox e ON e.template_id = 'withdrawal_acknowledgment'
              AND e.payload ->> 'withdrawal_id' = w.id::text
          LEFT JOIN LATERAL (
@@ -218,13 +211,20 @@ async fn queue_page(
          WHERE ($1::uuid IS NULL OR c.id = $1)
            AND ($2::text IS NULL OR r.status = $2)
            AND (NOT $3 OR r.order_id IS NULL)
-           AND (NOT $4 OR r.status IN ('matched', 'approved'))
+           AND (NOT $4 OR (r.status IN ('matched', 'approved') AND EXISTS (
+               SELECT 1 FROM withdrawal_order_timing_facts f
+               JOIN jsonb_to_recordset($8) d(today date, period_start date, informed boolean)
+                 ON d.today = (now() AT TIME ZONE f.timezone)::date
+                AND d.period_start = (f.period_start AT TIME ZONE f.timezone)::date
+                AND d.informed = f.informed
+               WHERE f.order_id = r.order_id
+           )))
            AND (NOT $5 OR e.status IN ('failed', 'uncertain') OR e.failure_code IS NOT NULL)
            AND ($6::uuid IS NULL OR r.order_id = $6)
          ORDER BY w.confirmed_at DESC, w.id DESC LIMIT 50 OFFSET $7",
     )
     .bind(filter.channel_id).bind(&filter.status).bind(filter.unmatched)
-    .bind(filter.due_soon).bind(filter.receipt_failed).bind(filter.order_id).bind(offset)
+    .bind(filter.due_soon).bind(filter.receipt_failed).bind(filter.order_id).bind(filter.offset).bind(days)
     .fetch_all(&mut **tx).await.map_err(db_error)
 }
 
@@ -234,6 +234,7 @@ struct DetailHeader {
     summary: Summary,
     revision: i32,
     email_id: Option<Uuid>,
+    shipping_refund_pending: bool,
 }
 
 pub async fn detail(pool: &PgPool, id: Uuid, channel: Option<Uuid>) -> Result<Detail, GelyanError> {
@@ -242,12 +243,13 @@ pub async fn detail(pool: &PgPool, id: Uuid, channel: Option<Uuid>) -> Result<De
         .execute(&mut *tx)
         .await
         .map_err(db_error)?;
-    let DetailHeader { mut summary, revision, email_id } = sqlx::query_as(
+    let DetailHeader { mut summary, revision, email_id, shipping_refund_pending } = sqlx::query_as(
         "SELECT w.id, w.confirmed_at, r.revision, r.order_id, o.order_number, r.status, r.deadline,
-                r.review_flags, e.id AS email_id, COALESCE(e.status, history.status) AS receipt_status,
+                r.review_flags, delivery.withdrawal_id IS NOT NULL AS shipping_refund_pending, e.id AS email_id, COALESCE(e.status, history.status) AS receipt_status,
                 COALESCE(e.transport_code, history.transport) AS receipt_transport
          FROM withdrawal_reviews r JOIN withdrawal_requests w ON w.id = r.withdrawal_id
          JOIN stores s ON s.id = r.store_id LEFT JOIN orders o ON o.id = r.order_id
+         LEFT JOIN withdrawal_delivery_refund_review delivery ON delivery.withdrawal_id = r.withdrawal_id
          LEFT JOIN email_outbox e ON e.template_id = 'withdrawal_acknowledgment'
             AND e.payload ->> 'withdrawal_id' = r.withdrawal_id::text
          LEFT JOIN LATERAL (
@@ -256,13 +258,15 @@ pub async fn detail(pool: &PgPool, id: Uuid, channel: Option<Uuid>) -> Result<De
          ) history ON true
          WHERE r.withdrawal_id = $1 AND ($2::uuid IS NULL OR s.channel_id = $2)",
     ).bind(id).bind(channel).fetch_optional(&mut *tx).await.map_err(db_error)?.ok_or_else(not_found)?;
-    if let Some(order_id) = summary
-        .order_id
-        .filter(|_| matches!(summary.status.as_str(), "matched" | "approved"))
-    {
-        let timing = review_timing(&mut tx, id, order_id).await?;
+    if summary.order_id.is_some() && matches!(summary.status.as_str(), "matched" | "approved") {
+        let timing = review_timing(&mut tx, id).await?;
         summary.deadline = timing.deadline;
         summary.review_flags = timing.flags;
+    }
+    if shipping_refund_pending {
+        summary
+            .review_flags
+            .push("shipping_refund_pending".to_owned());
     }
     let declaration = sqlx::query_as::<_, StoredDeclaration>(
         "SELECT id, confirmed_at, given_name, family_name, submitted_order_reference, customer_email,
@@ -395,82 +399,74 @@ impl Command {
 struct Timing {
     deadline: Option<Date>,
     flags: Vec<String>,
-    due_soon: bool,
 }
 
-type TimingFacts = (
-    OffsetDateTime,
-    OffsetDateTime,
-    OffsetDateTime,
-    Option<OffsetDateTime>,
-    bool,
-    bool,
-    i64,
-    i64,
-    String,
-);
+#[derive(sqlx::FromRow)]
+struct TimingFacts {
+    id: Uuid,
+    confirmed_at: OffsetDateTime,
+    period_start: Option<OffsetDateTime>,
+    physical: bool,
+    informed: bool,
+    excluded_count: i64,
+    known_count: i64,
+    timezone: String,
+}
+
+async fn timing_facts(
+    tx: &mut Transaction<'_, Postgres>,
+    ids: &[Uuid],
+) -> Result<Vec<TimingFacts>, GelyanError> {
+    sqlx::query_as(
+        "SELECT w.id, w.confirmed_at, f.period_start, f.physical, f.informed,
+                f.excluded_count, f.known_count, f.timezone
+         FROM withdrawal_requests w JOIN withdrawal_reviews r ON r.withdrawal_id = w.id
+         JOIN withdrawal_order_timing_facts f ON f.order_id = r.order_id
+         WHERE w.id = ANY($1)",
+    )
+    .bind(ids)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db_error)
+}
+
 async fn review_timing(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
-    order_id: Uuid,
 ) -> Result<Timing, GelyanError> {
-    let (now, confirmed, placed, delivered, all_delivered, informed, exclusions, known_lines, zone): TimingFacts =
-        sqlx::query_as(
-            "SELECT now(), w.confirmed_at, o.created_at, (
-                 SELECT MAX(s.delivered_at) FROM shipments s WHERE s.order_id = o.id
-                    AND s.status IN ('delivered', 'returned')
-             ), NOT EXISTS (
-                 SELECT 1 FROM order_items oi
-                 WHERE oi.order_id = o.id AND oi.product_type NOT IN ('virtual', 'downloadable')
-                   AND oi.qty_ordered - oi.qty_canceled > COALESCE((
-                     SELECT SUM(si.qty) FROM shipment_items si JOIN shipments s ON s.id = si.shipment_id
-                     WHERE si.order_item_id = oi.id AND s.status IN ('delivered','returned') AND s.delivered_at IS NOT NULL
-                   ), 0)
-             ), COALESCE(jsonb_typeof(o.contract_snapshot -> 'contract_documents' -> 'withdrawal_form') = 'object'
-                 AND jsonb_typeof(o.contract_snapshot -> 'contract_documents' -> 'terms') = 'object', false),
-             (SELECT COUNT(*) FROM jsonb_array_elements(COALESCE(o.contract_snapshot -> 'items', '[]')) item
-              WHERE item ->> 'is_withdrawal_excluded' = 'true'),
-             (SELECT COUNT(*) FROM jsonb_array_elements(COALESCE(o.contract_snapshot -> 'items', '[]')) item
-              WHERE jsonb_typeof(item -> 'is_withdrawal_excluded') = 'boolean'),
-             le.timezone FROM withdrawal_requests w CROSS JOIN orders o
-             JOIN legal_entities le ON le.id = o.legal_entity_id WHERE w.id = $1 AND o.id = $2",
-        ).bind(id).bind(order_id).fetch_one(&mut **tx).await.map_err(db_error)?;
-    let physical: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM order_items WHERE order_id = $1 AND product_type NOT IN ('virtual', 'downloadable'))",
-    ).bind(order_id).fetch_one(&mut **tx).await.map_err(db_error)?;
+    let mut facts = timing_facts(tx, &[id]).await?;
+    timing_from_facts(&facts.pop().ok_or_else(not_found)?)
+}
+
+fn timing_from_facts(fact: &TimingFacts) -> Result<Timing, GelyanError> {
     let mut flags = Vec::new();
-    if exclusions > 0 {
-        flags.push(if exclusions < known_lines {
+    if fact.excluded_count > 0 {
+        flags.push(if fact.excluded_count < fact.known_count {
             "mixed_basket"
         } else {
             "sale_exclusion"
         });
     }
-    if known_lines == 0 {
+    if fact.known_count == 0 {
         flags.push("unknown_exclusions");
     }
-    if !informed {
+    if !fact.informed {
         flags.push("missing_information");
     }
-    if physical && (!all_delivered || delivered.is_none()) {
+    if fact.physical && fact.period_start.is_none() {
         flags.push("missing_delivery");
     }
-    let zone = TimeZone::get(&zone).map_err(|_| conflict("withdrawal_calendar"))?;
-    let start = if physical {
-        delivered.filter(|_| all_delivered)
-    } else {
-        Some(placed)
-    };
-    let start = start.and_then(|ts| local_date(ts, &zone));
-    let end = start.and_then(|date| deadline(date, !informed));
+    let zone = TimeZone::get(&fact.timezone).map_err(|_| conflict("withdrawal_calendar"))?;
+    let start = fact.period_start.and_then(|ts| local_date(ts, &zone));
+    let end = start.and_then(|date| deadline(date, !fact.informed));
     if let Some((end, shifted)) = end {
         if shifted {
             flags.push("non_working_day");
         }
-        if local_date(confirmed, &zone).is_some_and(|day| day > end) {
+        if local_date(fact.confirmed_at, &zone).is_some_and(|day| day > end) {
             flags.push("after_deadline");
         }
-        if local_date(confirmed, &zone)
+        if local_date(fact.confirmed_at, &zone)
             .zip(start)
             .is_some_and(|(day, start)| day < start)
         {
@@ -481,18 +477,9 @@ async fn review_timing(
         let month = Month::try_from(end.month() as u8).ok()?;
         Date::from_calendar_date(i32::from(end.year()), month, end.day() as u8).ok()
     });
-    let due_soon = end
-        .zip(local_date(now, &zone))
-        .is_some_and(|((end, _), today)| {
-            today <= end
-                && today
-                    .checked_add(jiff::Span::new().days(3))
-                    .is_ok_and(|through| end <= through)
-        });
     Ok(Timing {
         deadline: date,
         flags: flags.into_iter().map(str::to_owned).collect(),
-        due_soon,
     })
 }
 
@@ -517,7 +504,18 @@ pub async fn match_order(
             "SELECT id FROM orders WHERE order_number = $1 AND store_id = $2 AND anonymized_at IS NULL",
         ).bind(number.trim()).bind(current.store_id).fetch_optional(&mut *tx).await.map_err(db_error)?
             .ok_or_else(|| conflict("withdrawal_order_unavailable"))?;
-        let timing = review_timing(&mut tx, command.id, order_id).await?;
+        let fact: TimingFacts = sqlx::query_as(
+            "SELECT w.id, w.confirmed_at, f.period_start, f.physical, f.informed,
+                    f.excluded_count, f.known_count, f.timezone
+             FROM withdrawal_requests w JOIN withdrawal_order_timing_facts f ON f.order_id = $2
+             WHERE w.id = $1",
+        )
+        .bind(command.id)
+        .bind(order_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_error)?;
+        let timing = timing_from_facts(&fact)?;
         let revision = command.log(&mut tx, "match", Some(evidence)).await?;
         sqlx::query(
             "UPDATE withdrawal_reviews SET order_id = $2, status = 'matched', revision = $3,

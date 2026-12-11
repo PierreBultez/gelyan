@@ -8,7 +8,7 @@ import { interval } from 'rxjs';
 
 import { AdminAuthService } from '../core/admin-auth.service';
 import { formatAdminDate, formatAdminDateTime } from '../core/admin-dates';
-import { mailOutboxStatusLabel, WITHDRAWAL_STATUS_LABELS, withdrawalStatusLabel } from '../core/admin-status-labels';
+import { mailOutboxStatusLabel, WITHDRAWAL_REVIEW_LABELS, WITHDRAWAL_STATUS_LABELS, withdrawalStatusLabel } from '../core/admin-status-labels';
 
 @Component({
   selector: 'gelyan-admin-withdrawals',
@@ -53,6 +53,9 @@ import { mailOutboxStatusLabel, WITHDRAWAL_STATUS_LABELS, withdrawalStatusLabel 
                   <p class="text-sm text-text-muted">{{ item.order_number ?? 'Commande non rapprochée' }}</p>
                 </div>
                 <div>
+                  @if (item.review_flags.includes('shipping_refund_pending')) {
+                    <p class="text-sm">{{ shippingRefundLabel }}</p>
+                  }
                   @if (item.deadline) {
                     <p>Échéance indicative le {{ date(item.deadline) }}</p>
                   }
@@ -89,6 +92,7 @@ export class WithdrawalsPageComponent {
   protected readonly offset = signal(0);
   protected readonly statuses = Object.entries(WITHDRAWAL_STATUS_LABELS);
   protected readonly statusLabel = withdrawalStatusLabel;
+  protected readonly shippingRefundLabel = WITHDRAWAL_REVIEW_LABELS['shipping_refund_pending'];
   protected readonly mailLabel = mailOutboxStatusLabel;
   protected readonly dateTime = formatAdminDateTime;
   protected readonly date = formatAdminDate;

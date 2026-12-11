@@ -214,6 +214,33 @@ pub async fn default_store_id(pool: &PgPool) -> Result<Option<Uuid>, GelyanError
     .map_err(db_error)
 }
 
+async fn default_store<'e>(db: impl sqlx::PgExecutor<'e>) -> Result<Option<Store>, GelyanError> {
+    sqlx::query_as::<_, Store>(
+        "SELECT s.id AS store_id, c.id AS channel_id, le.id AS legal_entity_id,
+                le.legal_name, le.contact_email, le.timezone, s.base_url
+         FROM stores s JOIN channels c ON c.id = s.channel_id
+         JOIN legal_entities le ON le.id = c.legal_entity_id
+         WHERE s.is_active AND c.is_active ORDER BY s.is_default DESC, s.created_at, s.id LIMIT 1",
+    )
+    .fetch_optional(db)
+    .await
+    .map_err(db_error)
+}
+
+fn intake_unavailable() -> GelyanError {
+    GelyanError::ServiceUnavailable {
+        message: "withdrawal intake is unavailable".to_owned(),
+    }
+}
+
+/// Return the checkout store only when its saved origin can be used in a receipt.
+pub async fn default_filing_store_id(pool: &PgPool) -> Result<Option<Uuid>, GelyanError> {
+    Ok(default_store(pool)
+        .await?
+        .filter(|store| parse_trusted_origin(&store.base_url).is_ok())
+        .map(|store| store.store_id))
+}
+
 /// Uses the deployment's default active store, as does the first-party storefront.
 /// Neither the posted statement, the Host header nor its query string determines scope.
 pub async fn submit(
@@ -225,19 +252,9 @@ pub async fn submit(
         return Err(invalid_field("Idempotency-Key"));
     }
     let mut tx = pool.begin().await.map_err(db_error)?;
-    let store: Store = sqlx::query_as(
-        "SELECT s.id AS store_id, c.id AS channel_id, le.id AS legal_entity_id,
-                le.legal_name, le.contact_email, le.timezone, s.base_url
-         FROM stores s JOIN channels c ON c.id = s.channel_id
-         JOIN legal_entities le ON le.id = c.legal_entity_id
-         WHERE s.is_active AND c.is_active ORDER BY s.is_default DESC, s.created_at, s.id LIMIT 1",
-    )
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(db_error)?
-    .ok_or_else(|| GelyanError::ServiceUnavailable {
-        message: "withdrawal intake is unavailable".to_owned(),
-    })?;
+    let store = default_store(&mut *tx)
+        .await?
+        .ok_or_else(intake_unavailable)?;
 
     if let Some(receipt) = load_declaration(&mut tx, store.store_id, key).await? {
         return replay(receipt, &declaration);
@@ -250,7 +267,7 @@ pub async fn submit(
         .await
         .map_err(db_error)?;
     let confirmed_at_display = format_datetime_display(confirmed_at, &store.timezone);
-    let origin = parse_trusted_origin(&store.base_url)?;
+    let origin = parse_trusted_origin(&store.base_url).map_err(|_| intake_unavailable())?;
     let template = EmailTemplateId::WithdrawalAcknowledgment;
     let ctx = json!({
         "locale": "fr-FR",

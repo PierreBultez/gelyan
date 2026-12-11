@@ -86,7 +86,7 @@ for (const viewport of VIEWPORTS) {
     await page.getByLabel('Motif de l’action').fill('Référence inconnue');
     await page.getByLabel('Détails de la tentative').fill('Recherche dans les commandes et demande de précision');
     await page.getByRole('button', { name: 'Enregistrer dans le dossier' }).click();
-    await expect(page.getByText('Action enregistrée.')).toBeVisible();
+    await expect(page.getByText('Action enregistrée.', { exact: true })).toBeVisible();
     await expect(page.getByText('Recherche dans les commandes et demande de précision')).toBeVisible();
   });
 }

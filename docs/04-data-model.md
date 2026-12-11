@@ -1806,7 +1806,10 @@ sales channel. `operator` has the same channel scope for the queue and sees only
 The current roles are deployment-level, so per-user scope assignment is deferred to granular RBAC.
 
 The indicative deadline uses the legal entity timezone and metropolitan French national holidays.
-The case detail and the three-day queue filter recalculate against known shipments. A full unpaid
+The case detail and the three-day queue filter use the same live shipment facts. Migration 18
+filters qualifying starting days in PostgreSQL before pagination, using the calendar computed
+with Jiff. The queue and case detail flag the remaining delivery charge on full paid withdrawals
+for review because a selected delivery charge can include a premium. A full unpaid
 withdrawal uses the conditional order cancellation service. A partial unpaid case stays open while
 the merchant resolves the remaining contractual lines and the existing payment attempt.
 

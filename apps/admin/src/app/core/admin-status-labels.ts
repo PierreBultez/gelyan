@@ -499,6 +499,7 @@ export const WITHDRAWAL_REVIEW_LABELS: Readonly<Record<string, string>> = {
   missing_delivery: 'Date de réception incomplète. Vérifier les livraisons.',
   non_working_day: 'Échéance reportée au jour ouvrable suivant.',
   after_deadline: 'Dépôt après l’échéance indicative.',
+  shipping_refund_pending: 'Vérifier le remboursement des frais de livraison standard.',
   before_delivery: 'Dépôt avant la réception de tous les articles.',
 };
 
