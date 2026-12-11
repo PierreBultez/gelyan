@@ -608,30 +608,137 @@ pub trait MediaStorage: Send + Sync {
     async fn delete(&self, storage_key: &str) -> Result<(), GelyanError>;
 }
 
+/// A validated MIME type for an [`EmailAttachment`] (`type/subtype`, no parameters).
+///
+/// Construction parses the value with the `mime` crate and refuses anything that is not a
+/// syntactically valid `type/subtype`. Every transport adapter reuses this validated value
+/// verbatim: an invalid type is refused at construction, never silently replaced.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct EmailContentType(String);
+
+impl EmailContentType {
+    /// `application/pdf` (sealed Factur-X documents).
+    #[must_use]
+    pub fn pdf() -> Self {
+        Self("application/pdf".to_owned())
+    }
+
+    /// `text/plain; charset=utf-8` documents are represented by `text/plain`.
+    #[must_use]
+    pub fn text_plain() -> Self {
+        Self("text/plain".to_owned())
+    }
+
+    /// Parse and validate a MIME type (`type/subtype`, parameters refused).
+    pub fn parse(raw: &str) -> Result<Self, GelyanError> {
+        let invalid = || GelyanError::Validation {
+            code: "invalid_attachment_content_type".to_owned(),
+            message: "attachment content type must be a valid type/subtype MIME value".to_owned(),
+            fields: BTreeMap::new(),
+        };
+        let parsed: mime::Mime = raw.trim().parse().map_err(|_| invalid())?;
+        if parsed.params().next().is_some()
+            || parsed.type_() == mime::STAR
+            || parsed.subtype() == mime::STAR
+            || parsed.subtype().as_str().is_empty()
+        {
+            return Err(invalid());
+        }
+        Ok(Self(parsed.essence_str().to_owned()))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for EmailContentType {
+    type Error = GelyanError;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value)
+    }
+}
+
+impl From<EmailContentType> for String {
+    fn from(value: EmailContentType) -> Self {
+        value.0
+    }
+}
+
 /// A typed MIME attachment carried by an [`EmailMessage`] (e.g. a sealed Factur-X PDF).
 ///
-/// `content_type` is a full MIME type (`application/pdf`, …); `bytes` are sent verbatim.
+/// Built through [`EmailAttachment::new`], which validates the MIME type and, for
+/// `application/pdf`, that the bytes really are a PDF (`%PDF-` signature).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailAttachment {
-    pub filename: String,
-    pub content_type: String,
+    filename: String,
+    content_type: EmailContentType,
     /// Raw attachment bytes (binary-safe; transports encode them, e.g. base64 in MIME).
-    pub bytes: Vec<u8>,
+    bytes: Vec<u8>,
+}
+
+impl EmailAttachment {
+    /// Validate and build an attachment.
+    pub fn new(
+        filename: impl Into<String>,
+        content_type: EmailContentType,
+        bytes: Vec<u8>,
+    ) -> Result<Self, GelyanError> {
+        let filename = filename.into();
+        let invalid = |message: &str| GelyanError::Validation {
+            code: "invalid_attachment".to_owned(),
+            message: message.to_owned(),
+            fields: BTreeMap::new(),
+        };
+        if filename.trim().is_empty()
+            || filename.len() > 200
+            || filename
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '/' | '\\' | '"'))
+        {
+            return Err(invalid("attachment filename is empty, too long or unsafe"));
+        }
+        if content_type.as_str() == "application/pdf" && !bytes.starts_with(b"%PDF-") {
+            return Err(invalid("application/pdf attachment bytes are not a PDF"));
+        }
+        Ok(Self {
+            filename,
+            content_type,
+            bytes,
+        })
+    }
+
+    #[must_use]
+    pub fn filename(&self) -> &str {
+        &self.filename
+    }
+
+    #[must_use]
+    pub fn content_type(&self) -> &EmailContentType {
+        &self.content_type
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
 }
 
 /// Transactional email message payload.
 ///
 /// The sender (`from`), `reply_to`, locale and trusted storefront origin are resolved from
-/// scoped configuration by the mail service; `scope` lets the transport resolve its own
-/// scoped credentials (SMTP user/password, or a future HTTP provider such as KulaMail in
-/// P1.3e) without ever receiving a secret in the message.
+/// scoped configuration by the mail service; the transport receives its relay profile through
+/// an [`EmailRoute`] resolved ONCE per attempt (never from the message, never twice).
 ///
 /// `message_id` is the STABLE logical message identifier (reused verbatim as the SMTP
-/// `Message-ID` header and as the provider idempotency key on redelivery), so a transport
-/// that may already have accepted a previous attempt can deduplicate instead of duplicating.
+/// `Message-ID` header and as the provider idempotency key on redelivery). It does not
+/// guarantee SMTP-side deduplication: a delivery with uncertain acceptance is never resent
+/// automatically.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailMessage {
-    /// Scope of the shop the message belongs to (drives per-scope transport credentials).
+    /// Scope of the shop the message belongs to.
     pub scope: Scope,
     /// Envelope + header sender, e.g. `"Boutique <no-reply@example.fr>"`.
     pub from: String,
@@ -643,7 +750,7 @@ pub struct EmailMessage {
     pub text_body: String,
     /// Optional HTML body (already escaped at render time; no tracking pixel, no promo).
     pub html_body: Option<String>,
-    /// Typed MIME attachments (sealed PDFs).
+    /// Typed MIME attachments (sealed PDFs, frozen contract documents).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<EmailAttachment>,
     /// Stable logical message identifier (Message-ID / idempotency), unique per delivery intent.
@@ -651,18 +758,18 @@ pub struct EmailMessage {
 }
 
 /// Sanitized failure classification of a transport call.
-///
-/// The raw error text is NEVER persisted: it can embed the recipient address or credentials.
-/// Only this category (plus a scrubbed short detail) reaches the outbox row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EmailFailureCategory {
-    /// Temporary failure (connection, 4xx): safe to retry with bounded backoff.
+    /// Non-acceptance is ESTABLISHED and temporary (connection refused before any data, an
+    /// explicit 4yz reply): safe to retry with bounded backoff.
     Transient,
-    /// Permanent failure (5xx rejection, auth error, invalid recipient): never auto-retried.
+    /// Non-acceptance is ESTABLISHED and final (explicit 5yz reply, authentication refused,
+    /// invalid configuration): never auto-retried.
     Permanent,
-    /// The transport MAY already have accepted the message (timeout after dispatch, worker
-    /// crash after acceptance): the row goes « à vérifier » and is never auto-resent.
+    /// The transport MAY already have accepted the message (timeout or I/O failure after the
+    /// message content was written, worker crash after acceptance): « à vérifier », never
+    /// auto-resent.
     Uncertain,
 }
 
@@ -677,43 +784,61 @@ impl EmailFailureCategory {
     }
 }
 
-/// Typed error returned by [`EmailTransport::send`].
+/// Typed error returned by [`EmailTransport::send`] / [`EmailTransport::resolve_route`].
+///
+/// It carries a FIXED machine code chosen by the adapter (`smtp_connect_failed`,
+/// `smtp_rejected`, …) and, when available, the numeric SMTP reply code. Free text from the
+/// relay is never carried: it can echo recipients, credentials or message content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmailTransportError {
     pub category: EmailFailureCategory,
-    /// Short detail with recipient addresses and credentials scrubbed before persistence.
-    pub detail: String,
+    /// Fixed, non-personal machine code (`[a-z0-9_]+`).
+    pub code: &'static str,
+    /// Numeric reply code returned by an SMTP relay (e.g. `550`), when one was received.
+    pub reply_code: Option<u16>,
 }
 
 impl EmailTransportError {
     #[must_use]
-    pub fn transient(detail: impl Into<String>) -> Self {
+    pub const fn transient(code: &'static str) -> Self {
         Self {
             category: EmailFailureCategory::Transient,
-            detail: detail.into(),
+            code,
+            reply_code: None,
         }
     }
 
     #[must_use]
-    pub fn permanent(detail: impl Into<String>) -> Self {
+    pub const fn permanent(code: &'static str) -> Self {
         Self {
             category: EmailFailureCategory::Permanent,
-            detail: detail.into(),
+            code,
+            reply_code: None,
         }
     }
 
     #[must_use]
-    pub fn uncertain(detail: impl Into<String>) -> Self {
+    pub const fn uncertain(code: &'static str) -> Self {
         Self {
             category: EmailFailureCategory::Uncertain,
-            detail: detail.into(),
+            code,
+            reply_code: None,
         }
+    }
+
+    #[must_use]
+    pub const fn with_reply_code(mut self, reply_code: u16) -> Self {
+        self.reply_code = Some(reply_code);
+        self
     }
 }
 
 impl std::fmt::Display for EmailTransportError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} ({})", self.category.as_str(), self.detail)
+        match self.reply_code {
+            Some(code) => write!(f, "{} ({}, {code})", self.category.as_str(), self.code),
+            None => write!(f, "{} ({})", self.category.as_str(), self.code),
+        }
     }
 }
 
@@ -726,23 +851,98 @@ pub struct EmailSendReceipt {
     pub provider_message_id: Option<String>,
 }
 
+/// The relay chosen for ONE delivery attempt, resolved from a single configuration snapshot.
+///
+/// `relay_id` is a NON-SECRET identity (transport code, profile scope, host, port, security)
+/// persisted with the attempt BEFORE any I/O, so a delivery with uncertain acceptance can
+/// never be silently re-routed through another relay. `private` carries the adapter's resolved
+/// profile (credentials included) in memory only; it is never serialized nor printed.
+#[derive(Clone)]
+pub struct EmailRoute {
+    relay_id: String,
+    private: Option<Arc<dyn std::any::Any + Send + Sync>>,
+}
+
+impl EmailRoute {
+    #[must_use]
+    pub fn new(relay_id: impl Into<String>) -> Self {
+        Self {
+            relay_id: relay_id.into(),
+            private: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_private(
+        relay_id: impl Into<String>,
+        private: Arc<dyn std::any::Any + Send + Sync>,
+    ) -> Self {
+        Self {
+            relay_id: relay_id.into(),
+            private: Some(private),
+        }
+    }
+
+    #[must_use]
+    pub fn relay_id(&self) -> &str {
+        &self.relay_id
+    }
+
+    /// The adapter-private resolved profile, if it is of type `T`.
+    #[must_use]
+    pub fn private<T: 'static>(&self) -> Option<&T> {
+        self.private.as_deref().and_then(|p| p.downcast_ref::<T>())
+    }
+}
+
+impl std::fmt::Debug for EmailRoute {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmailRoute")
+            .field("relay_id", &self.relay_id)
+            .field("private", &self.private.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
 /// Transactional email transport trait.
 ///
 /// Implementations: the encrypted `lettre` SMTP transport (`smtp`), the in-process capture
 /// transport used by demos, local development and tests (`capture`), and — from P1.3e — an
-/// HTTP provider adapter (KulaMail) that reuses the same message contract, the stable
-/// `message_id` and the same [`EmailTransportError`] classification, without any refactor.
+/// HTTP provider adapter (KulaMail) that reuses the same message contract, route identity,
+/// stable `message_id` and [`EmailTransportError`] classification.
 ///
-/// **Contract**: `send` performs network I/O and MUST only be called after the business
-/// transaction has committed. A returned [`EmailFailureCategory::Uncertain`] error means the
-/// message may already have been accepted: the caller must mark the delivery « à vérifier »
-/// and must never automatically resend.
+/// **Contract**: `resolve_route` reads the relay profile ONCE (single snapshot); the caller
+/// persists `route.relay_id()` before calling `send` with that same route. `send` performs
+/// network I/O and MUST only be called after the business transaction has committed. An
+/// [`EmailFailureCategory::Uncertain`] error means the message may already have been
+/// accepted: the caller marks the delivery « à vérifier » and never resends automatically.
 #[async_trait]
 pub trait EmailTransport: Send + Sync {
     /// Stable transport code (`"smtp"`, `"capture"`, …) selected by scoped configuration.
     fn code(&self) -> &'static str;
 
-    async fn send(&self, message: &EmailMessage) -> Result<EmailSendReceipt, EmailTransportError>;
+    /// Resolve the relay for one attempt from a single configuration snapshot.
+    async fn resolve_route(&self, scope: Scope) -> Result<EmailRoute, EmailTransportError> {
+        let _ = scope;
+        Ok(EmailRoute::new(self.code()))
+    }
+
+    /// Hand the message to the relay described by `route`.
+    async fn send(
+        &self,
+        route: &EmailRoute,
+        message: &EmailMessage,
+    ) -> Result<EmailSendReceipt, EmailTransportError>;
+}
+
+/// What the capture transport keeps of each simulated message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureRetention {
+    /// Full message (bodies + attachments) — tests and local inspection only.
+    Full,
+    /// Only the simulated result (message id, subject, attachment count, time) — demo servers:
+    /// no recipient, body or PDF copy is ever kept in memory.
+    ResultOnly,
 }
 
 /// A message captured in memory instead of being sent over the network.
@@ -750,36 +950,102 @@ pub trait EmailTransport: Send + Sync {
 pub struct CapturedEmail {
     /// Always `true`: a captured message is labelled simulated, never externally sent.
     pub simulated: bool,
-    pub message: EmailMessage,
+    pub message_id: String,
+    pub subject: String,
+    pub attachment_count: usize,
+    /// The full message, only with [`CaptureRetention::Full`].
+    pub message: Option<EmailMessage>,
 }
 
 /// In-process capture transport for demos, local development and tests.
 ///
 /// It opens NO network connection: in demo mode it is selected before any SMTP connection,
-/// and neither real recipients nor SMTP credentials can override that choice. Captured
-/// messages are inspectable via [`CaptureEmailTransport::captured`].
-#[derive(Debug, Default)]
+/// and neither real recipients nor SMTP credentials can override that choice. The buffer is
+/// BOUNDED (oldest entries dropped first) and entries EXPIRE after `max_age`, so a long-running
+/// demo never accumulates message copies.
+#[derive(Debug)]
 pub struct CaptureEmailTransport {
-    captured: std::sync::Mutex<Vec<CapturedEmail>>,
+    retention: CaptureRetention,
+    max_entries: usize,
+    max_age: std::time::Duration,
+    captured: std::sync::Mutex<std::collections::VecDeque<(std::time::Instant, CapturedEmail)>>,
+}
+
+impl Default for CaptureEmailTransport {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl CaptureEmailTransport {
+    /// Full capture (tests): at most 256 messages kept for one hour.
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self::with_retention(
+            CaptureRetention::Full,
+            256,
+            std::time::Duration::from_secs(3_600),
+        )
     }
 
-    /// All captured messages in arrival order.
+    /// Demo/server capture: keeps only the simulated result of the last `max_entries`
+    /// messages for at most `max_age`.
+    #[must_use]
+    pub fn result_only(max_entries: usize, max_age: std::time::Duration) -> Self {
+        Self::with_retention(CaptureRetention::ResultOnly, max_entries, max_age)
+    }
+
+    #[must_use]
+    pub fn with_retention(
+        retention: CaptureRetention,
+        max_entries: usize,
+        max_age: std::time::Duration,
+    ) -> Self {
+        Self {
+            retention,
+            max_entries: max_entries.max(1),
+            max_age,
+            captured: std::sync::Mutex::new(std::collections::VecDeque::new()),
+        }
+    }
+
+    fn prune(
+        &self,
+        guard: &mut std::collections::VecDeque<(std::time::Instant, CapturedEmail)>,
+        now: std::time::Instant,
+    ) {
+        while let Some((at, _)) = guard.front() {
+            if now.saturating_duration_since(*at) > self.max_age {
+                guard.pop_front();
+            } else {
+                break;
+            }
+        }
+        while guard.len() > self.max_entries {
+            guard.pop_front();
+        }
+    }
+
+    /// All (non-expired) captured messages in arrival order.
     pub fn captured(&self) -> Vec<CapturedEmail> {
-        self.captured
-            .lock()
-            .map(|guard| guard.clone())
-            .unwrap_or_default()
+        let Ok(mut guard) = self.captured.lock() else {
+            return Vec::new();
+        };
+        self.prune(&mut guard, std::time::Instant::now());
+        guard.iter().map(|(_, c)| c.clone()).collect()
+    }
+
+    /// Full messages captured with [`CaptureRetention::Full`].
+    pub fn messages(&self) -> Vec<EmailMessage> {
+        self.captured()
+            .into_iter()
+            .filter_map(|c| c.message)
+            .collect()
     }
 
     /// Number of captured messages.
     pub fn len(&self) -> usize {
-        self.captured.lock().map(|g| g.len()).unwrap_or(0)
+        self.captured().len()
     }
 
     #[must_use]
@@ -800,12 +1066,24 @@ impl EmailTransport for CaptureEmailTransport {
         "capture"
     }
 
-    async fn send(&self, message: &EmailMessage) -> Result<EmailSendReceipt, EmailTransportError> {
+    async fn send(
+        &self,
+        _route: &EmailRoute,
+        message: &EmailMessage,
+    ) -> Result<EmailSendReceipt, EmailTransportError> {
         if let Ok(mut guard) = self.captured.lock() {
-            guard.push(CapturedEmail {
-                simulated: true,
-                message: message.clone(),
-            });
+            let now = std::time::Instant::now();
+            guard.push_back((
+                now,
+                CapturedEmail {
+                    simulated: true,
+                    message_id: message.message_id.clone(),
+                    subject: message.subject.clone(),
+                    attachment_count: message.attachments.len(),
+                    message: (self.retention == CaptureRetention::Full).then(|| message.clone()),
+                },
+            ));
+            self.prune(&mut guard, now);
         }
         Ok(EmailSendReceipt {
             provider_message_id: None,
@@ -1413,6 +1691,117 @@ mod tests {
     use gelyan_types::{ConfigFieldSchema, ConfigFieldType, ScopeLevel};
 
     use super::*;
+
+    fn sample_message(subject: &str) -> EmailMessage {
+        EmailMessage {
+            scope: gelyan_types::Scope::Global,
+            from: "Kopang <no-reply@kopang.test>".to_owned(),
+            reply_to: None,
+            to: "client@example.invalid".to_owned(),
+            subject: subject.to_owned(),
+            text_body: "Bonjour".to_owned(),
+            html_body: None,
+            attachments: vec![
+                EmailAttachment::new("facture.pdf", EmailContentType::pdf(), b"%PDF-1.7".to_vec())
+                    .expect("pdf"),
+            ],
+            message_id: format!("<{subject}@kopang.test>"),
+        }
+    }
+
+    #[tokio::test]
+    async fn server_capture_keeps_only_bounded_results() {
+        let capture = CaptureEmailTransport::result_only(2, std::time::Duration::from_secs(3600));
+        let route = EmailRoute::new("capture");
+        for subject in ["a", "b", "c"] {
+            capture
+                .send(&route, &sample_message(subject))
+                .await
+                .expect("capture");
+        }
+        let kept = capture.captured();
+        assert_eq!(kept.len(), 2, "capacity bound");
+        assert_eq!(kept[0].message_id, "<b@kopang.test>");
+        assert!(
+            kept.iter().all(|c| c.simulated && c.message.is_none()),
+            "no body, address or PDF kept"
+        );
+        assert!(capture.messages().is_empty());
+        assert_eq!(kept[1].attachment_count, 1);
+
+        let expiring = CaptureEmailTransport::result_only(10, std::time::Duration::ZERO);
+        expiring
+            .send(&route, &sample_message("d"))
+            .await
+            .expect("capture");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(expiring.is_empty(), "age bound");
+
+        let full = CaptureEmailTransport::new();
+        full.send(&route, &sample_message("e"))
+            .await
+            .expect("capture");
+        assert_eq!(full.messages()[0].to, "client@example.invalid");
+    }
+
+    #[test]
+    fn attachments_are_validated_never_replaced() {
+        assert!(EmailContentType::parse("application/pdf").is_ok());
+        assert_eq!(
+            EmailContentType::parse(" Text/Plain ")
+                .expect("text")
+                .as_str(),
+            "text/plain"
+        );
+        for bad in [
+            "pdf",
+            "application/pdf; name=x.pdf",
+            "*/*",
+            "image/*",
+            "",
+            "application/",
+        ] {
+            assert!(EmailContentType::parse(bad).is_err(), "{bad}");
+        }
+        assert!(
+            serde_json::from_value::<EmailContentType>(serde_json::json!("not a type")).is_err()
+        );
+        assert!(
+            EmailAttachment::new("f.pdf", EmailContentType::pdf(), b"<html>".to_vec()).is_err(),
+            "PDF type requires PDF bytes"
+        );
+        for name in ["", "../f.pdf", "a\\b.pdf", "a\"b.pdf", "a\nb.pdf"] {
+            assert!(
+                EmailAttachment::new(name, EmailContentType::text_plain(), b"x".to_vec()).is_err(),
+                "{name:?}"
+            );
+        }
+        let ok = EmailAttachment::new("cgv.txt", EmailContentType::text_plain(), b"x".to_vec())
+            .expect("ok");
+        assert_eq!(
+            (ok.filename(), ok.content_type().as_str(), ok.bytes()),
+            ("cgv.txt", "text/plain", &b"x"[..])
+        );
+        let err = EmailTransportError::permanent("smtp_rejected").with_reply_code(550);
+        assert_eq!(
+            (err.category, err.code, err.reply_code),
+            (EmailFailureCategory::Permanent, "smtp_rejected", Some(550))
+        );
+    }
+
+    #[test]
+    fn email_route_debug_never_prints_private_data() {
+        let route = EmailRoute::with_private(
+            "smtp:global:relay:587:starttls",
+            std::sync::Arc::new(String::from("s3cr3t")),
+        );
+        assert!(!format!("{route:?}").contains("s3cr3t"));
+        assert_eq!(
+            route.private::<String>().map(String::as_str),
+            Some("s3cr3t")
+        );
+        assert!(route.private::<u32>().is_none());
+    }
 
     #[test]
     fn order_event_kinds_round_trip_through_job_types() {

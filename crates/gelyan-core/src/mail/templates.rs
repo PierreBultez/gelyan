@@ -60,8 +60,9 @@ impl MailTemplates {
     #[must_use]
     pub fn new() -> Self {
         let mut env = Environment::new();
-        // Lenient undefined: a missing optional key renders empty instead of failing.
-        env.set_undefined_behavior(minijinja::UndefinedBehavior::Chainable);
+        // Strict: a missing field FAILS the render (it never silently renders empty), so an
+        // incomplete context can never produce a message that omits mandatory content.
+        env.set_undefined_behavior(minijinja::UndefinedBehavior::Strict);
         let sources: &[(&str, &str)] = &[
             (
                 "order_confirmation.txt",
@@ -131,32 +132,42 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn ctx() -> serde_json::Value {
+    pub(crate) fn order_ctx() -> serde_json::Value {
         json!({
-            "shop": { "name": "Kopang", "origin": "https://kopang.example", "sender_email": "no-reply@kopang.example" },
+            "shop": { "name": "Kopang", "origin": "https://kopang.example", "contact_email": "contact@kopang.example" },
+            "seller": { "legal_name": "Kopang SAS", "contact_email": "contact@kopang.example", "address": "1 rue de l'Exemple, 75001, Paris, FR", "siren": "123456789", "vat_number": null },
             "locale": "fr-FR",
             "order": {
                 "number": "ORD-2026-000001",
-                "created_at_display": "19 octobre 2026 à 17:26",
+                "created_at_display": "lundi 19 octobre 2026 à 17:26 (UTC+02:00)",
                 "payment_status_code": "pending",
                 "payment_status_label": "Virement bancaire en attente",
                 "provider_code": "bank_transfer",
                 "items": [ { "name": "Pull < géant >", "sku": "KP-PULL-01", "qty": "1", "unit_price_display": "59,00 €", "row_total_display": "59,00 €" } ],
+                "withdrawal_excluded_items": [],
                 "subtotal_display": "59,00 €",
                 "shipping_display": "4,90 €",
                 "tax_display": "12,63 €",
+                "has_discount": false,
                 "discount_display": "0,00 €",
                 "grand_total_display": "76,53 €",
+                "total_paid_display": "0,00 €",
                 "amount_due_display": "76,53 €"
             },
-            "buyer": { "first_name": "Léa", "last_name": "Martin", "email": "lea@example.invalid" },
+            "buyer": { "first_name": "Léa", "last_name": "Martin" },
             "contract": {
                 "terms_version": "cgv-2026-12",
-                "terms_accepted_at_display": "19 octobre 2026 à 17:25",
-                "withdrawal_form_version": "modele-retractation-d221-5-v1",
-                "contract_info_version": "informations-contrat-l221-13-v1"
+                "terms_accepted_at_display": "lundi 19 octobre 2026 à 17:25 (UTC+02:00)",
+                "terms_attachment": "conditions-generales-cgv-2026-12.txt",
+                "terms_sha256": "0".repeat(64),
+                "information_version": crate::mail::contract::CONTRACT_INFO_VERSION,
+                "information_text": crate::mail::contract::CONTRACT_INFO_TEXT_V1,
+                "withdrawal_form_version": crate::mail::contract::WITHDRAWAL_FORM_VERSION,
+                "withdrawal_form_text": crate::mail::contract::WITHDRAWAL_FORM_TEXT_V1
             },
-            "withdrawal": { "url": "https://kopang.example/retractation", "days": 14, "form_version": "modele-retractation-d221-5-v1" }
+            "withdrawal": { "days": 14, "url": "https://retractation.kopang.example/declarer" },
+            "invoice": { "number": "FA-2026-000001", "order_number": "ORD-2026-000001", "issued_at_display": "lundi 19 octobre 2026 à 17:30 (UTC+02:00)", "grand_total_display": "76,53 €" },
+            "shipment": { "number": "EXP-2026-000001", "order_number": "ORD-2026-000001", "shipped_at_display": "mardi 20 octobre 2026 à 09:00 (UTC+02:00)", "items": [ { "name": "Pull", "qty": "1" } ], "tracks": [ { "carrier_label": "Colissimo", "tracking_number": "6A123" } ] }
         })
     }
 
@@ -168,18 +179,17 @@ mod tests {
             locale: "fr-FR".to_owned(),
             transport: "capture".to_owned(),
             links_base_url: "http://127.0.0.1:4200".to_owned(),
-            smtp: None,
-            guest_tracking_email_enabled: false,
-            password_reset_email_enabled: false,
         }
     }
 
     fn full_ctx(id: EmailTemplateId) -> serde_json::Value {
-        let mut ctx = ctx();
+        let mut ctx = order_ctx();
         let extra = crate::mail::render::synthetic_context(id, &settings());
         if let (Some(a), Some(b)) = (ctx.as_object_mut(), extra.as_object()) {
             for (k, v) in b {
-                a.insert(k.clone(), v.clone());
+                if !matches!(k.as_str(), "shop" | "seller") {
+                    a.insert(k.clone(), v.clone());
+                }
             }
         }
         ctx
@@ -188,14 +198,7 @@ mod tests {
     #[test]
     fn all_six_contracts_render_text_and_html() {
         let templates = MailTemplates::new();
-        for id in [
-            EmailTemplateId::OrderConfirmation,
-            EmailTemplateId::Invoice,
-            EmailTemplateId::ShipmentTracking,
-            EmailTemplateId::GuestTrackingLink,
-            EmailTemplateId::PasswordReset,
-            EmailTemplateId::WithdrawalAcknowledgment,
-        ] {
+        for id in EmailTemplateId::ALL {
             let full = full_ctx(id);
             let text = templates.render(id, MailTemplateVariant::Text, &full);
             let html = templates.render(id, MailTemplateVariant::Html, &full);
@@ -207,23 +210,61 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_mandatory_field_fails_instead_of_rendering_empty() {
+        let templates = MailTemplates::new();
+        let mut ctx = order_ctx();
+        if let Some(contract) = ctx.get_mut("contract").and_then(|c| c.as_object_mut()) {
+            contract.remove("withdrawal_form_text");
+        }
+        assert!(
+            templates
+                .render(
+                    EmailTemplateId::OrderConfirmation,
+                    MailTemplateVariant::Text,
+                    &ctx
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn order_confirmation_reproduces_the_frozen_documents() {
+        let templates = MailTemplates::new();
+        for variant in [MailTemplateVariant::Text, MailTemplateVariant::Html] {
+            let out = templates
+                .render(EmailTemplateId::OrderConfirmation, variant, &order_ctx())
+                .expect("renders");
+            assert!(
+                out.contains("Rayez la mention inutile"),
+                "{variant:?}: model form"
+            );
+            assert!(out.contains("L217-3"), "{variant:?}: contract information");
+            assert!(out.contains("conditions-generales-cgv-2026-12.txt"));
+            // MiniJinja's HTML auto-escape encodes `/` as `&#x2f;` (decoded by every client).
+            assert!(
+                out.replace("&#x2f;", "/")
+                    .contains("https://retractation.kopang.example/declarer")
+            );
+        }
+    }
+
+    #[test]
     fn html_escapes_user_data_and_text_does_not() {
         let templates = MailTemplates::new();
         let text = templates
             .render(
                 EmailTemplateId::OrderConfirmation,
                 MailTemplateVariant::Text,
-                &ctx(),
+                &order_ctx(),
             )
             .expect("text renders");
         let html = templates
             .render(
                 EmailTemplateId::OrderConfirmation,
                 MailTemplateVariant::Html,
-                &ctx(),
+                &order_ctx(),
             )
             .expect("html renders");
-        // The product name contains raw HTML: it must appear escaped in HTML, verbatim in text.
         assert!(
             html.contains("Pull &lt; géant &gt;"),
             "HTML must escape: {html}"
@@ -233,7 +274,6 @@ mod tests {
             "raw HTML must never appear"
         );
         assert!(text.contains("Pull < géant >"), "text keeps the raw value");
-        // Money display strings are rendered verbatim.
         assert!(html.contains("76,53 €"));
         assert!(text.contains("76,53 €"));
     }
@@ -241,14 +281,7 @@ mod tests {
     #[test]
     fn templates_contain_no_tracking_pixel_or_promo() {
         let templates = MailTemplates::new();
-        for id in [
-            EmailTemplateId::OrderConfirmation,
-            EmailTemplateId::Invoice,
-            EmailTemplateId::ShipmentTracking,
-            EmailTemplateId::GuestTrackingLink,
-            EmailTemplateId::PasswordReset,
-            EmailTemplateId::WithdrawalAcknowledgment,
-        ] {
+        for id in EmailTemplateId::ALL {
             for variant in [MailTemplateVariant::Text, MailTemplateVariant::Html] {
                 let out = templates
                     .render(id, variant, &full_ctx(id))

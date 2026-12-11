@@ -191,6 +191,26 @@ fn config_aad(scope: Scope, module_id: &str, path: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+/// One stored configuration value with the exact scope it was stored at (secrets decrypted).
+#[derive(Clone)]
+pub struct ScopedConfigRow {
+    pub scope: Scope,
+    pub path: String,
+    pub value: Option<serde_json::Value>,
+    pub secret: Option<String>,
+}
+
+impl std::fmt::Debug for ScopedConfigRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScopedConfigRow")
+            .field("scope", &self.scope)
+            .field("path", &self.path)
+            .field("value", &self.value)
+            .field("secret", &self.secret.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
 /// Origin of a resolved configuration value in the inheritance hierarchy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -395,6 +415,72 @@ impl ConfigService {
             .collect();
         self.validators = Arc::new(map);
         self
+    }
+
+    /// Read every stored value of `module_id` along the `Store -> Channel -> Global` chain of
+    /// `store_id` in ONE query (one database snapshot), decrypting secrets with the AAD of the
+    /// scope they are stored at. Used to resolve coherent multi-field profiles (an SMTP relay
+    /// and the credentials of that same scope) without mixing two configuration versions.
+    pub async fn module_scope_snapshot(
+        &self,
+        store_id: Uuid,
+        module_id: &str,
+    ) -> Result<Vec<ScopedConfigRow>, GelyanError> {
+        type SnapshotRow = (
+            String,
+            Option<Uuid>,
+            String,
+            Option<serde_json::Value>,
+            Option<Vec<u8>>,
+        );
+        let rows: Vec<SnapshotRow> = sqlx::query_as(
+            r#"
+                WITH chain AS (SELECT id, channel_id FROM stores WHERE id = $1)
+                SELECT cv.scope_type, cv.scope_id, cv.path, cv.value_json, cv.encrypted_value
+                FROM config_values cv, chain
+                WHERE cv.module_id = $2
+                  AND (
+                      (cv.scope_type = 'global' AND cv.scope_id IS NULL)
+                      OR (cv.scope_type = 'channel' AND cv.scope_id = chain.channel_id)
+                      OR (cv.scope_type = 'store' AND cv.scope_id = chain.id)
+                  )
+                "#,
+        )
+        .bind(store_id)
+        .bind(module_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (scope_type, scope_id, path, value_json, encrypted) in rows {
+            let scope = match (scope_type.as_str(), scope_id) {
+                ("global", None) => Scope::Global,
+                ("channel", Some(id)) => Scope::Channel(id),
+                ("store", Some(id)) => Scope::Store(id),
+                _ => {
+                    return Err(GelyanError::Internal {
+                        message: "invalid scope row in config_values".to_owned(),
+                    });
+                }
+            };
+            let secret = match encrypted {
+                Some(blob) => {
+                    let aad = config_aad(scope, module_id, &path);
+                    let plain = self.master_key.decrypt(&blob, &aad)?;
+                    Some(String::from_utf8(plain).map_err(|_| GelyanError::Internal {
+                        message: "decrypted secret is not valid UTF-8".to_owned(),
+                    })?)
+                }
+                None => None,
+            };
+            out.push(ScopedConfigRow {
+                scope,
+                path,
+                value: value_json,
+                secret,
+            });
+        }
+        Ok(out)
     }
 
     /// All registered declarative configuration sections.
@@ -699,6 +785,12 @@ impl ConfigService {
                     .load_effective_module_values_tx(&mut tx, channel_id, store_id, module_id)
                     .await?;
                 validator.validate_config(scope, &merged)?;
+            }
+            if module_id == crate::mail::MAIL_MODULE_ID {
+                let merged = self
+                    .load_effective_module_values_tx(&mut tx, channel_id, store_id, module_id)
+                    .await?;
+                crate::mail::settings::validate_saved_mail_config(&merged)?;
             }
         }
 

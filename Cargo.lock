@@ -1182,6 +1182,7 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tracing",
+ "url",
  "uuid",
  "webp",
 ]
@@ -1192,9 +1193,11 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "gelyan-types",
+ "mime",
  "rust_decimal",
  "serde",
  "serde_json",
+ "tokio",
  "uuid",
 ]
 

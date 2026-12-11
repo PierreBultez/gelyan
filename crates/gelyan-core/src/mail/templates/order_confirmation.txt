@@ -11,16 +11,28 @@ Récapitulatif de la commande :
 {% endfor %}  Sous-total : {{ order.subtotal_display }}
   Frais de livraison : {{ order.shipping_display }}
   TVA : {{ order.tax_display }}
-{% if order.discount_display %}  Remise : -{{ order.discount_display }}
+{% if order.has_discount %}  Remise : -{{ order.discount_display }}
 {% endif %}  Total : {{ order.grand_total_display }}
+{% if order.withdrawal_excluded_items %}
+Articles exclus du droit de rétractation :
+{% for item in order.withdrawal_excluded_items %}  - {{ item.name }}{% if item.reason %} ({{ item.reason }}){% endif %}
+{% endfor %}{% endif %}
+Vendeur : {{ seller.legal_name }}{% if seller.siren %}, SIREN {{ seller.siren }}{% endif %}{% if seller.vat_number %}, TVA {{ seller.vat_number }}{% endif %}
+{% if seller.address %}Adresse : {{ seller.address }}
+{% endif %}Contact : {{ shop.contact_email }}
 
-Informations contractuelles (conservées dans leur version du moment de la vente) :
-  Version des conditions générales acceptées : {{ contract.terms_version }} (acceptées le {{ contract.terms_accepted_at_display }})
-  Version du formulaire de rétractation : {{ contract.withdrawal_form_version }}
-  Version des informations contractuelles : {{ contract.contract_info_version }}
+Droit de rétractation ({{ withdrawal.days }} jours)
+{% if withdrawal.url %}Pour vous rétracter, utilisez la fonction de rétractation en ligne : {{ withdrawal.url }} (référence de commande : {{ order.number }}), ou envoyez le formulaire ci-dessous à {{ shop.contact_email }}.
+{% else %}Pour vous rétracter, envoyez le formulaire ci-dessous, ou toute déclaration dénuée d'ambiguïté, à {{ shop.contact_email }} en indiquant la référence de commande {{ order.number }}.
+{% endif %}
+Documents contractuels, dans leur version au moment de la vente :
+  - Conditions générales de vente version {{ contract.terms_version }}, acceptées le {{ contract.terms_accepted_at_display }} : texte intégral joint ({{ contract.terms_attachment }}, empreinte SHA-256 {{ contract.terms_sha256 }}).
+  - Informations contractuelles version {{ contract.information_version }} et formulaire de rétractation version {{ contract.withdrawal_form_version }}, reproduits ci-dessous.
 
-Droit de rétractation (14 jours) : vous pouvez renoncer à ce contrat sans donner de motif dans un délai de {{ withdrawal.days }} jours à compter de la réception des biens. Pour exercer ce droit, utilisez le formulaire en ligne : {{ withdrawal.url }} (référence de commande : {{ order.number }}).
+----------------------------------------------------------------
+{{ contract.information_text }}
+----------------------------------------------------------------
+{{ contract.withdrawal_form_text }}
+----------------------------------------------------------------
 
-Vous pouvez suivre votre commande sur {{ shop.origin }}.
-
-{{ shop.name }}
+{{ shop.name }} — {{ shop.origin }}

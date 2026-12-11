@@ -1,18 +1,26 @@
 //! Durable delivery intents (`email_outbox`) and their lease-fenced state transitions.
 //!
-//! Invariants (migration `20260101000016` + `crates/gelyan-core/tests/p1_3a_transactional_emails.rs`):
-//! - `idempotency_key` is UNIQUE per (event, recipient role, purpose): replaying a committed
-//!   event inserts nothing (`ON CONFLICT DO NOTHING`) and enqueues no second job;
-//! - the intent is written in the same transaction as the business event, so a rollback
-//!   leaves no trace;
-//! - every state write is fenced by `(locked_job_id, locked_at)` — the `async_jobs` lease —
-//!   so a worker whose job was reclaimed after the visibility timeout cannot overwrite the
-//!   new owner;
-//! - a row found `in_progress` when a (re)claimed job arrives means a previous attempt may
-//!   have been accepted by the transport: it becomes `uncertain` (« à vérifier »), never an
-//!   automatic resend.
+//! States (`migration 20260101000016`, enforced by CHECK constraints and a transition trigger):
+//!
+//! ```text
+//! pending ──claim──▶ in_progress ──begin attempt──▶ sending ──▶ sent
+//!    ▲                  │  │                           │ ├────▶ failed     (established refusal)
+//!    │                  │  └──▶ failed / uncertain     │ ├────▶ uncertain  (acceptance unknown)
+//!    └──── transient ───┴──────────────────────────────┘ └────▶ pending    (established 4yz, retry)
+//! failed / uncertain ──manual retry (fresh budget)──▶ pending
+//! ```
+//!
+//! - `in_progress` means "prepared by a worker, nothing handed over yet": a reclaimed lease
+//!   finding it simply resumes. `sending` means "a handoff started": a reclaimed lease finding
+//!   it marks the delivery « à vérifier » (`uncertain`) and never resends automatically.
+//! - Every write is fenced by the REAL `async_jobs` lease (`status = 'processing'` and the
+//!   claim's `locked_at`), re-checked inside the same transaction, and by the intent's
+//!   `active_job_id`: only one job can work on an intent, and a delayed worker whose lease
+//!   was reclaimed can neither start a handoff nor record an outcome.
+//! - The intent holds identifiers only; the recipient address lives in the erasable
+//!   `email_outbox_recipients` copy.
 
-use gelyan_types::{GelyanError, Scope};
+use gelyan_types::GelyanError;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{Postgres, Transaction};
@@ -26,6 +34,14 @@ pub const JOB_TYPE_EMAIL_DELIVER: &str = "email.deliver";
 
 /// Version of every MiniJinja template shipped in P1.3a.
 pub const EMAIL_TEMPLATE_VERSION: &str = "v1";
+
+/// Real delivery attempts allowed per attempt budget (a manual retry opens a new budget).
+pub const EMAIL_MAX_ATTEMPTS: i32 = 6;
+
+/// Claims allowed for one `email.deliver` job (preparation waits such as a PDF still being
+/// sealed included). When they run out the intent becomes `failed` (`retries_exhausted`)
+/// before the job is completed, so an intent is never left pending without a job.
+pub const EMAIL_JOB_MAX_ATTEMPTS: i32 = 20;
 
 /// The six transactional message contracts (spec §4). `withdrawal_acknowledgment` is rendered
 /// and tested now; its live trigger lands with P1.3b. `guest_tracking_link` and
@@ -43,6 +59,15 @@ pub enum EmailTemplateId {
 }
 
 impl EmailTemplateId {
+    pub const ALL: [Self; 6] = [
+        Self::OrderConfirmation,
+        Self::Invoice,
+        Self::ShipmentTracking,
+        Self::GuestTrackingLink,
+        Self::PasswordReset,
+        Self::WithdrawalAcknowledgment,
+    ];
+
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -61,15 +86,7 @@ impl EmailTemplateId {
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        Some(match s {
-            "order_confirmation" => Self::OrderConfirmation,
-            "invoice" => Self::Invoice,
-            "shipment_tracking" => Self::ShipmentTracking,
-            "guest_tracking_link" => Self::GuestTrackingLink,
-            "password_reset" => Self::PasswordReset,
-            "withdrawal_acknowledgment" => Self::WithdrawalAcknowledgment,
-            _ => return None,
-        })
+        Self::ALL.into_iter().find(|t| t.as_str() == s)
     }
 }
 
@@ -101,6 +118,7 @@ impl RecipientRole {
 pub struct EmailIntent {
     pub template: EmailTemplateId,
     pub recipient_role: RecipientRole,
+    /// Stored ONLY in the private, erasable `email_outbox_recipients` copy.
     pub recipient_email: String,
     pub legal_entity_id: Uuid,
     pub channel_id: Uuid,
@@ -111,7 +129,6 @@ pub struct EmailIntent {
     pub event_id: Uuid,
     /// Stable logical message id (SMTP Message-ID / provider idempotency key).
     pub message_id: String,
-    pub max_attempts: i32,
 }
 
 impl EmailIntent {
@@ -127,7 +144,7 @@ impl EmailIntent {
     }
 }
 
-/// Persisted `email_outbox` row.
+/// Persisted `email_outbox` row (no personal data).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailOutboxRow {
     pub id: Uuid,
@@ -136,40 +153,116 @@ pub struct EmailOutboxRow {
     pub template_id: String,
     pub template_version: String,
     pub recipient_role: String,
-    pub recipient_email: String,
     pub legal_entity_id: Uuid,
     pub channel_id: Uuid,
     pub store_id: Uuid,
     pub payload: serde_json::Value,
     pub status: String,
     pub attempts: i32,
+    pub attempt_base: i32,
     pub max_attempts: i32,
     pub run_at: OffsetDateTime,
+    pub active_job_id: Option<Uuid>,
     pub locked_job_id: Option<Uuid>,
     pub locked_at: Option<OffsetDateTime>,
-    pub handed_off_at: Option<OffsetDateTime>,
+    pub last_attempt_at: Option<OffsetDateTime>,
+    pub accepted_at: Option<OffsetDateTime>,
     pub transport_code: Option<String>,
+    pub relay_id: Option<String>,
+    pub accept_relay_change: bool,
     pub provider_message_id: Option<String>,
     pub failure_category: Option<String>,
-    pub last_error: Option<String>,
+    pub failure_code: Option<String>,
+    pub smtp_reply_code: Option<i32>,
     pub created_at: OffsetDateTime,
     pub updated_at: OffsetDateTime,
 }
 
-/// Insert a delivery intent + its identifier-only worker job in the caller's transaction.
+impl EmailOutboxRow {
+    /// Attempts consumed in the current budget.
+    #[must_use]
+    pub const fn budget_used(&self) -> i32 {
+        self.attempts - self.attempt_base
+    }
+
+    #[must_use]
+    pub fn payload_uuid(&self, key: &str) -> Option<Uuid> {
+        self.payload
+            .get(key)
+            .and_then(|v| v.as_str())
+            .and_then(|s| Uuid::parse_str(s).ok())
+    }
+}
+
+const ROW_COLUMNS: &str = "id, message_id, idempotency_key, template_id, template_version, \
+     recipient_role, legal_entity_id, channel_id, store_id, payload, status, attempts, \
+     attempt_base, max_attempts, run_at, active_job_id, locked_job_id, locked_at, \
+     last_attempt_at, accepted_at, transport_code, relay_id, accept_relay_change, \
+     provider_message_id, failure_category, failure_code, smtp_reply_code, created_at, updated_at";
+
+impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for EmailOutboxRow {
+    fn from_row(row: &'r sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+        use sqlx::Row;
+        Ok(Self {
+            id: row.try_get("id")?,
+            message_id: row.try_get("message_id")?,
+            idempotency_key: row.try_get("idempotency_key")?,
+            template_id: row.try_get("template_id")?,
+            template_version: row.try_get("template_version")?,
+            recipient_role: row.try_get("recipient_role")?,
+            legal_entity_id: row.try_get("legal_entity_id")?,
+            channel_id: row.try_get("channel_id")?,
+            store_id: row.try_get("store_id")?,
+            payload: row.try_get("payload")?,
+            status: row.try_get("status")?,
+            attempts: row.try_get("attempts")?,
+            attempt_base: row.try_get("attempt_base")?,
+            max_attempts: row.try_get("max_attempts")?,
+            run_at: row.try_get("run_at")?,
+            active_job_id: row.try_get("active_job_id")?,
+            locked_job_id: row.try_get("locked_job_id")?,
+            locked_at: row.try_get("locked_at")?,
+            last_attempt_at: row.try_get("last_attempt_at")?,
+            accepted_at: row.try_get("accepted_at")?,
+            transport_code: row.try_get("transport_code")?,
+            relay_id: row.try_get("relay_id")?,
+            accept_relay_change: row.try_get("accept_relay_change")?,
+            provider_message_id: row.try_get("provider_message_id")?,
+            failure_category: row.try_get("failure_category")?,
+            failure_code: row.try_get("failure_code")?,
+            smtp_reply_code: row.try_get("smtp_reply_code")?,
+            created_at: row.try_get("created_at")?,
+            updated_at: row.try_get("updated_at")?,
+        })
+    }
+}
+
+/// Job ids come from PostgreSQL's `uuidv7()` like every other `async_jobs` row: it is monotonic
+/// within a session, so a delivery job enqueued after another job of the same transaction (e.g.
+/// `order.placed`) is always claimed after it at equal `run_at` (a Rust-side id would order the
+/// two by two different clocks).
+async fn next_job_id_tx(tx: &mut Transaction<'_, Postgres>) -> Result<Uuid, GelyanError> {
+    sqlx::query_scalar("SELECT uuidv7()")
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db_err)
+}
+
+/// Insert a delivery intent, its private recipient copy and its identifier-only worker job in
+/// the caller's transaction.
 ///
 /// Returns `Ok(None)` when the unique key already exists (replayed event): no second logical
-/// message, no second job. Returns the new row id otherwise.
+/// message, no second job.
 pub async fn enqueue_email_tx(
     tx: &mut Transaction<'_, Postgres>,
     intent: &EmailIntent,
 ) -> Result<Option<Uuid>, GelyanError> {
+    let job_id = next_job_id_tx(tx).await?;
     let id: Option<Uuid> = sqlx::query_scalar(
         r#"
         INSERT INTO email_outbox (
-            message_id, idempotency_key, template_id, template_version,
-            recipient_role, recipient_email, legal_entity_id, channel_id, store_id,
-            payload, max_attempts
+            message_id, idempotency_key, template_id, template_version, recipient_role,
+            legal_entity_id, channel_id, store_id, payload, max_attempts, active_job_id
         )
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
         ON CONFLICT (idempotency_key) DO NOTHING
@@ -181,12 +274,12 @@ pub async fn enqueue_email_tx(
     .bind(intent.template.as_str())
     .bind(intent.template.version())
     .bind(intent.recipient_role.as_str())
-    .bind(intent.recipient_email.trim())
     .bind(intent.legal_entity_id)
     .bind(intent.channel_id)
     .bind(intent.store_id)
     .bind(&intent.payload)
-    .bind(intent.max_attempts)
+    .bind(EMAIL_MAX_ATTEMPTS)
+    .bind(job_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db_err)?;
@@ -195,16 +288,24 @@ pub async fn enqueue_email_tx(
         return Ok(None);
     };
 
+    sqlx::query("INSERT INTO email_outbox_recipients (email_id, recipient_email) VALUES ($1, $2)")
+        .bind(id)
+        .bind(intent.recipient_email.trim())
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
+
     // The worker job contains identifiers only.
     sqlx::query(
         r#"
-        INSERT INTO async_jobs (queue, job_type, payload, max_attempts)
-        VALUES ('default', $1, jsonb_build_object('email_id', $2), $3)
+        INSERT INTO async_jobs (id, queue, job_type, payload, max_attempts)
+        VALUES ($1, 'default', $2, jsonb_build_object('email_id', $3::uuid), $4)
         "#,
     )
+    .bind(job_id)
     .bind(JOB_TYPE_EMAIL_DELIVER)
     .bind(id)
-    .bind(intent.max_attempts)
+    .bind(EMAIL_JOB_MAX_ATTEMPTS)
     .execute(&mut **tx)
     .await
     .map_err(db_err)?;
@@ -223,28 +324,40 @@ pub struct MailEventScope {
     pub origin: String,
 }
 
+fn order_contact_intent(
+    template: EmailTemplateId,
+    slug: &str,
+    event_id: Uuid,
+    payload: serde_json::Value,
+    scope: &MailEventScope,
+) -> EmailIntent {
+    EmailIntent {
+        template,
+        recipient_role: RecipientRole::OrderContact,
+        recipient_email: scope.recipient_email.clone(),
+        legal_entity_id: scope.legal_entity_id,
+        channel_id: scope.channel_id,
+        store_id: scope.store_id,
+        payload,
+        event_id,
+        message_id: stable_message_id(slug, event_id, &scope.origin),
+    }
+}
+
 /// Enqueue the order-confirmation intent (called inside `place_order` phase 1).
 pub async fn enqueue_order_confirmation_tx(
     tx: &mut Transaction<'_, Postgres>,
     order_id: Uuid,
     scope: &MailEventScope,
 ) -> Result<Option<Uuid>, GelyanError> {
-    enqueue_email_tx(
-        tx,
-        &EmailIntent {
-            template: EmailTemplateId::OrderConfirmation,
-            recipient_role: RecipientRole::OrderContact,
-            recipient_email: scope.recipient_email.clone(),
-            legal_entity_id: scope.legal_entity_id,
-            channel_id: scope.channel_id,
-            store_id: scope.store_id,
-            payload: json!({ "order_id": order_id }),
-            event_id: order_id,
-            message_id: stable_message_id("order-confirmation", order_id, &scope.origin),
-            max_attempts: 6,
-        },
-    )
-    .await
+    let intent = order_contact_intent(
+        EmailTemplateId::OrderConfirmation,
+        "order-confirmation",
+        order_id,
+        json!({ "order_id": order_id }),
+        scope,
+    );
+    enqueue_email_tx(tx, &intent).await
 }
 
 /// Enqueue the invoice intent (called inside the Factur-X seal transaction).
@@ -254,22 +367,14 @@ pub async fn enqueue_invoice_sealed_tx(
     order_id: Uuid,
     scope: &MailEventScope,
 ) -> Result<Option<Uuid>, GelyanError> {
-    enqueue_email_tx(
-        tx,
-        &EmailIntent {
-            template: EmailTemplateId::Invoice,
-            recipient_role: RecipientRole::OrderContact,
-            recipient_email: scope.recipient_email.clone(),
-            legal_entity_id: scope.legal_entity_id,
-            channel_id: scope.channel_id,
-            store_id: scope.store_id,
-            payload: json!({ "invoice_id": invoice_id, "order_id": order_id }),
-            event_id: invoice_id,
-            message_id: stable_message_id("invoice", invoice_id, &scope.origin),
-            max_attempts: 6,
-        },
-    )
-    .await
+    let intent = order_contact_intent(
+        EmailTemplateId::Invoice,
+        "invoice",
+        invoice_id,
+        json!({ "invoice_id": invoice_id, "order_id": order_id }),
+        scope,
+    );
+    enqueue_email_tx(tx, &intent).await
 }
 
 /// Enqueue the shipment-dispatch intent (called inside the shipment transaction, only when
@@ -280,96 +385,115 @@ pub async fn enqueue_shipment_dispatch_tx(
     order_id: Uuid,
     scope: &MailEventScope,
 ) -> Result<Option<Uuid>, GelyanError> {
-    enqueue_email_tx(
-        tx,
-        &EmailIntent {
-            template: EmailTemplateId::ShipmentTracking,
-            recipient_role: RecipientRole::OrderContact,
-            recipient_email: scope.recipient_email.clone(),
-            legal_entity_id: scope.legal_entity_id,
-            channel_id: scope.channel_id,
-            store_id: scope.store_id,
-            payload: json!({ "shipment_id": shipment_id, "order_id": order_id }),
-            event_id: shipment_id,
-            message_id: stable_message_id("shipment-tracking", shipment_id, &scope.origin),
-            max_attempts: 6,
-        },
-    )
-    .await
+    let intent = order_contact_intent(
+        EmailTemplateId::ShipmentTracking,
+        "shipment-tracking",
+        shipment_id,
+        json!({ "shipment_id": shipment_id, "order_id": order_id }),
+        scope,
+    );
+    enqueue_email_tx(tx, &intent).await
 }
 
-/// Build the stable logical message id: `<template-event@host>` (reused verbatim on any
-/// redelivery so the transport/provider can deduplicate an uncertain handoff).
+/// Build the stable logical message id: `<template-event@host>`.
 #[must_use]
-pub fn stable_message_id(template_slug: &str, event_id: Uuid, origin_host: &str) -> String {
-    let host = sanitize_host(origin_host);
+pub fn stable_message_id(template_slug: &str, event_id: Uuid, origin: &str) -> String {
+    let host = url::Url::parse(origin.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .map(|h| {
+            h.chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
+                .collect::<String>()
+        })
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "gelyan.local".to_owned());
     format!("<{template_slug}-{event_id}@{host}>")
 }
 
-fn sanitize_host(origin_host: &str) -> String {
-    let host: String = origin_host
-        .trim()
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .split(['/', '?', '#', ':'])
-        .next()
-        .unwrap_or("gelyan.local")
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
-        .collect();
-    if host.is_empty() {
-        "gelyan.local".to_owned()
-    } else {
-        host
-    }
+/// Is the claim's `async_jobs` lease still held? (`FOR SHARE`: a concurrent reclaim waits for
+/// this transaction, and this transaction sees a completed reclaim.)
+pub async fn job_lease_held_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    job: &ClaimedAsyncJob,
+) -> Result<bool, GelyanError> {
+    let held: Option<i32> = sqlx::query_scalar(
+        r#"SELECT 1 FROM async_jobs
+           WHERE id = $1 AND status = 'processing' AND locked_at = $2
+           FOR SHARE"#,
+    )
+    .bind(job.id)
+    .bind(job.locked_at)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    Ok(held.is_some())
 }
 
 /// What the delivery worker must do with a claimed job, decided inside a short transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClaimOutcome {
-    /// Nothing to do (already terminal, or not a manual retry): the job completes cleanly.
+    /// Nothing to do (terminal, stale job, or lease no longer held).
     Skip,
-    /// A previous attempt started but its outcome is unknown (worker crashed after a possible
-    /// SMTP acceptance): mark « à vérifier » and complete the job — never auto-resend.
-    MarkUncertain,
-    /// Proceed to dispatch: the row is now `in_progress`, fenced by this job's lease.
+    /// A handoff had started under a previous claim and its outcome is unknown (worker crashed
+    /// after a possible acceptance): marked « à vérifier » — never auto-resent.
+    MarkedUncertain,
+    /// Proceed: the row is now `in_progress`, fenced by this job's lease.
     Dispatch(Box<EmailOutboxRow>),
 }
 
 /// Load and fence the outbox row for a claimed `email.deliver` job.
-///
-/// `manual_retry` comes from the Admin safe-retry endpoint: it is the only path that may move
-/// a `failed`/`uncertain` row back into `in_progress` (with a fresh bounded attempt budget and
-/// the SAME stable `message_id`).
 pub async fn claim_email_for_job_tx(
     tx: &mut Transaction<'_, Postgres>,
     email_id: Uuid,
     job: &ClaimedAsyncJob,
-    manual_retry: bool,
 ) -> Result<ClaimOutcome, GelyanError> {
-    let row = load_row_tx(tx, email_id).await?;
-    let Some(row) = row else {
+    if !job_lease_held_tx(tx, job).await? {
+        return Ok(ClaimOutcome::Skip);
+    }
+    let Some(row) = load_row_tx(tx, email_id).await? else {
         return Ok(ClaimOutcome::Skip);
     };
-
+    if row.active_job_id != Some(job.id) {
+        // Only the intent's active job may work on it (a retry replaced this one).
+        return Ok(ClaimOutcome::Skip);
+    }
     match row.status.as_str() {
-        "sent" => Ok(ClaimOutcome::Skip),
-        "in_progress" => {
-            // A previous claim started a send whose outcome is unknown. The reclaiming job
-            // holds the (new) async_jobs lease, so it is authoritative: the stale row lease is
-            // cleared here, not matched (that is what makes a crash-after-acceptance safe).
-            mark_uncertain_on_reclaim_tx(tx, &row).await?;
-            Ok(ClaimOutcome::MarkUncertain)
+        "sent" | "failed" | "uncertain" => Ok(ClaimOutcome::Skip),
+        "sending" => {
+            sqlx::query(
+                r#"
+                UPDATE email_outbox
+                SET status = 'uncertain',
+                    failure_category = 'uncertain',
+                    failure_code = 'worker_interrupted_after_handoff',
+                    smtp_reply_code = NULL,
+                    locked_job_id = NULL,
+                    locked_at = NULL
+                WHERE id = $1 AND status = 'sending'
+                "#,
+            )
+            .bind(row.id)
+            .execute(&mut **tx)
+            .await
+            .map_err(db_err)?;
+            Ok(ClaimOutcome::MarkedUncertain)
         }
-        "failed" | "uncertain" => {
-            if !manual_retry {
-                return Ok(ClaimOutcome::Skip);
-            }
-            let row = reset_for_manual_retry_tx(tx, &row, job).await?;
-            Ok(ClaimOutcome::Dispatch(Box::new(row)))
-        }
-        "pending" => {
-            let row = mark_in_progress_tx(tx, &row, job).await?;
+        // `in_progress`: a previous claim prepared the message but never started a handoff
+        // (no attempt was counted): this lease resumes it.
+        "pending" | "in_progress" => {
+            let row: EmailOutboxRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                r#"UPDATE email_outbox
+                   SET status = 'in_progress', locked_job_id = $2, locked_at = $3
+                   WHERE id = $1 AND status IN ('pending', 'in_progress')
+                   RETURNING {ROW_COLUMNS}"#
+            )))
+            .bind(row.id)
+            .bind(job.id)
+            .bind(job.locked_at)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(db_err)?;
             Ok(ClaimOutcome::Dispatch(Box::new(row)))
         }
         other => Err(GelyanError::Internal {
@@ -382,254 +506,260 @@ pub async fn load_row_tx(
     tx: &mut Transaction<'_, Postgres>,
     email_id: Uuid,
 ) -> Result<Option<EmailOutboxRow>, GelyanError> {
-    sqlx::query_as!(
-        EmailOutboxRow,
-        r#"
-        SELECT id, message_id, idempotency_key, template_id, template_version,
-               recipient_role, recipient_email, legal_entity_id, channel_id, store_id,
-               payload, status, attempts, max_attempts, run_at, locked_job_id, locked_at,
-               handed_off_at, transport_code, provider_message_id, failure_category,
-               last_error, created_at, updated_at
-        FROM email_outbox
-        WHERE id = $1
-        FOR UPDATE
-        "#,
-        email_id,
-    )
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {ROW_COLUMNS} FROM email_outbox WHERE id = $1 FOR UPDATE"
+    )))
+    .bind(email_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db_err)
 }
 
-fn fenced(_row: &EmailOutboxRow, job: &ClaimedAsyncJob) -> (Uuid, OffsetDateTime) {
-    (job.id, job.locked_at)
-}
-
-async fn mark_in_progress_tx(
+/// Read the private recipient copy (`None` once erased).
+pub async fn recipient_of_tx(
     tx: &mut Transaction<'_, Postgres>,
-    row: &EmailOutboxRow,
-    job: &ClaimedAsyncJob,
-) -> Result<EmailOutboxRow, GelyanError> {
-    let (job_id, locked_at) = fenced(row, job);
-    let updated = sqlx::query_as!(
-        EmailOutboxRow,
-        r#"
-        UPDATE email_outbox
-        SET status = 'in_progress',
-            locked_job_id = $2,
-            locked_at = $3,
-            updated_at = now()
-        WHERE id = $1 AND status = 'pending'
-        RETURNING id, message_id, idempotency_key, template_id, template_version,
-                  recipient_role, recipient_email, legal_entity_id, channel_id, store_id,
-                  payload, status, attempts, max_attempts, run_at, locked_job_id, locked_at,
-                  handed_off_at, transport_code, provider_message_id, failure_category,
-                  last_error, created_at, updated_at
-        "#,
-        row.id,
-        job_id,
-        locked_at,
+    email_id: Uuid,
+) -> Result<Option<String>, GelyanError> {
+    let row: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT recipient_email FROM email_outbox_recipients WHERE email_id = $1",
     )
+    .bind(email_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db_err)?;
-    updated.ok_or_else(|| GelyanError::Internal {
-        message: "email_outbox row changed state concurrently".to_owned(),
-    })
+    Ok(row.flatten())
 }
 
-async fn reset_for_manual_retry_tx(
+/// Erase the private recipient copy (source anonymized, recipient no longer eligible).
+pub async fn erase_recipient_tx(
     tx: &mut Transaction<'_, Postgres>,
-    row: &EmailOutboxRow,
-    job: &ClaimedAsyncJob,
-) -> Result<EmailOutboxRow, GelyanError> {
-    let (job_id, locked_at) = fenced(row, job);
-    let updated = sqlx::query_as!(
-        EmailOutboxRow,
-        r#"
-        UPDATE email_outbox
-        SET status = 'in_progress',
-            attempts = 0,
-            run_at = now(),
-            locked_job_id = $2,
-            locked_at = $3,
-            failure_category = NULL,
-            last_error = NULL,
-            updated_at = now()
-        WHERE id = $1 AND status IN ('failed', 'uncertain')
-        RETURNING id, message_id, idempotency_key, template_id, template_version,
-                  recipient_role, recipient_email, legal_entity_id, channel_id, store_id,
-                  payload, status, attempts, max_attempts, run_at, locked_job_id, locked_at,
-                  handed_off_at, transport_code, provider_message_id, failure_category,
-                  last_error, created_at, updated_at
-        "#,
-        row.id,
-        job_id,
-        locked_at,
-    )
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(db_err)?;
-    updated.ok_or_else(|| GelyanError::Internal {
-        message: "email_outbox row is not in a retryable state".to_owned(),
-    })
-}
-
-/// Mark the row « à vérifier » when a reclaimed job finds an in-progress send: the new job
-/// lease is authoritative (the old worker is gone), so the stale row lease is cleared.
-pub(crate) async fn mark_uncertain_on_reclaim_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    row: &EmailOutboxRow,
+    email_id: Uuid,
 ) -> Result<(), GelyanError> {
     sqlx::query(
-        r#"
-        UPDATE email_outbox
-        SET status = 'uncertain',
-            failure_category = 'uncertain',
-            last_error = 'transport outcome unknown (worker interrupted during handoff)',
-            handed_off_at = COALESCE(handed_off_at, now()),
-            locked_job_id = NULL,
-            locked_at = NULL,
-            updated_at = now()
-        WHERE id = $1 AND status = 'in_progress'
-        "#,
+        r#"UPDATE email_outbox_recipients SET recipient_email = NULL, erased_at = now()
+           WHERE email_id = $1 AND recipient_email IS NOT NULL"#,
     )
-    .bind(row.id)
+    .bind(email_id)
     .execute(&mut **tx)
     .await
     .map_err(db_err)?;
     Ok(())
 }
 
-/// Record a successful handoff (fenced by the job lease).
-pub async fn mark_sent_tx(
+/// Start ONE real attempt: `in_progress -> sending`, counting it and recording the relay
+/// identity BEFORE any I/O. Fenced by the real job lease and the row's lease copy.
+pub async fn begin_attempt_tx(
     tx: &mut Transaction<'_, Postgres>,
     row: &EmailOutboxRow,
     job: &ClaimedAsyncJob,
     transport_code: &str,
+    relay_id: &str,
+) -> Result<bool, GelyanError> {
+    if !job_lease_held_tx(tx, job).await? {
+        return Ok(false);
+    }
+    let updated = sqlx::query(
+        r#"
+        UPDATE email_outbox
+        SET status = 'sending',
+            attempts = attempts + 1,
+            last_attempt_at = now(),
+            transport_code = $4,
+            relay_id = $5,
+            accept_relay_change = FALSE
+        WHERE id = $1 AND status = 'in_progress' AND locked_job_id = $2 AND locked_at = $3
+        "#,
+    )
+    .bind(row.id)
+    .bind(job.id)
+    .bind(job.locked_at)
+    .bind(transport_code)
+    .bind(relay_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    Ok(updated.rows_affected() == 1)
+}
+
+/// A fixed diagnostic recorded with a failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub category: &'static str,
+    pub code: &'static str,
+    pub reply_code: Option<u16>,
+}
+
+/// Where an attempt or a preparation step left the intent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settlement {
+    /// Transport acceptance confirmed.
+    Sent,
+    /// Established, temporary non-acceptance: back to `pending`, next try at `run_at`.
+    Retry { backoff_seconds: i64 },
+    /// Established, final non-acceptance (or exhausted budget, or blocked eligibility).
+    Failed,
+    /// The transport may have accepted the message: « à vérifier ».
+    Uncertain,
+}
+
+/// Record the outcome of the current claim, fenced by the real lease and the row lease copy.
+/// `from` is `in_progress` (preparation outcome) or `sending` (handoff outcome).
+pub async fn settle_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    row: &EmailOutboxRow,
+    job: &ClaimedAsyncJob,
+    from: &str,
+    settlement: Settlement,
+    diagnostic: Option<Diagnostic>,
     provider_message_id: Option<&str>,
 ) -> Result<bool, GelyanError> {
-    let (job_id, locked_at) = fenced(row, job);
+    if !job_lease_held_tx(tx, job).await? {
+        return Ok(false);
+    }
+    let (status, backoff) = match settlement {
+        Settlement::Sent => ("sent", 0_i64),
+        Settlement::Retry { backoff_seconds } => ("pending", backoff_seconds.max(0)),
+        Settlement::Failed => ("failed", 0),
+        Settlement::Uncertain => ("uncertain", 0),
+    };
+    let (category, code, reply) = match diagnostic {
+        Some(d) if status != "sent" => {
+            (Some(d.category), Some(d.code), d.reply_code.map(i32::from))
+        }
+        _ => (None, None, None),
+    };
     let updated = sqlx::query(
         r#"
         UPDATE email_outbox
-        SET status = 'sent',
-            handed_off_at = now(),
-            transport_code = $2,
-            provider_message_id = $3,
-            failure_category = NULL,
-            last_error = NULL,
+        SET status = $4,
+            accepted_at = CASE WHEN $4 = 'sent' THEN now() ELSE NULL END,
+            provider_message_id = CASE WHEN $4 = 'sent' THEN $5 ELSE provider_message_id END,
+            run_at = CASE WHEN $4 = 'pending' THEN now() + ($6::bigint * interval '1 second') ELSE run_at END,
+            failure_category = $7,
+            failure_code = $8,
+            smtp_reply_code = $9,
             locked_job_id = NULL,
-            locked_at = NULL,
-            updated_at = now()
-        WHERE id = $1 AND status = 'in_progress' AND locked_job_id = $4 AND locked_at = $5
+            locked_at = NULL
+        WHERE id = $1 AND status = $10 AND locked_job_id = $2 AND locked_at = $3
         "#,
     )
     .bind(row.id)
-    .bind(transport_code)
+    .bind(job.id)
+    .bind(job.locked_at)
+    .bind(status)
     .bind(provider_message_id)
-    .bind(job_id)
-    .bind(locked_at)
-    .execute(&mut **tx)
-    .await
-    .map_err(db_err)?;
-    Ok(updated.rows_affected() == 1)
-}
-
-/// Record a failure: either back to `pending` with growing backoff, or terminal `failed` once
-/// `attempts >= max_attempts`. Returns `true` when the row reached a terminal state.
-pub(crate) async fn mark_failure_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    row: &EmailOutboxRow,
-    job: &ClaimedAsyncJob,
-    category: &str,
-    scrubbed_error: &str,
-    backoff_seconds: i64,
-) -> Result<bool, GelyanError> {
-    let (job_id, locked_at) = fenced(row, job);
-    let next_attempts = row.attempts.saturating_add(1);
-    let terminal = next_attempts >= row.max_attempts;
-    let updated = sqlx::query(
-        r#"
-        UPDATE email_outbox
-        SET status = CASE WHEN $6 THEN 'failed' ELSE 'pending' END,
-            attempts = $7,
-            run_at = CASE WHEN $6 THEN run_at ELSE now() + ($8::bigint * interval '1 second') END,
-            failure_category = $2,
-            last_error = $3,
-            handed_off_at = COALESCE(handed_off_at, now()),
-            locked_job_id = NULL,
-            locked_at = NULL,
-            updated_at = now()
-        WHERE id = $1 AND status = 'in_progress' AND locked_job_id = $4 AND locked_at = $5
-        "#,
-    )
-    .bind(row.id)
+    .bind(backoff)
     .bind(category)
-    .bind(scrubbed_error)
-    .bind(job_id)
-    .bind(locked_at)
-    .bind(terminal)
-    .bind(next_attempts)
-    .bind(backoff_seconds)
-    .execute(&mut **tx)
-    .await
-    .map_err(db_err)?;
-    Ok(updated.rows_affected() == 1 && terminal)
-}
-
-/// Record an uncertain handoff after a dispatched-but-unknown transport outcome (fenced).
-pub(crate) async fn mark_uncertain_after_dispatch_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    row: &EmailOutboxRow,
-    job: &ClaimedAsyncJob,
-    scrubbed_error: &str,
-) -> Result<bool, GelyanError> {
-    let (job_id, locked_at) = fenced(row, job);
-    let updated = sqlx::query(
-        r#"
-        UPDATE email_outbox
-        SET status = 'uncertain',
-            failure_category = 'uncertain',
-            last_error = $2,
-            handed_off_at = now(),
-            attempts = attempts + 1,
-            locked_job_id = NULL,
-            locked_at = NULL,
-            updated_at = now()
-        WHERE id = $1 AND status = 'in_progress' AND locked_job_id = $3 AND locked_at = $4
-        "#,
-    )
-    .bind(row.id)
-    .bind(scrubbed_error)
-    .bind(job_id)
-    .bind(locked_at)
+    .bind(code)
+    .bind(reply)
+    .bind(from)
     .execute(&mut **tx)
     .await
     .map_err(db_err)?;
     Ok(updated.rows_affected() == 1)
 }
 
-/// Entitlement re-check outcome: whether the message may still be dispatched.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Entitlement {
-    Allowed,
-    /// The underlying record became ineligible (anonymized / archived / not sealed): the
-    /// intent is blocked, never sent.
-    Blocked,
-    /// Rendering is pending (e.g. Factur-X PDF not sealed yet): retry later, transient.
-    Pending,
-}
-
-/// Scope of an outbox row as a [`Scope`] for scoped config resolution.
-#[must_use]
-pub fn row_scope(row: &EmailOutboxRow) -> Scope {
-    Scope::Store(row.store_id)
+/// Safe manual retry: atomically reserve a `failed` / `uncertain` intent for ONE new job.
+///
+/// Returns the new job id. A concurrent request finds the intent `pending` (or the unique
+/// active-job index taken) and gets `409 not_retryable`.
+pub async fn reserve_manual_retry_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    email_id: Uuid,
+    accept_relay_change: bool,
+) -> Result<Uuid, GelyanError> {
+    let Some(row) = load_row_tx(tx, email_id).await? else {
+        return Err(GelyanError::NotFound {
+            resource: format!("email_outbox {email_id}"),
+        });
+    };
+    match row.status.as_str() {
+        "failed" | "uncertain" => {}
+        "sent" => {
+            return Err(GelyanError::Conflict {
+                code: "already_sent".to_owned(),
+                message: "this message was accepted by the transport; it cannot be resent"
+                    .to_owned(),
+            });
+        }
+        _ => {
+            return Err(GelyanError::Conflict {
+                code: "not_retryable".to_owned(),
+                message: "only a failed or « à vérifier » message without an active delivery can be retried"
+                    .to_owned(),
+            });
+        }
+    }
+    let job_id = next_job_id_tx(tx).await?;
+    let inserted = sqlx::query(
+        r#"
+        INSERT INTO async_jobs (id, queue, job_type, payload, max_attempts)
+        VALUES ($1, 'default', $2, jsonb_build_object('email_id', $3::uuid), $4)
+        ON CONFLICT DO NOTHING
+        "#,
+    )
+    .bind(job_id)
+    .bind(JOB_TYPE_EMAIL_DELIVER)
+    .bind(email_id)
+    .bind(EMAIL_JOB_MAX_ATTEMPTS)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    if inserted.rows_affected() != 1 {
+        return Err(GelyanError::Conflict {
+            code: "not_retryable".to_owned(),
+            message: "a delivery job is already active for this message".to_owned(),
+        });
+    }
+    sqlx::query(
+        r#"
+        UPDATE email_outbox
+        SET status = 'pending',
+            attempt_base = attempts,
+            active_job_id = $2,
+            run_at = now(),
+            accept_relay_change = $3
+        WHERE id = $1 AND status IN ('failed', 'uncertain')
+        "#,
+    )
+    .bind(email_id)
+    .bind(job_id)
+    .bind(accept_relay_change)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    Ok(job_id)
 }
 
 fn db_err(err: sqlx::Error) -> GelyanError {
+    if let sqlx::Error::Database(db) = &err
+        && db.code().as_deref() == Some("23505")
+    {
+        return GelyanError::Conflict {
+            code: "not_retryable".to_owned(),
+            message: "a delivery job is already active for this message".to_owned(),
+        };
+    }
     tracing::error!(error = %err, "email_outbox database error");
     GelyanError::Internal {
         message: format!("database error: {err}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn message_id_uses_the_parsed_origin_host() {
+        let id = Uuid::nil();
+        assert_eq!(
+            stable_message_id("invoice", id, "https://shop.example:8443/x"),
+            format!("<invoice-{id}@shop.example>")
+        );
+        assert_eq!(
+            stable_message_id("invoice", id, "not a url"),
+            format!("<invoice-{id}@gelyan.local>")
+        );
     }
 }

@@ -14,7 +14,7 @@
   <h2 style="font-size: 1.1em;">Suivi du colis</h2>
   <ul>
     {% for track in shipment.tracks %}
-    <li>{{ track.carrier_code }} : {{ track.tracking_number }}{% if track.tracking_url %} — <a href="{{ track.tracking_url }}">suivre le colis</a>{% endif %}</li>
+    <li>{{ track.carrier_label }} : numéro de suivi {{ track.tracking_number }}</li>
     {% endfor %}
   </ul>
   {% endif %}

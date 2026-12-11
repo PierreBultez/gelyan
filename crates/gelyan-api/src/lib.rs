@@ -312,6 +312,11 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
         )
         // Sprint P1.3a — Transactional mail queue monitoring & safe retry
         .route("/mail/outbox", get(admin_mail::get_mail_outbox))
+        .route(
+            "/mail/outbox/search",
+            post(admin_mail::post_search_mail_outbox),
+        )
+        .route("/mail/health", get(admin_mail::get_mail_health))
         .route("/mail/outbox/{id}", get(admin_mail::get_mail_outbox_item))
         .route(
             "/mail/outbox/{id}/retry",

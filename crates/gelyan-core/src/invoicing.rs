@@ -1404,15 +1404,19 @@ pub async fn issue_invoice_in_tx(
     }
 
     // Enqueue async Factur-X PDF/A-3 rendering job (rendered in P1.2b).
-    // P1.3a: `notify_on_seal` makes the seal enqueue the invoice email intent. Recovery jobs
-    // (SQL `enqueue_unsealed_facturx_documents`) never set it, so a seal generated during
-    // recovery does NOT mail historical invoices unintentionally.
+    // P1.3a: the decision to mail this invoice once sealed is recorded durably here, in the
+    // issuance transaction. A seal produced later by a recovery job (whose payload is rebuilt
+    // by SQL) still finds this row; historical invoices have none and are never mailed.
+    sqlx::query("INSERT INTO invoice_seal_notifications (invoice_id) VALUES ($1)")
+        .bind(invoice_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
     let pdf_job_payload = json!({
         "document_type": "invoice",
         "document_id": invoice_id,
         "invoice_number": invoice_number,
         "legal_entity_id": legal_entity_id,
-        "notify_on_seal": true,
     });
     sqlx::query(
         "INSERT INTO async_jobs (queue, job_type, payload, max_attempts) VALUES ('default', $1, $2, 5)",

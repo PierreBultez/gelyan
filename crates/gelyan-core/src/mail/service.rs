@@ -1,49 +1,58 @@
 //! The `email.deliver` worker handler and the Admin outbox queries.
 //!
 //! Dispatch flow (spec §4 « Delivery semantics »):
-//! 1. claim the outbox row fenced by the `async_jobs` lease (a reclaimed lease finding an
-//!    `in_progress` row marks it « à vérifier » — a crash after SMTP acceptance stays visible
-//!    and is never auto-resent);
-//! 2. re-check entitlement and rebuild the message from the database (identifiers only in
-//!    the job; private content re-read at dispatch);
-//! 3. render text + HTML (MiniJinja, escaped) and verify the sealed PDF digest;
-//! 4. ONLY AFTER COMMIT, call the transport (demo mode always selects the capture transport
-//!    before any SMTP connection; neither real recipients nor credentials can override it);
-//! 5. record `sent` / bounded-backoff `pending` / terminal `failed` / `uncertain`, always
-//!    fenced by the lease, with the stable message id, template version, attempt count,
-//!    handoff time and a sanitized failure category.
+//! 1. **Claim** (short transaction): verify the real `async_jobs` lease and that this job is
+//!    the intent's active job; `pending`/`in_progress` → `in_progress`; a `sending` intent left
+//!    by a crashed worker → « à vérifier » (never resent automatically).
+//! 2. **Prepare** (no transaction, no I/O towards the recipient): resolve settings, the
+//!    transport and ONE relay route; rebuild the context from the source record with the
+//!    joint scope/contact/eligibility check; render; attach the digest-verified sealed PDF and
+//!    the frozen terms. Every failure here settles the intent consistently: blocked or final
+//!    preparation errors → `failed`; a temporary condition → `pending` + job rescheduled.
+//! 3. **Begin attempt** (short transaction, last point before the handoff): re-check the
+//!    lease and eligibility in SQL, then `in_progress → sending` counting the attempt and
+//!    recording the relay identity.
+//! 4. **Handoff** strictly after commit, bounded by the remaining lease.
+//! 5. **Settle** from `sending`: accepted → `sent`; established temporary refusal → `pending`
+//!    (bounded backoff) or `failed` once the budget is spent; established final refusal →
+//!    `failed`; unknown acceptance → `uncertain`. Only fixed codes are stored.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use gelyan_ext::{
-    EmailAttachment, EmailMessage, EmailSendReceipt, EmailTransport, EmailTransportError,
-    GelyanRegistry,
+    EmailAttachment, EmailContentType, EmailFailureCategory, EmailMessage, EmailRoute,
+    EmailSendReceipt, EmailTransport, EmailTransportError, GelyanRegistry,
 };
 use gelyan_types::{GelyanError, Scope};
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::accounting::facturx::download_pdf;
 use crate::config::ConfigService;
-use crate::worker::{AsyncJobHandler, ClaimedAsyncJob, compute_backoff_seconds};
+use crate::worker::{AsyncJobHandler, ClaimedAsyncJob, WorkerConfig, compute_backoff_seconds};
 
 use super::outbox::{
-    ClaimOutcome, EmailOutboxRow, EmailTemplateId, JOB_TYPE_EMAIL_DELIVER, claim_email_for_job_tx,
-    load_row_tx, mark_failure_tx, mark_sent_tx, mark_uncertain_after_dispatch_tx, row_scope,
+    ClaimOutcome, Diagnostic, EmailOutboxRow, EmailTemplateId, JOB_TYPE_EMAIL_DELIVER, Settlement,
+    begin_attempt_tx, claim_email_for_job_tx, erase_recipient_tx, reserve_manual_retry_tx,
+    settle_tx,
 };
-use super::render::{build_context, entitlement_of};
+use super::render::{
+    PrepareError, PreparedContext, WithdrawalDestination, final_eligibility_tx, prepare_context,
+    terms_filename,
+};
 use super::settings::{MailSettings, resolve_mail_settings};
-use super::smtp::scrub;
 use super::templates::{MailTemplateVariant, MailTemplates};
 
-/// Backoff bounds for email delivery retries (seconds), mirroring `WorkerConfig` defaults.
-const BASE_BACKOFF_SECONDS: i64 = 60;
-const MAX_BACKOFF_SECONDS: i64 = 3_600;
+/// Safety margin kept between the end of a handoff and the expiry of the worker lease.
+const LEASE_MARGIN: Duration = Duration::from_secs(30);
+/// Below this remaining lease no handoff is started (the job is rescheduled instead).
+const MIN_SEND_BUDGET: Duration = Duration::from_secs(15);
 
-/// The mail delivery service: resolves scoped settings + transports, renders templates and
-/// dispatches messages for `email.deliver` jobs.
+/// The mail delivery service.
 pub struct MailService {
     pool: PgPool,
     config: Arc<ConfigService>,
@@ -53,6 +62,44 @@ pub struct MailService {
     /// configured transport or credentials say. Zero external connections.
     demo_mode: bool,
     media_storage: Option<Arc<dyn gelyan_ext::MediaStorage>>,
+    withdrawal: WithdrawalDestination,
+    base_backoff_seconds: i64,
+    max_backoff_seconds: i64,
+    visibility_timeout: Duration,
+}
+
+/// How a dispatch step ended when it did not reach the handoff.
+struct Stop {
+    settlement: StopKind,
+    diagnostic: Diagnostic,
+}
+
+enum StopKind {
+    /// Final: `failed`.
+    Failed,
+    /// Temporary, the attempt budget is NOT consumed: `pending` + job rescheduled.
+    Wait,
+    /// The relay of an uncertain attempt changed: back to « à vérifier ».
+    Uncertain,
+}
+
+fn stop(kind: StopKind, category: &'static str, code: &'static str) -> Stop {
+    Stop {
+        settlement: kind,
+        diagnostic: Diagnostic {
+            category,
+            code,
+            reply_code: None,
+        },
+    }
+}
+
+struct Ready {
+    transport: Arc<dyn EmailTransport>,
+    route: EmailRoute,
+    message: EmailMessage,
+    recipient: String,
+    invoice_digest: Option<String>,
 }
 
 impl MailService {
@@ -64,6 +111,7 @@ impl MailService {
         demo_mode: bool,
         media_storage: Option<Arc<dyn gelyan_ext::MediaStorage>>,
     ) -> Self {
+        let worker = WorkerConfig::default();
         Self {
             pool,
             config,
@@ -71,7 +119,27 @@ impl MailService {
             templates: MailTemplates::new(),
             demo_mode,
             media_storage,
+            withdrawal: WithdrawalDestination::NotAnnounced,
+            base_backoff_seconds: worker.base_backoff_seconds,
+            max_backoff_seconds: worker.max_backoff_seconds,
+            visibility_timeout: worker.visibility_timeout,
         }
+    }
+
+    /// Use the server-validated withdrawal destination (`GELYAN_WITHDRAWAL_URL`).
+    #[must_use]
+    pub fn with_withdrawal_destination(mut self, withdrawal: WithdrawalDestination) -> Self {
+        self.withdrawal = withdrawal;
+        self
+    }
+
+    /// Align backoff and lease budget with the worker that runs the jobs.
+    #[must_use]
+    pub fn with_worker_policy(mut self, worker: &WorkerConfig) -> Self {
+        self.base_backoff_seconds = worker.base_backoff_seconds;
+        self.max_backoff_seconds = worker.max_backoff_seconds;
+        self.visibility_timeout = worker.visibility_timeout;
+        self
     }
 
     pub fn pool(&self) -> &PgPool {
@@ -82,9 +150,8 @@ impl MailService {
         self.demo_mode
     }
 
-    /// Resolve the transport for a scope: demo mode ALWAYS selects `capture` first (no SMTP
-    /// connection can be opened); otherwise the scoped `core_mail.transport` code selects a
-    /// registered transport (`smtp`, `capture`, …; a P1.3e HTTP provider registers its own).
+    /// Resolve the transport: demo mode ALWAYS selects `capture` (no SMTP connection can be
+    /// opened); otherwise the scoped `core_mail.transport` code selects a registered one.
     pub fn resolve_transport(
         &self,
         settings: &MailSettings,
@@ -101,104 +168,233 @@ impl MailService {
             })
     }
 
-    async fn resolve_settings(&self, row: &EmailOutboxRow) -> Result<MailSettings, GelyanError> {
-        resolve_mail_settings(
-            &self.pool,
-            self.config.as_ref(),
-            row_scope(row),
-            self.demo_mode,
-        )
-        .await
+    async fn render(&self, prepared: &PreparedContext) -> Result<(String, String), Stop> {
+        let text = self
+            .templates
+            .render(prepared.template, MailTemplateVariant::Text, &prepared.ctx)
+            .map_err(|_| stop(StopKind::Failed, "permanent", "render_failed"))?;
+        let html = self
+            .templates
+            .render(prepared.template, MailTemplateVariant::Html, &prepared.ctx)
+            .map_err(|_| stop(StopKind::Failed, "permanent", "render_failed"))?;
+        Ok((text, html))
     }
 
-    /// Build the full [`EmailMessage`] for an outbox row (entitlement re-checked here).
-    pub async fn build_message(
-        &self,
-        row: &EmailOutboxRow,
-        settings: &MailSettings,
-    ) -> Result<EmailMessage, GelyanError> {
-        let ctx_result = build_context(&self.pool, settings, row).await;
-        match entitlement_of(&ctx_result) {
-            super::outbox::Entitlement::Allowed => {}
-            super::outbox::Entitlement::Blocked => {
-                return Err(GelyanError::ForbiddenCode {
-                    code: "email_entitlement_revoked".to_owned(),
-                    message: "record no longer eligible for email delivery".to_owned(),
-                });
-            }
-            super::outbox::Entitlement::Pending => {
-                return Err(GelyanError::Conflict {
-                    code: "pdf_not_ready".to_owned(),
-                    message: "sealed PDF not ready yet".to_owned(),
-                });
-            }
+    async fn attachments(&self, prepared: &PreparedContext) -> Result<Vec<EmailAttachment>, Stop> {
+        let mut out = Vec::new();
+        if let Some(terms) = &prepared.terms {
+            out.push(
+                EmailAttachment::new(
+                    terms_filename(terms),
+                    EmailContentType::text_plain(),
+                    terms.content_text.clone().into_bytes(),
+                )
+                .map_err(|_| stop(StopKind::Failed, "permanent", "attachment_invalid"))?,
+            );
         }
-        let ctx = match ctx_result {
-            Ok(ctx) => ctx,
-            Err(err) => return Err(err),
-        };
-        let template =
-            EmailTemplateId::parse(&row.template_id).ok_or_else(|| GelyanError::Internal {
-                message: format!("unknown template '{}'", row.template_id),
-            })?;
-        let text_body = self
-            .templates
-            .render(template, MailTemplateVariant::Text, &ctx)?;
-        let html_body = self
-            .templates
-            .render(template, MailTemplateVariant::Html, &ctx)?;
-
-        // Invoice messages attach the ORIGINAL sealed Factur-X PDF, digest-verified.
-        let mut attachment = None;
-        if template == EmailTemplateId::Invoice {
-            let invoice_id: Uuid = row
-                .payload
-                .get("invoice_id")
-                .and_then(|v| v.as_str())
-                .and_then(|s| Uuid::parse_str(s).ok())
-                .ok_or_else(|| GelyanError::Validation {
-                    code: "invalid_email_payload".to_owned(),
-                    message: "invoice intent is missing invoice_id".to_owned(),
-                    fields: Default::default(),
-                })?;
+        if let Some((invoice_id, digest)) = &prepared.invoice {
             let storage = self
                 .media_storage
                 .clone()
-                .ok_or_else(|| GelyanError::Internal {
-                    message: "media storage is required to attach sealed PDFs".to_owned(),
-                })?;
-            // `download_pdf` verifies the SHA-256 of the stored bytes against the sealed digest.
+                .ok_or_else(|| stop(StopKind::Failed, "permanent", "attachment_unavailable"))?;
+            // `download_pdf` re-hashes the stored bytes against the sealed digest.
             let pdf = download_pdf(
                 &self.pool,
                 storage.as_ref(),
                 gelyan_ext::AccountingDocumentKind::Invoice,
-                invoice_id,
+                *invoice_id,
             )
-            .await?;
-            attachment = Some(EmailAttachment {
-                filename: pdf.filename,
-                content_type: "application/pdf".to_owned(),
-                bytes: pdf.bytes,
-            });
+            .await
+            .map_err(|err| match err {
+                GelyanError::Conflict { code, .. } if code == "pdf_not_ready" => {
+                    stop(StopKind::Wait, "transient", "pdf_not_ready")
+                }
+                GelyanError::Internal { message } if message.contains("integrity") => {
+                    stop(StopKind::Failed, "permanent", "attachment_integrity")
+                }
+                GelyanError::Internal { message } if message.contains("missing") => {
+                    stop(StopKind::Failed, "permanent", "attachment_missing")
+                }
+                _ => stop(StopKind::Wait, "transient", "attachment_unavailable"),
+            })?;
+            if &pdf.sha256 != digest {
+                return Err(stop(StopKind::Failed, "permanent", "attachment_integrity"));
+            }
+            out.push(
+                EmailAttachment::new(pdf.filename, EmailContentType::pdf(), pdf.bytes)
+                    .map_err(|_| stop(StopKind::Failed, "permanent", "attachment_integrity"))?,
+            );
+        }
+        Ok(out)
+    }
+
+    /// Everything before the handoff (no transaction held, no recipient I/O).
+    async fn prepare(&self, row: &EmailOutboxRow) -> Result<Ready, Stop> {
+        let recipient_copy: Option<String> = sqlx::query_scalar(
+            "SELECT recipient_email FROM email_outbox_recipients WHERE email_id = $1",
+        )
+        .bind(row.id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|_| stop(StopKind::Wait, "transient", "internal_error"))?
+        .flatten();
+
+        let settings = resolve_mail_settings(
+            &self.pool,
+            self.config.as_ref(),
+            Scope::Store(row.store_id),
+            self.demo_mode,
+        )
+        .await
+        .map_err(|err| match err {
+            GelyanError::Validation { .. } | GelyanError::NotFound { .. } => {
+                stop(StopKind::Failed, "permanent", "config_invalid")
+            }
+            _ => stop(StopKind::Wait, "transient", "config_unavailable"),
+        })?;
+        let transport = self
+            .resolve_transport(&settings)
+            .map_err(|_| stop(StopKind::Failed, "permanent", "transport_unavailable"))?;
+        let route = transport
+            .resolve_route(Scope::Store(row.store_id))
+            .await
+            .map_err(|err| match err.category {
+                EmailFailureCategory::Transient => stop(StopKind::Wait, "transient", err.code),
+                _ => stop(StopKind::Failed, "permanent", err.code),
+            })?;
+
+        // An uncertain attempt is never silently re-routed through another relay.
+        if row.failure_category.as_deref() == Some("uncertain")
+            && row
+                .relay_id
+                .as_deref()
+                .is_some_and(|previous| previous != route.relay_id())
+            && !row.accept_relay_change
+        {
+            return Err(stop(StopKind::Uncertain, "uncertain", "relay_changed"));
         }
 
-        let attachments: Vec<EmailAttachment> = attachment.into_iter().collect();
+        let prepared = prepare_context(
+            &self.pool,
+            &settings,
+            row,
+            recipient_copy.as_deref(),
+            &self.withdrawal,
+        )
+        .await
+        .map_err(|err| match err {
+            PrepareError::Blocked(code) => stop(StopKind::Failed, "permanent", code),
+            PrepareError::Failed(code) => stop(StopKind::Failed, "permanent", code),
+            PrepareError::NotReady(code) => stop(StopKind::Wait, "transient", code),
+            PrepareError::Internal(_) => stop(StopKind::Wait, "transient", "internal_error"),
+        })?;
+        let (text_body, html_body) = self.render(&prepared).await?;
+        let attachments = self.attachments(&prepared).await?;
         let message = EmailMessage {
             scope: Scope::Store(row.store_id),
             from: settings.from_header(),
             reply_to: settings.reply_to.clone(),
-            to: row.recipient_email.clone(),
-            subject: subject_for(template, &ctx, settings),
+            to: prepared.recipient.clone(),
+            subject: subject_for(prepared.template, &prepared.ctx),
             text_body,
             html_body: Some(html_body),
             attachments,
             message_id: row.message_id.clone(),
         };
-        Ok(message)
+        Ok(Ready {
+            transport,
+            route,
+            message,
+            recipient: prepared.recipient.clone(),
+            invoice_digest: prepared.invoice.as_ref().map(|(_, d)| d.clone()),
+        })
     }
 
-    /// Dispatch one claimed `email.deliver` job. Network I/O happens here, after the claim
-    /// transaction has committed.
+    fn backoff_for(&self, job: &ClaimedAsyncJob) -> i64 {
+        compute_backoff_seconds(
+            job.attempts,
+            self.base_backoff_seconds,
+            self.max_backoff_seconds,
+        )
+    }
+
+    /// Settle a stop reached before any handoff (`from = in_progress`).
+    async fn settle_stop(
+        &self,
+        row: &EmailOutboxRow,
+        job: &ClaimedAsyncJob,
+        stop: Stop,
+    ) -> Result<(), GelyanError> {
+        let (settlement, diagnostic, reschedule) = match stop.settlement {
+            StopKind::Failed => (Settlement::Failed, stop.diagnostic, false),
+            StopKind::Uncertain => (Settlement::Uncertain, stop.diagnostic, false),
+            StopKind::Wait if job.attempts >= job.max_attempts => (
+                Settlement::Failed,
+                Diagnostic {
+                    code: "retries_exhausted",
+                    ..stop.diagnostic
+                },
+                false,
+            ),
+            StopKind::Wait => (
+                Settlement::Retry {
+                    backoff_seconds: self.backoff_for(job),
+                },
+                stop.diagnostic,
+                true,
+            ),
+        };
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let applied = settle_tx(
+            &mut tx,
+            row,
+            job,
+            "in_progress",
+            settlement,
+            Some(diagnostic),
+            None,
+        )
+        .await?;
+        if applied
+            && settlement == Settlement::Failed
+            && matches!(
+                diagnostic.code,
+                "entitlement_revoked" | "recipient_mismatch" | "scope_mismatch"
+            )
+        {
+            // A revoked or inconsistent intent keeps no usable address copy.
+            erase_recipient_tx(&mut tx, row.id).await?;
+        }
+        tx.commit().await.map_err(db_err)?;
+        if !applied {
+            tracing::warn!(email_id = %row.id, "email lease lost before settling; the new owner decides");
+            return Ok(());
+        }
+        self.alert_if_final(row, settlement, diagnostic);
+        if reschedule {
+            return Err(GelyanError::ServiceUnavailable {
+                message: format!("email delivery rescheduled ({})", diagnostic.code),
+            });
+        }
+        Ok(())
+    }
+
+    fn alert_if_final(&self, row: &EmailOutboxRow, settlement: Settlement, d: Diagnostic) {
+        if matches!(settlement, Settlement::Failed | Settlement::Uncertain) {
+            // Operator alert (no address, no free text): surfaced by `mail_delivery_health`.
+            tracing::error!(
+                target: "gelyan::alert",
+                email_id = %row.id,
+                template = %row.template_id,
+                status = if settlement == Settlement::Failed { "failed" } else { "uncertain" },
+                code = d.code,
+                reply_code = ?d.reply_code,
+                "transactional email needs operator attention"
+            );
+        }
+    }
+
+    /// Dispatch one claimed `email.deliver` job.
     pub async fn dispatch(&self, job: &ClaimedAsyncJob) -> Result<(), GelyanError> {
         let email_id: Uuid = job
             .payload
@@ -210,286 +406,218 @@ impl MailService {
                 message: "email.deliver job is missing email_id".to_owned(),
                 fields: Default::default(),
             })?;
-        let manual_retry = job
-            .payload
-            .get("manual_retry")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
 
-        // ---- Phase 1 (short tx): claim the row fenced by this job's lease ----
+        // ---- 1. Claim ----
         let outcome = {
             let mut tx = self.pool.begin().await.map_err(db_err)?;
-            let outcome = claim_email_for_job_tx(&mut tx, email_id, job, manual_retry).await?;
+            let outcome = claim_email_for_job_tx(&mut tx, email_id, job).await?;
             tx.commit().await.map_err(db_err)?;
             outcome
         };
-
         let row = match outcome {
             ClaimOutcome::Skip => return Ok(()),
-            ClaimOutcome::MarkUncertain => {
-                tracing::warn!(
+            ClaimOutcome::MarkedUncertain => {
+                tracing::error!(
+                    target: "gelyan::alert",
                     email_id = %email_id,
-                    "email delivery outcome unknown after worker interruption; marked 'à vérifier'"
+                    code = "worker_interrupted_after_handoff",
+                    "email handoff outcome unknown after a worker interruption; marked « à vérifier »"
                 );
                 return Ok(());
             }
             ClaimOutcome::Dispatch(row) => *row,
         };
 
-        // ---- Phase 2 (read-only): re-check entitlement, resolve settings, render ----
-        let settings = match self.resolve_settings(&row).await {
-            Ok(s) => s,
-            Err(err) => {
-                // Misconfiguration is permanent: fail visibly, never loop.
-                self.record_failure(
-                    &row,
-                    job,
-                    EmailFailure::Permanent(scrub(&err.to_string(), &dummy_message(&row))),
-                )
-                .await?;
-                return Ok(());
-            }
-        };
-        let transport = match self.resolve_transport(&settings) {
-            Ok(t) => t,
-            Err(err) => {
-                self.record_failure(
-                    &row,
-                    job,
-                    EmailFailure::Permanent(scrub(&err.to_string(), &dummy_message(&row))),
-                )
-                .await?;
-                return Ok(());
-            }
+        // ---- 2. Prepare ----
+        let ready = match self.prepare(&row).await {
+            Ok(ready) => ready,
+            Err(stop) => return self.settle_stop(&row, job, stop).await,
         };
 
-        let build_result = self.build_message(&row, &settings).await;
-        let message = match build_result {
-            Ok(parts) => parts,
-            Err(err) if is_blocked(&err) => {
-                // Entitlement revoked (anonymized/archived): block, never send.
-                self.record_failure(
+        // ---- 3. Begin the attempt (lease budget, final eligibility, relay recorded) ----
+        let budget = self.remaining_lease(job);
+        if budget < MIN_SEND_BUDGET + LEASE_MARGIN {
+            return self
+                .settle_stop(
                     &row,
                     job,
-                    EmailFailure::Permanent(
-                        "entitlement revoked (record anonymized or archived)".to_owned(),
-                    ),
+                    stop(StopKind::Wait, "transient", "lease_budget_exhausted"),
                 )
-                .await?;
+                .await;
+        }
+        let send_budget = budget - LEASE_MARGIN;
+        {
+            let mut tx = self.pool.begin().await.map_err(db_err)?;
+            if let Some(code) = final_eligibility_tx(
+                &mut tx,
+                &row,
+                &ready.recipient,
+                ready.invoice_digest.as_deref(),
+            )
+            .await?
+            {
+                tx.rollback().await.map_err(db_err)?;
+                return self
+                    .settle_stop(&row, job, stop(StopKind::Failed, "permanent", code))
+                    .await;
+            }
+            let started = begin_attempt_tx(
+                &mut tx,
+                &row,
+                job,
+                ready.transport.code(),
+                ready.route.relay_id(),
+            )
+            .await?;
+            tx.commit().await.map_err(db_err)?;
+            if !started {
+                tracing::warn!(email_id = %email_id, "email lease lost before the handoff; nothing sent");
                 return Ok(());
-            }
-            Err(err) if is_pending(&err) => {
-                // Rendering pending (PDF not sealed yet): transient retry with backoff.
-                self.record_failure(
-                    &row,
-                    job,
-                    EmailFailure::Transient("sealed PDF not ready yet".to_owned()),
-                )
-                .await?;
-                return Err(err);
-            }
-            Err(err) => return Err(err),
-        };
-
-        // ---- Phase 3: network I/O strictly AFTER the claim commit ----
-        let send_result = transport.send(&message).await;
-        match send_result {
-            Ok(EmailSendReceipt {
-                provider_message_id,
-            }) => {
-                let mut tx = self.pool.begin().await.map_err(db_err)?;
-                let applied = mark_sent_tx(
-                    &mut tx,
-                    &row,
-                    job,
-                    transport.code(),
-                    provider_message_id.as_deref(),
-                )
-                .await?;
-                tx.commit().await.map_err(db_err)?;
-                if !applied {
-                    tracing::warn!(email_id = %email_id, "lease lost while recording sent; outcome left to the new owner");
-                }
-                Ok(())
-            }
-            Err(err) => {
-                self.record_transport_failure(&row, job, &message, err)
-                    .await
             }
         }
+
+        // ---- 4. Handoff, strictly after commit, bounded by the remaining lease ----
+        let result = match tokio::time::timeout(
+            send_budget,
+            ready.transport.send(&ready.route, &ready.message),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_elapsed) => Err(EmailTransportError::uncertain("send_deadline_exceeded")),
+        };
+
+        // ---- 5. Settle from `sending` ----
+        self.settle_handoff(&row, job, result).await
     }
 
-    async fn record_transport_failure(
+    fn remaining_lease(&self, job: &ClaimedAsyncJob) -> Duration {
+        let expires = job.locked_at + self.visibility_timeout;
+        let left = expires - OffsetDateTime::now_utc();
+        Duration::try_from(left).unwrap_or(Duration::ZERO)
+    }
+
+    async fn settle_handoff(
         &self,
         row: &EmailOutboxRow,
         job: &ClaimedAsyncJob,
-        message: &EmailMessage,
-        err: EmailTransportError,
+        result: Result<EmailSendReceipt, EmailTransportError>,
     ) -> Result<(), GelyanError> {
-        let detail = scrub(&err.detail, message);
-        match err.category {
-            gelyan_ext::EmailFailureCategory::Uncertain => {
-                // The transport may already have accepted the message: « à vérifier »,
-                // never auto-resent, never repeats the business action.
-                let mut tx = self.pool.begin().await.map_err(db_err)?;
-                mark_uncertain_after_dispatch_tx(&mut tx, row, job, &detail).await?;
-                tx.commit().await.map_err(db_err)?;
-                tracing::warn!(email_id = %row.id, "email handoff outcome uncertain; marked 'à vérifier'");
-                Ok(())
-            }
-            category => {
-                let category_str = category.as_str();
-                let backoff = compute_backoff_seconds(
-                    row.attempts + 1,
-                    BASE_BACKOFF_SECONDS,
-                    MAX_BACKOFF_SECONDS,
-                );
-                let terminal = {
-                    let mut tx = self.pool.begin().await.map_err(db_err)?;
-                    let terminal =
-                        mark_failure_tx(&mut tx, row, job, category_str, &detail, backoff).await?;
-                    tx.commit().await.map_err(db_err)?;
-                    terminal
+        let (settlement, diagnostic, provider_id, reschedule) = match &result {
+            Ok(receipt) => (
+                Settlement::Sent,
+                None,
+                receipt.provider_message_id.clone(),
+                false,
+            ),
+            Err(err) => {
+                let d = Diagnostic {
+                    category: err.category.as_str(),
+                    code: err.code,
+                    reply_code: err.reply_code,
                 };
-                if terminal {
-                    tracing::error!(
-                        email_id = %row.id,
-                        category = category_str,
-                        attempts = row.attempts + 1,
-                        "email delivery failed permanently; visible in the Admin queue"
-                    );
-                    Ok(())
-                } else {
-                    // Transient/permanent-but-bounded: let the worker reschedule the job.
-                    Err(GelyanError::ServiceUnavailable {
-                        message: format!("email transport {category_str}: {detail}"),
-                    })
+                match err.category {
+                    EmailFailureCategory::Uncertain => {
+                        (Settlement::Uncertain, Some(d), None, false)
+                    }
+                    EmailFailureCategory::Permanent => (Settlement::Failed, Some(d), None, false),
+                    EmailFailureCategory::Transient => {
+                        // This attempt was counted when the handoff started.
+                        let used = row.budget_used() + 1;
+                        if used >= row.max_attempts || job.attempts >= job.max_attempts {
+                            (
+                                Settlement::Failed,
+                                Some(Diagnostic {
+                                    code: "retries_exhausted",
+                                    ..d
+                                }),
+                                None,
+                                false,
+                            )
+                        } else {
+                            (
+                                Settlement::Retry {
+                                    backoff_seconds: self.backoff_for(job),
+                                },
+                                Some(d),
+                                None,
+                                true,
+                            )
+                        }
+                    }
                 }
             }
-        }
-    }
-
-    async fn record_failure(
-        &self,
-        row: &EmailOutboxRow,
-        job: &ClaimedAsyncJob,
-        failure: EmailFailure,
-    ) -> Result<(), GelyanError> {
-        let (category, detail) = match failure {
-            EmailFailure::Transient(d) => ("transient", d),
-            EmailFailure::Permanent(d) => ("permanent", d),
         };
-        let backoff =
-            compute_backoff_seconds(row.attempts + 1, BASE_BACKOFF_SECONDS, MAX_BACKOFF_SECONDS);
         let mut tx = self.pool.begin().await.map_err(db_err)?;
-        mark_failure_tx(&mut tx, row, job, category, &detail, backoff).await?;
+        let applied = settle_tx(
+            &mut tx,
+            row,
+            job,
+            "sending",
+            settlement,
+            diagnostic,
+            provider_id.as_deref(),
+        )
+        .await?;
         tx.commit().await.map_err(db_err)?;
+        if !applied {
+            // The lease was reclaimed during the handoff: the new owner marks it « à vérifier ».
+            tracing::warn!(email_id = %row.id, "email lease lost while recording the handoff outcome");
+            return Ok(());
+        }
+        if let Some(d) = diagnostic {
+            self.alert_if_final(row, settlement, d);
+            if reschedule {
+                return Err(GelyanError::ServiceUnavailable {
+                    message: format!("email delivery rescheduled ({})", d.code),
+                });
+            }
+        }
         Ok(())
     }
 }
 
-enum EmailFailure {
-    Transient(String),
-    Permanent(String),
-}
-
-fn is_blocked(err: &GelyanError) -> bool {
-    matches!(err, GelyanError::ForbiddenCode { code, .. } if code == "email_entitlement_revoked")
-}
-
-fn is_pending(err: &GelyanError) -> bool {
-    matches!(err, GelyanError::Conflict { code, .. } if code == "pdf_not_ready")
-}
-
-fn dummy_message(row: &EmailOutboxRow) -> EmailMessage {
-    EmailMessage {
-        scope: row_scope(row),
-        from: String::new(),
-        reply_to: None,
-        to: row.recipient_email.clone(),
-        subject: String::new(),
-        text_body: String::new(),
-        html_body: None,
-        attachments: Vec::new(),
-        message_id: row.message_id.clone(),
-    }
-}
-
-fn subject_for(
-    template: EmailTemplateId,
-    ctx: &serde_json::Value,
-    settings: &MailSettings,
-) -> String {
-    let fr = settings.locale.starts_with("fr");
-    let shop = ctx
-        .get("shop")
-        .and_then(|s| s.get("name"))
-        .and_then(|n| n.as_str())
-        .unwrap_or("Boutique");
+/// French subject of each contract.
+fn subject_for(template: EmailTemplateId, ctx: &serde_json::Value) -> String {
+    let get = |a: &str, b: &str| {
+        ctx.get(a)
+            .and_then(|o| o.get(b))
+            .and_then(|n| n.as_str())
+            .unwrap_or("")
+            .to_owned()
+    };
+    let shop = get("shop", "name");
     match template {
         EmailTemplateId::OrderConfirmation => {
-            let number = ctx
-                .get("order")
-                .and_then(|o| o.get("number"))
-                .and_then(|n| n.as_str())
-                .unwrap_or("");
-            if fr {
-                format!("Confirmation de votre commande {number} — {shop}")
-            } else {
-                format!("Order confirmation {number} — {shop}")
-            }
+            format!(
+                "Confirmation de votre commande {} — {shop}",
+                get("order", "number")
+            )
         }
-        EmailTemplateId::Invoice => {
-            let number = ctx
-                .get("invoice")
-                .and_then(|o| o.get("number"))
-                .and_then(|n| n.as_str())
-                .unwrap_or("");
-            if fr {
-                format!("Votre facture {number} — {shop}")
-            } else {
-                format!("Your invoice {number} — {shop}")
-            }
-        }
-        EmailTemplateId::ShipmentTracking => {
-            let number = ctx
-                .get("shipment")
-                .and_then(|o| o.get("number"))
-                .and_then(|n| n.as_str())
-                .unwrap_or("");
-            if fr {
-                format!("Votre expédition {number} a été envoyée — {shop}")
-            } else {
-                format!("Your shipment {number} has been sent — {shop}")
-            }
-        }
+        EmailTemplateId::Invoice => format!("Votre facture {} — {shop}", get("invoice", "number")),
+        EmailTemplateId::ShipmentTracking => format!(
+            "Votre expédition {} a été envoyée — {shop}",
+            get("shipment", "number")
+        ),
         EmailTemplateId::GuestTrackingLink => {
-            let number = ctx
-                .get("order")
-                .and_then(|o| o.get("number"))
-                .and_then(|n| n.as_str())
-                .unwrap_or("");
-            if fr {
-                format!("Suivi de votre commande {number} — {shop}")
-            } else {
-                format!("Track your order {number} — {shop}")
-            }
+            format!(
+                "Suivi de votre commande {} — {shop}",
+                get("order", "number")
+            )
         }
         EmailTemplateId::PasswordReset => {
-            if fr {
-                format!("Réinitialisation de votre mot de passe — {shop}")
-            } else {
-                format!("Password reset — {shop}")
-            }
+            format!("Réinitialisation de votre mot de passe — {shop}")
         }
         EmailTemplateId::WithdrawalAcknowledgment => {
-            if fr {
-                format!("Accusé de réception de votre rétractation — {shop}")
-            } else {
-                format!("Withdrawal acknowledgment — {shop}")
-            }
+            format!("Accusé de réception de votre rétractation — {shop}")
         }
     }
+}
+
+/// Public subject builder (contract tests).
+#[must_use]
+pub fn subject_of(template: EmailTemplateId, ctx: &serde_json::Value) -> String {
+    subject_for(template, ctx)
 }
 
 /// `async_jobs` handler for `email.deliver`.
@@ -525,37 +653,61 @@ impl AsyncJobHandler for MailJobHandler {
 // Admin outbox queries (queue monitoring + safe retry)
 // ============================================================================
 
-/// Filter for `GET /api/admin/v1/mail/outbox`.
+/// Maximum length of the private search term (sent in a request body, never in a URL).
+pub const MAIL_SEARCH_MAX_LEN: usize = 100;
+
+/// Filter for the Admin queue (`POST /api/admin/v1/mail/outbox/search`).
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct EmailOutboxFilter {
     pub status: Option<String>,
     pub template: Option<String>,
+    /// Recipient address, message id or business reference (body only, never in a URL).
     pub q: Option<String>,
+    pub store_id: Option<Uuid>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+}
+
+/// Business reference of the record an intent belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailContext {
+    /// `order` | `invoice` | `shipment`.
+    pub kind: String,
+    /// Order, invoice or shipment number (never a UUID).
+    pub reference: Option<String>,
+    pub order_id: Option<Uuid>,
 }
 
 /// One outbox row for the Admin queue.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EmailOutboxListItem {
     pub id: Uuid,
+    pub store_id: Uuid,
     pub template_id: String,
     pub template_version: String,
     pub recipient_role: String,
-    pub recipient_email: String,
+    /// `None` once the private copy is erased or the source record anonymized.
+    pub recipient_email: Option<String>,
     pub status: String,
+    /// Real attempts in the current budget / attempts allowed per budget.
     pub attempts: i32,
     pub max_attempts: i32,
     pub failure_category: Option<String>,
+    pub failure_code: Option<String>,
+    pub smtp_reply_code: Option<i32>,
     pub transport_code: Option<String>,
     pub message_id: String,
-    /// Scrubbed short failure detail (no recipient, no credential).
-    pub last_error: Option<String>,
-    /// Resolved human context: order/shipment/invoice number when derivable.
-    pub context_label: Option<String>,
-    pub handed_off_at: Option<time::OffsetDateTime>,
-    pub run_at: time::OffsetDateTime,
-    pub created_at: time::OffsetDateTime,
+    pub context: EmailContext,
+    /// Start of the last handoff (not an acceptance).
+    pub last_attempt_at: Option<OffsetDateTime>,
+    /// Transport acceptance confirmed (status `sent` only).
+    pub accepted_at: Option<OffsetDateTime>,
+    /// Scheduled next try (status `pending` only).
+    pub next_attempt_at: Option<OffsetDateTime>,
+    /// The intent is « à vérifier » because the relay changed: a retry needs an explicit
+    /// decision to use the new relay.
+    pub requires_relay_decision: bool,
+    pub created_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -568,10 +720,99 @@ pub struct EmailOutboxListResponse {
 pub struct EmailOutboxDetail {
     pub item: EmailOutboxListItem,
     pub idempotency_key: String,
-    pub payload: serde_json::Value,
     pub provider_message_id: Option<String>,
-    pub last_error: Option<String>,
-    pub updated_at: time::OffsetDateTime,
+    /// Non-secret relay identity recorded with the last attempt.
+    pub relay_id: Option<String>,
+    pub updated_at: OffsetDateTime,
+}
+
+const LIST_SELECT: &str = r#"
+    SELECT e.id, e.store_id, e.template_id, e.template_version, e.recipient_role, e.status,
+           e.attempts, e.attempt_base, e.max_attempts, e.failure_category, e.failure_code,
+           e.smtp_reply_code, e.transport_code, e.message_id, e.last_attempt_at, e.accepted_at,
+           e.run_at, e.created_at, e.updated_at, e.idempotency_key, e.provider_message_id,
+           e.relay_id,
+           CASE WHEN o.anonymized_at IS NULL THEN r.recipient_email END AS recipient_email,
+           o.id AS order_id, o.order_number, i.invoice_number, s.shipment_number
+    FROM email_outbox e
+    LEFT JOIN email_outbox_recipients r ON r.email_id = e.id
+    LEFT JOIN orders o ON o.id = (e.payload->>'order_id')::uuid
+    LEFT JOIN invoices i ON i.id = (e.payload->>'invoice_id')::uuid
+    LEFT JOIN shipments s ON s.id = (e.payload->>'shipment_id')::uuid
+"#;
+
+const LIST_WHERE: &str = r#"
+    WHERE ($1::text IS NULL OR e.status = $1)
+      AND ($2::text IS NULL OR e.template_id = $2)
+      AND ($3::uuid IS NULL OR e.store_id = $3)
+      AND ($4::text IS NULL
+           OR (o.anonymized_at IS NULL AND r.recipient_email ILIKE '%' || $4 || '%')
+           OR e.message_id ILIKE '%' || $4 || '%'
+           OR o.order_number ILIKE '%' || $4 || '%'
+           OR i.invoice_number ILIKE '%' || $4 || '%'
+           OR s.shipment_number ILIKE '%' || $4 || '%')
+"#;
+
+fn item_from_row(r: &sqlx::postgres::PgRow) -> Result<EmailOutboxListItem, GelyanError> {
+    let template_id: String = r.try_get("template_id").map_err(db_err)?;
+    let status: String = r.try_get("status").map_err(db_err)?;
+    let invoice_number: Option<String> = r.try_get("invoice_number").map_err(db_err)?;
+    let shipment_number: Option<String> = r.try_get("shipment_number").map_err(db_err)?;
+    let order_number: Option<String> = r.try_get("order_number").map_err(db_err)?;
+    let context = match template_id.as_str() {
+        "invoice" => EmailContext {
+            kind: "invoice".to_owned(),
+            reference: invoice_number,
+            order_id: r.try_get("order_id").map_err(db_err)?,
+        },
+        "shipment_tracking" => EmailContext {
+            kind: "shipment".to_owned(),
+            reference: shipment_number,
+            order_id: r.try_get("order_id").map_err(db_err)?,
+        },
+        _ => EmailContext {
+            kind: "order".to_owned(),
+            reference: order_number,
+            order_id: r.try_get("order_id").map_err(db_err)?,
+        },
+    };
+    let attempts: i32 = r.try_get("attempts").map_err(db_err)?;
+    let attempt_base: i32 = r.try_get("attempt_base").map_err(db_err)?;
+    let failure_code: Option<String> = r.try_get("failure_code").map_err(db_err)?;
+    let run_at: OffsetDateTime = r.try_get("run_at").map_err(db_err)?;
+    Ok(EmailOutboxListItem {
+        id: r.try_get("id").map_err(db_err)?,
+        store_id: r.try_get("store_id").map_err(db_err)?,
+        template_version: r.try_get("template_version").map_err(db_err)?,
+        recipient_role: r.try_get("recipient_role").map_err(db_err)?,
+        recipient_email: r.try_get("recipient_email").map_err(db_err)?,
+        attempts: attempts - attempt_base,
+        max_attempts: r.try_get("max_attempts").map_err(db_err)?,
+        failure_category: r.try_get("failure_category").map_err(db_err)?,
+        requires_relay_decision: status == "uncertain"
+            && failure_code.as_deref() == Some("relay_changed"),
+        failure_code,
+        smtp_reply_code: r.try_get("smtp_reply_code").map_err(db_err)?,
+        transport_code: r.try_get("transport_code").map_err(db_err)?,
+        message_id: r.try_get("message_id").map_err(db_err)?,
+        context,
+        last_attempt_at: r.try_get("last_attempt_at").map_err(db_err)?,
+        accepted_at: r.try_get("accepted_at").map_err(db_err)?,
+        next_attempt_at: (status == "pending").then_some(run_at),
+        created_at: r.try_get("created_at").map_err(db_err)?,
+        template_id,
+        status,
+    })
+}
+
+fn invalid_filter(field: &str, message: &str) -> GelyanError {
+    let mut fields = std::collections::BTreeMap::new();
+    fields.insert(field.to_owned(), vec![message.to_owned()]);
+    GelyanError::Validation {
+        code: "validation_failed".to_owned(),
+        message: message.to_owned(),
+        fields,
+    }
 }
 
 /// List the delivery queue (newest first), optionally filtered.
@@ -579,79 +820,78 @@ pub async fn list_email_outbox(
     pool: &PgPool,
     filter: &EmailOutboxFilter,
 ) -> Result<EmailOutboxListResponse, GelyanError> {
-    let limit = filter.limit.unwrap_or(50).clamp(1, 200);
-    let offset = filter.offset.unwrap_or(0).max(0);
+    let limit = filter.limit.unwrap_or(25).clamp(1, 100);
+    let offset = filter.offset.unwrap_or(0).clamp(0, 1_000_000);
     let status = filter
         .status
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    if let Some(status) = status
+        && !matches!(
+            status,
+            "pending" | "in_progress" | "sending" | "sent" | "failed" | "uncertain"
+        )
+    {
+        return Err(invalid_filter("status", "unknown delivery status"));
+    }
     let template = filter
         .template
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    if let Some(template) = template
+        && EmailTemplateId::parse(template).is_none()
+    {
+        return Err(invalid_filter("template", "unknown message template"));
+    }
     let q = filter.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if let Some(q) = q
+        && q.chars().count() > MAIL_SEARCH_MAX_LEN
+    {
+        return Err(invalid_filter(
+            "q",
+            "search term is limited to 100 characters",
+        ));
+    }
+    // LIKE metacharacters are matched literally.
+    let q = q.map(|q| {
+        q.replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    });
 
-    let rows = sqlx::query!(
-        r#"
-        SELECT id, template_id, template_version, recipient_role, recipient_email, status,
-               attempts, max_attempts, failure_category, transport_code, message_id, payload,
-               last_error, handed_off_at, run_at, created_at
-        FROM email_outbox
-        WHERE ($1::text IS NULL OR status = $1)
-          AND ($2::text IS NULL OR template_id = $2)
-          AND ($3::text IS NULL OR recipient_email ILIKE '%' || $3 || '%' OR message_id ILIKE '%' || $3 || '%')
-        ORDER BY created_at DESC, id DESC
-        LIMIT $4 OFFSET $5
-        "#,
-        status,
-        template,
-        q,
-        limit,
-        offset,
-    )
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{LIST_SELECT} {LIST_WHERE} ORDER BY e.created_at DESC, e.id DESC LIMIT $5 OFFSET $6"
+    )))
+    .bind(status)
+    .bind(template)
+    .bind(filter.store_id)
+    .bind(q.as_deref())
+    .bind(limit)
+    .bind(offset)
     .fetch_all(pool)
     .await
     .map_err(db_err)?;
-
-    let total: i64 = sqlx::query_scalar(
-        r#"
-        SELECT COUNT(*) FROM email_outbox
-        WHERE ($1::text IS NULL OR status = $1)
-          AND ($2::text IS NULL OR template_id = $2)
-          AND ($3::text IS NULL OR recipient_email ILIKE '%' || $3 || '%' OR message_id ILIKE '%' || $3 || '%')
-        "#,
-    )
+    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COUNT(*) FROM email_outbox e
+           LEFT JOIN email_outbox_recipients r ON r.email_id = e.id
+           LEFT JOIN orders o ON o.id = (e.payload->>'order_id')::uuid
+           LEFT JOIN invoices i ON i.id = (e.payload->>'invoice_id')::uuid
+           LEFT JOIN shipments s ON s.id = (e.payload->>'shipment_id')::uuid
+           {LIST_WHERE}"#
+    )))
     .bind(status)
     .bind(template)
-    .bind(q)
+    .bind(filter.store_id)
+    .bind(q.as_deref())
     .fetch_one(pool)
     .await
     .map_err(db_err)?;
-
     let items = rows
-        .into_iter()
-        .map(|r| EmailOutboxListItem {
-            id: r.id,
-            template_id: r.template_id,
-            template_version: r.template_version,
-            recipient_role: r.recipient_role,
-            recipient_email: r.recipient_email,
-            status: r.status,
-            attempts: r.attempts,
-            max_attempts: r.max_attempts,
-            failure_category: r.failure_category,
-            transport_code: r.transport_code,
-            message_id: r.message_id,
-            last_error: r.last_error,
-            context_label: context_label(&r.payload),
-            handed_off_at: r.handed_off_at,
-            run_at: r.run_at,
-            created_at: r.created_at,
-        })
-        .collect();
-
+        .iter()
+        .map(item_from_row)
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(EmailOutboxListResponse { items, total })
 }
 
@@ -660,16 +900,10 @@ pub async fn get_email_outbox_detail(
     pool: &PgPool,
     id: Uuid,
 ) -> Result<EmailOutboxDetail, GelyanError> {
-    let row = sqlx::query!(
-        r#"
-        SELECT id, message_id, idempotency_key, template_id, template_version, recipient_role,
-               recipient_email, payload, status, attempts, max_attempts, run_at,
-               handed_off_at, transport_code, provider_message_id, failure_category,
-               last_error, created_at, updated_at
-        FROM email_outbox WHERE id = $1
-        "#,
-        id,
-    )
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{LIST_SELECT} WHERE e.id = $1"
+    )))
+    .bind(id)
     .fetch_optional(pool)
     .await
     .map_err(db_err)?
@@ -677,94 +911,27 @@ pub async fn get_email_outbox_detail(
         resource: format!("email_outbox {id}"),
     })?;
     Ok(EmailOutboxDetail {
-        item: EmailOutboxListItem {
-            id: row.id,
-            template_id: row.template_id,
-            template_version: row.template_version,
-            recipient_role: row.recipient_role,
-            recipient_email: row.recipient_email,
-            status: row.status,
-            attempts: row.attempts,
-            max_attempts: row.max_attempts,
-            failure_category: row.failure_category,
-            transport_code: row.transport_code,
-            message_id: row.message_id,
-            last_error: row.last_error.clone(),
-            context_label: context_label(&row.payload),
-            handed_off_at: row.handed_off_at,
-            run_at: row.run_at,
-            created_at: row.created_at,
-        },
-        idempotency_key: row.idempotency_key,
-        payload: row.payload,
-        provider_message_id: row.provider_message_id,
-        last_error: row.last_error,
-        updated_at: row.updated_at,
+        item: item_from_row(&row)?,
+        idempotency_key: row.try_get("idempotency_key").map_err(db_err)?,
+        provider_message_id: row.try_get("provider_message_id").map_err(db_err)?,
+        relay_id: row.try_get("relay_id").map_err(db_err)?,
+        updated_at: row.try_get("updated_at").map_err(db_err)?,
     })
 }
 
-/// Safe manual retry (Admin): only `failed` / `uncertain` rows, re-dispatched with the SAME
-/// stable `message_id` (transport-side dedup on uncertain handoffs); the business action is
-/// never repeated. Returns `409` for terminal `sent` rows or rows still in flight.
-pub async fn retry_email_outbox(pool: &PgPool, id: Uuid) -> Result<EmailOutboxDetail, GelyanError> {
+/// Safe manual retry (Admin): atomically reserves a `failed` / `uncertain` intent for ONE new
+/// job with a fresh attempt budget and the SAME stable `message_id`. Concurrent requests get
+/// `409 not_retryable`; `sent` rows get `409 already_sent`. `accept_relay_change` is the
+/// explicit decision required to retry an uncertain delivery through a different relay.
+pub async fn retry_email_outbox(
+    pool: &PgPool,
+    id: Uuid,
+    accept_relay_change: bool,
+) -> Result<EmailOutboxDetail, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
-    let row = load_row_tx(&mut tx, id).await?;
-    let Some(row) = row else {
-        return Err(GelyanError::NotFound {
-            resource: format!("email_outbox {id}"),
-        });
-    };
-    match row.status.as_str() {
-        "failed" | "uncertain" => {}
-        "sent" => {
-            return Err(GelyanError::Conflict {
-                code: "already_sent".to_owned(),
-                message: "this message was already handed to the transport; it cannot be resent"
-                    .to_owned(),
-            });
-        }
-        _ => {
-            return Err(GelyanError::Conflict {
-                code: "not_retryable".to_owned(),
-                message: "only a failed or « à vérifier » message can be manually retried"
-                    .to_owned(),
-            });
-        }
-    }
-    // A fresh identifier-only job; the handler resets the row (fenced by the new lease).
-    sqlx::query(
-        r#"
-        INSERT INTO async_jobs (queue, job_type, payload, max_attempts)
-        VALUES ('default', $1, jsonb_build_object('email_id', $2, 'manual_retry', true), $3)
-        "#,
-    )
-    .bind(JOB_TYPE_EMAIL_DELIVER)
-    .bind(id)
-    .bind(row.max_attempts)
-    .execute(&mut *tx)
-    .await
-    .map_err(db_err)?;
+    reserve_manual_retry_tx(&mut tx, id, accept_relay_change).await?;
     tx.commit().await.map_err(db_err)?;
     get_email_outbox_detail(pool, id).await
-}
-
-fn context_label(payload: &serde_json::Value) -> Option<String> {
-    payload
-        .get("order_id")
-        .and_then(|v| v.as_str())
-        .map(|id| format!("order {id}"))
-        .or_else(|| {
-            payload
-                .get("shipment_id")
-                .and_then(|v| v.as_str())
-                .map(|id| format!("shipment {id}"))
-        })
-        .or_else(|| {
-            payload
-                .get("invoice_id")
-                .and_then(|v| v.as_str())
-                .map(|id| format!("invoice {id}"))
-        })
 }
 
 fn db_err(err: sqlx::Error) -> GelyanError {
@@ -780,8 +947,6 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_transport_forces_capture_in_demo_mode() {
-        // Demo mode selects the capture transport BEFORE any SMTP connection, whatever the
-        // configured transport or credentials say: zero external connections.
         let pool = PgPool::connect_lazy("postgres://127.0.0.1:1/none").expect("lazy pool");
         let config = Arc::new(
             ConfigService::new_with_metadata(
@@ -803,18 +968,8 @@ mod tests {
             sender_email: "no-reply@kopang.example".to_owned(),
             reply_to: None,
             locale: "fr-FR".to_owned(),
-            transport: "smtp".to_owned(), // even with smtp configured and credentials set…
+            transport: "smtp".to_owned(),
             links_base_url: "http://127.0.0.1:4200".to_owned(),
-            smtp: Some(crate::mail::settings::SmtpSettings {
-                host: "smtp.example.fr".to_owned(),
-                port: 587,
-                security: crate::mail::SmtpSecurity::StartTls,
-                timeout_seconds: 30,
-                username: Some("user".to_owned()),
-                password: Some("secret".to_owned()),
-            }),
-            guest_tracking_email_enabled: false,
-            password_reset_email_enabled: false,
         };
         let transport = service
             .resolve_transport(&settings)

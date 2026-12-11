@@ -12,4 +12,8 @@ gelyan-types.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+mime.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

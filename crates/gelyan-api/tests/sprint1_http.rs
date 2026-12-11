@@ -513,6 +513,19 @@ async fn assert_facturx_downloads(
         ));
     }
     assert_eq!(recover_unsealed_documents(pool).await.unwrap(), 0);
+    // Sealing the recovered invoice consumed its durable notification marker: the invoice
+    // e-mail is queued even though the original render job was purged (P1.3a review).
+    let invoice_mail_jobs: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM email_outbox WHERE template_id = 'invoice'")
+            .fetch_one(migrator)
+            .await
+            .unwrap();
+    assert_eq!(invoice_mail_jobs, 1);
+    // This scenario exercises the Factur-X archive only: park the mail delivery job.
+    sqlx::query("DELETE FROM async_jobs WHERE job_type = 'email.deliver'")
+        .execute(migrator)
+        .await
+        .unwrap();
 
     for (segment, id, number) in documents {
         let (key, sha): (String, String) = if segment == "invoices" {

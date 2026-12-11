@@ -1193,12 +1193,14 @@ async fn place_order_inner(
         })
         .collect();
 
+    // P1.3a: the terms, the contract information (L221-13) and the model withdrawal form
+    // (R221-1) are frozen by reference (id, version, SHA-256 of an immutable stored text) in
+    // the sale-time snapshot: a later change of the shop's texts never alters this contract.
+    let contract_documents =
+        crate::mail::freeze_contract_documents_tx(&mut tx, input.terms_version.trim()).await?;
     let contract_snapshot = json!({
         "terms_version": input.terms_version.trim(),
-        // P1.3a: the durable contract information (L221-13) and the model withdrawal form
-        // (D221-5) are FROZEN in their sale-time version inside the contract snapshot.
-        "contract_info_version": crate::mail::CONTRACT_INFO_VERSION,
-        "withdrawal_form_version": crate::mail::WITHDRAWAL_FORM_VERSION,
+        "contract_documents": contract_documents,
         "seller": {
             "legal_name": ctx.legal_entity_name,
             "siren": ctx.legal_entity_siren,

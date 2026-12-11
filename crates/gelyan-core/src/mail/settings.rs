@@ -1,10 +1,13 @@
-//! Scoped mail settings resolution (`core_mail` module of `config_values` + encrypted secrets).
+//! Scoped mail settings resolution (`core_mail` module of `config_values`).
 //!
-//! Sender, reply address, language, transport and credentials are resolved per scope
-//! (`Store -> Channel -> Global -> schema default`) at dispatch time, so a credential rotation
-//! applies to the next message without restarting the worker.
+//! Sender, reply address, language, transport and trusted link origin are resolved per scope
+//! (`Store -> Channel -> Global -> schema default`) at dispatch time. SMTP relay settings are
+//! NOT resolved here: the SMTP transport resolves one coherent relay profile (host, port,
+//! security, timeout and the credentials of that SAME scope) from a single snapshot when it
+//! builds the route of an attempt (`super::smtp`).
 
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 
 use gelyan_ext::ConfigResolver;
 use gelyan_types::{GelyanError, Scope};
@@ -25,8 +28,12 @@ pub const CONFIG_MAIL_SMTP_SECURITY: &str = "smtp_security";
 pub const CONFIG_MAIL_SMTP_TIMEOUT_SECONDS: &str = "smtp_timeout_seconds";
 pub const CONFIG_MAIL_SMTP_USERNAME: &str = "smtp_username";
 pub const CONFIG_MAIL_SMTP_PASSWORD: &str = "smtp_password";
-pub const CONFIG_MAIL_GUEST_TRACKING_ENABLED: &str = "guest_tracking_email_enabled";
-pub const CONFIG_MAIL_PASSWORD_RESET_ENABLED: &str = "password_reset_email_enabled";
+
+/// The only message language whose templates are complete in P1.3a.
+pub const MAIL_LOCALE_FR: &str = "fr-FR";
+
+/// Upper bound of a single SMTP handoff (kept well below the 300 s worker lease).
+pub const MAX_SMTP_TIMEOUT_SECONDS: u64 = 120;
 
 /// SMTP encryption mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +42,7 @@ pub enum SmtpSecurity {
     StartTls,
     /// Implicit TLS (SMTPS, 465 by default) — encrypted.
     Tls,
-    /// Plain text — accepted ONLY for loopback hosts (local capture tests).
+    /// Plain text — accepted ONLY for a literal loopback IP address (local capture tests).
     None,
 }
 
@@ -59,37 +66,29 @@ impl SmtpSecurity {
     }
 }
 
-/// Resolved SMTP relay settings (credentials included; never serialized to the API).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SmtpSettings {
-    pub host: String,
-    pub port: u16,
-    pub security: SmtpSecurity,
-    pub timeout_seconds: u64,
-    pub username: Option<String>,
-    pub password: Option<String>,
-}
-
-/// Effective mail settings for one scope.
+/// Effective mail settings for one scope (no SMTP secret ever lives here).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailSettings {
     pub sender_name: String,
     pub sender_email: String,
     pub reply_to: Option<String>,
+    /// Always [`MAIL_LOCALE_FR`] in P1.3a.
     pub locale: String,
     pub transport: String,
-    /// Trusted storefront origin used for every link (defaults to `stores.base_url`).
+    /// Trusted storefront origin (`scheme://host[:port]`, validated by a URL parser).
     pub links_base_url: String,
-    pub smtp: Option<SmtpSettings>,
-    pub guest_tracking_email_enabled: bool,
-    pub password_reset_email_enabled: bool,
 }
 
 impl MailSettings {
     /// `"Name <email>"` header value for the From field.
     #[must_use]
     pub fn from_header(&self) -> String {
-        format!("{} <{}>", self.sender_name, self.sender_email)
+        let name: String = self
+            .sender_name
+            .chars()
+            .filter(|c| !c.is_control() && !matches!(c, '"' | '<' | '>'))
+            .collect();
+        format!("\"{}\" <{}>", name.trim(), self.sender_email)
     }
 }
 
@@ -120,15 +119,128 @@ pub fn is_valid_email(raw: &str) -> bool {
     !raw.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-/// `true` when `host` is a loopback literal (the only case where plain-text SMTP is allowed).
+/// Plain-text SMTP is only allowed towards a LITERAL loopback IP address: the value must
+/// parse as an IP (`127.0.0.0/8`, `::1`, optionally bracketed) and `is_loopback()` must hold.
+/// Host NAMES (`localhost`, `127.evil.example`, …) are refused because DNS could resolve them
+/// anywhere. The returned address is the one the transport connects to.
 #[must_use]
-pub fn is_loopback_host(host: &str) -> bool {
-    let host = host.trim().trim_end_matches('.');
-    host.eq_ignore_ascii_case("localhost")
-        || host == "127.0.0.1"
-        || host == "::1"
-        || host.starts_with("127.")
-        || host == "[::1]"
+pub fn parse_loopback_ip(host: &str) -> Option<IpAddr> {
+    let raw = host.trim();
+    let raw = raw
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(raw);
+    let ip: IpAddr = raw.parse().ok()?;
+    ip.is_loopback().then_some(ip)
+}
+
+/// Validate a trusted link origin with a URL parser and return its ASCII serialization
+/// (`https://shop.example` / `http://127.0.0.1:4200`).
+///
+/// Accepted: `https://host[:port]` with an optional `/`, or `http://` towards a loopback IP or
+/// `localhost` (local development). Refused: other schemes, credentials, paths, queries,
+/// fragments and hosts that are not domains or IP addresses.
+pub fn parse_trusted_origin(raw: &str) -> Result<String, GelyanError> {
+    let invalid = |why: &str| {
+        validation(format!(
+            "mail link origin '{}' is invalid: {why}",
+            raw.trim()
+        ))
+    };
+    let url = url::Url::parse(raw.trim()).map_err(|_| invalid("not an absolute URL"))?;
+    let host = url.host().ok_or_else(|| invalid("missing host"))?;
+    let loopback = match &host {
+        url::Host::Domain(d) => d.eq_ignore_ascii_case("localhost"),
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+    };
+    match url.scheme() {
+        "https" => {}
+        "http" if loopback => {}
+        _ => return Err(invalid("https is required outside loopback development")),
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(invalid("credentials are not allowed"));
+    }
+    if !(url.path().is_empty() || url.path() == "/") || url.query().is_some() {
+        return Err(invalid("an origin cannot carry a path or a query"));
+    }
+    if url.fragment().is_some() {
+        return Err(invalid("an origin cannot carry a fragment"));
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
+/// Build a link on the trusted origin and verify, with the URL parser, that the result stays
+/// on that exact origin.
+pub fn trusted_link(origin: &str, path: &str) -> Result<String, GelyanError> {
+    let base = url::Url::parse(origin)
+        .map_err(|_| validation("mail link origin is not a valid URL".to_owned()))?;
+    let link = base
+        .join(path)
+        .map_err(|_| validation("mail link path is invalid".to_owned()))?;
+    if link.origin() != base.origin() {
+        return Err(validation(
+            "mail link would leave the trusted storefront origin".to_owned(),
+        ));
+    }
+    Ok(link.into())
+}
+
+/// Save-time validation of the merged effective `core_mail` values (called by
+/// `ConfigService::update_values` before commit). The same parsers run again at delivery time,
+/// which stays authoritative (per-scope SMTP profile); this only refuses obviously unsafe or
+/// unusable values early, with the offending field named for the Admin form.
+pub fn validate_saved_mail_config(
+    values: &BTreeMap<String, serde_json::Value>,
+) -> Result<(), GelyanError> {
+    let text = |path: &str| {
+        values
+            .get(path)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    };
+    let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut refuse = |path: &str, why: &str| {
+        fields
+            .entry(format!("{MAIL_MODULE_ID}.{path}"))
+            .or_default()
+            .push(why.to_owned());
+    };
+    for path in [CONFIG_MAIL_SENDER_EMAIL, CONFIG_MAIL_REPLY_TO] {
+        if let Some(address) = text(path)
+            && !is_valid_email(address)
+        {
+            refuse(path, "must be a single valid email address");
+        }
+    }
+    if let Some(origin) = text(CONFIG_MAIL_LINKS_BASE_URL)
+        && parse_trusted_origin(origin).is_err()
+    {
+        refuse(
+            CONFIG_MAIL_LINKS_BASE_URL,
+            "must be an https:// origin without credentials, path, query or fragment",
+        );
+    }
+    if text(CONFIG_MAIL_SMTP_SECURITY).and_then(SmtpSecurity::parse) == Some(SmtpSecurity::None) {
+        match text(CONFIG_MAIL_SMTP_HOST) {
+            Some(host) if parse_loopback_ip(host).is_some() => {}
+            _ => refuse(
+                CONFIG_MAIL_SMTP_HOST,
+                "unencrypted SMTP is only allowed towards a literal loopback IP address (127.0.0.1 or ::1)",
+            ),
+        }
+    }
+    if fields.is_empty() {
+        Ok(())
+    } else {
+        Err(GelyanError::Validation {
+            code: "invalid_mail_config".to_owned(),
+            message: "mail settings are invalid; nothing was saved".to_owned(),
+            fields,
+        })
+    }
 }
 
 fn validation(message: impl Into<String>) -> GelyanError {
@@ -156,9 +268,7 @@ pub async fn resolve_mail_settings(
     if let Some(sender_email) = &sender_email_cfg
         && !is_valid_email(sender_email)
     {
-        return Err(validation(format!(
-            "mail sender_email '{sender_email}' is not a valid email address"
-        )));
+        return Err(validation("mail sender_email is not a valid email address"));
     }
 
     let reply_to = str_field(resolver, scope, CONFIG_MAIL_REPLY_TO, None).await?;
@@ -170,16 +280,20 @@ pub async fn resolve_mail_settings(
     if let Some(reply_to) = &reply_to
         && !is_valid_email(reply_to)
     {
-        return Err(validation(format!(
-            "mail reply_to '{reply_to}' is not a valid email address"
-        )));
+        return Err(validation("mail reply_to is not a valid email address"));
     }
 
-    let locale = str_field(resolver, scope, CONFIG_MAIL_LOCALE, Some("fr-FR"))
+    let locale = str_field(resolver, scope, CONFIG_MAIL_LOCALE, Some(MAIL_LOCALE_FR))
         .await?
-        .unwrap_or_else(|| "fr-FR".to_owned());
+        .unwrap_or_else(|| MAIL_LOCALE_FR.to_owned());
+    if locale != MAIL_LOCALE_FR {
+        return Err(validation(
+            "mail locale must be fr-FR: it is the only language with complete templates",
+        ));
+    }
+
     // Demo mode: the capture transport is selected BEFORE any SMTP configuration is even
-    // resolved — no SMTP connection can be opened and no credential can override this.
+    // read — no SMTP connection can be opened and no credential can override this.
     let transport = if demo_mode {
         "capture".to_owned()
     } else {
@@ -187,18 +301,7 @@ pub async fn resolve_mail_settings(
             .await?
             .unwrap_or_else(|| "smtp".to_owned())
     };
-    let guest_tracking_email_enabled = resolver
-        .get_value(scope, MAIL_MODULE_ID, CONFIG_MAIL_GUEST_TRACKING_ENABLED)
-        .await?
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let password_reset_email_enabled = resolver
-        .get_value(scope, MAIL_MODULE_ID, CONFIG_MAIL_PASSWORD_RESET_ENABLED)
-        .await?
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
 
-    // Store fallback for sender display name and trusted link origin.
     let store = match scope {
         Scope::Store(store_id) => Some(store_id),
         _ => store_id_of_scope(pool, scope).await?,
@@ -227,79 +330,28 @@ pub async fn resolve_mail_settings(
         sender_name
     };
 
-    let links_base_url = str_field(resolver, scope, CONFIG_MAIL_LINKS_BASE_URL, None)
+    // An override is parsed and refused when invalid (never silently replaced).
+    let links_base_url = match str_field(resolver, scope, CONFIG_MAIL_LINKS_BASE_URL, None)
         .await?
         .filter(|s| !s.trim().is_empty())
-        .map(|s| s.trim_end_matches('/').to_owned())
-        .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
-        .unwrap_or_else(|| store_base_url.trim_end_matches('/').to_owned());
+    {
+        Some(raw) => parse_trusted_origin(&raw)?,
+        None => parse_trusted_origin(&store_base_url)?,
+    };
 
     // Demo mode never blocks on a missing sender: a synthetic address derived from the
     // trusted storefront origin is used, and only the capture transport can ever carry it.
     let sender_email = match sender_email_cfg {
         Some(sender_email) => sender_email,
         None if demo_mode => {
-            let host = links_base_url
-                .trim_start_matches("https://")
-                .trim_start_matches("http://")
-                .split(['/', ':'])
-                .next()
-                .filter(|h| !h.is_empty() && h.contains('.'))
-                .unwrap_or("demo.gelyan.local");
+            let host = url::Url::parse(&links_base_url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_owned))
+                .filter(|h| h.contains('.') && h.parse::<IpAddr>().is_err())
+                .unwrap_or_else(|| "demo.gelyan.local".to_owned());
             format!("no-reply@{host}")
         }
         None => return Err(validation("mail sender_email is not configured")),
-    };
-
-    let smtp = if transport == "smtp" {
-        let host = str_field(resolver, scope, CONFIG_MAIL_SMTP_HOST, None)
-            .await?
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| validation("mail smtp_host is not configured for the smtp transport"))?;
-        let port = resolver
-            .get_value(scope, MAIL_MODULE_ID, CONFIG_MAIL_SMTP_PORT)
-            .await?
-            .and_then(|v| v.as_i64())
-            .unwrap_or(587);
-        let port = u16::try_from(port.clamp(1, 65_535))
-            .map_err(|_| validation("mail smtp_port must be between 1 and 65535"))?;
-        let security_raw = str_field(resolver, scope, CONFIG_MAIL_SMTP_SECURITY, Some("starttls"))
-            .await?
-            .unwrap_or_else(|| "starttls".to_owned());
-        let security = SmtpSecurity::parse(&security_raw).ok_or_else(|| {
-            validation(format!(
-                "mail smtp_security '{security_raw}' is not one of starttls|tls|none"
-            ))
-        })?;
-        if security == SmtpSecurity::None && !is_loopback_host(&host) {
-            return Err(validation(
-                "mail smtp_security 'none' (plain text) is only allowed for loopback hosts; use starttls or tls",
-            ));
-        }
-        let timeout_seconds = resolver
-            .get_value(scope, MAIL_MODULE_ID, CONFIG_MAIL_SMTP_TIMEOUT_SECONDS)
-            .await?
-            .and_then(|v| v.as_u64())
-            .unwrap_or(30)
-            .clamp(5, 600);
-        let username = resolver
-            .get_secret(scope, MAIL_MODULE_ID, CONFIG_MAIL_SMTP_USERNAME)
-            .await?
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty());
-        let password = resolver
-            .get_secret(scope, MAIL_MODULE_ID, CONFIG_MAIL_SMTP_PASSWORD)
-            .await?;
-        Some(SmtpSettings {
-            host,
-            port,
-            security,
-            timeout_seconds,
-            username,
-            password,
-        })
-    } else {
-        None
     };
 
     Ok(MailSettings {
@@ -309,9 +361,6 @@ pub async fn resolve_mail_settings(
         locale,
         transport,
         links_base_url,
-        smtp,
-        guest_tracking_email_enabled,
-        password_reset_email_enabled,
     })
 }
 
@@ -333,57 +382,18 @@ async fn store_id_of_scope(pool: &PgPool, scope: Scope) -> Result<Option<Uuid>, 
         Scope::Store(id) => Ok(Some(id)),
         Scope::Channel(channel_id) => {
             let id: Option<Uuid> = sqlx::query_scalar(
-                "SELECT id FROM stores WHERE channel_id = $1 AND is_default = TRUE",
+                "SELECT id FROM stores WHERE channel_id = $1 ORDER BY is_default DESC, code ASC LIMIT 1",
             )
             .bind(channel_id)
             .fetch_optional(pool)
             .await
             .map_err(db_err)?;
-            if let Some(id) = id {
-                return Ok(Some(id));
-            }
-            sqlx::query_scalar(
-                "SELECT id FROM stores WHERE channel_id = $1 ORDER BY code ASC LIMIT 1",
-            )
-            .bind(channel_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(db_err)?
-            .map(Some)
-            .ok_or_else(|| GelyanError::NotFound {
+            id.map(Some).ok_or_else(|| GelyanError::NotFound {
                 resource: format!("no store for channel {channel_id}"),
             })
         }
         Scope::Global => Ok(None),
     }
-}
-
-/// Build a test settings value map (unit tests).
-#[cfg(test)]
-#[must_use]
-pub fn test_settings_json(overrides: &[(&str, serde_json::Value)]) -> serde_json::Value {
-    let mut map = serde_json::Map::new();
-    map.insert(
-        CONFIG_MAIL_SENDER_EMAIL.to_owned(),
-        serde_json::json!("no-reply@kopang.example"),
-    );
-    map.insert(
-        CONFIG_MAIL_SENDER_NAME.to_owned(),
-        serde_json::json!("Kopang"),
-    );
-    map.insert(CONFIG_MAIL_LOCALE.to_owned(), serde_json::json!("fr-FR"));
-    map.insert(
-        CONFIG_MAIL_TRANSPORT.to_owned(),
-        serde_json::json!("capture"),
-    );
-    map.insert(
-        CONFIG_MAIL_LINKS_BASE_URL.to_owned(),
-        serde_json::json!("http://127.0.0.1:4200"),
-    );
-    for (k, v) in overrides {
-        map.insert((*k).to_owned(), v.clone());
-    }
-    serde_json::Value::Object(map)
 }
 
 fn db_err(err: sqlx::Error) -> GelyanError {
@@ -398,6 +408,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn saved_mail_config_refuses_unsafe_values_with_field_errors() {
+        let map = |pairs: &[(&str, &str)]| -> BTreeMap<String, serde_json::Value> {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), serde_json::json!(v)))
+                .collect()
+        };
+        assert!(
+            validate_saved_mail_config(&map(&[
+                (CONFIG_MAIL_SENDER_EMAIL, "boutique@kopang.example"),
+                (
+                    CONFIG_MAIL_LINKS_BASE_URL,
+                    "https://boutique.kopang.example"
+                ),
+                (CONFIG_MAIL_SMTP_SECURITY, "starttls"),
+                (CONFIG_MAIL_SMTP_HOST, "smtp.kopang.example"),
+            ]))
+            .is_ok()
+        );
+        assert!(
+            validate_saved_mail_config(&map(&[
+                (CONFIG_MAIL_SMTP_SECURITY, "none"),
+                (CONFIG_MAIL_SMTP_HOST, "127.0.0.1"),
+            ]))
+            .is_ok()
+        );
+        let Err(GelyanError::Validation { code, fields, .. }) =
+            validate_saved_mail_config(&map(&[
+                (CONFIG_MAIL_SENDER_EMAIL, "pas une adresse"),
+                (
+                    CONFIG_MAIL_LINKS_BASE_URL,
+                    "https://boutique.example/chemin?x=1",
+                ),
+                (CONFIG_MAIL_SMTP_SECURITY, "none"),
+                (CONFIG_MAIL_SMTP_HOST, "localhost.attacker.example"),
+            ]))
+        else {
+            panic!("expected a validation error");
+        };
+        assert_eq!(code, "invalid_mail_config");
+        assert_eq!(
+            fields.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "core_mail.links_base_url",
+                "core_mail.sender_email",
+                "core_mail.smtp_host"
+            ]
+        );
+    }
+
+    #[test]
     fn email_validation_accepts_and_rejects() {
         assert!(is_valid_email("no-reply@kopang.example"));
         assert!(is_valid_email("a.b+tag@sub.domain.fr"));
@@ -410,12 +471,54 @@ mod tests {
     }
 
     #[test]
-    fn loopback_detection() {
-        assert!(is_loopback_host("127.0.0.1"));
-        assert!(is_loopback_host("127.0.0.53"));
-        assert!(is_loopback_host("localhost"));
-        assert!(is_loopback_host("::1"));
-        assert!(!is_loopback_host("smtp.example.fr"));
-        assert!(!is_loopback_host("192.168.1.10"));
+    fn plain_smtp_only_accepts_literal_loopback_ips() {
+        assert_eq!(
+            parse_loopback_ip("127.0.0.1"),
+            Some("127.0.0.1".parse().unwrap())
+        );
+        assert!(parse_loopback_ip("127.0.0.53").is_some());
+        assert!(parse_loopback_ip("::1").is_some());
+        assert!(parse_loopback_ip("[::1]").is_some());
+        // Host NAMES are refused, whatever they look like: DNS decides where they go.
+        assert_eq!(parse_loopback_ip("localhost"), None);
+        assert_eq!(parse_loopback_ip("127.0.0.1.nip.io"), None);
+        assert_eq!(parse_loopback_ip("127.evil.example"), None);
+        assert_eq!(parse_loopback_ip("smtp.example.fr"), None);
+        assert_eq!(parse_loopback_ip("192.168.1.10"), None);
+        assert_eq!(parse_loopback_ip("0.0.0.0"), None);
+    }
+
+    #[test]
+    fn trusted_origin_is_parsed_not_prefix_matched() {
+        assert_eq!(
+            parse_trusted_origin("https://shop.example/").unwrap(),
+            "https://shop.example"
+        );
+        assert_eq!(
+            parse_trusted_origin("http://127.0.0.1:4200").unwrap(),
+            "http://127.0.0.1:4200"
+        );
+        for bad in [
+            "https://user:pass@shop.example",
+            "https://shop.example/redirect?to=evil",
+            "https://shop.example#x",
+            "http://shop.example",
+            "javascript:alert(1)",
+            "https://",
+            "ftp://shop.example",
+            "https://shop.example/path",
+        ] {
+            assert!(parse_trusted_origin(bad).is_err(), "{bad} must be refused");
+        }
+    }
+
+    #[test]
+    fn trusted_links_never_leave_the_origin() {
+        assert_eq!(
+            trusted_link("https://shop.example", "/retractation").unwrap(),
+            "https://shop.example/retractation"
+        );
+        assert!(trusted_link("https://shop.example", "//evil.example/x").is_err());
+        assert!(trusted_link("https://shop.example", "https://evil.example/").is_err());
     }
 }

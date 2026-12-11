@@ -119,10 +119,11 @@ pub async fn recover_unsealed_documents(pool: &PgPool) -> Result<i64, GelyanErro
 struct RenderJob {
     document_type: AccountingDocumentKind,
     document_id: Uuid,
-    /// P1.3a: only live-issued invoices (`issue_invoice_in_tx`) set this; recovery jobs never
-    /// mail historical invoices when they seal them.
-    #[serde(default)]
-    notify_on_seal: bool,
+    /// Legacy P1.3a field, ignored: the decision to mail a sealed invoice is the durable
+    /// `invoice_seal_notifications` row written at issuance, never a job payload flag (a
+    /// recovery job re-enqueued by SQL loses payload fields).
+    #[serde(default, rename = "notify_on_seal")]
+    _legacy_notify_on_seal: Option<bool>,
 }
 
 /// Renders and seals the immutable accounting document associated with a worker job.
@@ -144,7 +145,7 @@ impl AsyncJobHandler for FacturxRenderHandler {
         let RenderJob {
             document_type: kind,
             document_id: id,
-            notify_on_seal,
+            ..
         } = serde_json::from_value(job.payload.clone()).map_err(render_error)?;
         {
             let mut conn = self.pool.acquire().await.map_err(db_err)?;
@@ -213,35 +214,49 @@ impl AsyncJobHandler for FacturxRenderHandler {
                 .await
             }
             .map_err(db_err)?;
-            if sealed.rows_affected() == 1 && notify_on_seal && is_invoice(kind) {
-                // Live-issued invoice: enqueue the email intent (sealed PDF attachment) in the
-                // same transaction as the seal. Recovery seals never set `notify_on_seal`.
-                let order = sqlx::query!(
+            if sealed.rows_affected() == 1 && is_invoice(kind) {
+                // P1.3a: the decision to mail this invoice was recorded durably at issuance
+                // (`invoice_seal_notifications`); historical invoices have no row, so sealing
+                // them through recovery never mails them. The row is consumed exactly once,
+                // in the same transaction as the seal and the email intent.
+                let pending = sqlx::query(
                     r#"SELECT i.order_id, o.customer_email, o.channel_id, o.store_id,
                               o.legal_entity_id, s.base_url AS store_base_url
-                       FROM invoices i
+                       FROM invoice_seal_notifications n
+                       JOIN invoices i ON i.id = n.invoice_id
                        JOIN orders o ON o.id = i.order_id
                        JOIN stores s ON s.id = o.store_id
-                       WHERE i.id = $1"#,
-                    id,
+                       WHERE n.invoice_id = $1 AND n.consumed_at IS NULL
+                       FOR UPDATE OF n"#,
                 )
+                .bind(id)
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(db_err)?;
-                if let Some(order) = order {
-                    crate::mail::enqueue_invoice_sealed_tx(
+                if let Some(order) = pending {
+                    use sqlx::Row as _;
+                    let email_id = crate::mail::enqueue_invoice_sealed_tx(
                         &mut tx,
                         id,
-                        order.order_id,
+                        order.try_get("order_id").map_err(db_err)?,
                         &crate::mail::outbox::MailEventScope {
-                            legal_entity_id: order.legal_entity_id,
-                            channel_id: order.channel_id,
-                            store_id: order.store_id,
-                            recipient_email: order.customer_email.clone(),
-                            origin: order.store_base_url.clone(),
+                            legal_entity_id: order.try_get("legal_entity_id").map_err(db_err)?,
+                            channel_id: order.try_get("channel_id").map_err(db_err)?,
+                            store_id: order.try_get("store_id").map_err(db_err)?,
+                            recipient_email: order.try_get("customer_email").map_err(db_err)?,
+                            origin: order.try_get("store_base_url").map_err(db_err)?,
                         },
                     )
                     .await?;
+                    sqlx::query(
+                        "UPDATE invoice_seal_notifications SET consumed_at = now(), email_id = $2
+                         WHERE invoice_id = $1 AND consumed_at IS NULL",
+                    )
+                    .bind(id)
+                    .bind(email_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db_err)?;
                 }
             }
             tx.commit().await.map_err(db_err)?;
@@ -346,7 +361,7 @@ impl AsyncJobHandler for FacturxPurgeHandler {
         let RenderJob {
             document_type,
             document_id,
-            notify_on_seal: _,
+            ..
         } = serde_json::from_value(job.payload.clone()).map_err(render_error)?;
         let key = sqlx::query_scalar!(
             r#"

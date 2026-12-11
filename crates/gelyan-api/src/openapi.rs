@@ -82,7 +82,8 @@ use crate::invoicing_dto::{
     TransitionAdminShipmentRequestDto,
 };
 use crate::mail_dto::{
-    AdminMailOutboxDetailDto, AdminMailOutboxItemDto, AdminMailOutboxListResponseDto,
+    AdminMailContextDto, AdminMailHealthDto, AdminMailOutboxDetailDto, AdminMailOutboxItemDto,
+    AdminMailOutboxListResponseDto, AdminMailOutboxSearchRequest, AdminMailRetryRequest,
 };
 use crate::storefront;
 
@@ -137,6 +138,7 @@ impl utoipa::Modify for AdminHttpContract {
                     "/credit-memos",
                     "/payment-refunds/",
                     "/cancel-items",
+                    "/mail/",
                 ]
                 .iter()
                 .any(|segment| path.contains(segment));
@@ -425,6 +427,8 @@ impl utoipa::Modify for AdminHttpContract {
         admin_invoicing::post_retry_payment_refund,
         admin_invoicing::post_cancel_order_items,
         admin_mail::get_mail_outbox,
+        admin_mail::post_search_mail_outbox,
+        admin_mail::get_mail_health,
         admin_mail::get_mail_outbox_item,
         admin_mail::post_retry_mail_outbox_item,
     ),
@@ -642,6 +646,10 @@ impl utoipa::Modify for AdminHttpContract {
             AdminMailOutboxItemDto,
             AdminMailOutboxListResponseDto,
             AdminMailOutboxDetailDto,
+            AdminMailContextDto,
+            AdminMailHealthDto,
+            AdminMailOutboxSearchRequest,
+            AdminMailRetryRequest,
         )
     ),
     tags(

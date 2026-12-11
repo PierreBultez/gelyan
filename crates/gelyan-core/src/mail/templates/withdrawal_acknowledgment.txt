@@ -10,4 +10,4 @@ Référence de commande indiquée : {{ declaration.submitted_order_reference }}
 {% endif %}
 Ce message vaut accusé de réception sur support durable. Il contient votre déclaration telle que déposée et son heure d'enregistrement.
 
-{{ shop.name }}
+{{ shop.name }} — {{ shop.origin }}

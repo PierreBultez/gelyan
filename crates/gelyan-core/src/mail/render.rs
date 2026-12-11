@@ -1,22 +1,27 @@
-//! Render contexts built from the database at dispatch time.
+//! Render contexts rebuilt from the database at dispatch time, with eligibility checks.
 //!
-//! Jobs carry identifiers only; all private content is re-read here (inside the dispatch
-//! checks), money amounts are formatted by the backend into `*_display` strings rendered
-//! verbatim by the templates, and dates are formatted in the legal entity's timezone and the
-//! configured mail locale.
+//! Jobs carry identifiers only. Here the worker loads the SOURCE record (order, invoice,
+//! shipment) and verifies, together, that it belongs to the intent's legal entity, channel
+//! and store, that its contact address is the one recorded in the intent's private copy, and
+//! that it is still eligible (not anonymized; invoice sealed). The same checks are repeated
+//! in SQL right before the handoff starts ([`final_eligibility_tx`]).
+//!
+//! Money arrives as backend `*_display` strings rendered verbatim; dates are formatted in the
+//! legal entity's timezone in French (`fr-FR`, the only complete template language).
 
 use gelyan_types::{GelyanError, Money};
 use rust_decimal::Decimal;
 use serde_json::{Value as JsonValue, json};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Row, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::outbox::{EmailOutboxRow, EmailTemplateId, Entitlement};
-use super::settings::MailSettings;
-use super::{CONTRACT_INFO_VERSION, WITHDRAWAL_FORM_VERSION};
+use super::contract::{
+    ContractDocument, ContractDocumentKind, ContractDocumentRef, load_contract_document,
+};
+use super::outbox::{EmailOutboxRow, EmailTemplateId};
+use super::settings::{MailSettings, trusted_link};
 
-/// French/English month and day names for deterministic localized date display.
 const MONTHS_FR: [&str; 12] = [
     "janvier",
     "février",
@@ -31,217 +36,169 @@ const MONTHS_FR: [&str; 12] = [
     "novembre",
     "décembre",
 ];
-const MONTHS_EN: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
+/// Indexed by `Weekday::to_monday_zero_offset()` (Monday = 0).
 const DAYS_FR: [&str; 7] = [
-    "dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi",
-];
-const DAYS_EN: [&str; 7] = [
-    "Sunday",
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
+    "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche",
 ];
 
-/// Format `ts` in `timezone` as e.g. `19 octobre 2026 à 17:26 (UTC+02:00)` (fr-FR) or
-/// `19 October 2026 at 17:26 (UTC+02:00)` (en-GB).
+/// Format `ts` in `timezone` as `lundi 19 octobre 2026 à 17:26 (UTC+02:00)`.
 #[must_use]
-pub fn format_datetime_display(ts: OffsetDateTime, timezone: &str, locale: &str) -> String {
-    let fr = locale.starts_with("fr");
-    let months = if fr { &MONTHS_FR } else { &MONTHS_EN };
-    let days = if fr { &DAYS_FR } else { &DAYS_EN };
+pub fn format_datetime_display(ts: OffsetDateTime, timezone: &str) -> String {
     let tz = jiff::tz::TimeZone::get(timezone).unwrap_or(jiff::tz::TimeZone::UTC);
-    let timestamp = jiff::Timestamp::new(ts.unix_timestamp(), ts.nanosecond() as i32)
+    let timestamp = jiff::Timestamp::from_nanosecond(ts.unix_timestamp_nanos())
         .unwrap_or(jiff::Timestamp::UNIX_EPOCH);
-    let zoned = jiff::ZonedDateTime::new(timestamp, tz);
-    let offset = zoned.offset();
-    let sign = if offset.seconds() >= 0 { '+' } else { '-' };
-    let abs = offset.seconds().unsigned_abs();
-    let offset_str = format!("UTC{}{:02}:{:02}", sign, abs / 3600, (abs % 3600) / 60);
-    let day_name = days[(zoned.date().weekday().to_monday_zero_offset() as usize) % 7];
-    let at = if fr { "à" } else { "at" };
+    let zoned = tz.to_datetime(timestamp);
+    let offset = tz.to_offset(timestamp).seconds();
+    let sign = if offset >= 0 { '+' } else { '-' };
+    let abs = offset.unsigned_abs();
+    let day_name = DAYS_FR[usize::from(zoned.weekday().to_monday_zero_offset().unsigned_abs()) % 7];
+    let month = MONTHS_FR[usize::from(zoned.month().unsigned_abs()).saturating_sub(1) % 12];
     format!(
-        "{} {} {} {} {} {:02}:{:02} ({})",
-        day_name,
+        "{day_name} {} {month} {} à {:02}:{:02} (UTC{sign}{:02}:{:02})",
         zoned.day(),
-        months[(zoned.month() as usize).saturating_sub(1)],
         zoned.year(),
-        at,
         zoned.hour(),
         zoned.minute(),
-        offset_str
+        abs / 3600,
+        (abs % 3600) / 60
     )
 }
 
-/// Localized payment-status label for the order confirmation (a pending bank transfer is
-/// NEVER presented as paid).
+/// French payment-status label for the order confirmation (a pending bank transfer is NEVER
+/// presented as paid).
 #[must_use]
-pub fn payment_status_label(
-    payment_status: &str,
-    provider_code: &str,
-    locale: &str,
-) -> &'static str {
-    let fr = locale.starts_with("fr");
+pub fn payment_status_label(payment_status: &str, provider_code: &str) -> &'static str {
     match (payment_status, provider_code) {
-        ("pending", "bank_transfer") => {
-            if fr {
-                "Virement bancaire en attente"
-            } else {
-                "Bank transfer pending"
-            }
-        }
-        ("pending", _) => {
-            if fr {
-                "Paiement en attente"
-            } else {
-                "Payment pending"
-            }
-        }
-        ("unpaid", _) => {
-            if fr {
-                "Non payé"
-            } else {
-                "Unpaid"
-            }
-        }
-        ("authorized", _) => {
-            if fr {
-                "Paiement autorisé"
-            } else {
-                "Payment authorized"
-            }
-        }
-        ("paid", _) => {
-            if fr {
-                "Payé"
-            } else {
-                "Paid"
-            }
-        }
-        ("partially_refunded", _) => {
-            if fr {
-                "Remboursé en partie"
-            } else {
-                "Partially refunded"
-            }
-        }
-        ("refunded", _) => {
-            if fr {
-                "Remboursé"
-            } else {
-                "Refunded"
-            }
-        }
-        ("failed", _) => {
-            if fr {
-                "Échec du paiement"
-            } else {
-                "Payment failed"
-            }
-        }
-        _ => {
-            if fr {
-                "État du paiement indisponible"
-            } else {
-                "Payment state unavailable"
-            }
-        }
+        ("pending", "bank_transfer") => "Virement bancaire en attente",
+        ("pending", _) => "Paiement en attente",
+        ("unpaid", _) => "Non payé",
+        ("authorized", _) => "Paiement autorisé",
+        ("paid", _) => "Payé",
+        ("partially_refunded", _) => "Remboursé en partie",
+        ("refunded", _) => "Remboursé",
+        ("failed", _) => "Échec du paiement",
+        _ => "État du paiement indisponible",
     }
 }
 
-fn money_display(amount: Decimal, currency: &str, minor_units: u32, locale: &str) -> String {
+fn money_display(amount: Decimal, currency: &str, minor_units: u32) -> String {
     let code =
         gelyan_types::CurrencyCode::parse(currency).unwrap_or(gelyan_types::CurrencyCode::EUR);
-    Money::new(amount, code).display_for_locale_with_minor_units(locale, minor_units)
+    Money::new(amount, code).display_for_locale_with_minor_units("fr-FR", minor_units)
 }
 
-/// Common context: shop identity + trusted origin + locale.
-pub async fn common_ctx(
-    pool: &PgPool,
-    settings: &MailSettings,
-    row: &EmailOutboxRow,
-) -> Result<JsonValue, GelyanError> {
-    let store = sqlx::query!(
-        "SELECT name, base_url, locale FROM stores WHERE id = $1",
-        row.store_id
-    )
-    .fetch_optional(pool)
-    .await
-    .map_err(db_err)?;
-    let (store_name, store_locale) = store
-        .map(|s| (s.name, s.locale))
-        .unwrap_or_else(|| ("Boutique".to_owned(), "fr-FR".to_owned()));
-    let _ = store_locale;
-    Ok(json!({
-        "shop": {
-            "name": store_name,
-            "origin": settings.links_base_url,
-            "sender_email": settings.sender_email,
-        },
-        "locale": settings.locale,
-    }))
+/// Where the confirmation sends a buyer who wants to withdraw (spec §5 rollout).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WithdrawalDestination {
+    /// The server-validated `GELYAN_WITHDRAWAL_URL` (an operational external function).
+    External(String),
+    /// No operational online function is announced (native form lands in P1.3b): the email
+    /// tells the buyer to send the model form or an unambiguous statement to the seller.
+    NotAnnounced,
 }
 
-struct OrderMailRow {
+/// Why a message cannot be prepared.
+#[derive(Debug)]
+pub enum PrepareError {
+    /// The intent is no longer (or never was) entitled to delivery: final, never sent.
+    Blocked(&'static str),
+    /// Rendering is not possible YET (PDF not sealed): retry later.
+    NotReady(&'static str),
+    /// Final preparation failure (contract documents missing, digest mismatch, render error).
+    Failed(&'static str),
+    /// Infrastructure error (database): retry later.
+    Internal(GelyanError),
+}
+
+impl From<GelyanError> for PrepareError {
+    fn from(err: GelyanError) -> Self {
+        Self::Internal(err)
+    }
+}
+
+/// A prepared, eligible message body context.
+#[derive(Debug, Clone)]
+pub struct PreparedContext {
+    pub template: EmailTemplateId,
+    pub ctx: JsonValue,
+    /// Recipient address taken from the SOURCE record (checked against the private copy).
+    pub recipient: String,
+    /// Frozen terms to attach (order confirmation).
+    pub terms: Option<ContractDocument>,
+    /// Invoice whose sealed PDF must be attached, with the digest checked at dispatch.
+    pub invoice: Option<(Uuid, String)>,
+}
+
+struct OrderSource {
     order_number: String,
     customer_email: String,
     customer_first_name: String,
     customer_last_name: String,
-    payment_status: String,
-    currency_code: String,
-    subtotal_incl_tax: Decimal,
-    shipping_incl_tax: Decimal,
-    tax_amount: Decimal,
-    discount_amount: Decimal,
-    grand_total: Decimal,
-    total_paid: Decimal,
-    contract_snapshot: JsonValue,
-    terms_version: String,
-    terms_accepted_at: OffsetDateTime,
-    created_at: OffsetDateTime,
+    store_id: Uuid,
+    channel_id: Uuid,
+    legal_entity_id: Uuid,
     anonymized_at: Option<OffsetDateTime>,
     timezone: String,
 }
 
-async fn load_order_mail_row(
+async fn load_order_source(
     pool: &PgPool,
     order_id: Uuid,
-) -> Result<Option<OrderMailRow>, GelyanError> {
-    sqlx::query_as!(
-        OrderMailRow,
-        r#"
-        SELECT o.order_number, o.customer_email, o.customer_first_name, o.customer_last_name,
-               o.payment_status, o.currency_code, o.subtotal_incl_tax, o.shipping_incl_tax,
-               o.tax_amount, o.discount_amount, o.grand_total, o.total_paid,
-               o.contract_snapshot, o.terms_version, o.terms_accepted_at, o.created_at,
-               o.anonymized_at, le.timezone
-        FROM orders o
-        JOIN legal_entities le ON le.id = o.legal_entity_id
-        WHERE o.id = $1
-        "#,
-        order_id,
+) -> Result<Option<OrderSource>, PrepareError> {
+    let row = sqlx::query(
+        r#"SELECT o.order_number, o.customer_email, o.customer_first_name, o.customer_last_name,
+                  o.store_id, o.channel_id, o.legal_entity_id, o.anonymized_at, le.timezone
+           FROM orders o JOIN legal_entities le ON le.id = o.legal_entity_id
+           WHERE o.id = $1"#,
     )
+    .bind(order_id)
     .fetch_optional(pool)
     .await
-    .map_err(db_err)
+    .map_err(db_err)?;
+    let Some(r) = row else { return Ok(None) };
+    Ok(Some(OrderSource {
+        order_number: r.try_get("order_number").map_err(db_err)?,
+        customer_email: r.try_get("customer_email").map_err(db_err)?,
+        customer_first_name: r.try_get("customer_first_name").map_err(db_err)?,
+        customer_last_name: r.try_get("customer_last_name").map_err(db_err)?,
+        store_id: r.try_get("store_id").map_err(db_err)?,
+        channel_id: r.try_get("channel_id").map_err(db_err)?,
+        legal_entity_id: r.try_get("legal_entity_id").map_err(db_err)?,
+        anonymized_at: r.try_get("anonymized_at").map_err(db_err)?,
+        timezone: r.try_get("timezone").map_err(db_err)?,
+    }))
 }
 
-async fn minor_units_of(pool: &PgPool, currency_code: &str) -> Result<u32, GelyanError> {
+fn same_address(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
+/// Check that the order belongs to the intent's scope, still has the recorded contact and is
+/// eligible. Returns the contact address.
+fn check_order(
+    order: &OrderSource,
+    row: &EmailOutboxRow,
+    recipient_copy: Option<&str>,
+) -> Result<String, PrepareError> {
+    if order.store_id != row.store_id
+        || order.channel_id != row.channel_id
+        || order.legal_entity_id != row.legal_entity_id
+    {
+        return Err(PrepareError::Blocked("scope_mismatch"));
+    }
+    if order.anonymized_at.is_some() {
+        return Err(PrepareError::Blocked("entitlement_revoked"));
+    }
+    let Some(copy) = recipient_copy else {
+        return Err(PrepareError::Blocked("recipient_erased"));
+    };
+    if row.recipient_role != "order_contact" || !same_address(copy, &order.customer_email) {
+        return Err(PrepareError::Blocked("recipient_mismatch"));
+    }
+    Ok(order.customer_email.trim().to_owned())
+}
+
+async fn minor_units_of(pool: &PgPool, currency_code: &str) -> Result<u32, PrepareError> {
     let units: Option<i16> =
         sqlx::query_scalar("SELECT minor_units FROM currencies WHERE code = $1")
             .bind(currency_code.trim())
@@ -251,43 +208,113 @@ async fn minor_units_of(pool: &PgPool, currency_code: &str) -> Result<u32, Gelya
     Ok(u32::try_from(units.unwrap_or(2)).unwrap_or(2))
 }
 
-/// Build the full render context for a template, re-checking entitlement at dispatch time.
-///
-/// Returns `Err(Entitlement::Blocked)`-style error when the underlying record became
-/// ineligible (anonymized/archived), `Pending` when rendering is temporarily impossible
-/// (e.g. the invoice PDF is not sealed yet).
-pub async fn build_context(
+async fn common_ctx(
     pool: &PgPool,
     settings: &MailSettings,
     row: &EmailOutboxRow,
-) -> Result<JsonValue, GelyanError> {
-    let template =
-        EmailTemplateId::parse(&row.template_id).ok_or_else(|| GelyanError::Internal {
-            message: format!("unknown template '{}'", row.template_id),
-        })?;
+) -> Result<JsonValue, PrepareError> {
+    let store_name: Option<String> = sqlx::query_scalar("SELECT name FROM stores WHERE id = $1")
+        .bind(row.store_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(db_err)?;
+    let seller = sqlx::query(
+        "SELECT legal_name, contact_email, legal_address FROM legal_entities WHERE id = $1",
+    )
+    .bind(row.legal_entity_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+    let (legal_name, contact_email, legal_address) = match seller {
+        Some(r) => (
+            r.try_get::<String, _>("legal_name").map_err(db_err)?,
+            r.try_get::<String, _>("contact_email").map_err(db_err)?,
+            r.try_get::<JsonValue, _>("legal_address").map_err(db_err)?,
+        ),
+        None => (String::new(), String::new(), json!({})),
+    };
+    let address_line = address_line(&legal_address);
+    Ok(json!({
+        "shop": {
+            "name": store_name.unwrap_or_else(|| "Boutique".to_owned()),
+            "origin": settings.links_base_url,
+            "contact_email": settings.reply_to.clone().unwrap_or_else(|| contact_email.clone()),
+        },
+        "seller": {
+            "legal_name": legal_name,
+            "contact_email": contact_email,
+            "address": address_line,
+        },
+        "locale": settings.locale,
+    }))
+}
 
+fn address_line(address: &JsonValue) -> String {
+    [
+        "street_line1",
+        "street_line2",
+        "postcode",
+        "city",
+        "country_code",
+    ]
+    .iter()
+    .filter_map(|k| address.get(*k).and_then(|v| v.as_str()))
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .collect::<Vec<_>>()
+    .join(", ")
+}
+
+fn snapshot_ref(snapshot: &JsonValue, kind: ContractDocumentKind) -> Option<ContractDocumentRef> {
+    snapshot
+        .get("contract_documents")
+        .and_then(|d| d.get(kind.as_str()))
+        .filter(|v| !v.is_null())
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+}
+
+/// Build the eligible render context of an intent.
+pub async fn prepare_context(
+    pool: &PgPool,
+    settings: &MailSettings,
+    row: &EmailOutboxRow,
+    recipient_copy: Option<&str>,
+    withdrawal: &WithdrawalDestination,
+) -> Result<PreparedContext, PrepareError> {
+    let template =
+        EmailTemplateId::parse(&row.template_id).ok_or(PrepareError::Failed("unknown_template"))?;
+    let order_id = row
+        .payload_uuid("order_id")
+        .ok_or(PrepareError::Blocked("invalid_payload"))?;
+    let order = load_order_source(pool, order_id)
+        .await?
+        .ok_or(PrepareError::Blocked("source_missing"))?;
     let mut ctx = common_ctx(pool, settings, row).await?;
 
     match template {
         EmailTemplateId::OrderConfirmation => {
-            let order_id: Uuid = row
-                .payload
-                .get("order_id")
-                .and_then(|v| v.as_str())
-                .and_then(|s| Uuid::parse_str(s).ok())
-                .ok_or_else(|| GelyanError::Validation {
-                    code: "invalid_email_payload".to_owned(),
-                    message: "order_confirmation intent is missing order_id".to_owned(),
-                    fields: Default::default(),
-                })?;
-            let order = load_order_mail_row(pool, order_id).await?.ok_or_else(|| {
-                GelyanError::NotFound {
-                    resource: format!("order {order_id}"),
-                }
-            })?;
-            if order.anonymized_at.is_some() {
-                return Err(entitlement_blocked());
-            }
+            let recipient = check_order(&order, row, recipient_copy)?;
+            let r = sqlx::query(
+                r#"SELECT payment_status, currency_code, subtotal_incl_tax, shipping_incl_tax,
+                          tax_amount, discount_amount, grand_total, total_paid, contract_snapshot,
+                          terms_version, terms_accepted_at, created_at
+                   FROM orders WHERE id = $1"#,
+            )
+            .bind(order_id)
+            .fetch_one(pool)
+            .await
+            .map_err(db_err)?;
+            let payment_status: String = r.try_get("payment_status").map_err(db_err)?;
+            let currency: String = r.try_get::<String, _>("currency_code").map_err(db_err)?;
+            let currency = currency.trim().to_owned();
+            let money = |col: &str| -> Result<Decimal, PrepareError> {
+                r.try_get::<Decimal, _>(col).map_err(db_err)
+            };
+            let snapshot: JsonValue = r.try_get("contract_snapshot").map_err(db_err)?;
+            let terms_version: String = r.try_get("terms_version").map_err(db_err)?;
+            let terms_accepted_at: OffsetDateTime =
+                r.try_get("terms_accepted_at").map_err(db_err)?;
+            let created_at: OffsetDateTime = r.try_get("created_at").map_err(db_err)?;
             let provider_code: String = sqlx::query_scalar(
                 r#"SELECT provider_code FROM order_payments
                    WHERE order_id = $1 ORDER BY attempt_number DESC, id DESC LIMIT 1"#,
@@ -297,269 +324,414 @@ pub async fn build_context(
             .await
             .map_err(db_err)?
             .unwrap_or_default();
-            let locale = &settings.locale;
-            let minor = minor_units_of(pool, &order.currency_code).await?;
-            let currency = order.currency_code.trim().to_owned();
+            let minor = minor_units_of(pool, &currency).await?;
 
-            let items: Vec<JsonValue> = sqlx::query!(
+            // Frozen sale-time documents, digest-verified against the order snapshot.
+            let mut docs = Vec::with_capacity(3);
+            for kind in [
+                ContractDocumentKind::Terms,
+                ContractDocumentKind::ContractInformation,
+                ContractDocumentKind::WithdrawalForm,
+            ] {
+                let reference = snapshot_ref(&snapshot, kind)
+                    .ok_or(PrepareError::Failed("contract_documents_missing"))?;
+                let doc = load_contract_document(pool, kind, &reference)
+                    .await?
+                    .ok_or(PrepareError::Failed("contract_documents_missing"))?;
+                docs.push(doc);
+            }
+            let terms = docs.remove(0);
+            let info = docs.remove(0);
+            let form = docs.remove(0);
+
+            let items: Vec<JsonValue> = sqlx::query(
                 r#"SELECT sku, product_name, qty_ordered, unit_price_incl_tax, row_total_incl_tax
                    FROM order_items WHERE order_id = $1 ORDER BY id ASC"#,
-                order_id,
             )
+            .bind(order_id)
             .fetch_all(pool)
             .await
             .map_err(db_err)?
             .into_iter()
-            .map(|item| {
-                json!({
-                    "sku": item.sku,
-                    "name": item.product_name,
-                    "qty": item.qty_ordered.normalize().to_string(),
-                    "unit_price_display": money_display(item.unit_price_incl_tax, &currency, minor, locale),
-                    "row_total_display": money_display(item.row_total_incl_tax, &currency, minor, locale),
-                })
+            .map(|item| -> Result<JsonValue, PrepareError> {
+                let qty: Decimal = item.try_get("qty_ordered").map_err(db_err)?;
+                Ok(json!({
+                    "sku": item.try_get::<String, _>("sku").map_err(db_err)?,
+                    "name": item.try_get::<String, _>("product_name").map_err(db_err)?,
+                    "qty": qty.normalize().to_string(),
+                    "unit_price_display": money_display(item.try_get("unit_price_incl_tax").map_err(db_err)?, &currency, minor),
+                    "row_total_display": money_display(item.try_get("row_total_incl_tax").map_err(db_err)?, &currency, minor),
+                }))
             })
-            .collect();
-
-            let snapshot = &order.contract_snapshot;
-            let withdrawal_form_version = snapshot
-                .get("withdrawal_form_version")
-                .and_then(|v| v.as_str())
-                .unwrap_or(WITHDRAWAL_FORM_VERSION)
-                .to_owned();
-
+            .collect::<Result<_, _>>()?;
+            let excluded: Vec<JsonValue> = snapshot
+                .get("items")
+                .and_then(|v| v.as_array())
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter(|i| i.get("is_withdrawal_excluded").and_then(JsonValue::as_bool) == Some(true))
+                        .map(|i| json!({
+                            "name": i.get("product_name").cloned().unwrap_or(JsonValue::Null),
+                            "reason": i.get("withdrawal_exclusion_reason").cloned().unwrap_or(JsonValue::Null),
+                        }))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let seller_snapshot = snapshot.get("seller").cloned().unwrap_or_else(|| json!({}));
+            if let Some(seller) = ctx.get_mut("seller").and_then(JsonValue::as_object_mut) {
+                for key in ["siren", "vat_number"] {
+                    seller.insert(
+                        key.to_owned(),
+                        seller_snapshot.get(key).cloned().unwrap_or(JsonValue::Null),
+                    );
+                }
+                if let Some(name) = seller_snapshot.get("legal_name").filter(|v| v.is_string()) {
+                    seller.insert("legal_name".to_owned(), name.clone());
+                }
+            }
+            let discount = money("discount_amount")?;
+            let grand_total = money("grand_total")?;
+            let total_paid = money("total_paid")?;
             ctx["order"] = json!({
                 "number": order.order_number,
-                "created_at_display": format_datetime_display(order.created_at, &order.timezone, locale),
-                "payment_status_code": order.payment_status,
-                "payment_status_label": payment_status_label(&order.payment_status, &provider_code, locale),
+                "created_at_display": format_datetime_display(created_at, &order.timezone),
+                "payment_status_code": payment_status,
+                "payment_status_label": payment_status_label(&payment_status, &provider_code),
                 "provider_code": provider_code,
                 "items": items,
-                "subtotal_display": money_display(order.subtotal_incl_tax, &currency, minor, locale),
-                "shipping_display": money_display(order.shipping_incl_tax, &currency, minor, locale),
-                "tax_display": money_display(order.tax_amount, &currency, minor, locale),
-                "discount_display": money_display(order.discount_amount, &currency, minor, locale),
-                "grand_total_display": money_display(order.grand_total, &currency, minor, locale),
-                "total_paid_display": money_display(order.total_paid, &currency, minor, locale),
-                "amount_due_display": money_display(
-                    order.grand_total - order.total_paid,
-                    &currency, minor, locale,
-                ),
+                "withdrawal_excluded_items": excluded,
+                "subtotal_display": money_display(money("subtotal_incl_tax")?, &currency, minor),
+                "shipping_display": money_display(money("shipping_incl_tax")?, &currency, minor),
+                "tax_display": money_display(money("tax_amount")?, &currency, minor),
+                "has_discount": !discount.is_zero(),
+                "discount_display": money_display(discount, &currency, minor),
+                "grand_total_display": money_display(grand_total, &currency, minor),
+                "total_paid_display": money_display(total_paid, &currency, minor),
+                "amount_due_display": money_display(grand_total - total_paid, &currency, minor),
             });
             ctx["buyer"] = json!({
                 "first_name": order.customer_first_name,
                 "last_name": order.customer_last_name,
-                "email": order.customer_email,
             });
             ctx["contract"] = json!({
-                "terms_version": order.terms_version,
-                "terms_accepted_at_display": format_datetime_display(
-                    order.terms_accepted_at, &order.timezone, locale),
-                "withdrawal_form_version": withdrawal_form_version,
-                "contract_info_version": CONTRACT_INFO_VERSION,
+                "terms_version": terms_version,
+                "terms_accepted_at_display": format_datetime_display(terms_accepted_at, &order.timezone),
+                "terms_attachment": terms_filename(&terms),
+                "terms_sha256": terms.sha256,
+                "information_version": info.version,
+                "information_text": info.content_text,
+                "withdrawal_form_version": form.version,
+                "withdrawal_form_text": form.content_text,
             });
-            ctx["withdrawal"] = json!({
-                "url": format!("{}/retractation", settings.links_base_url),
-                "days": 14,
-                "form_version": withdrawal_form_version,
-            });
-            Ok(ctx)
+            ctx["withdrawal"] = match withdrawal {
+                WithdrawalDestination::External(url) => json!({ "days": 14, "url": url }),
+                WithdrawalDestination::NotAnnounced => json!({ "days": 14, "url": null }),
+            };
+            Ok(PreparedContext {
+                template,
+                ctx,
+                recipient,
+                terms: Some(terms),
+                invoice: None,
+            })
         }
         EmailTemplateId::Invoice => {
-            let invoice_id: Uuid = row
-                .payload
-                .get("invoice_id")
-                .and_then(|v| v.as_str())
-                .and_then(|s| Uuid::parse_str(s).ok())
-                .ok_or_else(|| GelyanError::Validation {
-                    code: "invalid_email_payload".to_owned(),
-                    message: "invoice intent is missing invoice_id".to_owned(),
-                    fields: Default::default(),
-                })?;
-            let inv = sqlx::query!(
-                r#"SELECT i.invoice_number, i.order_id, i.issued_at, i.grand_total, i.currency_code,
-                          i.pdf_sha256, i.anonymized_at, o.customer_first_name, o.customer_last_name,
-                          o.customer_email, o.order_number, o.anonymized_at AS order_anonymized_at,
-                          le.timezone
-                   FROM invoices i
-                   JOIN orders o ON o.id = i.order_id
-                   JOIN legal_entities le ON le.id = i.legal_entity_id
-                   WHERE i.id = $1"#,
-                invoice_id,
+            let recipient = check_order(&order, row, recipient_copy)?;
+            let invoice_id = row
+                .payload_uuid("invoice_id")
+                .ok_or(PrepareError::Blocked("invalid_payload"))?;
+            let inv = sqlx::query(
+                r#"SELECT invoice_number, order_id, legal_entity_id, issued_at, grand_total,
+                          currency_code, pdf_sha256, anonymized_at
+                   FROM invoices WHERE id = $1"#,
             )
+            .bind(invoice_id)
             .fetch_optional(pool)
             .await
             .map_err(db_err)?
-            .ok_or_else(|| GelyanError::NotFound {
-                resource: format!("invoice {invoice_id}"),
-            })?;
-            if inv.anonymized_at.is_some() || inv.order_anonymized_at.is_some() {
-                return Err(entitlement_blocked());
+            .ok_or(PrepareError::Blocked("source_missing"))?;
+            let inv_order: Uuid = inv.try_get("order_id").map_err(db_err)?;
+            let inv_entity: Uuid = inv.try_get("legal_entity_id").map_err(db_err)?;
+            if inv_order != order_id || inv_entity != row.legal_entity_id {
+                return Err(PrepareError::Blocked("scope_mismatch"));
             }
-            if inv.pdf_sha256.is_none() {
-                // Rendering pending: retry later (transient).
-                return Err(GelyanError::Conflict {
-                    code: "pdf_not_ready".to_owned(),
-                    message: "sealed Factur-X PDF is not ready yet".to_owned(),
-                });
+            if inv
+                .try_get::<Option<OffsetDateTime>, _>("anonymized_at")
+                .map_err(db_err)?
+                .is_some()
+            {
+                return Err(PrepareError::Blocked("entitlement_revoked"));
             }
-            let locale = &settings.locale;
-            let minor = minor_units_of(pool, inv.currency_code.trim()).await?;
-            let currency = inv.currency_code.trim().to_owned();
+            let Some(digest) = inv
+                .try_get::<Option<String>, _>("pdf_sha256")
+                .map_err(db_err)?
+            else {
+                return Err(PrepareError::NotReady("pdf_not_ready"));
+            };
+            let currency: String = inv.try_get::<String, _>("currency_code").map_err(db_err)?;
+            let currency = currency.trim().to_owned();
+            let minor = minor_units_of(pool, &currency).await?;
+            let number: String = inv.try_get("invoice_number").map_err(db_err)?;
             ctx["invoice"] = json!({
-                "number": inv.invoice_number,
-                "order_number": inv.order_number,
-                "issued_at_display": format_datetime_display(inv.issued_at, &inv.timezone, locale),
-                "grand_total_display": money_display(inv.grand_total, &currency, minor, locale),
-                "pdf_filename": format!("{}.pdf", inv.invoice_number),
+                "number": number,
+                "order_number": order.order_number,
+                "issued_at_display": format_datetime_display(inv.try_get("issued_at").map_err(db_err)?, &order.timezone),
+                "grand_total_display": money_display(inv.try_get("grand_total").map_err(db_err)?, &currency, minor),
             });
             ctx["buyer"] = json!({
-                "first_name": inv.customer_first_name,
-                "last_name": inv.customer_last_name,
-                "email": inv.customer_email,
+                "first_name": order.customer_first_name,
+                "last_name": order.customer_last_name,
             });
-            Ok(ctx)
+            Ok(PreparedContext {
+                template,
+                ctx,
+                recipient,
+                terms: None,
+                invoice: Some((invoice_id, digest)),
+            })
         }
         EmailTemplateId::ShipmentTracking => {
-            let shipment_id: Uuid = row
-                .payload
-                .get("shipment_id")
-                .and_then(|v| v.as_str())
-                .and_then(|s| Uuid::parse_str(s).ok())
-                .ok_or_else(|| GelyanError::Validation {
-                    code: "invalid_email_payload".to_owned(),
-                    message: "shipment_tracking intent is missing shipment_id".to_owned(),
-                    fields: Default::default(),
-                })?;
-            let ship = sqlx::query!(
-                r#"SELECT s.shipment_number, s.order_id, s.status, s.shipped_at, s.carrier_code,
-                          s.method_code, o.order_number, o.customer_first_name, o.customer_last_name,
-                          o.customer_email, o.anonymized_at AS order_anonymized_at, le.timezone
-                   FROM shipments s
-                   JOIN orders o ON o.id = s.order_id
-                   JOIN legal_entities le ON le.id = s.legal_entity_id
-                   WHERE s.id = $1"#,
-                shipment_id,
+            let recipient = check_order(&order, row, recipient_copy)?;
+            let shipment_id = row
+                .payload_uuid("shipment_id")
+                .ok_or(PrepareError::Blocked("invalid_payload"))?;
+            let ship = sqlx::query(
+                r#"SELECT shipment_number, order_id, legal_entity_id, status, shipped_at
+                   FROM shipments WHERE id = $1"#,
             )
+            .bind(shipment_id)
             .fetch_optional(pool)
             .await
             .map_err(db_err)?
-            .ok_or_else(|| GelyanError::NotFound {
-                resource: format!("shipment {shipment_id}"),
-            })?;
-            if ship.order_anonymized_at.is_some() {
-                return Err(entitlement_blocked());
+            .ok_or(PrepareError::Blocked("source_missing"))?;
+            let ship_order: Uuid = ship.try_get("order_id").map_err(db_err)?;
+            let ship_entity: Uuid = ship.try_get("legal_entity_id").map_err(db_err)?;
+            if ship_order != order_id || ship_entity != row.legal_entity_id {
+                return Err(PrepareError::Blocked("scope_mismatch"));
             }
-            if ship.status != "shipped"
-                && ship.status != "in_transit"
-                && ship.status != "delivered"
-                && ship.status != "returned"
+            let status: String = ship.try_get("status").map_err(db_err)?;
+            let shipped_at: Option<OffsetDateTime> = ship.try_get("shipped_at").map_err(db_err)?;
+            if !matches!(
+                status.as_str(),
+                "shipped" | "in_transit" | "delivered" | "returned"
+            ) || shipped_at.is_none()
             {
-                // A draft (created/canceled) shipment must never notify.
-                return Err(entitlement_blocked());
+                // A draft (created/canceled) shipment never notifies.
+                return Err(PrepareError::Blocked("shipment_not_dispatched"));
             }
-            let locale = &settings.locale;
-            let items: Vec<JsonValue> = sqlx::query!(
-                r#"SELECT oi.product_name, oi.sku, si.qty
+            let items: Vec<JsonValue> = sqlx::query(
+                r#"SELECT oi.product_name, si.qty
                    FROM shipment_items si JOIN order_items oi ON oi.id = si.order_item_id
                    WHERE si.shipment_id = $1 ORDER BY si.id ASC"#,
-                shipment_id,
             )
+            .bind(shipment_id)
             .fetch_all(pool)
             .await
             .map_err(db_err)?
             .into_iter()
-            .map(|item| {
-                json!({
-                    "name": item.product_name,
-                    "sku": item.sku,
-                    "qty": item.qty.normalize().to_string(),
-                })
+            .map(|item| -> Result<JsonValue, PrepareError> {
+                let qty: Decimal = item.try_get("qty").map_err(db_err)?;
+                Ok(json!({
+                    "name": item.try_get::<String, _>("product_name").map_err(db_err)?,
+                    "qty": qty.normalize().to_string(),
+                }))
             })
-            .collect();
-            let tracks: Vec<JsonValue> = sqlx::query!(
-                r#"SELECT carrier_code, tracking_number, tracking_url
+            .collect::<Result<_, _>>()?;
+            // Only the carrier and the tracking NUMBER are shown: a freely recorded tracking
+            // URL is never turned into a link (no unapproved destination in the message).
+            let tracks: Vec<JsonValue> = sqlx::query(
+                r#"SELECT carrier_code, tracking_number
                    FROM shipment_tracks WHERE shipment_id = $1 ORDER BY created_at ASC, id ASC"#,
-                shipment_id,
             )
+            .bind(shipment_id)
             .fetch_all(pool)
             .await
             .map_err(db_err)?
             .into_iter()
-            .map(|t| {
-                json!({
-                    "carrier_code": t.carrier_code,
-                    "tracking_number": t.tracking_number,
-                    "tracking_url": t.tracking_url,
-                })
+            .map(|t| -> Result<JsonValue, PrepareError> {
+                let carrier: String = t.try_get("carrier_code").map_err(db_err)?;
+                Ok(json!({
+                    "carrier_label": carrier_label(&carrier),
+                    "tracking_number": t.try_get::<String, _>("tracking_number").map_err(db_err)?,
+                }))
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
             ctx["shipment"] = json!({
-                "number": ship.shipment_number,
-                "order_number": ship.order_number,
-                "shipped_at_display": ship.shipped_at.map(|ts| format_datetime_display(ts, &ship.timezone, locale)),
-                "carrier_code": ship.carrier_code,
-                "method_code": ship.method_code,
+                "number": ship.try_get::<String, _>("shipment_number").map_err(db_err)?,
+                "order_number": order.order_number,
+                "shipped_at_display": shipped_at.map(|ts| format_datetime_display(ts, &order.timezone)),
                 "items": items,
                 "tracks": tracks,
             });
             ctx["buyer"] = json!({
-                "first_name": ship.customer_first_name,
-                "last_name": ship.customer_last_name,
-                "email": ship.customer_email,
+                "first_name": order.customer_first_name,
+                "last_name": order.customer_last_name,
             });
-            Ok(ctx)
+            Ok(PreparedContext {
+                template,
+                ctx,
+                recipient,
+                terms: None,
+                invoice: None,
+            })
         }
-        // Contracts defined and tested in P1.3a, live triggers land with P1.3b / P1.4.
+        // Contracts defined and tested in P1.3a; live triggers land with P1.3b / P1.4.
         EmailTemplateId::GuestTrackingLink
         | EmailTemplateId::PasswordReset
-        | EmailTemplateId::WithdrawalAcknowledgment => Err(GelyanError::Conflict {
-            code: "template_not_live".to_owned(),
-            message: format!(
-                "template '{}' has no live dispatch trigger yet (P1.3b/P1.4)",
-                template.as_str()
-            ),
-        }),
+        | EmailTemplateId::WithdrawalAcknowledgment => {
+            Err(PrepareError::Blocked("template_not_live"))
+        }
     }
 }
 
-/// Synthetic contexts for the contracts without a live trigger (rendering + capture tests).
+/// Human carrier label (codes are never shown raw).
+#[must_use]
+pub fn carrier_label(code: &str) -> String {
+    match code {
+        "colissimo" => "Colissimo".to_owned(),
+        "chronopost" => "Chronopost".to_owned(),
+        "mondial_relay" => "Mondial Relay".to_owned(),
+        "dpd" => "DPD".to_owned(),
+        "gls" => "GLS".to_owned(),
+        "ups" => "UPS".to_owned(),
+        "dhl" => "DHL".to_owned(),
+        "fedex" => "FedEx".to_owned(),
+        "standard" | "flat_rate" => "Transporteur de la boutique".to_owned(),
+        _ => "Transporteur".to_owned(),
+    }
+}
+
+/// File name of the attached frozen terms.
+#[must_use]
+pub fn terms_filename(terms: &ContractDocument) -> String {
+    let version: String = terms
+        .version
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '.') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    format!("conditions-generales-{version}.txt")
+}
+
+/// Last-moment eligibility re-check, inside the transaction that starts the handoff.
+/// Returns the blocking code when the intent is no longer entitled.
+pub async fn final_eligibility_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    row: &EmailOutboxRow,
+    recipient: &str,
+    invoice_digest: Option<&str>,
+) -> Result<Option<&'static str>, GelyanError> {
+    let Some(order_id) = row.payload_uuid("order_id") else {
+        return Ok(Some("invalid_payload"));
+    };
+    // `FOR SHARE`: an anonymization committing concurrently waits for this decision, and a
+    // committed one is seen here.
+    let order = sqlx::query(
+        r#"SELECT store_id, channel_id, legal_entity_id, customer_email, anonymized_at
+           FROM orders WHERE id = $1 FOR SHARE"#,
+    )
+    .bind(order_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(gdb_err)?;
+    let Some(order) = order else {
+        return Ok(Some("source_missing"));
+    };
+    let store_id: Uuid = order.try_get("store_id").map_err(gdb_err)?;
+    let channel_id: Uuid = order.try_get("channel_id").map_err(gdb_err)?;
+    let legal_entity_id: Uuid = order.try_get("legal_entity_id").map_err(gdb_err)?;
+    let email: String = order.try_get("customer_email").map_err(gdb_err)?;
+    let anonymized: Option<OffsetDateTime> = order.try_get("anonymized_at").map_err(gdb_err)?;
+    if store_id != row.store_id
+        || channel_id != row.channel_id
+        || legal_entity_id != row.legal_entity_id
+    {
+        return Ok(Some("scope_mismatch"));
+    }
+    if anonymized.is_some() {
+        return Ok(Some("entitlement_revoked"));
+    }
+    let copy = super::outbox::recipient_of_tx(tx, row.id).await?;
+    match copy {
+        None => return Ok(Some("recipient_erased")),
+        Some(copy) if !same_address(&copy, &email) || !same_address(&copy, recipient) => {
+            return Ok(Some("recipient_mismatch"));
+        }
+        Some(_) => {}
+    }
+    if let (Some(invoice_id), Some(expected)) = (row.payload_uuid("invoice_id"), invoice_digest) {
+        let inv: Option<(Option<String>, Option<OffsetDateTime>)> = sqlx::query_as(
+            "SELECT pdf_sha256, anonymized_at FROM invoices WHERE id = $1 FOR SHARE",
+        )
+        .bind(invoice_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(gdb_err)?;
+        match inv {
+            None => return Ok(Some("source_missing")),
+            Some((_, Some(_))) => return Ok(Some("entitlement_revoked")),
+            Some((digest, None)) if digest.as_deref() != Some(expected) => {
+                return Ok(Some("attachment_integrity"));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(None)
+}
+
+/// Synthetic, COMPLETE contexts for the contracts without a live trigger (rendering and
+/// capture tests; no real data).
 #[must_use]
 pub fn synthetic_context(template: EmailTemplateId, settings: &MailSettings) -> JsonValue {
     let mut ctx = json!({
         "shop": {
             "name": "Kopang",
             "origin": settings.links_base_url,
-            "sender_email": settings.sender_email,
+            "contact_email": settings.sender_email,
+        },
+        "seller": {
+            "legal_name": "Kopang SAS",
+            "contact_email": "contact@kopang.example",
+            "address": "1 rue de l'Exemple, 75001, Paris, FR",
         },
         "locale": settings.locale,
     });
+    let link = |path: &str| {
+        trusted_link(&settings.links_base_url, path)
+            .unwrap_or_else(|_| settings.links_base_url.clone())
+    };
     match template {
         EmailTemplateId::GuestTrackingLink => {
             ctx["order"] = json!({ "number": "ORD-2026-000042" });
             ctx["link"] = json!({
-                "url": format!("{}/suivi-invite?token=synthetic", settings.links_base_url),
-                "expires_at_display": "20 octobre 2026 à 18:00 (UTC+02:00)",
+                "url": link("/suivi-invite#jeton-synthetique"),
+                "expires_at_display": "mardi 20 octobre 2026 à 18:00 (UTC+02:00)",
             });
         }
         EmailTemplateId::PasswordReset => {
             ctx["account"] = json!({ "display_name": "Léa Martin" });
             ctx["link"] = json!({
-                "url": format!("{}/compte/reinitialiser?token=synthetic", settings.links_base_url),
-                "expires_at_display": "19 octobre 2026 à 18:26 (UTC+02:00)",
+                "url": link("/compte/reinitialiser#jeton-synthetique"),
+                "expires_at_display": "lundi 19 octobre 2026 à 18:26 (UTC+02:00)",
             });
         }
         EmailTemplateId::WithdrawalAcknowledgment => {
             ctx["case"] = json!({
                 "reference": "RET-2026-000007",
-                "confirmed_at_display": "19 octobre 2026 à 17:26 (UTC+02:00)",
+                "confirmed_at_display": "lundi 19 octobre 2026 à 17:26 (UTC+02:00)",
             });
             ctx["declaration"] = json!({
                 "given_name": "Léa",
                 "family_name": "Martin",
                 "submitted_order_reference": "K-1048",
                 "requested_items": [ { "description": "Pull bleu", "qty": "1" } ],
-                "reason": null,
+                "reason": "Taille trop grande",
             });
         }
         _ => {}
@@ -567,29 +739,11 @@ pub fn synthetic_context(template: EmailTemplateId, settings: &MailSettings) -> 
     ctx
 }
 
-fn entitlement_blocked() -> GelyanError {
-    GelyanError::ForbiddenCode {
-        code: "email_entitlement_revoked".to_owned(),
-        message:
-            "the underlying record is no longer eligible for email delivery (anonymized/archived)"
-                .to_owned(),
-    }
+fn db_err(err: sqlx::Error) -> PrepareError {
+    PrepareError::Internal(gdb_err(err))
 }
 
-/// Map the entitlement re-check result to a dispatch decision.
-#[must_use]
-pub fn entitlement_of(result: &Result<JsonValue, GelyanError>) -> Entitlement {
-    match result {
-        Ok(_) => Entitlement::Allowed,
-        Err(GelyanError::ForbiddenCode { code, .. }) if code == "email_entitlement_revoked" => {
-            Entitlement::Blocked
-        }
-        Err(GelyanError::Conflict { code, .. }) if code == "pdf_not_ready" => Entitlement::Pending,
-        Err(_) => Entitlement::Blocked,
-    }
-}
-
-fn db_err(err: sqlx::Error) -> GelyanError {
+fn gdb_err(err: sqlx::Error) -> GelyanError {
     tracing::error!(error = %err, "mail render database error");
     GelyanError::Internal {
         message: format!("database error: {err}"),
@@ -601,39 +755,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn formats_french_and_english_dates_with_offset() {
-        // 2026-10-19 15:26 UTC = 17:26 in Europe/Paris (CEST, UTC+02:00)
+    fn formats_the_full_french_date_with_the_right_weekday_and_offset() {
+        // 2026-10-19 15:26 UTC is MONDAY 17:26 in Europe/Paris (CEST, UTC+02:00).
         let ts = time::macros::datetime!(2026-10-19 15:26:00 UTC);
-        let fr = format_datetime_display(ts, "Europe/Paris", "fr-FR");
-        let en = format_datetime_display(ts, "Europe/Paris", "en-GB");
-        assert!(fr.contains("octobre 2026"), "{fr}");
-        assert!(fr.contains("17:26"), "{fr}");
-        assert!(fr.contains("UTC+02:00"), "{fr}");
-        assert!(en.contains("October 2026"), "{en}");
-        assert!(en.contains("17:26"), "{en}");
-        // February in Paris is UTC+01:00
+        assert_eq!(
+            format_datetime_display(ts, "Europe/Paris"),
+            "lundi 19 octobre 2026 à 17:26 (UTC+02:00)"
+        );
+        // Sunday 15 February 2026, winter time (UTC+01:00).
         let winter = time::macros::datetime!(2026-02-15 10:00:00 UTC);
-        let fr_winter = format_datetime_display(winter, "Europe/Paris", "fr-FR");
-        assert!(fr_winter.contains("UTC+01:00"), "{fr_winter}");
+        assert_eq!(
+            format_datetime_display(winter, "Europe/Paris"),
+            "dimanche 15 février 2026 à 11:00 (UTC+01:00)"
+        );
+        // DST switch night: 25 October 2026 01:30 UTC is 02:30 CET (UTC+01:00), a Sunday.
+        let dst = time::macros::datetime!(2026-10-25 01:30:00 UTC);
+        assert_eq!(
+            format_datetime_display(dst, "Europe/Paris"),
+            "dimanche 25 octobre 2026 à 02:30 (UTC+01:00)"
+        );
     }
 
     #[test]
     fn pending_bank_transfer_is_never_labelled_paid() {
         assert_eq!(
-            payment_status_label("pending", "bank_transfer", "fr-FR"),
+            payment_status_label("pending", "bank_transfer"),
             "Virement bancaire en attente"
         );
-        assert_eq!(
-            payment_status_label("paid", "bank_transfer", "fr-FR"),
-            "Payé"
-        );
-        assert_eq!(
-            payment_status_label("pending", "bank_transfer", "en-GB"),
-            "Bank transfer pending"
-        );
-        assert_ne!(
-            payment_status_label("pending", "bank_transfer", "fr-FR"),
-            "Payé"
-        );
+        assert_eq!(payment_status_label("paid", "bank_transfer"), "Payé");
+        assert_ne!(payment_status_label("pending", "bank_transfer"), "Payé");
     }
 }
