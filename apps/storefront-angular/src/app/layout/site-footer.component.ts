@@ -59,6 +59,7 @@ import { withFinalStop } from '../ui/badges.component';
               <li><a routerLink="/legal/mentions-legales">Mentions légales</a></li>
               <li><a routerLink="/legal/cgv">Conditions générales de vente</a></li>
               <li><a routerLink="/legal/donnees-personnelles">Données personnelles</a></li>
+              <li><a routerLink="/confidentialite" data-testid="privacy-rights-link">Exercer mes droits sur mes données</a></li>
               <li><a routerLink="/legal/cookies">Cookies</a></li>
             </ul>
           </div>
