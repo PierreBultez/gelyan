@@ -92,14 +92,14 @@ impl From<StoredDeclaration> for Receipt {
 }
 
 #[derive(sqlx::FromRow)]
-struct Store {
-    store_id: Uuid,
-    channel_id: Uuid,
-    legal_entity_id: Uuid,
-    legal_name: String,
-    contact_email: String,
-    timezone: String,
-    base_url: String,
+pub(crate) struct Store {
+    pub store_id: Uuid,
+    pub channel_id: Uuid,
+    pub legal_entity_id: Uuid,
+    pub legal_name: String,
+    pub contact_email: String,
+    pub timezone: String,
+    pub base_url: String,
 }
 
 pub(crate) fn db_error(_: sqlx::Error) -> GelyanError {
@@ -214,7 +214,9 @@ pub async fn default_store_id(pool: &PgPool) -> Result<Option<Uuid>, GelyanError
     .map_err(db_error)
 }
 
-async fn default_store<'e>(db: impl sqlx::PgExecutor<'e>) -> Result<Option<Store>, GelyanError> {
+pub(crate) async fn default_store<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+) -> Result<Option<Store>, GelyanError> {
     sqlx::query_as::<_, Store>(
         "SELECT s.id AS store_id, c.id AS channel_id, le.id AS legal_entity_id,
                 le.legal_name, le.contact_email, le.timezone, s.base_url

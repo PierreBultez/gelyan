@@ -582,9 +582,15 @@ async fn serve() -> Result<(), GelyanError> {
         .unwrap_or(60)
         .max(5);
 
+    let privacy_disposal = gelyan_core::privacy::disposal::DisposalConfig::from_restrict_after(
+        std::env::var("GELYAN_PRIVACY_RESTRICT_AFTER_DAYS")
+            .ok()
+            .as_deref(),
+    )?;
     let worker_cfg = WorkerConfig {
         poll_interval: Duration::from_millis(poll_ms),
         expiry_sweep_interval: Duration::from_secs(expiry_sweep_secs),
+        privacy_disposal,
         ..WorkerConfig::default()
     };
 

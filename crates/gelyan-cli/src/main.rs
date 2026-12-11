@@ -51,6 +51,30 @@ enum Commands {
         #[command(subcommand)]
         command: SearchCommands,
     },
+    /// Privacy erasure journal: export it outside database backups, replay it after a restore.
+    Privacy {
+        #[command(subcommand)]
+        command: PrivacyCommands,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PrivacyCommands {
+    /// Write the erasure journal (identifiers only, no personal data) as JSON Lines.
+    JournalExport {
+        /// Only entries after this sequence number (0 = whole journal).
+        #[arg(long, default_value_t = 0)]
+        after_seq: i64,
+        /// Destination file (use `-` to print to stdout).
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Re-apply a journal exported before a restore; already-applied entries change nothing.
+    JournalReplay {
+        /// JSON Lines file written by `privacy journal-export`.
+        #[arg(long)]
+        input: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -229,6 +253,62 @@ async fn run(cli: Cli) -> Result<(), GelyanError> {
                 })?;
                 println!("OpenAPI 3.1 contract written to {}", output.display());
             }
+            Ok(())
+        }
+        Commands::Privacy {
+            command: PrivacyCommands::JournalExport { after_seq, output },
+        } => {
+            let db_url = resolve_database_url(cli.database_url, false)?;
+            let pool = gelyan_core::connect_pool(&db_url, 2).await?;
+            let entries = gelyan_core::privacy::disposal::read_journal(&pool, after_seq).await?;
+            let mut lines = String::new();
+            for entry in &entries {
+                let line = serde_json::to_string(entry).map_err(|err| GelyanError::Internal {
+                    message: format!("failed to serialize journal entry: {err}"),
+                })?;
+                lines.push_str(&line);
+                lines.push('\n');
+            }
+            if output.as_os_str() == "-" {
+                print!("{lines}");
+            } else {
+                std::fs::write(&output, lines).map_err(|err| GelyanError::Internal {
+                    message: format!("failed to write {}: {err}", output.display()),
+                })?;
+                eprintln!(
+                    "{} journal entries written to {}",
+                    entries.len(),
+                    output.display()
+                );
+            }
+            Ok(())
+        }
+        Commands::Privacy {
+            command: PrivacyCommands::JournalReplay { input },
+        } => {
+            let raw = std::fs::read_to_string(&input).map_err(|err| GelyanError::Internal {
+                message: format!("failed to read {}: {err}", input.display()),
+            })?;
+            let mut entries = Vec::new();
+            for (number, line) in raw
+                .lines()
+                .enumerate()
+                .filter(|(_, l)| !l.trim().is_empty())
+            {
+                let entry: gelyan_core::privacy::disposal::JournalEntry =
+                    serde_json::from_str(line).map_err(|err| GelyanError::Internal {
+                        message: format!("invalid journal line {}: {err}", number + 1),
+                    })?;
+                entries.push(entry);
+            }
+            let db_url = resolve_database_url(cli.database_url, false)?;
+            let pool = gelyan_core::connect_pool(&db_url, 2).await?;
+            let applied = gelyan_core::privacy::disposal::replay_journal(&pool, &entries).await?;
+            println!(
+                "{} journal entries read, {applied} re-applied, {} already in effect",
+                entries.len(),
+                entries.len() as u64 - applied
+            );
             Ok(())
         }
         Commands::Search {

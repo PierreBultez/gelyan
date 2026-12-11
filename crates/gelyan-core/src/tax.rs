@@ -1351,7 +1351,8 @@ pub async fn compute_oss_totals_tx(
                        WHEN o.currency_code = 'EUR' THEN 1::numeric
                        WHEN o.base_currency_code = 'EUR' AND o.currency_rate > 0 THEN o.currency_rate
                    END AS eur_rate
-            FROM orders o
+            -- Fiscal projection without personal data: restricted orders keep counting.
+            FROM order_fiscal_facts o
             WHERE o.legal_entity_id = $1
               AND o.order_status IN ('confirmed', 'on_hold', 'completed')
               AND o.payment_status IN ('paid', 'partially_refunded', 'refunded')
@@ -1372,7 +1373,7 @@ pub async fn compute_oss_totals_tx(
                    -ROUND((cm.subtotal_excl_tax - cm.discount_amount
                          + cm.shipping_excl_tax + cm.adjustment_amount) / q.eur_rate, 2),
                    FALSE
-            FROM credit_memos cm JOIN qualifying q ON q.id = cm.order_id
+            FROM credit_memo_fiscal_facts cm JOIN qualifying q ON q.id = cm.order_id
             WHERE cm.issued_at >= $2 AND cm.issued_at < $3
         )
         SELECT

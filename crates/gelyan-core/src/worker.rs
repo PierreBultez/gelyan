@@ -96,6 +96,8 @@ pub struct WorkerConfig {
     pub visibility_timeout: StdDuration,
     /// Retention of `completed` jobs and expired/revoked `sessions` before purge.
     pub housekeeping_retention: StdDuration,
+    /// P1.3c restricted archive and due-record disposal.
+    pub privacy_disposal: crate::privacy::disposal::DisposalConfig,
 }
 
 impl Default for WorkerConfig {
@@ -110,6 +112,7 @@ impl Default for WorkerConfig {
             max_backoff_seconds: 3_600,
             visibility_timeout: StdDuration::from_secs(300),
             housekeeping_retention: StdDuration::from_secs(7 * 86_400),
+            privacy_disposal: crate::privacy::disposal::DisposalConfig::default(),
         }
     }
 }
@@ -843,10 +846,41 @@ impl AsyncWorker {
                 }
             }
 
+            // Expired privacy exports leave storage on the next tick.
+            let mut privacy_report = crate::privacy::disposal::DisposalReport::default();
+            if let Err(err) = crate::privacy::disposal::expire_exports(
+                &self.pool,
+                self.media_storage.as_deref(),
+                self.config.privacy_disposal.batch_size,
+                &mut privacy_report,
+            )
+            .await
+            {
+                tracing::error!(error = %err, "privacy export expiry failed");
+            } else if privacy_report.export_delete_failures > 0 {
+                tracing::warn!(
+                    ?privacy_report,
+                    "some privacy exports could not be deleted; retried next tick"
+                );
+            }
+
             // Housekeeping roughly once an hour (and on the very first tick).
             let ticks_per_hour =
                 (3_600 / self.config.expiry_sweep_interval.as_secs().max(1)).max(1);
             if ticks.is_multiple_of(ticks_per_hour) {
+                match crate::privacy::disposal::run_disposal(
+                    &self.pool,
+                    self.media_storage.as_deref(),
+                    self.config.privacy_disposal,
+                )
+                .await
+                {
+                    Ok(report) if report.failures > 0 || report.export_delete_failures > 0 => {
+                        tracing::warn!(?report, "privacy disposal run completed with failures")
+                    }
+                    Ok(report) => tracing::info!(?report, "privacy disposal run done"),
+                    Err(err) => tracing::error!(error = %err, "privacy disposal run failed"),
+                }
                 match purge_housekeeping(&self.pool, self.config.housekeeping_retention).await {
                     Ok(report) => {
                         tracing::info!(?report, "async_jobs / sessions / carts housekeeping done")

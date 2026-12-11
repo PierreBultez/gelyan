@@ -2478,3 +2478,6 @@ fn t14_inactive_contracts_render_every_mandatory_value() {
 
 #[path = "withdrawal_acceptance/mod.rs"]
 mod withdrawal_acceptance;
+
+#[path = "privacy_acceptance/mod.rs"]
+mod privacy_acceptance;

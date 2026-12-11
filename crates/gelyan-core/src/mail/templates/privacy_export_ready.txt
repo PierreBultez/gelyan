@@ -1,0 +1,12 @@
+Bonjour,
+
+La copie de vos données personnelles demandée à {{ shop.name }} est prête ({{ export.scope_label }}, fichier JSON, format {{ export.format_version }}).
+
+Téléchargez-la depuis ce lien, valable jusqu'au {{ link.expires_at_display }}. Passé ce délai, le fichier est supprimé, qu'il ait été téléchargé ou non :
+{{ link.url }}
+
+Ce lien est personnel : ne le transférez pas. Le fichier contient des données personnelles ; conservez-le en lieu sûr.
+
+Pour toute question : {{ shop.contact_email }}
+
+{{ shop.name }} — {{ shop.origin }}

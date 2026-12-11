@@ -354,16 +354,17 @@ async fn load_activity_7d(
         r#"
         WITH scoped_orders AS MATERIALIZED (
             SELECT o.id, o.currency_code, GREATEST(o.total_paid - o.total_refunded, 0) AS collected
-            FROM orders o
+            -- Fiscal projections: restricted (archived) orders keep counting.
+            FROM order_fiscal_facts o
             WHERE o.order_status NOT IN ('draft', 'canceled') AND o.total_paid > 0
               AND o.payment_settled_at >= $1 AND o.payment_settled_at < $2
         ),
         item_totals AS (
             SELECT o.currency_code, SUM(i.qty_ordered - i.qty_canceled) AS total
-            FROM scoped_orders o JOIN order_items i ON i.order_id = o.id
+            FROM scoped_orders o JOIN order_item_quantity_facts i ON i.order_id = o.id
             GROUP BY o.currency_code
         )
-        SELECT o.currency_code, c.minor_units, COUNT(*) AS "orders_count!",
+        SELECT o.currency_code AS "currency_code!", c.minor_units, COUNT(*) AS "orders_count!",
                SUM(o.collected) AS "revenue!: Decimal",
                COALESCE(it.total, 0) AS "total_items!: Decimal"
         FROM scoped_orders o JOIN currencies c ON c.code = o.currency_code

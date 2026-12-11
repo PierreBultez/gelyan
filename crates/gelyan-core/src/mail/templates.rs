@@ -1,4 +1,4 @@
-//! Original MiniJinja templates for the six P1.3 transactional message contracts.
+//! Original MiniJinja templates for the P1.3 transactional message contracts.
 //!
 //! - one plain-text and one HTML variant per message (`templates/<id>.txt` / `.html`);
 //! - MiniJinja auto-escapes every `{{ … }}` in `.html` templates (HTML is escaped, never raw);
@@ -30,13 +30,16 @@ impl MailTemplateVariant {
 }
 
 /// All template base names (without extension), one per message contract.
-pub const TEMPLATE_NAMES: [&str; 6] = [
+pub const TEMPLATE_NAMES: [&str; 9] = [
     "order_confirmation",
     "invoice",
     "shipment_tracking",
     "guest_tracking_link",
     "password_reset",
     "withdrawal_acknowledgment",
+    "privacy_verification",
+    "privacy_export_ready",
+    "privacy_response",
 ];
 
 macro_rules! template {
@@ -97,6 +100,24 @@ impl MailTemplates {
                 "withdrawal_acknowledgment.html",
                 template!("withdrawal_acknowledgment.html"),
             ),
+            (
+                "privacy_verification.txt",
+                template!("privacy_verification.txt"),
+            ),
+            (
+                "privacy_verification.html",
+                template!("privacy_verification.html"),
+            ),
+            (
+                "privacy_export_ready.txt",
+                template!("privacy_export_ready.txt"),
+            ),
+            (
+                "privacy_export_ready.html",
+                template!("privacy_export_ready.html"),
+            ),
+            ("privacy_response.txt", template!("privacy_response.txt")),
+            ("privacy_response.html", template!("privacy_response.html")),
         ];
         for (name, source) in sources {
             // `.html` names are auto-escaped by minijinja's default callback.
@@ -196,7 +217,7 @@ mod tests {
     }
 
     #[test]
-    fn all_six_contracts_render_text_and_html() {
+    fn all_contracts_render_text_and_html() {
         let templates = MailTemplates::new();
         for id in EmailTemplateId::ALL {
             let full = full_ctx(id);

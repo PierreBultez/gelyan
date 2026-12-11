@@ -169,7 +169,9 @@ impl MailService {
     }
 
     async fn render(&self, prepared: &PreparedContext) -> Result<(String, String), Stop> {
-        if prepared.template == EmailTemplateId::WithdrawalAcknowledgment {
+        if prepared.template == EmailTemplateId::WithdrawalAcknowledgment
+            || prepared.template == EmailTemplateId::PrivacyResponse
+        {
             let part = |name| {
                 prepared
                     .ctx
@@ -285,14 +287,27 @@ impl MailService {
             return Err(stop(StopKind::Uncertain, "uncertain", "relay_changed"));
         }
 
-        let prepared = prepare_context(
-            &self.pool,
-            &settings,
-            row,
-            recipient_copy.as_deref(),
-            &self.withdrawal,
-        )
-        .await
+        let template = EmailTemplateId::parse(&row.template_id);
+        let prepared = if template.is_some_and(EmailTemplateId::is_privacy) {
+            let key = self.config.privacy_capability_key();
+            super::privacy::prepare_privacy_context(
+                &self.pool,
+                &settings,
+                row,
+                recipient_copy.as_deref(),
+                &key,
+            )
+            .await
+        } else {
+            prepare_context(
+                &self.pool,
+                &settings,
+                row,
+                recipient_copy.as_deref(),
+                &self.withdrawal,
+            )
+            .await
+        }
         .map_err(|err| match err {
             PrepareError::Blocked(code) => stop(StopKind::Failed, "permanent", code),
             PrepareError::Failed(code) => stop(StopKind::Failed, "permanent", code),
@@ -628,6 +643,19 @@ fn subject_for(template: EmailTemplateId, ctx: &serde_json::Value) -> String {
         }
         EmailTemplateId::WithdrawalAcknowledgment => {
             format!("Accusé de réception de votre rétractation — {shop}")
+        }
+        EmailTemplateId::PrivacyVerification => {
+            format!("Confirmez votre demande relative à vos données — {shop}")
+        }
+        EmailTemplateId::PrivacyExportReady => {
+            format!("Votre copie de données personnelles est prête — {shop}")
+        }
+        EmailTemplateId::PrivacyResponse => {
+            if ctx.get("kind").and_then(|k| k.as_str()) == Some("extension") {
+                format!("Prolongation du délai de réponse à votre demande — {shop}")
+            } else {
+                format!("Réponse à votre demande relative à vos données — {shop}")
+            }
         }
     }
 }

@@ -15,6 +15,7 @@
 pub mod contract;
 pub mod health;
 pub mod outbox;
+pub mod privacy;
 pub mod render;
 pub mod service;
 pub mod settings;

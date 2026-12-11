@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="{{ locale }}">
+<head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Votre copie de données — {{ shop.name }}</title></head>
+<body style="font-family: sans-serif; color: #1a1a1a; line-height: 1.5;">
+  <p>Bonjour,</p>
+  <p>La copie de vos données personnelles demandée à {{ shop.name }} est prête ({{ export.scope_label }}, fichier JSON, format {{ export.format_version }}).</p>
+  <p><a href="{{ link.url }}" rel="noreferrer">Télécharger ma copie</a> — lien valable jusqu'au {{ link.expires_at_display }}. Passé ce délai, le fichier est supprimé, qu'il ait été téléchargé ou non.</p>
+  <p>Ce lien est personnel : ne le transférez pas. Le fichier contient des données personnelles ; conservez-le en lieu sûr.</p>
+  <p>Pour toute question : {{ shop.contact_email }}</p>
+  <p><a href="{{ shop.origin }}">{{ shop.name }}</a></p>
+</body>
+</html>

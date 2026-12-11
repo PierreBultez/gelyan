@@ -1,0 +1,469 @@
+//! Versioned UTF-8 JSON export of a verified data subject request (Arts. 15 and 20).
+//!
+//! - `access` returns every personal record linked to the request, archived (restricted)
+//!   records included, with the Art. 15 context (purposes, legal bases, recipients, periods,
+//!   rights, source). `portability` returns only the data the person provided, in a
+//!   structured, machine-readable form. A combined request carries both sections.
+//! - Other people's records are never included (identity review must be complete), nor
+//!   passwords, tokens, internal security material or raw payment-provider metadata.
+//! - The file lives in private storage (`privacy/exports/<uuid>.json`, never served by
+//!   `/media`), is downloadable for 24 hours by the verified requester only, and is deleted
+//!   at expiry whether or not it was downloaded ([`super::disposal`]).
+
+use gelyan_ext::MediaStorage;
+use gelyan_types::GelyanError;
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+use uuid::Uuid;
+
+use super::handling::{Handler, audit_tx, lock_request};
+use super::{
+    CapabilityKey, CapabilityPurpose, db_error, enqueue_privacy_mail_tx, link_unavailable,
+    scope_of_store,
+};
+use crate::mail::EmailTemplateId;
+
+/// First path segment of every privacy object (never served by the public media route).
+pub const PRIVACY_STORAGE_PREFIX: &str = "privacy";
+/// Version of the documented export format (`docs/specs/privacy-export-format.md`).
+pub const FORMAT_VERSION: &str = "1.0";
+
+fn not_ready(message: &str) -> GelyanError {
+    GelyanError::Conflict {
+        code: "privacy_request_not_ready".to_owned(),
+        message: message.to_owned(),
+    }
+}
+
+fn scope_of(rights: &[String]) -> Option<&'static str> {
+    let access = rights.iter().any(|r| r == "access");
+    let portability = rights.iter().any(|r| r == "portability");
+    match (access, portability) {
+        (true, true) => Some("access_and_portability"),
+        (true, false) => Some("access"),
+        (false, true) => Some("portability"),
+        (false, false) => None,
+    }
+}
+
+fn pick(value: &Value, keys: &[&str]) -> Value {
+    let mut out = Map::new();
+    for key in keys {
+        if let Some(v) = value.get(*key) {
+            out.insert((*key).to_owned(), v.clone());
+        }
+    }
+    Value::Object(out)
+}
+
+fn map_array(value: &Value, f: impl Fn(&Value) -> Value) -> Value {
+    Value::Array(
+        value
+            .as_array()
+            .map(|a| a.iter().map(f).collect())
+            .unwrap_or_default(),
+    )
+}
+
+/// Art. 20: only what the person provided (account, addresses, order details they typed,
+/// withdrawal declarations), without derived statuses, totals or retention metadata.
+#[must_use]
+pub fn portable_subset(data: &Value) -> Value {
+    json!({
+        "accounts": map_array(&data["accounts"], |a| {
+            let mut out = pick(a, &["email", "first_name", "last_name", "phone", "company_name", "siren", "vat_number"]);
+            out["addresses"] = a["addresses"].clone();
+            out
+        }),
+        "orders": map_array(&data["orders"], |o| {
+            let mut out = pick(o, &["order_number", "placed_at", "contact", "billing_address", "shipping_address", "pickup_point"]);
+            out["items"] = map_array(&o["items"], |i| pick(i, &["sku", "name", "qty_ordered", "selected_options"]));
+            out
+        }),
+        "withdrawals": map_array(&data["withdrawals"], |w| {
+            pick(w, &["confirmed_at", "given_name", "family_name", "submitted_order_reference", "receipt_email", "requested_items", "reason"])
+        }),
+    })
+}
+
+/// Art. 15(1)(a)–(h) and 15(2) context, stated in plain French for the requester.
+#[must_use]
+pub fn article_15_context(controller_name: &str) -> Value {
+    json!({
+        "controller": controller_name,
+        "purposes": [
+            "Gérer votre compte client, vos adresses et vos paniers.",
+            "Exécuter vos commandes : paiement, livraison, retours, rétractation et service client.",
+            "Respecter nos obligations comptables et fiscales (factures, avoirs).",
+            "Traiter vos demandes relatives à vos données personnelles."
+        ],
+        "legal_bases": [
+            "Exécution du contrat (RGPD art. 6(1)(b)) pour le compte, les commandes et leur suivi.",
+            "Obligation légale (RGPD art. 6(1)(c)) pour la comptabilité, la facturation et la preuve de la rétractation.",
+            "Obligation légale (RGPD art. 6(1)(c) et art. 12) pour le traitement de vos demandes."
+        ],
+        "recipients": [
+            "Le prestataire de paiement choisi lors de la commande (paiement par carte), pour le paiement et le remboursement.",
+            "Le transporteur choisi lors de la commande, pour la livraison.",
+            "Notre prestataire d'envoi de courriels transactionnels.",
+            "L'administration fiscale et nos conseils comptables, sur demande légale."
+        ],
+        "retention": [
+            "Compte, adresses et paniers : jusqu'à votre demande d'effacement ou la clôture du compte.",
+            "Commandes, factures et avoirs : dix ans à compter de la fin de l'exercice comptable (Code de commerce L123-22), prolongés si la livraison est postérieure, en archive restreinte une fois l'usage courant terminé, puis anonymisés.",
+            "Dossiers de rétractation et de demandes RGPD : durée de preuve fixée par le marchand, indiquée dans la réponse à votre demande."
+        ],
+        "rights": [
+            "Accès, rectification, effacement, limitation, portabilité et opposition (RGPD art. 15 à 21), auprès du contact indiqué ci-dessus.",
+            "Réclamation auprès de la CNIL (www.cnil.fr) et recours juridictionnel."
+        ],
+        "source": "Les données proviennent de vous (compte, commande, formulaires) ou sont produites par la boutique lors de l'exécution de vos commandes (statuts, numéros, factures).",
+        "automated_decisions": "Aucune décision fondée exclusivement sur un traitement automatisé, y compris le profilage, ne vous concerne.",
+        "transfers": "Aucun transfert hors de l'Union européenne n'est réalisé par la boutique elle-même ; le prestataire de paiement peut en réaliser dans le cadre de ses propres garanties."
+    })
+}
+
+fn fmt(ts: OffsetDateTime) -> String {
+    ts.format(&Rfc3339).unwrap_or_default()
+}
+
+/// Build the export document (pure: covered by unit tests).
+#[must_use]
+pub fn build_document(
+    scope: &str,
+    request_id: Uuid,
+    rights: &[String],
+    received_at: OffsetDateTime,
+    generated_at: OffsetDateTime,
+    controller: &Value,
+    data: &Value,
+) -> Value {
+    let name = controller["name"].as_str().unwrap_or("");
+    let mut doc = json!({
+        "format": "gelyan.privacy-export",
+        "format_version": FORMAT_VERSION,
+        "generated_at": fmt(generated_at),
+        "scope": scope,
+        "controller": controller,
+        "request": {
+            "reference": request_id,
+            "rights": rights,
+            "received_at": fmt(received_at),
+        },
+        "notice": "Ce fichier contient vos données personnelles. Conservez-le en lieu sûr.",
+    });
+    if scope != "portability" {
+        doc["context"] = article_15_context(name);
+        doc["access"] = data.clone();
+    }
+    if scope != "access" {
+        doc["portability"] = portable_subset(data);
+    }
+    doc
+}
+
+/// Prepare the export of a verified request (identity review complete) and send its
+/// download link. Personal data is read in a short transaction, the file is stored outside
+/// any transaction, then the export row and its message are recorded together.
+pub async fn prepare_export(
+    pool: &PgPool,
+    storage: &dyn MediaStorage,
+    handler: Handler,
+    id: Uuid,
+    revision: i32,
+) -> Result<Uuid, GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let locked = lock_request(&mut tx, handler, id, Some(revision)).await?;
+    if locked.status != "verified" || locked.closed {
+        return Err(not_ready("only a verified, open request can be exported"));
+    }
+    let scope =
+        scope_of(&locked.rights).ok_or_else(|| not_ready("the request does not ask for a copy"))?;
+    if locked.erasure_executed {
+        return Err(not_ready(
+            "the erasure already ran; the copy is prepared before it",
+        ));
+    }
+    let live: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM privacy_exports WHERE request_id = $1
+                        AND deleted_at IS NULL AND expires_at > statement_timestamp())",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    if live {
+        return Err(GelyanError::Conflict {
+            code: "privacy_export_exists".to_owned(),
+            message: "a copy is already available for download".to_owned(),
+        });
+    }
+    let data: Value = sqlx::query_scalar("SELECT privacy_subject_data($1, $2)")
+        .bind(id)
+        .bind(handler.admin_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_error)?;
+    let (received_at, now, name, contact, legal_name): (
+        OffsetDateTime,
+        OffsetDateTime,
+        String,
+        String,
+        String,
+    ) = sqlx::query_as(
+        "SELECT p.received_at, statement_timestamp(), s.name, le.contact_email, le.legal_name
+             FROM privacy_requests p JOIN stores s ON s.id = p.store_id
+             JOIN legal_entities le ON le.id = p.legal_entity_id WHERE p.id = $1",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    tx.commit().await.map_err(db_error)?;
+
+    let controller = json!({ "name": name, "legal_name": legal_name, "contact_email": contact });
+    let doc = build_document(
+        scope,
+        id,
+        &locked.rights,
+        received_at,
+        now,
+        &controller,
+        &data,
+    );
+    let bytes = serde_json::to_vec_pretty(&doc).map_err(|_| GelyanError::Internal {
+        message: "privacy export could not be serialised".to_owned(),
+    })?;
+    let sha256 = hex::encode(Sha256::digest(&bytes));
+    let object = Uuid::now_v7();
+    let key = format!("{PRIVACY_STORAGE_PREFIX}/exports/{object}.json");
+    let size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
+    storage.put(&key, bytes, "application/json").await?;
+
+    let recorded = record_export(pool, handler, id, revision, scope, &key, &sha256, size).await;
+    if recorded.is_err()
+        && let Err(err) = storage.delete(&key).await
+    {
+        tracing::warn!(error = %err, "unrecorded privacy export could not be deleted");
+    }
+    recorded
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn record_export(
+    pool: &PgPool,
+    handler: Handler,
+    id: Uuid,
+    revision: i32,
+    scope: &str,
+    key: &str,
+    sha256: &str,
+    size: i64,
+) -> Result<Uuid, GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let locked = lock_request(&mut tx, handler, id, Some(revision)).await?;
+    if locked.status != "verified" || locked.closed || locked.erasure_executed {
+        return Err(not_ready("the request changed while the copy was prepared"));
+    }
+    let export_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO privacy_exports (request_id, scope, format_version, storage_key, sha256,
+             byte_size, created_by, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, transaction_timestamp() + interval '24 hours')
+         RETURNING id",
+    )
+    .bind(id)
+    .bind(scope)
+    .bind(FORMAT_VERSION)
+    .bind(key)
+    .bind(sha256)
+    .bind(size)
+    .bind(handler.admin_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    let message_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO privacy_messages (request_id, kind, export_id) VALUES ($1, 'export_ready', $2)
+         RETURNING id",
+    )
+    .bind(id)
+    .bind(export_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    let mail_scope = scope_of_store(&mut *tx, locked.store_id).await?;
+    let reply = locked.reply_email.ok_or_else(|| GelyanError::NotFound {
+        resource: "privacy request".to_owned(),
+    })?;
+    enqueue_privacy_mail_tx(
+        &mut tx,
+        EmailTemplateId::PrivacyExportReady,
+        &mail_scope,
+        &reply,
+        json!({ "privacy_request_id": id, "privacy_message_id": message_id, "export_id": export_id }),
+        export_id,
+    )
+    .await?;
+    sqlx::query("UPDATE privacy_requests SET revision = revision + 1 WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?;
+    audit_tx(
+        &mut tx,
+        Some(id),
+        handler.admin_id,
+        "export_prepared",
+        Some(("export", export_id)),
+        None,
+    )
+    .await?;
+    tx.commit().await.map_err(db_error)?;
+    Ok(export_id)
+}
+
+/// A downloadable export (served with `Cache-Control: no-store`).
+#[derive(Debug)]
+pub struct ExportFile {
+    pub filename: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Serve an export to the holder of its capability link. Eligibility is checked again under
+/// lock after the bytes were read and verified, so an expiry or deletion racing the download
+/// wins.
+pub async fn download_export(
+    pool: &PgPool,
+    storage: &dyn MediaStorage,
+    key: &CapabilityKey,
+    token: &str,
+) -> Result<ExportFile, GelyanError> {
+    let export_id = key
+        .open(CapabilityPurpose::Download, token)
+        .ok_or_else(link_unavailable)?;
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT x.storage_key, x.sha256 FROM privacy_exports x
+         JOIN privacy_requests p ON p.id = x.request_id
+         WHERE x.id = $1 AND x.deleted_at IS NULL AND x.expires_at > statement_timestamp()
+           AND p.disposed_at IS NULL",
+    )
+    .bind(export_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_error)?;
+    let (storage_key, digest) = row.ok_or_else(link_unavailable)?;
+    let bytes = storage
+        .get(&storage_key)
+        .await?
+        .ok_or_else(link_unavailable)?;
+    if hex::encode(Sha256::digest(&bytes)) != digest {
+        tracing::error!("privacy export integrity check failed");
+        return Err(link_unavailable());
+    }
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let request_id: Option<Uuid> = sqlx::query_scalar(
+        "UPDATE privacy_exports SET download_count = download_count + 1,
+                first_downloaded_at = COALESCE(first_downloaded_at, statement_timestamp())
+         WHERE id = $1 AND deleted_at IS NULL AND expires_at > statement_timestamp()
+         RETURNING request_id",
+    )
+    .bind(export_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    let request_id = request_id.ok_or_else(link_unavailable)?;
+    sqlx::query(
+        "INSERT INTO privacy_audit_events (request_id, action, target_type, target_id)
+         VALUES ($1, 'export_downloaded', 'export', $2)",
+    )
+    .bind(request_id)
+    .bind(export_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    tx.commit().await.map_err(db_error)?;
+    Ok(ExportFile {
+        filename: format!(
+            "donnees-personnelles-{}.json",
+            &request_id.simple().to_string()[..12]
+        ),
+        bytes,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Value {
+        json!({
+            "accounts": [{ "email": "lea@example.invalid", "first_name": "Léa", "last_name": "Martin",
+                           "phone": null, "company_name": null, "siren": null, "vat_number": null,
+                           "created_at": "2026-01-01T00:00:00Z", "addresses": [] }],
+            "orders": [{ "order_number": "K-1", "placed_at": "2026-01-02T00:00:00Z", "archived": true,
+                         "retained_until": "2037-01-01T00:00:00Z", "contact": {}, "billing_address": {},
+                         "shipping_address": null, "pickup_point": null, "grand_total": "10.00",
+                         "items": [{ "sku": "A", "name": "Pull", "qty_ordered": "1", "unit_price_incl_tax": "10.00",
+                                     "row_total_incl_tax": "10.00", "selected_options": {} }],
+                         "payments": [], "shipments": [], "invoices": [], "credit_memos": [] }],
+            "withdrawals": []
+        })
+    }
+
+    #[test]
+    fn access_and_portability_are_distinct_sections() {
+        let now = OffsetDateTime::UNIX_EPOCH;
+        let rights = vec!["access".to_owned()];
+        let access = build_document(
+            "access",
+            Uuid::nil(),
+            &rights,
+            now,
+            now,
+            &json!({"name": "Kopang"}),
+            &sample(),
+        );
+        assert!(access.get("context").is_some());
+        assert!(access.get("portability").is_none());
+        assert_eq!(access["access"]["orders"][0]["archived"], json!(true));
+
+        let port = build_document(
+            "portability",
+            Uuid::nil(),
+            &rights,
+            now,
+            now,
+            &json!({"name": "Kopang"}),
+            &sample(),
+        );
+        assert!(port.get("access").is_none());
+        let order = &port["portability"]["orders"][0];
+        assert!(
+            order.get("grand_total").is_none(),
+            "derived totals are not portable"
+        );
+        assert!(order.get("retained_until").is_none());
+        assert!(order["items"][0].get("unit_price_incl_tax").is_none());
+        assert_eq!(port["format_version"], json!(FORMAT_VERSION));
+    }
+
+    #[test]
+    fn exports_never_carry_credentials() {
+        let now = OffsetDateTime::UNIX_EPOCH;
+        let doc = build_document(
+            "access_and_portability",
+            Uuid::nil(),
+            &[],
+            now,
+            now,
+            &json!({"name": "K"}),
+            &sample(),
+        );
+        let text = doc.to_string();
+        for forbidden in ["password", "token", "secret", "provider_reference"] {
+            assert!(!text.contains(forbidden), "{forbidden} leaked");
+        }
+    }
+}

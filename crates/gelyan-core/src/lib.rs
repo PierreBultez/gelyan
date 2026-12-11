@@ -26,6 +26,7 @@ pub mod orders;
 pub mod payment_alerts;
 pub mod payments;
 pub mod pricing;
+pub mod privacy;
 pub mod products;
 pub mod routing;
 pub mod search;

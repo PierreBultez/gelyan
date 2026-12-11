@@ -52,6 +52,19 @@ impl MasterKey {
         Self { bytes }
     }
 
+    /// Derive an independent 256-bit key for one purpose (HMAC-SHA256 of the label under the
+    /// master key). The master key itself never signs anything directly.
+    #[must_use]
+    pub fn derive_key(&self, label: &str) -> [u8; MASTER_KEY_LEN] {
+        use hmac::{Hmac, KeyInit, Mac};
+        let mut mac = <Hmac<sha2::Sha256> as KeyInit>::new_from_slice(&self.bytes)
+            .unwrap_or_else(|_| unreachable!("HMAC accepts keys of any length"));
+        mac.update(label.as_bytes());
+        let mut out = [0_u8; MASTER_KEY_LEN];
+        out.copy_from_slice(&mac.finalize().into_bytes());
+        out
+    }
+
     /// Parse `GELYAN_MASTER_KEY` encoded as either:
     /// - 64 hexadecimal ASCII characters (32 bytes), or
     /// - standard / URL-safe base64 decoding to exactly 32 bytes.
@@ -481,6 +494,13 @@ impl ConfigService {
             });
         }
         Ok(out)
+    }
+
+    /// Key that signs privacy capability links (verification and export download).
+    pub fn privacy_capability_key(&self) -> crate::privacy::CapabilityKey {
+        crate::privacy::CapabilityKey::new(
+            self.master_key.derive_key("gelyan/privacy-capability/v1"),
+        )
     }
 
     /// All registered declarative configuration sections.
