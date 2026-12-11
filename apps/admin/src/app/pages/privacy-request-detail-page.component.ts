@@ -1,0 +1,401 @@
+import { Component, computed, inject, input, signal } from '@angular/core';
+import { FormField, FormRoot, form, maxLength } from '@angular/forms/signals';
+import { MatButtonModule } from '@angular/material/button';
+import { RouterLink } from '@angular/router';
+import { GelyanAPIService, getPrivacyRequestResource, type PrivacyRecordDto } from '@gelyan/sdk-angular';
+import { firstValueFrom } from 'rxjs';
+
+import { formatAdminDate, formatAdminDateTime } from '../core/admin-dates';
+import { translateAdminApiError } from '../core/admin-error';
+import {
+  ARCHIVE_EXCEPTION_PURPOSE_LABELS, PRIVACY_BASIS_LABELS, PRIVACY_EXPORT_SCOPE_LABELS, PRIVACY_MESSAGE_LABELS,
+  PRIVACY_NOTICE_LABELS, PRIVACY_ORIGIN_LABELS, PRIVACY_OUTCOME_LABELS, PRIVACY_RECORD_TYPE_LABELS,
+  RETENTION_GROUND_LABELS, mailOutboxStatusLabel, privacyAuditLabel, privacyDecisionLabel, privacyIdentityLabel,
+  privacyRightsLabel, privacyStatusLabel,
+} from '../core/admin-status-labels';
+import { ConfirmActionService } from '../core/confirm-action.service';
+import { AdminStatusBadgeComponent } from '../ui/admin-status-badge.component';
+
+type Mode = 'verify' | 'decide' | 'link' | 'extend' | 'notice' | 'close';
+
+interface RetentionItem {
+  order_number?: string; number?: string; case_reference?: string; kind?: string;
+  retained_until?: string; ends_at?: string; ground?: string; purpose?: string; state?: string;
+}
+
+const ERASURE_LABELS: Readonly<Record<string, string>> = {
+  accounts: 'Comptes effacés',
+  addresses: 'Adresses supprimées',
+  carts: 'Paniers supprimés',
+  sessions_revoked: 'Sessions fermées',
+};
+
+@Component({
+  selector: 'gelyan-admin-privacy-request-detail',
+  imports: [RouterLink, MatButtonModule, FormRoot, FormField, AdminStatusBadgeComponent],
+  template: `
+    <section class="space-y-4" aria-labelledby="privacy-detail-title">
+      <a class="inline-flex min-h-11 items-center text-link underline" routerLink="/privacy">Demandes RGPD</a>
+      <h1 id="privacy-detail-title" class="text-2xl font-semibold">Demande sur les données personnelles</h1>
+      @if (resource.error()) {
+        <p role="alert">Cette fiche est indisponible ou réservée aux personnes habilitées.</p>
+      } @else if (request(); as current) {
+        @let summary = current.summary;
+        <div class="flex flex-wrap items-center gap-2">
+          <gelyan-admin-status-badge [label]="statusLabel(summary.status).label" [family]="statusLabel(summary.status).family" />
+          @if (summary.status === 'verified') {
+            <gelyan-admin-status-badge [label]="identityLabel(summary.identity_status).label" [family]="identityLabel(summary.identity_status).family" />
+          }
+          @if (summary.overdue) { <gelyan-admin-status-badge label="En retard" family="danger" /> }
+        </div>
+        @if (message()) { <p role="status">{{ message() }}</p> }
+        @if (error()) { <p role="alert" data-testid="privacy-action-error">{{ error() }}</p> }
+
+        <section class="space-y-2 rounded-lg border border-line bg-surface p-4" aria-labelledby="summary-title">
+          <h2 id="summary-title" class="font-semibold">Demande</h2>
+          <dl class="grid gap-2 sm:grid-cols-2">
+            <div><dt class="text-text-muted">Demandes</dt><dd>{{ rightsLabel(summary.rights) }}</dd></div>
+            <div><dt class="text-text-muted">Canal</dt><dd>{{ originLabels[summary.origin] ?? 'Autre canal' }}</dd></div>
+            <div><dt class="text-text-muted">Personne</dt><dd class="break-words">{{ current.given_name ?? '—' }} {{ current.family_name ?? '' }}</dd></div>
+            <div><dt class="text-text-muted">Adresse de réponse</dt><dd class="break-all">{{ current.reply_email ?? 'Supprimée' }}</dd></div>
+            <div><dt class="text-text-muted">Reçue le</dt><dd>{{ dateTime(summary.received_at) }}</dd></div>
+            <div><dt class="text-text-muted">Réponse avant le</dt><dd>{{ date(summary.due_at) }}@if (summary.extended) { · délai prolongé}</dd></div>
+            @if (current.order_references) {
+              <div><dt class="text-text-muted">Commandes citées</dt><dd class="break-words">{{ current.order_references }}</dd></div>
+            }
+            @if (current.details) {
+              <div class="sm:col-span-2"><dt class="text-text-muted">Précisions</dt><dd class="whitespace-pre-wrap break-words">{{ current.details }}</dd></div>
+            }
+            @if (current.verified_at) {
+              <div class="sm:col-span-2"><dt class="text-text-muted">Identité</dt>
+                <dd>{{ current.verification_method === 'assisted' ? 'Vérifiée par l’équipe' : 'Confirmée par lien e-mail' }} le {{ dateTime(current.verified_at) }}
+                  @if (current.verification_evidence) { <span class="block whitespace-pre-wrap break-words text-sm">{{ current.verification_evidence }}</span> }
+                </dd></div>
+            }
+            @if (current.extension_reason) {
+              <div class="sm:col-span-2"><dt class="text-text-muted">Motif de prolongation</dt><dd class="whitespace-pre-wrap break-words">{{ current.extension_reason }}</dd></div>
+            }
+            @if (current.outcome_reason) {
+              <div class="sm:col-span-2"><dt class="text-text-muted">Réponse</dt><dd class="whitespace-pre-wrap break-words">{{ current.outcome_reason }}</dd></div>
+            }
+          </dl>
+        </section>
+
+        @if (open()) {
+          <section class="space-y-3 rounded-lg border border-line bg-surface p-4" aria-labelledby="actions-title">
+            <h2 id="actions-title" class="font-semibold">Actions</h2>
+            <div class="flex flex-wrap gap-2">
+              @if (summary.status === 'received') {
+                <button mat-stroked-button type="button" [disabled]="busy()" (click)="resend()">Renvoyer le lien de confirmation</button>
+                <button mat-stroked-button type="button" (click)="choose('verify')">Vérifier l’identité par un autre moyen</button>
+              }
+              @if (summary.status === 'verified') {
+                <button mat-stroked-button type="button" (click)="choose('link')">Rattacher une donnée</button>
+                @if (wantsExport() && !liveExport()) {
+                  <button mat-stroked-button type="button" [disabled]="busy() || summary.erasure_executed" (click)="prepareExport()">Préparer l’export</button>
+                }
+                @if (summary.rights.includes('erasure') && !summary.erasure_executed) {
+                  <button mat-stroked-button type="button" [disabled]="busy()" (click)="erase()">Exécuter l’effacement</button>
+                }
+                <button mat-stroked-button type="button" (click)="choose('notice')">Consigner le suivi d’un destinataire</button>
+              }
+              @if (!summary.extended) {
+                <button mat-stroked-button type="button" (click)="choose('extend')">Prolonger le délai</button>
+              }
+              <button mat-flat-button type="button" (click)="choose('close')">Clôturer et répondre</button>
+            </div>
+            @if (mode(); as current) {
+              <form class="space-y-3" [formRoot]="fields" aria-label="Détails de l’action">
+                @switch (current) {
+                  @case ('verify') {
+                    <label class="grid gap-1">Comment l’identité a-t-elle été vérifiée ?
+                      <textarea class="rounded-md border border-line p-2" rows="3" [formField]="fields.text"></textarea></label>
+                  }
+                  @case ('decide') {
+                    <p>{{ decisionTarget()?.include ? 'Inclure' : 'Exclure' }} : {{ recordLabel(decisionTarget()?.record) }}</p>
+                    <label class="grid gap-1">Justification
+                      <textarea class="rounded-md border border-line p-2" rows="2" [formField]="fields.text"></textarea></label>
+                  }
+                  @case ('link') {
+                    <label class="grid gap-1">Type
+                      <select class="rounded-md border border-line bg-surface p-2" [formField]="fields.choice">
+                        <option value="order">Commande (numéro)</option>
+                        <option value="customer">Compte client (adresse e-mail)</option>
+                        <option value="withdrawal">Dossier de rétractation (référence)</option>
+                      </select></label>
+                    <label class="grid gap-1">Référence<input class="rounded-md border border-line p-2" [formField]="fields.reference" /></label>
+                    <label class="grid gap-1">Justification
+                      <textarea class="rounded-md border border-line p-2" rows="2" [formField]="fields.text"></textarea></label>
+                  }
+                  @case ('extend') {
+                    <p class="text-sm text-text-muted">Possible une seule fois, pendant le premier mois, de deux mois au plus. La personne est informée par e-mail.</p>
+                    <label class="grid gap-1">Durée
+                      <select class="rounded-md border border-line bg-surface p-2" [formField]="fields.choice">
+                        <option value="1">1 mois</option><option value="2">2 mois</option>
+                      </select></label>
+                    <label class="grid gap-1">Motif (complexité ou nombre de demandes)
+                      <textarea class="rounded-md border border-line p-2" rows="3" [formField]="fields.text"></textarea></label>
+                  }
+                  @case ('notice') {
+                    <label class="grid gap-1">Destinataire<input class="rounded-md border border-line p-2" [formField]="fields.reference" /></label>
+                    <label class="grid gap-1">Suite donnée
+                      <select class="rounded-md border border-line bg-surface p-2" [formField]="fields.choice">
+                        @for (option of noticeOptions; track option[0]) { <option [value]="option[0]">{{ option[1] }}</option> }
+                      </select></label>
+                    <label class="grid gap-1">Note<textarea class="rounded-md border border-line p-2" rows="2" [formField]="fields.text"></textarea></label>
+                  }
+                  @case ('close') {
+                    <label class="grid gap-1">Issue
+                      <select class="rounded-md border border-line bg-surface p-2" [formField]="fields.choice">
+                        @for (option of outcomeOptions; track option[0]) { <option [value]="option[0]">{{ option[1] }}</option> }
+                      </select></label>
+                    <label class="grid gap-1">Réponse envoyée à la personne
+                      <textarea class="rounded-md border border-line p-2" rows="4" [formField]="fields.text"></textarea></label>
+                    <p class="text-sm text-text-muted">La réponse précise aussi ce qui reste conservé, pourquoi et jusqu’à quand, et rappelle le droit de saisir la CNIL.</p>
+                  }
+                }
+                <div class="flex gap-2">
+                  <button mat-flat-button type="submit" [disabled]="busy()">Enregistrer</button>
+                  <button mat-button type="button" (click)="choose(null)">Annuler</button>
+                </div>
+              </form>
+            }
+          </section>
+        }
+
+        <section class="space-y-3 rounded-lg border border-line bg-surface p-4" aria-labelledby="records-title">
+          <h2 id="records-title" class="font-semibold">Données rattachées</h2>
+          @if (current.records.length) {
+            <ul class="divide-y divide-line">
+              @for (record of current.records; track record.record_type + record.record_id) {
+                <li class="flex flex-wrap items-center justify-between gap-2 py-2">
+                  <div class="min-w-0">
+                    <p class="font-semibold">{{ recordLabel(record) }}</p>
+                    <p class="text-sm text-text-muted">{{ basisLabels[record.basis] ?? 'Rapprochement' }}@if (record.holder_name) { · {{ record.holder_name }}}@if (record.archived) { · archive restreinte}</p>
+                    @if (record.note) { <p class="whitespace-pre-wrap break-words text-sm">{{ record.note }}</p> }
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <gelyan-admin-status-badge [label]="decisionLabel(record.decision).label" [family]="decisionLabel(record.decision).family" />
+                    @if (summary.status === 'verified' && !summary.erasure_executed) {
+                      <button mat-button type="button" (click)="decide(record, true)">Inclure</button>
+                      <button mat-button type="button" (click)="decide(record, false)">Exclure</button>
+                    }
+                  </div>
+                </li>
+              }
+            </ul>
+          } @else {
+            <p>Aucune donnée rattachée pour l’instant.</p>
+          }
+        </section>
+
+        @if (erasure().length) {
+          <section class="space-y-2 rounded-lg border border-line bg-surface p-4" aria-labelledby="erasure-title">
+            <h2 id="erasure-title" class="font-semibold">Effacement exécuté</h2>
+            <ul class="list-disc ps-6">
+              @for (line of erasure(); track line[0]) { <li>{{ line[0] }} : {{ line[1] }}</li> }
+            </ul>
+          </section>
+        }
+
+        <section class="space-y-2 rounded-lg border border-line bg-surface p-4" aria-labelledby="retention-title">
+          <h2 id="retention-title" class="font-semibold">Ce qui reste conservé</h2>
+          @if (retention().length) {
+            <ul class="list-disc ps-6">
+              @for (item of retention(); track $index) { <li>{{ item }}</li> }
+            </ul>
+          } @else {
+            <p>Aucune pièce conservée pour cette personne.</p>
+          }
+        </section>
+
+        <section class="space-y-2 rounded-lg border border-line bg-surface p-4" aria-labelledby="exports-title">
+          <h2 id="exports-title" class="font-semibold">Exports et messages</h2>
+          <ul class="list-disc ps-6">
+            @for (file of current.exports; track file.id) {
+              <li>Export {{ scopeLabels[file.scope] ?? '' }} du {{ dateTime(file.created_at) }} ·
+                @if (file.deleted_at) { supprimé le {{ dateTime(file.deleted_at) }} }
+                @else if (file.delete_failure_code) { suppression en échec, nouvel essai automatique }
+                @else { disponible jusqu’au {{ dateTime(file.expires_at) }} }
+                · {{ file.download_count }} téléchargement(s)</li>
+            }
+            @for (sent of current.messages; track $index) {
+              <li>{{ messageLabels[sent.kind] ?? 'Message' }} · {{ dateTime(sent.created_at) }}@if (sent.delivery_status) { · {{ mailLabel(sent.delivery_status, null).label }}}</li>
+            }
+            @for (notice of current.notices; track $index) {
+              <li>{{ notice.recipient }} · {{ noticeLabels[notice.action] ?? '' }} · {{ dateTime(notice.recorded_at) }}</li>
+            }
+          </ul>
+        </section>
+
+        <section class="space-y-2 rounded-lg border border-line bg-surface p-4" aria-labelledby="audit-title">
+          <h2 id="audit-title" class="font-semibold">Journal</h2>
+          <ol class="space-y-1">
+            @for (event of current.audit; track $index) {
+              <li>{{ dateTime(event.recorded_at) }} · {{ auditLabel(event.action) }}@if (event.actor_name) { · {{ event.actor_name }}}</li>
+            }
+          </ol>
+        </section>
+      } @else {
+        <p role="status">Chargement de la demande…</p>
+      }
+    </section>
+  `,
+})
+export class PrivacyRequestDetailPageComponent {
+  readonly id = input.required<string>();
+  private readonly api = inject(GelyanAPIService);
+  private readonly confirm = inject(ConfirmActionService);
+  protected readonly resource = getPrivacyRequestResource(this.id);
+  protected readonly request = computed(() => this.resource.hasValue() ? this.resource.value() : null);
+  protected readonly open = computed(() => {
+    const status = this.request()?.summary.status;
+    return status === 'received' || status === 'verified';
+  });
+  protected readonly wantsExport = computed(() =>
+    !!this.request()?.summary.rights.some(right => right === 'access' || right === 'portability'));
+  protected readonly liveExport = computed(() => !!this.request()?.exports.some(file => !file.deleted_at));
+  protected readonly retention = computed(() => this.describeRetention(this.request()?.retention ?? {}));
+  protected readonly erasure = computed(() => {
+    const erased = (this.request()?.erasure_summary as { erased?: Record<string, number> } | null)?.erased ?? {};
+    const summary = this.request()?.erasure_summary as { restricted_orders?: number } | null;
+    const lines = Object.entries(erased).filter(([key]) => key in ERASURE_LABELS)
+      .map(([key, count]) => [ERASURE_LABELS[key], count] as const);
+    return summary ? [...lines, ['Commandes placées en archive restreinte', summary.restricted_orders ?? 0] as const] : lines;
+  });
+  protected readonly statusLabel = privacyStatusLabel;
+  protected readonly identityLabel = privacyIdentityLabel;
+  protected readonly decisionLabel = privacyDecisionLabel;
+  protected readonly rightsLabel = privacyRightsLabel;
+  protected readonly auditLabel = privacyAuditLabel;
+  protected readonly mailLabel = mailOutboxStatusLabel;
+  protected readonly originLabels = PRIVACY_ORIGIN_LABELS;
+  protected readonly basisLabels = PRIVACY_BASIS_LABELS;
+  protected readonly scopeLabels = PRIVACY_EXPORT_SCOPE_LABELS;
+  protected readonly messageLabels = PRIVACY_MESSAGE_LABELS;
+  protected readonly noticeLabels = PRIVACY_NOTICE_LABELS;
+  protected readonly noticeOptions = Object.entries(PRIVACY_NOTICE_LABELS);
+  protected readonly outcomeOptions = Object.entries(PRIVACY_OUTCOME_LABELS);
+  protected readonly date = formatAdminDate;
+  protected readonly dateTime = formatAdminDateTime;
+  protected readonly mode = signal<Mode | null>(null);
+  protected readonly decisionTarget = signal<{ record: PrivacyRecordDto; include: boolean } | null>(null);
+  protected readonly busy = signal(false);
+  protected readonly error = signal('');
+  protected readonly message = signal('');
+  protected readonly model = signal({ text: '', choice: '', reference: '' });
+  protected readonly fields = form(this.model, (path) => {
+    maxLength(path.text, 4000);
+    maxLength(path.reference, 254);
+  }, { submission: { action: async () => this.submit(), onInvalid: () => this.error.set('Texte trop long.') } });
+
+  protected recordLabel(record: PrivacyRecordDto | undefined): string {
+    if (!record) return '';
+    const type = PRIVACY_RECORD_TYPE_LABELS[record.record_type] ?? 'Donnée';
+    return record.label ? `${type} ${record.label}` : type;
+  }
+
+  protected choose(mode: Mode | null) {
+    const defaults: Partial<Record<Mode, string>> = {
+      link: 'order', extend: '2', notice: 'notified', close: this.defaultOutcome(),
+    };
+    this.model.set({ text: '', choice: mode ? defaults[mode] ?? '' : '', reference: '' });
+    this.mode.set(mode);
+    this.error.set('');
+    this.message.set('');
+  }
+
+  protected decide(record: PrivacyRecordDto, include: boolean) {
+    this.decisionTarget.set({ record, include });
+    this.choose('decide');
+  }
+
+  private defaultOutcome(): string {
+    const summary = this.request()?.summary;
+    return summary?.status === 'received' ? 'refused' : 'fulfilled';
+  }
+
+  private async submit() {
+    const current = this.request();
+    const mode = this.mode();
+    const { text, choice, reference } = this.model();
+    if (!current || !mode) return;
+    if (!text.trim() || ((mode === 'link' || mode === 'notice') && !reference.trim())) {
+      this.error.set('Renseignez tous les champs de l’action.');
+      return;
+    }
+    const revision = current.revision;
+    const id = this.id();
+    switch (mode) {
+      case 'verify':
+        return this.run(() => this.api.verifyPrivacyRequestAssisted(id, { revision, evidence: text }));
+      case 'decide': {
+        const target = this.decisionTarget();
+        if (!target) return;
+        return this.run(() => this.api.decidePrivacyRecord(id, {
+          revision, record_type: target.record.record_type, record_id: target.record.record_id,
+          include: target.include, note: text,
+        }));
+      }
+      case 'link':
+        return this.run(() => this.api.linkPrivacyRecord(id, { revision, record_type: choice, reference, note: text }));
+      case 'extend':
+        return this.run(() => this.api.extendPrivacyDeadline(id, { revision, months: Number(choice), reason: text }));
+      case 'notice':
+        return this.run(() => this.api.recordPrivacyRecipientNotice(id, { recipient: reference, action: choice, note: text }));
+      case 'close':
+        return this.run(() => this.api.closePrivacyRequest(id, { revision, outcome: choice, reason: text }));
+    }
+  }
+
+  protected resend() {
+    const current = this.request();
+    if (current) void this.run(() => this.api.resendPrivacyVerification(this.id(), { revision: current.revision }));
+  }
+
+  protected prepareExport() {
+    const current = this.request();
+    if (current) void this.run(() => this.api.preparePrivacyExport(this.id(), { revision: current.revision }));
+  }
+
+  protected async erase() {
+    const current = this.request();
+    if (!current) return;
+    const ok = await this.confirm.confirm({
+      title: 'Exécuter l’effacement ?',
+      message: 'Le compte, les adresses et les paniers rattachés sont effacés et les sessions fermées. '
+        + 'Les commandes passent en archive restreinte jusqu’à la fin de leur durée légale. Cette action est définitive.',
+      confirmLabel: 'Effacer définitivement',
+      destructive: true,
+    });
+    if (ok) await this.run(() => this.api.executePrivacyErasure(this.id(), { revision: current.revision }));
+  }
+
+  private async run(action: () => import('rxjs').Observable<unknown>) {
+    if (this.busy()) return;
+    this.busy.set(true);
+    this.error.set('');
+    this.message.set('');
+    try {
+      await firstValueFrom(action());
+      this.mode.set(null);
+      this.message.set('Action enregistrée.');
+    } catch (error) {
+      this.error.set(translateAdminApiError(error, 'L’action a échoué. Relisez la fiche avant de réessayer.'));
+    } finally {
+      this.busy.set(false);
+      this.resource.reload();
+    }
+  }
+
+  private describeRetention(raw: Record<string, unknown>): string[] {
+    const list = (key: string) => (Array.isArray(raw[key]) ? raw[key] : []) as RetentionItem[];
+    const ground = (item: RetentionItem) => RETENTION_GROUND_LABELS[item.ground ?? ''] ?? 'Obligation légale';
+    return [
+      ...list('orders').map(o => `Commande ${o.order_number} · ${ground(o)} · jusqu’au ${formatAdminDate(o.retained_until)}`),
+      ...list('documents').map(d => `${d.kind === 'credit_memo' ? 'Avoir' : 'Facture'} ${d.number} · ${ground(d)} · jusqu’au ${formatAdminDate(d.retained_until)}`),
+      ...list('withdrawals').map(w => `Dossier de rétractation · ${ground(w)} · jusqu’au ${formatAdminDate(w.retained_until)}`),
+      ...list('exceptions').map(x => `Commande ${x.order_number} · accès temporaire (${ARCHIVE_EXCEPTION_PURPOSE_LABELS[x.purpose ?? ''] ?? 'finalité en cours'}) jusqu’au ${formatAdminDate(x.ends_at)}`),
+    ];
+  }
+}
