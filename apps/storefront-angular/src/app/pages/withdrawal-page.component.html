@@ -1,0 +1,128 @@
+<section class="kp-section kp-stack mx-auto max-w-[42rem] gap-5" aria-labelledby="withdrawal-title">
+  <h1 id="withdrawal-title" class="kp-h1" tabindex="-1">Renoncer au contrat</h1>
+  @if (store.withdrawalUrl(); as url) {
+    <a class="kp-btn kp-btn--primary self-start" [href]="url" target="_blank"
+       rel="noopener noreferrer" data-testid="withdrawal-external">
+      Renoncer au contrat ici <span class="sr-only">(nouvel onglet)</span>
+    </a>
+  } @else if (receipt(); as copy) {
+    <article class="kp-stack gap-4" aria-labelledby="withdrawal-receipt">
+      <h2 id="withdrawal-receipt" class="kp-h2" tabindex="-1">Rétractation enregistrée</h2>
+      <dl>
+        <dt>Référence du dossier</dt><dd class="break-all">{{ copy.case_reference }}</dd>
+        <dt>Date et heure d’enregistrement</dt><dd><time [attr.datetime]="copy.confirmed_at">{{ copy.confirmed_at_display }}</time></dd>
+        <dt>Marchand</dt><dd>{{ copy.merchant_name }}</dd>
+      </dl>
+      <ng-container [ngTemplateOutlet]="statement" [ngTemplateOutletContext]="{ $implicit: copy.declaration }" />
+      <button class="kp-btn kp-btn--secondary self-start no-print" type="button" (click)="print()">Imprimer la déclaration</button>
+    </article>
+  } @else if (store.nativeWithdrawal()) {
+    @if (reviewing()) {
+      <h2 id="withdrawal-review" class="kp-h2" tabindex="-1">Relire votre déclaration</h2>
+      <ng-container [ngTemplateOutlet]="statement" [ngTemplateOutletContext]="{ $implicit: draft() }" />
+      @if (error()) {
+        <div id="withdrawal-submit-error" role="alert" tabindex="-1">
+          <p>{{ error() }}</p>
+          @if (store.withdrawalContact(); as contact) {
+            <a class="kp-link" [href]="'mailto:' + contact">Contacter le marchand</a>
+          }
+        </div>
+      }
+      <div class="flex flex-wrap gap-3">
+        <button class="kp-btn kp-btn--primary" type="button" [disabled]="submitting()" (click)="confirm()">
+          Confirmer la rétractation
+        </button>
+        <button class="kp-btn kp-btn--secondary" type="button" [disabled]="submitting()" (click)="edit()">Modifier la déclaration</button>
+      </div>
+    } @else {
+      <p>Indiquez le contrat dont vous souhaitez vous rétracter. Vous pourrez relire votre déclaration avant de la confirmer.</p>
+      @if (store.demoMode()) {
+        <p>Cette boutique de démonstration accepte les déclarations de test.</p>
+      }
+      <form class="kp-stack gap-4" [formRoot]="declaration">
+        @if (validationAnnounced()) {
+          <p id="withdrawal-errors" role="alert" tabindex="-1">Vérifiez les champs signalés pour relire votre déclaration.</p>
+        }
+        <div class="grid gap-3 sm:grid-cols-2">
+          <label class="grid gap-1">
+            Prénom
+            <input class="kp-input w-full" autocomplete="given-name" [formField]="declaration.given_name"
+                   [attr.aria-invalid]="validationAnnounced() && !draft().given_name.trim() ? 'true' : null" />
+          </label>
+          <label class="grid gap-1">
+            Nom
+            <input class="kp-input w-full" autocomplete="family-name" [formField]="declaration.family_name"
+                   [attr.aria-invalid]="validationAnnounced() && !draft().family_name.trim() ? 'true' : null" />
+          </label>
+        </div>
+        <label class="grid gap-1">
+          Référence de commande ou autres éléments d’identification du contrat
+          <textarea class="kp-input w-full" rows="3" [formField]="declaration.submitted_order_reference"
+                    [attr.aria-invalid]="validationAnnounced() && !draft().submitted_order_reference.trim() ? 'true' : null"></textarea>
+        </label>
+        <label class="grid gap-1">
+          Adresse e-mail de l’accusé de réception
+          <input class="kp-input w-full" type="email" autocomplete="email" [formField]="declaration.receipt_email"
+                 [attr.aria-invalid]="validationAnnounced() && declaration.receipt_email().invalid() ? 'true' : null" />
+        </label>
+        <fieldset class="kp-stack gap-3">
+          <legend class="font-semibold">Articles concernés</legend>
+          <p>La rétractation porte sur tout le contrat. Pour une rétractation partielle, précisez chaque article et sa quantité.</p>
+          @for (item of declaration.requested_items; track $index; let i = $index) {
+            <fieldset class="kp-stack gap-2 min-w-0">
+              <legend>Article {{ i + 1 }}</legend>
+              <label class="grid gap-1">
+                Description
+                <input class="kp-input w-full" [id]="'withdrawal-item-' + i" [formField]="item.description"
+                       [attr.aria-invalid]="validationAnnounced() && !draft().requested_items[i].description.trim() ? 'true' : null" />
+              </label>
+              <label class="grid gap-1">
+                Quantité
+                <input class="kp-input max-w-36" type="number" step="1" [formField]="item.qty"
+                       [attr.aria-invalid]="validationAnnounced() && item.qty().invalid() ? 'true' : null" />
+              </label>
+              <button class="kp-btn kp-btn--secondary self-start" type="button" (click)="removeItem(i)">Retirer l’article {{ i + 1 }}</button>
+            </fieldset>
+          }
+          <button id="withdrawal-add-item" class="kp-btn kp-btn--secondary self-start" type="button"
+                  [disabled]="draft().requested_items.length >= 20" (click)="addItem()">Préciser un article</button>
+        </fieldset>
+        <label class="grid gap-1">
+          Motif (facultatif)
+          <textarea class="kp-input w-full" rows="3" [formField]="declaration.reason"></textarea>
+        </label>
+        <button class="kp-btn kp-btn--primary self-start" type="submit">Relire ma déclaration</button>
+      </form>
+    }
+  } @else if (store.value()) {
+    <p>Le formulaire est indisponible. Vous pouvez envoyer votre déclaration au marchand.</p>
+    @if (store.withdrawalContact(); as contact) {
+      <a class="kp-link self-start" [href]="'mailto:' + contact">Contacter le marchand</a>
+    }
+  }
+</section>
+
+<ng-template #statement let-declaration>
+  <dl class="kp-stack gap-2">
+    <div><dt class="font-semibold">Prénom et nom</dt><dd class="statement">{{ declaration.given_name }} {{ declaration.family_name }}</dd></div>
+    <div><dt class="font-semibold">Contrat</dt><dd class="statement">{{ declaration.submitted_order_reference }}</dd></div>
+    <div><dt class="font-semibold">Adresse de l’accusé de réception</dt><dd class="statement">{{ declaration.receipt_email }}</dd></div>
+    <div>
+      <dt class="font-semibold">Périmètre</dt>
+      <dd>
+        @if (declaration.requested_items?.length) {
+          <ul class="list-disc ps-6">
+            @for (item of declaration.requested_items; track $index) {
+              <li class="statement">{{ item.description }} × {{ item.qty }}</li>
+            }
+          </ul>
+        } @else {
+          Tout le contrat
+        }
+      </dd>
+    </div>
+    @if (declaration.reason) {
+      <div><dt class="font-semibold">Motif</dt><dd class="statement">{{ declaration.reason }}</dd></div>
+    }
+  </dl>
+</ng-template>

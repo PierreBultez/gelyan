@@ -10801,6 +10801,394 @@
         }
       }
     },
+    "/api/admin/v1/withdrawals": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "listAdminWithdrawals",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "unmatched",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "due_soon",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "receipt_failed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "order_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped review queue without customer contact details",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/WithdrawalSummaryDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Access denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid filter",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/withdrawals/{id}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "getAdminWithdrawal",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Private case file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WithdrawalDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Case handler permission required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Case unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/withdrawals/{id}/complete": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "completeAdminWithdrawal",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithdrawalCompleteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Case completed"
+          },
+          "403": {
+            "description": "Case handler permission required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Case unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Case changed or return and financial outcome are incomplete",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid evidence",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/withdrawals/{id}/decision": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "decideAdminWithdrawal",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithdrawalDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Decision recorded"
+          },
+          "403": {
+            "description": "Case handler permission required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Case unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Case changed or decision is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid decision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/withdrawals/{id}/match": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "matchAdminWithdrawal",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithdrawalMatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Match or follow-up recorded"
+          },
+          "403": {
+            "description": "Case handler permission required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Case unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Case changed or cannot be matched",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid evidence",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/store/v1/bootstrap": {
       "get": {
         "tags": [
@@ -11470,6 +11858,118 @@
           },
           "503": {
             "description": "Search engine unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/withdrawals": {
+      "post": {
+        "tags": [
+          "storefront"
+        ],
+        "operationId": "submitWithdrawal",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Random UUID v4 retained across identical retries",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithdrawalDeclarationDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Declaration recorded or identical replay",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WithdrawalReceiptDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The key belongs to a different declaration",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body exceeds the request limit",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Expected JSON",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid field",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Submission rate exceeded",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Native intake unavailable",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13872,6 +14372,16 @@
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "withdrawal_references": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         }
       },
@@ -17174,6 +17684,14 @@
               "null"
             ],
             "description": "Shipping refund excl. tax as decimal string (default `\"0\"`)."
+          },
+          "withdrawal_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Approved withdrawal case this credit settles, if applicable."
           }
         }
       },
@@ -18922,6 +19440,9 @@
           "locale": {
             "type": "string"
           },
+          "native_withdrawal": {
+            "type": "boolean"
+          },
           "payment_methods": {
             "type": "array",
             "items": {
@@ -18950,6 +19471,12 @@
             "description": "Version of the published general terms of sale (CGV) the shopper accepts at checkout, sent\nback as `terms_version`. `null` = no published CGV: the storefront must not take orders."
           },
           "vat_exemption_mention": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "withdrawal_contact_email": {
             "type": [
               "string",
               "null"
@@ -20975,6 +21502,237 @@
           "Z"
         ]
       },
+      "WithdrawalActionDto": {
+        "type": "object",
+        "required": [
+          "actor_name",
+          "kind",
+          "reason",
+          "recorded_at"
+        ],
+        "properties": {
+          "actor_name": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "recorded_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "WithdrawalCompleteRequest": {
+        "type": "object",
+        "required": [
+          "revision",
+          "reason",
+          "return_evidence"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "return_evidence": {
+            "type": "string",
+            "description": "Record receipt, evidence of dispatch, or why no physical return is due."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "WithdrawalCreditDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "number"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "number": {
+            "type": "string"
+          },
+          "refund_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "refund_mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "refund_status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "WithdrawalDecisionRequest": {
+        "type": "object",
+        "required": [
+          "revision",
+          "reason",
+          "lines"
+        ],
+        "properties": {
+          "further_information": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Instructions to provide further information when closing an unmatched case."
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WithdrawalLineDecisionDto"
+            }
+          },
+          "reason": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "WithdrawalDeclarationDto": {
+        "type": "object",
+        "required": [
+          "given_name",
+          "family_name",
+          "submitted_order_reference",
+          "receipt_email"
+        ],
+        "properties": {
+          "family_name": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "given_name": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 2000
+          },
+          "receipt_email": {
+            "type": "string",
+            "format": "email",
+            "maxLength": 254
+          },
+          "requested_items": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/WithdrawalItemDto"
+            },
+            "maxItems": 20,
+            "minItems": 1
+          },
+          "submitted_order_reference": {
+            "type": "string",
+            "maxLength": 2000
+          }
+        },
+        "additionalProperties": false
+      },
+      "WithdrawalDetailDto": {
+        "type": "object",
+        "required": [
+          "summary",
+          "receipt",
+          "revision",
+          "order_lines",
+          "decisions",
+          "actions",
+          "credits",
+          "email_history",
+          "invoice_required"
+        ],
+        "properties": {
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WithdrawalActionDto"
+            }
+          },
+          "credits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WithdrawalCreditDto"
+            }
+          },
+          "decisions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WithdrawalLineDecisionDto"
+            }
+          },
+          "email_history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WithdrawalMailEventDto"
+            }
+          },
+          "email_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "invoice_required": {
+            "type": "boolean"
+          },
+          "order_lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WithdrawalOrderLineDto"
+            }
+          },
+          "receipt": {
+            "$ref": "#/components/schemas/WithdrawalReceiptDto"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/WithdrawalSummaryDto"
+          }
+        }
+      },
       "WithdrawalExclusionReasonDto": {
         "type": "object",
         "description": "Fetch full Admin product detail (attributes, translations, categories, stock, prices,\npromotions, live Omnibus 30-day reference, and media).",
@@ -20992,6 +21750,224 @@
           "label": {
             "type": "string",
             "description": "French text persisted as the reason and shown on the storefront."
+          }
+        }
+      },
+      "WithdrawalItemDto": {
+        "type": "object",
+        "required": [
+          "description",
+          "qty"
+        ],
+        "properties": {
+          "description": {
+            "type": "string",
+            "maxLength": 300
+          },
+          "qty": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 9999,
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "WithdrawalLineDecisionDto": {
+        "type": "object",
+        "required": [
+          "order_item_id",
+          "accepted_qty",
+          "rejected_qty",
+          "reason"
+        ],
+        "properties": {
+          "accepted_qty": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "order_item_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "rejected_qty": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "WithdrawalMailEventDto": {
+        "type": "object",
+        "required": [
+          "attempt",
+          "status",
+          "recorded_at"
+        ],
+        "properties": {
+          "accepted_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "attempt": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "recorded_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "WithdrawalMatchRequest": {
+        "type": "object",
+        "required": [
+          "revision",
+          "reason",
+          "evidence"
+        ],
+        "properties": {
+          "evidence": {
+            "type": "string",
+            "description": "Corroboration beyond the order number, or details of the follow-up attempt."
+          },
+          "order_number": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Omit the number to record a follow-up attempt without linking an order."
+          },
+          "reason": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "WithdrawalOrderLineDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "product_name",
+          "ordered_qty"
+        ],
+        "properties": {
+          "exclusion_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "ordered_qty": {
+            "type": "string"
+          },
+          "product_name": {
+            "type": "string"
+          }
+        }
+      },
+      "WithdrawalReceiptDto": {
+        "type": "object",
+        "required": [
+          "case_reference",
+          "confirmed_at",
+          "confirmed_at_display",
+          "merchant_name",
+          "declaration"
+        ],
+        "properties": {
+          "case_reference": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "confirmed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "confirmed_at_display": {
+            "type": "string"
+          },
+          "declaration": {
+            "$ref": "#/components/schemas/WithdrawalDeclarationDto"
+          },
+          "merchant_name": {
+            "type": "string"
+          }
+        }
+      },
+      "WithdrawalSummaryDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "confirmed_at",
+          "status",
+          "review_flags"
+        ],
+        "properties": {
+          "confirmed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "deadline": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "order_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "order_number": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "receipt_status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "receipt_transport": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "review_flags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "status": {
+            "type": "string"
           }
         }
       },

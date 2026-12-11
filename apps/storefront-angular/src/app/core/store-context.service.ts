@@ -43,11 +43,9 @@ export class StoreContextService {
   );
   /** Published CGV version; `null` = no CGV published, the storefront takes no order. */
   readonly termsVersion = computed(() => this.value()?.terms_version ?? null);
-  /**
-   * Merchant's external online withdrawal page (Art. D221-5, `GELYAN_WITHDRAWAL_URL`); `null` = the
-   * permanent « Renoncer au contrat ici » link stays on `/retractation` until the P1.3 flow.
-   */
   readonly withdrawalUrl = computed(() => this.value()?.withdrawal_url ?? null);
+  readonly nativeWithdrawal = computed(() => this.value()?.native_withdrawal === true);
+  readonly withdrawalContact = computed(() => this.value()?.withdrawal_contact_email ?? null);
   /** Store-wide swatch display behavior (`core_catalog_swatches`). */
   readonly swatchConfig = computed<StorefrontSwatchConfigDto>(
     () => this.value()?.swatch_config ?? DEFAULT_SWATCH_CONFIG,

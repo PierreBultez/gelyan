@@ -1779,32 +1779,39 @@ BEGIN
     END IF;
 END $$;
 
--- [P1.3b proposal] EU 2-Step Online Withdrawal Requests (Art. D221-5, effective June 19, 2026)
--- Accessible WITHOUT login; order_id is NULLABLE so mistyped references are STILL legally recorded and acknowledged.
-CREATE TABLE withdrawal_requests (
-    id                        UUID PRIMARY KEY DEFAULT uuidv7(),
-    store_id                  UUID NOT NULL REFERENCES stores(id) ON DELETE RESTRICT,
-    submission_key            UUID NOT NULL,
-    order_id                  UUID NULL REFERENCES orders(id) ON DELETE RESTRICT,
-    submitted_order_reference TEXT NOT NULL,    -- As submitted, including other details identifying the contract
-    customer_name             TEXT NOT NULL,    -- Full customer name submitted on the withdrawal form
-    customer_email            TEXT NOT NULL,
-    requested_items           JSONB NULL,       -- Optional specific items; NULL = full order withdrawal
-    reason                    TEXT NULL,
-    status                    TEXT NOT NULL DEFAULT 'submitted' CHECK (status IN ('submitted', 'matched', 'approved', 'rejected', 'completed')),
-    confirmed_at              TIMESTAMPTZ NOT NULL DEFAULT now(), -- Stamped by the database at submission
-    durable_receipt_sent_at   TIMESTAMPTZ NULL,     -- Actual transport handoff, independent of filing time
-    durable_receipt_content   JSONB NOT NULL,       -- Frozen statement and time, recorded before acknowledgment
-    created_at                TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at                TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (store_id, submission_key)
-);
-
-CREATE INDEX idx_withdrawal_requests_order ON withdrawal_requests (order_id);
-CREATE INDEX idx_withdrawal_requests_email ON withdrawal_requests (LOWER(customer_email));
 ```
 
-This sketch is scheduled for a future migration. P1.3b must also enforce same-merchant matching, database-stamped immutable declarations and one delivery intent per submission. Keep decisions, line quantities, linked credits, delivery attempts and finite case retention separate from the original statement. P1.3c owns restricted access and disposal, including unmatched cases with no parent order. See the [submission and archive contracts](specs/withdrawal-privacy-and-transactional-emails.md).
+### P1.3b — Withdrawal records and review (migration 17)
+
+[Migration 17](../crates/gelyan-core/migrations/20260101000017_p1_3b_online_withdrawal.sql) adds
+`withdrawal_requests` with the original statement, UUID v4 submission key scoped by store, and
+database-stamped confirmation time. The frozen receipt holds the rendered subject and text/HTML
+contents. The runtime can insert and read declarations. Ordinary updates and deletion are unavailable.
+
+`withdrawal_reviews` owns the nullable order link, status and revision. Composite foreign keys
+keep links within one store and its order lines. `withdrawal_actions` records the actor, database
+time, reasons and evidence. `withdrawal_line_decisions` records quantities with the underlying
+order locked. `withdrawal_credits` links the issued credit and its original invoice to the case.
+Creation locks the case before the normal order and inventory locks. The credit and case association
+commit together. P1.2 remains responsible for Stripe/transfer settlement and stock movements.
+
+The mail intent and declaration commit together. The case also has a persistent deduplication
+key that survives normal mail housekeeping. The receipt job receives priority, and
+`withdrawal_mail_history` records handoffs and their outcomes independently of the filing time.
+P1.3c owns restricted access and disposal, including unmatched cases.
+
+For the first-party storefront the server's default active store supplies the merchant and channel.
+The `super_admin` role manages cases across the deployment. `admin` handles cases in the default
+sales channel. `operator` has the same channel scope for the queue and sees only case metadata.
+The current roles are deployment-level, so per-user scope assignment is deferred to granular RBAC.
+
+The indicative deadline uses the legal entity timezone and metropolitan French national holidays.
+The case detail and the three-day queue filter use the same live shipment facts. Migration 18
+filters qualifying starting days in PostgreSQL before pagination, using the calendar computed
+with Jiff. The queue and case detail flag the remaining delivery charge on full paid withdrawals
+for review because a selected delivery charge can include a premium. A full unpaid
+withdrawal uses the conditional order cancellation service. A partial unpaid case stays open while
+the merchant resolves the remaining contractual lines and the existing payment attempt.
 
 ---
 
@@ -1930,6 +1937,7 @@ Order history backfills known portal/admin origins when the legacy row contains 
 | **P1.1 (after spec)** | `product_variant_axes` + `ALTER TABLE attribute_definitions` (`display_mode`, `update_preview_image`, `use_product_image_for_swatch`, `show_in_product_list`) + `ALTER TABLE attribute_options` (`swatch_image_variants`) + `ALTER TABLE products` (`variant_combination_key`, unique parent combination index, hierarchy & configurable guards) + updated views `admin_product_health` & `admin_catalog_public_price` | Spec `docs/specs/configurable-products-and-swatches.md` approved before Sprint P1.1a. Enforces 1:N parent-variant hierarchy, combination uniqueness, GPSR inheritance, and parent price/stock aggregation. |
 | **P1.2a (delivered)** | `shipments`, `shipment_items`, `shipment_tracks` (+ `trg_shipments_extend_order_retention` & `SECURITY DEFINER` `scrub_order_children_on_anonymization()`), `invoices`, `invoice_items`, `credit_memos`, `credit_memo_items` (+ FK `payment_refunds.credit_memo_id`) | Migration 13 (`20260101000013_p1_2_invoicing_credit_memos_shipments.sql`): EN 16931 columns (`rounding_amount`, `notes`, `vat_category_code`, `adjustment_tax_rate`, `adjustment_vat_category_code`, `adjustment_label`, `reason`, `returned_to_stock`), hardened `created_xid` + `issued_at = now()` line locks, deferred total checks, JSONB whitelist immutability + one-way `pdf_storage_key`/`pdf_sha256` seal, and `gelyan_app` revocations. |
 | **P1.3a (delivered)** | `contract_documents`, `email_outbox`, `email_outbox_recipients`, `invoice_seal_notifications`, unique index `uq_async_jobs_active_email_delivery`, `purge_email_outbox()` | Migration 16 (`20260101000016_p1_3a_transactional_emails.sql`): frozen sale-time documents, PII-free delivery intents over the existing `async_jobs` worker, erasable recipient copy, fixed-window SQL purge, durable invoice-seal mail decision (see §7 *P1.3a*). |
-| **P1.3b–c (planned)** | `withdrawal_requests` and review records (b), `customer_addresses`, privacy requests and restricted archive access (c) | Introduce only the forward migrations required by each approved sprint. Keep existing accounting triggers and the private PDF purge. Verify access and expiry under real runtime grants. |
+| **P1.3b** | `withdrawal_requests`, `withdrawal_reviews`, `withdrawal_actions`, `withdrawal_line_decisions`, `withdrawal_credits`, `withdrawal_receipt_intents`, `withdrawal_mail_history` | Immutable guest deposit with a priority mail intent and merchant review linked to P1.2 accounting. |
+| **P1.3c (planned)** | `customer_addresses`, privacy requests and restricted archive access | Introduce only the forward migrations required by each approved sprint. Keep existing accounting triggers and the private PDF purge. Verify access and expiry under real runtime grants. |
 | **P1.3e (planned)** | Provider routing and IDs on delivery intents, scoped KulaMail connections, minimal delivery event records | The [connector spec](specs/kulamail-integration.md) keeps credentials in encrypted scoped configuration, deduplicates events per connection and stores no raw callback payloads. |
 | **P1.4 → P1.6 (after specs)** | `sales_rules`, `sales_rule_coupons`, `sales_rule_usages`, `cms_pages`, `cms_page_translations`, `admin_audit_logs` | Every remaining P1 table is introduced **only after** its dedicated Clean Room spec in `docs/specs/` is approved. |

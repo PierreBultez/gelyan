@@ -254,6 +254,9 @@ pub struct StorefrontBootstrapDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "https://boutique.example.fr/retractation-en-ligne")]
     pub withdrawal_url: Option<String>,
+    #[serde(default)]
+    pub native_withdrawal: bool,
+    pub withdrawal_contact_email: Option<String>,
     pub swatch_config: StorefrontSwatchConfigDto,
     pub featured_products: Vec<StorefrontProductSummaryDto>,
     pub countries: Vec<StorefrontCountryDto>,
@@ -297,6 +300,8 @@ impl StorefrontBootstrapDto {
             payment_methods,
             terms_version,
             withdrawal_url,
+            native_withdrawal: false,
+            withdrawal_contact_email: None,
             swatch_config: v.swatch_config.into(),
             featured_products: v.featured_products.into_iter().map(Into::into).collect(),
             countries: v.countries.into_iter().map(Into::into).collect(),
@@ -1495,6 +1500,8 @@ impl From<AdminPaymentRefundView> for AdminPaymentRefundDto {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AdminOrderDetailDto {
     pub id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub withdrawal_references: Option<Vec<Uuid>>,
     #[schema(example = "ORD-2026-000124")]
     pub order_number: String,
     #[schema(example = "Boutique France")]
@@ -1583,6 +1590,7 @@ impl From<AdminOrderDetail> for AdminOrderDetailDto {
     fn from(v: AdminOrderDetail) -> Self {
         Self {
             id: v.id,
+            withdrawal_references: None,
             order_number: v.order_number,
             store_name: v.store_name,
             is_guest_order: v.is_guest_order,

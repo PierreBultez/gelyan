@@ -1,72 +1,151 @@
-import { Component, inject } from '@angular/core';
-import { RouterLink } from '@angular/router';
+import { HttpErrorResponse } from '@angular/common/http';
+import { Component, ElementRef, inject, signal } from '@angular/core';
+import { FormField, FormRoot, applyEach, email, form, max, maxLength, min, required, validate } from '@angular/forms/signals';
+import { NgTemplateOutlet } from '@angular/common';
+import { GelyanAPIService, type WithdrawalDeclarationDto, type WithdrawalReceiptDto } from '@gelyan/sdk-angular';
+import { firstValueFrom } from 'rxjs';
 
 import { SeoService } from '../core/seo.service';
 import { StoreContextService } from '../core/store-context.service';
-import { AlertComponent } from '../ui/alert.component';
 
-/**
- * `/retractation`, target of the permanent « Renoncer au contrat ici » footer link (Art. D221-5).
- * The built-in 2-step withdrawal flow ships in P1.3 (wording first specified in `docs/specs/`).
- * Until then the page says so plainly:
- * - a merchant-configured external withdrawal page (`withdrawal_url`) is linked directly;
- * - the demo store concludes no real sale, so there is no contract to withdraw from;
- * - a pre-production instance (`GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL=true`) points to the
- *   unambiguous written statement Art. L221-21 always accepts.
- * Never indexed.
- */
+interface Draft {
+  given_name: string;
+  family_name: string;
+  submitted_order_reference: string;
+  receipt_email: string;
+  requested_items: { description: string; qty: number }[];
+  reason: string;
+}
+
 @Component({
   selector: 'gelyan-withdrawal-page',
-  imports: [AlertComponent, RouterLink],
-  template: `
-    <section class="kp-section kp-stack max-w-[42rem] gap-4" aria-labelledby="withdrawal-title">
-      @if (store.demoMode()) {
-        <p class="kp-overline kp-muted">Boutique de démonstration</p>
-      }
-      <h1 id="withdrawal-title" class="kp-h1">Renoncer au contrat</h1>
-      @if (store.value()) {
-        @if (store.withdrawalUrl(); as withdrawalUrl) {
-          <p class="kp-lead">
-            Vous disposez de 14 jours pour changer d’avis. Le formulaire de rétractation en ligne de
-            {{ store.legalEntityName() }} s’ouvre dans un nouvel onglet.
-          </p>
-          <a
-            class="kp-btn kp-btn--primary self-start"
-            data-testid="withdrawal-external"
-            [href]="withdrawalUrl"
-            target="_blank"
-            rel="noopener noreferrer"
-            >Renoncer au contrat ici<span class="sr-only"> (nouvel onglet)</span></a
-          >
-        } @else {
-          <kp-alert tone="info" role="note" heading="Rétractation en ligne en cours de déploiement" data-testid="withdrawal-pending">
-            Le parcours de rétractation en ligne en 2 étapes prévu par l’article D221-5 du Code de la
-            consommation arrive avec la version P1.3 de Gelyan.
-          </kp-alert>
-          @if (store.demoMode()) {
-            <p class="kp-lead" data-testid="withdrawal-demo">
-              Cette boutique est une démonstration : aucune vente réelle n’y est conclue, aucune
-              commande n’est expédiée ni débitée. Il n’y a donc aucun contrat à rétracter.
-            </p>
-          } @else {
-            <p class="kp-lead" data-testid="withdrawal-preprod">
-              Cette boutique est en pré-production. Pour exercer votre droit de rétractation sur une
-              commande, adressez à {{ store.legalEntityName() }} une déclaration dénuée d’ambiguïté
-              exprimant votre volonté de vous rétracter, en indiquant votre numéro de commande
-              (article L221-21 du Code de la consommation).
-            </p>
-            <a class="kp-link self-start" routerLink="/aide/contact">Nous contacter</a>
-          }
-        }
-      }
-      <a class="kp-btn kp-btn--secondary self-start" routerLink="/">Retour à l’accueil</a>
-    </section>
-  `,
+  imports: [FormRoot, FormField, NgTemplateOutlet],
+  templateUrl: './withdrawal-page.component.html',
+  styles: [`
+    .statement { white-space: pre-wrap; overflow-wrap: anywhere; }
+    @media print {
+      :host { display: block; background: white; color: black; }
+      .no-print { display: none !important; }
+      section { max-width: none; padding: 0; }
+    }
+  `],
 })
 export class WithdrawalPageComponent {
   protected readonly store = inject(StoreContextService);
+  private readonly api = inject(GelyanAPIService);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  protected readonly draft = signal<Draft>({
+    given_name: '', family_name: '', submitted_order_reference: '',
+    receipt_email: '', requested_items: [], reason: '',
+  });
+  protected readonly reviewing = signal(false);
+  protected readonly receipt = signal<WithdrawalReceiptDto | null>(null);
+  protected readonly error = signal('');
+  protected readonly validationAnnounced = signal(false);
+  protected readonly submitting = signal(false);
+  private attempt: { key: string; payload: string } | undefined;
+
+  protected readonly declaration = form(this.draft, (value) => {
+    required(value.given_name);
+    required(value.family_name);
+    required(value.submitted_order_reference);
+    required(value.receipt_email);
+    email(value.receipt_email);
+    maxLength(value.given_name, 100);
+    maxLength(value.family_name, 100);
+    maxLength(value.submitted_order_reference, 2000);
+    maxLength(value.receipt_email, 254);
+    maxLength(value.reason, 2000);
+    applyEach(value.requested_items, (item) => {
+      required(item.description);
+      maxLength(item.description, 300);
+      required(item.qty);
+      min(item.qty, 1);
+      max(item.qty, 9999);
+      validate(item.qty, ({ value }) => Number.isInteger(value()) ? undefined : { kind: 'integer' });
+    });
+  }, {
+    submission: {
+      action: async () => {
+        const { given_name, family_name, submitted_order_reference, requested_items } = this.draft();
+        if (![given_name, family_name, submitted_order_reference, ...requested_items.map(item => item.description)]
+          .every(text => text.trim())) {
+          this.announceValidation();
+          return;
+        }
+        this.reviewing.set(true);
+        this.validationAnnounced.set(false);
+        this.error.set('');
+        this.focus('withdrawal-review');
+      },
+      onInvalid: () => this.announceValidation(),
+    },
+  });
 
   constructor() {
     inject(SeoService).setPage({ title: 'Renoncer au contrat', noindex: true });
+  }
+
+  protected addItem() {
+    this.draft.update(draft => ({
+      ...draft, requested_items: [...draft.requested_items, { description: '', qty: 1 }],
+    }));
+    this.focus(`withdrawal-item-${this.draft().requested_items.length - 1}`);
+  }
+
+  protected removeItem(index: number) {
+    this.draft.update(draft => ({
+      ...draft, requested_items: draft.requested_items.filter((_, position) => position !== index),
+    }));
+    this.focus('withdrawal-add-item');
+  }
+
+  protected edit() {
+    this.reviewing.set(false);
+    this.focus('withdrawal-title');
+  }
+
+  private focus(id: string) {
+    requestAnimationFrame(() => this.host.nativeElement.querySelector<HTMLElement>(`#${id}`)?.focus());
+  }
+
+  private announceValidation() {
+    this.validationAnnounced.set(true);
+    this.focus('withdrawal-errors');
+  }
+
+  protected async confirm() {
+    if (!this.reviewing() || this.submitting()) return;
+    this.submitting.set(true);
+    this.error.set('');
+    const draft = this.draft();
+    const body: WithdrawalDeclarationDto = {
+      ...draft,
+      requested_items: draft.requested_items.length ? draft.requested_items : null,
+      reason: draft.reason.trim() ? draft.reason : null,
+    };
+    try {
+      const payload = JSON.stringify(body);
+      if (this.attempt?.payload !== payload) {
+        this.attempt = { key: crypto.randomUUID(), payload };
+      }
+      const receipt = await firstValueFrom(this.api.submitWithdrawal(body, {
+        headers: { 'Idempotency-Key': this.attempt.key },
+        transferCache: false,
+      }));
+      this.receipt.set(receipt);
+      this.focus('withdrawal-receipt');
+    } catch (error) {
+      this.error.set(error instanceof HttpErrorResponse && error.status === 422
+        ? 'Vérifiez votre adresse e-mail et les informations saisies, puis réessayez.'
+        : 'Nous n’avons pas pu confirmer l’enregistrement. Réessayez ou contactez le marchand.');
+      this.focus('withdrawal-submit-error');
+    } finally {
+      this.submitting.set(false);
+    }
+  }
+
+  protected print() {
+    window.print();
   }
 }

@@ -95,6 +95,7 @@ import type {
   ListAdminProductsParams,
   ListAdminTaxClassesParams,
   ListAdminTaxRulesParams,
+  ListAdminWithdrawalsParams,
   MarkPaymentRefundSucceededRequestDto,
   MoveAdminCategoryRequestDto,
   PaymentAttemptResponseDto,
@@ -130,7 +131,14 @@ import type {
   UpdateLegalEntityTaxRegimeRequestDto,
   UploadAdminProductMediaFormDto,
   UploadSwatchImageFormDto,
-  WithdrawalExclusionReasonDto
+  WithdrawalCompleteRequest,
+  WithdrawalDecisionRequest,
+  WithdrawalDeclarationDto,
+  WithdrawalDetailDto,
+  WithdrawalExclusionReasonDto,
+  WithdrawalMatchRequest,
+  WithdrawalReceiptDto,
+  WithdrawalSummaryDto
 } from './model';
 
 
@@ -6777,6 +6785,316 @@ export const getAdminOssStatus = async ( options?: RequestInit): Promise<getAdmi
 
 
 
+export type listAdminWithdrawalsResponse200 = {
+  data: WithdrawalSummaryDto[]
+  status: 200
+}
+
+export type listAdminWithdrawalsResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type listAdminWithdrawalsResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type listAdminWithdrawalsResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type listAdminWithdrawalsResponseSuccess = (listAdminWithdrawalsResponse200) & {
+  headers: Headers;
+};
+export type listAdminWithdrawalsResponseError = (listAdminWithdrawalsResponse401 | listAdminWithdrawalsResponse403 | listAdminWithdrawalsResponse422) & {
+  headers: Headers;
+};
+
+export type listAdminWithdrawalsResponse = (listAdminWithdrawalsResponseSuccess | listAdminWithdrawalsResponseError)
+
+export const getListAdminWithdrawalsUrl = (params?: ListAdminWithdrawalsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/admin/v1/withdrawals?${stringifiedParams}` : `/api/admin/v1/withdrawals`
+}
+
+export const listAdminWithdrawals = async (params?: ListAdminWithdrawalsParams, options?: RequestInit): Promise<listAdminWithdrawalsResponse> => {
+
+  const res = await fetch(getListAdminWithdrawalsUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: listAdminWithdrawalsResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as listAdminWithdrawalsResponse
+}
+
+
+
+export type getAdminWithdrawalResponse200 = {
+  data: WithdrawalDetailDto
+  status: 200
+}
+
+export type getAdminWithdrawalResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type getAdminWithdrawalResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type getAdminWithdrawalResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type getAdminWithdrawalResponseSuccess = (getAdminWithdrawalResponse200) & {
+  headers: Headers;
+};
+export type getAdminWithdrawalResponseError = (getAdminWithdrawalResponse401 | getAdminWithdrawalResponse403 | getAdminWithdrawalResponse404) & {
+  headers: Headers;
+};
+
+export type getAdminWithdrawalResponse = (getAdminWithdrawalResponseSuccess | getAdminWithdrawalResponseError)
+
+export const getGetAdminWithdrawalUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/withdrawals/${id}`
+}
+
+export const getAdminWithdrawal = async (id: string, options?: RequestInit): Promise<getAdminWithdrawalResponse> => {
+
+  const res = await fetch(getGetAdminWithdrawalUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getAdminWithdrawalResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getAdminWithdrawalResponse
+}
+
+
+
+export type completeAdminWithdrawalResponse204 = {
+  data: void
+  status: 204
+}
+
+export type completeAdminWithdrawalResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type completeAdminWithdrawalResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type completeAdminWithdrawalResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type completeAdminWithdrawalResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type completeAdminWithdrawalResponseSuccess = (completeAdminWithdrawalResponse204) & {
+  headers: Headers;
+};
+export type completeAdminWithdrawalResponseError = (completeAdminWithdrawalResponse403 | completeAdminWithdrawalResponse404 | completeAdminWithdrawalResponse409 | completeAdminWithdrawalResponse422) & {
+  headers: Headers;
+};
+
+export type completeAdminWithdrawalResponse = (completeAdminWithdrawalResponseSuccess | completeAdminWithdrawalResponseError)
+
+export const getCompleteAdminWithdrawalUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/withdrawals/${id}/complete`
+}
+
+export const completeAdminWithdrawal = async (id: string,
+    withdrawalCompleteRequest: WithdrawalCompleteRequest, options?: RequestInit): Promise<completeAdminWithdrawalResponse> => {
+
+  const res = await fetch(getCompleteAdminWithdrawalUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(withdrawalCompleteRequest)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: completeAdminWithdrawalResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as completeAdminWithdrawalResponse
+}
+
+
+
+export type decideAdminWithdrawalResponse204 = {
+  data: void
+  status: 204
+}
+
+export type decideAdminWithdrawalResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type decideAdminWithdrawalResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type decideAdminWithdrawalResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type decideAdminWithdrawalResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type decideAdminWithdrawalResponseSuccess = (decideAdminWithdrawalResponse204) & {
+  headers: Headers;
+};
+export type decideAdminWithdrawalResponseError = (decideAdminWithdrawalResponse403 | decideAdminWithdrawalResponse404 | decideAdminWithdrawalResponse409 | decideAdminWithdrawalResponse422) & {
+  headers: Headers;
+};
+
+export type decideAdminWithdrawalResponse = (decideAdminWithdrawalResponseSuccess | decideAdminWithdrawalResponseError)
+
+export const getDecideAdminWithdrawalUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/withdrawals/${id}/decision`
+}
+
+export const decideAdminWithdrawal = async (id: string,
+    withdrawalDecisionRequest: WithdrawalDecisionRequest, options?: RequestInit): Promise<decideAdminWithdrawalResponse> => {
+
+  const res = await fetch(getDecideAdminWithdrawalUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(withdrawalDecisionRequest)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: decideAdminWithdrawalResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as decideAdminWithdrawalResponse
+}
+
+
+
+export type matchAdminWithdrawalResponse204 = {
+  data: void
+  status: 204
+}
+
+export type matchAdminWithdrawalResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type matchAdminWithdrawalResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type matchAdminWithdrawalResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type matchAdminWithdrawalResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type matchAdminWithdrawalResponseSuccess = (matchAdminWithdrawalResponse204) & {
+  headers: Headers;
+};
+export type matchAdminWithdrawalResponseError = (matchAdminWithdrawalResponse403 | matchAdminWithdrawalResponse404 | matchAdminWithdrawalResponse409 | matchAdminWithdrawalResponse422) & {
+  headers: Headers;
+};
+
+export type matchAdminWithdrawalResponse = (matchAdminWithdrawalResponseSuccess | matchAdminWithdrawalResponseError)
+
+export const getMatchAdminWithdrawalUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/withdrawals/${id}/match`
+}
+
+export const matchAdminWithdrawal = async (id: string,
+    withdrawalMatchRequest: WithdrawalMatchRequest, options?: RequestInit): Promise<matchAdminWithdrawalResponse> => {
+
+  const res = await fetch(getMatchAdminWithdrawalUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(withdrawalMatchRequest)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: matchAdminWithdrawalResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as matchAdminWithdrawalResponse
+}
+
+
+
 export type getStorefrontBootstrapResponse200 = {
   data: StorefrontBootstrapDto
   status: 200
@@ -7464,6 +7782,83 @@ export const searchStorefrontProducts = async (params?: SearchStorefrontProducts
 
   const data: searchStorefrontProductsResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as searchStorefrontProductsResponse
+}
+
+
+
+export type submitWithdrawalResponse201 = {
+  data: WithdrawalReceiptDto
+  status: 201
+}
+
+export type submitWithdrawalResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type submitWithdrawalResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type submitWithdrawalResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type submitWithdrawalResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type submitWithdrawalResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type submitWithdrawalResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type submitWithdrawalResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
+export type submitWithdrawalResponseSuccess = (submitWithdrawalResponse201) & {
+  headers: Headers;
+};
+export type submitWithdrawalResponseError = (submitWithdrawalResponse400 | submitWithdrawalResponse409 | submitWithdrawalResponse413 | submitWithdrawalResponse415 | submitWithdrawalResponse422 | submitWithdrawalResponse429 | submitWithdrawalResponse503) & {
+  headers: Headers;
+};
+
+export type submitWithdrawalResponse = (submitWithdrawalResponseSuccess | submitWithdrawalResponseError)
+
+export const getSubmitWithdrawalUrl = () => {
+
+
+
+
+  return `/api/store/v1/withdrawals`
+}
+
+export const submitWithdrawal = async (withdrawalDeclarationDto: WithdrawalDeclarationDto, options?: RequestInit): Promise<submitWithdrawalResponse> => {
+
+  const res = await fetch(getSubmitWithdrawalUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(withdrawalDeclarationDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: submitWithdrawalResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as submitWithdrawalResponse
 }
 
 

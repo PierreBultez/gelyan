@@ -32,6 +32,8 @@ export function bootstrapFixture(overrides: Partial<StorefrontBootstrapDto> = {}
     is_vat_exempt: false,
     vat_exemption_mention: null,
     demo_mode: true,
+    native_withdrawal: true,
+    withdrawal_contact_email: 'contact@example.test',
     payment_methods: [
       { code: 'bank_transfer', title: 'Virement bancaire' },
       { code: 'stripe', title: 'Carte bancaire' },

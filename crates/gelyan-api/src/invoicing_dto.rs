@@ -464,6 +464,8 @@ pub struct CreditMemoAdjustmentInputDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CreateAdminCreditMemoRequestDto {
+    /// Approved withdrawal case this credit settles, if applicable.
+    pub withdrawal_id: Option<Uuid>,
     pub invoice_id: Uuid,
     #[serde(default)]
     pub items: Vec<CreditMemoItemInputDto>,

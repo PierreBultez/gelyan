@@ -59,6 +59,7 @@ const FIRST_PARTY_NAV: readonly ShellNavGroup[] = [
       { id: 'orders', label: 'Commandes', path: '/orders', icon: 'orders' },
       { id: 'invoices', label: 'Factures', path: '/invoices', icon: 'invoice' },
       { id: 'credit-memos', label: 'Avoirs', path: '/credit-memos', icon: 'receipt' },
+      { id: 'withdrawals', label: 'Rétractations', path: '/withdrawals', icon: 'orders' },
       { id: 'mail', label: 'E-mails', path: '/mail', icon: 'mail', mailQueueOnly: true },
     ],
   },

@@ -59,12 +59,15 @@ import type {
   ListAdminProductsParams,
   ListAdminTaxClassesParams,
   ListAdminTaxRulesParams,
+  ListAdminWithdrawalsParams,
   ResolveRouteResponseDto,
   ResolveStorefrontPathParams,
   SearchStorefrontProductsParams,
   StorefrontBootstrapDto,
   StorefrontSearchResponseDto,
-  WithdrawalExclusionReasonDto
+  WithdrawalDetailDto,
+  WithdrawalExclusionReasonDto,
+  WithdrawalSummaryDto
 } from './model';
 
 import {
@@ -772,6 +775,37 @@ export function getAdminOssStatusResource(options?: OrvalHttpResourceOptions<Adm
 /**
  * @remarks httpResource is available in Angular 19.2 and later.
  */
+export function listAdminWithdrawalsResource(params: Signal<ListAdminWithdrawalsParams | undefined> | undefined,
+  options: OrvalHttpResourceOptions<WithdrawalSummaryDto[], unknown> & { defaultValue: NoInfer<WithdrawalSummaryDto[]> }): HttpResourceRef<WithdrawalSummaryDto[]>;
+export function listAdminWithdrawalsResource(params?: Signal<ListAdminWithdrawalsParams | undefined>,
+  options?: OrvalHttpResourceOptions<WithdrawalSummaryDto[], unknown>): HttpResourceRef<WithdrawalSummaryDto[] | undefined>;
+export function listAdminWithdrawalsResource(params?: Signal<ListAdminWithdrawalsParams | undefined>,
+  options?: OrvalHttpResourceOptions<WithdrawalSummaryDto[], unknown>): HttpResourceRef<WithdrawalSummaryDto[] | undefined> {
+  return httpResource<WithdrawalSummaryDto[]>(() => {
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/withdrawals`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function getAdminWithdrawalResource(id: Signal<string | undefined>,
+  options: OrvalHttpResourceOptions<WithdrawalDetailDto, unknown> & { defaultValue: NoInfer<WithdrawalDetailDto> }): HttpResourceRef<WithdrawalDetailDto>;
+export function getAdminWithdrawalResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<WithdrawalDetailDto, unknown>): HttpResourceRef<WithdrawalDetailDto | undefined>;
+export function getAdminWithdrawalResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<WithdrawalDetailDto, unknown>): HttpResourceRef<WithdrawalDetailDto | undefined> {
+  return httpResource<WithdrawalDetailDto>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/withdrawals/${id()}`, options)), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
 export function getStorefrontBootstrapResource(params: Signal<GetStorefrontBootstrapParams | undefined> | undefined,
   options: OrvalHttpResourceOptions<StorefrontBootstrapDto, unknown> & { defaultValue: NoInfer<StorefrontBootstrapDto> }): HttpResourceRef<StorefrontBootstrapDto>;
 export function getStorefrontBootstrapResource(params?: Signal<GetStorefrontBootstrapParams | undefined>,
@@ -900,6 +934,8 @@ export type ListAdminScopesResourceResult = NonNullable<AdminScopesResponseDto>
 export type ListAdminTaxClassesResourceResult = NonNullable<AdminTaxClassesResponseDto>
 export type ListAdminTaxRulesResourceResult = NonNullable<AdminTaxRulesResponseDto>
 export type GetAdminOssStatusResourceResult = NonNullable<AdminOssStatusResponseDto>
+export type ListAdminWithdrawalsResourceResult = NonNullable<WithdrawalSummaryDto[]>
+export type GetAdminWithdrawalResourceResult = NonNullable<WithdrawalDetailDto>
 export type GetStorefrontBootstrapResourceResult = NonNullable<StorefrontBootstrapDto>
 export type GetCartResourceResult = NonNullable<CartResponseDto>
 export type GetCartShippingRatesResourceResult = NonNullable<CartShippingRatesResponseDto>

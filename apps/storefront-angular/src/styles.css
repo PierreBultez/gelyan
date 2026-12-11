@@ -21,3 +21,14 @@
     text-wrap: balance;
   }
 }
+
+@media print {
+  gelyan-root:has(#withdrawal-receipt) > :not(main) {
+    display: none;
+  }
+  gelyan-root:has(#withdrawal-receipt) > main {
+    width: auto;
+    max-width: none;
+    padding: 0;
+  }
+}

@@ -31,6 +31,7 @@ export interface StorefrontBootstrapDto {
   is_vat_exempt: boolean;
   legal_entity_name: string;
   locale: string;
+  native_withdrawal?: boolean;
   /**
      * Payment modules enabled for this channel / store, in registration order: the only methods
      * the checkout may offer (`place-order` rejects any other).
@@ -48,6 +49,8 @@ export interface StorefrontBootstrapDto {
   terms_version?: string | null;
   /** @nullable */
   vat_exemption_mention?: string | null;
+  /** @nullable */
+  withdrawal_contact_email?: string | null;
   /**
      * Absolute `https://` URL of the merchant's external online withdrawal page (Art. D221-5 du
      * Code de la consommation) the permanent « Renoncer au contrat ici » link must open. `null` =

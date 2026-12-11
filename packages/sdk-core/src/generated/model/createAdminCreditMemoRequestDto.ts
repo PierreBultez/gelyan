@@ -24,4 +24,9 @@ export interface CreateAdminCreditMemoRequestDto {
      * @nullable
      */
   shipping_refund_excl_tax?: string | null;
+  /**
+     * Approved withdrawal case this credit settles, if applicable.
+     * @nullable
+     */
+  withdrawal_id?: string | null;
 }

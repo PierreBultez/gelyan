@@ -6,18 +6,20 @@
   <p>Nous accusons réception de votre déclaration de rétractation déposée le <strong>{{ case.confirmed_at_display }}</strong>.</p>
   <ul>
     <li>Référence de dossier : <strong>{{ case.reference }}</strong></li>
-    <li>Référence de commande indiquée : {{ declaration.submitted_order_reference }}</li>
+    <li>Éléments d’identification du contrat : <span style="white-space: pre-wrap">{{ declaration.submitted_order_reference }}</span></li>
+    <li>Adresse choisie pour cet accusé : {{ declaration.receipt_email }}</li>
   </ul>
   {% if declaration.requested_items %}
   <h2 style="font-size: 1.1em;">Articles concernés</h2>
   <ul>
     {% for item in declaration.requested_items %}
-    <li>{{ item.description }} × {{ item.qty }}</li>
+    <li><span style="white-space: pre-wrap">{{ item.description }}</span> × {{ item.qty }}</li>
     {% endfor %}
   </ul>
+  {% else %}<p>Périmètre : tout le contrat</p>
   {% endif %}
   {% if declaration.reason %}
-  <p>Motif indiqué : {{ declaration.reason }}</p>
+  <p>Motif indiqué : <span style="white-space: pre-wrap">{{ declaration.reason }}</span></p>
   {% endif %}
   <p>Ce message vaut accusé de réception sur support durable. Il contient votre déclaration telle que déposée et son heure d'enregistrement.</p>
   <p><a href="{{ shop.origin }}">{{ shop.name }}</a></p>

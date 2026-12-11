@@ -34,6 +34,7 @@ pub mod shipments;
 pub mod swatches;
 pub mod tax;
 pub mod variants;
+pub mod withdrawals;
 pub mod worker;
 
 pub use attributes::{

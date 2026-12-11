@@ -245,6 +245,20 @@ pub async fn rate_limit_api(
     enforce_rate_limit(&state.trusted_proxies, &state.api_limiter, request, next).await
 }
 
+pub async fn rate_limit_withdrawals(
+    State(state): State<AppState>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    enforce_rate_limit(
+        &state.trusted_proxies,
+        &state.withdrawal_limiter,
+        request,
+        next,
+    )
+    .await
+}
+
 async fn enforce_rate_limit(
     trusted_proxies: &TrustedProxies,
     limiter: &IpRateLimiter,

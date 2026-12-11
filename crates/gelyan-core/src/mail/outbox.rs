@@ -293,19 +293,24 @@ pub async fn enqueue_email_tx(
         .bind(intent.recipient_email.trim())
         .execute(&mut **tx)
         .await
-        .map_err(db_err)?;
+        .map_err(|_| GelyanError::Internal {
+            message: "private mail recipient could not be stored".to_owned(),
+        })?;
 
     // The worker job contains identifiers only.
     sqlx::query(
         r#"
-        INSERT INTO async_jobs (id, queue, job_type, payload, max_attempts)
-        VALUES ($1, 'default', $2, jsonb_build_object('email_id', $3::uuid), $4)
+        INSERT INTO async_jobs (id, queue, job_type, payload, max_attempts, priority)
+        VALUES ($1, 'default', $2, jsonb_build_object('email_id', $3::uuid), $4, $5)
         "#,
     )
     .bind(job_id)
     .bind(JOB_TYPE_EMAIL_DELIVER)
     .bind(id)
     .bind(EMAIL_JOB_MAX_ATTEMPTS)
+    .bind(i16::from(
+        intent.template == EmailTemplateId::WithdrawalAcknowledgment,
+    ))
     .execute(&mut **tx)
     .await
     .map_err(db_err)?;
@@ -693,8 +698,8 @@ pub async fn reserve_manual_retry_tx(
     let job_id = next_job_id_tx(tx).await?;
     let inserted = sqlx::query(
         r#"
-        INSERT INTO async_jobs (id, queue, job_type, payload, max_attempts)
-        VALUES ($1, 'default', $2, jsonb_build_object('email_id', $3::uuid), $4)
+        INSERT INTO async_jobs (id, queue, job_type, payload, max_attempts, priority)
+        VALUES ($1, 'default', $2, jsonb_build_object('email_id', $3::uuid), $4, $5)
         ON CONFLICT DO NOTHING
         "#,
     )
@@ -702,6 +707,9 @@ pub async fn reserve_manual_retry_tx(
     .bind(JOB_TYPE_EMAIL_DELIVER)
     .bind(email_id)
     .bind(EMAIL_JOB_MAX_ATTEMPTS)
+    .bind(i16::from(
+        row.template_id == EmailTemplateId::WithdrawalAcknowledgment.as_str(),
+    ))
     .execute(&mut **tx)
     .await
     .map_err(db_err)?;

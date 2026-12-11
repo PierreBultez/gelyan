@@ -31,6 +31,7 @@ import { translateAdminApiError } from '../core/admin-error';
 
 export interface OrderCreditMemoDialogData {
   readonly orderId: string;
+  readonly withdrawalId?: string | null;
   readonly order: AdminOrderDetailDto;
   readonly invoices: readonly AdminInvoiceDetailDto[];
 }
@@ -446,6 +447,7 @@ export class OrderCreditMemoDialogComponent {
       : '0';
     const payload: CreateAdminCreditMemoRequestDto = {
       invoice_id: values.invoiceId,
+      ...(this.data.withdrawalId ? { withdrawal_id: this.data.withdrawalId } : {}),
       items,
       shipping_refund_excl_tax: shipping,
       refund_mode: values.refundMode,

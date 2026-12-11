@@ -174,6 +174,15 @@ async fn place_bank_order(app: &PgPool, email: &str, terms_version: &str) -> (Uu
     let out = add_cart_item(app, None, None, product_id, Decimal::ONE, json!({}))
         .await
         .expect("add cart item");
+    place_bank_order_from_cart(app, email, terms_version, out).await
+}
+
+async fn place_bank_order_from_cart(
+    app: &PgPool,
+    email: &str,
+    terms_version: &str,
+    out: gelyan_core::cart::CartWithToken,
+) -> (Uuid, String, Money) {
     let cart_token = out.cart_token.expect("cart token");
     let total = out.cart.grand_total;
     let placed = place_order(
@@ -2466,3 +2475,6 @@ fn t14_inactive_contracts_render_every_mandatory_value() {
         }
     }
 }
+
+#[path = "withdrawal_acceptance/mod.rs"]
+mod withdrawal_acceptance;

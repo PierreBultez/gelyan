@@ -9,15 +9,15 @@ use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gelyan_core::accounting::facturx::download_pdf;
+use gelyan_core::invoicing::create_credit_memo_for_case;
 use gelyan_core::{
     AdminCreditMemoListFilter, AdminInvoiceListFilter, ConfirmPaymentRefundInput,
     CreateCreditMemoInput, CreateShipmentInput, CreditMemoAdjustmentInput, CreditMemoItemInput,
     InvoiceItemInput, IssueInvoiceInput, ShipmentItemInput, ShipmentTrackInput,
     TransitionShipmentInput, add_shipment_track, cancel_order_items_pre_invoice,
-    confirm_payment_refund, create_credit_memo, create_shipment, delete_shipment_track,
-    get_credit_memo, get_invoice, issue_invoice, list_credit_memos, list_invoices,
-    list_order_credit_memos, list_order_invoices, list_order_shipments, retry_payment_refund,
-    transition_shipment,
+    confirm_payment_refund, create_shipment, delete_shipment_track, get_credit_memo, get_invoice,
+    issue_invoice, list_credit_memos, list_invoices, list_order_credit_memos, list_order_invoices,
+    list_order_shipments, retry_payment_refund, transition_shipment,
 };
 use gelyan_ext::AccountingDocumentKind;
 use gelyan_types::{GelyanError, ProblemDetails};
@@ -592,9 +592,18 @@ pub async fn post_order_credit_memo(
         actor_name: Some(admin_actor_name(&auth)),
     };
 
-    let detail = create_credit_memo(&state.db, &state.registry, order_id, &input)
-        .await
-        .map_err(|err| ApiError::from(err).with_instance(&instance))?;
+    let withdrawal = if let Some(id) = body.withdrawal_id {
+        Some((
+            id,
+            crate::withdrawals::admin_channel(&state, &auth, true).await?,
+        ))
+    } else {
+        None
+    };
+    let detail =
+        create_credit_memo_for_case(&state.db, &state.registry, order_id, &input, withdrawal)
+            .await
+            .map_err(|err| ApiError::from(err).with_instance(&instance))?;
     Ok((StatusCode::CREATED, Json(detail.into())))
 }
 

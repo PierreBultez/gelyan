@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import { Component, inject, input } from '@angular/core';
 import { RouterLink } from '@angular/router';
 
@@ -8,15 +9,11 @@ import { withFinalStop } from '../ui/badges.component';
 /**
  * Footer (README §5): ink surface, inverse wordmark, permanent « Renoncer au contrat ici » link
  * (Art. L221-18 / D221-5, visible without login), price-basis line. The withdrawal link opens the
- * merchant's external withdrawal page when `/bootstrap` exposes `withdrawal_url`
- * (`GELYAN_WITHDRAWAL_URL`), otherwise `/retractation`, which explains that the 2-step flow ships
- * in P1.3. Legal pages (CGV, mentions légales) arrive with the CMS in P1: links point to their
- * reserved URLs, which show a « published with v1.0 » placeholder until then. The demo tagline
- * and « marque fictive » line only render in demo mode.
+ * merchant's external withdrawal page when configured and the native form when active.
  */
 @Component({
   selector: 'kp-site-footer',
-  imports: [RouterLink],
+  imports: [NgTemplateOutlet, RouterLink],
   host: { class: 'block' },
   template: `
     <footer class="kp-footer surface-inverse">
@@ -70,20 +67,7 @@ import { withFinalStop } from '../ui/badges.component';
             <p class="kp-sm mb-3 text-text-inverse-muted">
               14 jours pour changer d’avis, sans compte client.
             </p>
-            @if (store.withdrawalUrl(); as withdrawalUrl) {
-              <a
-                class="kp-withdraw"
-                data-testid="withdrawal-link"
-                [href]="withdrawalUrl"
-                target="_blank"
-                rel="noopener noreferrer"
-                >Renoncer au contrat ici<span class="sr-only"> (nouvel onglet)</span></a
-              >
-            } @else {
-              <a class="kp-withdraw" data-testid="withdrawal-link" routerLink="/retractation"
-                >Renoncer au contrat ici</a
-              >
-            }
+            <ng-container [ngTemplateOutlet]="withdrawalLink" />
           </div>
         </div>
       }
@@ -95,10 +79,33 @@ import { withFinalStop } from '../ui/badges.component';
           }
           · Propulsé par Gelyan
         </span>
+        @if (compact()) {
+          <ng-container [ngTemplateOutlet]="withdrawalLink" />
+        }
         <span>{{ priceBasis() }}</span>
       </div>
     </div>
     </footer>
+    <ng-template #withdrawalLink>
+            @if (store.withdrawalUrl(); as withdrawalUrl) {
+              <a
+                class="kp-withdraw"
+                data-testid="withdrawal-link"
+                [href]="withdrawalUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+                >Renoncer au contrat ici<span class="sr-only"> (nouvel onglet)</span></a
+              >
+            } @else if (store.nativeWithdrawal()) {
+              <a class="kp-withdraw" data-testid="withdrawal-link" routerLink="/retractation"
+                >Renoncer au contrat ici</a
+              >
+             } @else if (store.withdrawalContact(); as contact) {
+              <a class="kp-withdraw" data-testid="withdrawal-link" [href]="'mailto:' + contact">
+                Renoncer au contrat ici
+              </a>
+            }
+    </ng-template>
   `,
 })
 export class SiteFooterComponent {
