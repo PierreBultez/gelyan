@@ -1815,6 +1815,55 @@ the merchant resolves the remaining contractual lines and the existing payment a
 
 ---
 
+### P1.3c — Privacy rights and restricted archive (migrations 19–22)
+
+Migrations [19](../crates/gelyan-core/migrations/20260101000019_p1_3c_restricted_archive.sql),
+[20](../crates/gelyan-core/migrations/20260101000020_p1_3c_privacy_requests.sql),
+[21](../crates/gelyan-core/migrations/20260101000021_p1_3c_evidence_and_mail.sql) and
+[22](../crates/gelyan-core/migrations/20260101000022_p1_3c_privacy_routines.sql) (one change split
+in four so that each transaction stays within the PostgreSQL lock table when many test databases
+migrate in parallel) add `customer_addresses` and three record levels for orders: **active**, **restricted**
+(`orders.restricted_at` + `restriction_reason` `erasure` or `purpose_ended`, one-way) and
+**anonymised** (`anonymized_at`). Row-level security policies `TO gelyan_app` hide restricted orders and
+every child (`order_items`, `order_payments`, `order_status_history`, `shipments`, `shipment_items`,
+`shipment_tracks`, `payment_alerts`, `invoices`, `invoice_items`, `credit_memos`,
+`credit_memo_items`, `payment_refunds`). Lists, details, guest tracking, dashboards, CSV, PDF and
+accounting joins all go through those tables, so they stop seeing archived rows. Fiscal aggregates
+read the owner views `order_fiscal_facts`, `order_item_quantity_facts` and `credit_memo_fiscal_facts`,
+which expose amounts and dates without personal data.
+
+`archive_access_exceptions` reopen one order for a listed purpose (`open_payment`, `open_delivery`,
+`open_refund`, `document_sealing`, `dispute`) for at most 180 days. The erasure opens them
+automatically for unfinished payments, deliveries, refunds and unsealed documents. Handlers read
+the archive only through `SECURITY DEFINER` functions that record the purpose in
+`privacy_audit_events` (append-only).
+
+Requests live in `privacy_requests` (revisioned; received → verified → fulfilled / partially
+fulfilled / refused; one extension within the first month, three months in total). Single-use
+30-minute challenges are stored as hashes in `privacy_verification_challenges`; mail tokens are
+HMAC capabilities minted at dispatch and never stored. `privacy_request_records` keeps each candidate
+record with its matching basis and decision; an address shared without a matching name stays
+`pending` until a handler decides. `privacy_access_grants` give the dedicated privacy role per channel
+or globally; only `super_admin` manages them. `privacy_exports`, `privacy_messages` (frozen bodies),
+`privacy_recipient_notices` and `privacy_erasure_journal` (identifiers only, append-only) complete
+the request record.
+
+`privacy_execute_erasure` runs in one transaction: it erases the account, deletes its addresses and
+open carts, revokes the sessions of that customer only, restricts its orders, erases queued mail
+copies and returns what stays, why and until when. A replay returns the recorded summary.
+
+Disposal is bounded and replayable. `privacy_due_records` lists due orders, documents, withdrawal
+cases and privacy files, rechecking the SQL clock, scope, active `privacy_holds` and each record's
+own `retention_until` under a row lock. `privacy_anonymize_order` scrubs every personal column, free
+text, history comment, snapshot, option and metadata and keeps amounts, numbers, tax evidence, lines
+and seals; a younger credit memo keeps its own deadline. The existing post-commit PDF/XML purge
+deletes sealed files. Withdrawal and privacy files follow `evidence_retention_policies` (30–3650
+days, justified). The runtime role cannot anonymise before the deadline, reopen an order, write the
+journal or change audit rows. After a restore, `gelyan-cli privacy journal-replay` re-applies the
+journal exported with `gelyan-cli privacy journal-export`; already-applied entries change nothing.
+
+---
+
 ### P1.2a review hardening (migration 14)
 
 Order and accounting lines persist the frozen VAT group alongside canonical tax breakdowns. Orders retain the shipping VAT group and the sale tax jurisdiction. Existing records may have null per-component metadata and remain readable through their aggregate snapshots.
@@ -1938,6 +1987,6 @@ Order history backfills known portal/admin origins when the legacy row contains 
 | **P1.2a (delivered)** | `shipments`, `shipment_items`, `shipment_tracks` (+ `trg_shipments_extend_order_retention` & `SECURITY DEFINER` `scrub_order_children_on_anonymization()`), `invoices`, `invoice_items`, `credit_memos`, `credit_memo_items` (+ FK `payment_refunds.credit_memo_id`) | Migration 13 (`20260101000013_p1_2_invoicing_credit_memos_shipments.sql`): EN 16931 columns (`rounding_amount`, `notes`, `vat_category_code`, `adjustment_tax_rate`, `adjustment_vat_category_code`, `adjustment_label`, `reason`, `returned_to_stock`), hardened `created_xid` + `issued_at = now()` line locks, deferred total checks, JSONB whitelist immutability + one-way `pdf_storage_key`/`pdf_sha256` seal, and `gelyan_app` revocations. |
 | **P1.3a (delivered)** | `contract_documents`, `email_outbox`, `email_outbox_recipients`, `invoice_seal_notifications`, unique index `uq_async_jobs_active_email_delivery`, `purge_email_outbox()` | Migration 16 (`20260101000016_p1_3a_transactional_emails.sql`): frozen sale-time documents, PII-free delivery intents over the existing `async_jobs` worker, erasable recipient copy, fixed-window SQL purge, durable invoice-seal mail decision (see §7 *P1.3a*). |
 | **P1.3b** | `withdrawal_requests`, `withdrawal_reviews`, `withdrawal_actions`, `withdrawal_line_decisions`, `withdrawal_credits`, `withdrawal_receipt_intents`, `withdrawal_mail_history` | Immutable guest deposit with a priority mail intent and merchant review linked to P1.2 accounting. |
-| **P1.3c (planned)** | `customer_addresses`, privacy requests and restricted archive access | Introduce only the forward migrations required by each approved sprint. Keep existing accounting triggers and the private PDF purge. Verify access and expiry under real runtime grants. |
+| **P1.3c (delivered)** | `customer_addresses`, `archive_access_exceptions`, `privacy_access_grants`, `privacy_requests`, `privacy_verification_challenges`, `privacy_request_records`, `privacy_exports`, `privacy_messages`, `privacy_recipient_notices`, `privacy_audit_events`, `privacy_erasure_journal`, `evidence_retention_policies`, `privacy_holds` + `orders.restricted_at`/`restriction_reason`, RLS on order and accounting tables, fiscal fact views | Migrations 19–22: restricted archive closed to ordinary paths, audited temporary exceptions, verified erasure in one transaction, bounded disposal with holds, journal replay after restore (see §6 *P1.3c*). |
 | **P1.3e (planned)** | Provider routing and IDs on delivery intents, scoped KulaMail connections, minimal delivery event records | The [connector spec](specs/kulamail-integration.md) keeps credentials in encrypted scoped configuration, deduplicates events per connection and stores no raw callback payloads. |
 | **P1.4 → P1.6 (after specs)** | `sales_rules`, `sales_rule_coupons`, `sales_rule_usages`, `cms_pages`, `cms_page_translations`, `admin_audit_logs` | Every remaining P1 table is introduced **only after** its dedicated Clean Room spec in `docs/specs/` is approved. |
