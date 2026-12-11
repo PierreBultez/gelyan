@@ -113,6 +113,7 @@ import type {
   ListAdminProductsParams,
   ListAdminTaxClassesParams,
   ListAdminTaxRulesParams,
+  ListAdminWithdrawalsParams,
   MarkPaymentRefundSucceededRequestDto,
   MoveAdminCategoryRequestDto,
   PaymentAttemptResponseDto,
@@ -147,7 +148,14 @@ import type {
   UpdateLegalEntityTaxRegimeRequestDto,
   UploadAdminProductMediaFormDto,
   UploadSwatchImageFormDto,
-  WithdrawalExclusionReasonDto
+  WithdrawalCompleteRequest,
+  WithdrawalDecisionRequest,
+  WithdrawalDeclarationDto,
+  WithdrawalDetailDto,
+  WithdrawalExclusionReasonDto,
+  WithdrawalMatchRequest,
+  WithdrawalReceiptDto,
+  WithdrawalSummaryDto
 } from './model';
 
 import type {
@@ -3931,6 +3939,184 @@ one PostgreSQL transaction (`WITHOUT OVERLAPS` enforced).
     );
   }
 
+ listAdminWithdrawals<TData = WithdrawalSummaryDto[]>(params?: ListAdminWithdrawalsParams, options?: HttpClientBodyOptions): Observable<TData>;
+ listAdminWithdrawals<TData = WithdrawalSummaryDto[]>(params?: ListAdminWithdrawalsParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listAdminWithdrawals<TData = WithdrawalSummaryDto[]>(params?: ListAdminWithdrawalsParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listAdminWithdrawals<TData = WithdrawalSummaryDto[]>(
+    params?: ListAdminWithdrawalsParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/withdrawals`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/withdrawals`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/withdrawals`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+ getAdminWithdrawal<TData = WithdrawalDetailDto>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ getAdminWithdrawal<TData = WithdrawalDetailDto>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getAdminWithdrawal<TData = WithdrawalDetailDto>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getAdminWithdrawal<TData = WithdrawalDetailDto>(
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/withdrawals/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/withdrawals/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/withdrawals/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ completeAdminWithdrawal<TData = void>(id: string,
+    withdrawalCompleteRequest: WithdrawalCompleteRequest, options?: HttpClientBodyOptions): Observable<TData>;
+ completeAdminWithdrawal<TData = void>(id: string,
+    withdrawalCompleteRequest: WithdrawalCompleteRequest, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ completeAdminWithdrawal<TData = void>(id: string,
+    withdrawalCompleteRequest: WithdrawalCompleteRequest, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  completeAdminWithdrawal<TData = void>(
+    id: string,
+    withdrawalCompleteRequest: WithdrawalCompleteRequest, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/withdrawals/${id}/complete`,
+      withdrawalCompleteRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/withdrawals/${id}/complete`,
+      withdrawalCompleteRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/withdrawals/${id}/complete`,
+      withdrawalCompleteRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ decideAdminWithdrawal<TData = void>(id: string,
+    withdrawalDecisionRequest: WithdrawalDecisionRequest, options?: HttpClientBodyOptions): Observable<TData>;
+ decideAdminWithdrawal<TData = void>(id: string,
+    withdrawalDecisionRequest: WithdrawalDecisionRequest, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ decideAdminWithdrawal<TData = void>(id: string,
+    withdrawalDecisionRequest: WithdrawalDecisionRequest, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  decideAdminWithdrawal<TData = void>(
+    id: string,
+    withdrawalDecisionRequest: WithdrawalDecisionRequest, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/withdrawals/${id}/decision`,
+      withdrawalDecisionRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/withdrawals/${id}/decision`,
+      withdrawalDecisionRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/withdrawals/${id}/decision`,
+      withdrawalDecisionRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ matchAdminWithdrawal<TData = void>(id: string,
+    withdrawalMatchRequest: WithdrawalMatchRequest, options?: HttpClientBodyOptions): Observable<TData>;
+ matchAdminWithdrawal<TData = void>(id: string,
+    withdrawalMatchRequest: WithdrawalMatchRequest, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ matchAdminWithdrawal<TData = void>(id: string,
+    withdrawalMatchRequest: WithdrawalMatchRequest, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  matchAdminWithdrawal<TData = void>(
+    id: string,
+    withdrawalMatchRequest: WithdrawalMatchRequest, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/withdrawals/${id}/match`,
+      withdrawalMatchRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/withdrawals/${id}/match`,
+      withdrawalMatchRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/withdrawals/${id}/match`,
+      withdrawalMatchRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
 /**
  * @summary Cookieless storefront bootstrap returning store metadata and featured active products.
  */
@@ -4376,6 +4562,40 @@ return immediately recalculated VAT / DOM / export totals.
     );
   }
 
+ submitWithdrawal<TData = WithdrawalReceiptDto>(withdrawalDeclarationDto: WithdrawalDeclarationDto, options?: HttpClientBodyOptions): Observable<TData>;
+ submitWithdrawal<TData = WithdrawalReceiptDto>(withdrawalDeclarationDto: WithdrawalDeclarationDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ submitWithdrawal<TData = WithdrawalReceiptDto>(withdrawalDeclarationDto: WithdrawalDeclarationDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  submitWithdrawal<TData = WithdrawalReceiptDto>(
+    withdrawalDeclarationDto: WithdrawalDeclarationDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/store/v1/withdrawals`,
+      withdrawalDeclarationDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/store/v1/withdrawals`,
+      withdrawalDeclarationDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/store/v1/withdrawals`,
+      withdrawalDeclarationDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
 /**
  * @summary Liveness and PostgreSQL readiness probe.
  */
@@ -4508,6 +4728,11 @@ export type DeleteAdminTaxRuleClientResult = NonNullable<void>
 export type UpdateAdminTaxRuleClientResult = NonNullable<AdminTaxRuleDto>
 export type ScheduleAdminTaxRateChangeClientResult = NonNullable<ScheduledTaxRateChangeResponseDto>
 export type GetAdminOssStatusClientResult = NonNullable<AdminOssStatusResponseDto>
+export type ListAdminWithdrawalsClientResult = NonNullable<WithdrawalSummaryDto[]>
+export type GetAdminWithdrawalClientResult = NonNullable<WithdrawalDetailDto>
+export type CompleteAdminWithdrawalClientResult = NonNullable<void>
+export type DecideAdminWithdrawalClientResult = NonNullable<void>
+export type MatchAdminWithdrawalClientResult = NonNullable<void>
 export type GetStorefrontBootstrapClientResult = NonNullable<StorefrontBootstrapDto>
 export type GetCartClientResult = NonNullable<CartResponseDto>
 export type UpdateCartDestinationClientResult = NonNullable<CartResponseDto>
@@ -4520,4 +4745,5 @@ export type PlaceOrderClientResult = NonNullable<PlaceOrderResponseDto>
 export type CreateOrderPaymentAttemptClientResult = NonNullable<PaymentAttemptResponseDto>
 export type ResolveStorefrontPathClientResult = NonNullable<ResolveRouteResponseDto>
 export type SearchStorefrontProductsClientResult = NonNullable<StorefrontSearchResponseDto>
+export type SubmitWithdrawalClientResult = NonNullable<WithdrawalReceiptDto>
 export type GetHealthClientResult = NonNullable<HealthResponse>

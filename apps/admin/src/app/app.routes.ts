@@ -62,6 +62,18 @@ export const routes: Routes = [
       ),
   },
   {
+    path: 'withdrawals',
+    title: 'Rétractations · Gelyan Admin',
+    canActivate: [adminAuthGuard],
+    loadComponent: () => import('./pages/withdrawals-page.component').then(m => m.WithdrawalsPageComponent),
+  },
+  {
+    path: 'withdrawals/:id',
+    title: 'Dossier de rétractation · Gelyan Admin',
+    canActivate: [adminAuthGuard],
+    loadComponent: () => import('./pages/withdrawal-detail-page.component').then(m => m.WithdrawalDetailPageComponent),
+  },
+  {
     path: 'mail',
     title: 'E-mails · Gelyan Admin',
     canActivate: [adminAuthGuard],

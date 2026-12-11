@@ -404,3 +404,88 @@ async fn mail_queue_is_role_restricted_and_searches_privately(owner: PgPool) {
     assert_eq!(health["status"], "ok");
     assert_eq!(health["due_count"], 1);
 }
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn withdrawal_intake_has_private_idempotent_http_contract(owner: PgPool) {
+    use uuid::Uuid;
+
+    gelyan_core::seed_baseline(&owner).await.unwrap();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE gelyan_app").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect_with((*owner.connect_options()).clone())
+        .await
+        .unwrap();
+    let bank = Arc::new(BankTransferProvider::demo());
+    let app = build_app_router(
+        AppState::with_payment_provider(pool, true, bank).with_native_withdrawal(true),
+        &[],
+        None,
+    );
+    let path = "/api/store/v1/withdrawals";
+    let key = Uuid::new_v4().to_string();
+    let statement = json!({
+        "given_name": "Léa",
+        "family_name": "Martin",
+        "submitted_order_reference": "Référence inconnue",
+        "receipt_email": "lea@example.invalid"
+    });
+    let send = |key: &str, body: &Value| {
+        let request = Request::post(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("Idempotency-Key", key)
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        app.clone().oneshot(request)
+    };
+    let first = send(&key, &statement).await.unwrap();
+    assert_eq!(first.status(), StatusCode::CREATED);
+    assert!(
+        first.headers()[header::CACHE_CONTROL]
+            .to_str()
+            .unwrap()
+            .contains("no-store")
+    );
+    let first = to_bytes(first.into_body(), 64 * 1024).await.unwrap();
+    let replay = send(&key, &statement).await.unwrap();
+    assert_eq!(replay.status(), StatusCode::CREATED);
+    assert_eq!(
+        to_bytes(replay.into_body(), 64 * 1024).await.unwrap(),
+        first
+    );
+    let first: Value = serde_json::from_slice(&first).unwrap();
+    assert!(first.get("order_id").is_none());
+    assert!(first.get("match_status").is_none());
+    assert_eq!(first["declaration"]["receipt_email"], "lea@example.invalid");
+
+    let mut changed = statement.clone();
+    changed["receipt_email"] = json!("autre@example.invalid");
+    assert_eq!(
+        send(&key, &changed).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        send("nope", &statement).await.unwrap().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let mut long = statement;
+    long["reason"] = json!("é".repeat(2001));
+    assert_eq!(
+        send(&Uuid::new_v4().to_string(), &long)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let (status, _) = send_get_case(&app, &first["case_reference"]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+async fn send_get_case(app: &axum::Router, id: &Value) -> (StatusCode, Value) {
+    let path = format!("/api/store/v1/withdrawals/{}", id.as_str().unwrap());
+    send(app, Method::GET, &path, None, false, None).await
+}

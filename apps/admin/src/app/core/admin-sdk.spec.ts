@@ -43,6 +43,7 @@ class OrderInvoicesSectionStubComponent {
 
 @Component({ selector: 'gelyan-admin-order-credit-memos-section', template: '' })
 class OrderCreditMemosSectionStubComponent {
+  readonly withdrawalId = input<string | null>(null);
   readonly orderId = input.required<string>();
   readonly order = input.required<unknown>();
 }

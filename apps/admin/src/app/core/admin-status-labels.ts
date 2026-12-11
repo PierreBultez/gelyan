@@ -478,3 +478,33 @@ export const MAIL_HEALTH_LABELS: Readonly<Record<string, AdminStatusLabel>> = {
 export function mailHealthLabel(code: string): AdminStatusLabel {
   return lookup(MAIL_HEALTH_LABELS, code);
 }
+
+export const WITHDRAWAL_STATUS_LABELS: Readonly<Record<string, AdminStatusLabel>> = {
+  submitted: { label: 'Déposée', family: 'neutral' },
+  matched: { label: 'Rapprochée', family: 'info' },
+  approved: { label: 'Acceptée', family: 'done' },
+  rejected: { label: 'Refusée', family: 'danger' },
+  completed: { label: 'Terminée', family: 'done' },
+};
+
+export function withdrawalStatusLabel(status: string): AdminStatusLabel {
+  return lookup(WITHDRAWAL_STATUS_LABELS, status);
+}
+
+export const WITHDRAWAL_REVIEW_LABELS: Readonly<Record<string, string>> = {
+  mixed_basket: 'Panier mixte. Vérifier chaque article.',
+  sale_exclusion: 'Exclusion déclarée à la vente. Vérifier qu’elle s’applique.',
+  unknown_exclusions: 'Exclusions à la vente à vérifier.',
+  missing_information: 'Information sur la rétractation à vérifier. Échéance prolongée à titre indicatif.',
+  missing_delivery: 'Date de réception incomplète. Vérifier les livraisons.',
+  non_working_day: 'Échéance reportée au jour ouvrable suivant.',
+  after_deadline: 'Dépôt après l’échéance indicative.',
+  before_delivery: 'Dépôt avant la réception de tous les articles.',
+};
+
+export const WITHDRAWAL_ACTION_LABELS: Readonly<Record<string, string>> = {
+  evidence: 'Tentative de rapprochement',
+  match: 'Rapprochement',
+  decision: 'Décision',
+  complete: 'Clôture',
+};

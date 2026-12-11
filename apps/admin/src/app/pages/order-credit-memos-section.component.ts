@@ -73,6 +73,7 @@ import { OrderCreditMemoDialogComponent } from './order-credit-memo-dialog.compo
               @let refund = memo.refund ? refundLabel(memo.refund.status) : null;
               <li
                 class="flex flex-wrap items-center justify-between gap-3 p-4"
+                [id]="'credit-memo-' + memo.id"
                 [attr.data-credit-memo]="memo.credit_memo_number"
               >
                 <div class="min-w-0 space-y-1 text-sm">
@@ -134,6 +135,7 @@ import { OrderCreditMemoDialogComponent } from './order-credit-memo-dialog.compo
 })
 export class OrderCreditMemosSectionComponent {
   readonly orderId = input.required<string>();
+  readonly withdrawalId = input<string | null>(null);
   readonly order = input.required<AdminOrderDetailDto>();
   readonly changed = output<void>();
 
@@ -186,6 +188,7 @@ export class OrderCreditMemosSectionComponent {
     const ref = this.dialog.open(OrderCreditMemoDialogComponent, {
       data: {
         orderId: this.orderId(),
+        withdrawalId: this.withdrawalId(),
         order: this.order(),
         invoices: this.invoices(),
       },

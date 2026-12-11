@@ -18,6 +18,7 @@ pub mod openapi;
 pub mod security;
 pub mod static_admin;
 pub mod storefront;
+mod withdrawals;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -58,12 +59,14 @@ pub struct AppState {
     /// External online withdrawal page (`GELYAN_WITHDRAWAL_URL`, Art. D221-5 du Code de la
     /// consommation) validated at startup; `None` = the storefront keeps its `/retractation` page.
     pub withdrawal_url: Option<String>,
+    pub(crate) native_withdrawal: bool,
     pub version: &'static str,
     pub registry: Arc<GelyanRegistry>,
     pub config_service: Arc<ConfigService>,
     pub trusted_proxies: Arc<TrustedProxies>,
     pub admin_login_limiter: Arc<IpRateLimiter>,
     pub api_limiter: Arc<IpRateLimiter>,
+    pub(crate) withdrawal_limiter: Arc<IpRateLimiter>,
     pub cookie_secure: bool,
     pub session_ttl_hours: i64,
     pub worker_heartbeat: WorkerHeartbeat,
@@ -132,6 +135,7 @@ impl AppState {
                 .withdrawal_url
                 .map(|v| v.trim().to_owned())
                 .filter(|v| !v.is_empty()),
+            native_withdrawal: false,
             version: env!("CARGO_PKG_VERSION"),
             registry,
             config_service,
@@ -144,11 +148,19 @@ impl AppState {
                 cfg.api_max_per_min,
                 Duration::from_secs(60),
             )),
+            withdrawal_limiter: Arc::new(IpRateLimiter::new(12, Duration::from_secs(60))),
             cookie_secure: cfg.cookie_secure,
             session_ttl_hours: cfg.session_ttl_hours,
             worker_heartbeat: WorkerHeartbeat::configured(false, Duration::ZERO),
             csv_exports: Arc::new(tokio::sync::Semaphore::new(2)),
         }
+    }
+
+    /// Expose native filing for a deployment with an enabled withdrawal delivery worker.
+    #[must_use]
+    pub fn with_native_withdrawal(mut self, enabled: bool) -> Self {
+        self.native_withdrawal = enabled;
+        self
     }
 
     /// Attach a shared [`WorkerHeartbeat`] updated by `AsyncWorker` for dashboard liveness.
@@ -239,6 +251,16 @@ async fn sanitize_request_id(mut request: Request<Body>, next: Next) -> Response
 fn storefront_routes(state: &AppState) -> Router<AppState> {
     Router::new()
         .route("/bootstrap", get(storefront::get_bootstrap))
+        .route(
+            "/withdrawals",
+            post(withdrawals::post_withdrawal)
+                .layer(DefaultBodyLimit::max(64 * 1024))
+                .layer(middleware::from_fn_with_state(
+                    state.clone(),
+                    security::rate_limit_withdrawals,
+                ))
+                .layer(middleware::from_fn(security::disable_admin_cache)),
+        )
         .route("/resolve", get(storefront::resolve_path))
         .route("/search", get(storefront::search_products))
         .route("/cart", get(storefront::get_cart))
@@ -311,6 +333,20 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
             post(admin::post_mark_payment_refund_succeeded),
         )
         // Sprint P1.3a — Transactional mail queue monitoring & safe retry
+        .route("/withdrawals", get(withdrawals::list_withdrawals))
+        .route("/withdrawals/{id}", get(withdrawals::get_withdrawal))
+        .route(
+            "/withdrawals/{id}/match",
+            post(withdrawals::match_withdrawal),
+        )
+        .route(
+            "/withdrawals/{id}/decision",
+            post(withdrawals::decide_withdrawal),
+        )
+        .route(
+            "/withdrawals/{id}/complete",
+            post(withdrawals::complete_withdrawal),
+        )
         .route("/mail/outbox", get(admin_mail::get_mail_outbox))
         .route(
             "/mail/outbox/search",

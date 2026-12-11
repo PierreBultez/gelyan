@@ -1,0 +1,199 @@
+<section class="space-y-4" aria-labelledby="withdrawal-title">
+  <a class="inline-flex min-h-11 items-center text-link underline" routerLink="/withdrawals">Rétractations</a>
+  <h1 id="withdrawal-title" class="text-2xl font-semibold">Dossier de rétractation</h1>
+  @if (resource.error()) {
+    <p role="alert">Cette fiche est indisponible ou réservée aux gestionnaires de dossiers.</p>
+  } @else if (file(); as current) {
+    @let summary = current.summary;
+    @let original = current.receipt.declaration;
+    <div class="space-y-1">
+      <p class="break-all font-semibold">{{ summary.id }}</p>
+      <p>{{ statusLabel(summary.status).label }} · {{ dateTime(summary.confirmed_at) }}</p>
+    </div>
+
+    <section class="space-y-3 rounded-lg border border-line bg-surface p-4" aria-labelledby="original-title">
+      <h2 id="original-title" class="font-semibold">Déclaration d’origine</h2>
+      <dl class="space-y-2">
+        <div><dt class="text-text-muted">Prénom et nom</dt><dd class="break-words">{{ original.given_name }} {{ original.family_name }}</dd></div>
+        <div><dt class="text-text-muted">Contrat</dt><dd class="whitespace-pre-wrap break-words">{{ original.submitted_order_reference }}</dd></div>
+        <div><dt class="text-text-muted">Adresse choisie pour l’accusé</dt><dd class="break-all">{{ original.receipt_email }}</dd></div>
+        <div><dt class="text-text-muted">Périmètre</dt><dd>
+          @if (original.requested_items?.length) {
+            <ul class="list-disc ps-6">
+              @for (item of original.requested_items; track $index) {
+                <li class="whitespace-pre-wrap break-words">{{ item.description }} × {{ item.qty }}</li>
+              }
+            </ul>
+          } @else { Tout le contrat }
+        </dd></div>
+        @if (original.reason) {
+          <div><dt class="text-text-muted">Motif</dt><dd class="whitespace-pre-wrap break-words">{{ original.reason }}</dd></div>
+        }
+      </dl>
+    </section>
+
+    <section class="space-y-3 rounded-lg border border-line bg-surface p-4" aria-labelledby="review-title">
+      <h2 id="review-title" class="font-semibold">Examen du dossier</h2>
+      @if (summary.order_id; as orderId) {
+        <a class="text-link underline" [routerLink]="['/orders', orderId]">Commande {{ summary.order_number }}</a>
+        @if (summary.deadline) {
+          <p>Échéance indicative le {{ date(summary.deadline) }}</p>
+        }
+        @if (summary.review_flags.length) {
+          <ul class="list-disc ps-6">
+            @for (flag of summary.review_flags; track flag) {
+              <li>{{ reviewLabels[flag] ?? 'Vérification manuelle nécessaire.' }}</li>
+            }
+          </ul>
+        }
+      } @else {
+        <p>Commande non rapprochée.</p>
+      }
+      @if (current.decisions.length) {
+        <ul class="space-y-2">
+          @for (line of current.order_lines; track line.id) {
+            @for (decision of current.decisions; track decision.order_item_id) {
+              @if (decision.order_item_id === line.id) {
+                <li>
+                  <p class="font-semibold">{{ line.product_name }}</p>
+                  <p>{{ decision.accepted_qty }} acceptés · {{ decision.rejected_qty }} refusés</p>
+                  <p class="whitespace-pre-wrap break-words">{{ decision.reason }}</p>
+                </li>
+              }
+            }
+          }
+        </ul>
+      }
+
+      @if (message()) { <p role="status">{{ message() }}</p> }
+      @if (error()) { <p role="alert">{{ error() }}</p> }
+      @if (!mode()) {
+        <div class="flex flex-wrap gap-2">
+          @switch (summary.status) {
+            @case ('submitted') {
+              <button mat-flat-button type="button" (click)="choose('match')">Rapprocher une commande</button>
+              <button mat-button type="button" (click)="choose('follow-up')">Noter une tentative</button>
+              @if (current.actions.length) {
+                <button mat-button type="button" (click)="choose('reject')">Clore sans rapprochement</button>
+              }
+            }
+            @case ('matched') {
+              <button mat-flat-button type="button" (click)="choose('decision')">Consigner une décision</button>
+            }
+            @case ('approved') {
+              <button mat-flat-button type="button" (click)="choose('complete')">Terminer le dossier</button>
+            }
+          }
+        </div>
+      } @else {
+        <form class="grid gap-2" [formRoot]="fields">
+          @if (mode() === 'match') {
+            <mat-form-field><mat-label>Numéro de commande</mat-label>
+              <input matInput [formField]="fields.order" />
+            </mat-form-field>
+          }
+          <mat-form-field><mat-label>Motif de l’action</mat-label>
+            <textarea matInput [formField]="fields.reason"></textarea>
+          </mat-form-field>
+          @switch (mode()) {
+            @case ('decision') {
+              @for (line of fields.lines; track $index; let i = $index) {
+                <fieldset class="grid min-w-0 gap-2 rounded-md border border-line p-3 sm:grid-cols-2">
+                  <legend>
+                    {{ current.order_lines[i].product_name }} · {{ current.order_lines[i].ordered_qty }} commandés
+                  </legend>
+                  @if (current.order_lines[i].exclusion_reason; as exclusion) {
+                    <p class="sm:col-span-2">Exclusion déclarée à la vente · {{ exclusion }}</p>
+                  }
+                  <mat-form-field><mat-label>Quantité acceptée</mat-label>
+                    <input matInput type="number" step="1" [formField]="line.accepted_qty" />
+                  </mat-form-field>
+                  <mat-form-field><mat-label>Quantité refusée</mat-label>
+                    <input matInput type="number" step="1" [formField]="line.rejected_qty" />
+                  </mat-form-field>
+                  <mat-form-field class="sm:col-span-2"><mat-label>Motif pour cet article</mat-label>
+                    <textarea matInput [formField]="line.reason"></textarea>
+                  </mat-form-field>
+                </fieldset>
+              }
+            }
+            @default {
+              <mat-form-field>
+                <mat-label>
+                  @switch (mode()) {
+                    @case ('match') { Éléments ayant confirmé le rapprochement }
+                    @case ('follow-up') { Détails de la tentative }
+                    @case ('reject') { Comment fournir d’autres éléments }
+                    @case ('complete') { Retour, preuve d’expédition ou dispense }
+                  }
+                </mat-label>
+                <textarea matInput [formField]="fields.evidence"></textarea>
+              </mat-form-field>
+              @if (mode() === 'complete') {
+                <p>Si aucun paiement n’a été encaissé, indiquez-le dans le motif.</p>
+              }
+            }
+          }
+          <div class="flex flex-wrap gap-2">
+            <button mat-flat-button type="submit" [disabled]="busy()">Enregistrer dans le dossier</button>
+            <button mat-button type="button" [disabled]="busy()" (click)="choose(null)">Annuler</button>
+          </div>
+        </form>
+      }
+    </section>
+
+    @if (summary.order_id; as orderId) {
+      <section class="space-y-3 rounded-lg border border-line bg-surface p-4" aria-labelledby="financial-title">
+        <h2 id="financial-title" class="font-semibold">Avoirs et remboursements</h2>
+        @if (summary.status === 'approved') {
+          @if (current.invoice_required) {
+            <a class="text-link underline" [routerLink]="['/orders', orderId]" fragment="order-invoices-panel">Émettre une facture</a>
+          } @else {
+            <a class="text-link underline" [routerLink]="['/orders', orderId]"
+               [queryParams]="{ retractation: current.summary.id }" fragment="order-credit-memos-panel">Ouvrir les avoirs de la commande</a>
+          }
+        }
+        @for (credit of current.credits; track credit.id) {
+          <div>
+            <a class="text-link underline" [routerLink]="['/orders', orderId]"
+               [fragment]="'credit-memo-' + credit.id">Avoir {{ credit.number }}</a>
+            @if (credit.refund_status; as status) {
+              <p>{{ credit.refund_mode === 'online' ? 'Remboursement par Stripe' : 'Remboursement hors ligne' }}
+                · {{ refundLabel(status) }}</p>
+            }
+          </div>
+        }
+      </section>
+    }
+
+    <section class="space-y-3 rounded-lg border border-line bg-surface p-4" aria-labelledby="history-title">
+      <h2 id="history-title" class="font-semibold">Historique du dossier</h2>
+      @for (action of current.actions; track $index) {
+        <div class="border-t border-line pt-2">
+          <p>{{ actionLabels[action.kind] }} · {{ action.actor_name }} · {{ dateTime(action.recorded_at) }}</p>
+          <p class="whitespace-pre-wrap break-words">{{ action.reason }}</p>
+          @if (action.evidence) {
+            <p class="whitespace-pre-wrap break-words">{{ action.evidence }}</p>
+          }
+        </div>
+      } @empty { <p>Aucune action enregistrée.</p> }
+    </section>
+
+    <section class="space-y-3 rounded-lg border border-line bg-surface p-4" aria-labelledby="mail-title">
+      <h2 id="mail-title" class="font-semibold">Accusé de réception</h2>
+      <p>{{ mailLabel(summary.receipt_status ?? 'pending', summary.receipt_transport).label }}</p>
+      @if (summary.receipt_status === 'failed' || summary.receipt_status === 'uncertain') {
+        <p role="alert">L’accusé demande une intervention.</p>
+        <button mat-button type="button" [disabled]="busy() || !current.email_id" (click)="retryReceipt(current)">Relancer l’accusé</button>
+      }
+      @for (entry of current.email_history; track $index) {
+        <p>
+          {{ dateTime(entry.recorded_at) }} · {{ mailLabel(entry.status, summary.receipt_transport).label }}
+          @if (entry.accepted_at) { · Remis au transport le {{ dateTime(entry.accepted_at) }} }
+        </p>
+      }
+    </section>
+  } @else {
+    <p role="status">Chargement du dossier…</p>
+  }
+</section>

@@ -324,6 +324,12 @@ impl utoipa::Modify for AdminHttpContract {
     paths(
         health::get_health,
         storefront::get_bootstrap,
+        crate::withdrawals::post_withdrawal,
+        crate::withdrawals::list_withdrawals,
+        crate::withdrawals::get_withdrawal,
+        crate::withdrawals::match_withdrawal,
+        crate::withdrawals::decide_withdrawal,
+        crate::withdrawals::complete_withdrawal,
         storefront::resolve_path,
         storefront::search_products,
         storefront::get_cart,

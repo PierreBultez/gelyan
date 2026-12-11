@@ -219,13 +219,20 @@ pub async fn get_bootstrap(
             });
         }
     }
-    let dto = StorefrontBootstrapDto::from_core(
+    let mut dto = StorefrontBootstrapDto::from_core(
         bootstrap,
         state.demo_mode,
         payment_methods,
         state.terms_version.clone(),
         state.withdrawal_url.clone(),
     );
+    dto.native_withdrawal =
+        state.native_withdrawal && state.withdrawal_url.is_none() && query.store.is_none();
+    dto.withdrawal_contact_email = sqlx::query_scalar(
+        "SELECT le.contact_email FROM channels c JOIN legal_entities le ON le.id = c.legal_entity_id WHERE c.id = $1",
+    ).bind(dto.channel_id).fetch_optional(&state.db).await
+        .map_err(|_| ApiError::from(GelyanError::Internal { message: "withdrawal contact lookup failed".to_owned() }))?
+        .filter(|email: &String| gelyan_core::mail::settings::is_valid_email(email));
     public_cacheable_json(&headers, &dto)
         .map_err(|err| err.with_instance("/api/store/v1/bootstrap"))
 }

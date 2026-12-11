@@ -179,7 +179,7 @@ pub async fn claim_next_job(
                   OR (status = 'processing'
                       AND locked_at < now() - ($2::bigint * interval '1 second'))
               )
-            ORDER BY run_at ASC, id ASC
+            ORDER BY priority DESC, run_at ASC, id ASC
             FOR UPDATE SKIP LOCKED
             LIMIT 1
         )

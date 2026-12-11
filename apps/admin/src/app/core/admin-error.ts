@@ -28,6 +28,14 @@ const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
   product_slug_already_exists: 'Cette adresse est déjà utilisée par un autre produit.',
   invalid_product_attributes:
     'Renseignez les caractéristiques obligatoires avant de publier.',
+  withdrawal_changed: 'Le dossier a été modifié. Relisez la fiche avant de confirmer.',
+  withdrawal_order_unavailable: 'Aucune commande rapprochable dans cette boutique.',
+  withdrawal_requires_follow_up: 'Consignez une tentative et indiquez comment le client peut compléter son dossier.',
+  withdrawal_line_unavailable: 'La quantité indiquée dépasse les unités disponibles pour ce dossier.',
+  withdrawal_credit_already_created: 'Un avoir est déjà lié à ce dossier pour cette facture.',
+  withdrawal_credit_not_available: 'L’avoir exige une décision favorable et des articles acceptés pour cette commande.',
+  withdrawal_refund_pending: 'Les remboursements des articles acceptés doivent être confirmés avant la clôture.',
+  withdrawal_unpaid_partial: 'La commande est impayée. Vérifiez les articles à maintenir avant toute annulation.',
   validation_failed:
     'Certains champs sont incomplets ou invalides. Vérifiez les valeurs saisies (prix, poids, codes).',
   invalid_media: 'Image non prise en charge ou trop volumineuse (JPEG, PNG ou WebP, 10 Mo max).',

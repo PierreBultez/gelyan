@@ -13,7 +13,7 @@ use gelyan_api::{
 use gelyan_core::accounting::facturx::recover_unsealed_documents;
 use gelyan_core::mail::{
     ContractDocumentKind, MailJobHandler, MailService, SmtpEmailTransport, SmtpProfileSource,
-    WithdrawalDestination, register_contract_document,
+    WithdrawalDestination, register_contract_document, resolve_mail_settings,
 };
 use gelyan_core::{
     AsyncWorker, ConfigService, JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY, JOB_TYPE_EMAIL_DELIVER,
@@ -29,7 +29,7 @@ use gelyan_payment_stripe::{
 };
 use gelyan_search_meilisearch::{MeilisearchConfig, MeilisearchEngine};
 use gelyan_shipping_standard::StandardShippingCarrier;
-use gelyan_types::GelyanError;
+use gelyan_types::{GelyanError, Scope};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -199,7 +199,7 @@ where
 
 /// Online withdrawal function required by Art. D221-5 du Code de la consommation (review m25).
 ///
-/// The built-in 2-step flow (« Renoncer au contrat ici ») ships in P1.3. Until then a real store
+/// Until the P1.3d production rollout, a real store
 /// (`GELYAN_DEMO_MODE=false`) refuses to start unless the merchant either points the permanent
 /// storefront link to a compliant external page (`GELYAN_WITHDRAWAL_URL=https://…`, exposed as
 /// `withdrawal_url` by `/bootstrap`) or explicitly opts into a pre-production / B2B-only instance
@@ -220,13 +220,13 @@ where
     }
     if parse_bool_env(get_env("GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL"), false) {
         tracing::warn!(
-            "GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL=true: no online withdrawal function (Art. D221-5 du Code de la consommation) — pre-production / B2B-only instance, NOT compliant for B2C sales in France"
+            "GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL=true: withdrawal production guard bypassed — pre-production / B2B-only instance, NOT compliant for B2C sales in France"
         );
         return Ok(None);
     }
     Err(GelyanError::Validation {
         code: "missing_withdrawal_function".to_owned(),
-        message: "Art. D221-5 du Code de la consommation requires a permanent « Renoncer au contrat ici » online withdrawal function; Gelyan's built-in 2-step flow ships in P1.3. Outside GELYAN_DEMO_MODE=true, either set GELYAN_WITHDRAWAL_URL=https://… to a compliant external withdrawal page, or set GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL=true for a pre-production / B2B-only instance (NOT compliant for B2C sales in France)".to_owned(),
+        message: "Art. D221-5 du Code de la consommation requires a permanent « Renoncer au contrat ici » online withdrawal function; The P1.3d production guard is still active. Outside GELYAN_DEMO_MODE=true, either set GELYAN_WITHDRAWAL_URL=https://… to a compliant external withdrawal page, or set GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL=true for a pre-production / B2B-only instance (NOT compliant for B2C sales in France)".to_owned(),
         fields: BTreeMap::new(),
     })
 }
@@ -588,23 +588,43 @@ async fn serve() -> Result<(), GelyanError> {
         ..WorkerConfig::default()
     };
 
-    // P1.3a mail delivery service + worker handler (`email.deliver` jobs). The confirmation
-    // only links the withdrawal function when one is really operational.
-    let withdrawal_destination = withdrawal_url.clone().map_or(
-        WithdrawalDestination::NotAnnounced,
-        WithdrawalDestination::External,
-    );
-    let mail_service = Arc::new(
-        MailService::new(
-            pool.clone(),
-            config_service.clone(),
-            registry.clone(),
-            demo_mode,
-            Some(media_storage),
-        )
-        .with_withdrawal_destination(withdrawal_destination)
-        .with_worker_policy(&worker_cfg),
-    );
+    let mut mail_service = MailService::new(
+        pool.clone(),
+        config_service.clone(),
+        registry.clone(),
+        demo_mode,
+        Some(media_storage),
+    )
+    .with_worker_policy(&worker_cfg);
+    let native_withdrawal = if worker_enabled
+        && withdrawal_url.is_none()
+        && gelyan_core::withdrawals::filing_schema_ready(&pool).await?
+    {
+        let store_id = gelyan_core::withdrawals::default_store_id(&pool).await?;
+        if let Some(store_id) = store_id {
+            let scope = Scope::Store(store_id);
+            let settings =
+                resolve_mail_settings(&pool, config_service.as_ref(), scope, demo_mode).await;
+            match settings.and_then(|settings| mail_service.resolve_transport(&settings)) {
+                Ok(transport) if demo_mode || transport.code() == "smtp" => {
+                    // Resolve configuration only. A transient relay outage must leave filing open.
+                    transport.resolve_route(scope).await.is_ok()
+                }
+                _ => false,
+            }
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    let withdrawal_destination = match withdrawal_url.clone() {
+        Some(url) => WithdrawalDestination::External(url),
+        None if native_withdrawal => WithdrawalDestination::Native,
+        None => WithdrawalDestination::NotAnnounced,
+    };
+    mail_service = mail_service.with_withdrawal_destination(withdrawal_destination);
+    let mail_service = Arc::new(mail_service);
     if demo_mode {
         tracing::info!(
             "GELYAN_DEMO_MODE=true: transactional mail uses the in-process capture transport; zero external email connections"
@@ -640,7 +660,8 @@ async fn serve() -> Result<(), GelyanError> {
             ..default_state_cfg
         },
     )
-    .with_worker_heartbeat(worker_heartbeat.clone());
+    .with_worker_heartbeat(worker_heartbeat.clone())
+    .with_native_withdrawal(native_withdrawal);
 
     let stripe_webhook_ext = StripeWebhookExtension::new(stripe.clone());
     let extensions: [&dyn ApiModuleExtension; 1] = [&stripe_webhook_ext];

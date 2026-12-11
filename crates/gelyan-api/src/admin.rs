@@ -756,13 +756,19 @@ pub async fn export_orders_csv(
 )]
 pub async fn get_order(
     State(state): State<AppState>,
-    _auth: AuthenticatedAdmin,
+    auth: AuthenticatedAdmin,
     AdminPath(id): AdminPath<Uuid>,
 ) -> Result<Json<AdminOrderDetailDto>, ApiError> {
     let detail = get_admin_order_detail(&state.db, id)
         .await
         .map_err(|err| ApiError::from(err).with_instance(format!("/api/admin/v1/orders/{id}")))?;
-    Ok(Json(detail.into()))
+    let channel = crate::withdrawals::admin_channel(&state, &auth, false).await?;
+    let cases = gelyan_core::withdrawals::review::linked_cases(&state.db, id, channel).await?;
+    let mut dto = AdminOrderDetailDto::from(detail);
+    if !cases.is_empty() {
+        dto.withdrawal_references = Some(cases);
+    }
+    Ok(Json(dto))
 }
 
 /// Manually confirm receipt of a Bank Transfer for an unpaid pending order.

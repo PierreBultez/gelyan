@@ -109,6 +109,11 @@ The mockups show P1 entries with a dashed « P1 » tag to prove the IA scales; *
 
 **Responsive**: ≥ 1024 px persistent sidebar (`MatSidenav mode="side"`); < 1024 px a top bar with a menu button opens it as `mode="over"` with focus trap and scrim, closes on navigation and `Escape`.
 
+The Sales navigation includes **Rétractations**. The queue shows the case reference, status,
+filing time, matching and mail state. Case handlers open the original statement and record
+evidence and line decisions on the detail page. The detail links to the order's existing invoice
+and credit memo actions. Pending receipts and transport failures stay visible in the case.
+
 ### 4.2 Store switcher and settings scope
 
 - The global top-bar scope selector disappears.

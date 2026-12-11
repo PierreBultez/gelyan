@@ -169,6 +169,17 @@ impl MailService {
     }
 
     async fn render(&self, prepared: &PreparedContext) -> Result<(String, String), Stop> {
+        if prepared.template == EmailTemplateId::WithdrawalAcknowledgment {
+            let part = |name| {
+                prepared
+                    .ctx
+                    .get(name)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| stop(StopKind::Failed, "permanent", "render_failed"))
+            };
+            return Ok((part("text")?, part("html")?));
+        }
         let text = self
             .templates
             .render(prepared.template, MailTemplateVariant::Text, &prepared.ctx)
@@ -295,7 +306,14 @@ impl MailService {
             from: settings.from_header(),
             reply_to: settings.reply_to.clone(),
             to: prepared.recipient.clone(),
-            subject: subject_for(prepared.template, &prepared.ctx),
+            subject: prepared
+                .ctx
+                .get("subject")
+                .and_then(serde_json::Value::as_str)
+                .map_or_else(
+                    || subject_for(prepared.template, &prepared.ctx),
+                    str::to_owned,
+                ),
             text_body,
             html_body: Some(html_body),
             attachments,

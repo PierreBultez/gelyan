@@ -83,4 +83,6 @@ export interface AdminOrderDetailDto {
   total_refunded: Money;
   total_refunded_display: string;
   updated_at: string;
+  /** @nullable */
+  withdrawal_references?: string[] | null;
 }

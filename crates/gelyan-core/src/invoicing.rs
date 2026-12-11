@@ -2176,6 +2176,16 @@ pub async fn create_credit_memo(
     order_id: Uuid,
     input: &CreateCreditMemoInput,
 ) -> Result<CreditMemoDetail, GelyanError> {
+    create_credit_memo_for_case(pool, registry, order_id, input, None).await
+}
+
+pub async fn create_credit_memo_for_case(
+    pool: &PgPool,
+    registry: &GelyanRegistry,
+    order_id: Uuid,
+    input: &CreateCreditMemoInput,
+    withdrawal: Option<(Uuid, Option<Uuid>)>,
+) -> Result<CreditMemoDetail, GelyanError> {
     if input.shipping_refund_excl_tax < Decimal::ZERO {
         let mut fields = BTreeMap::new();
         fields.insert(
@@ -2206,6 +2216,10 @@ pub async fn create_credit_memo(
     }
 
     let mut tx = pool.begin().await.map_err(db_err)?;
+
+    if let Some((id, channel)) = withdrawal {
+        crate::withdrawals::review::check_credit(&mut tx, id, channel, order_id, input).await?;
+    }
 
     let order_row = sqlx::query(
         r#"
@@ -2851,6 +2865,19 @@ pub async fn create_credit_memo(
     .map_err(db_err)?;
 
     let credit_memo_id: Uuid = cm_row.try_get("id").map_err(db_err)?;
+    if let Some((id, _)) = withdrawal {
+        sqlx::query(
+            "INSERT INTO withdrawal_credits (withdrawal_id, order_id, invoice_id, credit_memo_id)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(id)
+        .bind(order_id)
+        .bind(input.invoice_id)
+        .bind(credit_memo_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(crate::withdrawals::db_error)?;
+    }
     let retention_until: OffsetDateTime = cm_row.try_get("retention_until").map_err(db_err)?;
     let issued_at: OffsetDateTime = cm_row.try_get("issued_at").map_err(db_err)?;
 

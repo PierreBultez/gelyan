@@ -88,7 +88,18 @@ async fn migrations_create_dedicated_core_table_and_exclude_future_sprint_tables
         assert!(exists, "P1.2 table `{table}` must exist");
     }
 
-    let forbidden_tables = ["withdrawal_requests", "sales_rules", "cms_pages"];
+    let phase: i64 = sqlx::query_scalar(
+        "SELECT min(version) FROM _sqlx_migrations_core WHERE description = 'p1 3b online withdrawal'",
+    ).fetch_one(&pool).await.expect("withdrawal migration recorded");
+    assert_eq!(phase, 20260101000017);
+    let withdrawal_exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.withdrawal_requests') IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .expect("withdrawal table lookup");
+    assert!(withdrawal_exists);
+
+    let forbidden_tables = ["sales_rules", "cms_pages"];
 
     for table in forbidden_tables {
         let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")

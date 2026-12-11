@@ -586,9 +586,27 @@
           (changed)="onInvoiceIssued()"
         />
 
+        @if (order.withdrawal_references?.length) {
+          <section class="space-y-2 rounded-lg border border-line bg-surface p-4" aria-labelledby="order-withdrawals">
+            <h2 id="order-withdrawals" class="font-semibold">Rétractations</h2>
+            <ul class="space-y-1">
+              @for (withdrawal of order.withdrawal_references; track withdrawal) {
+                <li class="break-all">
+                  @if (auth.canWritePayments()) {
+                    <a class="text-link underline" [routerLink]="['/withdrawals', withdrawal]">{{ withdrawal }}</a>
+                  } @else {
+                    {{ withdrawal }}
+                  }
+                </li>
+              }
+            </ul>
+          </section>
+        }
+
         <gelyan-admin-order-credit-memos-section
           [orderId]="order.id"
           [order]="order"
+          [withdrawalId]="withdrawalId()"
           (changed)="onPostPaymentChanged()"
         />
 

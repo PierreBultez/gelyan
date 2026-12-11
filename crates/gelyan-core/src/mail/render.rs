@@ -92,6 +92,8 @@ fn money_display(amount: Decimal, currency: &str, minor_units: u32) -> String {
 pub enum WithdrawalDestination {
     /// The server-validated `GELYAN_WITHDRAWAL_URL` (an operational external function).
     External(String),
+    /// Native storefront filing with the durable receipt worker active.
+    Native,
     /// No operational online function is announced (native form lands in P1.3b): the email
     /// tells the buyer to send the model form or an unambiguous statement to the seller.
     NotAnnounced,
@@ -273,6 +275,23 @@ fn snapshot_ref(snapshot: &JsonValue, kind: ContractDocumentKind) -> Option<Cont
         .and_then(|v| serde_json::from_value(v.clone()).ok())
 }
 
+async fn withdrawal_receipt<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    row: &EmailOutboxRow,
+) -> Result<Option<(String, JsonValue)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT w.customer_email, w.durable_receipt_content FROM withdrawal_requests w
+         JOIN stores s ON s.id = w.store_id JOIN channels c ON c.id = s.channel_id
+         WHERE w.id = $1 AND w.store_id = $2 AND c.id = $3 AND c.legal_entity_id = $4",
+    )
+    .bind(row.payload_uuid("withdrawal_id"))
+    .bind(row.store_id)
+    .bind(row.channel_id)
+    .bind(row.legal_entity_id)
+    .fetch_optional(db)
+    .await
+}
+
 /// Build the eligible render context of an intent.
 pub async fn prepare_context(
     pool: &PgPool,
@@ -283,6 +302,22 @@ pub async fn prepare_context(
 ) -> Result<PreparedContext, PrepareError> {
     let template =
         EmailTemplateId::parse(&row.template_id).ok_or(PrepareError::Failed("unknown_template"))?;
+    if template == EmailTemplateId::WithdrawalAcknowledgment {
+        let (recipient, ctx) = withdrawal_receipt(pool, row)
+            .await
+            .map_err(db_err)?
+            .ok_or(PrepareError::Blocked("source_missing"))?;
+        if row.recipient_role != "declared_guest" || recipient_copy != Some(recipient.as_str()) {
+            return Err(PrepareError::Blocked("recipient_mismatch"));
+        }
+        return Ok(PreparedContext {
+            template,
+            ctx,
+            recipient,
+            terms: None,
+            invoice: None,
+        });
+    }
     let order_id = row
         .payload_uuid("order_id")
         .ok_or(PrepareError::Blocked("invalid_payload"))?;
@@ -426,6 +461,9 @@ pub async fn prepare_context(
             });
             ctx["withdrawal"] = match withdrawal {
                 WithdrawalDestination::External(url) => json!({ "days": 14, "url": url }),
+                WithdrawalDestination::Native => json!({
+                    "days": 14, "url": trusted_link(&settings.links_base_url, "/retractation")?,
+                }),
                 WithdrawalDestination::NotAnnounced => json!({ "days": 14, "url": null }),
             };
             Ok(PreparedContext {
@@ -627,6 +665,17 @@ pub async fn final_eligibility_tx(
     recipient: &str,
     invoice_digest: Option<&str>,
 ) -> Result<Option<&'static str>, GelyanError> {
+    if row.template_id == EmailTemplateId::WithdrawalAcknowledgment.as_str() {
+        let Some((source, _)) = withdrawal_receipt(&mut **tx, row).await.map_err(gdb_err)? else {
+            return Ok(Some("source_missing"));
+        };
+        let copy = super::outbox::recipient_of_tx(tx, row.id).await?;
+        return Ok(match copy {
+            None => Some("recipient_erased"),
+            Some(copy) if copy != source || source != recipient => Some("recipient_mismatch"),
+            Some(_) => None,
+        });
+    }
     let Some(order_id) = row.payload_uuid("order_id") else {
         return Ok(Some("invalid_payload"));
     };
@@ -730,6 +779,7 @@ pub fn synthetic_context(template: EmailTemplateId, settings: &MailSettings) -> 
                 "given_name": "Léa",
                 "family_name": "Martin",
                 "submitted_order_reference": "K-1048",
+                "receipt_email": "lea@example.invalid",
                 "requested_items": [ { "description": "Pull bleu", "qty": "1" } ],
                 "reason": "Taille trop grande",
             });

@@ -1972,6 +1972,17 @@ pub async fn cancel_order(
 ) -> Result<AdminOrderDetail, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
 
+    cancel_order_tx(&mut tx, order_id, reason, admin_id).await?;
+    tx.commit().await.map_err(db_err)?;
+    get_admin_order_detail(pool, order_id).await
+}
+
+pub(crate) async fn cancel_order_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    order_id: Uuid,
+    reason: Option<&str>,
+    admin_id: Option<Uuid>,
+) -> Result<(), GelyanError> {
     let won = sqlx::query!(
         r#"
         UPDATE orders
@@ -1984,17 +1995,16 @@ pub async fn cancel_order(
         "#,
         order_id,
     )
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(db_err)?;
 
     let Some(row) = won else {
-        tx.rollback().await.map_err(db_err)?;
         let exists: bool = sqlx::query_scalar!(
             "SELECT EXISTS(SELECT 1 FROM orders WHERE id = $1) AS \"exists!\"",
             order_id
         )
-        .fetch_one(pool)
+        .fetch_one(&mut **tx)
         .await
         .map_err(db_err)?;
         if !exists {
@@ -2014,7 +2024,7 @@ pub async fn cancel_order(
         .unwrap_or("Order canceled by Admin");
 
     finalize_canceled_order_tx(
-        &mut tx,
+        tx,
         row.id,
         &row.order_number,
         row.channel_id,
@@ -2026,11 +2036,7 @@ pub async fn cancel_order(
         comment,
         admin_id,
     )
-    .await?;
-
-    tx.commit().await.map_err(db_err)?;
-
-    get_admin_order_detail(pool, order_id).await
+    .await
 }
 
 /// Place a `pending` or `confirmed` order `on_hold` with an auditable Admin trail (`§1.2`).

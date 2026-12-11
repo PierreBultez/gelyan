@@ -204,6 +204,7 @@ export class OrderDetailPageComponent {
   private readonly query = toSignal(this.route.queryParamMap, {
     initialValue: this.route.snapshot.queryParamMap,
   });
+  protected readonly withdrawalId = computed(() => this.query().get('retractation'));
   protected readonly listQuery = computed(() => {
     const query = this.query();
     const view = orderView(query);
