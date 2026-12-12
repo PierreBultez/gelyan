@@ -285,6 +285,7 @@ export * from './searchServiceStatusDto';
 export * from './searchStorefrontProductsParams';
 export * from './selectCartShippingRequestDto';
 export * from './selectedVariantOptionDto';
+export * from './sellerNoticeDto';
 export * from './setProductVariantAxesRequestDto';
 export * from './setStoreRootCategoryRequestDto';
 export * from './shipmentItemInputDto';

@@ -15,6 +15,9 @@ export interface AdminMailHealthDto {
   failed_count: number;
   /** @nullable */
   oldest_due_seconds?: number | null;
+  /** @nullable */
+  oldest_receipt_seconds?: number | null;
+  outstanding_receipts: number;
   recent_transport_failures: number;
   /** `ok` | `degraded` | `outage`. */
   status: string;

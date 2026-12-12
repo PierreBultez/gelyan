@@ -85,6 +85,8 @@ const HEALTH_OK = {
   failed_count: 0,
   uncertain_count: 2,
   due_count: 1,
+  outstanding_receipts: 0,
+  oldest_receipt_seconds: null as number | null,
   oldest_due_seconds: 30,
   recent_transport_failures: 0,
   checked_at: '2026-12-10T16:08:00Z',
@@ -124,6 +126,15 @@ describe('MailQueuePageComponent (P1.3a)', () => {
   function text(fixture: { nativeElement: HTMLElement }): string {
     return fixture.nativeElement.textContent ?? '';
   }
+
+  it('shows the age of priority receipts even while waiting for retry', async () => {
+    const fixture = await create({
+      ...HEALTH_OK, status: 'outage', due_count: 0, outstanding_receipts: 2, oldest_receipt_seconds: 4200,
+    });
+    const alert = (fixture.nativeElement as HTMLElement).querySelector('[data-testid="receipt-delay"]');
+    expect(alert?.textContent).toContain('remise · 2');
+    expect(alert?.textContent).toContain('1 h 10');
+  });
 
   it('lists the queue with French labels and never leaks raw API codes', async () => {
     const fixture = await create();

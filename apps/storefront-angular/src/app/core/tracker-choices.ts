@@ -11,7 +11,9 @@ const OPTIONAL = [
 
 type Purpose = (typeof OPTIONAL)[number];
 type Id = Purpose['id'];
-type Setting = Purpose & { version: string };
+type Setting = Purpose & {
+  version: string; operator: string; recipients: string; transfers: string; retention: string; policy: string;
+};
 type Decision = { version: string; allowed: boolean; at: number };
 const preference = (id: Id) => 'kopang_choice_' + id;
 
@@ -39,15 +41,18 @@ export class TrackerChoices {
   private returnFocus?: HTMLElement;
   readonly purposes = signal<Setting[]>([]);
   readonly visible = signal(false);
+  readonly announcement = signal('');
   readonly selected = signal<Record<Id, boolean>>({ audience: false, catalog: false });
 
   constructor() {
     afterNextRender(() => {
       const enabled: Setting[] = [];
       for (const purpose of OPTIONAL) {
-        const version = document.querySelector<HTMLMetaElement>('meta[name="gelyan-' + purpose.id + '"]')?.content;
-        if (version) enabled.push({ ...purpose, version });
-        else {
+        const meta = document.querySelector<HTMLMetaElement>('meta[name="gelyan-' + purpose.id + '"]');
+        if (meta?.content && meta.dataset['notice']) {
+          const notice = JSON.parse(decodeURIComponent(meta.dataset['notice']));
+          enabled.push({ ...notice, ...purpose, version: meta.content });
+        } else {
           this.clear(purpose.id);
           this.forget(purpose.id);
         }
@@ -96,6 +101,7 @@ export class TrackerChoices {
   open(): void {
     this.returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
     this.resetSelection();
+    this.announcement.set('');
     this.visible.set(true);
     requestAnimationFrame(() => document.getElementById('kp-choice-title')?.focus());
   }
@@ -122,7 +128,9 @@ export class TrackerChoices {
     }
     this.visible.set(false);
     this.collect();
-    this.returnFocus?.focus();
+    this.announcement.set(all === false ? 'Tous les traceurs facultatifs sont refusés.' : 'Vos choix de cookies sont enregistrés.');
+    const target = this.returnFocus?.isConnected ? this.returnFocus : document.getElementById('contenu');
+    target?.focus();
     this.returnFocus = undefined;
   }
 
@@ -143,6 +151,9 @@ export class TrackerChoices {
       document.cookie = key + '=; Path=/trackers/' + id + '/; Max-Age=0; SameSite=Lax';
     } catch { /* Cookies disabled. */ }
     try { localStorage.removeItem(key); } catch { /* Storage disabled. */ }
+    // Remove legacy purpose-scoped stores without touching the cart or other purposes.
+    try { void window.caches?.delete(key).catch(() => undefined); } catch { /* Storage disabled. */ }
+    try { window.indexedDB?.deleteDatabase(key); } catch { /* Storage disabled. */ }
   }
 
   private collect(): void {

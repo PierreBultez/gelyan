@@ -497,6 +497,7 @@ impl utoipa::Modify for AdminHttpContract {
             ProductMediaDto,
             ProductMediaVariantDto,
             StorefrontBootstrapDto,
+            crate::dto::SellerNoticeDto,
             crate::dto::MediatorDto,
             crate::dto::StorefrontTermsDto,
             StorefrontSwatchConfigDto,

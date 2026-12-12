@@ -68,6 +68,7 @@ const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
   validation_failed: 'Certaines informations sont invalides. Vérifiez les champs signalés.',
   forbidden: 'Ce lien de paiement n’est pas valide pour cette commande.',
   not_found: 'Commande introuvable.',
+  checkout_closed: 'Les commandes en ligne sont fermées. Aucune commande n’a été créée.',
   terms_version_mismatch:
     'Les conditions générales de vente ont changé. Rechargez la page, relisez-les, puis validez à nouveau.',
   service_unavailable: 'La boutique est momentanément indisponible. Réessayez dans quelques minutes.',

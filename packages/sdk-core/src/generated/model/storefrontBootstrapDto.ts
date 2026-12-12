@@ -7,6 +7,7 @@
  */
 import type { CurrencyCode } from './currencyCode';
 import type { MediatorDto } from './mediatorDto';
+import type { SellerNoticeDto } from './sellerNoticeDto';
 import type { StorefrontCountryDto } from './storefrontCountryDto';
 import type { StorefrontPaymentMethodDto } from './storefrontPaymentMethodDto';
 import type { StorefrontProductSummaryDto } from './storefrontProductSummaryDto';
@@ -29,6 +30,7 @@ export interface StorefrontBootstrapDto {
   default_tax_included: boolean;
   demo_mode: boolean;
   featured_products: StorefrontProductSummaryDto[];
+  guarantee_text: string;
   is_vat_exempt: boolean;
   legal_entity_name: string;
   locale: string;
@@ -44,6 +46,7 @@ export interface StorefrontBootstrapDto {
      * @nullable
      */
   registered_office?: string | null;
+  seller_notice?: SellerNoticeDto | null;
   /** @nullable */
   seller_siren?: string | null;
   store_code: string;

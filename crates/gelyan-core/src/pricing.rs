@@ -416,8 +416,13 @@ pub fn evaluate_omnibus_timeline_for_locale(
     let curr_money = Money::new(current_promo, currency);
 
     // §6.5 Valid discount vs suppressed fake discount + floor-rounded percentage.
+    // A lower effective price within the campaign (including a temporary
+    // change of base) invalidates the apparent uninterrupted markdown.
+    let reversal = chain_start < eval_ts
+        && prior_price(base_prices, promotions, history, chain_start, eval_ts)
+            .is_some_and(|low| round_currency(low, minor_units) < current_promo);
     let show_discount_badge =
-        curr_money.amount < ref_money.amount && ref_money.amount > Decimal::ZERO;
+        !reversal && curr_money.amount < ref_money.amount && ref_money.amount > Decimal::ZERO;
     let discount_percent = if show_discount_badge {
         compute_floor_discount_percent(ref_money.amount, curr_money.amount)
     } else {
@@ -427,7 +432,12 @@ pub fn evaluate_omnibus_timeline_for_locale(
     let curr_display = curr_money.display_for_locale_with_minor_units(locale, minor_units);
     let ref_display = ref_money.display_for_locale_with_minor_units(locale, minor_units);
 
-    let compliance_warning = if !show_discount_badge {
+    let compliance_warning = if reversal {
+        Some(
+            "Réduction masquée : un prix inférieur a été proposé pendant cette campagne."
+                .to_owned(),
+        )
+    } else if !show_discount_badge {
         Some(format!(
             "Badge promotionnel masqué (directive Omnibus / art. L112-1-1) : le prix promotionnel ({curr_display}) est supérieur ou égal au prix le plus bas des 30 derniers jours ({ref_display}).",
         ))
@@ -581,11 +591,11 @@ pub async fn compute_lowest_price_30d_display(
     let price_rows = sqlx::query!(
         r#"
         SELECT
-            price,
-            tax_included,
+            price AS "price!",
+            tax_included AS "tax_included!",
             lower(valid_period) AS "valid_from!",
             CASE WHEN upper_inf(valid_period) THEN NULL ELSE upper(valid_period) END AS "valid_to?"
-        FROM product_prices
+        FROM offered_prices
         WHERE product_id = $1
           AND channel_id = $2
           AND customer_group_id IS NULL
@@ -608,11 +618,11 @@ pub async fn compute_lowest_price_30d_display(
     let promo_rows = sqlx::query!(
         r#"
         SELECT
-            promotional_price,
-            tax_included,
+            promotional_price AS "promotional_price!",
+            tax_included AS "tax_included!",
             lower(valid_period) AS "valid_from!",
             CASE WHEN upper_inf(valid_period) THEN NULL ELSE upper(valid_period) END AS "valid_to?"
-        FROM product_promotions
+        FROM offered_promotions
         WHERE product_id = $1
           AND channel_id = $2
           AND customer_group_id IS NULL
@@ -631,8 +641,8 @@ pub async fn compute_lowest_price_30d_display(
 
     let history_rows = sqlx::query!(
         r#"
-        SELECT effective_price, tax_included, recorded_at
-        FROM price_history
+        SELECT effective_price AS "effective_price!", tax_included AS "tax_included!", recorded_at AS "recorded_at!"
+        FROM offered_history
         WHERE product_id = $1
           AND channel_id = $2
           AND currency_code = $3
@@ -891,26 +901,26 @@ pub(crate) async fn compute_admin_omnibus_batch(
     let rows = sqlx::query!(
         r#"
         WITH scopes AS MATERIALIZED (
-            SELECT * FROM admin_catalog_public_price WHERE product_id = ANY($1)
-              AND product_id NOT IN (SELECT product_id FROM omnibus_exclusions)
+            SELECT * FROM admin_catalog_public_price a WHERE product_id = ANY($1)
+              AND NOT EXISTS (SELECT FROM omnibus_exclusions x WHERE x.product_id=a.product_id AND x.product_id=ANY($1))
         ),
         timeline AS (
             SELECT s.product_id, 'base' AS kind, lower(p.valid_period) AS starts_at,
                    upper(p.valid_period) AS ends_at, p.price AS amount, p.tax_included
-            FROM scopes s JOIN product_prices p ON p.product_id = s.product_id
+            FROM scopes s JOIN offered_prices p ON p.product_id = s.product_id
                 AND p.channel_id = s.channel_id AND p.currency_code = s.currency_code
                 AND p.customer_group_id IS NULL
                 AND p.min_qty = 1 AND lower(p.valid_period) <= now()
             UNION ALL
             SELECT s.product_id, 'promo', lower(p.valid_period), upper(p.valid_period),
                    p.promotional_price, p.tax_included
-            FROM scopes s JOIN product_promotions p ON p.product_id = s.product_id
+            FROM scopes s JOIN offered_promotions p ON p.product_id = s.product_id
                 AND p.channel_id = s.channel_id AND p.currency_code = s.currency_code
                 AND p.customer_group_id IS NULL
                 AND lower(p.valid_period) <= now()
             UNION ALL
             SELECT s.product_id, 'history', p.recorded_at, NULL, p.effective_price, p.tax_included
-            FROM scopes s JOIN price_history p ON p.product_id = s.product_id
+            FROM scopes s JOIN offered_history p ON p.product_id = s.product_id
                 AND p.channel_id = s.channel_id AND p.currency_code = s.currency_code
                 AND p.recorded_at <= now()
         )
@@ -1022,18 +1032,18 @@ pub(crate) async fn compute_storefront_omnibus_batch(
         WITH timeline AS (
             SELECT product_id, 'base' AS kind, lower(valid_period) AS starts_at,
                    upper(valid_period) AS ends_at, price AS amount, tax_included
-            FROM product_prices
+            FROM offered_prices
             WHERE product_id = ANY($1) AND channel_id = $2 AND currency_code = $3
               AND customer_group_id IS NULL AND min_qty = 1 AND lower(valid_period) <= $4
             UNION ALL
             SELECT product_id, 'promo', lower(valid_period), upper(valid_period),
                    promotional_price, tax_included
-            FROM product_promotions
+            FROM offered_promotions
             WHERE product_id = ANY($1) AND channel_id = $2 AND currency_code = $3
               AND customer_group_id IS NULL AND lower(valid_period) <= $4
             UNION ALL
             SELECT product_id, 'history', recorded_at, NULL, effective_price, tax_included
-            FROM price_history
+            FROM offered_history
             WHERE product_id = ANY($1) AND channel_id = $2 AND currency_code = $3
               AND recorded_at <= $4
         )
@@ -1042,7 +1052,7 @@ pub(crate) async fn compute_storefront_omnibus_batch(
         FROM timeline t
         JOIN channels ch ON ch.id = $2
         JOIN legal_entities le ON le.id = ch.legal_entity_id
-        WHERE t.product_id NOT IN (SELECT product_id FROM omnibus_exclusions)
+        WHERE NOT EXISTS (SELECT FROM omnibus_exclusions x WHERE x.product_id=t.product_id AND x.product_id=ANY($1))
         "#,
         &ids,
         store.channel_id,
@@ -1163,11 +1173,11 @@ pub async fn compute_omnibus_reference_for_locale(
     let price_rows = sqlx::query!(
         r#"
         SELECT
-            price,
-            tax_included,
+            price AS "price!",
+            tax_included AS "tax_included!",
             lower(valid_period) AS "valid_from!",
             CASE WHEN upper_inf(valid_period) THEN NULL ELSE upper(valid_period) END AS "valid_to?"
-        FROM product_prices
+        FROM offered_prices
         WHERE product_id = $1
           AND channel_id = $2
           AND customer_group_id IS NULL
@@ -1188,11 +1198,11 @@ pub async fn compute_omnibus_reference_for_locale(
     let promo_rows = sqlx::query!(
         r#"
         SELECT
-            promotional_price,
-            tax_included,
+            promotional_price AS "promotional_price!",
+            tax_included AS "tax_included!",
             lower(valid_period) AS "valid_from!",
             CASE WHEN upper_inf(valid_period) THEN NULL ELSE upper(valid_period) END AS "valid_to?"
-        FROM product_promotions
+        FROM offered_promotions
         WHERE product_id = $1
           AND channel_id = $2
           AND customer_group_id IS NULL
@@ -1211,8 +1221,8 @@ pub async fn compute_omnibus_reference_for_locale(
 
     let history_rows = sqlx::query!(
         r#"
-        SELECT effective_price, tax_included, recorded_at
-        FROM price_history
+        SELECT effective_price AS "effective_price!", tax_included AS "tax_included!", recorded_at AS "recorded_at!"
+        FROM offered_history
         WHERE product_id = $1
           AND channel_id = $2
           AND currency_code = $3
@@ -2414,6 +2424,21 @@ mod tests {
 
     fn day(n: i64) -> OffsetDateTime {
         datetime!(2026-06-01 00:00:00 UTC) + Duration::days(n)
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn l1_reversal_inside_a_campaign_never_announces_a_cut(low in 1_i64..80) {
+            let base = [
+                PriceInterval {start:day(0),end:Some(day(15)),amount:Decimal::from(100)},
+                PriceInterval {start:day(15),end:Some(day(16)),amount:Decimal::from(low)},
+                PriceInterval {start:day(16),end:None,amount:Decimal::from(100)},
+            ];
+            let promos=[PriceInterval {start:day(10),end:None,amount:Decimal::from(80)}];
+            let view=evaluate_omnibus_timeline(&base,&promos,&[],eur(),2,"Europe/Paris",day(17)).unwrap().unwrap();
+            proptest::prop_assert!(!view.show_discount_badge);
+            proptest::prop_assert!(view.discount_percent.is_none());
+        }
     }
 
     #[test]

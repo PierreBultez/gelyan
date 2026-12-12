@@ -2012,7 +2012,12 @@ pub(crate) async fn load_configurable_card_summary(
 
     // A reference must belong to the exact SKU supplying the displayed starting price.
     let rates = BTreeMap::from([(min_child.id, min_child.tax_rate)]);
-    let omnibus = if min_child.promo_price.is_some() {
+    let unique_minimum = !children.iter().any(|other| {
+        other.id != min_child.id
+            && (!agg.in_stock || other.in_stock)
+            && round_currency(other.effective_price, minor_units) == money.amount
+    });
+    let omnibus = if unique_minimum && min_child.promo_price.is_some() {
         compute_storefront_omnibus_batch(&mut tx, store, currency, eval_ts, &rates)
             .await?
             .remove(&min_child.id)
@@ -2236,6 +2241,11 @@ async fn load_configurable_detail_bundle(
         if parent_omnibus.is_none()
             && (!agg.in_stock || ch.in_stock)
             && ch.id == agg.min_variant_id
+            && !all_children.iter().any(|other| {
+                other.id != ch.id
+                    && (!agg.in_stock || other.in_stock)
+                    && round_currency(other.effective_price, minor_units) == v_money.amount
+            })
             && v_omnibus.as_ref().is_some_and(|o| o.show_discount_badge)
         {
             parent_omnibus = v_omnibus.clone();

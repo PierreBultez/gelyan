@@ -146,7 +146,10 @@ async fn requires_shipping_follows_place_order_rule(migrator_pool: PgPool) {
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn cart_lines_carry_main_image_withdrawal_flags_and_omnibus(migrator_pool: PgPool) {
     let pool = connect_as_gelyan_app(&migrator_pool).await;
-    install_demo_data(&pool).await.expect("demo install");
+    // Seed historical publication proof as the fixture owner. The cart runs as gelyan_app.
+    install_demo_data(&migrator_pool)
+        .await
+        .expect("demo install");
     let carriers = carriers();
     let shoe = product_id(&pool, DEMO_SHOE_SKU).await;
     let soap = product_id(&pool, DEMO_SOAP_SKU).await;

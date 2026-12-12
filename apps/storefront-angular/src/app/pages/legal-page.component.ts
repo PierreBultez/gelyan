@@ -58,6 +58,18 @@ class TermsComponent {
           @if (store.value()?.seller_siren; as siren) {
             <p>SIREN · {{ siren }}</p>
           }
+          @if (store.value()?.seller_notice; as seller) {
+            @if (seller.legal_form) { <p>Forme juridique · {{ seller.legal_form }}</p> }
+            @if (seller.share_capital_display) { <p>Capital social · {{ seller.share_capital_display }}</p> }
+            @if (seller.registration) { <p>Immatriculation · {{ seller.registration }}</p> }
+            @if (seller.vat_number) { <p>TVA intracommunautaire · {{ seller.vat_number }}</p> }
+            @if (seller.public_phone) { <p>Téléphone · {{ seller.public_phone }}</p> }
+            @if (seller.publication_director) { <p>Direction de la publication · {{ seller.publication_director }}</p> }
+            @if (seller.hosting_provider) {
+              <h2 class="kp-h2">Hébergeur</h2>
+              <p>{{ seller.hosting_provider }} · {{ seller.hosting_address }} · {{ seller.hosting_phone }}</p>
+            }
+          }
           @if (store.demoMode()) {
             <p>Les coordonnées et les identifiants de cette boutique de démonstration sont fictifs.</p>
           }
@@ -65,11 +77,33 @@ class TermsComponent {
           <a class="kp-link self-start" routerLink="/legal/cgv">Conditions générales de vente</a>
         }
         @case ('legal/donnees-personnelles') {
-          <p>Le vendeur utilise vos coordonnées et vos adresses pour traiter votre commande, la livrer,
-            répondre à vos demandes et respecter ses obligations comptables.</p>
-          <p>Vous pouvez demander une copie, la portabilité ou l’effacement de vos données.
-            Les justificatifs soumis à une obligation de conservation sont placés en archive à accès restreint
-            avant leur anonymisation.</p>
+          <h2 class="kp-h2">Responsable du traitement</h2>
+          <p>{{ store.legalEntityName() }} · {{ store.value()?.registered_office }} · {{ store.withdrawalContact() }}</p>
+          @if (store.value()?.seller_notice; as seller) {
+            @if (seller.dpo_contact) { <p>Délégué à la protection des données · {{ seller.dpo_contact }}</p> }
+            <h2 class="kp-h2">Pourquoi utiliser vos données ?</h2>
+            <p>Pour exécuter le contrat, nous traitons le panier, les coordonnées, le paiement et la livraison.
+              Sans les informations obligatoires, nous ne pouvons pas traiter la commande.
+              La facturation, les rétractations et les demandes relatives à vos droits répondent à nos obligations légales.
+              Notre intérêt légitime à sécuriser la boutique justifie les contrôles contre les abus.
+              La mesure facultative repose sur votre consentement, que vous pouvez retirer à tout moment pour l’avenir.</p>
+            <h2 class="kp-h2">Destinataires et transferts</h2>
+            <p>{{ seller.privacy_recipients }}</p>
+            <p>{{ seller.privacy_transfers }}</p>
+            <h2 class="kp-h2">Durées de conservation</h2>
+            <p>Panier actif · expiration après 14 jours, puis suppression sous 7 jours.
+              Les pièces comptables sont conservées dix ans après la clôture de l’exercice.
+              Une livraison différée peut prolonger cette durée. En cas d’effacement, l’accès aux pièces conservées est restreint.</p>
+            <p>Après clôture, sauf gel justifié, les preuves de rétractation sont conservées {{ seller.decided_days }} jours
+              pour un dossier traité et {{ seller.unmatched_days }} jours pour un dossier non identifié.
+              Les demandes relatives aux données sont conservées {{ seller.privacy_days }} jours.
+              Les liens de vérification expirent après 30 minutes et les exports après 24 heures.</p>
+          }
+          <h2 class="kp-h2">Vos droits</h2>
+          <p>Vous pouvez demander l’accès, la rectification, l’effacement, la limitation et la portabilité,
+            ou exercer votre droit d’opposition dans les conditions prévues par le RGPD.
+            Utilisez le formulaire ou écrivez au vendeur. Vous pouvez aussi
+            <a class="kp-link" href="https://www.cnil.fr/fr/plaintes" rel="noreferrer">adresser une réclamation à la CNIL</a>.</p>
           <a class="kp-link self-start" routerLink="/confidentialite">Exercer mes droits sur mes données</a>
           <a class="kp-link self-start" routerLink="/legal/cookies">Cookies et préférences</a>
         }
@@ -78,7 +112,13 @@ class TermsComponent {
             Votre choix est mémorisé sur ce navigateur pendant six mois. Vous pouvez le modifier à tout moment.</p>
           @if (choices.purposes().length) {
             @for (purpose of choices.purposes(); track purpose.id) {
-              <p>{{ purpose.label }} · {{ purpose.detail }}</p>
+              <h2 class="kp-h2">{{ purpose.label }}</h2>
+              <p>{{ purpose.detail }} Opérateur · {{ purpose.operator }}.</p>
+              <p>Destinataires · {{ purpose.recipients }}. Conservation des mesures · {{ purpose.retention }}.
+                Transferts · {{ purpose.transfers }}.</p>
+              <p>Le cookie et le marqueur local kp_{{ purpose.id }} expirent avec le choix (183 jours maximum).
+                Le choix est enregistré sous kopang_choice_{{ purpose.id }}.</p>
+              <a class="kp-link self-start" [href]="purpose.policy" rel="noreferrer">Politique de {{ purpose.operator }}</a>
             }
             <button type="button" class="kp-btn self-start" (click)="choices.open()">Modifier mes choix</button>
           } @else {

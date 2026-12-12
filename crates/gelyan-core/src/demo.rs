@@ -115,6 +115,11 @@ pub async fn install_demo_data_with_media(
         r#"UPDATE legal_entities
            SET legal_name = 'Kopang — Démonstration', siren = '000000000',
                siret = '00000000000000', vat_number = 'FR12000000000',
+               legal_form='SAS fictive', share_capital_display='10 000 €', registration='RCS Paris 000 000 000',
+               public_phone='01 99 00 00 01', publication_director='Léa Exemple',
+               hosting_provider='Hébergement fictif', hosting_address='2 rue de la Démonstration, 75001 Paris, France',
+               hosting_phone='01 99 00 00 02', privacy_recipients='Équipe de démonstration, paiement et messagerie simulés, moteur de recherche local.',
+               privacy_transfers='Aucun transfert hors Espace économique européen dans cette simulation.',
                legal_address = '{"street_line1":"1 rue de la Démonstration","city":"Paris","postcode":"75001","country_code":"FR"}'::jsonb
            WHERE id = $1 AND legal_name = 'Default Legal Entity'
                AND siren IS NULL AND siret IS NULL AND vat_number IS NULL"#,
@@ -1465,6 +1470,18 @@ pub async fn install_demo_data_with_media(
     .await
     .map_err(db_err)?;
 
+    // Only the fixture owner may align synthetic publication dates with
+    // the dated history inserted above. Runtime installations start today.
+    if sqlx::query_scalar::<_, bool>("SELECT has_table_privilege('product_publications','UPDATE')")
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?
+    {
+        sqlx::query("UPDATE product_publications x SET offered=tstzrange(h.first_seen,NULL,'[)')
+            FROM (SELECT product_id,channel_id,min(recorded_at) AS first_seen FROM price_history GROUP BY 1,2) h
+            WHERE x.product_id=h.product_id AND x.channel_id=h.channel_id AND lower(x.offered)=now()")
+            .execute(&mut *tx).await.map_err(db_err)?;
+    }
     tx.commit().await.map_err(db_err)?;
 
     // ------------------------------------------------------------------------

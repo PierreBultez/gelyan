@@ -27,7 +27,18 @@ const trackerMeta = ['audience', 'catalog'].map((purpose) => {
   const version = process.env[variable]?.trim();
   if (!version) return '';
   if (!/^[\w.-]{1,48}$/.test(version)) throw new Error('Invalid version in ' + variable);
-  return '<meta name="gelyan-' + purpose + '" content="' + version + '">';
+  const config = 'GELYAN_TRACKER_' + purpose.toUpperCase() + '_';
+  const field = (name: string) => {
+    const value = process.env[config + name]?.trim();
+    if (!value || value.length > 512 || /[\u0000-\u001f]/.test(value)) throw new Error('Missing or invalid ' + config + name);
+    return value;
+  };
+  const policy = new URL(field('POLICY'));
+  if (policy.protocol !== 'https:' || policy.username || policy.password) throw new Error('Invalid ' + config + 'POLICY');
+  const notice = { operator: field('OPERATOR'), recipients: field('RECIPIENTS'), retention: field('RETENTION'),
+    transfers: field('TRANSFERS'), policy: policy.href };
+  return '<meta name="gelyan-' + purpose + '" content="' + version + '" data-notice="'
+    + encodeURIComponent(JSON.stringify(notice)) + '">';
 }).join('');
 
 const browserDistFolder = resolve(import.meta.dirname, '../browser');
@@ -271,6 +282,16 @@ async function handleNodeRequest(req: IncomingMessage, res: ServerResponse): Pro
   }
 
   const normalizedPathname = parsedUrl.pathname;
+  // A fixed worker sends only an anonymous view. Collectors supply no executable code.
+  if (/^\/trackers\/(audience|catalog)\/worker\.js$/.test(normalizedPathname)) {
+    res.writeHead(200, {
+      'content-type': 'text/javascript',
+      'cache-control': 'no-store',
+      'content-security-policy': "default-src 'none'; connect-src 'self'",
+    });
+    res.end("onmessage = e => { if (e.data === 'view') fetch('./view', {method:'POST', credentials:'omit', referrerPolicy:'no-referrer', redirect:'error'}).catch(() => {}); };");
+    return;
+  }
 
   // Defense-in-depth: never route or proxy `/api/admin/*` through the public Storefront SSR server.
   if (normalizedPathname === '/api/admin' || normalizedPathname.startsWith('/api/admin/')) {

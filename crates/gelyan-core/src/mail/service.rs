@@ -433,6 +433,7 @@ impl MailService {
     fn alert_delivery(&self, row: &EmailOutboxRow, settlement: Settlement, d: Diagnostic) {
         if matches!(settlement, Settlement::Retry { .. })
             && row.template_id == EmailTemplateId::WithdrawalAcknowledgment.as_str()
+            && matches!(row.budget_used(), 0 | 6 | 30 | 54)
         {
             tracing::warn!(target: "gelyan::alert", email_id = %row.id, code = d.code,
                 "priority withdrawal receipt delayed");

@@ -16303,7 +16303,7 @@
             }
           },
           "409": {
-            "description": "Price changed, out of stock, product unavailable, or cart already converted",
+            "description": "Checkout closed (checkout_closed, no order created), price changed, out of stock, product unavailable, or cart already converted",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18833,6 +18833,7 @@
           "failed_count",
           "uncertain_count",
           "due_count",
+          "outstanding_receipts",
           "recent_transport_failures",
           "checked_at"
         ],
@@ -18854,6 +18855,17 @@
               "integer",
               "null"
             ],
+            "format": "int64"
+          },
+          "oldest_receipt_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "outstanding_receipts": {
+            "type": "integer",
             "format": "int64"
           },
           "recent_transport_failures": {
@@ -25417,6 +25429,100 @@
           }
         }
       },
+      "SellerNoticeDto": {
+        "type": "object",
+        "required": [
+          "decided_days",
+          "unmatched_days",
+          "privacy_days"
+        ],
+        "properties": {
+          "decided_days": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "dpo_contact": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hosting_address": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hosting_phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hosting_provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "legal_form": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "privacy_days": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "privacy_recipients": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "privacy_transfers": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "public_phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "publication_director": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "registration": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "share_capital_display": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unmatched_days": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "vat_number": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "SetProductVariantAxesRequestDto": {
         "type": "object",
         "required": [
@@ -25555,6 +25661,7 @@
       "StorefrontBootstrapDto": {
         "type": "object",
         "required": [
+          "guarantee_text",
           "store_id",
           "store_code",
           "store_name",
@@ -25620,6 +25727,9 @@
               "$ref": "#/components/schemas/StorefrontProductSummaryDto"
             }
           },
+          "guarantee_text": {
+            "type": "string"
+          },
           "is_vat_exempt": {
             "type": "boolean"
           },
@@ -25655,6 +25765,16 @@
               "null"
             ],
             "description": "Public registered office for the legal notice. Never the raw address JSON."
+          },
+          "seller_notice": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SellerNoticeDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "seller_siren": {
             "type": [

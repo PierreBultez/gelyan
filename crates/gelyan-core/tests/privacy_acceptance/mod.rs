@@ -1087,6 +1087,10 @@ async fn g2b_retention_boundaries_are_exact(pool: PgPool) {
     pay_order(&app, order, total, admin).await;
     let invoice = invoice_of(&app, order, admin).await;
 
+    let media_dir = std::env::temp_dir().join(format!("gelyan-cooldown-{}", Uuid::now_v7()));
+    let storage: Arc<dyn MediaStorage> = Arc::new(LocalMediaStorage::new(media_dir.clone()));
+    render_pending(&app, &storage, invoice.id).await;
+
     // The disposal login cannot bypass the deadline through the routine or an update.
     let due: bool = sqlx::query_scalar("SELECT privacy_anonymize_order($1)")
         .bind(order)
@@ -1198,6 +1202,43 @@ async fn g2b_retention_boundaries_are_exact(pool: PgPool) {
         .unwrap();
     assert_eq!(report.orders_anonymized, 1);
     assert_eq!(report.documents_anonymized, 1);
+    // Keep created_at recent in both cases. Recovery must use the scheduled
+    // attempt, suppress active jobs and enqueue exactly once after cooldown.
+    let mut tx = pool.begin().await.unwrap();
+    let update = "UPDATE async_jobs SET status=$2,run_at=now()-make_interval(mins=>$3)
+          WHERE job_type='accounting.purge_facturx_pdf' AND payload->>'document_id'=$1";
+    let count = "SELECT count(*) FROM async_jobs WHERE job_type='accounting.purge_facturx_pdf'
+          AND payload->>'document_id'=$1 AND status='pending'";
+    for (status, minutes, expected) in [("pending", 120, 1_i64), ("dead", 30, 0), ("dead", 120, 1)]
+    {
+        let changed = sqlx::query(update)
+            .bind(invoice.id.to_string())
+            .bind(status)
+            .bind(minutes)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(changed.rows_affected(), 1);
+        sqlx::query("SET LOCAL ROLE gelyan_privacy")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("SELECT privacy_recover_facturx_purges(20)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("RESET ROLE").execute(&mut *tx).await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(count)
+                .bind(invoice.id.to_string())
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+    tx.rollback().await.unwrap();
+    std::fs::remove_dir_all(media_dir).unwrap();
     let (email, notes): (String, Option<String>) = sqlx::query_as(
         "SELECT o.customer_email, i.notes FROM orders o JOIN invoices i ON i.order_id = o.id WHERE o.id = $1",
     ).bind(order).fetch_one(&pool).await.unwrap();

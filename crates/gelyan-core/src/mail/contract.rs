@@ -64,24 +64,34 @@ pub const GUARANTEE_VERSION: &str = "ue-2025-1960-fr-v1";
 pub const GUARANTEE_PDF: &[u8] = include_bytes!("garantie-legale-ue-fr-2025-1960.pdf");
 
 /// Accessible companion to the official image. Keep the v1 text intact for earlier sales.
-pub const GOODS_INFO_VERSION: &str = "informations-contrat-l221-13-biens-v2";
+pub const GOODS_INFO_VERSION: &str = "informations-contrat-l221-13-biens-v3";
+/// French Annex I in reading order. Attribution and merchant comments remain separate.
 pub const GUARANTEE_TEXT: &str = "
-Garantie légale dans l’Union européenne — notice en couleur jointe (garantie-legale.pdf)
-La garantie légale protège vos biens pendant au moins deux ans. Certains pays assurent une
-protection plus longue. Pour un bien d’occasion, un délai plus court peut s’appliquer dans
-certains pays, sans descendre en dessous d’un an.
-Si le bien ne correspond pas à sa description ou ne fonctionne pas comme prévu, contactez
-rapidement le vendeur avec une preuve d’achat (ticket, facture ou relevé bancaire).
-Le vendeur répond des défauts présents à la livraison qui se révèlent pendant la garantie.
-Vous pouvez obtenir gratuitement une réparation ou un remplacement et, dans certains cas,
-une réduction du prix ou un remboursement intégral.
-Renseignez-vous auprès du vendeur ou sur https://europa.eu/youreurope/garanties
-Une garantie commerciale du vendeur ou du producteur est distincte de vos droits légaux.
-Le label GARAN illustré dans la notice concerne la garantie de durabilité du producteur
-offerte sans frais sur l’ensemble du bien pendant plus de deux ans. Cette illustration
-ne labellise aucun achat.
-Notice en pièce jointe © Union européenne, 2026 — Commission européenne, règlement
-d’exécution (UE) 2025/1960, annexe I. La page en couleur a été extraite sans retouche.
+GARANTIE LÉGALE
+
+Protection offerte par la garantie légale minimale de deux ans sur des biens vendus dans l’Union européenne.
+
+Les consommateurs peuvent faire valoir leurs droits au titre de la garantie légale de conformité, par exemple si les biens:
+• ne correspondent pas à la description;
+• ne fonctionnent pas comme prévu.
+
+Les vendeurs sont responsables de tout défaut de conformité qui existait au moment de la livraison des biens et qui apparaît pendant la période de garantie légale. Les vendeurs se trouvant dans une telle situation sont tenus de proposer:
+• une réparation gratuite ou un remplacement gratuit;
+• dans certains cas, une réduction de prix ou un remboursement intégral.
+
+Dans certains pays, la période de garantie légale est plus longue. Pour les biens d’occasion, une période plus courte peut s’appliquer, mais elle ne peut être inférieure à un an.
+
+Pour en savoir plus sur vos droits dans un pays donné, scannez le code QR ci-dessous ou consultez le vendeur.
+https://europa.eu/youreurope/garanties
+
+Que faire
+si vous recevez des biens non conformes:
+1. contactez le vendeur dès que possible pour signaler le problème;
+2. fournissez une preuve d’achat, telle qu’un reçu, une facture ou un relevé bancaire.
+
+Les vendeurs et les producteurs peuvent également offrir des garanties commerciales, qui s’appliquent indépendamment de la garantie légale. Par exemple, il se peut que votre bien affiche ce label GARAN, représentant une garantie commerciale de durabilité offerte par le producteur sans frais supplémentaires et s’appliquant à l’ensemble du bien.
+
+© Union européenne, 2026 — Commission européenne, règlement d’exécution (UE) 2025/1960, annexe I.
 ";
 
 /// Version of the model withdrawal form (Annex R221-1).

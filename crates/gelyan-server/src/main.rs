@@ -241,6 +241,53 @@ fn mediator(demo: bool, get: impl Fn(&str) -> Option<String>) -> Result<Mediator
     })
 }
 
+/// Terms and mediation are process-wide. Reject ambiguous live deployments.
+async fn validate_live_seller(pool: &sqlx::PgPool) -> Result<(), GelyanError> {
+    let sellers = sqlx::query_as::<_, (String, bool)>(
+        r"SELECT le.contact_email, COALESCE(
+           lower(trim(le.legal_name)) NOT IN ('','default legal entity','kopang — démonstration')
+           AND le.siren ~ '^[0-9]{9}$' AND le.siren <> '000000000'
+           AND (le.siret IS NULL OR (le.siret ~ '^[0-9]{14}$' AND left(le.siret,9)=le.siren))
+           AND (le.is_vat_exempt OR nullif(trim(le.vat_number),'') IS NOT NULL)
+           AND (le.legal_form IN ('EI','Entrepreneur individuel') OR nullif(trim(le.share_capital_display),'') IS NOT NULL)
+           AND EXISTS (SELECT FROM countries WHERE code=le.legal_address->>'country_code')
+           AND NOT EXISTS (SELECT FROM unnest(ARRAY[le.legal_address->>'street_line1',le.legal_address->>'postcode',
+               le.legal_address->>'city',le.legal_form,le.registration,le.public_phone,le.publication_director,
+               le.hosting_provider,le.hosting_address,le.hosting_phone,le.privacy_recipients,le.privacy_transfers]) f
+               WHERE f IS NULL OR f !~ '[^[:space:]]'), false)
+         FROM legal_entities le WHERE EXISTS (SELECT FROM channels c JOIN stores s ON s.channel_id=c.id
+             WHERE c.is_active AND s.is_active AND c.legal_entity_id=le.id)",
+    ).fetch_all(pool).await.map_err(|_| configuration_error("seller_unavailable", "Apply the public seller migrations"))?;
+    let [(email, complete)] = sellers.as_slice() else {
+        return Err(configuration_error(
+            "seller_scope",
+            "Live checkout requires exactly one active selling entity",
+        ));
+    };
+    let email = email.to_ascii_lowercase();
+    if !complete
+        || !gelyan_core::mail::settings::is_valid_email(&email)
+        || [
+            ".invalid",
+            ".example",
+            ".test",
+            ".localhost",
+            ".local",
+            "@example.org",
+            "@example.com",
+            "@example.net",
+        ]
+        .iter()
+        .any(|suffix| email.ends_with(suffix))
+    {
+        return Err(configuration_error(
+            "seller_incomplete",
+            "Complete the live seller identity, office, contact, registration, host and privacy disclosures (docs/consumer-operations.md)",
+        ));
+    }
+    Ok(())
+}
+
 fn published_terms(text: &str, mediator: &MediatorDto) -> String {
     format!(
         "{text}\n\nMédiation de la consommation\nSi votre réclamation écrite auprès du vendeur reste sans solution, vous pouvez saisir gratuitement le médiateur de la consommation.\n{}\n{}\n{}{}\n",
@@ -534,6 +581,11 @@ async fn serve() -> Result<(), GelyanError> {
 
     let master_key = load_master_key(demo_mode, |k| std::env::var(k).ok())?;
     let env = |k: &str| std::env::var(k).ok();
+    if env("GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL").is_some() {
+        tracing::warn!(
+            "GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL is obsolete and ignored since P1.3d. Use GELYAN_PREPRODUCTION=true for closed staging"
+        );
+    }
     let preproduction = !demo_mode && parse_bool_env(env("GELYAN_PREPRODUCTION"), false);
     let withdrawal_url = resolve_withdrawal_url(env)?;
     let (terms_version, mediator, terms_document) = if preproduction {
@@ -584,6 +636,8 @@ async fn serve() -> Result<(), GelyanError> {
     let privacy_pool = gelyan_core::connect_pool(&privacy_database_url, 4).await?;
     if demo_mode {
         validate_demo_bank_transfer_settings(&pool).await?;
+    } else if !preproduction {
+        validate_live_seller(&pool).await?;
     }
 
     let shipping_standard_base = StandardShippingCarrier::with_defaults();

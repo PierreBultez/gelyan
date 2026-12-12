@@ -1,26 +1,26 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            promotional_price,\n            tax_included,\n            lower(valid_period) AS \"valid_from!\",\n            CASE WHEN upper_inf(valid_period) THEN NULL ELSE upper(valid_period) END AS \"valid_to?\"\n        FROM product_promotions\n        WHERE product_id = $1\n          AND channel_id = $2\n          AND customer_group_id IS NULL\n          AND currency_code = $3\n          AND lower(valid_period) <= $4\n        ORDER BY lower(valid_period) ASC\n        ",
+  "query": "\n        SELECT\n            promotional_price AS \"promotional_price!\",\n            tax_included AS \"tax_included!\",\n            lower(valid_period) AS \"valid_from!\",\n            CASE WHEN upper_inf(valid_period) THEN NULL ELSE upper(valid_period) END AS \"valid_to?\"\n        FROM offered_promotions\n        WHERE product_id = $1\n          AND channel_id = $2\n          AND customer_group_id IS NULL\n          AND currency_code = $3\n          AND lower(valid_period) <= $4\n        ORDER BY lower(valid_period) ASC\n        ",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "promotional_price",
+        "name": "promotional_price!",
         "type_info": "Numeric",
         "origin": {
           "Table": {
-            "table": "product_promotions",
+            "table": "offered_promotions",
             "name": "promotional_price"
           }
         }
       },
       {
         "ordinal": 1,
-        "name": "tax_included",
+        "name": "tax_included!",
         "type_info": "Bool",
         "origin": {
           "Table": {
-            "table": "product_promotions",
+            "table": "offered_promotions",
             "name": "tax_included"
           }
         }
@@ -47,11 +47,11 @@
       ]
     },
     "nullable": [
-      false,
-      false,
+      true,
+      true,
       null,
       null
     ]
   },
-  "hash": "4944386f70cb3359307bfd6b0d0ec2722a4da7db4955f9d5e5706a86b1d464d4"
+  "hash": "483a2a3291bb037c04694d509cbcef09b64d46a2ae7c66c929bbe1f6cf23cc1b"
 }

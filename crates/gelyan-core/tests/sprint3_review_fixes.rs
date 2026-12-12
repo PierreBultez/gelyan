@@ -176,6 +176,14 @@ async fn publish_in_past(
     .execute(pool)
     .await
     .expect("history");
+    sqlx::query(
+        "UPDATE product_publications SET offered=tstzrange($2,NULL,'[)') WHERE product_id=$1",
+    )
+    .bind(product_id)
+    .bind(published_at)
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 async fn pending_search_jobs(pool: &PgPool, product_id: Uuid) -> Vec<(String, OffsetDateTime)> {
@@ -264,7 +272,14 @@ async fn deleting_started_periods_on_published_products_preserves_omnibus_eviden
     )
     .await
     .expect("old tier price");
-    publish_in_past(&pool, &seed, product_id, now - Duration::days(90), 100).await;
+    publish_in_past(
+        &migrator_pool,
+        &seed,
+        product_id,
+        now - Duration::days(90),
+        100,
+    )
+    .await;
 
     // Past promotion on a published product: locked as Omnibus evidence.
     let err = delete_product_promotion(&pool, product_id, past.id)
@@ -341,7 +356,14 @@ async fn scheduled_periods_enqueue_delayed_search_jobs_at_each_boundary(migrator
     )
     .await
     .expect("base price");
-    publish_in_past(&pool, &seed, product_id, now - Duration::days(30), 100).await;
+    publish_in_past(
+        &migrator_pool,
+        &seed,
+        product_id,
+        now - Duration::days(30),
+        100,
+    )
+    .await;
     sqlx::query("DELETE FROM async_jobs")
         .execute(&pool)
         .await
@@ -381,7 +403,14 @@ async fn fake_promotion_records_effective_base_price_in_history(migrator_pool: P
     )
     .await
     .expect("base price");
-    publish_in_past(&pool, &seed, product_id, now - Duration::days(30), 100).await;
+    publish_in_past(
+        &migrator_pool,
+        &seed,
+        product_id,
+        now - Duration::days(30),
+        100,
+    )
+    .await;
 
     // Promotion priced ABOVE the base price: customers still pay 100.
     create_product_promotion(

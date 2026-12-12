@@ -28,6 +28,7 @@ export function isCookieNoticeDismissed(raw: string | null, now: number): boolea
   imports: [RouterLink],
   styles: `.kp-cookie.kp-choices { max-height: 85dvh; overflow-y: auto; flex-direction: column; align-items: stretch; gap: .75rem; }`,
   template: `
+    <span class="kp-sr" role="status">{{ choices.announcement() }}</span>
     @if (choices.visible()) {
       <section class="kp-cookie-dock" aria-labelledby="kp-choice-title">
         <div class="kp-cookie kp-choices">
@@ -35,13 +36,13 @@ export function isCookieNoticeDismissed(raw: string | null, now: number): boolea
           <p>{{ store.legalEntityName() }} utilise les cookies indispensables au panier et à la sécurité.
             Les autres sont facultatifs. Vous pouvez les refuser sans conséquence et changer d’avis
             dans « Gérer mes cookies » en bas de page.
-            <a class="kp-link" routerLink="/legal/cookies">En savoir plus</a>
+            <a class="kp-link" routerLink="/legal/cookies">Destinataires, durées et transferts</a>
           </p>
           @for (purpose of choices.purposes(); track purpose.id) {
             <label class="flex min-h-11 items-center gap-3">
               <input type="checkbox" class="size-5 shrink-0 accent-current"
                 [checked]="choices.selected()[purpose.id]" (change)="choices.toggle(purpose.id)" />
-              <span><strong>{{ purpose.label }}</strong> · {{ purpose.detail }}</span>
+              <span><strong>{{ purpose.label }}</strong> · {{ purpose.detail }} Opérateur · {{ purpose.operator }}</span>
             </label>
           }
           <div class="grid gap-2 sm:grid-cols-3">
