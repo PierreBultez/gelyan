@@ -334,7 +334,8 @@ async function writeHtmlResponse(
     sendMaintenancePage(req, res);
     return;
   }
-  const cacheControl = htmlCacheControl(pathname, response.status);
+  const capability = pathname === '/confidentialite/verification' || pathname === '/confidentialite/telechargement';
+  const cacheControl = capability ? 'no-store' : htmlCacheControl(pathname, response.status);
   const body = Buffer.from(await response.arrayBuffer());
   const headers: Record<string, string> = {};
   response.headers.forEach((value, key) => {
@@ -343,7 +344,10 @@ async function writeHtmlResponse(
     }
   });
   headers['cache-control'] = cacheControl;
-  if (response.status === 200) {
+  if (capability) {
+    headers['referrer-policy'] = 'no-referrer';
+    delete headers['etag'];
+  } else if (response.status === 200) {
     const etag = computeEtag(body);
     headers['etag'] = etag;
     if (ifNoneMatchSatisfied(req.headers['if-none-match'], etag)) {

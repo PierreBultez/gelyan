@@ -142,7 +142,7 @@ impl utoipa::Modify for AdminHttpContract {
                 ]
                 .iter()
                 .any(|segment| path.contains(segment));
-            if swatch || variants || invoicing {
+            if swatch || variants || invoicing || path.starts_with("/api/admin/v1/privacy/") {
                 for (operation, mutation, json_body, multipart) in [
                     (item.get.as_mut(), false, false, false),
                     (item.post.as_mut(), true, !swatch, swatch),
@@ -334,11 +334,13 @@ impl utoipa::Modify for AdminHttpContract {
         crate::privacy::post_privacy_verification,
         crate::privacy::post_privacy_export_download,
         crate::privacy::get_privacy_access,
+        crate::privacy::list_privacy_intake_stores,
         crate::privacy::list_privacy_requests,
         crate::privacy::post_assisted_privacy_request,
         crate::privacy::get_privacy_request,
         crate::privacy::post_privacy_resend,
         crate::privacy::post_privacy_verify,
+        crate::privacy::post_privacy_verify_reply,
         crate::privacy::post_privacy_record_decision,
         crate::privacy::post_privacy_record_link,
         crate::privacy::post_privacy_extension,
@@ -347,6 +349,7 @@ impl utoipa::Modify for AdminHttpContract {
         crate::privacy::post_privacy_notice,
         crate::privacy::post_privacy_close,
         crate::privacy::post_archive_lookup,
+        crate::privacy::post_archive_document_download,
         crate::privacy::post_archive_exception,
         crate::privacy::post_close_archive_exception,
         crate::privacy::list_privacy_holds,

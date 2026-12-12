@@ -65,6 +65,7 @@ import type {
   PrivacyAccessDto,
   PrivacyGrantDto,
   PrivacyHoldDto,
+  PrivacyIntakeStoreDto,
   PrivacyRequestDetailDto,
   PrivacyRequestSummaryDto,
   ResolveRouteResponseDto,
@@ -658,6 +659,15 @@ export function listPrivacyHoldsResource(options?: OrvalHttpResourceOptions<Priv
 /**
  * @remarks httpResource is available in Angular 19.2 and later.
  */
+export function listPrivacyIntakeStoresResource(options: OrvalHttpResourceOptions<PrivacyIntakeStoreDto[], unknown> & { defaultValue: NoInfer<PrivacyIntakeStoreDto[]> }): HttpResourceRef<PrivacyIntakeStoreDto[]>;
+export function listPrivacyIntakeStoresResource(options?: OrvalHttpResourceOptions<PrivacyIntakeStoreDto[], unknown>): HttpResourceRef<PrivacyIntakeStoreDto[] | undefined>;
+export function listPrivacyIntakeStoresResource(options?: OrvalHttpResourceOptions<PrivacyIntakeStoreDto[], unknown>): HttpResourceRef<PrivacyIntakeStoreDto[] | undefined> {
+  return httpResource<PrivacyIntakeStoreDto[]>(() => applyOrvalRequestExtension(`/api/admin/v1/privacy/intake-stores`, options), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
 export function listPrivacyRequestsResource(params: Signal<ListPrivacyRequestsParams | undefined> | undefined,
   options: OrvalHttpResourceOptions<PrivacyRequestSummaryDto[], unknown> & { defaultValue: NoInfer<PrivacyRequestSummaryDto[]> }): HttpResourceRef<PrivacyRequestSummaryDto[]>;
 export function listPrivacyRequestsResource(params?: Signal<ListPrivacyRequestsParams | undefined>,
@@ -1012,6 +1022,7 @@ export type GetPrivacyAccessResourceResult = NonNullable<PrivacyAccessDto>
 export type GetDisposalHealthResourceResult = NonNullable<DisposalHealthDto>
 export type ListPrivacyGrantsResourceResult = NonNullable<PrivacyGrantDto[]>
 export type ListPrivacyHoldsResourceResult = NonNullable<PrivacyHoldDto[]>
+export type ListPrivacyIntakeStoresResourceResult = NonNullable<PrivacyIntakeStoreDto[]>
 export type ListPrivacyRequestsResourceResult = NonNullable<PrivacyRequestSummaryDto[]>
 export type GetPrivacyRequestResourceResult = NonNullable<PrivacyRequestDetailDto>
 export type ListRetentionPoliciesResourceResult = NonNullable<RetentionPolicyDto[]>

@@ -1832,21 +1832,27 @@ accounting joins all go through those tables, so they stop seeing archived rows.
 read the owner views `order_fiscal_facts`, `order_item_quantity_facts` and `credit_memo_fiscal_facts`,
 which expose amounts and dates without personal data.
 
-`archive_access_exceptions` reopen one order for a listed purpose (`open_payment`, `open_delivery`,
-`open_refund`, `document_sealing`, `dispute`) for at most 180 days. The erasure opens them
-automatically for unfinished payments, deliveries, refunds and unsealed documents. Handlers read
-the archive only through `SECURITY DEFINER` functions that record the purpose in
-`privacy_audit_events` (append-only).
+`archive_access_exceptions` record a purpose for one order (`open_payment`, `open_delivery`,
+`open_refund`, `document_sealing`, `dispute`) for up to 180 days. Erasure records the applicable
+exceptions for unfinished payments, deliveries, refunds and unsealed documents. Supported
+operations on a dedicated connection check the live exception and the state of its target.
+A successful check is audited and grants access to the target inside that SQL transaction.
+The ordinary PostgreSQL role cannot activate an archive exception. Privacy handlers can look up archived orders and retrieve the original sealed Factur-X
+document through audited functions.
 
 Requests live in `privacy_requests` (revisioned; received → verified → fulfilled / partially
-fulfilled / refused; one extension within the first month, three months in total). Single-use
-30-minute challenges are stored as hashes in `privacy_verification_challenges`; mail tokens are
-HMAC capabilities minted at dispatch and never stored. `privacy_request_records` keeps each candidate
-record with its matching basis and decision; an address shared without a matching name stays
-`pending` until a handler decides. `privacy_access_grants` give the dedicated privacy role per channel
-or globally; only `super_admin` manages them. `privacy_exports`, `privacy_messages` (frozen bodies),
-`privacy_recipient_notices` and `privacy_erasure_journal` (identifiers only, append-only) complete
-the request record.
+fulfilled / refused; a first-month extension changes the effective deadline once notification is
+handed off before the original deadline). `privacy_verification_challenges` keeps the UUID, the
+30-minute deadline and the single-use state. A separate key derived from `GELYAN_MASTER_KEY` signs
+the capability at mail dispatch. Rotating that key invalidates outstanding verification and
+download links. A handler can reissue a verification or prepare a new export when required.
+`privacy_request_records` keeps every candidate pending until a handler records their decision.
+An assisted identity check and the confirmation of the reply mailbox are recorded separately.
+`privacy_access_grants` control Admin access per channel or globally. Active `super_admin` accounts
+manage them through audited routines. PostgreSQL reserves access to case tables and functions for
+the `gelyan_privacy` login. The ordinary `gelyan_app` role cannot assume it or access the privacy
+mail queue. `privacy_exports`, `privacy_messages`, `privacy_recipient_notices` and the append-only
+`privacy_erasure_journal` complete the request record.
 
 `privacy_execute_erasure` runs in one transaction: it erases the account, deletes its addresses and
 open carts, revokes the sessions of that customer only, restricts its orders, erases queued mail
@@ -1858,9 +1864,10 @@ own `retention_until` under a row lock. `privacy_anonymize_order` scrubs every p
 text, history comment, snapshot, option and metadata and keeps amounts, numbers, tax evidence, lines
 and seals; a younger credit memo keeps its own deadline. The existing post-commit PDF/XML purge
 deletes sealed files. Withdrawal and privacy files follow `evidence_retention_policies` (30–3650
-days, justified). The runtime role cannot anonymise before the deadline, reopen an order, write the
-journal or change audit rows. After a restore, `gelyan-cli privacy journal-replay` re-applies the
-journal exported with `gelyan-cli privacy journal-export`; already-applied entries change nothing.
+days, justified). SQL rechecks the deadline and holds under the target lock. After a restore,
+`gelyan-cli privacy journal-replay` uses the migrator login and the authenticated journal written by
+`gelyan-cli privacy journal-export`. Replay also removes restored private files and checks whether
+each action took effect before moving on. See the [restore procedure](development-setup.md#restore-privacy-erasure-after-a-backup).
 
 ---
 

@@ -14,8 +14,8 @@ Voici notre réponse à votre demande relative à vos données personnelles (ré
 {% if erasure_executed %}
 Votre compte, vos adresses enregistrées et vos paniers en cours ont été effacés, et vos sessions ont été fermées.
 {% endif %}{% if retained %}
-Certaines informations doivent être conservées par la loi. Elles sont placées en archive restreinte, accessible uniquement aux personnes habilitées pour un motif tracé, puis anonymisées à l'échéance :
-{% for line in retained %}- {{ line.label }} : {{ line.ground }}, jusqu'au {{ line.until }}. {{ line.access }}.
+Certaines informations doivent être conservées par la loi. Voici leur durée de conservation et les conditions d’accès qui s’appliquent :
+{% for line in retained %}- {{ line.label }} : {{ line.ground }}{% if line.until %}, jusqu'au {{ line.until }}{% endif %}. {{ line.access }}.
 {% endfor %}{% endif %}{% if outcome != "fulfilled" %}
 Vous pouvez introduire une réclamation auprès de la CNIL (www.cnil.fr) et former un recours juridictionnel.
 {% endif %}{% endif %}

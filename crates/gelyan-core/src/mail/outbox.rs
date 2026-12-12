@@ -290,6 +290,21 @@ pub async fn enqueue_email_tx(
     tx: &mut Transaction<'_, Postgres>,
     intent: &EmailIntent,
 ) -> Result<Option<Uuid>, GelyanError> {
+    if let Some(order_id) = intent
+        .payload
+        .get("order_id")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok())
+    {
+        let allowed: bool = sqlx::query_scalar("SELECT privacy_order_mail_allowed($1)")
+            .bind(order_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(db_err)?;
+        if !allowed {
+            return Ok(None);
+        }
+    }
     let job_id = next_job_id_tx(tx).await?;
     let id: Option<Uuid> = sqlx::query_scalar(
         r#"

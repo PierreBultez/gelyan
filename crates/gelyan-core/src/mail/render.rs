@@ -686,11 +686,11 @@ pub async fn final_eligibility_tx(
     let Some(order_id) = row.payload_uuid("order_id") else {
         return Ok(Some("invalid_payload"));
     };
-    // `FOR SHARE`: an anonymization committing concurrently waits for this decision, and a
-    // committed one is seen here.
+    // The handoff advisory lock serializes revocations. Row locks here would invert
+    // the lock order with the revocation triggers.
     let order = sqlx::query(
         r#"SELECT store_id, channel_id, legal_entity_id, customer_email, anonymized_at
-           FROM orders WHERE id = $1 FOR SHARE"#,
+           FROM orders WHERE id = $1"#,
     )
     .bind(order_id)
     .fetch_optional(&mut **tx)
@@ -722,13 +722,12 @@ pub async fn final_eligibility_tx(
         Some(_) => {}
     }
     if let (Some(invoice_id), Some(expected)) = (row.payload_uuid("invoice_id"), invoice_digest) {
-        let inv: Option<(Option<String>, Option<OffsetDateTime>)> = sqlx::query_as(
-            "SELECT pdf_sha256, anonymized_at FROM invoices WHERE id = $1 FOR SHARE",
-        )
-        .bind(invoice_id)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(gdb_err)?;
+        let inv: Option<(Option<String>, Option<OffsetDateTime>)> =
+            sqlx::query_as("SELECT pdf_sha256, anonymized_at FROM invoices WHERE id = $1")
+                .bind(invoice_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(gdb_err)?;
         match inv {
             None => return Ok(Some("source_missing")),
             Some((_, Some(_))) => return Ok(Some("entitlement_revoked")),

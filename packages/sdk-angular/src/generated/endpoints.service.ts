@@ -72,6 +72,7 @@ import type {
   AdminTaxRuleDto,
   AdminTaxRulesResponseDto,
   AdminVariantAxesResponseDto,
+  ArchiveDocumentRequestDto,
   ArchiveExceptionRequestDto,
   ArchiveLookupDto,
   ArchiveRecordDto,
@@ -95,8 +96,8 @@ import type {
   CreateAdminTaxRuleRequestDto,
   CreatePaymentAttemptRequestDto,
   DisposalHealthDto,
-  DownloadPrivacyExport200,
   ExportAdminOrdersCsvParams,
+  FileAssistedPrivacyRequestParams,
   GenerateVariantsRequestDto,
   GenerateVariantsResponseDto,
   GetAdminCategoryTreeParams,
@@ -132,11 +133,13 @@ import type {
   PrivacyCloseDto,
   PrivacyCreatedDto,
   PrivacyErasureResultDto,
+  PrivacyExportDocumentDto,
   PrivacyExtensionDto,
   PrivacyGrantDto,
   PrivacyGrantRequestDto,
   PrivacyHoldDto,
   PrivacyHoldRequestDto,
+  PrivacyIntakeStoreDto,
   PrivacyNoticeRequestDto,
   PrivacyReasonDto,
   PrivacyRecordDecisionDto,
@@ -2682,6 +2685,48 @@ permanently failed refunds), newest first, with the install-wide count of open a
     );
   }
 
+ downloadArchivedAccountingPdf(kind: string,
+    id: string,
+    archiveDocumentRequestDto: ArchiveDocumentRequestDto, options?: HttpClientBodyOptions): Observable<Blob>;
+ downloadArchivedAccountingPdf(kind: string,
+    id: string,
+    archiveDocumentRequestDto: ArchiveDocumentRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<Blob>>;
+ downloadArchivedAccountingPdf(kind: string,
+    id: string,
+    archiveDocumentRequestDto: ArchiveDocumentRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<Blob>>;
+  downloadArchivedAccountingPdf(
+    kind: string,
+    id: string,
+    archiveDocumentRequestDto: ArchiveDocumentRequestDto, options?: HttpClientObserveOptions): Observable<Blob | HttpEvent<Blob> | AngularHttpResponse<Blob>> {
+    if (options?.observe === 'events') {
+      return this.http.post(
+      `/api/admin/v1/privacy/archive/documents/${kind}/${id}/download`,
+      archiveDocumentRequestDto,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',}
+    ) as Observable<HttpEvent<Blob>>;
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post(
+      `/api/admin/v1/privacy/archive/documents/${kind}/${id}/download`,
+      archiveDocumentRequestDto,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',}
+    ) as Observable<AngularHttpResponse<Blob>>;
+    }
+
+    return this.http.post(
+      `/api/admin/v1/privacy/archive/documents/${kind}/${id}/download`,
+      archiveDocumentRequestDto,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',}
+    ) as Observable<Blob>;
+  }
+
  closeArchiveException<TData = void>(id: string,
     privacyReasonDto: PrivacyReasonDto, options?: HttpClientBodyOptions): Observable<TData>;
  closeArchiveException<TData = void>(id: string,
@@ -3025,6 +3070,37 @@ permanently failed refunds), newest first, with the install-wide count of open a
     );
   }
 
+ listPrivacyIntakeStores<TData = PrivacyIntakeStoreDto[]>( options?: HttpClientBodyOptions): Observable<TData>;
+ listPrivacyIntakeStores<TData = PrivacyIntakeStoreDto[]>( options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listPrivacyIntakeStores<TData = PrivacyIntakeStoreDto[]>( options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listPrivacyIntakeStores<TData = PrivacyIntakeStoreDto[]>(
+     options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/privacy/intake-stores`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/privacy/intake-stores`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/privacy/intake-stores`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
  listPrivacyRequests<TData = PrivacyRequestSummaryDto[]>(params?: ListPrivacyRequestsParams, options?: HttpClientBodyOptions): Observable<TData>;
  listPrivacyRequests<TData = PrivacyRequestSummaryDto[]>(params?: ListPrivacyRequestsParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
  listPrivacyRequests<TData = PrivacyRequestSummaryDto[]>(params?: ListPrivacyRequestsParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
@@ -3058,18 +3134,24 @@ permanently failed refunds), newest first, with the install-wide count of open a
     );
   }
 
- fileAssistedPrivacyRequest<TData = PrivacyCreatedDto>(privacyRequestDto: PrivacyRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
- fileAssistedPrivacyRequest<TData = PrivacyCreatedDto>(privacyRequestDto: PrivacyRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
- fileAssistedPrivacyRequest<TData = PrivacyCreatedDto>(privacyRequestDto: PrivacyRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+ fileAssistedPrivacyRequest<TData = PrivacyCreatedDto>(privacyRequestDto: PrivacyRequestDto,
+    params?: FileAssistedPrivacyRequestParams, options?: HttpClientBodyOptions): Observable<TData>;
+ fileAssistedPrivacyRequest<TData = PrivacyCreatedDto>(privacyRequestDto: PrivacyRequestDto,
+    params?: FileAssistedPrivacyRequestParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ fileAssistedPrivacyRequest<TData = PrivacyCreatedDto>(privacyRequestDto: PrivacyRequestDto,
+    params?: FileAssistedPrivacyRequestParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
   fileAssistedPrivacyRequest<TData = PrivacyCreatedDto>(
-    privacyRequestDto: PrivacyRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    privacyRequestDto: PrivacyRequestDto,
+    params?: FileAssistedPrivacyRequestParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
     if (options?.observe === 'events') {
       return this.http.post<TData>(
       `/api/admin/v1/privacy/requests`,
       privacyRequestDto,{
-        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'events',
-      }
+        params: filteredParams,}
     );
     }
 
@@ -3077,18 +3159,18 @@ permanently failed refunds), newest first, with the install-wide count of open a
       return this.http.post<TData>(
       `/api/admin/v1/privacy/requests`,
       privacyRequestDto,{
-        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'response',
-      }
+        params: filteredParams,}
     );
     }
 
     return this.http.post<TData>(
       `/api/admin/v1/privacy/requests`,
       privacyRequestDto,{
-        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
-      }
+        params: filteredParams,}
     );
   }
 
@@ -3458,6 +3540,44 @@ permanently failed refunds), newest first, with the install-wide count of open a
 
     return this.http.post<TData>(
       `/api/admin/v1/privacy/requests/${id}/verify`,
+      privacyAssistedVerificationDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ verifyPrivacyReplyAddress<TData = void>(id: string,
+    privacyAssistedVerificationDto: PrivacyAssistedVerificationDto, options?: HttpClientBodyOptions): Observable<TData>;
+ verifyPrivacyReplyAddress<TData = void>(id: string,
+    privacyAssistedVerificationDto: PrivacyAssistedVerificationDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ verifyPrivacyReplyAddress<TData = void>(id: string,
+    privacyAssistedVerificationDto: PrivacyAssistedVerificationDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  verifyPrivacyReplyAddress<TData = void>(
+    id: string,
+    privacyAssistedVerificationDto: PrivacyAssistedVerificationDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/verify-reply`,
+      privacyAssistedVerificationDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/verify-reply`,
+      privacyAssistedVerificationDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/verify-reply`,
       privacyAssistedVerificationDto,{
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
@@ -5402,10 +5522,10 @@ return immediately recalculated VAT / DOM / export totals.
     );
   }
 
- downloadPrivacyExport<TData = DownloadPrivacyExport200>(privacyCapabilityDto: PrivacyCapabilityDto, options?: HttpClientBodyOptions): Observable<TData>;
- downloadPrivacyExport<TData = DownloadPrivacyExport200>(privacyCapabilityDto: PrivacyCapabilityDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
- downloadPrivacyExport<TData = DownloadPrivacyExport200>(privacyCapabilityDto: PrivacyCapabilityDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
-  downloadPrivacyExport<TData = DownloadPrivacyExport200>(
+ downloadPrivacyExport<TData = PrivacyExportDocumentDto>(privacyCapabilityDto: PrivacyCapabilityDto, options?: HttpClientBodyOptions): Observable<TData>;
+ downloadPrivacyExport<TData = PrivacyExportDocumentDto>(privacyCapabilityDto: PrivacyCapabilityDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ downloadPrivacyExport<TData = PrivacyExportDocumentDto>(privacyCapabilityDto: PrivacyCapabilityDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  downloadPrivacyExport<TData = PrivacyExportDocumentDto>(
     privacyCapabilityDto: PrivacyCapabilityDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
     if (options?.observe === 'events') {
       return this.http.post<TData>(
@@ -5709,6 +5829,7 @@ export type ConfirmAdminPaymentRefundClientResult = NonNullable<AdminCreditMemoR
 export type MarkAdminPaymentRefundSucceededClientResult = NonNullable<AdminOrderDetailDto>
 export type RetryAdminPaymentRefundClientResult = NonNullable<AdminCreditMemoRefundDto>
 export type GetPrivacyAccessClientResult = NonNullable<PrivacyAccessDto>
+export type DownloadArchivedAccountingPdfClientResult = NonNullable<Blob>
 export type CloseArchiveExceptionClientResult = NonNullable<void>
 export type ReadArchivedOrderClientResult = NonNullable<ArchiveRecordDto>
 export type OpenArchiveExceptionClientResult = NonNullable<PrivacyCreatedDto>
@@ -5719,6 +5840,7 @@ export type RevokePrivacyGrantClientResult = NonNullable<void>
 export type ListPrivacyHoldsClientResult = NonNullable<PrivacyHoldDto[]>
 export type PlacePrivacyHoldClientResult = NonNullable<PrivacyCreatedDto>
 export type ReleasePrivacyHoldClientResult = NonNullable<void>
+export type ListPrivacyIntakeStoresClientResult = NonNullable<PrivacyIntakeStoreDto[]>
 export type ListPrivacyRequestsClientResult = NonNullable<PrivacyRequestSummaryDto[]>
 export type FileAssistedPrivacyRequestClientResult = NonNullable<PrivacyCreatedDto>
 export type GetPrivacyRequestClientResult = NonNullable<PrivacyRequestDetailDto>
@@ -5731,6 +5853,7 @@ export type LinkPrivacyRecordClientResult = NonNullable<void>
 export type DecidePrivacyRecordClientResult = NonNullable<void>
 export type ResendPrivacyVerificationClientResult = NonNullable<void>
 export type VerifyPrivacyRequestAssistedClientResult = NonNullable<void>
+export type VerifyPrivacyReplyAddressClientResult = NonNullable<void>
 export type ListRetentionPoliciesClientResult = NonNullable<RetentionPolicyDto[]>
 export type UpdateRetentionPolicyClientResult = NonNullable<void>
 export type ListAdminProductsClientResult = NonNullable<AdminProductListResponseDto>
@@ -5782,7 +5905,7 @@ export type SelectCartShippingClientResult = NonNullable<CartResponseDto>
 export type GetCartShippingRatesClientResult = NonNullable<CartShippingRatesResponseDto>
 export type PlaceOrderClientResult = NonNullable<PlaceOrderResponseDto>
 export type CreateOrderPaymentAttemptClientResult = NonNullable<PaymentAttemptResponseDto>
-export type DownloadPrivacyExportClientResult = NonNullable<DownloadPrivacyExport200>
+export type DownloadPrivacyExportClientResult = NonNullable<PrivacyExportDocumentDto>
 export type SubmitPrivacyRequestClientResult = NonNullable<PrivacyAcknowledgementDto>
 export type ConfirmPrivacyVerificationClientResult = NonNullable<PrivacyVerificationResultDto>
 export type ResolveStorefrontPathClientResult = NonNullable<ResolveRouteResponseDto>

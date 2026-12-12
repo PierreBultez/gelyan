@@ -210,6 +210,32 @@ pub(crate) struct Scope {
     pub timezone: String,
 }
 
+pub(crate) async fn begin_archive_work(
+    tx: &mut Transaction<'_, Postgres>,
+    target: Uuid,
+    kind: &str,
+    purpose: &str,
+    actor: Option<Uuid>,
+) -> Result<(), GelyanError> {
+    let can_open: bool = sqlx::query_scalar(
+        "SELECT has_function_privilege('privacy_begin_archive_target(uuid,text,text,uuid)', 'EXECUTE')",
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    if can_open {
+        sqlx::query("SELECT privacy_begin_archive_target($1, $2, $3, $4)")
+            .bind(target)
+            .bind(kind)
+            .bind(purpose)
+            .bind(actor)
+            .execute(&mut **tx)
+            .await
+            .map_err(db_error)?;
+    }
+    Ok(())
+}
+
 /// Open a new verification challenge and queue its message in the caller's transaction.
 pub(crate) async fn issue_challenge_tx(
     tx: &mut Transaction<'_, Postgres>,
@@ -342,10 +368,38 @@ pub async fn submit_request(
     pool: &PgPool,
     input: PrivacyRequestInput,
 ) -> Result<Acknowledgement, GelyanError> {
-    let rights = input.validate()?;
     let store_id = default_intake_store_id(pool)
         .await?
         .ok_or_else(unavailable)?;
+    submit_request_for_store(pool, input, store_id).await
+}
+
+/// Resolve a storefront origin only against the merchant's persisted active stores.
+pub async fn intake_store_for_origin(pool: &PgPool, origin: &str) -> Result<Uuid, GelyanError> {
+    let origin = parse_trusted_origin(origin).map_err(|_| unavailable())?;
+    let stores: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+        "SELECT s.id, s.channel_id, s.base_url FROM stores s JOIN channels c ON c.id = s.channel_id
+         WHERE s.is_active AND c.is_active ORDER BY s.is_default DESC, s.created_at, s.id",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    let mut matching = stores
+        .into_iter()
+        .filter(|(_, _, base)| parse_trusted_origin(base).is_ok_and(|base| base == origin));
+    let (id, channel, _) = matching.next().ok_or_else(unavailable)?;
+    if matching.any(|(_, other, _)| other != channel) {
+        return Err(unavailable());
+    }
+    Ok(id)
+}
+
+pub async fn submit_request_for_store(
+    pool: &PgPool,
+    input: PrivacyRequestInput,
+    store_id: Uuid,
+) -> Result<Acknowledgement, GelyanError> {
+    let rights = input.validate()?;
     let mut tx = pool.begin().await.map_err(db_error)?;
     let scope = scope_of_store(&mut *tx, store_id).await?;
     let (request_id, received_at, response_due_at) =
@@ -384,29 +438,42 @@ pub async fn confirm_verification(
         .open(CapabilityPurpose::Verify, token)
         .ok_or_else(link_unavailable)?;
     let mut tx = pool.begin().await.map_err(db_error)?;
-    let row: Option<(Uuid, bool)> = sqlx::query_as(
-        "SELECT p.id,
-                c.consumed_at IS NULL AND c.superseded_at IS NULL
-                AND c.expires_at > transaction_timestamp() AND p.status = 'received'
-                AND p.disposed_at IS NULL
-         FROM privacy_verification_challenges c
-         JOIN privacy_requests p ON p.id = c.request_id
-         WHERE c.id = $1 FOR UPDATE OF c, p",
+    // Take the request lock before the challenge lock, as resend and assisted verification do.
+    let request_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT p.id FROM privacy_requests p JOIN privacy_verification_challenges c ON c.request_id = p.id
+         WHERE c.id = $1 AND p.status = 'received' AND p.disposed_at IS NULL FOR UPDATE OF p",
     )
     .bind(challenge_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(db_error)?;
-    let Some((request_id, true)) = row else {
+    let Some(request_id) = request_id else {
         return Err(link_unavailable());
     };
-    sqlx::query(
-        "UPDATE privacy_verification_challenges SET consumed_at = transaction_timestamp() WHERE id = $1",
+    let consumed = sqlx::query(
+        "UPDATE privacy_verification_challenges SET consumed_at = clock_timestamp()
+         WHERE id = $1 AND consumed_at IS NULL AND superseded_at IS NULL
+           AND expires_at > clock_timestamp()",
     )
     .bind(challenge_id)
     .execute(&mut *tx)
     .await
-    .map_err(db_error)?;
+    .map_err(|error| {
+        if error
+            .as_database_error()
+            .and_then(|db| db.code())
+            .as_deref()
+            == Some("23514")
+        {
+            link_unavailable()
+        } else {
+            db_error(error)
+        }
+    })?
+    .rows_affected();
+    if consumed != 1 {
+        return Err(link_unavailable());
+    }
     mark_verified_tx(&mut tx, request_id, "email_link", None, None).await?;
     sqlx::query(
         "INSERT INTO privacy_audit_events (request_id, action, target_type, target_id)
@@ -432,6 +499,7 @@ pub(crate) async fn mark_verified_tx(
     sqlx::query(
         "UPDATE privacy_requests SET status = 'verified', verified_at = transaction_timestamp(),
                 verification_method = $2, verification_evidence = $3, verified_by = $4,
+                reply_verified_at = CASE WHEN $2 = 'email_link' THEN clock_timestamp() ELSE reply_verified_at END,
                 revision = revision + 1
          WHERE id = $1 AND status = 'received'",
     )

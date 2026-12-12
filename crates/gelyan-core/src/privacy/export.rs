@@ -14,7 +14,7 @@ use gelyan_ext::MediaStorage;
 use gelyan_types::GelyanError;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{Acquire, PgConnection, PgPool, postgres::PgAdvisoryLock};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use uuid::Uuid;
@@ -29,7 +29,7 @@ use crate::mail::EmailTemplateId;
 /// First path segment of every privacy object (never served by the public media route).
 pub const PRIVACY_STORAGE_PREFIX: &str = "privacy";
 /// Version of the documented export format (`docs/specs/privacy-export-format.md`).
-pub const FORMAT_VERSION: &str = "1.0";
+pub const FORMAT_VERSION: &str = "2.0";
 
 fn not_ready(message: &str) -> GelyanError {
     GelyanError::Conflict {
@@ -68,8 +68,7 @@ fn map_array(value: &Value, f: impl Fn(&Value) -> Value) -> Value {
     )
 }
 
-/// Art. 20: only what the person provided (account, addresses, order details they typed,
-/// withdrawal declarations), without derived statuses, totals or retention metadata.
+/// Art. 20: eligible data collected for account and order performance.
 #[must_use]
 pub fn portable_subset(data: &Value) -> Value {
     json!({
@@ -82,9 +81,6 @@ pub fn portable_subset(data: &Value) -> Value {
             let mut out = pick(o, &["order_number", "placed_at", "contact", "billing_address", "shipping_address", "pickup_point"]);
             out["items"] = map_array(&o["items"], |i| pick(i, &["sku", "name", "qty_ordered", "selected_options"]));
             out
-        }),
-        "withdrawals": map_array(&data["withdrawals"], |w| {
-            pick(w, &["confirmed_at", "given_name", "family_name", "submitted_order_reference", "receipt_email", "requested_items", "reason"])
         }),
     })
 }
@@ -177,7 +173,7 @@ pub async fn prepare_export(
 ) -> Result<Uuid, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_error)?;
     let locked = lock_request(&mut tx, handler, id, Some(revision)).await?;
-    if locked.status != "verified" || locked.closed {
+    if locked.status != "verified" || locked.closed || !locked.reply_verified {
         return Err(not_ready("only a verified, open request can be exported"));
     }
     let scope =
@@ -189,7 +185,8 @@ pub async fn prepare_export(
     }
     let live: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM privacy_exports WHERE request_id = $1
-                        AND deleted_at IS NULL AND expires_at > statement_timestamp())",
+                        AND deleted_at IS NULL AND revoked_at IS NULL AND expires_at > statement_timestamp()
+                        AND (ready_at IS NOT NULL OR created_at > statement_timestamp() - interval '5 minutes'))",
     )
     .bind(id)
     .fetch_one(&mut *tx)
@@ -222,8 +219,6 @@ pub async fn prepare_export(
     .fetch_one(&mut *tx)
     .await
     .map_err(db_error)?;
-    tx.commit().await.map_err(db_error)?;
-
     let controller = json!({ "name": name, "legal_name": legal_name, "contact_email": contact });
     let doc = build_document(
         scope,
@@ -241,49 +236,98 @@ pub async fn prepare_export(
     let object = Uuid::now_v7();
     let key = format!("{PRIVACY_STORAGE_PREFIX}/exports/{object}.json");
     let size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
-    storage.put(&key, bytes, "application/json").await?;
-
-    let recorded = record_export(pool, handler, id, revision, scope, &key, &sha256, size).await;
-    if recorded.is_err()
-        && let Err(err) = storage.delete(&key).await
-    {
-        tracing::warn!(error = %err, "unrecorded privacy export could not be deleted");
-    }
-    recorded
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn record_export(
-    pool: &PgPool,
-    handler: Handler,
-    id: Uuid,
-    revision: i32,
-    scope: &str,
-    key: &str,
-    sha256: &str,
-    size: i64,
-) -> Result<Uuid, GelyanError> {
-    let mut tx = pool.begin().await.map_err(db_error)?;
-    let locked = lock_request(&mut tx, handler, id, Some(revision)).await?;
-    if locked.status != "verified" || locked.closed || locked.erasure_executed {
-        return Err(not_ready("the request changed while the copy was prepared"));
-    }
-    let export_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO privacy_exports (request_id, scope, format_version, storage_key, sha256,
+    sqlx::query(
+        "INSERT INTO privacy_exports (id, request_id, scope, format_version, storage_key, sha256,
              byte_size, created_by, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, transaction_timestamp() + interval '24 hours')
-         RETURNING id",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, transaction_timestamp() + interval '24 hours')",
     )
+    .bind(object)
     .bind(id)
     .bind(scope)
     .bind(FORMAT_VERSION)
-    .bind(key)
-    .bind(sha256)
+    .bind(&key)
+    .bind(&sha256)
     .bind(size)
     .bind(handler.admin_id)
-    .fetch_one(&mut *tx)
+    .execute(&mut *tx)
     .await
     .map_err(db_error)?;
+    tx.commit().await.map_err(db_error)?;
+
+    let lock = export_storage_lock(object);
+    let mut guard = lock
+        .acquire(pool.acquire().await.map_err(db_error)?)
+        .await
+        .map_err(db_error)?;
+    let recorded = async {
+        let staging: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM privacy_exports WHERE id = $1 AND ready_at IS NULL
+                 AND deleted_at IS NULL AND revoked_at IS NULL AND expires_at > clock_timestamp())",
+        )
+        .bind(object)
+        .fetch_one(guard.as_mut())
+        .await
+        .map_err(db_error)?;
+        if !staging {
+            return Err(not_ready("the request changed while the copy was prepared"));
+        }
+        storage
+            .put(&key, bytes, "application/json")
+            .await
+            .map_err(|_| GelyanError::ServiceUnavailable {
+                message: "private export storage is unavailable".to_owned(),
+            })?;
+        record_export(guard.as_mut(), handler, id, revision, object).await
+    }
+    .await;
+    if recorded.is_err() {
+        // The durable staging row also lets the worker recover after a crash here.
+        let _ = sqlx::query(
+            "UPDATE privacy_exports SET revoked_at = clock_timestamp()
+             WHERE id = $1 AND revoked_at IS NULL AND ready_at IS NULL",
+        )
+        .bind(object)
+        .execute(guard.as_mut())
+        .await;
+    }
+    guard.release_now().await.map_err(db_error)?;
+    recorded
+}
+
+pub(crate) fn export_storage_lock(id: Uuid) -> PgAdvisoryLock {
+    PgAdvisoryLock::new(format!("gelyan:privacy-export:{id}"))
+}
+
+async fn record_export(
+    conn: &mut PgConnection,
+    handler: Handler,
+    id: Uuid,
+    revision: i32,
+    export_id: Uuid,
+) -> Result<Uuid, GelyanError> {
+    let mut tx = conn.begin().await.map_err(db_error)?;
+    let locked = lock_request(&mut tx, handler, id, Some(revision)).await?;
+    if locked.status != "verified"
+        || locked.closed
+        || locked.erasure_executed
+        || !locked.reply_verified
+    {
+        return Err(not_ready("the request changed while the copy was prepared"));
+    }
+    let ready = sqlx::query(
+        "UPDATE privacy_exports SET ready_at = clock_timestamp()
+         WHERE id = $1 AND request_id = $2 AND ready_at IS NULL AND deleted_at IS NULL
+           AND revoked_at IS NULL AND expires_at > clock_timestamp()",
+    )
+    .bind(export_id)
+    .bind(id)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_error)?
+    .rows_affected();
+    if ready != 1 {
+        return Err(not_ready("the copy is no longer available"));
+    }
     let message_id: Uuid = sqlx::query_scalar(
         "INSERT INTO privacy_messages (request_id, kind, export_id) VALUES ($1, 'export_ready', $2)
          RETURNING id",
@@ -346,7 +390,8 @@ pub async fn download_export(
     let row: Option<(String, String)> = sqlx::query_as(
         "SELECT x.storage_key, x.sha256 FROM privacy_exports x
          JOIN privacy_requests p ON p.id = x.request_id
-         WHERE x.id = $1 AND x.deleted_at IS NULL AND x.expires_at > statement_timestamp()
+         WHERE x.id = $1 AND x.ready_at IS NOT NULL AND x.revoked_at IS NULL
+           AND x.deleted_at IS NULL AND x.expires_at > clock_timestamp()
            AND p.disposed_at IS NULL",
     )
     .bind(export_id)
@@ -356,7 +401,8 @@ pub async fn download_export(
     let (storage_key, digest) = row.ok_or_else(link_unavailable)?;
     let bytes = storage
         .get(&storage_key)
-        .await?
+        .await
+        .map_err(|_| link_unavailable())?
         .ok_or_else(link_unavailable)?;
     if hex::encode(Sha256::digest(&bytes)) != digest {
         tracing::error!("privacy export integrity check failed");
@@ -366,7 +412,8 @@ pub async fn download_export(
     let request_id: Option<Uuid> = sqlx::query_scalar(
         "UPDATE privacy_exports SET download_count = download_count + 1,
                 first_downloaded_at = COALESCE(first_downloaded_at, statement_timestamp())
-         WHERE id = $1 AND deleted_at IS NULL AND expires_at > statement_timestamp()
+         WHERE id = $1 AND ready_at IS NOT NULL AND revoked_at IS NULL
+           AND deleted_at IS NULL AND expires_at > clock_timestamp()
          RETURNING request_id",
     )
     .bind(export_id)

@@ -71,29 +71,52 @@ const RIGHTS: { key: PrivacyRightDto; label: string; hint: string }[] = [
           </fieldset>
           <div class="grid gap-3 sm:grid-cols-2">
             <label class="grid gap-1">
-              Prénom
+              <span id="privacy-first-label">Prénom</span>
               <input class="kp-input w-full" autocomplete="given-name" [formField]="request.given_name"
-                     [attr.aria-invalid]="validationAnnounced() && !draft().given_name.trim() ? 'true' : null" />
+                     aria-labelledby="privacy-first-label"
+                     [attr.aria-invalid]="validationAnnounced() && (request.given_name().invalid() || !draft().given_name.trim()) ? 'true' : null"
+                     [attr.aria-describedby]="validationAnnounced() && (request.given_name().invalid() || !draft().given_name.trim()) ? 'privacy-first-error' : null" />
+              @if (validationAnnounced() && (request.given_name().invalid() || !draft().given_name.trim())) {
+                <span id="privacy-first-error" class="kp-sm">Indiquez un prénom de 100 caractères au plus.</span>
+              }
             </label>
             <label class="grid gap-1">
-              Nom
+              <span id="privacy-last-label">Nom</span>
               <input class="kp-input w-full" autocomplete="family-name" [formField]="request.family_name"
-                     [attr.aria-invalid]="validationAnnounced() && !draft().family_name.trim() ? 'true' : null" />
+                     aria-labelledby="privacy-last-label"
+                     [attr.aria-invalid]="validationAnnounced() && (request.family_name().invalid() || !draft().family_name.trim()) ? 'true' : null"
+                     [attr.aria-describedby]="validationAnnounced() && (request.family_name().invalid() || !draft().family_name.trim()) ? 'privacy-last-error' : null" />
+              @if (validationAnnounced() && (request.family_name().invalid() || !draft().family_name.trim())) {
+                <span id="privacy-last-error" class="kp-sm">Indiquez un nom de 100 caractères au plus.</span>
+              }
             </label>
           </div>
           <label class="grid gap-1">
-            Adresse e-mail pour la réponse
+            <span id="privacy-email-label">Adresse e-mail pour la réponse</span>
             <input class="kp-input w-full" type="email" autocomplete="email" [formField]="request.reply_email"
-                   [attr.aria-invalid]="validationAnnounced() && request.reply_email().invalid() ? 'true' : null" />
+                   aria-labelledby="privacy-email-label"
+                   [attr.aria-invalid]="validationAnnounced() && request.reply_email().invalid() ? 'true' : null"
+                   [attr.aria-describedby]="validationAnnounced() && request.reply_email().invalid() ? 'privacy-email-error' : null" />
+            @if (validationAnnounced() && request.reply_email().invalid()) {
+              <span id="privacy-email-error" class="kp-sm">Indiquez une adresse e-mail valide, de 254 caractères au plus.</span>
+            }
           </label>
           <label class="grid gap-1">
             Numéros de commande (facultatif)
             <span class="kp-sm">Utile si vous avez commandé sans compte.</span>
-            <input class="kp-input w-full" [formField]="request.order_references" />
+            <input class="kp-input w-full" [formField]="request.order_references"
+                   [attr.aria-describedby]="validationAnnounced() && request.order_references().invalid() ? 'privacy-references-error' : null" />
+            @if (validationAnnounced() && request.order_references().invalid()) {
+              <span id="privacy-references-error" class="kp-sm">Limitez les références à 500 caractères.</span>
+            }
           </label>
           <label class="grid gap-1">
             Précisions (facultatif)
-            <textarea class="kp-input w-full" rows="3" [formField]="request.details"></textarea>
+            <textarea class="kp-input w-full" rows="3" [formField]="request.details"
+                      [attr.aria-describedby]="validationAnnounced() && request.details().invalid() ? 'privacy-details-error' : null"></textarea>
+            @if (validationAnnounced() && request.details().invalid()) {
+              <span id="privacy-details-error" class="kp-sm">Limitez les précisions à 2 000 caractères.</span>
+            }
           </label>
           @if (error()) {
             <p id="privacy-submit-error" role="alert" tabindex="-1">{{ error() }}</p>

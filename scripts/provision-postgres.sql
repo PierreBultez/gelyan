@@ -4,6 +4,7 @@
 -- Execute ONCE per PostgreSQL 18+ cluster as a superuser (`postgres`):
 --   sudo -u postgres psql -v migrator_password="'CHANGE_ME_MIGRATOR'" \
 --                         -v app_password="'CHANGE_ME_APP'" \
+--                         -v privacy_password="'CHANGE_ME_PRIVACY'" \
 --                         -f scripts/provision-postgres.sql
 --
 -- For local development quickstart with default dev passwords, run:
@@ -16,6 +17,11 @@
 \if :{?migrator_password}
 \else
 \set migrator_password '''gelyan_migrator_dev'''
+\endif
+
+\if :{?privacy_password}
+\else
+\set privacy_password '''gelyan_privacy_dev'''
 \endif
 
 \if :{?app_password}
@@ -36,6 +42,13 @@ SELECT format(
 )
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gelyan_app')
 \gexec
+
+SELECT format('CREATE ROLE gelyan_privacy LOGIN PASSWORD %s', :'privacy_password')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gelyan_privacy')
+\gexec
+
+-- The privacy service can use the ordinary schema. The ordinary service cannot switch to it.
+GRANT gelyan_app TO gelyan_privacy WITH INHERIT TRUE, SET FALSE;
 
 -- Owning the database lets gelyan_migrator install trusted extensions (ltree, pg_trgm, btree_gist)
 -- without ever needing SUPERUSER privileges.

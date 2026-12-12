@@ -1751,6 +1751,14 @@ pub async fn cancel_order_items_pre_invoice(
 
 /// Fetch a single immutable invoice with all line items.
 pub async fn get_invoice(pool: &PgPool, invoice_id: Uuid) -> Result<InvoiceDetail, GelyanError> {
+    let mut conn = pool.acquire().await.map_err(db_err)?;
+    get_invoice_conn(&mut conn, invoice_id).await
+}
+
+pub(crate) async fn get_invoice_conn(
+    conn: &mut sqlx::PgConnection,
+    invoice_id: Uuid,
+) -> Result<InvoiceDetail, GelyanError> {
     let row = sqlx::query(
         r#"
         SELECT
@@ -1769,7 +1777,7 @@ pub async fn get_invoice(pool: &PgPool, invoice_id: Uuid) -> Result<InvoiceDetai
         "#,
     )
     .bind(invoice_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(db_err)?
     .ok_or_else(|| GelyanError::NotFound {
@@ -1798,7 +1806,7 @@ pub async fn get_invoice(pool: &PgPool, invoice_id: Uuid) -> Result<InvoiceDetai
         "#,
     )
     .bind(invoice_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await
     .map_err(db_err)?;
 
@@ -3251,6 +3259,14 @@ pub async fn get_credit_memo(
     pool: &PgPool,
     credit_memo_id: Uuid,
 ) -> Result<CreditMemoDetail, GelyanError> {
+    let mut conn = pool.acquire().await.map_err(db_err)?;
+    get_credit_memo_conn(&mut conn, credit_memo_id).await
+}
+
+pub(crate) async fn get_credit_memo_conn(
+    conn: &mut sqlx::PgConnection,
+    credit_memo_id: Uuid,
+) -> Result<CreditMemoDetail, GelyanError> {
     let row = sqlx::query(
         r#"
         SELECT
@@ -3271,7 +3287,7 @@ pub async fn get_credit_memo(
         "#,
     )
     .bind(credit_memo_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(db_err)?
     .ok_or_else(|| GelyanError::NotFound {
@@ -3291,7 +3307,7 @@ pub async fn get_credit_memo(
         "#,
     )
     .bind(credit_memo_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await
     .map_err(db_err)?;
 
@@ -3326,7 +3342,7 @@ pub async fn get_credit_memo(
         "#,
     )
     .bind(credit_memo_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(db_err)?;
 

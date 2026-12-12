@@ -28,8 +28,49 @@ CREATE INDEX idx_privacy_access_grants_channel ON privacy_access_grants (channel
 CREATE INDEX idx_privacy_access_grants_granted_by ON privacy_access_grants (granted_by);
 CREATE INDEX idx_privacy_access_grants_revoked_by ON privacy_access_grants (revoked_by);
 REVOKE ALL ON privacy_access_grants FROM gelyan_app;
-GRANT SELECT, INSERT ON privacy_access_grants TO gelyan_app;
-GRANT UPDATE (revoked_at, revoked_by) ON privacy_access_grants TO gelyan_app;
+GRANT SELECT ON privacy_access_grants TO gelyan_privacy;
+
+CREATE FUNCTION privacy_grant_access(p_admin UUID, p_channel UUID, p_owner UUID, p_reason TEXT)
+RETURNS UUID
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    grant_id UUID;
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM admin_users WHERE id = p_owner AND is_active AND role_code = 'super_admin') THEN
+        RAISE EXCEPTION 'a deployment owner must manage privacy grants' USING ERRCODE = '42501';
+    END IF;
+    INSERT INTO privacy_access_grants (admin_user_id, channel_id, granted_by, reason)
+    VALUES (p_admin, p_channel, p_owner, p_reason) ON CONFLICT DO NOTHING RETURNING id INTO grant_id;
+    IF grant_id IS NOT NULL THEN
+        INSERT INTO privacy_audit_events (actor_id, action, target_type, target_id)
+        VALUES (p_owner, 'grant_created', 'admin_user', p_admin);
+    END IF;
+    RETURN grant_id;
+END;
+$$;
+
+CREATE FUNCTION privacy_revoke_access(p_grant UUID, p_owner UUID)
+RETURNS UUID
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    user_id UUID;
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM admin_users WHERE id = p_owner AND is_active AND role_code = 'super_admin') THEN
+        RAISE EXCEPTION 'a deployment owner must manage privacy grants' USING ERRCODE = '42501';
+    END IF;
+    UPDATE privacy_access_grants SET revoked_at = clock_timestamp(), revoked_by = p_owner
+    WHERE id = p_grant AND revoked_at IS NULL RETURNING admin_user_id INTO user_id;
+    IF user_id IS NOT NULL THEN
+        INSERT INTO privacy_audit_events (actor_id, action, target_type, target_id)
+        VALUES (p_owner, 'grant_revoked', 'admin_user', user_id);
+    END IF;
+    RETURN user_id;
+END;
+$$;
+REVOKE ALL ON FUNCTION privacy_grant_access(UUID, UUID, UUID, TEXT),
+    privacy_revoke_access(UUID, UUID) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION privacy_grant_access(UUID, UUID, UUID, TEXT),
+    privacy_revoke_access(UUID, UUID) TO gelyan_privacy;
 
 CREATE FUNCTION privacy_handler_can(p_admin UUID, p_channel UUID) RETURNS BOOLEAN
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
@@ -40,7 +81,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_te
     );
 $$;
 REVOKE ALL ON FUNCTION privacy_handler_can(UUID, UUID) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION privacy_handler_can(UUID, UUID) TO gelyan_app;
+GRANT EXECUTE ON FUNCTION privacy_handler_can(UUID, UUID) TO gelyan_privacy;
 
 CREATE TABLE privacy_requests (
     id                    UUID PRIMARY KEY DEFAULT uuidv7(),
@@ -68,6 +109,9 @@ CREATE TABLE privacy_requests (
     verification_method   TEXT NULL CHECK (verification_method IN ('email_link', 'assisted')),
     verification_evidence TEXT NULL CHECK (verification_evidence IS NULL OR length(verification_evidence) <= 2000),
     verified_by           UUID NULL REFERENCES admin_users(id) ON DELETE RESTRICT,
+    reply_verified_at     TIMESTAMPTZ NULL,
+    reply_verified_by     UUID NULL REFERENCES admin_users(id) ON DELETE RESTRICT,
+    reply_verification_evidence TEXT NULL CHECK (length(reply_verification_evidence) <= 2000),
     identity_status       TEXT NOT NULL DEFAULT 'pending'
                           CHECK (identity_status IN ('pending', 'matched', 'ambiguous', 'unlinked')),
     erasure_executed_at   TIMESTAMPTZ NULL,
@@ -105,7 +149,8 @@ BEGIN
     IF TG_OP = 'INSERT' THEN
         IF NEW.status <> 'received' OR NEW.revision <> 0 OR NEW.verified_at IS NOT NULL
            OR NEW.closed_at IS NOT NULL OR NEW.erasure_executed_at IS NOT NULL
-           OR NEW.disposed_at IS NOT NULL OR NEW.extended_due_at IS NOT NULL THEN
+           OR NEW.disposed_at IS NOT NULL OR NEW.extended_due_at IS NOT NULL
+           OR NEW.reply_verified_at IS NOT NULL THEN
             RAISE EXCEPTION 'a privacy request starts as received' USING ERRCODE = '23514';
         END IF;
         IF NOT EXISTS (
@@ -129,7 +174,7 @@ BEGIN
         RAISE EXCEPTION 'a disposed privacy request is frozen' USING ERRCODE = '23514';
     END IF;
     IF NEW.disposed_at IS NOT NULL THEN
-        IF current_user = 'gelyan_app' THEN
+        IF current_user IN ('gelyan_app', 'gelyan_privacy') THEN
             RAISE EXCEPTION 'privacy files are disposed only by the disposal routine' USING ERRCODE = '42501';
         END IF;
         RETURN NEW;
@@ -144,6 +189,10 @@ BEGIN
     IF OLD.verified_at IS NOT NULL AND (NEW.verified_at, NEW.verification_method, NEW.verification_evidence, NEW.verified_by)
        IS DISTINCT FROM (OLD.verified_at, OLD.verification_method, OLD.verification_evidence, OLD.verified_by) THEN
         RAISE EXCEPTION 'verification is recorded once' USING ERRCODE = '23514';
+    END IF;
+    IF OLD.reply_verified_at IS NOT NULL AND (NEW.reply_verified_at, NEW.reply_verified_by, NEW.reply_verification_evidence)
+       IS DISTINCT FROM (OLD.reply_verified_at, OLD.reply_verified_by, OLD.reply_verification_evidence) THEN
+        RAISE EXCEPTION 'the reply address is confirmed once' USING ERRCODE = '23514';
     END IF;
     IF OLD.erasure_executed_at IS NOT NULL AND (NEW.erasure_executed_at, NEW.erasure_summary)
        IS DISTINCT FROM (OLD.erasure_executed_at, OLD.erasure_summary) THEN
@@ -182,10 +231,11 @@ END;
 $$;
 
 REVOKE ALL ON privacy_requests FROM gelyan_app;
-GRANT SELECT, INSERT ON privacy_requests TO gelyan_app;
+GRANT SELECT, INSERT ON privacy_requests TO gelyan_privacy;
 GRANT UPDATE (status, revision, extended_due_at, extension_reason, verified_at, verification_method,
-    verification_evidence, verified_by, identity_status, closed_at, closed_by, outcome_reason)
-    ON privacy_requests TO gelyan_app;
+    verification_evidence, verified_by, reply_verified_at, reply_verified_by,
+    reply_verification_evidence, identity_status, closed_at, closed_by, outcome_reason)
+    ON privacy_requests TO gelyan_privacy;
 
 -- No secret is stored: the emailed token is an HMAC of the challenge id under a server key.
 CREATE TABLE privacy_verification_challenges (
@@ -215,25 +265,26 @@ BEGIN
        OR OLD.consumed_at IS NOT NULL OR OLD.superseded_at IS NOT NULL THEN
         RAISE EXCEPTION 'a verification challenge is used once' USING ERRCODE = '23514';
     END IF;
-    IF NEW.consumed_at IS NOT NULL AND (NEW.consumed_at <> transaction_timestamp()
-        OR NEW.consumed_at >= OLD.expires_at) THEN
-        RAISE EXCEPTION 'a verification challenge is consumed before expiry' USING ERRCODE = '23514';
+    IF NEW.consumed_at IS NOT NULL THEN
+        NEW.consumed_at := clock_timestamp();
+        IF NEW.consumed_at >= OLD.expires_at THEN
+            RAISE EXCEPTION 'a verification challenge is consumed before expiry' USING ERRCODE = '23514';
+        END IF;
     END IF;
     RETURN NEW;
 END;
 $$;
 CREATE TRIGGER trg_privacy_challenges_guard BEFORE INSERT OR UPDATE ON privacy_verification_challenges
     FOR EACH ROW EXECUTE FUNCTION guard_privacy_challenge();
-CREATE TRIGGER trg_privacy_challenges_no_delete BEFORE DELETE ON privacy_verification_challenges
-    FOR EACH ROW EXECUTE FUNCTION forbid_runtime_delete();
 REVOKE ALL ON privacy_verification_challenges FROM gelyan_app;
-GRANT SELECT, INSERT ON privacy_verification_challenges TO gelyan_app;
-GRANT UPDATE (consumed_at, superseded_at) ON privacy_verification_challenges TO gelyan_app;
+GRANT SELECT, INSERT ON privacy_verification_challenges TO gelyan_privacy;
+GRANT UPDATE (consumed_at, superseded_at) ON privacy_verification_challenges TO gelyan_privacy;
 
 -- Proportionate linkage: each record carries its basis and the handler's decision.
 CREATE TABLE privacy_request_records (
     request_id   UUID NOT NULL REFERENCES privacy_requests(id) ON DELETE RESTRICT,
-    record_type  TEXT NOT NULL CHECK (record_type IN ('customer', 'order', 'withdrawal')),
+    record_type  TEXT NOT NULL CHECK (record_type IN (
+                     'customer', 'order', 'withdrawal', 'cart', 'invoice', 'credit_memo')),
     record_id    UUID NOT NULL,
     basis        TEXT NOT NULL CHECK (basis IN (
                      'account_email', 'account_order', 'email_and_name', 'email_and_reference',
@@ -243,12 +294,12 @@ CREATE TABLE privacy_request_records (
     decided_by   UUID NULL REFERENCES admin_users(id) ON DELETE RESTRICT,
     decided_at   TIMESTAMPTZ NULL,
     PRIMARY KEY (request_id, record_type, record_id),
-    CHECK (decision = 'pending' OR basis <> 'email_only' OR decided_by IS NOT NULL)
+    CHECK (decision = 'pending' OR (decided_by IS NOT NULL AND decided_at IS NOT NULL))
 );
 CREATE INDEX idx_privacy_request_records_admin ON privacy_request_records (decided_by);
 REVOKE ALL ON privacy_request_records FROM gelyan_app;
-GRANT SELECT ON privacy_request_records TO gelyan_app;
-GRANT UPDATE (decision, note, decided_by, decided_at) ON privacy_request_records TO gelyan_app;
+GRANT SELECT ON privacy_request_records TO gelyan_privacy;
+GRANT UPDATE (decision, note, decided_by, decided_at) ON privacy_request_records TO gelyan_privacy;
 
 CREATE TABLE privacy_exports (
     id                  UUID PRIMARY KEY DEFAULT uuidv7(),
@@ -263,8 +314,11 @@ CREATE TABLE privacy_exports (
     expires_at          TIMESTAMPTZ NOT NULL,
     download_count      INTEGER NOT NULL DEFAULT 0 CHECK (download_count >= 0),
     first_downloaded_at TIMESTAMPTZ NULL,
+    ready_at            TIMESTAMPTZ NULL,
+    revoked_at          TIMESTAMPTZ NULL,
     deleted_at          TIMESTAMPTZ NULL,
     delete_attempts     INTEGER NOT NULL DEFAULT 0 CHECK (delete_attempts >= 0),
+    delete_retry_at     TIMESTAMPTZ NULL,
     delete_failure_code TEXT NULL CHECK (delete_failure_code ~ '^[a-z0-9_]{1,64}$'),
     CHECK (expires_at = created_at + interval '24 hours')
 );
@@ -277,6 +331,9 @@ BEGIN
     IF TG_OP = 'INSERT' THEN
         NEW.created_at := transaction_timestamp();
         NEW.expires_at := NEW.created_at + interval '24 hours';
+        NEW.ready_at := NULL;
+        NEW.revoked_at := NULL;
+        NEW.deleted_at := NULL;
         RETURN NEW;
     END IF;
     IF (NEW.id, NEW.request_id, NEW.scope, NEW.format_version, NEW.storage_key, NEW.sha256,
@@ -284,10 +341,13 @@ BEGIN
        IS DISTINCT FROM (OLD.id, OLD.request_id, OLD.scope, OLD.format_version, OLD.storage_key,
         OLD.sha256, OLD.byte_size, OLD.created_by, OLD.created_at, OLD.expires_at)
        OR (OLD.deleted_at IS NOT NULL AND NEW.deleted_at IS DISTINCT FROM OLD.deleted_at)
+       OR (OLD.ready_at IS NOT NULL AND NEW.ready_at IS DISTINCT FROM OLD.ready_at)
+       OR (OLD.revoked_at IS NOT NULL AND NEW.revoked_at IS DISTINCT FROM OLD.revoked_at)
        OR NEW.download_count < OLD.download_count THEN
         RAISE EXCEPTION 'a privacy export is immutable' USING ERRCODE = '23514';
     END IF;
-    IF NEW.download_count > OLD.download_count AND (OLD.deleted_at IS NOT NULL
+    IF NEW.download_count > OLD.download_count AND (OLD.ready_at IS NULL
+        OR OLD.revoked_at IS NOT NULL OR OLD.deleted_at IS NOT NULL
         OR statement_timestamp() >= OLD.expires_at) THEN
         RAISE EXCEPTION 'an expired export cannot be served' USING ERRCODE = '23514';
     END IF;
@@ -297,9 +357,27 @@ $$;
 CREATE TRIGGER trg_privacy_exports_stamp BEFORE INSERT OR UPDATE ON privacy_exports
     FOR EACH ROW EXECUTE FUNCTION stamp_privacy_export();
 REVOKE ALL ON privacy_exports FROM gelyan_app;
-GRANT SELECT, INSERT ON privacy_exports TO gelyan_app;
-GRANT UPDATE (download_count, first_downloaded_at, deleted_at, delete_attempts, delete_failure_code)
-    ON privacy_exports TO gelyan_app;
+GRANT SELECT, INSERT ON privacy_exports TO gelyan_privacy;
+GRANT UPDATE (download_count, first_downloaded_at, ready_at, revoked_at,
+    delete_attempts, delete_failure_code, delete_retry_at)
+    ON privacy_exports TO gelyan_privacy;
+
+CREATE FUNCTION privacy_revoke_changed_export() RETURNS TRIGGER
+LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+    IF (TG_OP = 'INSERT' AND NEW.decision = 'included')
+       OR (TG_OP = 'UPDATE' AND NEW.decision IS DISTINCT FROM OLD.decision) THEN
+        UPDATE privacy_exports SET revoked_at = clock_timestamp()
+        WHERE request_id = NEW.request_id AND revoked_at IS NULL
+          AND (deleted_at IS NULL OR first_downloaded_at IS NOT NULL);
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER trg_privacy_revoke_changed_export
+    AFTER INSERT OR UPDATE OF decision ON privacy_request_records
+    FOR EACH ROW EXECUTE FUNCTION privacy_revoke_changed_export();
+REVOKE ALL ON FUNCTION privacy_revoke_changed_export() FROM PUBLIC;
 
 -- Frozen response contents (extension notice, fulfilment, partial answer or refusal).
 CREATE TABLE privacy_messages (
@@ -319,7 +397,7 @@ CREATE TABLE privacy_messages (
 CREATE INDEX idx_privacy_messages_request ON privacy_messages (request_id);
 CREATE INDEX idx_privacy_messages_export ON privacy_messages (export_id);
 REVOKE ALL ON privacy_messages FROM gelyan_app;
-GRANT SELECT, INSERT ON privacy_messages TO gelyan_app;
+GRANT SELECT, INSERT ON privacy_messages TO gelyan_privacy;
 
 -- Art. 19: recipients informed of an erasure or restriction.
 CREATE TABLE privacy_recipient_notices (
@@ -334,7 +412,7 @@ CREATE TABLE privacy_recipient_notices (
 CREATE INDEX idx_privacy_recipient_notices_request ON privacy_recipient_notices (request_id);
 CREATE INDEX idx_privacy_recipient_notices_admin ON privacy_recipient_notices (recorded_by);
 REVOKE ALL ON privacy_recipient_notices FROM gelyan_app;
-GRANT SELECT, INSERT ON privacy_recipient_notices TO gelyan_app;
+GRANT SELECT, INSERT ON privacy_recipient_notices TO gelyan_privacy;
 
 -- Who did what, to which record, when and why — never the record contents.
 CREATE TABLE privacy_audit_events (
@@ -351,7 +429,7 @@ CREATE INDEX idx_privacy_audit_events_request ON privacy_audit_events (request_i
 CREATE INDEX idx_privacy_audit_events_actor ON privacy_audit_events (actor_id);
 CREATE INDEX idx_privacy_audit_events_target ON privacy_audit_events (target_type, target_id);
 REVOKE ALL ON privacy_audit_events FROM gelyan_app;
-GRANT SELECT, INSERT ON privacy_audit_events TO gelyan_app;
+GRANT SELECT, INSERT ON privacy_audit_events TO gelyan_privacy;
 
 -- Identifiers only: replayed after a restore before the database returns to service.
 CREATE TABLE privacy_erasure_journal (
@@ -359,14 +437,14 @@ CREATE TABLE privacy_erasure_journal (
     request_id   UUID NULL,
     action       TEXT NOT NULL CHECK (action IN (
                      'customer_erased', 'order_restricted', 'cart_deleted', 'order_anonymized',
-                     'invoice_anonymized', 'credit_memo_anonymized', 'withdrawal_disposed',
+                     'invoice_anonymized', 'credit_memo_anonymized', 'withdrawal_restricted', 'withdrawal_disposed',
                      'privacy_request_disposed', 'export_deleted')),
     target_id    UUID NOT NULL,
     recorded_at  TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
 CREATE INDEX idx_privacy_erasure_journal_target ON privacy_erasure_journal (action, target_id);
 REVOKE ALL ON privacy_erasure_journal FROM gelyan_app;
-GRANT SELECT ON privacy_erasure_journal TO gelyan_app;
+GRANT SELECT ON privacy_erasure_journal TO gelyan_privacy;
 
 DO $$
 DECLARE
@@ -382,6 +460,11 @@ END $$;
 CREATE FUNCTION forbid_append_only_update() RETURNS TRIGGER
 LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
+    IF TG_TABLE_NAME = 'privacy_audit_events' AND current_user NOT IN ('gelyan_app', 'gelyan_privacy')
+       AND (to_jsonb(NEW) - 'purpose') = (to_jsonb(OLD) - 'purpose')
+       AND to_jsonb(NEW) -> 'purpose' = 'null'::jsonb THEN
+        RETURN NEW;
+    END IF;
     RAISE EXCEPTION '% is append-only', TG_TABLE_NAME USING ERRCODE = '42501';
 END;
 $$;
@@ -391,8 +474,8 @@ CREATE TRIGGER trg_privacy_erasure_journal_append_only BEFORE UPDATE ON privacy_
     FOR EACH ROW EXECUTE FUNCTION forbid_append_only_update();
 
 REVOKE ALL ON archive_access_exceptions FROM gelyan_app;
-GRANT SELECT ON archive_access_exceptions TO gelyan_app;
-GRANT UPDATE (closed_at, close_reason) ON archive_access_exceptions TO gelyan_app;
+GRANT SELECT ON archive_access_exceptions TO gelyan_privacy;
+GRANT UPDATE (closed_at, close_reason) ON archive_access_exceptions TO gelyan_privacy;
 CREATE FUNCTION guard_archive_exception() RETURNS TRIGGER
 LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
@@ -406,4 +489,3 @@ END;
 $$;
 CREATE TRIGGER trg_archive_exceptions_guard BEFORE UPDATE ON archive_access_exceptions
     FOR EACH ROW EXECUTE FUNCTION guard_archive_exception();
-

@@ -112,10 +112,12 @@ fn summary_from_row(r: &sqlx::postgres::PgRow) -> Result<RequestSummary, GelyanE
     })
 }
 
-const SUMMARY_COLUMNS: &str = "p.id, p.rights, p.origin, p.status, p.identity_status, p.reply_email,
-    p.received_at, COALESCE(p.extended_due_at, p.response_due_at) AS due_at,
+const SUMMARY_COLUMNS: &str =
+    "p.id, p.rights, p.origin, p.status, p.identity_status, p.reply_email,
+    p.received_at, privacy_effective_due_at(p.id, p.response_due_at, p.extended_due_at) AS due_at,
     p.extended_due_at IS NOT NULL AS extended,
-    (p.closed_at IS NULL AND COALESCE(p.extended_due_at, p.response_due_at) < statement_timestamp()) AS overdue,
+    (p.closed_at IS NULL AND privacy_effective_due_at(p.id, p.response_due_at, p.extended_due_at)
+         < statement_timestamp()) AS overdue,
     p.erasure_executed_at IS NOT NULL AS erasure_executed, p.disposed_at IS NOT NULL AS disposed";
 
 /// Queue filter.
@@ -151,7 +153,7 @@ pub async fn list_requests(
          WHERE privacy_handler_can($1, p.channel_id)
            AND ($2::text IS NULL OR p.status = $2)
            AND (NOT $3 OR p.closed_at IS NULL)
-         ORDER BY (p.closed_at IS NULL) DESC, COALESCE(p.extended_due_at, p.response_due_at), p.id
+         ORDER BY (p.closed_at IS NULL) DESC, due_at, p.id
          LIMIT 50 OFFSET $4"
     )))
     .bind(handler.admin_id)
@@ -189,6 +191,7 @@ pub struct ExportView {
     #[serde(with = "time::serde::rfc3339")]
     pub expires_at: OffsetDateTime,
     pub download_count: i32,
+    pub available: bool,
     #[serde(with = "time::serde::rfc3339::option")]
     pub deleted_at: Option<OffsetDateTime>,
     pub delete_failure_code: Option<String>,
@@ -235,6 +238,7 @@ pub struct RequestDetail {
     #[serde(with = "time::serde::rfc3339::option")]
     pub verified_at: Option<OffsetDateTime>,
     pub verification_method: Option<String>,
+    pub reply_verified: bool,
     pub verification_evidence: Option<String>,
     pub outcome_reason: Option<String>,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -257,7 +261,8 @@ pub async fn get_request(
     let row = sqlx::query(AssertSqlSafe(format!(
         "SELECT {SUMMARY_COLUMNS}, p.revision, p.given_name, p.family_name, p.order_references,
                 p.details, p.extension_reason, p.verified_at, p.verification_method,
-                p.verification_evidence, p.outcome_reason, p.closed_at, p.erasure_summary
+                p.verification_evidence, p.outcome_reason, p.closed_at, p.erasure_summary,
+                p.reply_verified_at IS NOT NULL AS reply_verified
          FROM privacy_requests p WHERE p.id = $1 AND privacy_handler_can($2, p.channel_id)"
     )))
     .bind(id)
@@ -295,8 +300,9 @@ pub async fn get_request(
         .map_err(db_error)?;
     let exports = sqlx::query(
         "SELECT id, scope, format_version, byte_size, created_at, expires_at, download_count,
+                (revoked_at IS NULL AND deleted_at IS NULL AND expires_at > clock_timestamp()) AS available,
                 deleted_at, delete_failure_code
-         FROM privacy_exports WHERE request_id = $1 ORDER BY created_at",
+         FROM privacy_exports WHERE request_id = $1 AND ready_at IS NOT NULL ORDER BY created_at",
     )
     .bind(id)
     .fetch_all(&mut *tx)
@@ -312,6 +318,7 @@ pub async fn get_request(
             created_at: r.try_get("created_at").map_err(db_error)?,
             expires_at: r.try_get("expires_at").map_err(db_error)?,
             download_count: r.try_get("download_count").map_err(db_error)?,
+            available: r.try_get("available").map_err(db_error)?,
             deleted_at: r.try_get("deleted_at").map_err(db_error)?,
             delete_failure_code: r.try_get("delete_failure_code").map_err(db_error)?,
         })
@@ -396,6 +403,7 @@ pub async fn get_request(
         extension_reason: row.try_get("extension_reason").map_err(db_error)?,
         verified_at: row.try_get("verified_at").map_err(db_error)?,
         verification_method: row.try_get("verification_method").map_err(db_error)?,
+        reply_verified: row.try_get("reply_verified").map_err(db_error)?,
         verification_evidence: row.try_get("verification_evidence").map_err(db_error)?,
         outcome_reason: row.try_get("outcome_reason").map_err(db_error)?,
         closed_at: row.try_get("closed_at").map_err(db_error)?,
@@ -415,6 +423,7 @@ pub(crate) struct Locked {
     pub rights: Vec<String>,
     pub store_id: Uuid,
     pub reply_email: Option<String>,
+    pub reply_verified: bool,
     pub erasure_executed: bool,
     pub closed: bool,
 }
@@ -426,7 +435,8 @@ pub(crate) async fn lock_request(
     revision: Option<i32>,
 ) -> Result<Locked, GelyanError> {
     let row = sqlx::query(
-        "SELECT id, status, rights, store_id, reply_email, revision, disposed_at IS NOT NULL AS disposed,
+        "SELECT id, status, rights, store_id, reply_email, reply_verified_at IS NOT NULL AS reply_verified,
+                revision, disposed_at IS NOT NULL AS disposed,
                 erasure_executed_at IS NOT NULL AS erasure_executed, closed_at IS NOT NULL AS closed,
                 privacy_handler_can($2, channel_id) AS allowed
          FROM privacy_requests WHERE id = $1 FOR UPDATE",
@@ -452,6 +462,7 @@ pub(crate) async fn lock_request(
         rights: row.try_get("rights").map_err(db_error)?,
         store_id: row.try_get("store_id").map_err(db_error)?,
         reply_email: row.try_get("reply_email").map_err(db_error)?,
+        reply_verified: row.try_get("reply_verified").map_err(db_error)?,
         erasure_executed: row.try_get("erasure_executed").map_err(db_error)?,
         closed: row.try_get("closed").map_err(db_error)?,
     })
@@ -501,12 +512,17 @@ pub async fn file_assisted(
     let rights = input.validate()?;
     let mut tx = pool.begin().await.map_err(db_error)?;
     let scope = scope_of_store(&mut *tx, channel_store_id).await?;
-    let allowed: bool = sqlx::query_scalar("SELECT privacy_handler_can($1, $2)")
-        .bind(handler.admin_id)
-        .bind(scope.channel_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db_error)?;
+    let allowed: bool = sqlx::query_scalar(
+        "SELECT privacy_handler_can($1, $2)
+            AND EXISTS (SELECT 1 FROM stores s JOIN channels c ON c.id = s.channel_id
+                        WHERE s.id = $3 AND s.is_active AND c.is_active)",
+    )
+    .bind(handler.admin_id)
+    .bind(scope.channel_id)
+    .bind(channel_store_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_error)?;
     if !allowed {
         return Err(not_found());
     }
@@ -519,7 +535,6 @@ pub async fn file_assisted(
         Some(handler.admin_id),
     )
     .await?;
-    issue_challenge_tx(&mut tx, id, &scope, &input.reply_email).await?;
     audit_tx(
         &mut tx,
         Some(id),
@@ -531,6 +546,22 @@ pub async fn file_assisted(
     .await?;
     tx.commit().await.map_err(db_error)?;
     Ok(id)
+}
+
+pub async fn intake_stores(
+    pool: &PgPool,
+    handler: Handler,
+) -> Result<Vec<(Uuid, String)>, GelyanError> {
+    sqlx::query_as(
+        "SELECT s.id, c.name || ' · ' || s.name
+         FROM stores s JOIN channels c ON c.id = s.channel_id
+         WHERE s.is_active AND c.is_active AND privacy_handler_can($1, c.id)
+         ORDER BY s.is_default DESC, c.name, s.name, s.id",
+    )
+    .bind(handler.admin_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)
 }
 
 /// Send a fresh verification link (the previous one stops working).
@@ -601,6 +632,46 @@ pub async fn verify_assisted(
     .await?;
     tx.commit().await.map_err(db_error)?;
     Ok(identity)
+}
+
+/// Record independent evidence that the assisted requester controls the delivery address.
+pub async fn verify_reply_address(
+    pool: &PgPool,
+    handler: Handler,
+    id: Uuid,
+    revision: i32,
+    evidence: &str,
+) -> Result<(), GelyanError> {
+    let evidence = require_text("evidence", evidence, 2000)?;
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let request = lock_request(&mut tx, handler, id, Some(revision)).await?;
+    if request.status != "verified" || request.reply_verified {
+        return Err(GelyanError::Conflict {
+            code: "privacy_request_not_ready".to_owned(),
+            message: "only an unconfirmed reply address of a verified request can be confirmed"
+                .to_owned(),
+        });
+    }
+    sqlx::query(
+        "UPDATE privacy_requests SET reply_verified_at = clock_timestamp(), reply_verified_by = $2,
+            reply_verification_evidence = $3, revision = revision + 1 WHERE id = $1",
+    )
+    .bind(id)
+    .bind(handler.admin_id)
+    .bind(evidence)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    audit_tx(
+        &mut tx,
+        Some(id),
+        handler.admin_id,
+        "reply_address_verified",
+        None,
+        None,
+    )
+    .await?;
+    tx.commit().await.map_err(db_error)
 }
 
 async fn refresh_identity(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<(), GelyanError> {
@@ -698,7 +769,16 @@ pub async fn add_record(
     note: &str,
 ) -> Result<(), GelyanError> {
     let note = require_text("note", note, 2000)?;
-    if !["order", "customer", "withdrawal"].contains(&record_type) {
+    if ![
+        "order",
+        "customer",
+        "withdrawal",
+        "cart",
+        "invoice",
+        "credit_memo",
+    ]
+    .contains(&record_type)
+    {
         return Err(invalid("record_type"));
     }
     let reference = require_text("reference", reference, 254)?;
@@ -797,10 +877,10 @@ pub async fn extend_deadline(
     let reason = require_text("reason", reason, 2000)?;
     let mut tx = pool.begin().await.map_err(db_error)?;
     let locked = lock_request(&mut tx, handler, id, Some(revision)).await?;
-    if locked.closed {
+    if locked.closed || !locked.reply_verified {
         return Err(GelyanError::Conflict {
             code: "privacy_request_not_ready".to_owned(),
-            message: "the request is closed".to_owned(),
+            message: "the request must be open and its notification address verified".to_owned(),
         });
     }
     let extended: OffsetDateTime = sqlx::query_scalar(
@@ -874,17 +954,17 @@ pub async fn execute_erasure(
         .iter()
         .any(|r| r == "access" || r == "portability");
     if wants_copy {
-        let exported: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM privacy_exports WHERE request_id = $1)",
-        )
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db_error)?;
+        let exported: bool = sqlx::query_scalar("SELECT privacy_export_remitted($1)")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
         if !exported {
             return Err(GelyanError::Conflict {
                 code: "privacy_export_required_first".to_owned(),
-                message: "prepare the requested copy before executing the erasure".to_owned(),
+                message:
+                    "make the requested copy available and send its notification before erasure"
+                        .to_owned(),
             });
         }
     }
@@ -967,13 +1047,11 @@ pub async fn close_request(
         });
     }
     if outcome == "fulfilled" {
-        let exported: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM privacy_exports WHERE request_id = $1)",
-        )
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db_error)?;
+        let exported: bool = sqlx::query_scalar("SELECT privacy_export_remitted($1)")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
         let copy = locked.rights.iter().any(|r| r != "erasure");
         let erase = locked.rights.iter().any(|r| r == "erasure");
         if (copy && !exported) || (erase && !locked.erasure_executed) {
@@ -982,6 +1060,16 @@ pub async fn close_request(
                 message: "every requested right must be executed before a full answer".to_owned(),
             });
         }
+    }
+    if outcome == "refused" {
+        sqlx::query(
+            "UPDATE privacy_exports SET revoked_at = clock_timestamp()
+             WHERE request_id = $1 AND deleted_at IS NULL AND revoked_at IS NULL",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?;
     }
     sqlx::query(
         "UPDATE privacy_requests SET status = $2, closed_at = transaction_timestamp(),
@@ -1013,8 +1101,10 @@ pub async fn close_request(
         "retained": retained,
         "extended_due_display": Value::Null,
     });
-    let email = locked.reply_email.ok_or_else(not_found)?;
-    queue_message_tx(&mut tx, id, &scope, &email, "response", &ctx).await?;
+    if locked.reply_verified {
+        let email = locked.reply_email.ok_or_else(not_found)?;
+        queue_message_tx(&mut tx, id, &scope, &email, "response", &ctx).await?;
+    }
     audit_tx(
         &mut tx,
         Some(id),
@@ -1037,13 +1127,20 @@ fn display_retention(summary: &Value, tz: &str) -> Value {
             .map(|t| format_datetime_display(t, tz))
             .unwrap_or_default()
     };
+    let access = |v: &Value| match v["state"].as_str() {
+        Some("restricted") => {
+            "Archive restreinte : accès limité aux personnes habilitées, pour un motif tracé"
+        }
+        Some("anonymized") => "Données anonymisées",
+        _ => "Données conservées pour les opérations en cours",
+    };
     let mut lines = Vec::new();
     for o in summary["orders"].as_array().into_iter().flatten() {
         lines.push(json!({
             "label": format!("Commande {}", o["order_number"].as_str().unwrap_or("")),
             "ground": "Pièce comptable et preuve du contrat (Code de commerce L123-22, Code de la consommation L213-1)",
             "until": when(&o["retained_until"]),
-            "access": "Archive restreinte : accès limité aux personnes habilitées, pour un motif tracé",
+            "access": access(o),
         }));
     }
     for d in summary["documents"].as_array().into_iter().flatten() {
@@ -1056,7 +1153,7 @@ fn display_retention(summary: &Value, tz: &str) -> Value {
             "label": format!("{label} {}", d["number"].as_str().unwrap_or("")),
             "ground": "Pièce comptable (Code de commerce L123-22)",
             "until": when(&d["retained_until"]),
-            "access": "Archive restreinte : accès limité aux personnes habilitées, pour un motif tracé",
+            "access": access(d),
         }));
     }
     for w in summary["withdrawals"].as_array().into_iter().flatten() {
@@ -1119,17 +1216,39 @@ pub async fn find_archived_order(
     order_number: &str,
     purpose: &str,
 ) -> Result<Value, GelyanError> {
+    find_archived_order_in_channel(pool, handler, order_number, purpose, None).await
+}
+
+pub async fn find_archived_order_in_channel(
+    pool: &PgPool,
+    handler: Handler,
+    order_number: &str,
+    purpose: &str,
+    channel: Option<Uuid>,
+) -> Result<Value, GelyanError> {
     let purpose = require_text("purpose", purpose, 2000)?;
     let number = require_text("order_number", order_number, 100)?;
-    let id: Option<Uuid> = sqlx::query_scalar("SELECT privacy_archive_lookup($1, $2)")
+    let matches: Vec<Uuid> = sqlx::query_scalar("SELECT privacy_archive_lookup($1, $2, $3)")
         .bind(handler.admin_id)
         .bind(&number)
-        .fetch_one(pool)
+        .bind(channel)
+        .fetch_all(pool)
         .await
         .map_err(db_error)?;
-    let id = id.ok_or_else(|| GelyanError::NotFound {
-        resource: "archived order".to_owned(),
-    })?;
+    let id = match matches.as_slice() {
+        [id] => *id,
+        [] => {
+            return Err(GelyanError::NotFound {
+                resource: "archived order".to_owned(),
+            });
+        }
+        _ => {
+            return Err(GelyanError::Conflict {
+                code: "privacy_archive_scope_required".to_owned(),
+                message: "select the channel for this order number".to_owned(),
+            });
+        }
+    };
     read_archived_order(pool, handler, id, &purpose).await
 }
 
@@ -1512,33 +1631,23 @@ pub async fn grant_privacy_access(
     .await
     .map_err(db_error)?;
     let admin = admin.ok_or_else(|| invalid("admin_email"))?;
-    let id: Option<Uuid> = sqlx::query_scalar(
-        "INSERT INTO privacy_access_grants (admin_user_id, channel_id, granted_by, reason)
-         VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING id",
-    )
-    .bind(admin)
-    .bind(channel_id)
-    .bind(granted_by)
-    .bind(&reason)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|err| match &err {
-        sqlx::Error::Database(db) if db.code().as_deref() == Some("23503") => invalid("channel_id"),
-        _ => db_error(err),
-    })?;
+    let id: Option<Uuid> = sqlx::query_scalar("SELECT privacy_grant_access($1, $2, $3, $4)")
+        .bind(admin)
+        .bind(channel_id)
+        .bind(granted_by)
+        .bind(&reason)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|err| match &err {
+            sqlx::Error::Database(db) if db.code().as_deref() == Some("23503") => {
+                invalid("channel_id")
+            }
+            _ => db_error(err),
+        })?;
     let id = id.ok_or_else(|| GelyanError::Conflict {
         code: "privacy_grant_exists".to_owned(),
         message: "this administrator already holds this grant".to_owned(),
     })?;
-    audit_tx(
-        &mut tx,
-        None,
-        granted_by,
-        "grant_created",
-        Some(("admin_user", admin)),
-        Some(&reason),
-    )
-    .await?;
     tx.commit().await.map_err(db_error)?;
     Ok(id)
 }
@@ -1549,26 +1658,14 @@ pub async fn revoke_privacy_access(
     grant_id: Uuid,
 ) -> Result<(), GelyanError> {
     let mut tx = pool.begin().await.map_err(db_error)?;
-    let admin: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE privacy_access_grants SET revoked_at = transaction_timestamp(), revoked_by = $2
-         WHERE id = $1 AND revoked_at IS NULL RETURNING admin_user_id",
-    )
-    .bind(grant_id)
-    .bind(revoked_by)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(db_error)?;
-    let admin = admin.ok_or_else(|| GelyanError::NotFound {
+    let admin: Option<Uuid> = sqlx::query_scalar("SELECT privacy_revoke_access($1, $2)")
+        .bind(grant_id)
+        .bind(revoked_by)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_error)?;
+    admin.ok_or_else(|| GelyanError::NotFound {
         resource: "grant".to_owned(),
     })?;
-    audit_tx(
-        &mut tx,
-        None,
-        revoked_by,
-        "grant_revoked",
-        Some(("admin_user", admin)),
-        None,
-    )
-    .await?;
     tx.commit().await.map_err(db_error)
 }

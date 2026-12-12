@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 use crate::{
     ApiError, AppState,
+    admin_invoicing::FacturxPdfBody,
     error::{AdminJson, AdminPath, AdminQuery},
     security::AuthenticatedAdmin,
 };
@@ -149,11 +150,22 @@ fn token_of(dto: &PrivacyCapabilityDto) -> Result<&str, ApiError> {
 )]
 pub async fn post_privacy_request(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     AdminJson(body): AdminJson<PrivacyRequestDto>,
 ) -> Result<Response, ApiError> {
-    let ack = privacy::submit_request(&state.db, body.into())
-        .await
-        .map_err(|e| ApiError::from(e).with_instance("/api/store/v1/privacy/requests"))?;
+    let result = if let Some(origin) = headers.get(header::ORIGIN) {
+        let origin = origin.to_str().map_err(|_| {
+            ApiError::from(GelyanError::ServiceUnavailable {
+                message: "privacy request intake is unavailable".to_owned(),
+            })
+        })?;
+        let store = privacy::intake_store_for_origin(&state.privacy_db, origin).await?;
+        privacy::submit_request_for_store(&state.privacy_db, body.into(), store).await
+    } else {
+        privacy::submit_request(&state.privacy_db, body.into()).await
+    };
+    let ack =
+        result.map_err(|e| ApiError::from(e).with_instance("/api/store/v1/privacy/requests"))?;
     Ok((
         StatusCode::ACCEPTED,
         Json(PrivacyAcknowledgementDto::from(ack)),
@@ -166,6 +178,10 @@ pub async fn post_privacy_request(
     request_body = PrivacyCapabilityDto,
     responses(
         (status = 200, description = "The request is verified", body = PrivacyVerificationResultDto),
+        (status = 400, description = "Malformed JSON", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 413, description = "Body exceeds the request limit", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 415, description = "Expected JSON", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Invalid field", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "Link unknown, used, superseded or expired", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 429, description = "Rate exceeded", body = ProblemDetails, content_type = "application/problem+json"),
     )
@@ -175,7 +191,7 @@ pub async fn post_privacy_verification(
     AdminJson(body): AdminJson<PrivacyCapabilityDto>,
 ) -> Result<Json<PrivacyVerificationResultDto>, ApiError> {
     let key = state.config_service.privacy_capability_key();
-    let outcome = privacy::confirm_verification(&state.db, &key, token_of(&body)?)
+    let outcome = privacy::confirm_verification(&state.privacy_db, &key, token_of(&body)?)
         .await
         .map_err(|e| ApiError::from(e).with_instance("/api/store/v1/privacy/verifications"))?;
     Ok(Json(PrivacyVerificationResultDto {
@@ -183,13 +199,54 @@ pub async fn post_privacy_verification(
     }))
 }
 
+#[derive(ToSchema)]
+#[allow(dead_code)]
+pub struct PrivacyExportDataDto {
+    #[schema(value_type = Vec<Object>)]
+    accounts: Vec<Value>,
+    #[schema(value_type = Vec<Object>)]
+    orders: Vec<Value>,
+    #[schema(value_type = Option<Vec<Object>>)]
+    carts: Option<Vec<Value>>,
+    #[schema(value_type = Option<Vec<Object>>)]
+    documents: Option<Vec<Value>>,
+    #[schema(value_type = Option<Vec<Object>>)]
+    withdrawals: Option<Vec<Value>>,
+    #[schema(value_type = Option<Object>)]
+    request_submission: Option<Value>,
+}
+
+#[derive(ToSchema)]
+#[allow(dead_code)]
+pub struct PrivacyExportDocumentDto {
+    format: String,
+    format_version: String,
+    #[schema(format = DateTime)]
+    generated_at: String,
+    scope: String,
+    #[schema(value_type = Object)]
+    controller: Value,
+    #[schema(value_type = Object)]
+    request: Value,
+    notice: String,
+    #[schema(value_type = Option<Object>)]
+    context: Option<Value>,
+    access: Option<PrivacyExportDataDto>,
+    portability: Option<PrivacyExportDataDto>,
+}
+
 #[utoipa::path(
     post, path = "/api/store/v1/privacy/exports/download", operation_id = "downloadPrivacyExport", tag = "storefront",
     request_body = PrivacyCapabilityDto,
     responses(
-        (status = 200, description = "The JSON export (attachment, no-store)", content_type = "application/json", body = Object),
+        (status = 200, description = "The versioned JSON export (attachment, no-store)", content_type = "application/json", body = PrivacyExportDocumentDto),
+        (status = 400, description = "Malformed JSON", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 413, description = "Body exceeds the request limit", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 415, description = "Expected JSON", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Invalid field", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "Link unknown or export expired", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 429, description = "Rate exceeded", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "Private storage is unavailable", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
 pub async fn post_privacy_export_download(
@@ -217,7 +274,7 @@ pub async fn post_privacy_export_download(
         })
         .with_instance(instance)
     })?;
-    let file = export::download_export(&state.db, storage.as_ref(), &key, token)
+    let file = export::download_export(&state.privacy_db, storage.as_ref(), &key, token)
         .await
         .map_err(|e| ApiError::from(e).with_instance(instance))?;
     let disposition = HeaderValue::from_str(&format!("attachment; filename=\"{}\"", file.filename))
@@ -275,7 +332,7 @@ pub async fn get_privacy_access(
     auth: AuthenticatedAdmin,
 ) -> Result<Json<PrivacyAccessDto>, ApiError> {
     Ok(Json(PrivacyAccessDto {
-        handler: handling::is_privacy_handler(&state.db, auth.session.admin.id).await?,
+        handler: handling::is_privacy_handler(&state.privacy_db, auth.session.admin.id).await?,
         can_manage_grants: auth.session.admin.role_code == "super_admin",
     }))
 }
@@ -348,7 +405,7 @@ pub async fn list_privacy_requests(
         offset: q.offset.unwrap_or_default(),
     };
     Ok(Json(
-        handling::list_requests(&state.db, handler(&auth), &filter)
+        handling::list_requests(&state.privacy_db, handler(&auth), &filter)
             .await?
             .into_iter()
             .map(Into::into)
@@ -359,8 +416,9 @@ pub async fn list_privacy_requests(
 #[utoipa::path(
     post, path = "/api/admin/v1/privacy/requests", operation_id = "fileAssistedPrivacyRequest", tag = "admin",
     request_body = PrivacyRequestDto,
+    params(PrivacyIntakeScope),
     responses(
-        (status = 201, description = "Request filed for the person; a verification link was sent", body = PrivacyCreatedDto),
+        (status = 201, description = "Request filed for the person. No notification is sent at intake.", body = PrivacyCreatedDto),
         (status = 404, description = "No privacy grant for this channel", body = ProblemDetails),
         (status = 422, description = "Invalid field", body = ProblemDetails),
     )
@@ -368,15 +426,54 @@ pub async fn list_privacy_requests(
 pub async fn post_assisted_privacy_request(
     State(state): State<AppState>,
     auth: AuthenticatedAdmin,
+    AdminQuery(scope): AdminQuery<PrivacyIntakeScope>,
     AdminJson(body): AdminJson<PrivacyRequestDto>,
 ) -> Result<Response, ApiError> {
-    let store = privacy::default_intake_store_id(&state.db)
-        .await?
-        .ok_or_else(|| GelyanError::ServiceUnavailable {
-            message: "privacy request intake is unavailable".to_owned(),
-        })?;
-    let id = handling::file_assisted(&state.db, handler(&auth), body.into(), store).await?;
+    let store = if let Some(store) = scope.store_id {
+        store
+    } else {
+        let stores = handling::intake_stores(&state.privacy_db, handler(&auth)).await?;
+        let [(store, _)] = stores.as_slice() else {
+            return Err(ApiError::from(GelyanError::Validation {
+                code: "privacy_intake_store_required".to_owned(),
+                message: "select an authorized store".to_owned(),
+                fields: Default::default(),
+            }));
+        };
+        *store
+    };
+    let id = handling::file_assisted(&state.privacy_db, handler(&auth), body.into(), store).await?;
     Ok((StatusCode::CREATED, Json(PrivacyCreatedDto { id })).into_response())
+}
+
+#[derive(Deserialize, IntoParams)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+pub struct PrivacyIntakeScope {
+    pub store_id: Option<Uuid>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PrivacyIntakeStoreDto {
+    pub id: Uuid,
+    pub name: String,
+}
+
+#[utoipa::path(
+    get, path = "/api/admin/v1/privacy/intake-stores", operation_id = "listPrivacyIntakeStores", tag = "admin",
+    responses((status = 200, description = "Active stores within the handler's grants", body = [PrivacyIntakeStoreDto]))
+)]
+pub async fn list_privacy_intake_stores(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+) -> Result<Json<Vec<PrivacyIntakeStoreDto>>, ApiError> {
+    Ok(Json(
+        handling::intake_stores(&state.privacy_db, handler(&auth))
+            .await?
+            .into_iter()
+            .map(|(id, name)| PrivacyIntakeStoreDto { id, name })
+            .collect(),
+    ))
 }
 
 #[derive(Serialize, ToSchema)]
@@ -412,6 +509,7 @@ pub struct PrivacyExportDto {
     #[schema(value_type = String, format = DateTime)]
     pub expires_at: OffsetDateTime,
     pub download_count: i32,
+    pub available: bool,
     #[serde(with = "time::serde::rfc3339::option")]
     #[schema(value_type = Option<String>, format = DateTime)]
     pub deleted_at: Option<OffsetDateTime>,
@@ -463,6 +561,7 @@ pub struct PrivacyRequestDetailDto {
     #[schema(value_type = Option<String>, format = DateTime)]
     pub verified_at: Option<OffsetDateTime>,
     pub verification_method: Option<String>,
+    pub reply_verified: bool,
     pub verification_evidence: Option<String>,
     pub outcome_reason: Option<String>,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -493,6 +592,7 @@ impl From<handling::RequestDetail> for PrivacyRequestDetailDto {
             extension_reason: d.extension_reason,
             verified_at: d.verified_at,
             verification_method: d.verification_method,
+            reply_verified: d.reply_verified,
             verification_evidence: d.verification_evidence,
             outcome_reason: d.outcome_reason,
             closed_at: d.closed_at,
@@ -524,6 +624,7 @@ impl From<handling::RequestDetail> for PrivacyRequestDetailDto {
                     created_at: x.created_at,
                     expires_at: x.expires_at,
                     download_count: x.download_count,
+                    available: x.available,
                     deleted_at: x.deleted_at,
                     delete_failure_code: x.delete_failure_code,
                 })
@@ -577,7 +678,7 @@ pub async fn get_privacy_request(
     AdminPath(id): AdminPath<Uuid>,
 ) -> Result<Json<PrivacyRequestDetailDto>, ApiError> {
     Ok(Json(
-        handling::get_request(&state.db, handler(&auth), id)
+        handling::get_request(&state.privacy_db, handler(&auth), id)
             .await?
             .into(),
     ))
@@ -693,14 +794,27 @@ admin_action!(
     "/api/admin/v1/privacy/requests/{id}/resend-verification",
     "resendPrivacyVerification",
     PrivacyRevisionDto,
-    |state, h, id, b| handling::resend_verification(&state.db, h, id, b.revision)
+    |state, h, id, b| handling::resend_verification(&state.privacy_db, h, id, b.revision)
 );
 admin_action!(
     post_privacy_verify,
     "/api/admin/v1/privacy/requests/{id}/verify",
     "verifyPrivacyRequestAssisted",
     PrivacyAssistedVerificationDto,
-    |state, h, id, b| handling::verify_assisted(&state.db, h, id, b.revision, &b.evidence)
+    |state, h, id, b| handling::verify_assisted(&state.privacy_db, h, id, b.revision, &b.evidence)
+);
+admin_action!(
+    post_privacy_verify_reply,
+    "/api/admin/v1/privacy/requests/{id}/verify-reply",
+    "verifyPrivacyReplyAddress",
+    PrivacyAssistedVerificationDto,
+    |state, h, id, b| handling::verify_reply_address(
+        &state.privacy_db,
+        h,
+        id,
+        b.revision,
+        &b.evidence
+    )
 );
 admin_action!(
     post_privacy_record_decision,
@@ -708,7 +822,7 @@ admin_action!(
     "decidePrivacyRecord",
     PrivacyRecordDecisionDto,
     |state, h, id, b| handling::decide_record(
-        &state.db,
+        &state.privacy_db,
         h,
         id,
         b.revision,
@@ -726,7 +840,7 @@ admin_action!(
     "linkPrivacyRecord",
     PrivacyRecordLinkDto,
     |state, h, id, b| handling::add_record(
-        &state.db,
+        &state.privacy_db,
         h,
         id,
         b.revision,
@@ -740,7 +854,14 @@ admin_action!(
     "/api/admin/v1/privacy/requests/{id}/extension",
     "extendPrivacyDeadline",
     PrivacyExtensionDto,
-    |state, h, id, b| handling::extend_deadline(&state.db, h, id, b.revision, b.months, &b.reason)
+    |state, h, id, b| handling::extend_deadline(
+        &state.privacy_db,
+        h,
+        id,
+        b.revision,
+        b.months,
+        &b.reason
+    )
 );
 admin_action!(
     post_privacy_notice,
@@ -748,7 +869,7 @@ admin_action!(
     "recordPrivacyRecipientNotice",
     PrivacyNoticeRequestDto,
     |state, h, id, b| handling::record_recipient_notice(
-        &state.db,
+        &state.privacy_db,
         h,
         id,
         &b.recipient,
@@ -761,7 +882,14 @@ admin_action!(
     "/api/admin/v1/privacy/requests/{id}/close",
     "closePrivacyRequest",
     PrivacyCloseDto,
-    |state, h, id, b| handling::close_request(&state.db, h, id, b.revision, &b.outcome, &b.reason)
+    |state, h, id, b| handling::close_request(
+        &state.privacy_db,
+        h,
+        id,
+        b.revision,
+        &b.outcome,
+        &b.reason
+    )
 );
 
 #[utoipa::path(
@@ -787,8 +915,14 @@ pub async fn post_privacy_export(
             .ok_or_else(|| GelyanError::ServiceUnavailable {
                 message: "private storage is unavailable".to_owned(),
             })?;
-    let export_id =
-        export::prepare_export(&state.db, storage.as_ref(), handler(&auth), id, b.revision).await?;
+    let export_id = export::prepare_export(
+        &state.privacy_db,
+        storage.as_ref(),
+        handler(&auth),
+        id,
+        b.revision,
+    )
+    .await?;
     Ok((
         StatusCode::CREATED,
         Json(PrivacyCreatedDto { id: export_id }),
@@ -812,7 +946,8 @@ pub async fn post_privacy_erasure(
     AdminPath(id): AdminPath<Uuid>,
     AdminJson(b): AdminJson<PrivacyRevisionDto>,
 ) -> Result<Json<PrivacyErasureResultDto>, ApiError> {
-    let summary = handling::execute_erasure(&state.db, handler(&auth), id, b.revision).await?;
+    let summary =
+        handling::execute_erasure(&state.privacy_db, handler(&auth), id, b.revision).await?;
     Ok(Json(PrivacyErasureResultDto { summary }))
 }
 
@@ -825,6 +960,7 @@ pub async fn post_privacy_erasure(
 pub struct ArchiveLookupDto {
     #[schema(max_length = 100)]
     pub order_number: String,
+    pub channel_id: Option<Uuid>,
     /// Why this archived record is read (recorded in the audit trail).
     #[schema(max_length = 2000)]
     pub purpose: String,
@@ -842,6 +978,7 @@ pub struct ArchiveRecordDto {
     responses(
         (status = 200, description = "One restricted order (the read is audited with its purpose)", body = ArchiveRecordDto),
         (status = 404, description = "No restricted order with this number in the handler's channels", body = ProblemDetails),
+        (status = 409, description = "Select the channel for a non-unique order number", body = ProblemDetails),
         (status = 422, description = "Purpose missing", body = ProblemDetails),
     )
 )]
@@ -850,10 +987,79 @@ pub async fn post_archive_lookup(
     auth: AuthenticatedAdmin,
     AdminJson(b): AdminJson<ArchiveLookupDto>,
 ) -> Result<Json<ArchiveRecordDto>, ApiError> {
-    let record =
-        handling::find_archived_order(&state.db, handler(&auth), &b.order_number, &b.purpose)
-            .await?;
+    let record = handling::find_archived_order_in_channel(
+        &state.privacy_db,
+        handler(&auth),
+        &b.order_number,
+        &b.purpose,
+        b.channel_id,
+    )
+    .await?;
     Ok(Json(ArchiveRecordDto { record }))
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArchiveDocumentRequestDto {
+    #[schema(max_length = 2000)]
+    pub purpose: String,
+}
+
+#[utoipa::path(
+    post, path = "/api/admin/v1/privacy/archive/documents/{kind}/{id}/download",
+    operation_id = "downloadArchivedAccountingPdf", tag = "admin",
+    params(("kind" = String, Path, description = "invoice or credit_memo"), ("id" = Uuid, Path)),
+    request_body = ArchiveDocumentRequestDto,
+    responses(
+        (status = 200, description = "Sealed Factur-X PDF with embedded XML", body = inline(FacturxPdfBody), content_type = "application/pdf"),
+        (status = 404, description = "Document unavailable", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Document has not been sealed", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "Private storage is unavailable", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn post_archive_document_download(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    AdminPath((kind, id)): AdminPath<(String, Uuid)>,
+    AdminJson(body): AdminJson<ArchiveDocumentRequestDto>,
+) -> Result<Response, ApiError> {
+    use gelyan_ext::AccountingDocumentKind;
+    let kind = match kind.as_str() {
+        "invoice" => AccountingDocumentKind::Invoice,
+        "credit_memo" => AccountingDocumentKind::CreditMemo,
+        _ => {
+            return Err(ApiError::from(GelyanError::NotFound {
+                resource: "archive document".to_owned(),
+            }));
+        }
+    };
+    let storage =
+        state
+            .registry
+            .media_storage()
+            .ok_or_else(|| GelyanError::ServiceUnavailable {
+                message: "private storage is unavailable".to_owned(),
+            })?;
+    let pdf = gelyan_core::accounting::facturx::download_archived_pdf(
+        &state.privacy_db,
+        storage.as_ref(),
+        kind,
+        id,
+        auth.session.admin.id,
+        body.purpose.trim(),
+    )
+    .await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/pdf".to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}\"", pdf.filename),
+            ),
+        ],
+        pdf.bytes,
+    )
+        .into_response())
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -883,9 +1089,15 @@ pub async fn post_archive_exception(
     AdminPath(id): AdminPath<Uuid>,
     AdminJson(b): AdminJson<ArchiveExceptionRequestDto>,
 ) -> Result<Response, ApiError> {
-    let exception =
-        handling::open_exception(&state.db, handler(&auth), id, &b.purpose, &b.reason, b.days)
-            .await?;
+    let exception = handling::open_exception(
+        &state.privacy_db,
+        handler(&auth),
+        id,
+        &b.purpose,
+        &b.reason,
+        b.days,
+    )
+    .await?;
     Ok((
         StatusCode::CREATED,
         Json(PrivacyCreatedDto { id: exception }),
@@ -912,7 +1124,7 @@ pub async fn post_close_archive_exception(
     AdminPath(id): AdminPath<Uuid>,
     AdminJson(b): AdminJson<PrivacyReasonDto>,
 ) -> Result<StatusCode, ApiError> {
-    handling::close_exception(&state.db, handler(&auth), id, &b.reason).await?;
+    handling::close_exception(&state.privacy_db, handler(&auth), id, &b.reason).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -942,7 +1154,7 @@ pub async fn list_privacy_holds(
     auth: AuthenticatedAdmin,
 ) -> Result<Json<Vec<PrivacyHoldDto>>, ApiError> {
     Ok(Json(
-        handling::list_holds(&state.db, handler(&auth))
+        handling::list_holds(&state.privacy_db, handler(&auth))
             .await?
             .into_iter()
             .map(|h| PrivacyHoldDto {
@@ -984,7 +1196,7 @@ pub async fn post_privacy_hold(
     AdminJson(b): AdminJson<PrivacyHoldRequestDto>,
 ) -> Result<Response, ApiError> {
     let id = handling::place_hold(
-        &state.db,
+        &state.privacy_db,
         handler(&auth),
         &b.target_type,
         b.target_id,
@@ -1007,7 +1219,7 @@ pub async fn post_release_privacy_hold(
     AdminPath(id): AdminPath<Uuid>,
     AdminJson(b): AdminJson<PrivacyReasonDto>,
 ) -> Result<StatusCode, ApiError> {
-    handling::release_hold(&state.db, handler(&auth), id, &b.reason).await?;
+    handling::release_hold(&state.privacy_db, handler(&auth), id, &b.reason).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1032,7 +1244,7 @@ pub async fn list_retention_policies(
     auth: AuthenticatedAdmin,
 ) -> Result<Json<Vec<RetentionPolicyDto>>, ApiError> {
     Ok(Json(
-        handling::list_retention_policies(&state.db, handler(&auth))
+        handling::list_retention_policies(&state.privacy_db, handler(&auth))
             .await?
             .into_iter()
             .map(|p| RetentionPolicyDto {
@@ -1070,7 +1282,7 @@ pub async fn put_retention_policy(
     AdminJson(b): AdminJson<RetentionPolicyUpdateDto>,
 ) -> Result<StatusCode, ApiError> {
     handling::update_retention_policy(
-        &state.db,
+        &state.privacy_db,
         handler(&auth),
         &case_type,
         b.retention_days,
@@ -1095,14 +1307,14 @@ pub async fn get_disposal_health(
     State(state): State<AppState>,
     auth: AuthenticatedAdmin,
 ) -> Result<Json<DisposalHealthDto>, ApiError> {
-    if !handling::is_privacy_handler(&state.db, auth.session.admin.id).await? {
+    if !handling::is_privacy_handler(&state.privacy_db, auth.session.admin.id).await? {
         return Err(GelyanError::NotFound {
             resource: "privacy request".to_owned(),
         }
         .into());
     }
     Ok(Json(DisposalHealthDto {
-        counts: disposal::disposal_health(&state.db).await?,
+        counts: disposal::disposal_health(&state.privacy_db).await?,
     }))
 }
 
@@ -1132,7 +1344,7 @@ pub async fn list_privacy_grants(
 ) -> Result<Json<Vec<PrivacyGrantDto>>, ApiError> {
     require_owner(&auth)?;
     Ok(Json(
-        handling::list_grants(&state.db)
+        handling::list_grants(&state.privacy_db)
             .await?
             .into_iter()
             .map(|g| PrivacyGrantDto {
@@ -1176,7 +1388,7 @@ pub async fn post_privacy_grant(
 ) -> Result<Response, ApiError> {
     require_owner(&auth)?;
     let id = handling::grant_privacy_access(
-        &state.db,
+        &state.privacy_db,
         auth.session.admin.id,
         &b.admin_email,
         b.channel_id,
@@ -1199,6 +1411,6 @@ pub async fn post_revoke_privacy_grant(
     AdminPath(id): AdminPath<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     require_owner(&auth)?;
-    handling::revoke_privacy_access(&state.db, auth.session.admin.id, id).await?;
+    handling::revoke_privacy_access(&state.privacy_db, auth.session.admin.id, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

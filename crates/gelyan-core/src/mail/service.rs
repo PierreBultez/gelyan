@@ -27,7 +27,10 @@ use gelyan_ext::{
 };
 use gelyan_types::{GelyanError, Scope};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Row};
+use sqlx::{
+    Acquire, PgPool, Row,
+    postgres::{PgAdvisoryLock, PgAdvisoryLockKey},
+};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -479,8 +482,34 @@ impl MailService {
                 .await;
         }
         let send_budget = budget - LEASE_MARGIN;
+        let subject = ["privacy_request_id", "withdrawal_id", "order_id"]
+            .into_iter()
+            .find_map(|field| row.payload_uuid(field))
+            .unwrap_or(row.id);
+        let mut conn = self.pool.acquire().await.map_err(db_err)?;
+        let key: i64 = sqlx::query_scalar(
+            "SELECT hashtextextended('gelyan:mail-eligibility:' || $1::uuid::text, 0)",
+        )
+        .bind(subject)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(db_err)?;
+        let lock = PgAdvisoryLock::with_key(PgAdvisoryLockKey::BigInt(key));
+        let mut handoff = match lock.try_acquire(conn).await.map_err(db_err)? {
+            sqlx::Either::Left(guard) => guard,
+            sqlx::Either::Right(conn) => {
+                drop(conn);
+                return self
+                    .settle_stop(
+                        &row,
+                        job,
+                        stop(StopKind::Wait, "transient", "eligibility_busy"),
+                    )
+                    .await;
+            }
+        };
         {
-            let mut tx = self.pool.begin().await.map_err(db_err)?;
+            let mut tx = handoff.as_mut().begin().await.map_err(db_err)?;
             if let Some(code) = final_eligibility_tx(
                 &mut tx,
                 &row,
@@ -490,6 +519,7 @@ impl MailService {
             .await?
             {
                 tx.rollback().await.map_err(db_err)?;
+                handoff.release_now().await.map_err(db_err)?;
                 return self
                     .settle_stop(&row, job, stop(StopKind::Failed, "permanent", code))
                     .await;
@@ -519,6 +549,7 @@ impl MailService {
             Ok(result) => result,
             Err(_elapsed) => Err(EmailTransportError::uncertain("send_deadline_exceeded")),
         };
+        handoff.release_now().await.map_err(db_err)?;
 
         // ---- 5. Settle from `sending` ----
         self.settle_handoff(&row, job, result).await
@@ -778,7 +809,8 @@ const LIST_SELECT: &str = r#"
            e.smtp_reply_code, e.transport_code, e.message_id, e.last_attempt_at, e.accepted_at,
            e.run_at, e.created_at, e.updated_at, e.idempotency_key, e.provider_message_id,
            e.relay_id,
-           CASE WHEN o.anonymized_at IS NULL THEN r.recipient_email END AS recipient_email,
+           CASE WHEN e.payload ? 'order_id' AND o.id IS NULL THEN NULL
+                WHEN o.anonymized_at IS NULL THEN r.recipient_email END AS recipient_email,
            o.id AS order_id, o.order_number, i.invoice_number, s.shipment_number
     FROM email_outbox e
     LEFT JOIN email_outbox_recipients r ON r.email_id = e.id
@@ -789,10 +821,12 @@ const LIST_SELECT: &str = r#"
 
 const LIST_WHERE: &str = r#"
     WHERE ($1::text IS NULL OR e.status = $1)
+      AND left(e.template_id, 8) <> 'privacy_'
       AND ($2::text IS NULL OR e.template_id = $2)
       AND ($3::uuid IS NULL OR e.store_id = $3)
       AND ($4::text IS NULL
-           OR (o.anonymized_at IS NULL AND r.recipient_email ILIKE '%' || $4 || '%')
+           OR (o.anonymized_at IS NULL AND (NOT e.payload ? 'order_id' OR o.id IS NOT NULL)
+               AND r.recipient_email ILIKE '%' || $4 || '%')
            OR e.message_id ILIKE '%' || $4 || '%'
            OR o.order_number ILIKE '%' || $4 || '%'
            OR i.invoice_number ILIKE '%' || $4 || '%'
@@ -947,7 +981,7 @@ pub async fn get_email_outbox_detail(
     id: Uuid,
 ) -> Result<EmailOutboxDetail, GelyanError> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{LIST_SELECT} WHERE e.id = $1"
+        "{LIST_SELECT} WHERE e.id = $1 AND left(e.template_id, 8) <> 'privacy_'"
     )))
     .bind(id)
     .fetch_optional(pool)
@@ -975,6 +1009,18 @@ pub async fn retry_email_outbox(
     accept_relay_change: bool,
 ) -> Result<EmailOutboxDetail, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    let ordinary: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM email_outbox WHERE id = $1 AND left(template_id, 8) <> 'privacy_')",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    if !ordinary {
+        return Err(GelyanError::NotFound {
+            resource: "email delivery".to_owned(),
+        });
+    }
     reserve_manual_retry_tx(&mut tx, id, accept_relay_change).await?;
     tx.commit().await.map_err(db_err)?;
     get_email_outbox_detail(pool, id).await

@@ -15,6 +15,7 @@ pub(crate) async fn lock_credit_refund(
     tx: &mut Transaction<'_, Postgres>,
     refund_id: Uuid,
 ) -> Result<Option<PgRow>, GelyanError> {
+    crate::privacy::begin_archive_work(tx, refund_id, "refund", "open_refund", None).await?;
     let payment = sqlx::query(
         "SELECT op.order_id, op.id FROM payment_refunds pr JOIN order_payments op
          ON op.id = pr.order_payment_id WHERE pr.id = $1 AND pr.credit_memo_id IS NOT NULL",

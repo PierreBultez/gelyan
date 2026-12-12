@@ -446,6 +446,14 @@ pub async fn create_shipment(
     input: &CreateShipmentInput,
 ) -> Result<ShipmentDetail, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::privacy::begin_archive_work(
+        &mut tx,
+        order_id,
+        "order",
+        "open_delivery",
+        input.actor_admin_id,
+    )
+    .await?;
 
     let order_row = sqlx::query(
         r#"
@@ -889,6 +897,14 @@ pub async fn transition_shipment(
     input: &TransitionShipmentInput,
 ) -> Result<ShipmentDetail, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::privacy::begin_archive_work(
+        &mut tx,
+        shipment_id,
+        "shipment",
+        "open_delivery",
+        input.actor_admin_id,
+    )
+    .await?;
 
     let order_row = sqlx::query(
         r#"
@@ -1185,6 +1201,8 @@ pub async fn add_shipment_track(
     }
 
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::privacy::begin_archive_work(&mut tx, shipment_id, "shipment", "open_delivery", None)
+        .await?;
     let status_raw = lock_shipment_for_tracking(&mut tx, shipment_id).await?;
     if matches!(status_raw.as_str(), "delivered" | "returned" | "canceled") {
         return Err(GelyanError::Conflict {
@@ -1233,6 +1251,8 @@ pub async fn delete_shipment_track(
     track_id: Uuid,
 ) -> Result<(), GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::privacy::begin_archive_work(&mut tx, shipment_id, "shipment", "open_delivery", None)
+        .await?;
     let status_raw = lock_shipment_for_tracking(&mut tx, shipment_id).await?;
     if !matches!(status_raw.as_str(), "created" | "shipped" | "in_transit") {
         return Err(GelyanError::Conflict {

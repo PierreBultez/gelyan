@@ -7,6 +7,8 @@
  */
 
 export interface ArchiveLookupDto {
+  /** @nullable */
+  channel_id?: string | null;
   /** @maxLength 100 */
   order_number: string;
   /**

@@ -1,9 +1,22 @@
 //! P1.3c acceptance — G1 (two channels, two people sharing an address) and G2 (restricted
-//! archive, due-record disposal, failures and replay). Everything runs as `gelyan_app`
-//! unless a step is explicitly an owner-side fixture (clock shifts, restores, injected
-//! failures). Data is synthetic.
+//! archive, due-record disposal, failures and replay). Privacy actions use `gelyan_privacy`. The archive
+//! is tested with the ordinary runtime and owner-only test fixtures use the migrator.
 
 use super::*;
+
+async fn connect_as_privacy(owner: &PgPool) -> PgPool {
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(8)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE gelyan_privacy").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect_with((*owner.connect_options()).clone())
+        .await
+        .unwrap()
+}
 use gelyan_core::privacy::{
     PrivacyRequestInput, PrivacyRight, confirm_verification, disposal, export,
     handling::{self, Handler},
@@ -38,6 +51,29 @@ async fn grant(app: &PgPool, admin: Uuid) {
     )
     .await
     .expect("grant");
+}
+
+async fn approve_record(
+    app: &PgPool,
+    handler: Handler,
+    request_id: Uuid,
+    kind: &str,
+    record_id: Uuid,
+) {
+    handling::decide_record(
+        app,
+        handler,
+        request_id,
+        revision(app, request_id).await,
+        handling::RecordDecision {
+            record_type: kind,
+            record_id,
+            include: true,
+            note: "Synthetic evidence verified by the test handler",
+        },
+    )
+    .await
+    .unwrap();
 }
 
 async fn latest_request(pool: &PgPool, email: &str) -> Uuid {
@@ -231,7 +267,7 @@ fn code_of(err: &GelyanError) -> String {
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn g1_shared_address_export_and_erasure_are_isolated(pool: PgPool) {
     gelyan_core::install_demo_data(&pool).await.unwrap();
-    let app = connect_as_gelyan_app(&pool).await;
+    let app = connect_as_privacy(&pool).await;
     register_terms(&app, "v1.0-fr", TERMS_V1).await;
     let admin = create_test_admin(&pool).await;
     let outsider = create_test_admin(&pool).await;
@@ -242,6 +278,15 @@ async fn g1_shared_address_export_and_erasure_are_isolated(pool: PgPool) {
 
     // Léa holds an account; Hugo shares the address; both placed guest orders.
     let lea = account(&pool, SHARED, "Léa", "Martin").await;
+    let other_channel: Uuid = sqlx::query_scalar(
+        "INSERT INTO channels (legal_entity_id, code, name, base_currency, default_country)
+         SELECT legal_entity_id, 'privacy-secondary', 'Secondary channel', base_currency, default_country
+         FROM channels ORDER BY created_at, id LIMIT 1 RETURNING id",
+    ).fetch_one(&pool).await.unwrap();
+    let other_account: Uuid = sqlx::query_scalar(
+        "INSERT INTO customers (channel_id, group_id, email, password_hash, first_name, last_name)
+         SELECT $1, group_id, email, password_hash, first_name, last_name FROM customers WHERE id = $2 RETURNING id",
+    ).bind(other_channel).bind(lea).fetch_one(&pool).await.unwrap();
     let (lea_order, lea_number, lea_total) = place_named_order(&app, SHARED, "Léa", "Martin").await;
     let (hugo_order, hugo_number, _) = place_named_order(&app, SHARED, "Hugo", "Bernard").await;
     pay_order(&app, lea_order, lea_total, admin).await;
@@ -376,7 +421,7 @@ async fn g1_shared_address_export_and_erasure_are_isolated(pool: PgPool) {
         "privacy_link_unavailable"
     );
 
-    // Linkage: account and name-matching guest order included; Hugo's order waits for a decision.
+    // Linkage: every candidate waits for a record-specific decision.
     let detail = handling::get_request(&app, h, id).await.unwrap();
     assert_eq!(detail.summary.identity_status, "ambiguous");
     let decision = |rid: Uuid| {
@@ -388,15 +433,20 @@ async fn g1_shared_address_export_and_erasure_are_isolated(pool: PgPool) {
     };
     assert_eq!(
         decision(lea),
-        Some(("account_email".into(), "included".into()))
+        Some(("account_email".into(), "pending".into()))
     );
     assert_eq!(
         decision(lea_order),
-        Some(("email_and_name".into(), "included".into()))
+        Some(("email_and_name".into(), "pending".into()))
     );
     assert_eq!(
         decision(hugo_order),
         Some(("email_only".into(), "pending".into()))
+    );
+    assert_eq!(
+        decision(other_account),
+        None,
+        "records from the secondary channel stay outside the request"
     );
     // A handler without the privacy grant sees nothing.
     assert!(
@@ -430,6 +480,9 @@ async fn g1_shared_address_export_and_erasure_are_isolated(pool: PgPool) {
     )
     .await
     .unwrap();
+    approve_record(&app, h, id, "customer", lea).await;
+    approve_record(&app, h, id, "order", lea_order).await;
+    approve_record(&app, h, id, "cart", lea_guest_cart).await;
     let err = handling::execute_erasure(&app, h, id, revision(&app, id).await)
         .await
         .unwrap_err();
@@ -467,7 +520,7 @@ async fn g1_shared_address_export_and_erasure_are_isolated(pool: PgPool) {
         .unwrap();
     let text = String::from_utf8(file.bytes.clone()).unwrap();
     let doc: serde_json::Value = serde_json::from_slice(&file.bytes).unwrap();
-    assert_eq!(doc["format_version"], json!("1.0"));
+    assert_eq!(doc["format_version"], json!(export::FORMAT_VERSION));
     assert!(
         doc.get("context").is_some()
             && doc.get("access").is_some()
@@ -587,7 +640,25 @@ async fn g1_shared_address_export_and_erasure_are_isolated(pool: PgPool) {
     assert_eq!(purposes, vec!["document_sealing", "open_delivery"]);
     assert_eq!(
         visible(&app, "SELECT COUNT(*) FROM orders WHERE id = $1", lea_order).await,
-        1
+        0
+    );
+    let mut delivery = app.begin().await.unwrap();
+    sqlx::query("SELECT privacy_begin_archive_target($1, 'order', 'open_delivery', $2)")
+        .bind(lea_order)
+        .bind(admin)
+        .execute(&mut *delivery)
+        .await
+        .unwrap();
+    let working_count: i64 = sqlx::query_scalar("SELECT count(*) FROM orders WHERE id = $1")
+        .bind(lea_order)
+        .fetch_one(&mut *delivery)
+        .await
+        .unwrap();
+    assert_eq!(working_count, 1);
+    delivery.commit().await.unwrap();
+    assert_eq!(
+        visible(&app, "SELECT COUNT(*) FROM orders WHERE id = $1", lea_order).await,
+        0
     );
     for (x, _) in &open {
         handling::close_exception(&app, h, *x, "Finalité close")
@@ -672,14 +743,24 @@ async fn g1_shared_address_export_and_erasure_are_isolated(pool: PgPool) {
 async fn g2a_restricted_archive_is_unreachable_by_ordinary_paths(pool: PgPool) {
     gelyan_core::install_demo_data(&pool).await.unwrap();
     let app = connect_as_gelyan_app(&pool).await;
+    let privacy = connect_as_privacy(&pool).await;
     register_terms(&app, "v1.0-fr", TERMS_V1).await;
     let admin = create_test_admin(&pool).await;
-    grant(&app, admin).await;
+    grant(&privacy, admin).await;
     let h = Handler { admin_id: admin };
     let (order, number, total) =
         place_named_order(&app, "archive@example.invalid", "Inès", "Roux").await;
     pay_order(&app, order, total, admin).await;
     let invoice = invoice_of(&app, order, admin).await;
+    let media_dir = std::env::temp_dir().join(format!("gelyan-privacy-test-{}", Uuid::now_v7()));
+    let storage: Arc<dyn MediaStorage> = Arc::new(LocalMediaStorage::new(media_dir.clone()));
+    render_pending(&app, &storage, invoice.id).await;
+    let stale = intent_of(&app, "invoice", "invoice_id", invoice.id).await;
+    let kind = gelyan_ext::AccountingDocumentKind::Invoice;
+    let sealed =
+        gelyan_core::accounting::facturx::download_pdf(&app, storage.as_ref(), kind, invoice.id)
+            .await
+            .unwrap();
     let ctx = gelyan_core::DashboardContext {
         demo_mode: false,
         search_engine: None,
@@ -726,6 +807,40 @@ async fn g2a_restricted_archive_is_unreachable_by_ordinary_paths(pool: PgPool) {
             .1,
         0
     );
+    let export = gelyan_core::AdminOrderExport::prepare(&app, &filter)
+        .await
+        .unwrap();
+    let (sender, mut rows) = tokio::sync::mpsc::channel(10);
+    export.stream(&sender).await.unwrap();
+    drop(sender);
+    assert!(rows.recv().await.is_none());
+    assert!(
+        gelyan_core::accounting::facturx::download_pdf(&app, storage.as_ref(), kind, invoice.id)
+            .await
+            .is_err()
+    );
+    let archived = gelyan_core::accounting::facturx::download_archived_pdf(
+        &privacy,
+        storage.as_ref(),
+        kind,
+        invoice.id,
+        admin,
+        "Synthetic archive inspection",
+    )
+    .await
+    .unwrap();
+    assert_eq!(archived.bytes, sealed.bytes);
+    let spy = SpyTransport::new("smtp", "smtp:global:relay.example:587:starttls");
+    let service = Arc::new(service_with(
+        &app,
+        mail_config(&app, "smtp").await,
+        vec![spy.clone()],
+        false,
+        Some(storage),
+    ));
+    run_email_job(&service, &app, stale).await.unwrap();
+    assert!(spy.sent.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(media_dir);
     // Writes are refused too (no row is reachable).
     let touched = sqlx::query("UPDATE orders SET updated_at = now() WHERE id = $1")
         .bind(order)
@@ -744,16 +859,16 @@ async fn g2a_restricted_archive_is_unreachable_by_ordinary_paths(pool: PgPool) {
     // Audited archive read by number with a purpose; nothing for a handler without grant.
     let other = create_test_admin(&pool).await;
     assert!(
-        handling::find_archived_order(&app, Handler { admin_id: other }, &number, "contrôle")
+        handling::find_archived_order(&privacy, Handler { admin_id: other }, &number, "contrôle")
             .await
             .is_err()
     );
     assert!(
-        handling::find_archived_order(&app, h, &number, " ")
+        handling::find_archived_order(&privacy, h, &number, " ")
             .await
             .is_err()
     );
-    let record = handling::find_archived_order(&app, h, &number, "Contrôle fiscal du 12/12")
+    let record = handling::find_archived_order(&privacy, h, &number, "Contrôle fiscal du 12/12")
         .await
         .unwrap();
     assert_eq!(record["order_number"], json!(number));
@@ -764,25 +879,32 @@ async fn g2a_restricted_archive_is_unreachable_by_ordinary_paths(pool: PgPool) {
         display.ends_with("\u{202f}€") && display.contains(','),
         "{display}"
     );
-    assert_eq!(visible(&app, "SELECT COUNT(*) FROM privacy_audit_events WHERE action = 'archive_read' AND target_id = $1", order).await, 1);
+    assert_eq!(visible(&privacy, "SELECT COUNT(*) FROM privacy_audit_events WHERE action = 'archive_read' AND target_id = $1", order).await, 1);
 
-    // A minimal, temporary exception reopens ONE order; closing it hides it again.
-    let x = handling::open_exception(&app, h, order, "dispute", "Litige ouvert par le client", 14)
-        .await
-        .unwrap();
+    // A temporary exception never opens ordinary SQL reads.
+    let x = handling::open_exception(
+        &privacy,
+        h,
+        order,
+        "dispute",
+        "Litige ouvert par le client",
+        14,
+    )
+    .await
+    .unwrap();
     assert!(
-        handling::open_exception(&app, h, order, "marketing", "x", 14)
+        handling::open_exception(&privacy, h, order, "marketing", "x", 14)
             .await
             .is_err()
     );
     assert!(
-        handling::open_exception(&app, h, order, "dispute", "x", 365)
+        handling::open_exception(&privacy, h, order, "dispute", "x", 365)
             .await
             .is_err()
     );
     assert_eq!(
         visible(&app, "SELECT COUNT(*) FROM orders WHERE id = $1", order).await,
-        1
+        0
     );
     assert_eq!(
         visible(
@@ -791,9 +913,9 @@ async fn g2a_restricted_archive_is_unreachable_by_ordinary_paths(pool: PgPool) {
             order
         )
         .await,
-        1
+        0
     );
-    handling::close_exception(&app, h, x, "Litige clos")
+    handling::close_exception(&privacy, h, x, "Litige clos")
         .await
         .unwrap();
     assert_eq!(
@@ -827,10 +949,17 @@ async fn g2a_restricted_archive_is_unreachable_by_ordinary_paths(pool: PgPool) {
             .await
             .is_err()
     );
-    // Grants: gelyan_app has exactly the column-level rights this sprint declared.
+    // Ordinary connections cannot read dossiers, grant access, or assume the privacy login.
+    let rejected: (bool, bool, bool, bool) = sqlx::query_as(
+        "SELECT has_table_privilege('gelyan_app', 'privacy_requests', 'SELECT'),
+                has_function_privilege('gelyan_app', 'privacy_grant_access(uuid,uuid,uuid,text)', 'EXECUTE'),
+                has_function_privilege('gelyan_app', 'privacy_begin_archive_target(uuid,text,text,uuid)', 'EXECUTE'),
+                pg_has_role('gelyan_app', 'gelyan_privacy', 'MEMBER')",
+    ).fetch_one(&app).await.unwrap();
+    assert_eq!(rejected, (false, false, false, false));
     let privileges: Vec<(String, String)> = sqlx::query_as(
         "SELECT table_name::text, privilege_type::text FROM information_schema.role_table_grants
-         WHERE grantee = 'gelyan_app' AND table_name IN ('privacy_erasure_journal', 'privacy_audit_events', 'privacy_requests')
+         WHERE grantee = 'gelyan_privacy' AND table_name IN ('privacy_erasure_journal', 'privacy_audit_events', 'privacy_requests')
          ORDER BY 1, 2",
     ).fetch_all(&pool).await.unwrap();
     assert_eq!(
@@ -842,6 +971,34 @@ async fn g2a_restricted_archive_is_unreachable_by_ordinary_paths(pool: PgPool) {
             ("privacy_requests".into(), "INSERT".into()),
             ("privacy_requests".into(), "SELECT".into()),
         ]
+    );
+
+    let (unpaid, _, _) = place_named_order(&app, "expired@example.invalid", "Marc", "Roux").await;
+    sqlx::query(
+        "UPDATE orders SET restricted_at = transaction_timestamp(), restriction_reason = 'erasure',
+         expires_at = transaction_timestamp() - interval '1 minute', tracking_token_hash = NULL
+         WHERE id = $1",
+    )
+    .bind(unpaid)
+    .execute(&pool)
+    .await
+    .unwrap();
+    handling::open_exception(&privacy, h, unpaid, "open_payment", "Pending payment", 2)
+        .await
+        .unwrap();
+    assert_eq!(
+        gelyan_core::sweep_expired_unpaid_orders(&app, 10)
+            .await
+            .unwrap()
+            .expired,
+        0
+    );
+    assert_eq!(
+        gelyan_core::sweep_expired_unpaid_orders(&privacy, 10)
+            .await
+            .unwrap()
+            .expired,
+        1
     );
 }
 
@@ -922,7 +1079,7 @@ async fn g2b_retention_boundaries_are_exact(pool: PgPool) {
     );
     set_fiscal_year_end(&pool, 12, 31).await;
 
-    let app = connect_as_gelyan_app(&pool).await;
+    let app = connect_as_privacy(&pool).await;
     register_terms(&app, "v1.0-fr", TERMS_V1).await;
     let admin = create_test_admin(&pool).await;
     let (order, _, total) =
@@ -930,7 +1087,7 @@ async fn g2b_retention_boundaries_are_exact(pool: PgPool) {
     pay_order(&app, order, total, admin).await;
     let invoice = invoice_of(&app, order, admin).await;
 
-    // Before the deadline: refused under gelyan_app, both by the routine and directly.
+    // The disposal login cannot bypass the deadline through the routine or an update.
     let due: bool = sqlx::query_scalar("SELECT privacy_anonymize_order($1)")
         .bind(order)
         .fetch_one(&app)
@@ -963,7 +1120,7 @@ async fn g2b_retention_boundaries_are_exact(pool: PgPool) {
         .execute(&mut *tx)
         .await
         .unwrap();
-    sqlx::query("SET LOCAL ROLE gelyan_app")
+    sqlx::query("SET LOCAL ROLE gelyan_privacy")
         .execute(&mut *tx)
         .await
         .unwrap();
@@ -1098,7 +1255,7 @@ impl MediaStorage for FailingDelete {
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn g2c_failures_roll_back_and_replay_after_restore(pool: PgPool) {
     gelyan_core::install_demo_data(&pool).await.unwrap();
-    let app = connect_as_gelyan_app(&pool).await;
+    let app = connect_as_privacy(&pool).await;
     register_terms(&app, "v1.0-fr", TERMS_V1).await;
     let admin = create_test_admin(&pool).await;
     grant(&app, admin).await;
@@ -1153,6 +1310,8 @@ async fn g2c_failures_roll_back_and_replay_after_restore(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::query("UPDATE privacy_disposal_retries SET retry_at = clock_timestamp() WHERE record_type = 'order' AND record_id = $1")
+        .bind(order).execute(&app).await.unwrap();
     let mut report = disposal::DisposalReport::default();
     disposal::dispose_due_records(&app, 100, &mut report)
         .await
@@ -1183,6 +1342,16 @@ async fn g2c_failures_roll_back_and_replay_after_restore(pool: PgPool) {
     )
     .await
     .unwrap();
+    handling::verify_reply_address(
+        &app,
+        h,
+        id,
+        revision(&app, id).await,
+        "Confirmed control of the reply mailbox in the synthetic assisted workflow",
+    )
+    .await
+    .unwrap();
+    approve_record(&app, h, id, "customer", lea).await;
     let media_dir = std::env::temp_dir().join(format!("gelyan-privacy-test-{}", Uuid::now_v7()));
     let storage: Arc<dyn MediaStorage> = Arc::new(LocalMediaStorage::new(media_dir.clone()));
     let export_id = export::prepare_export(&app, storage.as_ref(), h, id, revision(&app, id).await)
@@ -1207,6 +1376,11 @@ async fn g2c_failures_roll_back_and_replay_after_restore(pool: PgPool) {
     assert_eq!(report.export_delete_failures, 1);
     let health = disposal::disposal_health(&app).await.unwrap();
     assert_eq!(health["export_delete_failures"], json!(1));
+    sqlx::query("UPDATE privacy_exports SET delete_retry_at = now() WHERE id = $1")
+        .bind(export_id)
+        .execute(&app)
+        .await
+        .unwrap();
     let mut report = disposal::DisposalReport::default();
     disposal::expire_exports(&app, Some(storage.as_ref()), 10, &mut report)
         .await
@@ -1222,11 +1396,36 @@ async fn g2c_failures_roll_back_and_replay_after_restore(pool: PgPool) {
         "object removed even though never downloaded"
     );
 
+    let export_retry = handling::execute_erasure(&app, h, id, revision(&app, id).await).await;
+    assert_eq!(
+        code_of(&export_retry.unwrap_err()),
+        "privacy_export_required_first"
+    );
+    let next_export =
+        export::prepare_export(&app, storage.as_ref(), h, id, revision(&app, id).await)
+            .await
+            .unwrap();
+    let key_for_download = gelyan_core::privacy::CapabilityKey::new([2; 32]);
+    let download = key_for_download.issue(
+        gelyan_core::privacy::CapabilityPurpose::Download,
+        next_export,
+    );
+    export::download_export(&app, storage.as_ref(), &key_for_download, &download)
+        .await
+        .unwrap();
     // Erasure, then a restore from a backup that predates it, then journal replay.
     handling::execute_erasure(&app, h, id, revision(&app, id).await)
         .await
         .unwrap();
-    let journal = disposal::read_journal(&app, 0).await.unwrap();
+    storage
+        .put(
+            &key,
+            b"synthetic restored copy".to_vec(),
+            "application/json",
+        )
+        .await
+        .unwrap();
+    let journal = disposal::read_journal(&app).await.unwrap();
     assert!(
         journal
             .iter()
@@ -1251,8 +1450,11 @@ async fn g2c_failures_roll_back_and_replay_after_restore(pool: PgPool) {
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    let applied = disposal::replay_journal(&app, &journal).await.unwrap();
+    let applied = disposal::replay_journal(&pool, storage.as_ref(), &journal)
+        .await
+        .unwrap();
     assert!(applied >= 1);
+    assert!(storage.get(&key).await.unwrap().is_none());
     let email: String = sqlx::query_scalar("SELECT email FROM customers WHERE id = $1")
         .bind(lea)
         .fetch_one(&pool)
@@ -1278,7 +1480,9 @@ async fn g2c_failures_roll_back_and_replay_after_restore(pool: PgPool) {
         0
     );
     // Replaying twice changes nothing more.
-    let again = disposal::replay_journal(&app, &journal).await.unwrap();
+    let again = disposal::replay_journal(&pool, storage.as_ref(), &journal)
+        .await
+        .unwrap();
     let email2: String = sqlx::query_scalar("SELECT email FROM customers WHERE id = $1")
         .bind(lea)
         .fetch_one(&pool)
@@ -1296,7 +1500,7 @@ async fn g2c_failures_roll_back_and_replay_after_restore(pool: PgPool) {
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn g2d_holds_and_evidence_periods_bound_disposal(pool: PgPool) {
     gelyan_core::install_demo_data(&pool).await.unwrap();
-    let app = connect_as_gelyan_app(&pool).await;
+    let app = connect_as_privacy(&pool).await;
     register_terms(&app, "v1.0-fr", TERMS_V1).await;
     let admin = create_test_admin(&pool).await;
     grant(&app, admin).await;

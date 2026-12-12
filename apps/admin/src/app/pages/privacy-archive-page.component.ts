@@ -4,7 +4,7 @@ import { MatButtonModule } from '@angular/material/button';
 import { RouterLink } from '@angular/router';
 import {
   GelyanAPIService, getDisposalHealthResource, getPrivacyAccessResource, listPrivacyGrantsResource,
-  listPrivacyHoldsResource, listRetentionPoliciesResource, type RetentionPolicyDto,
+  listAdminScopesResource, listPrivacyHoldsResource, listRetentionPoliciesResource, type RetentionPolicyDto,
 } from '@gelyan/sdk-angular';
 import { type Observable, firstValueFrom } from 'rxjs';
 
@@ -19,7 +19,7 @@ interface ArchivedOrder {
   id: string; order_number: string; placed_at: string; restricted_at?: string | null; anonymized_at?: string | null;
   retention_until: string; customer_email?: string | null; customer_first_name?: string | null;
   customer_last_name?: string | null; grand_total_display?: string;
-  documents?: { kind: string; number: string; retention_until: string }[];
+  documents?: { id: string; kind: string; number: string; retention_until: string; anonymized_at?: string | null }[];
   exceptions?: { id: string; purpose: string; reason: string; ends_at: string; closed_at?: string | null }[];
   holds?: { id: string; reason: string; review_at: string }[];
 }
@@ -69,6 +69,14 @@ abstract class ArchiveSection {
           <p class="text-sm text-text-muted">Chaque lecture est consignée avec sa finalité.</p>
           <form class="grid gap-3 sm:grid-cols-[1fr_2fr_auto] sm:items-end" [formRoot]="lookupForm">
             <label class="grid gap-1">Numéro de commande<input class="rounded-md border border-line p-2" [formField]="lookupForm.order_number" /></label>
+            <label class="grid gap-1">Canal
+              <select class="rounded-md border border-line bg-surface p-2" [formField]="lookupForm.channel">
+                <option value="">Tous les canaux habilités</option>
+                @for (channel of scopes.value()?.channels ?? []; track channel.id) {
+                  <option [value]="channel.id">{{ channel.name }}</option>
+                }
+              </select>
+            </label>
             <label class="grid gap-1">Finalité de la consultation<input class="rounded-md border border-line p-2" [formField]="lookupForm.purpose" /></label>
             <button mat-flat-button type="submit" [disabled]="busy()">Consulter</button>
           </form>
@@ -81,6 +89,16 @@ abstract class ArchiveSection {
               <div><dt class="text-text-muted">Conservée jusqu’au</dt><dd>{{ date(record.retention_until) }}</dd></div>
               <div><dt class="text-text-muted">État</dt><dd>{{ record.anonymized_at ? 'Anonymisée' : 'Archive restreinte' }}</dd></div>
             </dl>
+            @for (document of record.documents ?? []; track document.id) {
+              <p class="flex flex-wrap items-center gap-2">
+                {{ typeLabels[document.kind] }} {{ document.number }} · {{ date(document.retention_until) }}
+                @if (!document.anonymized_at) {
+                  <button mat-button type="button" [disabled]="busy()" (click)="downloadDocument(document)">
+                    Télécharger le PDF Factur-X
+                  </button>
+                }
+              </p>
+            }
             @for (x of record.exceptions ?? []; track x.id) {
               @if (!x.closed_at) {
                 <p class="flex flex-wrap items-center gap-2">Accès temporaire « {{ purposeLabels[x.purpose] }} » jusqu’au {{ date(x.ends_at) }}
@@ -168,6 +186,7 @@ export class PrivacyArchiveToolsComponent extends ArchiveSection {
   protected readonly holds = listPrivacyHoldsResource();
   protected readonly policies = listRetentionPoliciesResource();
   protected readonly archived = signal<ArchivedOrder | null>(null);
+  protected readonly scopes = listAdminScopesResource();
   protected readonly editing = signal<RetentionPolicyDto | null>(null);
   protected readonly purposeLabels = ARCHIVE_EXCEPTION_PURPOSE_LABELS;
   protected readonly purposeOptions = Object.entries(ARCHIVE_EXCEPTION_PURPOSE_LABELS);
@@ -178,7 +197,8 @@ export class PrivacyArchiveToolsComponent extends ArchiveSection {
     return Object.entries(DISPOSAL_HEALTH_LABELS).map(([key, label]) => [label, counts[key] ?? 0] as const);
   });
 
-  protected readonly lookupModel = signal({ order_number: '', purpose: '' });
+  protected readonly lookupModel = signal({ order_number: '', purpose: '', channel: '' });
+  private readonly lastLookupPurpose = signal('');
   protected readonly lookupForm = form(this.lookupModel, (p) => { maxLength(p.order_number, 100); maxLength(p.purpose, 2000); },
     { submission: { action: async () => this.lookup() } });
   protected readonly exceptionModel = signal({ purpose: 'dispute', reason: '', days: 14 });
@@ -192,10 +212,26 @@ export class PrivacyArchiveToolsComponent extends ArchiveSection {
     { submission: { action: async () => this.savePolicy() } });
 
   private async lookup() {
-    const { order_number, purpose } = this.lookupModel();
+    const { order_number, purpose, channel } = this.lookupModel();
     if (!order_number.trim() || !purpose.trim()) return this.fail('Indiquez le numéro de commande et la finalité.');
-    const record = await this.run(() => this.api.readArchivedOrder({ order_number, purpose }), '');
-    if (record) this.archived.set(record.record as unknown as ArchivedOrder);
+    this.archived.set(null);
+    const record = await this.run(() => this.api.readArchivedOrder({ order_number, purpose, channel_id: channel || null }), '');
+    if (record) {
+      this.lastLookupPurpose.set(purpose);
+      this.archived.set(record.record as unknown as ArchivedOrder);
+    }
+  }
+
+  protected async downloadDocument(document: NonNullable<ArchivedOrder['documents']>[number]) {
+    const pdf = await this.run(() => this.api.downloadArchivedAccountingPdf(document.kind, document.id,
+      { purpose: this.lastLookupPurpose() }), 'Téléchargement lancé.');
+    if (!pdf) return;
+    const url = URL.createObjectURL(pdf);
+    const link = window.document.createElement('a');
+    link.href = url;
+    link.download = `${document.number}.pdf`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
   }
 
   private async openException() {
@@ -276,6 +312,15 @@ export class PrivacyArchiveToolsComponent extends ArchiveSection {
           </ul>
           <form class="grid gap-3 sm:grid-cols-[1fr_2fr_auto] sm:items-end" [formRoot]="grantForm" aria-label="Accorder une habilitation">
             <label class="grid gap-1">Adresse e-mail du compte Admin<input class="rounded-md border border-line p-2" type="email" [formField]="grantForm.email" /></label>
+            <label class="grid gap-1">Périmètre de l’habilitation
+              <select class="rounded-md border border-line bg-surface p-2" [formField]="grantForm.channel">
+                <option value="">Choisir le périmètre</option>
+                @for (channel of scopes.value()?.channels ?? []; track channel.id) {
+                  <option [value]="channel.id">{{ channel.name }}</option>
+                }
+                <option value="global">Tous les canaux</option>
+              </select>
+            </label>
             <label class="grid gap-1">Motif<input class="rounded-md border border-line p-2" [formField]="grantForm.reason" /></label>
             <button mat-flat-button type="submit" [disabled]="busy()">Accorder</button>
           </form>
@@ -286,15 +331,18 @@ export class PrivacyArchiveToolsComponent extends ArchiveSection {
 export class PrivacyGrantsComponent extends ArchiveSection {
   readonly changed = output<void>();
   protected readonly grants = listPrivacyGrantsResource();
-  protected readonly grantModel = signal({ email: '', reason: '' });
-  protected readonly grantForm = form(this.grantModel, (p) => { maxLength(p.reason, 2000); },
+  protected readonly scopes = listAdminScopesResource();
+  protected readonly grantModel = signal({ email: '', reason: '', channel: '' });
+  protected readonly grantForm = form(this.grantModel, (p) => { maxLength(p.reason, 1000); },
     { submission: { action: async () => this.grant() } });
 
   private async grant() {
-    const { email, reason } = this.grantModel();
-    if (!email.trim() || !reason.trim()) return this.fail('Indiquez l’adresse et le motif.');
-    if (await this.run(() => this.api.createPrivacyGrant({ admin_email: email, reason }), 'Habilitation accordée.')) {
-      this.grantModel.set({ email: '', reason: '' });
+    const { email, reason, channel } = this.grantModel();
+    if (!email.trim() || !reason.trim() || !channel) return this.fail('Indiquez l’adresse, le périmètre et le motif.');
+    if (await this.run(() => this.api.createPrivacyGrant({
+      admin_email: email, reason, channel_id: channel === 'global' ? null : channel,
+    }), 'Habilitation accordée.')) {
+      this.grantModel.set({ email: '', reason: '', channel: '' });
       this.grants.reload();
       this.changed.emit();
     }

@@ -16,7 +16,7 @@ import {
 import { ConfirmActionService } from '../core/confirm-action.service';
 import { AdminStatusBadgeComponent } from '../ui/admin-status-badge.component';
 
-type Mode = 'verify' | 'decide' | 'link' | 'extend' | 'notice' | 'close';
+type Mode = 'verify' | 'verifyReply' | 'decide' | 'link' | 'extend' | 'notice' | 'close';
 
 interface RetentionItem {
   order_number?: string; number?: string; case_reference?: string; kind?: string;
@@ -90,8 +90,11 @@ const ERASURE_LABELS: Readonly<Record<string, string>> = {
                 <button mat-stroked-button type="button" (click)="choose('verify')">Vérifier l’identité par un autre moyen</button>
               }
               @if (summary.status === 'verified') {
+                @if (!current.reply_verified) {
+                  <button mat-stroked-button type="button" (click)="choose('verifyReply')">Vérifier l’adresse de remise</button>
+                }
                 <button mat-stroked-button type="button" (click)="choose('link')">Rattacher une donnée</button>
-                @if (wantsExport() && !liveExport()) {
+                @if (wantsExport() && current.reply_verified && !liveExport()) {
                   <button mat-stroked-button type="button" [disabled]="busy() || summary.erasure_executed" (click)="prepareExport()">Préparer l’export</button>
                 }
                 @if (summary.rights.includes('erasure') && !summary.erasure_executed) {
@@ -111,6 +114,10 @@ const ERASURE_LABELS: Readonly<Record<string, string>> = {
                     <label class="grid gap-1">Comment l’identité a-t-elle été vérifiée ?
                       <textarea class="rounded-md border border-line p-2" rows="3" [formField]="fields.text"></textarea></label>
                   }
+                  @case ('verifyReply') {
+                    <label class="grid gap-1">Comment la personne a-t-elle prouvé qu’elle contrôle l’adresse de remise ?
+                      <textarea class="rounded-md border border-line p-2" rows="3" [formField]="fields.text"></textarea></label>
+                  }
                   @case ('decide') {
                     <p>{{ decisionTarget()?.include ? 'Inclure' : 'Exclure' }} : {{ recordLabel(decisionTarget()?.record) }}</p>
                     <label class="grid gap-1">Justification
@@ -122,6 +129,9 @@ const ERASURE_LABELS: Readonly<Record<string, string>> = {
                         <option value="order">Commande (numéro)</option>
                         <option value="customer">Compte client (adresse e-mail)</option>
                         <option value="withdrawal">Dossier de rétractation (référence)</option>
+                        <option value="cart">Panier invité (référence)</option>
+                        <option value="invoice">Facture (numéro)</option>
+                        <option value="credit_memo">Avoir (numéro)</option>
                       </select></label>
                     <label class="grid gap-1">Référence<input class="rounded-md border border-line p-2" [formField]="fields.reference" /></label>
                     <label class="grid gap-1">Justification
@@ -216,7 +226,8 @@ const ERASURE_LABELS: Readonly<Record<string, string>> = {
               <li>Export {{ scopeLabels[file.scope] ?? '' }} du {{ dateTime(file.created_at) }} ·
                 @if (file.deleted_at) { supprimé le {{ dateTime(file.deleted_at) }} }
                 @else if (file.delete_failure_code) { suppression en échec, nouvel essai automatique }
-                @else { disponible jusqu’au {{ dateTime(file.expires_at) }} }
+                @else if (file.available) { disponible jusqu’au {{ dateTime(file.expires_at) }} }
+                @else { indisponible }
                 · {{ file.download_count }} téléchargement(s)</li>
             }
             @for (sent of current.messages; track $index) {
@@ -254,7 +265,7 @@ export class PrivacyRequestDetailPageComponent {
   });
   protected readonly wantsExport = computed(() =>
     !!this.request()?.summary.rights.some(right => right === 'access' || right === 'portability'));
-  protected readonly liveExport = computed(() => !!this.request()?.exports.some(file => !file.deleted_at));
+  protected readonly liveExport = computed(() => !!this.request()?.exports.some(file => file.available));
   protected readonly retention = computed(() => this.describeRetention(this.request()?.retention ?? {}));
   protected readonly erasure = computed(() => {
     const erased = (this.request()?.erasure_summary as { erased?: Record<string, number> } | null)?.erased ?? {};
@@ -329,6 +340,8 @@ export class PrivacyRequestDetailPageComponent {
     switch (mode) {
       case 'verify':
         return this.run(() => this.api.verifyPrivacyRequestAssisted(id, { revision, evidence: text }));
+      case 'verifyReply':
+        return this.run(() => this.api.verifyPrivacyReplyAddress(id, { revision, evidence: text }));
       case 'decide': {
         const target = this.decisionTarget();
         if (!target) return;

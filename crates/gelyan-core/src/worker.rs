@@ -351,7 +351,7 @@ pub async fn sweep_expired_unpaid_orders(
     batch_size: i64,
 ) -> Result<ExpireSweepReport, GelyanError> {
     let limit = batch_size.clamp(1, 1_000);
-    let candidate_ids: Vec<Uuid> = sqlx::query_scalar!(
+    let mut candidate_ids: Vec<Uuid> = sqlx::query_scalar!(
         r#"
         SELECT id
         FROM orders
@@ -367,6 +367,23 @@ pub async fn sweep_expired_unpaid_orders(
     .fetch_all(pool)
     .await
     .map_err(db_err)?;
+    let remaining = limit - i64::try_from(candidate_ids.len()).unwrap_or(limit);
+    if remaining > 0
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT has_function_privilege('privacy_archived_orders_to_expire(bigint)', 'EXECUTE')",
+        )
+        .fetch_one(pool)
+        .await
+        .map_err(db_err)?
+    {
+        let archived: Vec<Uuid> =
+            sqlx::query_scalar("SELECT privacy_archived_orders_to_expire($1)")
+                .bind(remaining)
+                .fetch_all(pool)
+                .await
+                .map_err(db_err)?;
+        candidate_ids.extend(archived);
+    }
 
     let mut report = ExpireSweepReport {
         scanned: candidate_ids.len(),
@@ -594,6 +611,7 @@ impl WorkerHeartbeat {
 /// PostgreSQL `SKIP LOCKED` async job worker with graceful shutdown and periodic unpaid-order expiry.
 pub struct AsyncWorker {
     pool: PgPool,
+    privacy_pool: Option<PgPool>,
     config: WorkerConfig,
     handlers: HashMap<String, Arc<dyn AsyncJobHandler>>,
     order_subscribers: Vec<Arc<dyn OrderEventSubscriber>>,
@@ -649,12 +667,29 @@ impl AsyncWorker {
         }
         Self {
             pool,
+            privacy_pool: None,
             config,
             handlers,
             order_subscribers: registry.order_event_subscribers().to_vec(),
             media_storage,
             heartbeat: None,
         }
+    }
+
+    /// Enable privacy maintenance with its dedicated database login.
+    #[must_use]
+    pub fn with_privacy_db(mut self, pool: PgPool) -> Self {
+        if let Some(storage) = &self.media_storage {
+            self.handlers.insert(
+                crate::invoicing::JOB_TYPE_ACCOUNTING_RENDER_FACTURX_PDF.to_owned(),
+                Arc::new(crate::accounting::facturx::FacturxRenderHandler::new(
+                    pool.clone(),
+                    Arc::clone(storage),
+                )),
+            );
+        }
+        self.privacy_pool = Some(pool);
+        self
     }
 
     /// Attach a shared [`WorkerHeartbeat`] updated on each poll / maintenance tick.
@@ -833,7 +868,8 @@ impl AsyncWorker {
                 _ = ticker.tick() => {}
             }
 
-            match sweep_expired_unpaid_orders(&self.pool, self.config.expiry_batch_size).await {
+            let expiry_pool = self.privacy_pool.as_ref().unwrap_or(&self.pool);
+            match sweep_expired_unpaid_orders(expiry_pool, self.config.expiry_batch_size).await {
                 Ok(report) if report.failed > 0 => {
                     tracing::warn!(
                         ?report,
@@ -847,39 +883,43 @@ impl AsyncWorker {
             }
 
             // Expired privacy exports leave storage on the next tick.
-            let mut privacy_report = crate::privacy::disposal::DisposalReport::default();
-            if let Err(err) = crate::privacy::disposal::expire_exports(
-                &self.pool,
-                self.media_storage.as_deref(),
-                self.config.privacy_disposal.batch_size,
-                &mut privacy_report,
-            )
-            .await
-            {
-                tracing::error!(error = %err, "privacy export expiry failed");
-            } else if privacy_report.export_delete_failures > 0 {
-                tracing::warn!(
-                    ?privacy_report,
-                    "some privacy exports could not be deleted; retried next tick"
-                );
+            if let Some(pool) = &self.privacy_pool {
+                let mut report = crate::privacy::disposal::DisposalReport::default();
+                if let Err(err) = crate::privacy::disposal::expire_exports(
+                    pool,
+                    self.media_storage.as_deref(),
+                    self.config.privacy_disposal.batch_size,
+                    &mut report,
+                )
+                .await
+                {
+                    tracing::error!(error = %err, "privacy export expiry failed");
+                } else if report.export_delete_failures > 0 {
+                    tracing::warn!(
+                        ?report,
+                        "some privacy exports could not be deleted; retry scheduled"
+                    );
+                }
             }
 
             // Housekeeping roughly once an hour (and on the very first tick).
             let ticks_per_hour =
                 (3_600 / self.config.expiry_sweep_interval.as_secs().max(1)).max(1);
             if ticks.is_multiple_of(ticks_per_hour) {
-                match crate::privacy::disposal::run_disposal(
-                    &self.pool,
-                    self.media_storage.as_deref(),
-                    self.config.privacy_disposal,
-                )
-                .await
-                {
-                    Ok(report) if report.failures > 0 || report.export_delete_failures > 0 => {
-                        tracing::warn!(?report, "privacy disposal run completed with failures")
+                if let Some(pool) = &self.privacy_pool {
+                    match crate::privacy::disposal::run_disposal(
+                        pool,
+                        self.media_storage.as_deref(),
+                        self.config.privacy_disposal,
+                    )
+                    .await
+                    {
+                        Ok(report) if report.failures > 0 || report.export_delete_failures > 0 => {
+                            tracing::warn!(?report, "privacy disposal run completed with failures")
+                        }
+                        Ok(report) => tracing::info!(?report, "privacy disposal run done"),
+                        Err(err) => tracing::error!(error = %err, "privacy disposal run failed"),
                     }
-                    Ok(report) => tracing::info!(?report, "privacy disposal run done"),
-                    Err(err) => tracing::error!(error = %err, "privacy disposal run failed"),
                 }
                 match purge_housekeeping(&self.pool, self.config.housekeeping_retention).await {
                     Ok(report) => {

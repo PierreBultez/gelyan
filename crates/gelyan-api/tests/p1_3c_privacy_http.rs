@@ -113,11 +113,32 @@ async fn privacy_http_contract_is_private_generic_and_grant_scoped(owner: PgPool
         .await
         .unwrap();
     }
+    let privacy_pool = sqlx::postgres::PgPoolOptions::new()
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE gelyan_privacy").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect_with((*owner.connect_options()).clone())
+        .await
+        .unwrap();
     let app = build_app_router(
-        AppState::with_payment_provider(pool.clone(), true, Arc::new(BankTransferProvider::demo())),
+        AppState::with_payment_provider(pool.clone(), true, Arc::new(BankTransferProvider::demo()))
+            .with_privacy_db(privacy_pool),
         &[],
         None,
     );
+
+    sqlx::query(
+        "INSERT INTO customers (channel_id, group_id, email, password_hash, first_name, last_name)
+         SELECT c.id, (SELECT id FROM customer_groups ORDER BY id LIMIT 1),
+                'lea@example.invalid', '!synthetic', 'Léa', 'Martin'
+         FROM channels c ORDER BY c.created_at, c.id LIMIT 1",
+    )
+    .execute(&owner)
+    .await
+    .unwrap();
 
     // Filing: 202 with the same shape whether or not the person is known.
     let body = |email: &str| {

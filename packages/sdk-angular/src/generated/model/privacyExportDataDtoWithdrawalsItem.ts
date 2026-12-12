@@ -6,4 +6,4 @@
  * OpenAPI spec version: 0.1.0
  */
 
-export type DownloadPrivacyExport200 = { [key: string]: unknown };
+export type PrivacyExportDataDtoWithdrawalsItem = { [key: string]: unknown };

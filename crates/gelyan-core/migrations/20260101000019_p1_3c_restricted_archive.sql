@@ -102,28 +102,50 @@ CREATE INDEX idx_archive_access_exceptions_order ON archive_access_exceptions (o
 CREATE INDEX idx_archive_access_exceptions_admin ON archive_access_exceptions (created_by);
 
 -- SECURITY DEFINER: evaluated by the policies below without recursing into them.
+-- An exception authorizes a particular transaction to carry out an operation. It never
+-- changes visibility for ordinary reads on other connections or in later transactions.
+CREATE TABLE archive_operation_transactions (
+    xid xid8 NOT NULL,
+    order_id UUID NOT NULL,
+    PRIMARY KEY (xid, order_id)
+);
+REVOKE ALL ON archive_operation_transactions FROM gelyan_app;
+
+CREATE FUNCTION privacy_finish_archive_operation() RETURNS TRIGGER
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+    DELETE FROM archive_operation_transactions WHERE xid = NEW.xid AND order_id = NEW.order_id;
+    RETURN NULL;
+END;
+$$;
+REVOKE ALL ON FUNCTION privacy_finish_archive_operation() FROM PUBLIC;
+CREATE CONSTRAINT TRIGGER trg_archive_operation_finish
+    AFTER INSERT ON archive_operation_transactions DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION privacy_finish_archive_operation();
+
 CREATE FUNCTION privacy_order_has_exception(p_order_id UUID) RETURNS BOOLEAN
-LANGUAGE sql STABLE SECURITY DEFINER PARALLEL SAFE COST 500
+LANGUAGE sql STABLE SECURITY DEFINER COST 500
 SET search_path = pg_catalog, public, pg_temp AS $$
     SELECT EXISTS (
-        SELECT 1 FROM archive_access_exceptions x
-        WHERE x.order_id = p_order_id AND x.closed_at IS NULL AND x.ends_at > statement_timestamp()
+        SELECT 1 FROM archive_operation_transactions t
+        WHERE t.order_id = p_order_id AND t.xid = pg_current_xact_id_if_assigned()
     );
 $$;
 
 -- Open to ordinary operations: active, or restricted with a live exception.
 CREATE FUNCTION privacy_order_open(p_order_id UUID) RETURNS BOOLEAN
-LANGUAGE sql STABLE SECURITY DEFINER PARALLEL SAFE COST 500
+LANGUAGE sql STABLE SECURITY DEFINER COST 500
 SET search_path = pg_catalog, public, pg_temp AS $$
     SELECT EXISTS (
         SELECT 1 FROM orders o WHERE o.id = p_order_id
+          AND o.anonymized_at IS NULL
           AND (o.restricted_at IS NULL OR privacy_order_has_exception(o.id))
     );
 $$;
 
 -- Readable through ordinary paths: open, or already anonymised (no personal data left).
 CREATE FUNCTION privacy_order_readable(p_order_id UUID) RETURNS BOOLEAN
-LANGUAGE sql STABLE SECURITY DEFINER PARALLEL SAFE COST 500
+LANGUAGE sql STABLE SECURITY DEFINER COST 500
 SET search_path = pg_catalog, public, pg_temp AS $$
     SELECT EXISTS (
         SELECT 1 FROM orders o WHERE o.id = p_order_id
@@ -145,7 +167,7 @@ CREATE POLICY orders_runtime_read ON orders FOR SELECT TO gelyan_app
 CREATE POLICY orders_runtime_insert ON orders FOR INSERT TO gelyan_app
     WITH CHECK (restricted_at IS NULL);
 CREATE POLICY orders_runtime_update ON orders FOR UPDATE TO gelyan_app
-    USING (restricted_at IS NULL OR privacy_order_has_exception(id))
+    USING (anonymized_at IS NULL AND (restricted_at IS NULL OR privacy_order_has_exception(id)))
     WITH CHECK (true);
 
 DO $$
@@ -168,11 +190,11 @@ CREATE POLICY payment_alerts_runtime_scope ON payment_alerts FOR ALL TO gelyan_a
 ALTER TABLE shipment_items ENABLE ROW LEVEL SECURITY;
 CREATE POLICY shipment_items_runtime_scope ON shipment_items FOR ALL TO gelyan_app
     USING (EXISTS (SELECT 1 FROM shipments s WHERE s.id = shipment_id))
-    WITH CHECK (EXISTS (SELECT 1 FROM shipments s WHERE s.id = shipment_id));
+    WITH CHECK (EXISTS (SELECT 1 FROM shipments s WHERE s.id = shipment_id AND privacy_order_open(s.order_id)));
 ALTER TABLE shipment_tracks ENABLE ROW LEVEL SECURITY;
 CREATE POLICY shipment_tracks_runtime_scope ON shipment_tracks FOR ALL TO gelyan_app
     USING (EXISTS (SELECT 1 FROM shipments s WHERE s.id = shipment_id))
-    WITH CHECK (EXISTS (SELECT 1 FROM shipments s WHERE s.id = shipment_id));
+    WITH CHECK (EXISTS (SELECT 1 FROM shipments s WHERE s.id = shipment_id AND privacy_order_open(s.order_id)));
 
 -- Accounting documents carry their own buyer snapshot: an anonymised order does not make a
 -- younger, still personal document readable.
@@ -195,7 +217,7 @@ CREATE POLICY credit_memo_items_runtime_scope ON credit_memo_items FOR ALL TO ge
 ALTER TABLE payment_refunds ENABLE ROW LEVEL SECURITY;
 CREATE POLICY payment_refunds_runtime_scope ON payment_refunds FOR ALL TO gelyan_app
     USING (EXISTS (SELECT 1 FROM order_payments p WHERE p.id = order_payment_id))
-    WITH CHECK (EXISTS (SELECT 1 FROM order_payments p WHERE p.id = order_payment_id));
+    WITH CHECK (EXISTS (SELECT 1 FROM order_payments p WHERE p.id = order_payment_id AND privacy_order_open(p.order_id)));
 
 -- Statutory retention must be extended even for a restricted order whose delivery is recorded.
 CREATE OR REPLACE FUNCTION extend_order_retention_on_delivery() RETURNS TRIGGER
@@ -317,6 +339,54 @@ END;
 $$;
 
 
+REVOKE UPDATE (anonymized_at) ON orders FROM gelyan_app;
+REVOKE UPDATE (anonymized_at, buyer_snapshot) ON invoices, credit_memos FROM gelyan_app;
+
+-- Only the owner-run GDPR transition may clear a frozen payment reference.
+CREATE OR REPLACE FUNCTION enforce_order_payment_immutability() RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    v_settled CONSTANT TEXT[] := ARRAY['captured', 'partially_refunded', 'refunded'];
+BEGIN
+    IF NEW.order_id IS DISTINCT FROM OLD.order_id
+       OR NEW.attempt_number IS DISTINCT FROM OLD.attempt_number
+       OR NEW.provider_code IS DISTINCT FROM OLD.provider_code
+       OR NEW.method_title IS DISTINCT FROM OLD.method_title
+       OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+        RAISE EXCEPTION 'Order payment % attempt identity is immutable', OLD.id
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF OLD.provider_transaction_id IS NOT NULL
+       AND NEW.provider_transaction_id IS DISTINCT FROM OLD.provider_transaction_id
+       AND NOT (current_user NOT IN ('gelyan_app', 'gelyan_privacy') AND NEW.provider_transaction_id IS NULL
+                AND EXISTS (SELECT 1 FROM orders WHERE id = NEW.order_id AND anonymized_at IS NOT NULL)) THEN
+        RAISE EXCEPTION 'Order payment % provider_transaction_id is immutable once recorded', OLD.id
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF OLD.status = ANY (v_settled) THEN
+        -- A settled capture may only move forward through refunds; its cash record is frozen.
+        IF NOT (NEW.status = ANY (v_settled))
+           OR (OLD.status = 'refunded' AND NEW.status <> 'refunded')
+           OR (OLD.status = 'partially_refunded' AND NEW.status = 'captured')
+           OR NEW.currency_code IS DISTINCT FROM OLD.currency_code
+           OR NEW.amount_captured IS DISTINCT FROM OLD.amount_captured
+           OR NEW.amount_refunded < OLD.amount_refunded THEN
+            RAISE EXCEPTION 'Order payment % is settled (%): its capture cannot be rewritten or reopened', OLD.id, OLD.status
+                USING ERRCODE = 'check_violation';
+        END IF;
+    ELSIF NEW.status = 'pending' AND OLD.status <> 'pending' THEN
+        RAISE EXCEPTION 'Order payment % cannot return to pending from %', OLD.id, OLD.status
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
 -- Shipment tracking numbers and refund metadata are scrubbed with the order.
 CREATE OR REPLACE FUNCTION scrub_order_children_on_anonymization() RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -331,7 +401,7 @@ BEGIN
          WHERE order_id = NEW.id;
 
         UPDATE order_payments
-           SET metadata = '{}'::jsonb,
+           SET metadata = '{}'::jsonb, provider_transaction_id = NULL,
                updated_at = now()
          WHERE order_id = NEW.id;
 
@@ -348,7 +418,7 @@ BEGIN
 
         UPDATE payment_refunds r
            SET metadata = jsonb_strip_nulls(jsonb_build_object(
-                   'reason', r.metadata ->> 'reason', 'order_id', r.metadata ->> 'order_id')),
+                   'refund_mode', r.metadata ->> 'refund_mode', 'order_id', r.metadata ->> 'order_id')),
                updated_at = now()
           FROM order_payments p
          WHERE p.id = r.order_payment_id AND p.order_id = NEW.id;
@@ -393,4 +463,3 @@ BEGIN
     RETURN v_updated;
 END;
 $$;
-

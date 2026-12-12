@@ -5,12 +5,12 @@ use gelyan_types::GelyanError;
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use rust_decimal::Decimal;
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::PgConnection;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::invoicing::{
-    ChannelInvoicingSettings, db_err, get_credit_memo, get_invoice, legacy_shipping_vat,
+    ChannelInvoicingSettings, db_err, get_credit_memo_conn, get_invoice_conn, legacy_shipping_vat,
     snapshot_amount,
 };
 
@@ -31,7 +31,7 @@ struct DocumentContext {
 }
 
 async fn document_context(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     kind: AccountingDocumentKind,
     id: Uuid,
 ) -> Result<DocumentContext, GelyanError> {
@@ -71,17 +71,17 @@ async fn document_context(
         id,
         is_invoice(kind),
     )
-    .fetch_one(pool)
+    .fetch_one(conn)
     .await
     .map_err(db_err)
 }
 
 pub(super) async fn load_document(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     kind: AccountingDocumentKind,
     id: Uuid,
 ) -> Result<(Document, Uuid), GelyanError> {
-    let ctx = document_context(pool, kind, id).await?;
+    let ctx = document_context(conn, kind, id).await?;
     let (
         number,
         entity,
@@ -103,7 +103,7 @@ pub(super) async fn load_document(
         adjustment,
         mut lines,
     ) = if is_invoice(kind) {
-        let row = get_invoice(pool, id).await?;
+        let row = get_invoice_conn(conn, id).await?;
         let lines = row
             .items
             .into_iter()
@@ -141,7 +141,7 @@ pub(super) async fn load_document(
             lines,
         )
     } else {
-        let row = get_credit_memo(pool, id).await?;
+        let row = get_credit_memo_conn(conn, id).await?;
         let lines = row
             .items
             .into_iter()

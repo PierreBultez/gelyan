@@ -72,7 +72,7 @@ describe('Privacy Admin pages (P1.3c)', () => {
       summary: { ...SUMMARY, erasure_executed: true, identity_status: 'matched' }, revision: 4,
       given_name: 'Léa', family_name: 'Martin', reply_email: 'foyer@example.invalid',
       records: [{ record_type: 'order', record_id: 'o1', basis: 'email_and_name', decision: 'included', label: 'ORD-2026-000001', archived: true }],
-      exports: [{ id: 'x1', scope: 'access', created_at: '2026-12-10T10:00:00Z', expires_at: '2026-12-11T10:00:00Z', download_count: 1, byte_size: 900, format_version: '1.0' }],
+      exports: [{ id: 'x1', scope: 'access', created_at: '2026-12-10T10:00:00Z', expires_at: '2026-12-11T10:00:00Z', download_count: 1, byte_size: 900, format_version: '2.0', available: true }],
       messages: [{ kind: 'export_ready', created_at: '2026-12-10T10:00:00Z', delivery_status: 'sent' }],
       notices: [], audit: [{ action: 'erasure_executed', recorded_at: '2026-12-10T11:00:00Z', actor_name: 'Camille' }],
       erasure_summary: { erased: { accounts: 1, addresses: 1, carts: 2, sessions_revoked: 1 }, restricted_orders: 1 },

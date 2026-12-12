@@ -14,6 +14,7 @@ use crate::worker::{AsyncJobHandler, ClaimedAsyncJob};
 
 use super::{PRIVATE_STORAGE_PREFIX, document::load_document, is_invoice, render, render_error};
 
+#[derive(sqlx::FromRow)]
 struct PdfState {
     number: String,
     pdf_storage_key: Option<String>,
@@ -63,7 +64,74 @@ pub async fn download_pdf(
     .ok_or_else(|| GelyanError::NotFound {
         resource: format!("accounting PDF {id}"),
     })?;
-    let (Some(key), Some(sha256)) = (state.pdf_storage_key, state.pdf_sha256) else {
+    let file = read_sealed_pdf(storage, &state).await?;
+    let unchanged = pdf_state(&mut *pool.acquire().await.map_err(db_err)?, kind, id)
+        .await?
+        .is_some_and(|latest| {
+            latest.pdf_storage_key == state.pdf_storage_key && latest.pdf_sha256 == state.pdf_sha256
+        });
+    if !unchanged {
+        return Err(GelyanError::NotFound {
+            resource: format!("accounting PDF {id}"),
+        });
+    }
+    Ok(file)
+}
+
+/// Read one still-retained document through the audited archive.
+pub async fn download_archived_pdf(
+    pool: &PgPool,
+    storage: &dyn MediaStorage,
+    kind: AccountingDocumentKind,
+    id: Uuid,
+    admin: Uuid,
+    purpose: &str,
+) -> Result<PrivatePdf, GelyanError> {
+    let kind = if is_invoice(kind) {
+        "invoice"
+    } else {
+        "credit_memo"
+    };
+    let state = async {
+        sqlx::query_as::<_, PdfState>("SELECT * FROM privacy_archive_document($1, $2, $3, $4)")
+            .bind(kind)
+            .bind(id)
+            .bind(admin)
+            .bind(purpose)
+            .fetch_optional(pool)
+            .await
+            .map_err(crate::privacy::db_error)?
+            .ok_or_else(|| GelyanError::NotFound {
+                resource: "archived accounting PDF".to_owned(),
+            })
+    };
+    let before = state.await?;
+    let file = read_sealed_pdf(storage, &before).await?;
+    let after: Option<(String, String)> = sqlx::query_as(
+        "SELECT pdf_storage_key, pdf_sha256 FROM privacy_archive_document($1, $2, $3, $4)",
+    )
+    .bind(kind)
+    .bind(id)
+    .bind(admin)
+    .bind(purpose)
+    .fetch_optional(pool)
+    .await
+    .map_err(crate::privacy::db_error)?;
+    if !after.is_some_and(|(key, sha)| {
+        Some(&key) == before.pdf_storage_key.as_ref() && sha == file.sha256
+    }) {
+        return Err(GelyanError::NotFound {
+            resource: "archived accounting PDF".to_owned(),
+        });
+    }
+    Ok(file)
+}
+
+async fn read_sealed_pdf(
+    storage: &dyn MediaStorage,
+    state: &PdfState,
+) -> Result<PrivatePdf, GelyanError> {
+    let (Some(key), Some(sha256)) = (&state.pdf_storage_key, &state.pdf_sha256) else {
         return Err(GelyanError::Conflict {
             code: "pdf_not_ready".to_owned(),
             message: "The Factur-X PDF is still being rendered".to_owned(),
@@ -73,17 +141,17 @@ pub async fn download_pdf(
         return Err(render_error("invalid sealed accounting storage key"));
     }
     let bytes = storage
-        .get(&key)
+        .get(key)
         .await?
         .ok_or_else(|| render_error("sealed PDF is missing"))?;
-    if digest(&bytes) != sha256 {
+    if digest(&bytes) != *sha256 {
         return Err(render_error(
             "sealed PDF failed its SHA-256 integrity check",
         ));
     }
     Ok(PrivatePdf {
         filename: format!("{}.pdf", safe_filename(&state.number)),
-        sha256,
+        sha256: sha256.clone(),
         bytes,
     })
 }
@@ -147,17 +215,25 @@ impl AsyncJobHandler for FacturxRenderHandler {
             document_id: id,
             ..
         } = serde_json::from_value(job.payload.clone()).map_err(render_error)?;
-        {
-            let mut conn = self.pool.acquire().await.map_err(db_err)?;
-            if pdf_state(&mut conn, kind, id)
+        let target = if is_invoice(kind) {
+            "invoice"
+        } else {
+            "credit_memo"
+        };
+        let (doc, legal_entity) = {
+            let mut tx = self.pool.begin().await.map_err(db_err)?;
+            crate::privacy::begin_archive_work(&mut tx, id, target, "document_sealing", None)
+                .await?;
+            if pdf_state(&mut tx, kind, id)
                 .await?
                 .is_none_or(|s| s.pdf_storage_key.is_some())
             {
                 return Ok(());
             }
-        }
-
-        let (doc, legal_entity) = load_document(&self.pool, kind, id).await?;
+            let result = load_document(&mut tx, kind, id).await?;
+            tx.commit().await.map_err(db_err)?;
+            result
+        };
         let directory = if is_invoice(kind) {
             "invoices"
         } else {
@@ -182,16 +258,22 @@ impl AsyncJobHandler for FacturxRenderHandler {
             .await
             .map_err(db_err)?;
         let result = async {
-            if pdf_state(guard.as_mut(), kind, id)
+            let mut check = guard.as_mut().begin().await.map_err(db_err)?;
+            crate::privacy::begin_archive_work(&mut check, id, target, "document_sealing", None)
+                .await?;
+            let unsealed = pdf_state(&mut check, kind, id)
                 .await?
-                .is_none_or(|state| state.pdf_storage_key.is_some())
-            {
+                .is_some_and(|state| state.pdf_storage_key.is_none());
+            check.commit().await.map_err(db_err)?;
+            if !unsealed {
                 return Ok(());
             }
             self.storage.put(&key, pdf, "application/pdf").await?;
             // The seal and the P1.3a invoice-email intent are written in the SAME transaction:
             // a seal that commits always records its delivery intent; a rollback seals nothing.
             let mut tx = guard.as_mut().begin().await.map_err(db_err)?;
+            crate::privacy::begin_archive_work(&mut tx, id, target, "document_sealing", None)
+                .await?;
             let sealed = if is_invoice(kind) {
                 sqlx::query!(
                     "UPDATE invoices SET pdf_storage_key = $1, pdf_sha256 = $2
@@ -380,6 +462,16 @@ impl AsyncJobHandler for FacturxPurgeHandler {
                 return Err(render_error("invalid sealed accounting storage key"));
             }
             self.storage.delete(&key).await?;
+            sqlx::query("SELECT privacy_finish_facturx_purge($1, $2)")
+                .bind(if is_invoice(document_type) {
+                    "invoice"
+                } else {
+                    "credit_memo"
+                })
+                .bind(document_id)
+                .execute(&self.pool)
+                .await
+                .map_err(db_err)?;
         }
         Ok(())
     }

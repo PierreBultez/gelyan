@@ -53,16 +53,11 @@ struct RequestSource {
 async fn load_request<'e>(
     db: impl sqlx::PgExecutor<'e>,
     row: &EmailOutboxRow,
-    lock: bool,
 ) -> Result<Option<RequestSource>, sqlx::Error> {
     const BASE: &str = "SELECT p.reply_email, p.rights, p.received_at, le.timezone, p.disposed_at IS NOT NULL AS disposed
          FROM privacy_requests p JOIN legal_entities le ON le.id = p.legal_entity_id
          WHERE p.id = $1 AND p.store_id = $2 AND p.channel_id = $3 AND p.legal_entity_id = $4";
-    const LOCKED: &str = "SELECT p.reply_email, p.rights, p.received_at, le.timezone, p.disposed_at IS NOT NULL AS disposed
-         FROM privacy_requests p JOIN legal_entities le ON le.id = p.legal_entity_id
-         WHERE p.id = $1 AND p.store_id = $2 AND p.channel_id = $3 AND p.legal_entity_id = $4
-         FOR SHARE OF p";
-    let Some(r) = sqlx::query(if lock { LOCKED } else { BASE })
+    let Some(r) = sqlx::query(BASE)
         .bind(row.payload_uuid("privacy_request_id"))
         .bind(row.store_id)
         .bind(row.channel_id)
@@ -95,7 +90,7 @@ pub async fn prepare_privacy_context(
 ) -> Result<PreparedContext, PrepareError> {
     let template =
         EmailTemplateId::parse(&row.template_id).ok_or(PrepareError::Failed("unknown_template"))?;
-    let request = load_request(pool, row, false)
+    let request = load_request(pool, row)
         .await
         .map_err(db_err)?
         .ok_or(PrepareError::Blocked("source_missing"))?;
@@ -148,7 +143,8 @@ pub async fn prepare_privacy_context(
                 .ok_or(PrepareError::Blocked("invalid_payload"))?;
             let export: Option<(OffsetDateTime, String, String)> = sqlx::query_as(
                 "SELECT expires_at, scope, format_version FROM privacy_exports
-                 WHERE id = $1 AND request_id = $2 AND deleted_at IS NULL
+                 WHERE id = $1 AND request_id = $2 AND ready_at IS NOT NULL
+                   AND revoked_at IS NULL AND deleted_at IS NULL
                    AND expires_at > statement_timestamp()",
             )
             .bind(export_id)
@@ -199,7 +195,7 @@ pub async fn privacy_final_eligibility_tx(
     row: &EmailOutboxRow,
     recipient: &str,
 ) -> Result<Option<&'static str>, GelyanError> {
-    let Some(request) = load_request(&mut **tx, row, true).await.map_err(gdb_err)? else {
+    let Some(request) = load_request(&mut **tx, row).await.map_err(gdb_err)? else {
         return Ok(Some("source_missing"));
     };
     if request.disposed {
@@ -228,7 +224,8 @@ pub async fn privacy_final_eligibility_tx(
         .map_err(gdb_err)?,
         Some(EmailTemplateId::PrivacyExportReady) => sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM privacy_exports
-             WHERE id = $1 AND deleted_at IS NULL AND expires_at > statement_timestamp())",
+             WHERE id = $1 AND ready_at IS NOT NULL AND revoked_at IS NULL
+               AND deleted_at IS NULL AND expires_at > clock_timestamp())",
         )
         .bind(row.payload_uuid("export_id"))
         .fetch_one(&mut **tx)

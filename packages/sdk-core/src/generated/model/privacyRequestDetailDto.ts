@@ -38,6 +38,7 @@ export interface PrivacyRequestDetailDto {
   records: PrivacyRecordDto[];
   /** @nullable */
   reply_email?: string | null;
+  reply_verified: boolean;
   /** What stays, why and until when (orders, documents, withdrawal files, exceptions). */
   retention: PrivacyRequestDetailDtoRetention;
   revision: number;

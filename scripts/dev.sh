@@ -58,6 +58,7 @@ SEARCH_PORT="${GELYAN_DEV_SEARCH_PORT:-7700}"
 PG="${GELYAN_DEV_PG:-127.0.0.1:5432}"
 MIG_PW="${GELYAN_DEV_MIGRATOR_PASSWORD:-gelyan_migrator_dev}"
 APP_PW="${GELYAN_DEV_APP_PASSWORD:-gelyan_app_dev}"
+PRIVACY_PW="${GELYAN_DEV_PRIVACY_PASSWORD:-gelyan_privacy_dev}"
 SWEEP_SECS="${GELYAN_DEV_SWEEP_SECS:-5}"
 STRIPE_MOCK_PORT="${GELYAN_DEV_STRIPE_MOCK_PORT:-12111}"
 # Fake, test-mode-shaped secrets understood only by the local mock (no Stripe account involved).
@@ -68,6 +69,7 @@ STRIPE_MOCK_WEBHOOK_SECRET="whsec_gelyan_local_mock"
 MIG_ROOT="postgres://gelyan_migrator:${MIG_PW}@${PG}"
 MIG_URL="${MIG_ROOT}/${DB}"
 APP_URL="postgres://gelyan_app:${APP_PW}@${PG}/${DB}"
+PRIVACY_URL="postgres://gelyan_privacy:${PRIVACY_PW}@${PG}/${DB}"
 # Fixed, test-only keys so encrypted settings & Meilisearch dev indexes survive restarts.
 DEV_MASTER_KEY="00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 DEV_SEARCH_KEY="${GELYAN_DEV_SEARCH_KEY:-gelyan_dev_meilisearch_master_key_32chars}"
@@ -238,6 +240,7 @@ fi
 
 run_prefixed api 36 env \
   DATABASE_URL="$APP_URL" \
+  GELYAN_PRIVACY_DATABASE_URL="$PRIVACY_URL" \
   GELYAN_MASTER_KEY="$DEV_MASTER_KEY" \
   GELYAN_DEMO_MODE=true \
   GELYAN_BIND_ADDR="127.0.0.1:${API_PORT}" \

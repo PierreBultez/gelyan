@@ -3,7 +3,7 @@ import { FormField, FormRoot, email, form, maxLength, required } from '@angular/
 import { MatButtonModule } from '@angular/material/button';
 import { MatCheckboxModule } from '@angular/material/checkbox';
 import { Router, RouterLink } from '@angular/router';
-import { GelyanAPIService, getPrivacyAccessResource, listPrivacyRequestsResource, type PrivacyRightDto } from '@gelyan/sdk-angular';
+import { GelyanAPIService, getPrivacyAccessResource, listPrivacyRequestsResource, type PrivacyIntakeStoreDto, type PrivacyRightDto } from '@gelyan/sdk-angular';
 import { firstValueFrom } from 'rxjs';
 
 import { formatAdminDate, formatAdminDateTime } from '../core/admin-dates';
@@ -52,7 +52,7 @@ const RIGHTS: { key: PrivacyRightDto; label: string }[] = [
             </select>
           </label>
           <mat-checkbox [checked]="openOnly()" (change)="openOnly.set($event.checked); offset.set(0)">En cours uniquement</mat-checkbox>
-          <button mat-stroked-button type="button" (click)="filing.set(!filing())" [attr.aria-expanded]="filing()">
+          <button mat-stroked-button type="button" (click)="toggleFiling()" [attr.aria-expanded]="filing()">
             Saisir une demande reçue par un autre canal
           </button>
         </div>
@@ -61,6 +61,16 @@ const RIGHTS: { key: PrivacyRightDto; label: string }[] = [
           <form class="space-y-3 rounded-lg border border-line bg-surface p-4" [formRoot]="assisted" aria-labelledby="assisted-title">
             <h2 id="assisted-title" class="font-semibold">Demande reçue par courrier, téléphone ou en boutique</h2>
             <p class="text-sm text-text-muted">L’identité reste à vérifier après la saisie : aucun lien n’est envoyé automatiquement.</p>
+            @if (stores().length !== 1) {
+              <label class="grid gap-1">Boutique
+                <select class="rounded-md border border-line bg-surface p-2" [formField]="assisted.store">
+                  <option value="">Choisir une boutique</option>
+                  @for (store of stores(); track store.id) {
+                    <option [value]="store.id">{{ store.name }}</option>
+                  }
+                </select>
+              </label>
+            }
             <fieldset class="flex flex-wrap gap-4">
               <legend class="mb-1">Demandes</legend>
               @for (right of rights; track right.key) {
@@ -135,6 +145,7 @@ export class PrivacyRequestsPageComponent {
   private readonly api = inject(GelyanAPIService);
   private readonly router = inject(Router);
   protected readonly access = getPrivacyAccessResource();
+  protected readonly stores = signal<PrivacyIntakeStoreDto[]>([]);
   protected readonly status = signal('');
   protected readonly openOnly = signal(true);
   protected readonly offset = signal(0);
@@ -156,7 +167,7 @@ export class PrivacyRequestsPageComponent {
 
   protected readonly draft = signal({
     access: false, portability: false, erasure: false,
-    given_name: '', family_name: '', reply_email: '', order_references: '', details: '',
+    given_name: '', family_name: '', reply_email: '', order_references: '', details: '', store: '',
   });
   protected readonly assisted = form(this.draft, (path) => {
     required(path.given_name);
@@ -174,11 +185,28 @@ export class PrivacyRequestsPageComponent {
     },
   });
 
+  protected async toggleFiling() {
+    this.filing.update(open => !open);
+    if (!this.filing()) return;
+    this.fileError.set('');
+    try {
+      this.stores.set(await firstValueFrom(this.api.listPrivacyIntakeStores()));
+    } catch (error) {
+      this.fileError.set(translateAdminApiError(error, 'Les boutiques autorisées sont indisponibles.'));
+    }
+  }
+
   private async file() {
     const draft = this.draft();
     const rights = RIGHTS.map(r => r.key).filter(key => draft[key]);
     if (!rights.length) {
       this.fileError.set('Choisissez au moins une demande.');
+      return;
+    }
+    const stores = this.stores();
+    const store = stores.length === 1 ? stores[0].id : draft.store;
+    if (!store) {
+      this.fileError.set('Choisissez la boutique de la demande.');
       return;
     }
     this.busy.set(true);
@@ -187,7 +215,7 @@ export class PrivacyRequestsPageComponent {
       const created = await firstValueFrom(this.api.fileAssistedPrivacyRequest({
         rights, given_name: draft.given_name, family_name: draft.family_name, reply_email: draft.reply_email,
         order_references: draft.order_references.trim() || null, details: draft.details.trim() || null,
-      }));
+      }, { store_id: store }));
       await this.router.navigate(['/privacy', created.id]);
     } catch (error) {
       this.fileError.set(translateAdminApiError(error, 'La demande n’a pas pu être enregistrée.'));

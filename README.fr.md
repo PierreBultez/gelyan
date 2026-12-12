@@ -49,6 +49,7 @@ La documentation technique complète se trouve dans `docs/` (en anglais) :
 - [Installation locale](docs/development-setup.md) (`npm run dev -- --fresh [--stripe-mock]`, `npm run test:e2e`) · [Recettes manuelles](docs/manual-testing/README.md)
 - [Factures et avoirs Factur-X](docs/specs/invoicing-and-credit-memos.md) · Valide les cinq fixtures PDF/A-3b et EN 16931 avec `./scripts/check-facturx.sh`.
 - [P1.3 — Rétractation, droits RGPD et emails transactionnels](docs/specs/withdrawal-privacy-and-transactional-emails.md) · [Sprints prévus](docs/05-roadmap-and-sprints.md#p13-delivery-plan) · [Comparaison avec Magento](docs/research/p1-3-magento.md) · [Intégration KulaMail](docs/specs/kulamail-integration.md). La spécification est proposée à la revue. **P1.3a — emails transactionnels**, **P1.3b — rétractation sans compte et traitement marchand** et **P1.3c — droits RGPD (accès, portabilité et effacement vérifiés, archive restreinte, anonymisation à échéance)**. [Recette des e-mails](docs/manual-testing/sprint-p1-3a.md) · [recette de la rétractation](docs/manual-testing/sprint-p1-3b.md) · [recette des droits RGPD](docs/manual-testing/sprint-p1-3c.md) · [format de l’export](docs/specs/privacy-export-format.md).
+- [Rôle PostgreSQL RGPD et restauration des effacements](docs/development-setup.md#restore-privacy-erasure-after-a-backup).
 - [sources.md](sources.md) — Sources publiques approuvées (méthode Clean Room).
 - [AGENTS.md](AGENTS.md) — Directives agnostiques et méthode Clean Room.
 

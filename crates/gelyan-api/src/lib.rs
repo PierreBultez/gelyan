@@ -53,6 +53,7 @@ pub use security::{
 #[derive(Clone)]
 pub struct AppState {
     pub db: PgPool,
+    pub(crate) privacy_db: PgPool,
     pub demo_mode: bool,
     /// Published CGV version shoppers accept at checkout (`GELYAN_TERMS_VERSION`); `None` = none
     /// published, so the storefront takes no order (`/bootstrap` exposes it).
@@ -127,6 +128,7 @@ impl AppState {
         cfg: AppStateConfig,
     ) -> Self {
         Self {
+            privacy_db: db.clone(),
             db,
             demo_mode: cfg.demo_mode,
             terms_version: cfg
@@ -157,6 +159,13 @@ impl AppState {
             worker_heartbeat: WorkerHeartbeat::configured(false, Duration::ZERO),
             csv_exports: Arc::new(tokio::sync::Semaphore::new(2)),
         }
+    }
+
+    /// Attach the restricted database login used by the privacy routes.
+    #[must_use]
+    pub fn with_privacy_db(mut self, pool: PgPool) -> Self {
+        self.privacy_db = pool;
+        self
     }
 
     /// Expose native filing for a deployment with an enabled withdrawal delivery worker.
@@ -375,6 +384,10 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
         // Sprint P1.3c — data subject rights and the restricted archive
         .route("/privacy/access", get(privacy::get_privacy_access))
         .route(
+            "/privacy/intake-stores",
+            get(privacy::list_privacy_intake_stores),
+        )
+        .route(
             "/privacy/requests",
             get(privacy::list_privacy_requests).post(privacy::post_assisted_privacy_request),
         )
@@ -386,6 +399,10 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
         .route(
             "/privacy/requests/{id}/verify",
             post(privacy::post_privacy_verify),
+        )
+        .route(
+            "/privacy/requests/{id}/verify-reply",
+            post(privacy::post_privacy_verify_reply),
         )
         .route(
             "/privacy/requests/{id}/records",
@@ -418,6 +435,10 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
         .route(
             "/privacy/archive/lookup",
             post(privacy::post_archive_lookup),
+        )
+        .route(
+            "/privacy/archive/documents/{kind}/{id}/download",
+            post(privacy::post_archive_document_download),
         )
         .route(
             "/privacy/archive/orders/{id}/exceptions",

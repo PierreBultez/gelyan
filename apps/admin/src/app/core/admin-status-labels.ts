@@ -554,6 +554,7 @@ export const PRIVACY_ORIGIN_LABELS: Readonly<Record<string, string>> = {
 
 export const PRIVACY_RECORD_TYPE_LABELS: Readonly<Record<string, string>> = {
   customer: 'Compte client',
+  cart: 'Panier invité',
   order: 'Commande',
   withdrawal: 'Dossier de rétractation',
   invoice: 'Facture',
@@ -611,6 +612,7 @@ export const PRIVACY_AUDIT_LABELS: Readonly<Record<string, string>> = {
   verification_resent: 'Nouveau lien de confirmation envoyé',
   verified_by_email_link: 'Identité confirmée par lien',
   verified_assisted: 'Identité vérifiée par l’équipe',
+  reply_address_verified: 'Adresse de remise vérifiée',
   record_included: 'Donnée incluse',
   record_excluded: 'Donnée exclue',
   record_linked: 'Donnée rattachée',
@@ -622,6 +624,8 @@ export const PRIVACY_AUDIT_LABELS: Readonly<Record<string, string>> = {
   recipient_notice_recorded: 'Suivi des destinataires consigné',
   request_closed: 'Demande clôturée',
   archive_read: 'Lecture de l’archive restreinte',
+  archive_document_read: 'Pièce comptable archivée consultée',
+  archive_operation: 'Opération autorisée sur une commande archivée',
   archive_exception_opened: 'Accès temporaire ouvert',
   archive_exception_closed: 'Accès temporaire fermé',
   hold_placed: 'Gel de suppression posé',
@@ -662,6 +666,7 @@ export const DISPOSAL_HEALTH_LABELS: Readonly<Record<string, string>> = {
   due_privacy_requests: 'Demandes RGPD à supprimer',
   expired_exports_pending: 'Exports expirés à supprimer',
   export_delete_failures: 'Suppressions d’export en échec',
+  facturx_purge_pending: 'Fichiers Factur-X restant à supprimer',
   held: 'Éléments gelés',
   holds_to_review: 'Gels à réexaminer',
   restricted_orders: 'Commandes en archive restreinte',

@@ -1,4 +1,4 @@
-# Privacy export format — `gelyan.privacy-export` 1.0
+# Privacy export format — `gelyan.privacy-export` 2.0
 
 Implementation reference for the P1.3c export (GDPR Art. 15 access and Art. 20 portability) defined
 in [withdrawal-privacy-and-transactional-emails.md §3](withdrawal-privacy-and-transactional-emails.md).
@@ -9,9 +9,11 @@ The builder is `gelyan_core::privacy::export::build_document`.
 - One UTF-8 JSON document, `application/json`, served as an attachment named `mes-donnees.json`.
 - Stored privately under `privacy/exports/<uuid>.json` in the media storage. The public `/media`
   route refuses the `privacy/` prefix like `accounting/`.
-- Its SHA-256 and size are recorded in `privacy_exports`; a download re-checks the digest.
-- It expires 24 hours after preparation, downloaded or not. The worker deletes the object first and
-  then marks the row deleted. A failed deletion keeps its error category and is retried.
+- The database reserves a private object key before the write and records the SHA-256 and size.
+  A download checks the digest and confirms access again once the bytes have been read.
+- It expires 24 hours after preparation. A correction to the scope invalidates earlier copies.
+  The worker deletes expired, invalidated or abandoned objects before marking their rows deleted.
+  A failed deletion records its error category and the next retry.
 - Only the verified requester obtains it, through a signed single-purpose link sent to the reply
   address of the request. The token travels in the link's fragment and then in a POST body. The
   response is `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
@@ -21,7 +23,7 @@ The builder is `gelyan_core::privacy::export::build_document`.
 | Key | Presence | Content |
 | --- | --- | --- |
 | `format` | always | `"gelyan.privacy-export"` |
-| `format_version` | always | `"1.0"`. Additive changes bump the minor version; renames or removals bump the major one. |
+| `format_version` | always | `"2.0"`. Additive changes bump the minor version. Renames or removals bump the major version. |
 | `generated_at` | always | RFC 3339 UTC timestamp. |
 | `scope` | always | `access`, `portability` or `access_and_portability`, from the rights in the request. |
 | `controller` | always | Merchant name, legal entity contact address and store name. |
@@ -43,14 +45,18 @@ included without a handler's decision.
   status and amounts only), `shipments` (number, status, dates, address, tracking), `invoices` and
   `credit_memos` (number, date, buyer, total, `retained_until`).
 - `withdrawals`: the original statement and the case status.
+- `carts`: matched active and abandoned baskets with the subject's contact, addresses and lines.
+- `documents`: individually approved invoices and credit memos with their own retention deadlines.
+- `request_submission`: the requester's name, reply address and order references from the filing.
+- Delivery addresses and tracking data are projected only for the subject named on the shipment.
 - Archived (restricted) orders are included when the person is entitled to them; the archive is
   never opened for anyone else.
 
 ## `portability`
 
 A subset of `access` that keeps only data provided by the person: account identity fields and
-addresses; order contact, addresses, pickup point and item `sku`/`name`/`qty_ordered`/`selected_options`;
-withdrawal statements.
+addresses, order contact, addresses, pickup point and item `sku`/`name`/`qty_ordered`/`selected_options`.
+Withdrawal statements kept as legal evidence are included in the access scope.
 
 ## Never exported
 

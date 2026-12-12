@@ -1,6 +1,10 @@
 # Sprint P1.3c — Privacy rights and restricted archive
 
-1. **Start the disposable demo.** From the repository root, run the following command and keep that terminal open. PostgreSQL 18, native Meilisearch and Chrome must be available. The command resets the demo database `gelyan_dev`.
+1. **Start the disposable demo.** Provision the PostgreSQL 18 development cluster with the current
+   [development script](../development-setup.md#2-provision-native-postgresql-18) so it has both
+   runtime logins. From the repository root, run the command below and keep that terminal open.
+   The command resets the demo database `gelyan_dev`. The P1.3c migrations (19–22) changed on this
+   draft branch, so rebuild a demo database created from an earlier revision of the PR.
 
    ```bash
    npm run dev -- --fresh
@@ -33,7 +37,7 @@
 
    ✅ The page only explains the request and shows the button: opening it consumes nothing. The `#jeton-invalide` fragment disappears from the address bar at once (it never reaches the server or the history). After the click, « Ce lien n’est plus valable… » offers **Déposer une nouvelle demande**.
 
-5. **Grant the privacy role (browser, Admin).** Sign in at [http://127.0.0.1:8090/admin](http://127.0.0.1:8090/admin) with `owner@gelyan.local` / `OwnerPassword!2026`. Open **Clients & contenu → Demandes RGPD**. Follow **Archive restreinte et conservation**, enter `owner@gelyan.local` and the reason `Délégué à la protection des données` under **Habilitations RGPD**, then select **Accorder**.
+5. **Grant the privacy role (browser, Admin).** Sign in at [http://127.0.0.1:8090/admin](http://127.0.0.1:8090/admin) with `owner@gelyan.local` / `OwnerPassword!2026`. Open **Clients & contenu → Demandes RGPD**. Follow **Archive restreinte et conservation**, enter `owner@gelyan.local` and the reason `Délégué à la protection des données` under **Habilitations RGPD**, choose **Tous les canaux** in the scope field and select **Accorder**.
 
    ✅ Before the grant, the queue explains it is reserved to people holding the privacy role, even for the owner. After **Habilitation accordée.**, the page shows the archive lookup, **Purge et anonymisation** counters, **Gels de suppression** and the three **Durées de conservation des dossiers** with their justifications.
 
@@ -96,17 +100,24 @@
    print("identity:", detail["summary"]["identity_status"])
    for r in detail["records"]:
        print(" ", r["record_type"], r["label"], r["basis"], r["decision"])
+   lea = next(r for r in detail["records"] if r["label"] == numbers["Léa"]["number"])
+   call("POST", f"/admin/v1/privacy/requests/{rid}/records/decision", dict(revision=detail["revision"],
+        record_type="order", record_id=lea["record_id"], include=True,
+        note="Commande vérifiée par le canal de contact déjà connu"), status=204)
+   detail = call("GET", f"/admin/v1/privacy/requests/{rid}")
    hugo = next(r for r in detail["records"] if r["label"] == numbers["Hugo"]["number"])
    call("POST", f"/admin/v1/privacy/requests/{rid}/records/decision", dict(revision=detail["revision"],
         record_type="order", record_id=hugo["record_id"], include=False,
         note="Autre personne du foyer : prénom et nom différents"), status=204)
    detail = call("GET", f"/admin/v1/privacy/requests/{rid}")
+   call("POST", f"/admin/v1/privacy/requests/{rid}/verify-reply", dict(revision=detail["revision"],
+        evidence="Le code de remise envoyé à la boîte de recette a été confirmé"), status=204)
    print("after review:", detail["summary"]["identity_status"],
          [(r["label"], r["decision"]) for r in detail["records"]])
    PY
    ```
 
-   ✅ The queue shows `f•••@example.invalid`, never the full address. After the assisted verification the identity is `ambiguous`: Léa’s order is `email_and_name included`, Hugo’s is `email_only pending`. After the documented exclusion the request reads `matched` with Hugo’s order `excluded`.
+   ✅ The queue shows `f•••@example.invalid`, never the full address. After the assisted verification the identity is `ambiguous`: Léa’s order is `email_and_name pending` and Hugo’s is `email_only pending`. The two documented decisions leave only Léa’s order included. The final action records separate proof of control of the reply mailbox.
 
 7. **Review the request in the Admin (browser).** Reload **Demandes RGPD** and open the request **Accès, Effacement · reçue le …** for `f•••@example.invalid`.
 
@@ -116,7 +127,7 @@
 
    ```bash
    python3 - <<'PY'
-   import glob, json, subprocess
+   import glob, json, os, subprocess
    base = "http://127.0.0.1:8090/api"
    cookie = "/tmp/gelyan-p13c-owner.cookies"
    def call(method, path, body=None, *, status=200):
@@ -135,7 +146,8 @@
    file = call("GET", f"/admin/v1/privacy/requests/{rid}")["exports"][0]
    print("export:", file["scope"], file["format_version"], file["created_at"], "->", file["expires_at"])
    # The private object has its own random name: the only file in the private exports folder.
-   (path,) = glob.glob(".gelyan-dev/media/privacy/exports/*.json")
+   (path,) = glob.glob(os.path.join(os.environ.get("GELYAN_DEV_STATE_DIR", ".gelyan-dev"),
+                                  "media/privacy/exports/*.json"))
    text = open(path, encoding="utf-8").read()
    doc = json.loads(text)
    print("document:", doc["format"], doc["format_version"], sorted(doc))
@@ -146,13 +158,13 @@
    PY
    ```
 
-   ✅ The erasure is refused first with `urn:gelyan:error:privacy_export_required_first`. The export is `access`, format `1.0`, and expires exactly 24 hours after its creation. The private file is `gelyan.privacy-export` with the keys `access`, `context`, `controller`, `format`, `format_version`, `generated_at`, `notice`, `request`, `scope`. It contains Léa’s order but neither Hugo’s order nor his name, and no secret. The public media route answers `404`. The detail page now lists **Export Accès du … · disponible jusqu’au …** and the **Export disponible** message.
+   ✅ The erasure is refused first with `urn:gelyan:error:privacy_export_required_first`. The export is `access`, format `2.0`, and expires exactly 24 hours after its creation. The private file is `gelyan.privacy-export` with the keys `access`, `context`, `controller`, `format`, `format_version`, `generated_at`, `notice`, `request`, `scope`. It contains Léa’s order but neither Hugo’s order nor his name, and no secret. The public media route answers `404`. The detail page now lists **Export Accès du … · disponible jusqu’au …** and the **Export disponible** message.
 
 9. **Erase immediately and close the ordinary paths (G1/G2, terminal).**
 
    ```bash
    python3 - <<'PY'
-   import json, subprocess
+   import json, subprocess, time
    base = "http://127.0.0.1:8090/api"
    cookie = "/tmp/gelyan-p13c-owner.cookies"
    def call(method, path, body=None, *, status=200):
@@ -165,7 +177,13 @@
    rid = open("/tmp/gelyan-p13c-request.txt").read().strip()
    numbers = json.load(open("/tmp/gelyan-p13c-orders.json"))
    lea, hugo = numbers["Léa"], numbers["Hugo"]
-   detail = call("GET", f"/admin/v1/privacy/requests/{rid}")
+   for _ in range(30):
+       detail = call("GET", f"/admin/v1/privacy/requests/{rid}")
+       if any(m["kind"] == "export_ready" and m["delivery_status"] == "sent" for m in detail["messages"]):
+           break
+       time.sleep(1)
+   else:
+       raise RuntimeError("The export notice did not reach the demo relay")
    result = call("POST", f"/admin/v1/privacy/requests/{rid}/erasure", {"revision": detail["revision"]})["summary"]
    print("erased:", result["erased"], "| restricted orders:", result["restricted_orders"])
    print("retained:", [(o["order_number"], o["retained_until"][:10]) for o in result["retained"]["orders"]])
@@ -173,18 +191,20 @@
    record = call("POST", "/admin/v1/privacy/archive/lookup",
                  {"order_number": lea["number"], "purpose": "Recette du droit à l'effacement"})["record"]
    print("archive read:", record["order_number"], record["grand_total_display"], record["restriction_reason"])
+   assert any(x["purpose"] == "open_delivery" and not x["closed_at"] for x in record["exceptions"])
+   print("Léa's order detail:", call("GET", f"/admin/v1/orders/{lea['id']}", status=404)["type"])
+   listed = call("GET", f"/admin/v1/orders?q={lea['number']}")
    for x in record["exceptions"]:
        if not x["closed_at"]:
            call("POST", f"/admin/v1/privacy/archive/exceptions/{x['id']}/close", {"reason": "Finalité close pour la recette"}, status=204)
-   print("Léa's order detail:", call("GET", f"/admin/v1/orders/{lea['id']}", status=404)["type"])
-   listed = call("GET", f"/admin/v1/orders?q={lea['number']}")
+   call("GET", f"/admin/v1/orders/{lea['id']}", status=404)
    print("Léa's order in lists:", listed["total"], "| Hugo's order detail:", call("GET", f"/admin/v1/orders/{hugo['id']}")["order_number"])
    again = call("POST", f"/admin/v1/privacy/requests/{rid}/erasure", {"revision": 0})["summary"]
    print("replay identical:", again == result)
    PY
    ```
 
-   ✅ The erasure reports `{'accounts': 0, 'addresses': 0, 'carts': 0, 'sessions_revoked': 0}` (guest orders only), one restricted order and Léa’s order retained until the end of the tenth fiscal year (`ORD-2026-000001`, `2036-12-31`: the instant is 1 January 2037 at midnight in Paris, still 31 December in UTC). The paid but unshipped order keeps a temporary `open_delivery` access. The audited archive read shows the order with its display amount (`96,80 €`) and reason `erasure`. Once the temporary access is closed, the order detail answers `urn:gelyan:error:not_found`, lists find `0` order, and Hugo’s order stays fully available. Replaying the erasure returns the same summary.
+   ✅ The erasure reports `{'accounts': 0, 'addresses': 0, 'carts': 0, 'sessions_revoked': 0}` (guest orders only), one restricted order and Léa’s order retained until the end of the tenth fiscal year (`ORD-2026-000001`, `2036-12-31`: the instant is 1 January 2037 at midnight in Paris, still 31 December in UTC). The paid but unshipped order keeps a temporary `open_delivery` access. The audited archive read shows the order with its display amount (`96,80 €`) and reason `erasure`. While the delivery exception is open and again after it closes, the ordinary order detail answers `urn:gelyan:error:not_found`, lists find `0` order, and Hugo’s order stays fully available. Replaying the erasure returns the same summary.
 
 10. **Close with the reasoned answer (browser + terminal).** In the Admin, reload the request. Select **Clôturer et répondre**, keep **Demande satisfaite**, write `Votre export a été fourni et vos données effacées ; la commande reste archivée le temps légal.` and select **Enregistrer**. Then, in the terminal:
 
@@ -202,12 +222,15 @@
     curl -fsS -b /tmp/gelyan-p13c-owner.cookies -H 'X-Gelyan-Client: manual-test' \
       http://127.0.0.1:8090/api/admin/v1/privacy/disposal/health | python3 -m json.tool
     DB="postgres://gelyan_migrator:${GELYAN_DEV_MIGRATOR_PASSWORD:-gelyan_migrator_dev}@${GELYAN_DEV_PG:-127.0.0.1:5432}/gelyan_dev"
-    cargo run -q -p gelyan-cli -- --database-url "$DB" privacy journal-export --output /tmp/gelyan-p13c-journal.jsonl
-    cat /tmp/gelyan-p13c-journal.jsonl
-    cargo run -q -p gelyan-cli -- --database-url "$DB" privacy journal-replay --input /tmp/gelyan-p13c-journal.jsonl
+    export GELYAN_MASTER_KEY=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
+    cargo run -q -p gelyan-cli -- --database-url "$DB" privacy journal-export --output /tmp/gelyan-p13c-journal.json
+    python3 -c 'import json; print(json.load(open("/tmp/gelyan-p13c-journal.json"))["entries"])'
+    cargo run -q -p gelyan-cli -- --database-url "$DB" privacy journal-replay \
+      --input /tmp/gelyan-p13c-journal.json --media-dir "${GELYAN_DEV_STATE_DIR:-.gelyan-dev}/media"
+    unset GELYAN_MASTER_KEY
     ```
 
-    ✅ The counters show `restricted_orders: 1`, `journal_entries: 1`, `open_exceptions: 0` and `overdue_requests: 0`. The journal holds one `order_restricted` line with identifiers only. The replay prints `1 journal entries read, 0 re-applied, 1 already in effect`. (A real restore is simulated by the automated test `g2c_failures_roll_back_and_replay_after_restore`.)
+    ✅ The counters show `restricted_orders: 1`, `journal_entries: 1`, `open_exceptions: 0` and `overdue_requests: 0`. The signed journal holds one `order_restricted` entry with identifiers only. The replay prints `1 journal entries read, 0 re-applied, 1 already in effect`. (A real restore is simulated by the automated test `g2c_failures_roll_back_and_replay_after_restore`.)
 
 12. **Filing has its own rate limit (destructive, terminal).** Send twelve filings in a row from the same machine.
 
@@ -219,7 +242,10 @@
     done; echo
     ```
 
-    ✅ The line reads `202 202 202 202 202 202 202 202 202 202 429 429`: ten requests per minute from one network address, then `429` (links and downloads share that limit). The storefront form would show « Trop de demandes en peu de temps… ».
+    ✅ From a network address with an empty quota window, ten filings return `202` and the last
+    two return `429`. Filings, verifications and downloads from the same address share the limit,
+    so earlier calls in the last minute can make `429` appear sooner. The storefront form shows
+    « Trop de demandes en peu de temps… » when it reaches the limit.
 
 13. **Run the release checks.** Stop the demo with Ctrl+C. From the repository root, run the gate against the disposable database created in step 1. Playwright also creates its own disposable database.
 
@@ -227,12 +253,43 @@
     DATABASE_URL="postgres://gelyan_migrator:${GELYAN_DEV_MIGRATOR_PASSWORD:-gelyan_migrator_dev}@${GELYAN_DEV_PG:-127.0.0.1:5432}/gelyan_dev" ./scripts/check-all.sh
     ```
 
-    ✅ The gate is green. Under `gelyan_app` it proves G1 (shared address: link reuse, expiry and supersession, ambiguous identity, isolated export without secrets, concurrent idempotent erasure that keeps the other person’s cart and the Admin session, reasoned answer with CNIL mention) and G2 (archive closed to lists, details, children, accounting joins and writes; fiscal aggregates unchanged; audited lookup and temporary exceptions; exact retention boundary, fiscal year, DST, leap year, deferred delivery and younger credit memo; injected mid-scrub failure rolled back then replayed; export deletion failure observable and retried; restore then journal replay; holds and finite evidence periods). The HTTP test covers the generic `202`, headers, closed media route and grant scoping; Playwright covers filing, the link page and Admin processing with axe WCAG 2.1 AA at 375 and 1280 px.
+    ✅ The gate is green. With separate `gelyan_privacy` and `gelyan_app` connections it proves G1 (shared address: link reuse, expiry and supersession, ambiguous identity, isolated export without secrets, concurrent idempotent erasure that keeps the other person’s cart and the Admin session, reasoned answer with CNIL mention) and G2 (archive closed to lists, details, children, accounting joins and writes; fiscal aggregates unchanged; audited lookup and temporary exceptions; exact retention boundary, fiscal year, DST, leap year, deferred delivery and younger credit memo; injected mid-scrub failure rolled back then replayed; export deletion failure observable and retried; restore then journal replay; holds and finite evidence periods). The HTTP test covers the generic `202`, headers, closed media route and grant scoping; Playwright covers filing, valid-link confirmation, keyboard download and Admin processing with axe WCAG 2.1 AA at 375 and 1280 px.
 
 14. **Clean up.** Remove the temporary files.
 
     ```bash
-    rm -f /tmp/gelyan-p13c-*
+    rm -f /tmp/gelyan-p13c-ack.json /tmp/gelyan-p13c-link.json /tmp/gelyan-p13c-owner.cookies \
+      /tmp/gelyan-p13c-orders.json /tmp/gelyan-p13c-request.txt /tmp/gelyan-p13c-journal.json
     ```
 
     ✅ Nothing else remains: `npm run dev -- --fresh` recreates `gelyan_dev` next time.
+
+
+## Retest after fix
+
+1. **G1/G2 and the HTTP boundary.** After provisioning PostgreSQL 18, use the disposable
+   database from the demo. This command creates per-test databases from the current migrations.
+
+   ```bash
+   DATABASE_URL="postgres://gelyan_migrator:${GELYAN_DEV_MIGRATOR_PASSWORD:-gelyan_migrator_dev}@${GELYAN_DEV_PG:-127.0.0.1:5432}/gelyan_dev" \
+     cargo test -p gelyan-core -p gelyan-api --test p1_3a_transactional_emails --test p1_3c_privacy_http
+   ```
+
+   ✅ Both channels are exercised. Candidates from a shared mailbox require an explicit decision,
+   third-party delivery data stays out of the copy, and a live, delivered copy gates erasure.
+   Ordinary SQL cannot read dossiers or grant rights. G2 checks audited access, closed ordinary
+   CSV/PDF/mail paths, the retention clock, holds, rollback, private object deletion and idempotent
+   replay. Use steps 6–11 to inspect the same controls by hand.
+
+2. **Keyboard journey at 375 and 1280 px.** The Playwright runner starts its own stack.
+
+   ```bash
+   npm run test:e2e -- 16-p1-3c-privacy.spec.ts
+   ```
+
+   ✅ At both widths the request stays generic, a link fragment is removed on entry, an invalid
+   link announces the error, and Tab and Enter activate a valid confirmation and the download of
+   `mes-donnees.json`. Both outcomes receive focus and the axe checks pass. The browser uses
+   capabilities for delivered demo mail intents; the Rust acceptance suite inspects the actual
+   message content. In Admin, the assisted identity check and the delivery-address check are
+   separate actions.

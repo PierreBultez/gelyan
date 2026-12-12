@@ -1,6 +1,6 @@
 import { HttpErrorResponse } from '@angular/common/http';
-import { Component, ElementRef, afterNextRender, inject, signal } from '@angular/core';
-import { RouterLink } from '@angular/router';
+import { Component, DestroyRef, ElementRef, afterNextRender, inject, signal } from '@angular/core';
+import { NavigationEnd, Router, RouterLink } from '@angular/router';
 import { GelyanAPIService } from '@gelyan/sdk-angular';
 import { firstValueFrom } from 'rxjs';
 
@@ -14,11 +14,15 @@ type State = 'idle' | 'missing' | 'working' | 'done' | 'unavailable' | 'error';
  * nothing: only the explicit button does.
  */
 function takeFragmentToken(): string | null {
-  const token = decodeURIComponent(window.location.hash.replace(/^#/, '')).trim();
-  if (window.location.hash) {
-    history.replaceState(history.state, '', window.location.pathname);
+  const fragment = window.location.hash;
+  if (!fragment) return null;
+  history.replaceState(history.state, '', window.location.pathname);
+  try {
+    const token = decodeURIComponent(fragment.slice(1)).trim();
+    return token && token.length <= 200 ? token : null;
+  } catch {
+    return null;
   }
-  return token && token.length <= 200 ? token : null;
 }
 
 abstract class CapabilityPage {
@@ -29,26 +33,42 @@ abstract class CapabilityPage {
 
   constructor(title: string) {
     inject(SeoService).setPage({ title, noindex: true });
+    const destroy = inject(DestroyRef);
+    const router = inject(Router);
     afterNextRender(() => {
-      this.token = takeFragmentToken();
-      if (!this.token) this.state.set('missing');
+      const receiveLink = () => {
+        this.token = takeFragmentToken();
+        this.state.set(this.token ? 'idle' : 'missing');
+      };
+      receiveLink();
+      const navigation = router.events.subscribe(event => {
+        if (event instanceof NavigationEnd && window.location.hash && window.location.hash !== '#contenu') {
+          receiveLink();
+        }
+      });
+      destroy.onDestroy(() => navigation.unsubscribe());
     });
   }
 
   protected abstract perform(token: string): Promise<void>;
 
   protected async run() {
-    if (!this.token || this.state() === 'working') return;
+    const token = this.token;
+    if (!token || this.state() === 'working') return;
     this.state.set('working');
     try {
-      await this.perform(this.token);
-      this.state.set('done');
+      await this.perform(token);
+      if (this.token === token) this.state.set('done');
     } catch (error) {
-      this.state.set(error instanceof HttpErrorResponse && (error.status === 409 || error.status === 404)
-        ? 'unavailable' : 'error');
+      if (this.token === token) {
+        this.state.set(error instanceof HttpErrorResponse && (error.status === 409 || error.status === 404)
+          ? 'unavailable' : 'error');
+      }
     } finally {
-      if (this.state() === 'unavailable') this.token = null;
-      requestAnimationFrame(() => this.host.nativeElement.querySelector<HTMLElement>('#privacy-outcome')?.focus());
+      if (this.token === token) {
+        if (this.state() === 'unavailable') this.token = null;
+        requestAnimationFrame(() => this.host.nativeElement.querySelector<HTMLElement>('#privacy-outcome')?.focus());
+      }
     }
   }
 }

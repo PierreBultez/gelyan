@@ -45,6 +45,8 @@ const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
   privacy_global_grant_required: 'Cette action exige une habilitation RGPD sur toutes les boutiques.',
   privacy_grant_exists: 'Cette personne dispose déjà d’une habilitation active.',
   privacy_link_unavailable: 'Ce lien n’est plus valable.',
+  privacy_archive_scope_required: 'Plusieurs commandes portent ce numéro. Choisissez leur canal.',
+  privacy_intake_store_required: 'Choisis une boutique pour cette demande.',
   validation_failed:
     'Certains champs sont incomplets ou invalides. Vérifiez les valeurs saisies (prix, poids, codes).',
   invalid_media: 'Image non prise en charge ou trop volumineuse (JPEG, PNG ou WebP, 10 Mo max).',

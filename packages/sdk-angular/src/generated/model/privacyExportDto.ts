@@ -7,6 +7,7 @@
  */
 
 export interface PrivacyExportDto {
+  available: boolean;
   byte_size: number;
   created_at: string;
   /** @nullable */
