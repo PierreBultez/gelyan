@@ -1,0 +1,198 @@
+# Pick-up point carriers: Mondial Relay, Chronopost Pickup and shipping labels
+
+**P1.4 proposal for owner review · 12 December 2026.** Implementation handoff for Sprints P1.4b (pick-up point foundation and Mondial Relay), P1.4c (Chronopost Pickup) and P1.4h (labels from the Admin). The [delivery plan](../05-roadmap-and-sprints.md#p14-delivery-plan) assigns the work. Carrier behaviour comes only from the carriers' published contracts listed in the [P1.4 evidence register](../../sources.md#p14-evidence-register). Everything else is a Gelyan design decision.
+
+## 1. What must work when the phase ships
+
+1. At checkout, a shopper picks **Point Relais Mondial Relay** or **Chronopost Pickup**, types a postcode, gets an accessible list of nearby points with address, distance, opening hours and closures, and chooses one. There is no map.
+2. The chosen point is checked again just before the order is placed. Its public address is frozen in the order and shown everywhere the order appears: confirmation page, emails, customer area, guest tracking page, Admin, invoice.
+3. The price of each relay method comes from weight bands configured by the merchant.
+4. From P1.4h, the merchant generates the carrier label from the Admin shipment. The label file is stored privately, and the carrier's parcel number becomes the shipment's tracking number. Until then, the merchant creates labels in the carrier's portal using the relay id shown in the Admin.
+5. Carrier credentials never reach the browser, and the shopper's browser never talks to a carrier, a map provider or a CDN.
+
+## 2. Extension contract (`gelyan-ext`, zero Axum)
+
+The current `PickupPoint` struct (`id`, `carrier_code`, `name`, `street_line1`, `city`, `postcode`, `country_code`) is replaced. This is a breaking change inside the workspace, made in P1.4b while nothing outside the workspace implements it yet.
+
+```rust
+pub struct PickupPoint {
+    pub id: String,                    // carrier's point id, opaque to Gelyan
+    pub carrier_code: String,
+    pub method_code: String,
+    pub name: String,
+    pub street_lines: Vec<String>,     // 1 to 3 lines
+    pub postcode: String,
+    pub city: String,
+    pub country_code: String,          // ISO 3166-1 alpha-2
+    pub latitude: Option<Decimal>,     // decimal degrees, never f64
+    pub longitude: Option<Decimal>,
+    pub distance_meters: Option<u32>,  // from the searched location
+    pub opening_hours: Vec<OpeningDay>,
+    pub closures: Vec<ClosurePeriod>,  // announced future closures
+    pub max_weight_grams: Option<i64>,
+    pub point_kind: PickupPointKind,   // Shop, Locker, Other
+    pub wheelchair_accessible: Option<bool>,
+}
+pub struct OpeningDay { pub weekday: u8 /* 1 = Monday */, pub slots: Vec<OpeningSlot> }
+pub struct OpeningSlot { pub opens: time::Time, pub closes: time::Time }
+pub struct ClosurePeriod { pub from: time::Date, pub to: time::Date }
+
+pub struct PickupPointSearch {
+    pub carrier_code: String,
+    pub method_code: String,
+    pub country_code: String,
+    pub postcode: String,
+    pub city: Option<String>,
+    pub total_weight_grams: i64,
+    pub max_results: u8,               // 1..=20
+}
+```
+
+`ShippingCarrier` gains these methods, each with a default that returns "not supported":
+
+| Method | Contract |
+| --- | --- |
+| `search_pickup_points(&PickupPointSearch) -> Result<Vec<PickupPoint>, GelyanError>` | Sorted by distance. Points that cannot take the cart weight or are closed for the whole coming week are excluded by the crate. |
+| `get_pickup_point(method_code, country_code, id) -> Result<Option<PickupPoint>, GelyanError>` | Fresh lookup by id, used before PlaceOrder. `None` means the point no longer exists or no longer accepts parcels. |
+| `supports_labels() -> bool` and `create_label(&LabelRequest) -> Result<LabelResult, GelyanError>` | Used by P1.4h only (section 6). |
+
+Each crate maps carrier errors to `GelyanError` categories: `Unavailable` (timeout, 5xx, maintenance), `Rejected` (the carrier refused the input), `Misconfigured` (bad credentials). No carrier message text reaches the shopper.
+
+## 3. Crates
+
+Both crates follow the `gelyan-shipping-standard` pattern: a declarative config section, scope-aware enablement and weight-band pricing.
+
+| | `gelyan-shipping-mondial-relay` (P1.4b) | `gelyan-shipping-chronopost` (P1.4c) |
+| --- | --- | --- |
+| Carrier code | `mondial_relay` | `chronopost` |
+| Method codes | `relay` (Point Relais®, delivery mode `24R`). Optional `relay_xl` (`24L`) when the merchant's contract includes it. | `pickup` (Chrono Relais). The product code comes from the merchant's contract and is a configuration value. |
+| Point search | SOAP web service `WSI4_PointRelais_Recherche` (API1) on `api.mondialrelay.com`, by country and postcode. The security field is the **uppercase MD5** of the concatenated parameters followed by the private key, as the carrier documents. The result count is capped by the carrier at 30; Gelyan asks for 10 by default. | SOAP `PointRelaisServiceWS`: `recherchePointChronopostInter` by address, postcode, city and country, with weight, shipping date and maximum number of points. Detail by id with `rechercheDetailPointChronopost`. |
+| Lookup by id | Same service, searching by point id. | `rechercheDetailPointChronopost`. |
+| Labels (P1.4h) | REST shipment API (API2) on `connect-api.mondialrelay.com`, with a separate sandbox. Collection mode and delivery mode `24R`/`24L` with the relay as delivery location. The label is a PDF in A4, A5 or 10×15, chosen in configuration. | SOAP `ShippingServiceWS` with the relay id in `idRelais`. The label comes back base64-encoded. |
+| Credentials | API1: merchant code (*Enseigne*) and private key. API2: login and password. | Account number and password. |
+| Test access | The carrier publishes test credentials for API1. API2 needs the sandbox account of the merchant contract. | Production endpoints only. Acceptance needs the owner's Chronopost account (section 8). |
+| Published limits | Standard relay parcels up to 25 kg; small relays and lockers have lower limits. No batch or bulk calls: calls must follow real shopper demand. | Relay offers up to 20 kg per parcel. |
+
+**Implementation rules shared by both crates:**
+
+- SOAP envelopes are written and parsed with `quick-xml`, and HTTP goes through the workspace `reqwest` client. The MD5 helper uses the `md-5` crate. Each dependency must pass `cargo deny`. No generated SOAP client and no carrier SDK.
+- Timeouts: 3 s to connect, 6 s in total. No automatic retry on a shopper request.
+- Carrier quirks stay in the crate. Gelyan code outside the crate never sees *Enseigne*, `idRelais` or carrier field names.
+- Unit tests use original XML and JSON fixtures written for Gelyan from the published contracts. An ignored integration test runs against the carrier when credentials are provided in the environment.
+
+**Configuration** (one section per crate, `ConfigSectionCategory::Shipping`, scope `Channel`, full `fr-FR` i18n):
+
+- enabled flag and method titles;
+- enabled destination countries (default `FR`; Mondial Relay also offers `BE` and `LU` as opt-in);
+- weight bands per country (`up_to_grams` → price, with `tax_included` following the channel, as for standard shipping) and an optional free-shipping threshold;
+- maximum parcel weight (defaults 25,000 g and 20,000 g);
+- number of points shown (default 10, maximum 20);
+- credentials as secrets through the existing secret handling, never echoed back by the Admin API;
+- label format (P1.4h).
+
+A method is quoted only when the cart is physical, its weight is within the maximum and the destination country is enabled.
+
+## 4. Checkout
+
+### Searching for a point
+
+`GET /api/store/v1/pickup-points?carrier=mondial_relay&method=relay&country=FR&postcode=75011`
+
+- The weight comes from the server-side cart of the request, never from the query.
+- The response lists points with display-ready fields: name, address lines, distance as a `fr-FR` string (`850 m`, `2,4 km`), opening hours per weekday as `fr-FR` strings, upcoming closures as `fr-FR` dates, and accessibility.
+- Results are cached in process for 15 minutes per `(carrier, method, country, postcode, weight band)`. This keeps the number of carrier calls proportional to shopper demand, as Mondial Relay requires, and makes a repeated search fast.
+- Limits: 30 searches per cart per hour and 60 per IP per hour (`429 too_many_requests`).
+- The postcode is not stored in logs or analytics with the cart id.
+- When the carrier is unavailable: `503 pickup_search_unavailable`. The storefront says the relay list is temporarily unavailable and leaves the other shipping methods selectable.
+
+No browser geolocation in v1.0: it would add a permission prompt for little gain over a postcode.
+
+### Choosing a point
+
+`PUT /api/store/v1/cart/shipping` accepts `pickup_point_id` when the selected method is a pick-up method, and rejects it otherwise (`422 pickup_point_not_expected`). The server calls `get_pickup_point`, then stores the point in `carts.pickup_point_snapshot` using the schema of section 5. A point unknown to the carrier gives `422 pickup_point_unavailable`.
+
+For a pick-up method, the shopper still enters a **recipient**: first name, last name and a mobile phone number, which carriers use to tell the recipient the parcel has arrived. The cart's `shipping_address` holds that recipient with the point's address as the delivery address. This keeps shipments, invoices and VAT working unchanged: the VAT destination is the point's country. The billing address is entered as usual.
+
+The relay address is **never** saved to the customer's address book, and the address picker does not offer it.
+
+### Placing the order
+
+- Before Phase 1 of PlaceOrder, outside any SQL transaction, the server calls `get_pickup_point` again. If the point has disappeared, can no longer take the weight, or is closed for the next 7 days, PlaceOrder stops with `409 pickup_point_unavailable`, the snapshot is cleared from the cart and the storefront asks for another point.
+- If the carrier does not answer within the timeout, the order is still placed with the snapshot taken when the point was chosen, provided it is less than 24 hours old. The Admin shows a *point not rechecked* badge on the order. Otherwise the shopper is asked to choose again.
+- Phase 1 copies the snapshot to `orders.pickup_point_snapshot` and to the frozen `contract_snapshot`. The existing guards already make that column immutable and clear it on anonymisation.
+- The method title and the point name and address appear on the confirmation page and in the order, shipment and tracking emails. Shipments created in P1.2 copy the snapshot to `shipments.pickup_point_snapshot`.
+
+## 5. Frozen snapshot
+
+```json
+{
+  "schema": 1,
+  "carrier_code": "mondial_relay",
+  "method_code": "relay",
+  "point_id": "012345",
+  "name": "Tabac de la Place",
+  "street_lines": ["12 place de la République"],
+  "postcode": "75011",
+  "city": "Paris",
+  "country_code": "FR",
+  "opening_hours": [{ "weekday": 1, "slots": [{ "opens": "09:00", "closes": "19:00" }] }],
+  "selected_at": "2026-12-12T14:03:11Z",
+  "checked_at": "2026-12-12T14:09:40Z"
+}
+```
+
+The snapshot holds only the point's public commercial address and hours, never the shopper's data. `checked_at` is the time of the last successful carrier lookup; it is `null` when the pre-order check timed out.
+
+## 6. Labels from the Admin (P1.4h)
+
+### Merchant journey
+
+On the order page, each shipment of a pick-up method (and of any carrier whose crate supports labels) shows **« Générer l'étiquette »**. The merchant confirms the parcel weight, prefilled from the shipment's items. Once the label is ready they get **« Télécharger l'étiquette »**, and the shipment shows the parcel number and the carrier's tracking link. The orders list can generate the labels of several selected shipments at once; each label is still a separate job.
+
+### Processing
+
+1. `POST /api/admin/v1/shipments/{id}/labels` with `weight_grams` creates a `shipment_labels` row with status `requested` and an `async_jobs` job `shipping.create_label`, in one transaction. It refuses a shipment that is cancelled, already has a `created` label, or is not physical.
+2. The worker reads the shipment, recipient and point, and calls `create_label` **outside any SQL transaction**. The request carries the label id as the carrier-side reference, so a carrier-side duplicate can be recognised.
+3. On success, a short transaction stores the label file in `MediaStorage` under a private key (`shipping-labels/{legal_entity_id}/{shipment_id}/{label_id}.pdf`), records its SHA-256 and the parcel number, adds the parcel number as a `shipment_tracks` row and sets the label to `created`.
+4. On a definite carrier refusal, the label is set to `failed` with a sanitised category, and the Admin shows the French reason (for example, weight above the limit, or point closed).
+5. If the worker crashes after sending the request but before saving the result, the label becomes `uncertain`. Gelyan never retries an uncertain label on its own, because that could register two parcels with the carrier. The Admin shows the carrier reference and offers **« Vérifier sur le portail du transporteur »** and **« Relancer quand même »**, which needs explicit confirmation.
+6. The file is downloaded through `GET /api/admin/v1/shipment-labels/{id}/file` (`no-store`, permission-checked, digest verified before sending).
+
+The shipment's P1.2 status stays under the merchant's control: generating a label does not mark the shipment as shipped. When the shipment is marked shipped, the P1.3a shipment email includes the tracking link.
+
+### Personal data
+
+The label and the carrier request contain the recipient's name, phone number, email and relay. This data goes to the carrier, which needs it to deliver. The merchant's privacy policy (P1.4g) names the enabled carriers as recipients. Label files are personal data, not accounting records: housekeeping deletes them 90 days after the shipment is delivered, returned or cancelled, and P1.3c erasure deletes them at once for an erased customer. The `shipment_labels` row keeps the parcel number and the digest.
+
+### Tracking
+
+Gelyan does not poll carrier tracking in P1.4. Mondial Relay limits polling to a few calls a day per parcel and recommends webhooks. The shipment shows the carrier's public tracking link, built from a URL template in the crate configuration. Automatic status updates are P2.
+
+## 7. Data model
+
+| Sprint | Change |
+| --- | --- |
+| P1.4b | No new table for search and selection. `carts.pickup_point_snapshot`, `orders.pickup_point_snapshot` and `shipments.pickup_point_snapshot` exist. Add a `CHECK` that a non-null snapshot has `schema`, `carrier_code`, `method_code` and `point_id`, and that `orders.shipping_carrier_code` equals the snapshot's `carrier_code`. |
+| P1.4h | `shipment_labels` (`id`, `shipment_id` FK, `carrier_code`, `status` in `requested` / `created` / `failed` / `uncertain` / `voided`, `weight_grams`, `carrier_reference`, `parcel_number`, `label_storage_key`, `label_sha256`, `label_format`, `failure_category`, `attempts`, `requested_by_admin_id`, `created_at`, `updated_at`, `file_deleted_at`). A partial unique index allows only one `requested`, `created` or `uncertain` label per shipment. |
+
+## 8. Errors and acceptance
+
+| Code | HTTP | When |
+| --- | --- | --- |
+| `pickup_search_unavailable` | 503 | Carrier timeout or outage during search. |
+| `pickup_point_unavailable` | 422 / 409 | Unknown point at selection (422) or failed pre-order check (409). |
+| `pickup_point_not_expected` | 422 | `pickup_point_id` sent for a home-delivery method. |
+| `pickup_point_required` | 422 | PlaceOrder with a pick-up method and no snapshot. |
+| `label_not_supported` | 422 | The shipment's carrier has no label support. |
+| `label_already_exists` | 409 | A label is already requested, created or uncertain. |
+| `label_not_ready` | 409 | Download before the label is created. |
+
+| ID | Observable pass condition | Sprint |
+| --- | --- | --- |
+| R1 | Search Mondial Relay points for `75011` with the published test credentials: sorted list, hours and closures in French, keyboard-only choice, results announced in a live region. A repeated search within 15 minutes makes no carrier call. A 7 s carrier delay gives the *temporarily unavailable* message while home delivery stays selectable. | P1.4b |
+| R2 | Choose a point, change cart weight above its limit: the method disappears or PlaceOrder returns `pickup_point_unavailable`. A point removed between selection and order is refused before Phase 1. A timeout with a recent snapshot places the order and shows the badge. The order, emails, invoice and guest tracking page show the frozen point. | P1.4b |
+| R3 | No request leaves the shopper's browser for a carrier, map or CDN host (Playwright network log). Credentials never appear in API responses or logs. Axe WCAG 2.1 AA at 375 and 1280 px on the picker. | P1.4b |
+| R4 | The same journey with Chronopost Pickup against the real service, using the owner's account. A missing credential disables the method in the Admin with a clear message instead of failing at checkout. | P1.4c |
+| R5 | Generate a Mondial Relay sandbox label and a Chronopost label: the PDF downloads, its digest matches, the parcel number appears as tracking number and in the shipment email. A crash injected after the carrier call leaves an `uncertain` label with no automatic retry. A second request while one is pending gives `label_already_exists`. Label files are deleted by housekeeping and by erasure. | P1.4h |
+
+**Owner input:** Chronopost web-service credentials are needed before P1.4c is accepted. Whether point search works without an account is not confirmed by the published WSDL.
