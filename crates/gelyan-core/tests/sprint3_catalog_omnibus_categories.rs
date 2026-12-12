@@ -1186,6 +1186,14 @@ async fn l1_price_proof_stays_with_its_channel_and_variant(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::query(
+        "INSERT INTO stores(channel_id,code,name,base_url)
+        VALUES ($1,'other','Other','https://other.example.test')",
+    )
+    .bind(other)
+    .execute(&app)
+    .await
+    .unwrap();
     // A public markdown in a different channel has no earlier base, only a promotion
     // scheduled while the product had no selling price. It cannot prove a reduction.
     sqlx::query("INSERT INTO product_prices (product_id, channel_id, currency_code, tax_included, min_qty, price, valid_period)
@@ -1272,4 +1280,121 @@ async fn l1_archive_and_disabled_channel_leave_gaps_in_public_evidence(pool: PgP
             .await
             .is_err()
     );
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn l1_channel_and_last_store_gate_publication(pool: PgPool) {
+    let demo = install_demo_data(&pool).await.unwrap();
+    let app = connect_as_gelyan_app(&pool).await;
+    let id = demo.demo_product_id;
+    let channel = demo.baseline.channel_id;
+    let other: Uuid = sqlx::query_scalar(
+        "INSERT INTO channels(legal_entity_id,code,name,base_currency,default_country)
+         SELECT legal_entity_id,'other','Other',base_currency,default_country
+         FROM channels WHERE id=$1 RETURNING id",
+    )
+    .bind(channel)
+    .fetch_one(&app)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO product_channels(product_id,channel_id) VALUES ($1,$2)")
+        .bind(id)
+        .bind(other)
+        .execute(&app)
+        .await
+        .unwrap();
+
+    let open = |scope: Uuid| {
+        sqlx::query_scalar::<_, Option<OffsetDateTime>>(
+            "SELECT max(lower(offered)) FROM product_publications
+             WHERE product_id=$1 AND channel_id=$2 AND upper_inf(offered)",
+        )
+        .bind(id)
+        .bind(scope)
+        .fetch_one(&app)
+    };
+    let original = open(channel).await.unwrap().unwrap();
+    assert_eq!(open(other).await.unwrap(), None);
+
+    // A prepared base price on a channel with no open store is never evidence.
+    sqlx::query("INSERT INTO product_prices(product_id,channel_id,currency_code,tax_included,min_qty,price,valid_period)
+        VALUES ($1,$2,'EUR',true,1,100,tstzrange(now(),NULL,'[)'))")
+        .bind(id).bind(other).execute(&app).await.unwrap();
+    let sibling: Uuid = sqlx::query_scalar(
+        "INSERT INTO stores(channel_id,code,name,base_url)
+         VALUES ($1,'sibling','Sibling','https://sibling.example.test') RETURNING id",
+    )
+    .bind(channel)
+    .fetch_one(&app)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE stores SET is_active=false WHERE id=$1")
+        .bind(demo.baseline.store_id)
+        .execute(&app)
+        .await
+        .unwrap();
+    assert_eq!(open(channel).await.unwrap(), Some(original));
+
+    sqlx::query("INSERT INTO product_promotions(product_id,channel_id,currency_code,tax_included,promotional_price,valid_period)
+        VALUES ($1,$2,'EUR',true,70,tstzrange(now(),NULL,'[)'))")
+        .bind(id).bind(other).execute(&app).await.unwrap();
+    sqlx::query("UPDATE stores SET channel_id=$1 WHERE id=$2")
+        .bind(other)
+        .bind(sibling)
+        .execute(&app)
+        .await
+        .unwrap();
+    assert_eq!(open(channel).await.unwrap(), None);
+    let launch = open(other).await.unwrap().unwrap();
+    let view = compute_omnibus_reference(&app, id, other, eur(), launch)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(view.is_on_sale);
+    assert!(!view.show_discount_badge);
+    assert!(view.reference_price.is_none());
+
+    sqlx::query("UPDATE channels SET is_active=false WHERE id=$1")
+        .bind(other)
+        .execute(&app)
+        .await
+        .unwrap();
+    assert_eq!(open(other).await.unwrap(), None);
+    // One price sample per closure, including a product assignment change
+    // while the channel is still closed.
+    sqlx::query("UPDATE product_channels SET is_enabled=true WHERE product_id=$1")
+        .bind(id)
+        .execute(&app)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO price_history(product_id,channel_id,currency_code,tax_included,effective_price,recorded_at)
+        VALUES ($1,$2,'EUR',true,1,now()), ($1,$3,'EUR',true,1,now())")
+        .bind(id).bind(channel).bind(other).execute(&app).await.unwrap();
+    sqlx::query("UPDATE channels SET is_active=true WHERE id=$1")
+        .bind(other)
+        .execute(&app)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE stores SET is_active=true WHERE id=$1")
+        .bind(demo.baseline.store_id)
+        .execute(&app)
+        .await
+        .unwrap();
+    assert!(open(channel).await.unwrap().unwrap() > original);
+    assert!(open(other).await.unwrap().unwrap() > launch);
+    let hidden: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM offered_history WHERE product_id=$1 AND effective_price=1",
+    )
+    .bind(id)
+    .fetch_one(&app)
+    .await
+    .unwrap();
+    assert_eq!(hidden, 0);
+    sqlx::query("DELETE FROM stores WHERE id=$1")
+        .bind(sibling)
+        .execute(&app)
+        .await
+        .unwrap();
+    assert_eq!(open(other).await.unwrap(), None);
+    assert!(open(channel).await.unwrap().is_some());
 }
