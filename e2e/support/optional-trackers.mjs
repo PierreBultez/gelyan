@@ -1,5 +1,5 @@
-// A second instance of the production SSR handler. Only this test origin
-// serves the two synthetic workers. Nothing is sent outside loopback.
+// A second instance of the production SSR handler. This test origin serves
+// synthetic collectors behind the real workers. Nothing is sent outside loopback.
 import { createServer } from 'node:http';
 import { reqHandler } from '../../dist/storefront-angular/server/server.mjs';
 
@@ -12,9 +12,9 @@ createServer((req, res) => {
     requests.push(req.url);
     res.setHeader('cache-control', 'no-store');
     if (req.url.endsWith('/worker.js')) {
-      res.setHeader('content-type', 'text/javascript');
-      res.end("onmessage = () => fetch('./view', {method:'POST'});");
+      reqHandler(req, res, () => res.writeHead(404).end());
     } else {
+      res.setHeader('Set-Cookie', 'unexpected_id=123; Path=/; SameSite=Lax');
       res.writeHead(204).end();
     }
   } else {

@@ -60,7 +60,7 @@
    psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_dev" -Atc "SELECT k, d.version, d.content_sha256 = o.contract_snapshot->'contract_documents'->k->>'sha256' AS digest_matches, length(d.content_text) > 100 AS has_text FROM orders o CROSS JOIN unnest(ARRAY['terms','contract_information','withdrawal_form']) k JOIN contract_documents d ON d.id = (o.contract_snapshot->'contract_documents'->k->>'id')::uuid WHERE o.order_number = 'ORD-2026-000001' ORDER BY k"
    ```
 
-   ✅ Three lines: `contract_information|informations-contrat-l221-13-biens-v2|t|t`, `terms|demo-v2.0-fr|t|t`, `withdrawal_form|formulaire-retractation-r221-1-v1|t|t`. (The rendered e-mail carrying the three texts, the attachments and the paid/unpaid wording is asserted byte by byte by automated tests T2 and T14.)
+   ✅ Three lines: `contract_information|informations-contrat-l221-13-biens-v3|t|t`, `terms|demo-v2.0-fr|t|t`, `withdrawal_form|formulaire-retractation-r221-1-v1|t|t`. (The rendered e-mail carrying the three texts, the attachments and the paid/unpaid wording is asserted byte by byte by automated tests T2 and T14.)
 
 7. **Private search and role restriction (P1)**: a search term never travels in a URL, and operators are refused:
 

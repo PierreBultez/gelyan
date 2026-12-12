@@ -1,4 +1,4 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { expect, test, type Page } from '@playwright/test';
 import { E2E, VIEWPORTS, choose, dismissCookieNotice, expectNoAxeViolations, fillCheckoutForm } from '../support/env';
 
@@ -8,8 +8,18 @@ let ssr: ChildProcess;
 test.beforeAll(async ({ request }) => {
   // P1.3c resolves privacy filings strictly against persisted active storefront origins.
   fixture("UPDATE stores SET base_url='" + origin + "' WHERE base_url='" + E2E.storeUrl + "'");
+  const disclosures = Object.fromEntries(['AUDIENCE', 'CATALOG'].flatMap(id =>
+    Object.entries({ OPERATOR: 'Mesure locale', RECIPIENTS: 'Équipe de test', RETENTION: '30 jours',
+      TRANSFERS: 'Aucun', POLICY: 'https://example.org/politique' })
+      .map(([key, value]) => ['GELYAN_TRACKER_' + id + '_' + key, value])));
+  const incomplete = spawnSync(process.execPath, ['e2e/support/optional-trackers.mjs'], {
+    env: { ...process.env, ...disclosures, GELYAN_TRACKER_AUDIENCE_VERSION: 'a1', GELYAN_TRACKER_AUDIENCE_OPERATOR: '' },
+    encoding: 'utf8', timeout: 5000,
+  });
+  expect(incomplete.status).toBe(1);
+  expect(incomplete.stderr).toContain('Missing or invalid GELYAN_TRACKER_AUDIENCE_OPERATOR');
   ssr = spawn(process.execPath, ['e2e/support/optional-trackers.mjs'], {
-    env: { ...process.env, GELYAN_API_INTERNAL_URL: E2E.apiUrl, GELYAN_PUBLIC_ORIGIN: origin,
+    env: { ...process.env, ...disclosures, GELYAN_API_INTERNAL_URL: E2E.apiUrl, GELYAN_PUBLIC_ORIGIN: origin,
       GELYAN_TRACKER_AUDIENCE_VERSION: 'a1', GELYAN_TRACKER_CATALOG_VERSION: 'c2' },
     stdio: 'inherit',
   });
@@ -39,6 +49,16 @@ for (const viewport of VIEWPORTS) {
     await expect.poll(() => artwork.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1654);
     await expect(page.locator('main a[href="https://europa.eu/youreurope/garanties"]')).toBeVisible();
     await expect(page.locator('main')).toContainText('remboursement intégral');
+    await page.getByRole('link', { name: 'Lire la notice en texte accessible' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(/\/aide\/garanties-legales#texte-garantie$/);
+    const title = page.locator('#texte-garantie');
+    await expect(title).toBeFocused();
+    await expect(title).toBeInViewport();
+    await expect(page.locator('main')).toContainText('Les vendeurs sont responsables de tout défaut de conformité');
+    if (viewport.width === 375) {
+      expect((await title.boundingBox())!.y).toBeLessThan((await artwork.boundingBox())!.y);
+    }
     await audit(page, 'Notice harmonisée');
     const footer = page.locator('footer');
     await expect(footer).toContainText('Médiation Kopang');
@@ -55,6 +75,12 @@ for (const viewport of VIEWPORTS) {
       if (path === 'mentions-legales') {
         await expect(page.locator('main')).toContainText('1 rue de la Démonstration');
         await expect(page.locator('main')).toContainText('SIREN · 000000000');
+        await expect(page.locator('main')).toContainText('75001 Paris, France');
+        await expect(page.locator('main')).toContainText('Hébergement fictif');
+      }
+      if (path === 'donnees-personnelles') {
+        await expect(page.locator('main')).toContainText('CNIL');
+        await expect(page.locator('main')).toContainText('1826 jours');
       }
       await expect(page.locator('main')).not.toContainText('sera publiée');
     }
@@ -82,8 +108,15 @@ for (const viewport of VIEWPORTS) {
     await audit(page, 'Choix des cookies');
     expect(await observed()).toEqual([]);
     expect(await cookies()).toEqual([]);
+    await expect(page.getByText('Opérateur · Mesure locale', {exact:false}).first()).toBeVisible();
     await refuse.focus();
     await page.keyboard.press('Enter');
+    await expect(page.locator('#contenu')).toBeFocused();
+    await expect(page.getByText('Tous les traceurs facultatifs sont refusés.')).toBeAttached();
+    await page.goto(origin + '/legal/cookies');
+    await expect(page.locator('main')).toContainText('Équipe de test');
+    await expect(page.locator('main')).toContainText('30 jours');
+    await page.goto(product);
     await page.reload();
     await expect(manage).toBeVisible();
     await expect(refuse).toBeHidden();
@@ -147,8 +180,20 @@ for (const viewport of VIEWPORTS) {
     await page.reload();
     await expect.poll(async () => (await observed()).filter(p => p === '/trackers/catalog/view').length).toBe(2);
     await expect.poll(async () => (await observed()).filter(p => p === '/trackers/audience/view').length).toBe(2);
+    expect((await page.context().cookies()).some(c => c.name === 'unexpected_id')).toBe(false);
+    await page.evaluate(async () => {
+      await caches.open('kp_catalog');
+      await new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open('kp_catalog');
+        open.onsuccess = () => { open.result.close(); resolve(); };
+        open.onerror = () => reject(open.error);
+      });
+    });
     await manage.click();
     await refuse.click();
+    await expect(manage).toBeFocused();
+    await expect.poll(() => page.evaluate(async () => (await caches.keys()).includes('kp_catalog')
+      || (await indexedDB.databases()).some(db => db.name === 'kp_catalog'))).toBe(false);
     await expect.poll(cookies).toEqual([]);
     expect(await page.evaluate(() => localStorage.getItem('kp_catalog'))).toBeNull();
     const stopped = await observed();
@@ -164,47 +209,68 @@ for (const viewport of VIEWPORTS) {
 function fixture(query: string) {
   const pw = process.env['GELYAN_DEV_MIGRATOR_PASSWORD'] ?? 'gelyan_migrator_dev';
   const host = process.env['GELYAN_DEV_PG'] ?? '127.0.0.1:5432';
-  execFileSync('psql', ['postgres://gelyan_migrator:' + encodeURIComponent(pw) + '@' + host + '/' + E2E.db,
-    '-v', 'ON_ERROR_STOP=1', '-qc', query]);
+  return execFileSync('psql', ['postgres://gelyan_migrator:' + encodeURIComponent(pw) + '@' + host + '/' + E2E.db,
+    '-v', 'ON_ERROR_STOP=1', '-XAtqc', query], { encoding: 'utf8' }).trim();
 }
 
 test('L1: Omnibus proof across card, detail and selected SKU', async ({ browser }) => {
   test.setTimeout(150_000);
   const sku = "(SELECT id FROM products WHERE sku='KPG-HOODIE-CFG-NOIR-M')";
   const start = '(SELECT lower(valid_period) FROM product_promotions WHERE product_id=' + sku + ' AND valid_period @> now())';
+  const current = 'product_id=' + sku + ' AND upper_inf(offered)';
+  const snapshot = fixture('SELECT offered FROM product_publications WHERE ' + current);
+  expect(snapshot).toMatch(/^\[.+,\)$/);
+  const flash = '00000000-0000-4000-8000-000000000055';
+  // Two equal minima, one with an earlier lower price. A parent badge
+  // would depend on which UUID happened to win the tie.
+  const other = "(SELECT id FROM products WHERE sku='KPG-HOODIE-CFG-NOIR-S')";
+  const tied = '00000000-0000-4000-8000-000000000056';
   const scenarios = [
+    ['tie', `INSERT INTO product_promotions(id,product_id,channel_id,currency_code,tax_included,promotional_price,valid_period)
+      SELECT v.id::uuid,product_id,channel_id,'EUR',true,v.price,v.period
+      FROM product_prices CROSS JOIN (VALUES
+        ('${flash}',60,tstzrange(now()-interval '10 days',now()-interval '8 days','[)')),
+        ('${tied}',69.90,tstzrange(now()-interval '1 day',now()+interval '1 day','[)'))
+      ) AS v(id,price,period) WHERE product_id=${other}`],
+    ['missing', 'UPDATE product_publications SET offered=tstzrange(' + start + ",NULL,'[)') WHERE " + current],
+    ['false', "INSERT INTO product_promotions(id,product_id,channel_id,currency_code,tax_included,promotional_price,valid_period) SELECT '" + flash + "',product_id,channel_id,'EUR',true,60,tstzrange(now()-interval '10 days',now()-interval '8 days','[)') FROM product_prices WHERE product_id=" + sku],
     ['genuine', 'SELECT 1'],
-    ['false', "INSERT INTO product_promotions(product_id,channel_id,currency_code,tax_included,promotional_price,valid_period) SELECT product_id,channel_id,'EUR',true,60,tstzrange(now()-interval '10 days',now()-interval '8 days','[)') FROM product_prices WHERE product_id=" + sku],
-    ['missing', 'DELETE FROM product_promotions WHERE product_id=' + sku + ' AND upper(valid_period)<now(); DELETE FROM price_history WHERE product_id=' + sku + '; UPDATE product_prices SET valid_period=tstzrange(' + start + ",NULL,'[)') WHERE product_id=" + sku],
   ];
   for (const [scenario, sql] of scenarios) {
     fixture(sql);
-    for (const viewport of VIEWPORTS) {
-      const context = await browser.newContext({ viewport, locale: 'fr-FR' });
-      const page = await context.newPage();
-      await dismissCookieNotice(page);
-      const count = scenario === 'genuine' ? 1 : 0;
-      await page.goto(E2E.storeUrl + '/c/vetements/hauts-hoodies');
-      const card = page.locator('kp-product-card').filter({ hasText: 'À partir de' }).filter({ hasText: 'Hoodie Essentiel Kopang' });
-      await expect(card.getByTestId('price')).toContainText('69,90');
-      await expect(card.locator('s')).toHaveCount(count);
-      await expect(card.locator('.kp-card__badge')).toHaveCount(count);
-      await audit(page, 'Liste ' + scenario);
-      await page.goto(E2E.storeUrl + '/p/hoodie-essentiel-kopang');
-      await expect(page.getByTestId('price')).toContainText('69,90');
-      await expect(page.locator('s')).toHaveCount(count);
-      await expect(page.locator('.kp-badge--sale')).toHaveCount(count);
-      await audit(page, 'Fiche ' + scenario);
-      for (const option of ['noir', 'm']) {
-        await page.locator('[data-option="' + option + '"]').focus();
-        await page.keyboard.press('Space');
+    try {
+      for (const viewport of VIEWPORTS) {
+        const context = await browser.newContext({ viewport, locale: 'fr-FR' });
+        const page = await context.newPage();
+        await dismissCookieNotice(page);
+        const count = scenario === 'genuine' ? 1 : 0;
+        await page.goto(E2E.storeUrl + '/c/vetements/hauts-hoodies');
+        const card = page.locator('kp-product-card').filter({ hasText: 'À partir de' }).filter({ hasText: 'Hoodie Essentiel Kopang' });
+        await expect(card.getByTestId('price')).toContainText('69,90');
+        await expect(card.locator('s')).toHaveCount(count);
+        await expect(card.locator('.kp-card__badge')).toHaveCount(count);
+        await audit(page, 'Liste ' + scenario);
+        await page.goto(E2E.storeUrl + '/p/hoodie-essentiel-kopang');
+        await expect(page.getByTestId('price')).toContainText('69,90');
+        await expect(page.locator('s')).toHaveCount(count);
+        await expect(page.locator('.kp-badge--sale')).toHaveCount(count);
+        await audit(page, 'Fiche ' + scenario);
+        for (const option of ['noir', 'm']) {
+          await page.locator('[data-option="' + option + '"]').focus();
+          await page.keyboard.press('Space');
+        }
+        await expect(page.getByTestId('product-sku')).toContainText('KPG-HOODIE-CFG-NOIR-M');
+        const selected = scenario === 'tie' ? 1 : count;
+        await expect(page.locator('s')).toHaveCount(selected);
+        await expect(page.locator('.kp-badge--sale')).toHaveCount(selected);
+        if (selected) await expect(page.getByTestId('omnibus-ref')).toContainText('79,90');
+        await audit(page, 'Variante ' + scenario);
+        await context.close();
       }
-      await expect(page.getByTestId('product-sku')).toContainText('KPG-HOODIE-CFG-NOIR-M');
-      await expect(page.locator('s')).toHaveCount(count);
-      await expect(page.locator('.kp-badge--sale')).toHaveCount(count);
-      if (count) await expect(page.getByTestId('omnibus-ref')).toContainText('79,90');
-      await audit(page, 'Variante ' + scenario);
-      await context.close();
+    } finally {
+      if (scenario === 'tie') fixture(`DELETE FROM product_promotions WHERE id IN ('${flash}','${tied}') AND product_id=${other}`);
+      if (scenario === 'missing') fixture("UPDATE product_publications SET offered='" + snapshot + "' WHERE " + current);
+      if (scenario === 'false') fixture("DELETE FROM product_promotions WHERE id='" + flash + "' AND product_id=" + sku);
     }
   }
 });

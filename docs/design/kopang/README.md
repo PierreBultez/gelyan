@@ -212,3 +212,9 @@ Screens: [`mockups-p1-1/`](mockups-p1-1/index.html) (supersedes the earlier canv
 | Virtual line / checkout note | Article immatériel — aucune livraison requise. |
 | Virtual card | Article immatériel · sans livraison |
 | Checkout summary | Sans livraison (article immatériel) |
+
+## P1.3d consumer notices
+
+Show the accessible French guarantee before the illustration on phones. The same-page link moves focus to the text heading. Keep the unmodified colour artwork and full-size link. Separate the merchant's explanation from the transcript. The legal pages reflect the selling entity, its host, data recipients and applicable case durations.
+
+Give accept and refuse equal weight. Name the operator and link to the policy for each enabled purpose. Announce a saved choice and return focus to the invoking control or the main landmark. Never compare a tied starting price. Use the selected SKU's own comparison after selection.

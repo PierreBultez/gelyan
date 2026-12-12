@@ -1,4 +1,5 @@
 """Rehearse L2 against the built binaries, an isolated native database and loopback SMTP."""
+import argparse
 import contextlib
 import email
 import email.policy
@@ -115,14 +116,34 @@ def file(call, reference):
                 {"Idempotency-Key": str(uuid.uuid4())})
 
 
-def rehearse(directory, relay):
+def rehearse(directory, relay, full_retry_window):
     (Path(directory) / "terms.txt").write_text("CGV de test")
     for action in ("migrate", "seed"):
         subprocess.run([BIN / "gelyan-cli", "--database-url", url("migrator"), action],
                        check=True, cwd=directory, stdout=subprocess.DEVNULL)
+    with server(directory, error="Complete the live seller"):
+        pass
+    sql("""UPDATE legal_entities SET legal_name='Atelier local',siren='123456789',legal_form='SAS',
+          share_capital_display='10 000 €',registration='RCS Paris 123456789',vat_number='FR00123456789',
+          legal_address='{"street_line1":"3 rue Exemple","postcode":"75001","city":"Paris","country_code":"FR"}',
+          contact_email='vendeur@example.invalid',public_phone='0199000001',publication_director='Léa Exemple',
+          hosting_provider='Hébergeur local',hosting_address='1 rue Exemple, Paris', hosting_phone='0199000002',
+          privacy_recipients='Équipe de test et relais local',privacy_transfers='Aucun transfert'""")
+    with server(directory, error="Complete the live seller"):
+        pass
+    sql("UPDATE legal_entities SET contact_email='vendeur@atelier.example.org'")
+    sql("""WITH second AS (INSERT INTO legal_entities(code,legal_name,contact_email)
+        VALUES ('second','Second','second@atelier.local') RETURNING id),
+        ch AS (INSERT INTO channels(code,legal_entity_id,name,base_currency,default_country)
+        SELECT 'second',id,'Second','EUR','FR' FROM second RETURNING id)
+        INSERT INTO stores(channel_id,code,name,base_url)
+        SELECT id,'second','Second','https://second.example.org' FROM ch""")
+    with server(directory, error="exactly one active selling entity"):
+        pass
+    sql("UPDATE stores SET is_active=false WHERE code='second'")
     with server(directory, error="GELYAN_WORKER_ENABLED", GELYAN_WORKER_ENABLED="false",
                 GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL="true"):
-        pass
+        assert "GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL is obsolete" in (Path(directory) / "server.log").read_text()
     with server(directory, error="mail sender"):
         pass
     with server(directory, error="GELYAN_WITHDRAWAL_URL", GELYAN_WITHDRAWAL_URL="http://unsafe.example.org"):
@@ -140,7 +161,7 @@ def rehearse(directory, relay):
                  terms_accepted=True, terms_version="invented", expected_grand_total=dict(amount="1.00", currency="EUR")),
                  {"X-Cart-Token": "a" * 64})
         except urllib.error.HTTPError as error:
-            assert error.code == 503, error.read()
+            assert error.code == 409 and json.load(error)["type"] == "urn:gelyan:error:checkout_closed"
         else:
             raise AssertionError("Pre-production accepted a fabricated checkout")
     print("Pre-production closed, missing prerequisites rejected")
@@ -152,6 +173,9 @@ def rehearse(directory, relay):
     external = "https://service.example.org/withdraw"
     with server(directory, GELYAN_WITHDRAWAL_URL=external) as call:
         boot = call("bootstrap")
+        assert boot["registered_office"].endswith("France")
+        assert boot["seller_notice"]["hosting_provider"] == "Hébergeur local"
+        assert boot["seller_notice"]["privacy_days"] > 0
         assert boot["withdrawal_url"] == external and not boot["native_withdrawal"]
         assert all(field in call("terms")["text"] for field in boot["mediator"].values())
     print("External destination wins, published terms match the mediator")
@@ -172,8 +196,28 @@ def rehearse(directory, relay):
                    ON j.payload->>'email_id'=e.id::text WHERE j.priority=1 AND e.status='pending'""") == "2"
         ids = set(sql("SELECT message_id FROM email_outbox").splitlines())
         print("SMTP 451, two priority receipts queued, alert observed")
+        # Exercise the former exhaustion boundary on every gate. The extended
+        # run also checks the last automatic handoff and every alert threshold.
+        failures = 79 if full_retry_window else 8
+        scheduled_seconds = 0
+        for attempt in range(1, failures + 1):
+            wait_for(lambda: sql(f"""SELECT count(*) FROM email_outbox e JOIN async_jobs j ON e.active_job_id=j.id
+                  WHERE e.attempts={attempt} AND e.status='pending' AND j.status='pending'""") == "2")
+            delays = sql("SELECT round(extract(epoch FROM run_at-updated_at)) FROM email_outbox").splitlines()
+            expected = min(3600, 30 * 2 ** (attempt - 1))
+            assert delays == [str(expected)] * 2, (attempt, delays, expected)
+            scheduled_seconds += int(delays[0])
+            if attempt < failures:
+                sql("UPDATE async_jobs SET run_at=now() WHERE job_type='email.deliver' AND status='pending'")
+        alerts = (Path(directory) / "server.log").read_text().count("priority withdrawal receipt delayed")
+        assert alerts == (8 if full_retry_window else 4)
+        if full_retry_window:
+            assert scheduled_seconds > 72 * 3600
+        print(f"{failures} failures per receipt, {scheduled_seconds} seconds of scheduled backoff")
         relay.outage = False
-        # The real worker retries after its normal 30 s backoff.
+        sql("UPDATE async_jobs SET run_at=now() WHERE job_type='email.deliver' AND status='pending'")
+        # Bring forward only the clock of the disposable worker jobs. The
+        # transport, queue state machine and attempt counters remain real.
         wait_for(lambda: sql("SELECT count(*) FROM email_outbox WHERE status='sent'") == "2", 50)
         assert ids == {str(message["Message-ID"]) for message in relay.messages}
         for receipt in (first, second):
@@ -191,11 +235,15 @@ def rehearse(directory, relay):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--full-retry-window", action="store_true",
+                        help="Recover on attempt 80 after checking every accelerated delay")
+    args = parser.parse_args()
     sql("CREATE DATABASE " + DB, "postgres")
     try:
         with tempfile.TemporaryDirectory() as work, socketserver.TCPServer(("127.0.0.1", 0), Relay) as smtp:
             smtp.outage, smtp.connections, smtp.messages = True, 0, []
             threading.Thread(target=smtp.serve_forever, daemon=True).start()
-            rehearse(work, smtp)
+            rehearse(work, smtp, args.full_retry_window)
     finally:
         sql("DROP DATABASE " + DB, "postgres")
