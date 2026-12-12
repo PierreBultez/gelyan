@@ -41,6 +41,7 @@ import type {
   AttachableVariantCandidatesResponseDto,
   CartResponseDto,
   CartShippingRatesResponseDto,
+  DisposalHealthDto,
   ExportAdminOrdersCsvParams,
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
@@ -60,8 +61,16 @@ import type {
   ListAdminTaxClassesParams,
   ListAdminTaxRulesParams,
   ListAdminWithdrawalsParams,
+  ListPrivacyRequestsParams,
+  PrivacyAccessDto,
+  PrivacyGrantDto,
+  PrivacyHoldDto,
+  PrivacyIntakeStoreDto,
+  PrivacyRequestDetailDto,
+  PrivacyRequestSummaryDto,
   ResolveRouteResponseDto,
   ResolveStorefrontPathParams,
+  RetentionPolicyDto,
   SearchStorefrontProductsParams,
   StorefrontBootstrapDto,
   StorefrontSearchResponseDto,
@@ -614,6 +623,91 @@ export function listAdminPaymentAlertsResource(params?: Signal<ListAdminPaymentA
 /**
  * @remarks httpResource is available in Angular 19.2 and later.
  */
+export function getPrivacyAccessResource(options: OrvalHttpResourceOptions<PrivacyAccessDto, unknown> & { defaultValue: NoInfer<PrivacyAccessDto> }): HttpResourceRef<PrivacyAccessDto>;
+export function getPrivacyAccessResource(options?: OrvalHttpResourceOptions<PrivacyAccessDto, unknown>): HttpResourceRef<PrivacyAccessDto | undefined>;
+export function getPrivacyAccessResource(options?: OrvalHttpResourceOptions<PrivacyAccessDto, unknown>): HttpResourceRef<PrivacyAccessDto | undefined> {
+  return httpResource<PrivacyAccessDto>(() => applyOrvalRequestExtension(`/api/admin/v1/privacy/access`, options), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function getDisposalHealthResource(options: OrvalHttpResourceOptions<DisposalHealthDto, unknown> & { defaultValue: NoInfer<DisposalHealthDto> }): HttpResourceRef<DisposalHealthDto>;
+export function getDisposalHealthResource(options?: OrvalHttpResourceOptions<DisposalHealthDto, unknown>): HttpResourceRef<DisposalHealthDto | undefined>;
+export function getDisposalHealthResource(options?: OrvalHttpResourceOptions<DisposalHealthDto, unknown>): HttpResourceRef<DisposalHealthDto | undefined> {
+  return httpResource<DisposalHealthDto>(() => applyOrvalRequestExtension(`/api/admin/v1/privacy/disposal/health`, options), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function listPrivacyGrantsResource(options: OrvalHttpResourceOptions<PrivacyGrantDto[], unknown> & { defaultValue: NoInfer<PrivacyGrantDto[]> }): HttpResourceRef<PrivacyGrantDto[]>;
+export function listPrivacyGrantsResource(options?: OrvalHttpResourceOptions<PrivacyGrantDto[], unknown>): HttpResourceRef<PrivacyGrantDto[] | undefined>;
+export function listPrivacyGrantsResource(options?: OrvalHttpResourceOptions<PrivacyGrantDto[], unknown>): HttpResourceRef<PrivacyGrantDto[] | undefined> {
+  return httpResource<PrivacyGrantDto[]>(() => applyOrvalRequestExtension(`/api/admin/v1/privacy/grants`, options), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function listPrivacyHoldsResource(options: OrvalHttpResourceOptions<PrivacyHoldDto[], unknown> & { defaultValue: NoInfer<PrivacyHoldDto[]> }): HttpResourceRef<PrivacyHoldDto[]>;
+export function listPrivacyHoldsResource(options?: OrvalHttpResourceOptions<PrivacyHoldDto[], unknown>): HttpResourceRef<PrivacyHoldDto[] | undefined>;
+export function listPrivacyHoldsResource(options?: OrvalHttpResourceOptions<PrivacyHoldDto[], unknown>): HttpResourceRef<PrivacyHoldDto[] | undefined> {
+  return httpResource<PrivacyHoldDto[]>(() => applyOrvalRequestExtension(`/api/admin/v1/privacy/holds`, options), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function listPrivacyIntakeStoresResource(options: OrvalHttpResourceOptions<PrivacyIntakeStoreDto[], unknown> & { defaultValue: NoInfer<PrivacyIntakeStoreDto[]> }): HttpResourceRef<PrivacyIntakeStoreDto[]>;
+export function listPrivacyIntakeStoresResource(options?: OrvalHttpResourceOptions<PrivacyIntakeStoreDto[], unknown>): HttpResourceRef<PrivacyIntakeStoreDto[] | undefined>;
+export function listPrivacyIntakeStoresResource(options?: OrvalHttpResourceOptions<PrivacyIntakeStoreDto[], unknown>): HttpResourceRef<PrivacyIntakeStoreDto[] | undefined> {
+  return httpResource<PrivacyIntakeStoreDto[]>(() => applyOrvalRequestExtension(`/api/admin/v1/privacy/intake-stores`, options), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function listPrivacyRequestsResource(params: Signal<ListPrivacyRequestsParams | undefined> | undefined,
+  options: OrvalHttpResourceOptions<PrivacyRequestSummaryDto[], unknown> & { defaultValue: NoInfer<PrivacyRequestSummaryDto[]> }): HttpResourceRef<PrivacyRequestSummaryDto[]>;
+export function listPrivacyRequestsResource(params?: Signal<ListPrivacyRequestsParams | undefined>,
+  options?: OrvalHttpResourceOptions<PrivacyRequestSummaryDto[], unknown>): HttpResourceRef<PrivacyRequestSummaryDto[] | undefined>;
+export function listPrivacyRequestsResource(params?: Signal<ListPrivacyRequestsParams | undefined>,
+  options?: OrvalHttpResourceOptions<PrivacyRequestSummaryDto[], unknown>): HttpResourceRef<PrivacyRequestSummaryDto[] | undefined> {
+  return httpResource<PrivacyRequestSummaryDto[]>(() => {
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/privacy/requests`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function getPrivacyRequestResource(id: Signal<string | undefined>,
+  options: OrvalHttpResourceOptions<PrivacyRequestDetailDto, unknown> & { defaultValue: NoInfer<PrivacyRequestDetailDto> }): HttpResourceRef<PrivacyRequestDetailDto>;
+export function getPrivacyRequestResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<PrivacyRequestDetailDto, unknown>): HttpResourceRef<PrivacyRequestDetailDto | undefined>;
+export function getPrivacyRequestResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<PrivacyRequestDetailDto, unknown>): HttpResourceRef<PrivacyRequestDetailDto | undefined> {
+  return httpResource<PrivacyRequestDetailDto>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/privacy/requests/${id()}`, options)), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function listRetentionPoliciesResource(options: OrvalHttpResourceOptions<RetentionPolicyDto[], unknown> & { defaultValue: NoInfer<RetentionPolicyDto[]> }): HttpResourceRef<RetentionPolicyDto[]>;
+export function listRetentionPoliciesResource(options?: OrvalHttpResourceOptions<RetentionPolicyDto[], unknown>): HttpResourceRef<RetentionPolicyDto[] | undefined>;
+export function listRetentionPoliciesResource(options?: OrvalHttpResourceOptions<RetentionPolicyDto[], unknown>): HttpResourceRef<RetentionPolicyDto[] | undefined> {
+  return httpResource<RetentionPolicyDto[]>(() => applyOrvalRequestExtension(`/api/admin/v1/privacy/retention-policies`, options), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
 export function listAdminProductsResource(params: Signal<ListAdminProductsParams | undefined> | undefined,
   options: OrvalHttpResourceOptions<AdminProductListResponseDto, unknown> & { defaultValue: NoInfer<AdminProductListResponseDto> }): HttpResourceRef<AdminProductListResponseDto>;
 export function listAdminProductsResource(params?: Signal<ListAdminProductsParams | undefined>,
@@ -924,6 +1018,14 @@ export type ListAdminOrderCreditMemosResourceResult = NonNullable<AdminOrderCred
 export type ListAdminOrderInvoicesResourceResult = NonNullable<AdminOrderInvoicesResponseDto>
 export type ListAdminOrderShipmentsResourceResult = NonNullable<AdminOrderShipmentsResponseDto>
 export type ListAdminPaymentAlertsResourceResult = NonNullable<AdminPaymentAlertListDto>
+export type GetPrivacyAccessResourceResult = NonNullable<PrivacyAccessDto>
+export type GetDisposalHealthResourceResult = NonNullable<DisposalHealthDto>
+export type ListPrivacyGrantsResourceResult = NonNullable<PrivacyGrantDto[]>
+export type ListPrivacyHoldsResourceResult = NonNullable<PrivacyHoldDto[]>
+export type ListPrivacyIntakeStoresResourceResult = NonNullable<PrivacyIntakeStoreDto[]>
+export type ListPrivacyRequestsResourceResult = NonNullable<PrivacyRequestSummaryDto[]>
+export type GetPrivacyRequestResourceResult = NonNullable<PrivacyRequestDetailDto>
+export type ListRetentionPoliciesResourceResult = NonNullable<RetentionPolicyDto[]>
 export type ListAdminProductsResourceResult = NonNullable<AdminProductListResponseDto>
 export type GetAdminProductViewCountsResourceResult = NonNullable<AdminProductViewCountsDto>
 export type ListAdminWithdrawalExclusionReasonsResourceResult = NonNullable<WithdrawalExclusionReasonDto[]>

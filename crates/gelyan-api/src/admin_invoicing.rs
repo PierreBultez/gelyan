@@ -176,7 +176,7 @@ pub async fn post_order_shipment(
         actor_name: Some(admin_actor_name(&auth)),
     };
 
-    let detail = create_shipment(&state.db, order_id, &input)
+    let detail = create_shipment(&state.privacy_db, order_id, &input)
         .await
         .map_err(|err| ApiError::from(err).with_instance(&instance))?;
     Ok((StatusCode::CREATED, Json(detail.into())))
@@ -216,7 +216,7 @@ pub async fn post_transition_shipment(
         actor_name: Some(admin_actor_name(&auth)),
     };
 
-    let detail = transition_shipment(&state.db, id, &input)
+    let detail = transition_shipment(&state.privacy_db, id, &input)
         .await
         .map_err(|err| ApiError::from(err).with_instance(&instance))?;
     Ok(Json(detail.into()))
@@ -250,7 +250,7 @@ pub async fn post_shipment_track(
         tracking_number: body.tracking_number,
         tracking_url: body.tracking_url,
     };
-    let track = add_shipment_track(&state.db, id, &input)
+    let track = add_shipment_track(&state.privacy_db, id, &input)
         .await
         .map_err(|err| ApiError::from(err).with_instance(&instance))?;
     Ok((StatusCode::CREATED, Json(track.into())))
@@ -279,7 +279,7 @@ pub async fn delete_shipment_track_handler(
     AdminPath((id, track_id)): AdminPath<(Uuid, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
     let instance = format!("/api/admin/v1/shipments/{id}/tracks/{track_id}");
-    delete_shipment_track(&state.db, id, track_id)
+    delete_shipment_track(&state.privacy_db, id, track_id)
         .await
         .map_err(|err| ApiError::from(err).with_instance(&instance))?;
     Ok(StatusCode::NO_CONTENT)
@@ -660,7 +660,7 @@ pub async fn post_confirm_payment_refund(
         actor_admin_id: Some(auth.session.admin.id),
         actor_name: Some(admin_actor_name(&auth)),
     };
-    let summary = confirm_payment_refund(&state.db, id, &input)
+    let summary = confirm_payment_refund(&state.privacy_db, id, &input)
         .await
         .map_err(|err| ApiError::from(err).with_instance(&instance))?;
     let mu = summary.currency_code.default_minor_units();
@@ -689,7 +689,7 @@ pub async fn post_retry_payment_refund(
 ) -> Result<Json<AdminCreditMemoRefundDto>, ApiError> {
     let instance = format!("/api/admin/v1/payment-refunds/{id}/retry");
     crate::admin::require_payment_write_role(&auth, &instance)?;
-    let summary = retry_payment_refund(&state.db, &state.registry, id)
+    let summary = retry_payment_refund(&state.privacy_db, &state.registry, id)
         .await
         .map_err(|err| ApiError::from(err).with_instance(&instance))?;
     let mu = summary.currency_code.default_minor_units();
@@ -744,7 +744,7 @@ pub async fn post_cancel_order_items(
     Ok(StatusCode::NO_CONTENT)
 }
 
-struct FacturxPdfBody;
+pub(crate) struct FacturxPdfBody;
 
 impl utoipa::PartialSchema for FacturxPdfBody {
     fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {

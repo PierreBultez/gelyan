@@ -649,12 +649,8 @@ async fn orders_triggers_block_premature_mutation_and_anonymize_atomically_after
 
     setup_tx.commit().await.expect("commit setup");
 
-    // Execute anonymization under runtime least-privilege role `gelyan_app`.
-    let mut app_tx = pool.begin().await.expect("begin app tx");
-    sqlx::query("SET LOCAL ROLE gelyan_app")
-        .execute(&mut *app_tx)
-        .await
-        .expect("switch to gelyan_app");
+    // Exercise the underlying snapshot constraint as the owner.
+    let mut app_tx = pool.begin().await.expect("begin fixture transaction");
 
     // Partial anonymization forgetting `pickup_point_snapshot` / `extension_data` MUST fail.
     sqlx::query("SAVEPOINT sp_partial_anon")
@@ -690,30 +686,16 @@ async fn orders_triggers_block_premature_mutation_and_anonymize_atomically_after
         .await
         .expect("rollback savepoint");
 
-    // Full atomic anonymization MUST succeed and automatically scrub child PII columns.
-    sqlx::query(
-        r#"
-        UPDATE orders
-        SET anonymized_at = now(),
-            contract_snapshot = '{"anonymized": true}'::jsonb,
-            customer_email = 'anonymized@invalid',
-            customer_first_name = 'ANONYMIZED',
-            customer_last_name = 'ANONYMIZED',
-            billing_address_snapshot = '{"anonymized": true}'::jsonb,
-            shipping_address_snapshot = '{"anonymized": true}'::jsonb,
-            pickup_point_snapshot = NULL,
-            buyer_company_name = NULL,
-            buyer_siren = NULL,
-            buyer_vat_number = NULL,
-            tracking_token_hash = NULL,
-            extension_data = '{}'::jsonb
-        WHERE id = $1
-        "#,
-    )
-    .bind(expired_order_id)
-    .execute(&mut *app_tx)
-    .await
-    .expect("complete GDPR anonymization after retention_until must succeed");
+    sqlx::query("SET LOCAL ROLE gelyan_privacy")
+        .execute(&mut *app_tx)
+        .await
+        .expect("switch to gelyan_privacy");
+    let anonymized: bool = sqlx::query_scalar("SELECT privacy_anonymize_order($1)")
+        .bind(expired_order_id)
+        .fetch_one(&mut *app_tx)
+        .await
+        .expect("complete GDPR anonymization after retention_until");
+    assert!(anonymized);
 
     // Verify child tables (`order_items`, `order_payments`) were scrubbed atomically by the trigger.
     let (item_attrs, item_ext): (serde_json::Value, serde_json::Value) =
@@ -733,13 +715,13 @@ async fn orders_triggers_block_premature_mutation_and_anonymize_atomically_after
             .expect("fetch order_payment");
     assert_eq!(payment_meta, json!({}));
 
-    // Controlled GDPR redaction of append-only `order_status_history` comments now succeeds as `gelyan_app`.
+    // Disposal already redacted the append-only history in the same transaction.
     let redacted_count: i32 = sqlx::query_scalar("SELECT redact_order_history_comments($1)")
         .bind(expired_order_id)
         .fetch_one(&mut *app_tx)
         .await
         .expect("redact_order_history_comments must succeed after anonymization");
-    assert_eq!(redacted_count, 1);
+    assert_eq!(redacted_count, 0);
 
     let (comment, redacted_at): (Option<String>, Option<time::OffsetDateTime>) = sqlx::query_as(
         "SELECT comment, comment_redacted_at FROM order_status_history WHERE order_id = $1",
@@ -751,25 +733,15 @@ async fn orders_triggers_block_premature_mutation_and_anonymize_atomically_after
     assert_eq!(comment.as_deref(), Some("[REDACTED - GDPR]"));
     assert!(redacted_at.is_some());
 
-    // Attempting to alter PII placeholders after anonymization MUST fail.
-    sqlx::query("SAVEPOINT sp_alter_after_anon")
-        .execute(&mut *app_tx)
-        .await
-        .expect("savepoint");
-    let alter_after = sqlx::query(
+    // The runtime cannot reach an anonymized order for writes.
+    let updated = sqlx::query(
         "UPDATE orders SET extension_data = '{\"readded\": true}'::jsonb WHERE id = $1",
     )
     .bind(expired_order_id)
     .execute(&mut *app_tx)
-    .await;
-    assert!(
-        alter_after.is_err(),
-        "mutating extension_data on an already-anonymized order must be blocked"
-    );
-    sqlx::query("ROLLBACK TO SAVEPOINT sp_alter_after_anon")
-        .execute(&mut *app_tx)
-        .await
-        .expect("rollback savepoint");
+    .await
+    .expect("attempt update under row-level security");
+    assert_eq!(updated.rows_affected(), 0);
 
     app_tx.commit().await.expect("commit app tx");
 }

@@ -51,6 +51,30 @@ enum Commands {
         #[command(subcommand)]
         command: SearchCommands,
     },
+    /// Privacy erasure journal: export it outside database backups, replay it after a restore.
+    Privacy {
+        #[command(subcommand)]
+        command: PrivacyCommands,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PrivacyCommands {
+    /// Write an authenticated JSON snapshot of the erasure journal (identifiers only).
+    JournalExport {
+        /// Destination file (use `-` to print to stdout).
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Re-apply a journal exported before a restore; already-applied entries change nothing.
+    JournalReplay {
+        /// Authenticated JSON file written by `privacy journal-export`.
+        #[arg(long)]
+        input: PathBuf,
+        /// Root of the restored private media volume.
+        #[arg(long, env = "GELYAN_MEDIA_DIR")]
+        media_dir: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -231,6 +255,44 @@ async fn run(cli: Cli) -> Result<(), GelyanError> {
             }
             Ok(())
         }
+        Commands::Privacy {
+            command: PrivacyCommands::JournalExport { output },
+        } => {
+            let db_url = resolve_database_url(cli.database_url, false)?;
+            let pool = gelyan_core::connect_pool(&db_url, 2).await?;
+            let entries = gelyan_core::privacy::disposal::read_journal(&pool).await?;
+            let count = entries.len();
+            let snapshot =
+                gelyan_core::privacy::disposal::encode_journal(&journal_key()?, entries)?;
+            if output.as_os_str() == "-" {
+                println!("{snapshot}");
+            } else {
+                std::fs::write(&output, snapshot).map_err(|err| GelyanError::Internal {
+                    message: format!("failed to write {}: {err}", output.display()),
+                })?;
+                eprintln!("{} journal entries written to {}", count, output.display());
+            }
+            Ok(())
+        }
+        Commands::Privacy {
+            command: PrivacyCommands::JournalReplay { input, media_dir },
+        } => {
+            let raw = std::fs::read_to_string(&input).map_err(|err| GelyanError::Internal {
+                message: format!("failed to read {}: {err}", input.display()),
+            })?;
+            let entries = gelyan_core::privacy::disposal::decode_journal(&journal_key()?, &raw)?;
+            let db_url = resolve_database_url(cli.database_url, false)?;
+            let pool = gelyan_core::connect_pool(&db_url, 2).await?;
+            let storage = gelyan_core::LocalMediaStorage::new(media_dir);
+            let applied =
+                gelyan_core::privacy::disposal::replay_journal(&pool, &storage, &entries).await?;
+            println!(
+                "{} journal entries read, {applied} re-applied, {} already in effect",
+                entries.len(),
+                entries.len() as u64 - applied
+            );
+            Ok(())
+        }
         Commands::Search {
             command:
                 SearchCommands::Reindex {
@@ -297,6 +359,15 @@ fn resolve_admin_password(
         });
     }
     Ok(trimmed)
+}
+
+fn journal_key() -> Result<gelyan_core::MasterKey, GelyanError> {
+    let raw = std::env::var("GELYAN_MASTER_KEY").map_err(|_| GelyanError::Validation {
+        code: "missing_master_key".to_owned(),
+        message: "GELYAN_MASTER_KEY is required to authenticate the erasure journal".to_owned(),
+        fields: std::collections::BTreeMap::new(),
+    })?;
+    gelyan_core::MasterKey::parse(&raw)
 }
 
 fn resolve_database_url(

@@ -10,4 +10,4 @@
 \ir provision-postgres.sql
 
 ALTER ROLE gelyan_migrator CREATEDB;
-GRANT gelyan_app TO gelyan_migrator;
+GRANT gelyan_app, gelyan_privacy TO gelyan_migrator;

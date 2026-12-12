@@ -63,6 +63,7 @@ Run once as `postgres` with strong passwords:
 sudo -u postgres psql \
   -v migrator_password="'<STRONG_MIGRATOR_PASSWORD>'" \
   -v app_password="'<STRONG_APP_PASSWORD>'" \
+  -v privacy_password="'<STRONG_PRIVACY_PASSWORD>'" \
   -f scripts/provision-postgres.sql
 ```
 
@@ -75,6 +76,26 @@ sudo -u postgres psql -f scripts/provision-postgres-dev.sql
 ```
 
 Per-database privileges (`GRANT USAGE`, `GRANT SELECT ON ALL TABLES` including `_sqlx_migrations_core`, `ALTER DEFAULT PRIVILEGES`, and least-privilege `GRANT`/`REVOKE` rules) are applied automatically inside SQL migrations, ensuring production databases and ephemeral `#[sqlx::test]` databases behave identically.
+
+Run the provisioning script again when upgrading a cluster that predates P1.3c. Configure
+`DATABASE_URL` for `gelyan_app` and `GELYAN_PRIVACY_DATABASE_URL` for `gelyan_privacy`.
+The development launcher defaults to `gelyan_privacy_dev`; set `GELYAN_DEV_PRIVACY_PASSWORD`
+when using a different development password.
+
+### Restore privacy erasure after a backup
+
+1. Stop the source web and worker processes and drain outstanding database writes before exporting
+   the complete journal. If the source is unavailable, recover the newest authenticated copy
+   preserved outside the database. Keep journal snapshots and private file backups encrypted.
+2. With the source deployment's `GELYAN_MASTER_KEY` and the migrator connection, run
+   `gelyan-cli privacy journal-export --output erasure-journal.json` on the source. Save the result
+   with the backup metadata. Preserve the deployment key used for this snapshot across key
+   rotations, in the deployment's secret storage.
+3. Keep the restored web server and worker offline. Restore the database and associated private
+   media volume, set the migrator connection to the restored database, and run
+   `gelyan-cli privacy journal-replay --input erasure-journal.json --media-dir <restored-media-root>`
+   with the key that authenticated the snapshot. Confirm the command finishes successfully. A
+   blocked action or a failed file deletion must be corrected and replayed before reopening.
 
 ## 2b. Install Native Meilisearch Community Edition (MIT, Zero Docker)
 
@@ -173,8 +194,8 @@ GELYAN_ADMIN_PASSWORD="ChangeMeStrongPassword!2026" \
    ```
 3. **Start the native Rust HTTP server + `SKIP LOCKED` async worker** (`GELYAN_BIND_ADDR=127.0.0.1:8080`, serves `/health`, `/api/store/v1/*`, authenticated `/api/admin/v1/*`, and static `/admin/*`):
    ```bash
-   # Demo mode supplies synthetic bank transfer coordinates and ephemeral master key if unset:
-   GELYAN_DEMO_MODE=true cargo run -p gelyan-server
+   GELYAN_PRIVACY_DATABASE_URL=postgres://gelyan_privacy:gelyan_privacy_dev@127.0.0.1:5432/gelyan \
+     GELYAN_DEMO_MODE=true cargo run -p gelyan-server
    ```
    > **Security Notes**:
    > - Outside `GELYAN_DEMO_MODE=true`, `gelyan-server` requires a valid 32-byte `GELYAN_MASTER_KEY`, defaults `GELYAN_COOKIE_SECURE=true` even when bound to `127.0.0.1` (for TLS reverse proxies), and refuses to start if Bank Transfer is enabled without explicit `GELYAN_BANK_TRANSFER_ACCOUNT_HOLDER`, `GELYAN_BANK_TRANSFER_IBAN`, and `GELYAN_BANK_TRANSFER_BIC` values (the IBAN must pass the ISO 13616 country-length and `mod 97` checks).

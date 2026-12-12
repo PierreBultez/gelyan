@@ -1,0 +1,12 @@
+Bonjour,
+
+Une demande relative à vos données personnelles ({{ request.rights_label }}) a été déposée auprès de {{ shop.name }} le {{ request.received_at_display }} avec cette adresse.
+
+Pour confirmer qu'elle vient bien de vous, ouvrez ce lien puis cliquez sur « Confirmer ma demande ». Il est à usage unique et valable jusqu'au {{ link.expires_at_display }} :
+{{ link.url }}
+
+Ouvrir le lien ne confirme rien à lui seul. Si vous n'êtes pas à l'origine de cette demande, ignorez ce message : rien ne sera communiqué ni effacé.
+
+Pour toute question : {{ shop.contact_email }}
+
+{{ shop.name }} — {{ shop.origin }}

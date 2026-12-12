@@ -210,7 +210,7 @@ async fn minor_units_of(pool: &PgPool, currency_code: &str) -> Result<u32, Prepa
     Ok(u32::try_from(units.unwrap_or(2)).unwrap_or(2))
 }
 
-async fn common_ctx(
+pub(super) async fn common_ctx(
     pool: &PgPool,
     settings: &MailSettings,
     row: &EmailOutboxRow,
@@ -620,6 +620,10 @@ pub async fn prepare_context(
         | EmailTemplateId::WithdrawalAcknowledgment => {
             Err(PrepareError::Blocked("template_not_live"))
         }
+        // Prepared by `privacy::prepare_privacy_context` (needs the capability key).
+        EmailTemplateId::PrivacyVerification
+        | EmailTemplateId::PrivacyExportReady
+        | EmailTemplateId::PrivacyResponse => Err(PrepareError::Blocked("template_not_live")),
     }
 }
 
@@ -665,6 +669,9 @@ pub async fn final_eligibility_tx(
     recipient: &str,
     invoice_digest: Option<&str>,
 ) -> Result<Option<&'static str>, GelyanError> {
+    if EmailTemplateId::parse(&row.template_id).is_some_and(EmailTemplateId::is_privacy) {
+        return super::privacy::privacy_final_eligibility_tx(tx, row, recipient).await;
+    }
     if row.template_id == EmailTemplateId::WithdrawalAcknowledgment.as_str() {
         let Some((source, _)) = withdrawal_receipt(&mut **tx, row).await.map_err(gdb_err)? else {
             return Ok(Some("source_missing"));
@@ -679,11 +686,11 @@ pub async fn final_eligibility_tx(
     let Some(order_id) = row.payload_uuid("order_id") else {
         return Ok(Some("invalid_payload"));
     };
-    // `FOR SHARE`: an anonymization committing concurrently waits for this decision, and a
-    // committed one is seen here.
+    // The handoff advisory lock serializes revocations. Row locks here would invert
+    // the lock order with the revocation triggers.
     let order = sqlx::query(
         r#"SELECT store_id, channel_id, legal_entity_id, customer_email, anonymized_at
-           FROM orders WHERE id = $1 FOR SHARE"#,
+           FROM orders WHERE id = $1"#,
     )
     .bind(order_id)
     .fetch_optional(&mut **tx)
@@ -715,13 +722,12 @@ pub async fn final_eligibility_tx(
         Some(_) => {}
     }
     if let (Some(invoice_id), Some(expected)) = (row.payload_uuid("invoice_id"), invoice_digest) {
-        let inv: Option<(Option<String>, Option<OffsetDateTime>)> = sqlx::query_as(
-            "SELECT pdf_sha256, anonymized_at FROM invoices WHERE id = $1 FOR SHARE",
-        )
-        .bind(invoice_id)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(gdb_err)?;
+        let inv: Option<(Option<String>, Option<OffsetDateTime>)> =
+            sqlx::query_as("SELECT pdf_sha256, anonymized_at FROM invoices WHERE id = $1")
+                .bind(invoice_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(gdb_err)?;
         match inv {
             None => return Ok(Some("source_missing")),
             Some((_, Some(_))) => return Ok(Some("entitlement_revoked")),
@@ -784,16 +790,26 @@ pub fn synthetic_context(template: EmailTemplateId, settings: &MailSettings) -> 
                 "reason": "Taille trop grande",
             });
         }
+        EmailTemplateId::PrivacyVerification
+        | EmailTemplateId::PrivacyExportReady
+        | EmailTemplateId::PrivacyResponse => {
+            let base = ctx.clone();
+            return super::privacy::synthetic_privacy_context(
+                template,
+                &base,
+                &settings.links_base_url,
+            );
+        }
         _ => {}
     }
     ctx
 }
 
-fn db_err(err: sqlx::Error) -> PrepareError {
+pub(super) fn db_err(err: sqlx::Error) -> PrepareError {
     PrepareError::Internal(gdb_err(err))
 }
 
-fn gdb_err(err: sqlx::Error) -> GelyanError {
+pub(super) fn gdb_err(err: sqlx::Error) -> GelyanError {
     tracing::error!(error = %err, "mail render database error");
     GelyanError::Internal {
         message: format!("database error: {err}"),

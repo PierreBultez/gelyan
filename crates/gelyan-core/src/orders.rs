@@ -2789,6 +2789,7 @@ pub async fn expire_unpaid_order(
     order_id: Uuid,
 ) -> Result<ExpireOrderOutcome, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::privacy::begin_archive_work(&mut tx, order_id, "order", "open_payment", None).await?;
 
     let won = sqlx::query!(
         r#"

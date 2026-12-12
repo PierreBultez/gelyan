@@ -506,6 +506,14 @@ async fn serve() -> Result<(), GelyanError> {
     );
 
     let pool = gelyan_core::connect_pool(&database_url, 16).await?;
+    let privacy_database_url =
+        std::env::var("GELYAN_PRIVACY_DATABASE_URL").map_err(|_| GelyanError::Validation {
+            code: "missing_privacy_database_url".to_owned(),
+            message: "GELYAN_PRIVACY_DATABASE_URL must point to the gelyan_privacy login"
+                .to_owned(),
+            fields: BTreeMap::new(),
+        })?;
+    let privacy_pool = gelyan_core::connect_pool(&privacy_database_url, 4).await?;
     if demo_mode {
         validate_demo_bank_transfer_settings(&pool).await?;
     }
@@ -582,14 +590,20 @@ async fn serve() -> Result<(), GelyanError> {
         .unwrap_or(60)
         .max(5);
 
+    let privacy_disposal = gelyan_core::privacy::disposal::DisposalConfig::from_restrict_after(
+        std::env::var("GELYAN_PRIVACY_RESTRICT_AFTER_DAYS")
+            .ok()
+            .as_deref(),
+    )?;
     let worker_cfg = WorkerConfig {
         poll_interval: Duration::from_millis(poll_ms),
         expiry_sweep_interval: Duration::from_secs(expiry_sweep_secs),
+        privacy_disposal,
         ..WorkerConfig::default()
     };
 
     let mut mail_service = MailService::new(
-        pool.clone(),
+        privacy_pool.clone(),
         config_service.clone(),
         registry.clone(),
         demo_mode,
@@ -660,6 +674,7 @@ async fn serve() -> Result<(), GelyanError> {
             ..default_state_cfg
         },
     )
+    .with_privacy_db(privacy_pool.clone())
     .with_worker_heartbeat(worker_heartbeat.clone())
     .with_native_withdrawal(native_withdrawal);
 
@@ -707,6 +722,7 @@ async fn serve() -> Result<(), GelyanError> {
 
     if worker_enabled {
         let worker = AsyncWorker::new(pool.clone(), worker_cfg, &registry)
+            .with_privacy_db(privacy_pool.clone())
             .with_heartbeat(worker_heartbeat)
             .with_handler(
                 JOB_TYPE_STRIPE_EXECUTE_REFUND,
@@ -722,7 +738,7 @@ async fn serve() -> Result<(), GelyanError> {
             .with_handler(
                 JOB_TYPE_PAYMENT_EXECUTE_REFUND,
                 Arc::new(PaymentExecuteRefundHandler::new(
-                    pool.clone(),
+                    privacy_pool,
                     Arc::clone(&registry),
                 )),
             )

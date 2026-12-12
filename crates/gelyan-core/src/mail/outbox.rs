@@ -56,16 +56,25 @@ pub enum EmailTemplateId {
     GuestTrackingLink,
     PasswordReset,
     WithdrawalAcknowledgment,
+    /// P1.3c: single-use verification link of a data subject request.
+    PrivacyVerification,
+    /// P1.3c: the 24-hour download link of a prepared export.
+    PrivacyExportReady,
+    /// P1.3c: frozen extension notice or final response.
+    PrivacyResponse,
 }
 
 impl EmailTemplateId {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::OrderConfirmation,
         Self::Invoice,
         Self::ShipmentTracking,
         Self::GuestTrackingLink,
         Self::PasswordReset,
         Self::WithdrawalAcknowledgment,
+        Self::PrivacyVerification,
+        Self::PrivacyExportReady,
+        Self::PrivacyResponse,
     ];
 
     #[must_use]
@@ -77,12 +86,33 @@ impl EmailTemplateId {
             Self::GuestTrackingLink => "guest_tracking_link",
             Self::PasswordReset => "password_reset",
             Self::WithdrawalAcknowledgment => "withdrawal_acknowledgment",
+            Self::PrivacyVerification => "privacy_verification",
+            Self::PrivacyExportReady => "privacy_export_ready",
+            Self::PrivacyResponse => "privacy_response",
         }
     }
 
     #[must_use]
     pub const fn version(self) -> &'static str {
         EMAIL_TEMPLATE_VERSION
+    }
+
+    /// Messages whose usefulness expires quickly run before the others.
+    #[must_use]
+    pub const fn is_urgent(self) -> bool {
+        matches!(
+            self,
+            Self::WithdrawalAcknowledgment | Self::PrivacyVerification | Self::PrivacyExportReady
+        )
+    }
+
+    /// Messages that carry a capability link and are never stored with their rendered body.
+    #[must_use]
+    pub const fn is_privacy(self) -> bool {
+        matches!(
+            self,
+            Self::PrivacyVerification | Self::PrivacyExportReady | Self::PrivacyResponse
+        )
     }
 
     pub fn parse(s: &str) -> Option<Self> {
@@ -100,6 +130,8 @@ pub enum RecipientRole {
     DeclaredGuest,
     /// A registered account holder (P1.4 password reset).
     AccountHolder,
+    /// The reply address filed on a data subject request (P1.3c).
+    PrivacyRequester,
 }
 
 impl RecipientRole {
@@ -109,6 +141,7 @@ impl RecipientRole {
             Self::OrderContact => "order_contact",
             Self::DeclaredGuest => "declared_guest",
             Self::AccountHolder => "account_holder",
+            Self::PrivacyRequester => "privacy_requester",
         }
     }
 }
@@ -257,6 +290,21 @@ pub async fn enqueue_email_tx(
     tx: &mut Transaction<'_, Postgres>,
     intent: &EmailIntent,
 ) -> Result<Option<Uuid>, GelyanError> {
+    if let Some(order_id) = intent
+        .payload
+        .get("order_id")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok())
+    {
+        let allowed: bool = sqlx::query_scalar("SELECT privacy_order_mail_allowed($1)")
+            .bind(order_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(db_err)?;
+        if !allowed {
+            return Ok(None);
+        }
+    }
     let job_id = next_job_id_tx(tx).await?;
     let id: Option<Uuid> = sqlx::query_scalar(
         r#"
@@ -308,9 +356,7 @@ pub async fn enqueue_email_tx(
     .bind(JOB_TYPE_EMAIL_DELIVER)
     .bind(id)
     .bind(EMAIL_JOB_MAX_ATTEMPTS)
-    .bind(i16::from(
-        intent.template == EmailTemplateId::WithdrawalAcknowledgment,
-    ))
+    .bind(i16::from(intent.template.is_urgent()))
     .execute(&mut **tx)
     .await
     .map_err(db_err)?;
@@ -708,7 +754,7 @@ pub async fn reserve_manual_retry_tx(
     .bind(email_id)
     .bind(EMAIL_JOB_MAX_ATTEMPTS)
     .bind(i16::from(
-        row.template_id == EmailTemplateId::WithdrawalAcknowledgment.as_str(),
+        EmailTemplateId::parse(&row.template_id).is_some_and(EmailTemplateId::is_urgent),
     ))
     .execute(&mut **tx)
     .await

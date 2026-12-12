@@ -194,7 +194,7 @@ describe('AdminShellComponent (README §4)', () => {
 
   it('builds groups from extensions only when they have entries', () => {
     const groups = buildShellNav([]);
-    expect(groups.map((g) => g.id)).toEqual(['home', 'sales', 'catalog', 'settings']);
+    expect(groups.map((g) => g.id)).toEqual(['home', 'sales', 'catalog', 'customers', 'settings']);
   });
 
   it('hides the e-mail queue from operators (MAIL_QUEUE_ROLES) but keeps it for admins', () => {

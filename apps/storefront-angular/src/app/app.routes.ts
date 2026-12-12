@@ -46,6 +46,21 @@ export const routes: Routes = [
     loadComponent: () =>
       import('./pages/withdrawal-page.component').then((m) => m.WithdrawalPageComponent),
   },
+  {
+    path: 'confidentialite',
+    loadComponent: () =>
+      import('./pages/privacy-request-page.component').then((m) => m.PrivacyRequestPageComponent),
+  },
+  {
+    path: 'confidentialite/verification',
+    loadComponent: () =>
+      import('./pages/privacy-capability-page.component').then((m) => m.PrivacyVerificationPageComponent),
+  },
+  {
+    path: 'confidentialite/telechargement',
+    loadComponent: () =>
+      import('./pages/privacy-capability-page.component').then((m) => m.PrivacyDownloadPageComponent),
+  },
   { path: 'legal/mentions-legales', ...pending('Mentions légales') },
   { path: 'legal/cgv', ...pending('Conditions générales de vente') },
   { path: 'legal/donnees-personnelles', ...pending('Données personnelles') },

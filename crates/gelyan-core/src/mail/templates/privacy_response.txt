@@ -1,0 +1,24 @@
+Bonjour,
+{% if kind == "extension" %}
+Nous avons bien reçu votre demande relative à vos données personnelles (référence {{ reference }}).
+
+Compte tenu de sa complexité ou du nombre de demandes reçues, nous prolongeons le délai de réponse jusqu'au {{ extended_due_display }}.
+
+Motif : {{ reason }}
+{% else %}
+Voici notre réponse à votre demande relative à vos données personnelles (référence {{ reference }}).
+
+{% if outcome == "fulfilled" %}Votre demande a été entièrement satisfaite.{% elif outcome == "partially_fulfilled" %}Votre demande a été satisfaite en partie.{% else %}Nous ne pouvons pas donner suite à votre demande.{% endif %}
+
+{{ reason }}
+{% if erasure_executed %}
+Votre compte, vos adresses enregistrées et vos paniers en cours ont été effacés, et vos sessions ont été fermées.
+{% endif %}{% if retained %}
+Certaines informations doivent être conservées par la loi. Voici leur durée de conservation et les conditions d’accès qui s’appliquent :
+{% for line in retained %}- {{ line.label }} : {{ line.ground }}{% if line.until %}, jusqu'au {{ line.until }}{% endif %}. {{ line.access }}.
+{% endfor %}{% endif %}{% if outcome != "fulfilled" %}
+Vous pouvez introduire une réclamation auprès de la CNIL (www.cnil.fr) et former un recours juridictionnel.
+{% endif %}{% endif %}
+Pour toute question : {{ shop.contact_email }}
+
+{{ shop.name }} — {{ shop.origin }}

@@ -548,8 +548,24 @@ async fn t2_retention_and_gdpr_anonymization(migrator: PgPool) {
     .await
     .unwrap_err();
     assert!(
-        early_err.to_string().contains("retention_until"),
-        "expected retention_until error, got: {early_err}"
+        early_err.to_string().contains("permission denied"),
+        "expected direct permission denial, got: {early_err}"
+    );
+
+    let mut disposal = migrator.begin().await.expect("begin disposal check");
+    sqlx::query("SET LOCAL ROLE gelyan_privacy")
+        .execute(&mut *disposal)
+        .await
+        .expect("disposal login");
+    let early: bool = sqlx::query_scalar("SELECT privacy_anonymize_document('invoice', $1)")
+        .bind(inv.id)
+        .fetch_one(&mut *disposal)
+        .await
+        .expect("checked anonymization path");
+    disposal.rollback().await.expect("end disposal check");
+    assert!(
+        !early,
+        "the worker path honors the statutory retention floor"
     );
 
     // Create shipment and record delivery -> extends orders.retention_until when delivered_at + 10y > current.
@@ -618,7 +634,11 @@ async fn t2_retention_and_gdpr_anonymization(migrator: PgPool) {
         .await
         .expect("re-enable order guard");
 
-    let mut anonymization = app.begin().await.expect("anonymization transaction");
+    let mut anonymization = migrator.begin().await.expect("anonymization transaction");
+    sqlx::query("SET LOCAL ROLE gelyan_privacy")
+        .execute(&mut *anonymization)
+        .await
+        .expect("disposal login");
     sqlx::query("SELECT id FROM orders WHERE id = $1 FOR UPDATE")
         .bind(order.id)
         .execute(&mut *anonymization)
@@ -656,34 +676,17 @@ async fn t2_retention_and_gdpr_anonymization(migrator: PgPool) {
         .await
         .expect("waiting transition does not hold shipment lock");
 
-    sqlx::query(
-        r#"
-        UPDATE orders
-        SET anonymized_at = now(),
-            contract_snapshot = '{"anonymized": true}'::jsonb,
-            customer_email = 'anonymized@invalid',
-            customer_first_name = 'ANONYMIZED',
-            customer_last_name = 'ANONYMIZED',
-            billing_address_snapshot = '{"anonymized": true}'::jsonb,
-            shipping_address_snapshot = '{"anonymized": true}'::jsonb,
-            pickup_point_snapshot = NULL,
-            buyer_company_name = NULL,
-            buyer_siren = NULL,
-            buyer_vat_number = NULL,
-            tracking_token_hash = NULL,
-            extension_data = '{}'::jsonb
-        WHERE id = $1
-        "#,
-    )
-    .bind(order.id)
-    .execute(&mut *anonymization)
-    .await
-    .expect("post-retention order anonymization must succeed");
-    anonymization.commit().await.expect("commit scrub");
-    transition
+    let scrubbed: bool = sqlx::query_scalar("SELECT privacy_anonymize_order($1)")
+        .bind(order.id)
+        .fetch_one(&mut *anonymization)
         .await
-        .expect("transition task")
-        .expect("transition after scrub");
+        .expect("post-retention order anonymization must succeed");
+    assert!(scrubbed);
+    anonymization.commit().await.expect("commit scrub");
+    assert!(
+        transition.await.expect("transition task").is_err(),
+        "an operation waiting on the archived order must stop after anonymization"
+    );
 
     let (scrubbed_addr, scrubbed_pickup): (serde_json::Value, Option<serde_json::Value>) =
         sqlx::query_as(

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="{{ locale }}">
+<head><meta charset="utf-8"><title>Votre demande relative à vos données — {{ shop.name }}</title></head>
+<body style="font-family: sans-serif; color: #1a1a1a; line-height: 1.5;">
+  <p>Bonjour,</p>
+{% if kind == "extension" %}
+  <p>Nous avons bien reçu votre demande relative à vos données personnelles (référence {{ reference }}).</p>
+  <p>Compte tenu de sa complexité ou du nombre de demandes reçues, nous prolongeons le délai de réponse jusqu'au <strong>{{ extended_due_display }}</strong>.</p>
+  <p>Motif : {{ reason }}</p>
+{% else %}
+  <p>Voici notre réponse à votre demande relative à vos données personnelles (référence {{ reference }}).</p>
+  <p><strong>{% if outcome == "fulfilled" %}Votre demande a été entièrement satisfaite.{% elif outcome == "partially_fulfilled" %}Votre demande a été satisfaite en partie.{% else %}Nous ne pouvons pas donner suite à votre demande.{% endif %}</strong></p>
+  <p>{{ reason }}</p>
+{% if erasure_executed %}
+  <p>Votre compte, vos adresses enregistrées et vos paniers en cours ont été effacés, et vos sessions ont été fermées.</p>
+{% endif %}{% if retained %}
+  <p>Certaines informations doivent être conservées par la loi. Voici leur durée de conservation et les conditions d’accès qui s’appliquent :</p>
+  <ul>
+{% for line in retained %}    <li>{{ line.label }} : {{ line.ground }}{% if line.until %}, jusqu'au {{ line.until }}{% endif %}. {{ line.access }}.</li>
+{% endfor %}  </ul>
+{% endif %}{% if outcome != "fulfilled" %}
+  <p>Vous pouvez introduire une réclamation auprès de la CNIL (www.cnil.fr) et former un recours juridictionnel.</p>
+{% endif %}{% endif %}
+  <p>Pour toute question : {{ shop.contact_email }}</p>
+  <p><a href="{{ shop.origin }}">{{ shop.name }}</a></p>
+</body>
+</html>

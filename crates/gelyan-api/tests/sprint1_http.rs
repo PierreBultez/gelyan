@@ -610,8 +610,19 @@ async fn assert_facturx_downloads(
                 .execute(migrator)
                 .await
                 .unwrap();
-            sqlx::query("UPDATE invoices SET anonymized_at = now(), buyer_snapshot = '{\"anonymized\":true}' WHERE id = $1")
-                .bind(id).execute(pool).await.unwrap();
+            let mut disposal = migrator.begin().await.unwrap();
+            sqlx::query("SET LOCAL ROLE gelyan_privacy")
+                .execute(&mut *disposal)
+                .await
+                .unwrap();
+            let removed: bool =
+                sqlx::query_scalar("SELECT privacy_anonymize_document('invoice', $1)")
+                    .bind(id)
+                    .fetch_one(&mut *disposal)
+                    .await
+                    .unwrap();
+            assert!(removed);
+            disposal.commit().await.unwrap();
             assert_eq!(
                 get_pdf(&admin, &uri, Some(cookie)).await.status(),
                 StatusCode::NOT_FOUND

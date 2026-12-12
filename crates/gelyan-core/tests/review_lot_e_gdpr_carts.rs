@@ -329,29 +329,18 @@ async fn housekeeping_purges_aged_carts_and_detaches_orders(pool: PgPool) {
         .await
         .expect("restore snapshot guard");
     fixture.commit().await.expect("commit fixture");
-    sqlx::query(
-        r#"
-        UPDATE orders
-        SET anonymized_at = now(),
-            contract_snapshot = '{"anonymized": true}'::jsonb,
-            customer_email = 'anonymized@invalid',
-            customer_first_name = 'ANONYMIZED',
-            customer_last_name = 'ANONYMIZED',
-            billing_address_snapshot = '{"anonymized": true}'::jsonb,
-            shipping_address_snapshot = '{"anonymized": true}'::jsonb,
-            pickup_point_snapshot = NULL,
-            buyer_company_name = NULL,
-            buyer_siren = NULL,
-            buyer_vat_number = NULL,
-            tracking_token_hash = NULL,
-            extension_data = '{}'::jsonb
-        WHERE id = $1
-        "#,
-    )
-    .bind(anonymized_order)
-    .execute(&app_pool)
-    .await
-    .expect("anonymize order as gelyan_app");
+    let mut disposal = pool.begin().await.expect("begin disposal");
+    sqlx::query("SET LOCAL ROLE gelyan_privacy")
+        .execute(&mut *disposal)
+        .await
+        .expect("disposal login");
+    let anonymized: bool = sqlx::query_scalar("SELECT privacy_anonymize_order($1)")
+        .bind(anonymized_order)
+        .fetch_one(&mut *disposal)
+        .await
+        .expect("anonymize order");
+    assert!(anonymized);
+    disposal.commit().await.expect("commit disposal");
     let scrubbed: serde_json::Value =
         sqlx::query_scalar("SELECT attributes_snapshot FROM order_items WHERE order_id = $1")
             .bind(anonymized_order)

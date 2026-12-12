@@ -509,3 +509,168 @@ export const WITHDRAWAL_ACTION_LABELS: Readonly<Record<string, string>> = {
   decision: 'Décision',
   complete: 'Clôture',
 };
+
+// ---------------------------------------------------------------------------
+// P1.3c — privacy rights and restricted archive
+// ---------------------------------------------------------------------------
+
+export const PRIVACY_STATUS_LABELS: Readonly<Record<string, AdminStatusLabel>> = {
+  received: { label: 'À vérifier', family: 'todo' },
+  verified: { label: 'Identité vérifiée', family: 'info' },
+  fulfilled: { label: 'Traitée', family: 'done' },
+  partially_fulfilled: { label: 'Traitée en partie', family: 'done' },
+  refused: { label: 'Refusée', family: 'danger' },
+};
+
+export function privacyStatusLabel(status: string): AdminStatusLabel {
+  return lookup(PRIVACY_STATUS_LABELS, status);
+}
+
+export const PRIVACY_RIGHT_LABELS: Readonly<Record<string, string>> = {
+  access: 'Accès',
+  portability: 'Portabilité',
+  erasure: 'Effacement',
+};
+
+export function privacyRightsLabel(rights: readonly string[]): string {
+  return rights.map((right) => PRIVACY_RIGHT_LABELS[right] ?? 'Autre demande').join(', ');
+}
+
+export const PRIVACY_IDENTITY_LABELS: Readonly<Record<string, AdminStatusLabel>> = {
+  pending: { label: 'Rapprochement en attente', family: 'neutral' },
+  matched: { label: 'Données identifiées', family: 'done' },
+  ambiguous: { label: 'Rapprochement à arbitrer', family: 'warn' },
+  unlinked: { label: 'Aucune donnée trouvée', family: 'neutral' },
+};
+
+export function privacyIdentityLabel(status: string): AdminStatusLabel {
+  return lookup(PRIVACY_IDENTITY_LABELS, status);
+}
+
+export const PRIVACY_ORIGIN_LABELS: Readonly<Record<string, string>> = {
+  storefront: 'Formulaire de la boutique',
+  assisted: 'Saisie assistée',
+};
+
+export const PRIVACY_RECORD_TYPE_LABELS: Readonly<Record<string, string>> = {
+  customer: 'Compte client',
+  cart: 'Panier invité',
+  order: 'Commande',
+  withdrawal: 'Dossier de rétractation',
+  invoice: 'Facture',
+  credit_memo: 'Avoir',
+  privacy_request: 'Demande RGPD',
+};
+
+export const PRIVACY_BASIS_LABELS: Readonly<Record<string, string>> = {
+  account_email: 'Adresse du compte',
+  account_order: 'Commande du compte',
+  email_and_name: 'Adresse et nom identiques',
+  email_and_reference: 'Adresse et numéro de commande',
+  email_only: 'Adresse seule (partagée possible)',
+  handler: 'Ajout manuel',
+};
+
+export const PRIVACY_DECISION_LABELS: Readonly<Record<string, AdminStatusLabel>> = {
+  included: { label: 'Inclus', family: 'done' },
+  excluded: { label: 'Exclu', family: 'neutral' },
+  pending: { label: 'À arbitrer', family: 'warn' },
+};
+
+export function privacyDecisionLabel(decision: string): AdminStatusLabel {
+  return lookup(PRIVACY_DECISION_LABELS, decision);
+}
+
+export const PRIVACY_OUTCOME_LABELS: Readonly<Record<string, string>> = {
+  fulfilled: 'Demande satisfaite',
+  partially_fulfilled: 'Demande satisfaite en partie',
+  refused: 'Refus motivé',
+};
+
+export const PRIVACY_MESSAGE_LABELS: Readonly<Record<string, string>> = {
+  extension: 'Prolongation du délai',
+  export_ready: 'Export disponible',
+  response: 'Réponse finale',
+};
+
+export const PRIVACY_EXPORT_SCOPE_LABELS: Readonly<Record<string, string>> = {
+  access: 'Accès',
+  portability: 'Portabilité',
+  access_and_portability: 'Accès et portabilité',
+};
+
+export const PRIVACY_NOTICE_LABELS: Readonly<Record<string, string>> = {
+  notified: 'Destinataire informé',
+  not_required: 'Information non nécessaire',
+  impossible: 'Information impossible ou disproportionnée',
+};
+
+export const PRIVACY_AUDIT_LABELS: Readonly<Record<string, string>> = {
+  request_received: 'Demande reçue',
+  request_filed_assisted: 'Demande saisie pour le compte de la personne',
+  request_viewed: 'Fiche consultée',
+  verification_resent: 'Nouveau lien de confirmation envoyé',
+  verified_by_email_link: 'Identité confirmée par lien',
+  verified_assisted: 'Identité vérifiée par l’équipe',
+  reply_address_verified: 'Adresse de remise vérifiée',
+  record_included: 'Donnée incluse',
+  record_excluded: 'Donnée exclue',
+  record_linked: 'Donnée rattachée',
+  subject_data_read: 'Données lues pour l’export',
+  export_prepared: 'Export préparé',
+  export_downloaded: 'Export téléchargé',
+  erasure_executed: 'Effacement exécuté',
+  deadline_extended: 'Délai prolongé',
+  recipient_notice_recorded: 'Suivi des destinataires consigné',
+  request_closed: 'Demande clôturée',
+  archive_read: 'Lecture de l’archive restreinte',
+  archive_document_read: 'Pièce comptable archivée consultée',
+  archive_operation: 'Opération autorisée sur une commande archivée',
+  archive_exception_opened: 'Accès temporaire ouvert',
+  archive_exception_closed: 'Accès temporaire fermé',
+  hold_placed: 'Gel de suppression posé',
+  hold_released: 'Gel de suppression levé',
+  retention_policy_updated: 'Durée de conservation modifiée',
+  grant_created: 'Habilitation accordée',
+  grant_revoked: 'Habilitation retirée',
+};
+
+export function privacyAuditLabel(action: string): string {
+  return PRIVACY_AUDIT_LABELS[action] ?? 'Action consignée';
+}
+
+export const ARCHIVE_EXCEPTION_PURPOSE_LABELS: Readonly<Record<string, string>> = {
+  open_payment: 'Paiement en cours',
+  open_delivery: 'Livraison en cours',
+  open_refund: 'Remboursement en cours',
+  document_sealing: 'Scellement d’une pièce comptable',
+  dispute: 'Litige',
+};
+
+export const RETENTION_CASE_LABELS: Readonly<Record<string, string>> = {
+  withdrawal_decided: 'Dossiers de rétractation décidés',
+  withdrawal_unidentified: 'Rétractations non rapprochées',
+  privacy_request: 'Demandes RGPD clôturées',
+};
+
+export const RETENTION_GROUND_LABELS: Readonly<Record<string, string>> = {
+  accounting_and_contract_evidence: 'Preuve comptable et contractuelle',
+  accounting_evidence: 'Pièce comptable',
+  withdrawal_evidence: 'Preuve de la rétractation',
+};
+
+export const DISPOSAL_HEALTH_LABELS: Readonly<Record<string, string>> = {
+  due_orders: 'Commandes à anonymiser',
+  due_documents: 'Pièces comptables à anonymiser',
+  due_withdrawals: 'Dossiers de rétractation à supprimer',
+  due_privacy_requests: 'Demandes RGPD à supprimer',
+  expired_exports_pending: 'Exports expirés à supprimer',
+  export_delete_failures: 'Suppressions d’export en échec',
+  facturx_purge_pending: 'Fichiers Factur-X restant à supprimer',
+  held: 'Éléments gelés',
+  holds_to_review: 'Gels à réexaminer',
+  restricted_orders: 'Commandes en archive restreinte',
+  open_exceptions: 'Accès temporaires ouverts',
+  overdue_requests: 'Demandes en retard',
+  journal_entries: 'Entrées du journal d’effacement',
+};
