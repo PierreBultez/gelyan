@@ -1,4 +1,5 @@
 use super::*;
+use gelyan_core::mail::alert_receipts;
 use gelyan_core::mail::kulamail::delivery::DecisionBasis::{
     ConfirmedAtProvider, NotReceivedByProvider, SuppressionLifted,
 };
@@ -290,8 +291,9 @@ async fn k3_a_blocked_receipt_is_handled_by_a_person(pool: PgPool) {
             "invalid_withdrawal"
         );
     }
-    let handed = filed_at + Duration::from_millis(5);
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    // The form states a minute, here the one of the filing.
+    let handed =
+        filed_at.replace_time(time::Time::from_hms(filed_at.hour(), filed_at.minute(), 0).unwrap());
     review::record_handoff(
         &shop.app,
         case,
@@ -329,6 +331,7 @@ async fn k3_a_missing_callback_is_reconciled(pool: PgPool) {
     let shop = shop_on_smtp(&pool, None).await.connect().await;
     let (case, email) = shop.receipt("silence@example.invalid").await;
     shop.run(email).await.unwrap();
+    assert_eq!(alert_receipts(&shop.app).await.unwrap(), 0);
     assert_eq!(
         mail_delivery_health(&shop.app).await.unwrap().status,
         MailHealthStatus::Ok
@@ -337,6 +340,7 @@ async fn k3_a_missing_callback_is_reconciled(pool: PgPool) {
     let health = mail_delivery_health(&shop.app).await.unwrap();
     assert_eq!(health.unconfirmed_receipts, 1);
     assert_ne!(health.status, MailHealthStatus::Ok);
+    assert_eq!(alert_receipts(&shop.app).await.unwrap(), 1);
     let item = shop.shown(email).await.item;
     assert_eq!(item.state, "accepted", "still exactly what is known");
     assert!(item.unconfirmed && item.needs_attention);

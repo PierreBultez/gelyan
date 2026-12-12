@@ -523,6 +523,7 @@ pub struct PrivacyMessageDto {
     #[serde(with = "time::serde::rfc3339")]
     #[schema(value_type = String, format = DateTime)]
     pub created_at: OffsetDateTime,
+    /// Same values as the `state` of a message in the e-mail queue.
     pub delivery_status: Option<String>,
 }
 

@@ -326,7 +326,7 @@ pub async fn get_request(
     .collect::<Result<Vec<_>, GelyanError>>()?;
     let messages = sqlx::query(
         "SELECT m.kind, m.subject, m.created_at,
-                (SELECT e.status FROM email_outbox e
+                (SELECT s.state FROM email_outbox e JOIN mail_delivery_states s ON s.email_id = e.id
                  WHERE e.payload ->> 'privacy_message_id' = m.id::text LIMIT 1) AS delivery_status
          FROM privacy_messages m WHERE m.request_id = $1 ORDER BY m.created_at",
     )

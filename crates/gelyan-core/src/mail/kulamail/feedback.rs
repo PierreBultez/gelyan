@@ -386,6 +386,13 @@ pub(crate) async fn link_and_apply_tx(
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
+    if matches!(
+        status.as_str(),
+        "bounced" | "complained" | "suppressed" | "failed" | "cancelled"
+    ) {
+        tracing::error!(target: "gelyan::alert", email_id = %email_id, template = %email.template_id,
+            status, "KulaMail reported a refused, blocked or unwanted transactional email");
+    }
 
     // The event can prove the outcome of an attempt whose answer was lost. A row in `sending`
     // is settled by the worker that owns it.

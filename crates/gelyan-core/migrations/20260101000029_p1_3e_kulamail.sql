@@ -293,7 +293,7 @@ BEGIN
     END IF;
     NEW.recorded_at := now();
     IF NEW.handed_at > now() OR NEW.handed_at < (
-        SELECT confirmed_at FROM withdrawal_requests WHERE id = NEW.withdrawal_id) THEN
+        SELECT date_trunc('minute', confirmed_at) FROM withdrawal_requests WHERE id = NEW.withdrawal_id) THEN
         RAISE EXCEPTION 'a handoff happens between the filing and now' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;

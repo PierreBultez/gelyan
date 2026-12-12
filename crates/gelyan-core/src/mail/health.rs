@@ -142,6 +142,27 @@ pub async fn mail_delivery_health(pool: &PgPool) -> Result<MailHealth, GelyanErr
     })
 }
 
+/// Remind the operator of withdrawal receipts without a proved outcome: refused, blocked,
+/// uncertain, or accepted by the provider more than an hour ago and silent since. Returns their
+/// number. The log carries counts only.
+pub async fn alert_receipts(pool: &PgPool) -> Result<i64, GelyanError> {
+    let (count, oldest_seconds): (i64, Option<i64>) = sqlx::query_as(
+        "SELECT COUNT(*), EXTRACT(EPOCH FROM now() - MIN(e.created_at))::bigint
+         FROM email_outbox e JOIN mail_delivery_states s ON s.email_id = e.id
+         WHERE e.template_id = 'withdrawal_acknowledgment' AND s.needs_attention",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|err| GelyanError::Internal {
+        message: format!("database error: {err}"),
+    })?;
+    if count > 0 {
+        tracing::error!(target: "gelyan::alert", count, oldest_seconds,
+            "priority withdrawal receipts need operator attention");
+    }
+    Ok(count)
+}
+
 /// Pure classification (unit-tested).
 #[must_use]
 pub fn classify(

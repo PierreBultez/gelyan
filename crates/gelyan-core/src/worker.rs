@@ -922,6 +922,9 @@ impl AsyncWorker {
             let ticks_per_hour =
                 (3_600 / self.config.expiry_sweep_interval.as_secs().max(1)).max(1);
             if ticks.is_multiple_of(ticks_per_hour) {
+                if let Err(err) = crate::mail::health::alert_receipts(&self.pool).await {
+                    tracing::error!(error = %err, "withdrawal receipt check failed");
+                }
                 if let Some(pool) = &self.privacy_pool {
                     match crate::privacy::disposal::run_disposal(
                         pool,

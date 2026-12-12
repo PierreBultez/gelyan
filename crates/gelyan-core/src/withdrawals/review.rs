@@ -404,8 +404,9 @@ pub async fn record_handoff(
     }
     let mut tx = pool.begin().await.map_err(db_error)?;
     lock(&mut tx, id, channel).await?;
+    // Forms state the handoff to the minute: the filing minute itself is acceptable.
     let in_range: bool = sqlx::query_scalar(
-        "SELECT $2 BETWEEN confirmed_at AND now() FROM withdrawal_requests WHERE id = $1",
+        "SELECT $2 BETWEEN date_trunc('minute', confirmed_at) AND now() FROM withdrawal_requests WHERE id = $1",
     )
     .bind(id)
     .bind(handed_at)

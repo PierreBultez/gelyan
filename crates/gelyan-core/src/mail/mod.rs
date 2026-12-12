@@ -27,7 +27,7 @@ pub use contract::{
     CONTRACT_INFO_VERSION, ContractDocumentKind, ContractDocumentRef, WITHDRAWAL_FORM_VERSION,
     freeze_contract_documents_tx, register_contract_document,
 };
-pub use health::{MailHealth, MailHealthStatus, mail_delivery_health};
+pub use health::{MailHealth, MailHealthStatus, alert_receipts, mail_delivery_health};
 pub use outbox::{
     EMAIL_TEMPLATE_VERSION, EmailIntent, EmailOutboxRow, EmailTemplateId, JOB_TYPE_EMAIL_DELIVER,
     MailEventScope, enqueue_email_tx, enqueue_invoice_sealed_tx, enqueue_order_confirmation_tx,
