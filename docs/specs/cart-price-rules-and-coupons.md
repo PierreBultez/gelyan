@@ -1,0 +1,140 @@
+# Cart price rules and coupon codes
+
+**P1.4 proposal for owner review · 12 December 2026.** Implementation handoff for Sprint P1.4e. The [delivery plan](../05-roadmap-and-sprints.md#p14-delivery-plan) assigns the work and the [P1.4 evidence register](../../sources.md#p14-evidence-register) lists the sources. The money rules extend [`vat-and-rounding.md` §7](vat-and-rounding.md#7-cart-level-discounts--credit-memo-proration), which already defines how a cart discount is allocated to lines before VAT grouping. Unless a legal text is cited, the rules below are Gelyan design decisions.
+
+## 1. What must work when the sprint ships
+
+1. A merchant creates a rule such as *10 % de bienvenue avec le code BIENVENUE*, *5 € dès 50 € d'achat*, *livraison offerte dès 60 €* or *-15 % sur la catégorie Pulls*, limits it in time, channel, customer group and number of uses, and either gives it one code, generates thousands of unique codes, or applies it automatically.
+2. A shopper enters a code in the cart. Either the discount appears as a separate line with its label, or a French message explains why the code does not apply, without revealing anything about other shoppers.
+3. The discount is allocated to each line and each VAT rate exactly, appears on the order, the Factur-X invoice and later credit notes, and is reversed correctly by a partial refund.
+4. A code with a limited number of uses can never be used one time too many, even under concurrent checkouts. A cancelled or expired order gives its use back.
+5. An announced public reduction ("-20 % avec le code NOEL") is calculated from the 30-day prior price, as the Omnibus rules require.
+
+Out of scope in P1.4: *buy X get Y*, several coupons on one cart, free-form condition trees, conditions on payment or shipping method, discounts on tier prices, gift cards and store credit. They are P2.
+
+## 2. Rules
+
+| Field | Rule |
+| --- | --- |
+| Name and label | Internal name for the Admin; **customer label** shown in the cart, order, emails and invoice (`fr-FR` per store). |
+| Channel | One channel per rule. Amounts use the channel's currency and tax mode (TTC or HT, `channels.default_tax_included`). |
+| Customer groups | One or more, including `guest`. |
+| Validity | Start and optional end as instants, entered as local dates and times in the store time zone and converted with `jiff`. Stored as a `TSTZRANGE`. |
+| Active flag | Off means the rule never applies, whatever its dates. |
+| Coupon mode | `automatic` (no code), `single_code` (one code chosen by the merchant) or `generated` (unique codes generated in batches). |
+| Use limits | Total uses per code (generated codes default to 1), total uses per customer account, and, only if the merchant opts in, uses per guest email address (a weak check, explained in the Admin). |
+| Priority and stop | Rules run in ascending priority (unique per channel among active rules), then by creation date. *Stop further rules* prevents any later rule from applying to the cart. |
+| Announcement | `public` (default for `automatic` and `single_code`) or `personal` (default for `generated`). See section 4. |
+
+### Conditions (closed set)
+
+All conditions must hold. They are typed fields, validated in Rust, not a free-form tree:
+
+- **Minimum subtotal** of the eligible items, in the channel's tax mode, after product promotions and before cart discounts.
+- **Minimum quantity** of eligible items.
+- **Destination countries** (shipping country, or billing country for a virtual cart). Not checked until a destination is known; the cart then shows the code as *pending destination*.
+- **Item scope**: included categories (with their sub-categories), SKUs or attribute options, and excluded categories, SKUs or attribute options. An empty inclusion list means all items. Variants of a configurable match through their parent's categories and their own SKU and options.
+- **Exclude items already on promotion** (an active `product_promotions` price): off by default.
+
+### Actions
+
+| Action | Discount |
+| --- | --- |
+| `percent` | p % of each eligible line. Optionally also p % of the shipping price. |
+| `fixed_per_item` | A fixed amount per eligible unit, optionally limited to a maximum number of discounted units. |
+| `fixed_cart` | A fixed amount for the whole eligible set. |
+| `free_shipping` | The shipping price of the selected method becomes zero. It can be limited to listed carriers and methods. |
+
+A discount can never exceed what remains of a line, and never makes a line or the cart negative.
+
+## 3. Calculation
+
+The calculation runs every time the cart is recalculated, after the unit price of each line is resolved (including product promotions) and **before** VAT rate grouping, as `vat-and-rounding.md` §7.1 requires.
+
+1. Collect the active rules for the channel, the customer's group and the current time, plus the rule of the cart's coupon if any. Sort by priority.
+2. For each rule, check the conditions against the cart. The eligible amount of a line, `M_i`, is its gross amount in the channel's tax mode **minus the discounts of earlier rules**.
+3. Compute the rule's exact per-line shares, then call the existing `allocate_largest_remainder` with tie-break by line index:
+   - `percent`: the target is `round_currency(Σ M_i × p / 100)`, computed once for the eligible set, with exact shares `M_i × p / 100`. For a `public` announcement, use section 4 instead.
+   - `fixed_per_item`: the target is `min(value × discounted units, Σ M_i)`, with exact shares proportional to each line's discounted units, each capped at `M_i`.
+   - `fixed_cart`: the target is `min(value, Σ M_i)`, with exact shares proportional to `M_i`.
+4. Add each line's share to `row_discount_amount`. The shipping discount (`percent` on shipping, or `free_shipping`) is subtracted from the shipping price before shipping enters its VAT group (§7.1, step 4).
+5. If the rule has *stop further rules*, stop.
+6. The VAT engine then runs unchanged on the discounted lines and shipping.
+
+The cart and order record which rules applied in `applied_rules_snapshot`: rule id, customer label, coupon code (if any), total discount and shipping discount, each with its `*_display` string. The storefront shows one discount line per rule, with the label and the `*_display` amount, and never computes an amount itself.
+
+**Rounding check.** `Σ row_discount_amount == Σ rule totals` exactly, and no line is negative. These are added to the `proptest` matrix of `vat-and-rounding.md` §3.3.
+
+## 4. Announced reductions and the 30-day prior price
+
+Article 6a of Directive 98/6/EC, transposed in French law by [L112-1-1](https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000044549592), requires an announced price reduction to refer to the lowest price applied in the previous 30 days. The [Commission guidance 2021/C 526/02](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:52021XC1229(06)), §2.3, applies this to a code offered to consumers in general, for example "20 % off with code XYZ". It excludes genuinely personal reductions, such as a voucher given after a purchase or for a birthday. Section 3 of the guidance excludes tied or conditional offers ("30 % off when buying three") from Article 6a; they remain subject to the unfair-commercial-practices rules. The guidance is not binding. Gelyan applies it conservatively:
+
+- A rule is **announced** when its announcement is `public`, its action is `percent` or `fixed_per_item`, and it has **no** minimum subtotal or minimum quantity condition.
+- For an announced rule, the reduction is calculated from the **lower** of the current unit price and the product's 30-day reference price, as computed by `vat-and-rounding.md` §6 for the same product, channel and group. The line's exact share is `M_i − B_i × (1 − p / 100)` for `percent` and `M_i − max(B_i − value × q_i, 0)` for `fixed_per_item`, where `B_i` is that lower unit price times the quantity. The target is the sum of the exact shares rounded once, then allocated as in section 3.
+- When the current price is at or below the reference price, nothing changes: the shopper gets exactly the announced percentage of the price they see.
+- Product pages and listings never show a crossed-out price or a percentage derived from a coupon. Only the cart shows the result.
+- The rule form shows whether the rule counts as announced and why, in plain French.
+
+Conditional rules and `personal` codes keep the plain calculation of section 3.
+
+## 5. Coupons
+
+- **Codes** are 4 to 32 characters from `A–Z`, `0–9` and `-`. They are stored as entered and matched on a normalised form (upper case, trimmed), unique per channel.
+- **Generation** (`generated` mode) runs as an `async_jobs` job: quantity up to 100,000 per batch, length (default 12), format (letters and digits, letters only, digits only), optional prefix and suffix, and a dash every N characters. Codes are drawn from a CSPRNG with an alphabet that leaves out ambiguous characters (`0`, `O`, `1`, `I`, `L`). Collisions are retried. The batch can be exported as CSV.
+- **Applying** a code: `POST /api/store/v1/cart/coupon` with `code`, and `DELETE /api/store/v1/cart/coupon`. One coupon per cart; a new code replaces the previous one. Automatic rules apply in addition.
+- **Brute-force protection**: 10 failed codes per cart per hour and 30 per IP per hour, then `429 too_many_attempts`.
+- A code that stops applying after a cart change (an item removed, a destination changed) stays on the cart with status `not_applicable` and a reason, and applies again if the conditions come back. It is removed automatically only when it becomes invalid, expired or exhausted.
+
+## 6. Counting uses
+
+Uses are counted at PlaceOrder, not when the code is entered.
+
+- In Phase 1 of PlaceOrder, if the cart has a coupon or a rule with a per-customer limit, the transaction locks the coupon row and the per-customer counter row **before** the `inventory_items` rows. This fixed order (coupon, then customer counter, then stock in ascending `product_id`) is mandatory everywhere, so concurrent orders cannot deadlock.
+- It checks the limits, increments `times_used` and the counter, and inserts a `sales_rule_usages` row with status `reserved`. A limit reached at this point gives `409 coupon_usage_exhausted`, and the transaction rolls back without reserving any stock.
+- When the order is paid, the usage becomes `consumed`.
+- When an unpaid order is cancelled or expires, the existing conditional transition (`UPDATE … RETURNING id`) releases the usage in the **same** transaction as the stock: status `released`, counters decremented. The gate makes the release happen exactly once.
+- A refund or credit note does not give the use back.
+- The guest-email limit uses an HMAC of the normalised email, never the plain address, and is erased with the order's other personal data on anonymisation.
+
+## 7. Orders, invoices and credit notes
+
+- `orders.coupon_code` (existing) and the new `orders.applied_rules_snapshot` are frozen at PlaceOrder and covered by the existing immutability guards.
+- `order_items.row_discount_amount` already carries each line's share. The P1.2 Factur-X serializer must output each non-zero share as a **line allowance** (EN 16931 BG-27) with the rule's customer label as reason (BT-139) and reason code `95` *Discount* (BT-140, UNTDID 5189). A shipping discount reduces the shipping line's amount. P1.4e adds a coupon fixture (two VAT rates, one discounted shipping) to the Factur-X validation gate.
+- Credit notes reuse the proration of `vat-and-rounding.md` §7.2. Nothing new is needed.
+- The order confirmation email and the customer area show the discount line with its label.
+
+## 8. Data model (forward migration P1.4e)
+
+| Table | Content |
+| --- | --- |
+| `sales_rules` | `id`, `channel_id`, `name`, `label_i18n`, `is_active`, `valid_period TSTZRANGE`, `coupon_mode`, `announcement`, `priority`, `stop_further_rules`, `action_type`, `action_value NUMERIC(19,4)`, `max_discounted_units`, `applies_to_shipping`, `free_shipping_methods JSONB`, `conditions JSONB` (typed and validated in Rust, with a `CHECK` on its top-level keys), `uses_per_customer`, `uses_per_guest_email`, `created_at`, `updated_at`. Partial unique index on `(channel_id, priority) WHERE is_active`. |
+| `sales_rule_customer_groups` | `(rule_id, customer_group_id)`. |
+| `sales_rule_coupons` | `id`, `rule_id`, `channel_id`, `code`, `code_normalized`, `usage_limit`, `times_used CHECK (times_used >= 0 AND (usage_limit IS NULL OR times_used <= usage_limit))`, `batch_id`, `created_at`. Unique `(channel_id, code_normalized)`. |
+| `sales_rule_usage_counters` | `(rule_id, subject_key BYTEA)` → `uses`, with `CHECK (uses >= 0)`. `subject_key` is the customer id or the guest-email HMAC. |
+| `sales_rule_usages` | `id`, `rule_id`, `coupon_id`, `order_id`, `subject_key`, `status` in `reserved` / `consumed` / `released`, `created_at`, `updated_at`. Unique `(order_id, rule_id)`. |
+| `carts.applied_rules_snapshot`, `orders.applied_rules_snapshot` | JSONB, default `[]`. |
+
+A rule that has been used by an order can no longer be deleted, only deactivated. `gelyan_app` gets no `DELETE` on `sales_rule_usages`.
+
+## 9. Admin
+
+**Marketing › Règles panier** (Gelyan Admin theme): list with status (*Active*, *Programmée*, *Expirée*, *Inactive*), period in `fr-FR`, uses. Form in sections: *Général*, *Conditions*, *Action*, *Codes*, with the announced-reduction notice of section 4. A *Codes* tab lists codes with their uses, generates batches and exports them. A *Simulation* panel computes the discount on a sample cart through the real calculation, so the merchant can check a rule before activating it.
+
+## 10. Errors and acceptance
+
+| Code | HTTP | When |
+| --- | --- | --- |
+| `coupon_invalid` | 422 | Unknown code, other channel, inactive rule, not started yet, or not for this customer group. One code for all of these. |
+| `coupon_expired` | 422 | The rule's end date has passed. |
+| `coupon_usage_exhausted` | 422 / 409 | Total or per-customer limit reached (422 when applying, 409 at PlaceOrder). |
+| `coupon_not_applicable` | 200 with status | The code is valid but its conditions are not met. The cart response carries `reason` (`minimum_subtotal` with the missing amount as a display string, `minimum_quantity`, `no_eligible_items`, `destination`, `pending_destination`). |
+| `too_many_attempts` | 429 | Brute-force limit. |
+| `sales_rule_priority_conflict` | 409 | Admin: another active rule has this priority. |
+
+| ID | Observable pass condition |
+| --- | --- |
+| P1 | Cent-exact vectors in TTC and HT mode: percent on a two-rate basket with shipping, `fixed_cart` larger than the eligible amount, `fixed_per_item` with a unit cap, two stacked rules then *stop further rules*, free shipping. Totals match the invoice to the cent. |
+| P2 | Announced rule: a product at 100 € whose 30-day lowest price was 80 € costs 64 € with *-20 %*; at 80 € it costs 64 €; a conditional *-20 % dès 3 articles* costs 80 € per item at 100 €. |
+| P3 | 50 concurrent PlaceOrders on a code with 10 uses produce exactly 10 orders and no deadlock with stock. An expired order and a cancelled order each give one use back, once, even if cancel and expiry race. |
+| P4 | The Factur-X invoice of a discounted order passes the existing veraPDF and Schematron gate with BG-27 allowances; a partial credit note then a final one return exactly the discount. |
+| P5 | Storefront: apply, replace and remove a code, see the French reason when a condition fails, keyboard and screen-reader announcements; axe WCAG 2.1 AA at 375 and 1280 px. The 11th wrong code in an hour gives the *too many attempts* message. |
