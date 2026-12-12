@@ -124,6 +124,13 @@ Perform network I/O after commit. Retry transient failures with bounded backoff 
 
 **Withdrawal rollout.** Keep an explicitly configured, validated `GELYAN_WITHDRAWAL_URL` as the merchant's external destination. For a live B2C store without an override, switch to the native page only once filing, the worker and durable delivery are deployed and tested. Keep the old guard in earlier releases. `GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL` is never a B2C compliance setting. A transient mail outage after activation leaves the form open, queues receipts and alerts the merchant. Test demo with synthetic declarations and no external sends.
 
+### Publication and delivery safeguards (P1.3d review)
+
+- Publish the registered identity, registration and tax details where applicable, phone, publication director and hosting contact from the selling entity. Block incomplete live configuration, reserved test identities and multiple active sellers while terms and mediation are process-wide. See [French business guidance](https://entreprendre.service-public.gouv.fr/vosdroits/F37351).
+- Publish the controller, optional DPO, purposes and bases, recipients, transfers, retention from active evidence policies, rights and complaint route per [GDPR Article 13](https://eur-lex.europa.eu/eli/reg/2016/679/oj/eng). Each optional measurement purpose must name its operator and disclose recipients, retention, transfers and policy before choice.
+- Provide the French text of Annex I in reading order on small screens and in a new durable version. Keep commercial claims separate.
+- Keep transient receipt delivery automatic through multi-hour outages. Count outstanding receipts and show age from creation even while waiting for retry. Permanent failures and uncertain handoffs require a human decision.
+
 ## 6. Release evidence
 
 All new API operations use RFC 9457, OpenAPI and both generated Orval SDKs. Personal responses, downloads and form echoes are private and non-cacheable. No personal data in URLs, analytics, SSR transfer state or logs. For capability links, do not put identity or order details in the URL, suppress referrers and redact the secret everywhere. Apply scoped rate limits and field bounds without turning order matching or account creation into an intake condition. Both UIs use their own theme, French labels, `fr-FR` display dates, keyboard navigation and announced validation errors. Use `time` for HTTP timestamps and `jiff` for local calendar boundaries.
