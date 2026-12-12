@@ -228,6 +228,7 @@ async fn types_weight_and_configurable_direct_price_promo_stock_guards(migrator_
     let err = create_admin_product(
         &pool,
         &CreateAdminProductInput {
+            rapidly_perishable: false,
             sku: "VIRT-WEIGHT-BAD".to_owned(),
             product_type: Some("virtual".to_owned()),
             attribute_set_id: ctx.set_id,
@@ -258,6 +259,7 @@ async fn types_weight_and_configurable_direct_price_promo_stock_guards(migrator_
     let virt = create_admin_product(
         &pool,
         &CreateAdminProductInput {
+            rapidly_perishable: false,
             sku: "VIRT-OK-01".to_owned(),
             product_type: Some("virtual".to_owned()),
             attribute_set_id: ctx.set_id,
@@ -301,6 +303,7 @@ async fn types_weight_and_configurable_direct_price_promo_stock_guards(migrator_
     let err_price = create_admin_product(
         &pool,
         &CreateAdminProductInput {
+            rapidly_perishable: false,
             sku: "CFG-BAD-PRICE".to_owned(),
             product_type: Some("configurable".to_owned()),
             attribute_set_id: ctx.set_id,
@@ -339,6 +342,7 @@ async fn types_weight_and_configurable_direct_price_promo_stock_guards(migrator_
     let cfg = create_admin_product(
         &pool,
         &CreateAdminProductInput {
+            rapidly_perishable: false,
             sku: "CFG-HOODIE-01".to_owned(),
             product_type: Some("configurable".to_owned()),
             attribute_set_id: ctx.set_id,
@@ -600,6 +604,7 @@ async fn hierarchy_and_variant_axes_triggers_and_restrict(migrator_pool: PgPool)
     let parent = create_admin_product(
         &pool,
         &CreateAdminProductInput {
+            rapidly_perishable: false,
             sku: "CFG-HIER-1".to_owned(),
             product_type: Some("configurable".to_owned()),
             attribute_set_id: ctx.set_id,
@@ -839,6 +844,7 @@ async fn concurrent_attach_and_idempotent_generate(migrator_pool: PgPool) {
     let parent = create_admin_product(
         &pool,
         &CreateAdminProductInput {
+            rapidly_perishable: false,
             sku: "CFG-CONC".to_owned(),
             product_type: Some("configurable".to_owned()),
             attribute_set_id: ctx.set_id,
@@ -899,6 +905,7 @@ async fn concurrent_attach_and_idempotent_generate(migrator_pool: PgPool) {
         let p = create_admin_product(
             &pool,
             &CreateAdminProductInput {
+                rapidly_perishable: false,
                 sku: format!("CAND-NOIR-S-{i}"),
                 product_type: Some("simple".to_owned()),
                 attribute_set_id: ctx.set_id,
@@ -1457,6 +1464,7 @@ async fn end_to_end_configurable_pricing_omnibus_gpsr_cart_virtual_checkout_and_
     let parent = create_admin_product(
         &pool,
         &CreateAdminProductInput {
+            rapidly_perishable: false,
             sku: "KPG-HOODIE-CFG".to_owned(),
             product_type: Some("configurable".to_owned()),
             attribute_set_id: ctx.set_id,
@@ -1900,6 +1908,7 @@ async fn end_to_end_configurable_pricing_omnibus_gpsr_cart_virtual_checkout_and_
     let replacement = create_admin_product(
         &pool,
         &CreateAdminProductInput {
+            rapidly_perishable: false,
             sku: "KPG-HOODIE-NOIR-S-V2".to_owned(),
             product_type: Some("simple".to_owned()),
             attribute_set_id: ctx.set_id,
@@ -1983,6 +1992,7 @@ async fn end_to_end_configurable_pricing_omnibus_gpsr_cart_virtual_checkout_and_
     let virt = create_admin_product(
         &pool,
         &CreateAdminProductInput {
+            rapidly_perishable: false,
             sku: "KPG-WORKSHOP-VIRT".to_owned(),
             product_type: Some("virtual".to_owned()),
             attribute_set_id: ctx.set_id,

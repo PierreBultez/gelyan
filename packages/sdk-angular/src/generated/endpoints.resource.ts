@@ -74,6 +74,7 @@ import type {
   SearchStorefrontProductsParams,
   StorefrontBootstrapDto,
   StorefrontSearchResponseDto,
+  StorefrontTermsDto,
   WithdrawalDetailDto,
   WithdrawalExclusionReasonDto,
   WithdrawalSummaryDto
@@ -985,6 +986,15 @@ export function searchStorefrontProductsResource(params?: Signal<SearchStorefron
 /**
  * @remarks httpResource is available in Angular 19.2 and later.
  */
+export function getStorefrontTermsResource(options: OrvalHttpResourceOptions<StorefrontTermsDto, unknown> & { defaultValue: NoInfer<StorefrontTermsDto> }): HttpResourceRef<StorefrontTermsDto>;
+export function getStorefrontTermsResource(options?: OrvalHttpResourceOptions<StorefrontTermsDto, unknown>): HttpResourceRef<StorefrontTermsDto | undefined>;
+export function getStorefrontTermsResource(options?: OrvalHttpResourceOptions<StorefrontTermsDto, unknown>): HttpResourceRef<StorefrontTermsDto | undefined> {
+  return httpResource<StorefrontTermsDto>(() => applyOrvalRequestExtension(`/api/store/v1/terms`, options), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
 export function getHealthResource(options: OrvalHttpResourceOptions<HealthResponse, unknown> & { defaultValue: NoInfer<HealthResponse> }): HttpResourceRef<HealthResponse>;
 export function getHealthResource(options?: OrvalHttpResourceOptions<HealthResponse, unknown>): HttpResourceRef<HealthResponse | undefined>;
 export function getHealthResource(options?: OrvalHttpResourceOptions<HealthResponse, unknown>): HttpResourceRef<HealthResponse | undefined> {
@@ -1043,6 +1053,7 @@ export type GetCartResourceResult = NonNullable<CartResponseDto>
 export type GetCartShippingRatesResourceResult = NonNullable<CartShippingRatesResponseDto>
 export type ResolveStorefrontPathResourceResult = NonNullable<ResolveRouteResponseDto>
 export type SearchStorefrontProductsResourceResult = NonNullable<StorefrontSearchResponseDto>
+export type GetStorefrontTermsResourceResult = NonNullable<StorefrontTermsDto>
 export type GetHealthResourceResult = NonNullable<HealthResponse>
 
 /**

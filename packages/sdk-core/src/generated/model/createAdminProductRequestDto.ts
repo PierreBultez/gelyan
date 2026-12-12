@@ -32,6 +32,7 @@ export interface CreateAdminProductRequestDto {
   inventory?: AdminProductInventoryInputDto | null;
   is_withdrawal_excluded?: boolean;
   product_type?: ProductTypeDto | null;
+  rapidly_perishable?: boolean;
   sku: string;
   status?: ProductStatusDto;
   tax_class_id: string;

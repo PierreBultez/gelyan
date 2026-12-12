@@ -19,6 +19,12 @@
 </header>
 <div class="space-y-4">
   @if (health(); as h) {
+    @if (h.outstanding_receipts > 0) {
+      <gelyan-admin-alert family="warn" data-testid="receipt-delay">
+        Accusés de rétractation en attente de remise · {{ h.outstanding_receipts }}.
+        Le plus ancien attend depuis {{ oldestDue(h.oldest_receipt_seconds ?? 0) }}.
+      </gelyan-admin-alert>
+    }
     @if (h.status !== 'ok') {
       <gelyan-admin-alert
         [family]="h.status === 'outage' ? 'danger' : 'warn'"

@@ -27,6 +27,7 @@ import {
 import { EXTERNAL_REDIRECT, isSafeRedirect } from '../core/external-redirect';
 import { problemMessage, problemOf } from '../core/problem';
 import { SeoService } from '../core/seo.service';
+import { MediatorComponent } from '../ui/mediator.component';
 import { StoreContextService } from '../core/store-context.service';
 import { AlertComponent } from '../ui/alert.component';
 import { ButtonComponent } from '../ui/button.component';
@@ -139,6 +140,7 @@ function addressLine(
     FieldComponent,
     IconComponent,
     StripeRetryComponent,
+    MediatorComponent,
   ],
   template: `
     @if (retryOrder() !== null) {
@@ -457,6 +459,12 @@ function addressLine(
                   }
                 </kp-alert>
               }
+              @if (cart.requires_shipping) {
+                <a class="kp-link min-h-11 inline-flex items-center" routerLink="/aide/garanties-legales" target="_blank" rel="noopener noreferrer">
+                  Garantie légale de conformité · Lire la notice<span class="kp-sr"> (nouvel onglet)</span>
+                </a>
+              }
+              <kp-mediator />
               <div>
                 <label class="kp-check">
                   <input class="kp-sr" id="terms" type="checkbox" [formField]="checkoutForm.termsAccepted"

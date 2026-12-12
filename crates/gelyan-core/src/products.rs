@@ -219,6 +219,7 @@ pub struct AdminProductDetail {
     pub unit_measure: Option<String>,
     pub unit_quantity: Option<String>,
     pub unit_price: Option<UnitPriceDisplay>,
+    pub rapidly_perishable: bool,
     pub is_withdrawal_excluded: bool,
     pub withdrawal_exclusion_reason: Option<String>,
     pub gpsr_manufacturer: Option<serde_json::Value>,
@@ -299,6 +300,7 @@ pub struct CreateAdminProductInput {
     pub weight_grams: Option<i32>,
     pub unit_measure: Option<String>,
     pub unit_quantity: Option<Decimal>,
+    pub rapidly_perishable: bool,
     pub is_withdrawal_excluded: bool,
     pub withdrawal_exclusion_reason: Option<String>,
     pub gpsr_manufacturer: Option<serde_json::Value>,
@@ -323,6 +325,7 @@ pub struct UpdateAdminProductInput {
     pub weight_grams: Option<Option<i32>>,
     pub unit_measure: Option<Option<String>>,
     pub unit_quantity: Option<Option<Decimal>>,
+    pub rapidly_perishable: Option<bool>,
     pub is_withdrawal_excluded: Option<bool>,
     pub withdrawal_exclusion_reason: Option<Option<String>>,
     pub gpsr_manufacturer: Option<Option<serde_json::Value>>,
@@ -926,7 +929,7 @@ pub async fn get_admin_product_for_store(
             id, sku, product_type, parent_id, attribute_set_id, tax_class_id,
             status, visibility, weight_grams,
             unit_measure, unit_quantity,
-            is_withdrawal_excluded, withdrawal_exclusion_reason,
+            rapidly_perishable, is_withdrawal_excluded, withdrawal_exclusion_reason,
             gpsr_manufacturer, gpsr_eu_responsible, gpsr_safety_warnings_i18n,
             attributes, created_at, updated_at,
             (
@@ -1210,6 +1213,7 @@ pub async fn get_admin_product_for_store(
         unit_measure: p.unit_measure,
         unit_quantity: p.unit_quantity.map(|v| v.normalize().to_string()),
         unit_price,
+        rapidly_perishable: p.rapidly_perishable,
         is_withdrawal_excluded: p.is_withdrawal_excluded,
         withdrawal_exclusion_reason: p.withdrawal_exclusion_reason,
         gpsr_manufacturer: p.gpsr_manufacturer,
@@ -1461,7 +1465,7 @@ pub async fn create_admin_product(
             unit_measure, unit_quantity,
             is_withdrawal_excluded, withdrawal_exclusion_reason,
             gpsr_manufacturer, gpsr_eu_responsible, gpsr_safety_warnings_i18n,
-            attributes
+            attributes, rapidly_perishable
         )
         VALUES (
             $1, $15, $2, $3,
@@ -1469,7 +1473,7 @@ pub async fn create_admin_product(
             $7, $8,
             $9, $10,
             $11, $12, $13,
-            $14
+            $14, $16
         )
         RETURNING id
         "#,
@@ -1488,6 +1492,7 @@ pub async fn create_admin_product(
         input.gpsr_safety_warnings_i18n,
         input.attributes,
         product_type,
+        input.rapidly_perishable,
     )
     .fetch_one(&mut *tx)
     .await
@@ -2061,6 +2066,7 @@ pub async fn update_admin_product(
             gpsr_safety_warnings_i18n = $13,
             attributes = $14,
             variant_combination_key = COALESCE($15, variant_combination_key),
+            rapidly_perishable = COALESCE($16, rapidly_perishable),
             updated_at = now()
         WHERE id = $1
         "#,
@@ -2079,6 +2085,7 @@ pub async fn update_admin_product(
         new_gpsr_warnings,
         new_attributes,
         updated_combination_key,
+        input.rapidly_perishable,
     )
     .execute(&mut *tx)
     .await

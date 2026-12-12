@@ -148,6 +148,7 @@ import type {
   ShipmentTrackInputDto,
   StorefrontBootstrapDto,
   StorefrontSearchResponseDto,
+  StorefrontTermsDto,
   TransitionAdminShipmentRequestDto,
   TransitionOrderAxesRequestDto,
   UpdateAdminAttributeOptionRequestDto,
@@ -10092,6 +10093,62 @@ export const searchStorefrontProducts = async (params?: SearchStorefrontProducts
 
   const data: searchStorefrontProductsResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as searchStorefrontProductsResponse
+}
+
+
+
+export type getStorefrontTermsResponse200 = {
+  data: StorefrontTermsDto
+  status: 200
+}
+
+export type getStorefrontTermsResponse304 = {
+  data: void
+  status: 304
+}
+
+export type getStorefrontTermsResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type getStorefrontTermsResponseSuccess = (getStorefrontTermsResponse200) & {
+  headers: Headers;
+};
+export type getStorefrontTermsResponseError = (getStorefrontTermsResponse304 | getStorefrontTermsResponse404) & {
+  headers: Headers;
+};
+
+export type getStorefrontTermsResponse = (getStorefrontTermsResponseSuccess | getStorefrontTermsResponseError)
+
+export const getGetStorefrontTermsUrl = () => {
+
+
+
+
+  return `/api/store/v1/terms`
+}
+
+/**
+ * @summary Public, read-only view of the same immutable terms referenced by checkout.
+There is no client-controlled document ID or access to older publications.
+ */
+export const getStorefrontTerms = async ( options?: RequestInit): Promise<getStorefrontTermsResponse> => {
+
+  const res = await fetch(getGetStorefrontTermsUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getStorefrontTermsResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getStorefrontTermsResponse
 }
 
 

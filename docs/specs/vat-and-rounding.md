@@ -453,7 +453,11 @@ Under **EU Directive 2019/2161 (Omnibus)** and **French Art. L112-1-1 Code de la
      - **True-markdown check**: `prev.promotional_price < P_base(lower(prev.valid_period))`.
      - If ALL three hold, set `chain_start = lower(prev.valid_period)`, `chain_price = prev.promotional_price`, and continue walking backward. Otherwise, STOP.
 
+**Publication and price reversals (P1.3d review).** An effective price below the current price at any instant since the first campaign markdown invalidates the announcement, including a temporary base-price drop. Suppress the announcement until a new qualifying campaign. A configurable starting price with multiple equally cheap eligible SKUs carries no comparison. Selected variants retain their individual proof.
+
 ### 6.4. Direct 30-Day Window Evaluation Formula
+
+First intersect each base and promotion interval with recorded active product and channel assignment intervals. A channel can offer a price only while the channel itself and at least one of its stores are active. Closing the last store ends publication. Opening the first store starts a fresh period. Moving a store reevaluates both channels. A second store on the same channel shares the public price, so closing just one of two active stores leaves the period uninterrupted. Archive, disabled assignment, closed channel and inactive parent gaps are excluded, including from audit samples. Never infer an offer from a draft. For upgrades without reliable publication intervals, start recording at migration rather than reconstructing unknown gaps. The rapid deterioration exemption in [L112-1-1 I](https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000044549592) allows separate treatment. Gelyan conservatively displays the current price alone.
 
 1. Compute the exact 30-day lookback window using **`jiff`** in `legal_entity.timezone` (DST-safe calendar subtraction):
    $$\text{window\_start} = \text{subtract\_calendar\_days}(\text{chain\_start},\ 30,\ \text{legal\_entity.timezone})$$

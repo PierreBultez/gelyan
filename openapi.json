@@ -16303,7 +16303,7 @@
             }
           },
           "409": {
-            "description": "Price changed, out of stock, product unavailable, or cart already converted",
+            "description": "Checkout closed (checkout_closed, no order created), price changed, out of stock, product unavailable, or cart already converted",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16841,6 +16841,40 @@
           },
           "503": {
             "description": "Search engine unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/terms": {
+      "get": {
+        "tags": [
+          "storefront"
+        ],
+        "summary": "Public, read-only view of the same immutable terms referenced by checkout.\nThere is no client-controlled document ID or access to older publications.",
+        "operationId": "getStorefrontTerms",
+        "responses": {
+          "200": {
+            "description": "Published sale terms",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontTermsDto"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified"
+          },
+          "404": {
+            "description": "No published terms",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18799,6 +18833,7 @@
           "failed_count",
           "uncertain_count",
           "due_count",
+          "outstanding_receipts",
           "recent_transport_failures",
           "checked_at"
         ],
@@ -18820,6 +18855,17 @@
               "integer",
               "null"
             ],
+            "format": "int64"
+          },
+          "oldest_receipt_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "outstanding_receipts": {
+            "type": "integer",
             "format": "int64"
           },
           "recent_transport_failures": {
@@ -20410,6 +20456,9 @@
             "items": {
               "$ref": "#/components/schemas/AdminProductPromotionDto"
             }
+          },
+          "rapidly_perishable": {
+            "type": "boolean"
           },
           "sku": {
             "type": "string"
@@ -22929,6 +22978,9 @@
               }
             ]
           },
+          "rapidly_perishable": {
+            "type": "boolean"
+          },
           "sku": {
             "type": "string"
           },
@@ -23383,6 +23435,25 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "MediatorDto": {
+        "type": "object",
+        "required": [
+          "name",
+          "contact",
+          "website"
+        ],
+        "properties": {
+          "contact": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "website": {
+            "type": "string"
           }
         }
       },
@@ -25358,6 +25429,100 @@
           }
         }
       },
+      "SellerNoticeDto": {
+        "type": "object",
+        "required": [
+          "decided_days",
+          "unmatched_days",
+          "privacy_days"
+        ],
+        "properties": {
+          "decided_days": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "dpo_contact": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hosting_address": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hosting_phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hosting_provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "legal_form": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "privacy_days": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "privacy_recipients": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "privacy_transfers": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "public_phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "publication_director": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "registration": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "share_capital_display": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unmatched_days": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "vat_number": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "SetProductVariantAxesRequestDto": {
         "type": "object",
         "required": [
@@ -25496,6 +25661,7 @@
       "StorefrontBootstrapDto": {
         "type": "object",
         "required": [
+          "guarantee_text",
           "store_id",
           "store_code",
           "store_name",
@@ -25561,6 +25727,9 @@
               "$ref": "#/components/schemas/StorefrontProductSummaryDto"
             }
           },
+          "guarantee_text": {
+            "type": "string"
+          },
           "is_vat_exempt": {
             "type": "boolean"
           },
@@ -25569,6 +25738,16 @@
           },
           "locale": {
             "type": "string"
+          },
+          "mediator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MediatorDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "native_withdrawal": {
             "type": "boolean"
@@ -25579,6 +25758,29 @@
               "$ref": "#/components/schemas/StorefrontPaymentMethodDto"
             },
             "description": "Payment modules enabled for this channel / store, in registration order: the only methods\nthe checkout may offer (`place-order` rejects any other)."
+          },
+          "registered_office": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Public registered office for the legal notice. Never the raw address JSON."
+          },
+          "seller_notice": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SellerNoticeDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "seller_siren": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "store_code": {
             "type": "string"
@@ -26464,6 +26666,21 @@
           }
         }
       },
+      "StorefrontTermsDto": {
+        "type": "object",
+        "required": [
+          "version",
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
       "StorefrontTierPriceDto": {
         "type": "object",
         "description": "\"From `min_qty` units: `unit_price_display` each\".",
@@ -27018,6 +27235,12 @@
             ]
           },
           "is_withdrawal_excluded": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "rapidly_perishable": {
             "type": [
               "boolean",
               "null"

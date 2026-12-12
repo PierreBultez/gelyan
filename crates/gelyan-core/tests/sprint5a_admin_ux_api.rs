@@ -780,6 +780,7 @@ async fn products_completeness_stock_filters_lowest_30d_and_tier_discount(pool: 
     let draft = create_admin_product(
         &app,
         &CreateAdminProductInput {
+            rapidly_perishable: false,
             product_type: None,
             sku: "S5-INCOMPLETE-LOW".to_owned(),
             attribute_set_id: attr_set_id,
@@ -896,12 +897,13 @@ async fn products_completeness_stock_filters_lowest_30d_and_tier_discount(pool: 
     .expect("create tier price");
     assert_eq!(tier.discount_display.as_deref(), Some("-10\u{202F}%"));
 
-    // Check product detail BEFORE promotion: lowest_price_30d_display MUST still be populated!
+    // A draft's prepared prices are not evidence of an actual offer.
     let detail_no_promo = get_admin_product(&app, draft.id).await.expect("get detail");
-    assert_eq!(
-        detail_no_promo.lowest_price_30d_display.as_deref(),
-        Some("100,00\u{202F}€")
-    );
+    assert!(detail_no_promo.lowest_price_30d_display.is_none());
+    let before_launch = count_admin_product_views(&app, &AdminProductListFilter::default())
+        .await
+        .expect("product counts including the draft");
+    assert!(before_launch.draft >= 1);
     assert!(
         detail_no_promo
             .completeness_issues
@@ -997,23 +999,6 @@ async fn products_completeness_stock_filters_lowest_30d_and_tier_discount(pool: 
     )
     .await
     .expect("unit pricing");
-    let other_detail = get_admin_product_for_store(&app, draft.id, Some(other_store))
-        .await
-        .unwrap();
-    let effective = other_detail.omnibus.unwrap().current_price;
-    assert_eq!(effective.currency, CurrencyCode::USD);
-    assert_eq!(effective.amount, Decimal::from(25));
-    assert_eq!(
-        other_detail.unit_price.unwrap().unit_price.currency,
-        CurrencyCode::USD
-    );
-    assert!(
-        other_detail
-            .lowest_price_30d_display
-            .unwrap()
-            .contains("25,00")
-    );
-
     // Add an active promotion at 80,00 € and check on_sale filter & active_promotion summary
     create_product_promotion(
         &app,
@@ -1030,6 +1015,44 @@ async fn products_completeness_stock_filters_lowest_30d_and_tier_discount(pool: 
     )
     .await
     .expect("create promo");
+
+    sqlx::query("UPDATE products SET status='active' WHERE id=$1")
+        .bind(draft.id)
+        .execute(&app)
+        .await
+        .unwrap();
+    let launch = get_admin_product(&app, draft.id)
+        .await
+        .unwrap()
+        .omnibus
+        .unwrap();
+    assert!(!launch.show_discount_badge);
+    assert!(launch.reference_price.is_none());
+    // Simulate a genuinely published catalog for the rest of the Admin fixture.
+    sqlx::query(
+        "UPDATE product_publications SET offered=tstzrange($2,NULL,'[)') WHERE product_id=$1",
+    )
+    .bind(draft.id)
+    .bind(now - Duration::days(2))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let other_detail = get_admin_product_for_store(&app, draft.id, Some(other_store))
+        .await
+        .unwrap();
+    let effective = other_detail.omnibus.unwrap().current_price;
+    assert_eq!(effective.currency, CurrencyCode::USD);
+    assert_eq!(effective.amount, Decimal::from(25));
+    assert_eq!(
+        other_detail.unit_price.unwrap().unit_price.currency,
+        CurrencyCode::USD
+    );
+    assert!(
+        other_detail
+            .lowest_price_30d_display
+            .unwrap()
+            .contains("25,00")
+    );
 
     let (low_rows, low_total) = list_admin_products(
         &app,
@@ -1087,8 +1110,8 @@ async fn products_completeness_stock_filters_lowest_30d_and_tier_discount(pool: 
     assert_eq!(counts.needs_completion, incomplete_total);
     assert!(incomplete_rows.iter().any(|p| p.id == draft.id));
     assert!(counts.all >= 2);
-    assert!(counts.active >= 1);
-    assert!(counts.draft >= 1);
+    assert_eq!(counts.active, before_launch.active + 1);
+    assert_eq!(counts.draft, before_launch.draft - 1);
 
     // Suppress unused demo binding warning while confirming demo product is listed
     assert!(counts.all > 0 && demo.demo_product_id != draft.id);

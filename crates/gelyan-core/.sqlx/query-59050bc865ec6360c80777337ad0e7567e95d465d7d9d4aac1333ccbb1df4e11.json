@@ -1,37 +1,37 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT effective_price, tax_included, recorded_at\n        FROM price_history\n        WHERE product_id = $1\n          AND channel_id = $2\n          AND currency_code = $3\n          AND recorded_at <= $4\n        ORDER BY recorded_at ASC\n        ",
+  "query": "\n        SELECT effective_price AS \"effective_price!\", tax_included AS \"tax_included!\", recorded_at AS \"recorded_at!\"\n        FROM offered_history\n        WHERE product_id = $1\n          AND channel_id = $2\n          AND currency_code = $3\n          AND recorded_at <= $4\n        ORDER BY recorded_at ASC\n        ",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "effective_price",
+        "name": "effective_price!",
         "type_info": "Numeric",
         "origin": {
           "Table": {
-            "table": "price_history",
+            "table": "offered_history",
             "name": "effective_price"
           }
         }
       },
       {
         "ordinal": 1,
-        "name": "tax_included",
+        "name": "tax_included!",
         "type_info": "Bool",
         "origin": {
           "Table": {
-            "table": "price_history",
+            "table": "offered_history",
             "name": "tax_included"
           }
         }
       },
       {
         "ordinal": 2,
-        "name": "recorded_at",
+        "name": "recorded_at!",
         "type_info": "Timestamptz",
         "origin": {
           "Table": {
-            "table": "price_history",
+            "table": "offered_history",
             "name": "recorded_at"
           }
         }
@@ -46,10 +46,10 @@
       ]
     },
     "nullable": [
-      false,
-      false,
-      false
+      true,
+      true,
+      true
     ]
   },
-  "hash": "41ab15a7dabcfc0c249e9cad67b85d3b51d7f7a59679177a4e54c67491ae8304"
+  "hash": "59050bc865ec6360c80777337ad0e7567e95d465d7d9d4aac1333ccbb1df4e11"
 }

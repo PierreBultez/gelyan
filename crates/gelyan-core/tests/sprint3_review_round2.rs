@@ -77,6 +77,7 @@ fn product_input(
     status: &str,
 ) -> CreateAdminProductInput {
     CreateAdminProductInput {
+        rapidly_perishable: false,
         product_type: None,
         sku: sku.to_owned(),
         attribute_set_id,
@@ -187,6 +188,14 @@ async fn publish_in_past(
     .execute(pool)
     .await
     .expect("history");
+    sqlx::query(
+        "UPDATE product_publications SET offered=tstzrange($2,NULL,'[)') WHERE product_id=$1",
+    )
+    .bind(product_id)
+    .bind(published_at)
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 fn assert_validation(err: &GelyanError, expected_code: &str) {
@@ -224,7 +233,14 @@ async fn backdated_periods_on_published_products_are_rejected_and_omnibus_stays_
     )
     .await
     .expect("80 EUR base");
-    publish_in_past(&pool, &seed, product_id, now - Duration::days(60), 80).await;
+    publish_in_past(
+        &migrator_pool,
+        &seed,
+        product_id,
+        now - Duration::days(60),
+        80,
+    )
+    .await;
 
     // Attack from the review: a 100 EUR price "since 40 days" closing the running 80 EUR row.
     let err = create_product_price(

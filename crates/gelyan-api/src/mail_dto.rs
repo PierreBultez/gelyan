@@ -128,6 +128,8 @@ pub struct AdminMailHealthDto {
     pub failed_count: i64,
     pub uncertain_count: i64,
     pub due_count: i64,
+    pub outstanding_receipts: i64,
+    pub oldest_receipt_seconds: Option<i64>,
     pub oldest_due_seconds: Option<i64>,
     pub recent_transport_failures: i64,
     #[schema(value_type = String, format = DateTime)]
@@ -199,6 +201,8 @@ impl From<MailHealth> for AdminMailHealthDto {
             failed_count: v.failed_count,
             uncertain_count: v.uncertain_count,
             due_count: v.due_count,
+            outstanding_receipts: v.outstanding_receipts,
+            oldest_receipt_seconds: v.oldest_receipt_seconds,
             oldest_due_seconds: v.oldest_due_seconds,
             recent_transport_failures: v.recent_transport_failures,
             checked_at: format_rfc3339(v.checked_at),

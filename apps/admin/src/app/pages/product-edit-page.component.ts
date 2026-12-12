@@ -50,6 +50,7 @@ const EMPTY_PRODUCT = {
   weightGrams: '',
   unitMeasure: '',
   unitQuantity: '',
+  rapidlyPerishable: false,
   isWithdrawalExcluded: false,
   withdrawalExclusionReason: '',
   gpsrMfrName: '',
@@ -119,7 +120,7 @@ const SECTIONS = [
   { id: 'pricing', label: 'Prix', fields: ['unitMeasure', 'unitQuantity', 'initialPrice'] },
   { id: 'stock', label: 'Stock', fields: ['inventoryQty', 'lowStockThreshold', 'manageStock', 'allowBackorder'] },
   { id: 'characteristics', label: 'Caractéristiques', fields: ['attributesJson', 'attributesI18nJson'] },
-  { id: 'compliance', label: 'Conformité', fields: ['gpsrMfrName', 'gpsrMfrAddress', 'gpsrMfrEmail', 'gpsrEuName', 'gpsrEuAddress', 'gpsrEuEmail', 'gpsrWarningFr', 'isWithdrawalExcluded', 'withdrawalExclusionReason'] },
+  { id: 'compliance', label: 'Conformité', fields: ['gpsrMfrName', 'gpsrMfrAddress', 'gpsrMfrEmail', 'gpsrEuName', 'gpsrEuAddress', 'gpsrEuEmail', 'gpsrWarningFr', 'rapidlyPerishable', 'isWithdrawalExcluded', 'withdrawalExclusionReason'] },
   { id: 'seo', label: 'Référencement', fields: ['slug', 'metaTitle', 'metaDescription'] },
 ] as const;
 
@@ -702,6 +703,7 @@ export class ProductEditPageComponent {
     this.fields.weightGrams().value.set(detail.weight_grams != null ? String(detail.weight_grams) : '');
     this.fields.unitMeasure().value.set(detail.unit_measure ?? '');
     this.fields.unitQuantity().value.set(detail.unit_quantity ?? '');
+    this.fields.rapidlyPerishable().value.set(detail.rapidly_perishable ?? false);
     this.fields.isWithdrawalExcluded().value.set(detail.is_withdrawal_excluded);
     this.fields.withdrawalExclusionReason().value.set(detail.withdrawal_exclusion_reason ?? '');
 
@@ -824,6 +826,7 @@ export class ProductEditPageComponent {
               : null,
             unit_measure: productType !== 'configurable' ? (this.model().unitMeasure || null) : null,
             unit_quantity: productType !== 'configurable' ? (decimalValue(this.model().unitQuantity) || null) : null,
+            rapidly_perishable: this.model().rapidlyPerishable,
             is_withdrawal_excluded: this.model().isWithdrawalExcluded,
             withdrawal_exclusion_reason: this.model().isWithdrawalExcluded
               ? this.model().withdrawalExclusionReason.trim() || null
@@ -900,6 +903,7 @@ export class ProductEditPageComponent {
           patch.unit_quantity = decimalValue(cur.unitQuantity) || null;
         }
       }
+      if (cur.rapidlyPerishable !== snap.rapidlyPerishable) patch.rapidly_perishable = cur.rapidlyPerishable;
       if (cur.isWithdrawalExcluded !== snap.isWithdrawalExcluded) {
         patch.is_withdrawal_excluded = cur.isWithdrawalExcluded;
       }

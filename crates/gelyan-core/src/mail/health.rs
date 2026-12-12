@@ -45,6 +45,8 @@ pub struct MailHealth {
     pub uncertain_count: i64,
     /// Deliveries due for sending (pending/in progress/sending with `run_at` in the past).
     pub due_count: i64,
+    pub outstanding_receipts: i64,
+    pub oldest_receipt_seconds: Option<i64>,
     /// Age of the oldest due delivery.
     pub oldest_due_seconds: Option<i64>,
     /// Transport-level failures (connection, TLS, authentication, relay refusals, unknown
@@ -55,7 +57,7 @@ pub struct MailHealth {
 
 /// Compute the delivery health from the queue (one snapshot).
 pub async fn mail_delivery_health(pool: &PgPool) -> Result<MailHealth, GelyanError> {
-    let row: (i64, i64, i64, Option<i64>, i64, OffsetDateTime) = sqlx::query_as(
+    let row: (i64, i64, i64, Option<i64>, i64, OffsetDateTime, i64, Option<i64>) = sqlx::query_as(
         r#"
         SELECT
             COUNT(*) FILTER (WHERE status = 'failed'),
@@ -70,7 +72,10 @@ pub async fn mail_delivery_health(pool: &PgPool) -> Result<MailHealth, GelyanErr
                         'config_invalid', 'config_unavailable', 'transport_unavailable',
                         'send_deadline_exceeded', 'retries_exhausted',
                         'worker_interrupted_after_handoff'))),
-            now()
+            now(),
+            COUNT(*) FILTER (WHERE template_id='withdrawal_acknowledgment' AND status IN ('pending','in_progress','sending','failed','uncertain')),
+            EXTRACT(EPOCH FROM now() - MIN(created_at) FILTER (WHERE template_id='withdrawal_acknowledgment'
+                AND status IN ('pending','in_progress','sending','failed','uncertain')))::bigint
         FROM email_outbox
         "#,
     )
@@ -82,14 +87,29 @@ pub async fn mail_delivery_health(pool: &PgPool) -> Result<MailHealth, GelyanErr
             message: format!("database error: {err}"),
         }
     })?;
-    let (failed_count, uncertain_count, due_count, oldest_due_seconds, recent, checked_at) = row;
-    let status = classify(failed_count + uncertain_count, oldest_due_seconds, recent);
+    let (
+        failed_count,
+        uncertain_count,
+        due_count,
+        oldest_due_seconds,
+        recent,
+        checked_at,
+        outstanding_receipts,
+        oldest_receipt_seconds,
+    ) = row;
+    let status = classify(
+        failed_count + uncertain_count,
+        oldest_due_seconds.max(oldest_receipt_seconds),
+        recent,
+    );
     Ok(MailHealth {
         status,
         failed_count,
         uncertain_count,
         due_count,
         oldest_due_seconds,
+        outstanding_receipts,
+        oldest_receipt_seconds,
         recent_transport_failures: recent,
         checked_at,
     })

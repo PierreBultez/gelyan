@@ -1394,6 +1394,8 @@ pub struct AdminProductDetailDto {
     pub unit_quantity: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unit_price: Option<UnitPriceDisplayDto>,
+    #[serde(default)]
+    pub rapidly_perishable: bool,
     pub is_withdrawal_excluded: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub withdrawal_exclusion_reason: Option<String>,
@@ -1449,6 +1451,7 @@ impl From<AdminProductDetail> for AdminProductDetailDto {
             unit_measure: v.unit_measure,
             unit_quantity: v.unit_quantity,
             unit_price: v.unit_price.map(Into::into),
+            rapidly_perishable: v.rapidly_perishable,
             is_withdrawal_excluded: v.is_withdrawal_excluded,
             withdrawal_exclusion_reason: v.withdrawal_exclusion_reason,
             gpsr_manufacturer: v.gpsr_manufacturer,
@@ -1581,6 +1584,8 @@ pub struct CreateAdminProductRequestDto {
     #[serde(default)]
     pub unit_quantity: Option<String>,
     #[serde(default)]
+    pub rapidly_perishable: bool,
+    #[serde(default)]
     pub is_withdrawal_excluded: bool,
     #[serde(default)]
     pub withdrawal_exclusion_reason: Option<String>,
@@ -1642,6 +1647,8 @@ pub struct UpdateAdminProductRequestDto {
     pub unit_quantity: Option<String>,
     #[serde(default)]
     pub clear_unit_pricing: bool,
+    #[serde(default)]
+    pub rapidly_perishable: Option<bool>,
     #[serde(default)]
     pub is_withdrawal_excluded: Option<bool>,
     #[serde(default)]

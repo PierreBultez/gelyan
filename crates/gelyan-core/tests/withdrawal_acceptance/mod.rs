@@ -496,6 +496,30 @@ async fn e2_withdrawal_recovers_from_a_real_loopback_smtp_refusal(pool: PgPool) 
     ));
     assert!(run_email_job(&offline, &app, id).await.is_err());
     assert_eq!(state(&app, id).await.status, "pending");
+    let health = gelyan_core::mail::mail_delivery_health(&app).await.unwrap();
+    assert_eq!(health.status, gelyan_core::mail::MailHealthStatus::Degraded);
+    assert_eq!(health.outstanding_receipts, 1);
+    assert!(health.oldest_receipt_seconds.is_some());
+    // Force scheduled attempts without sleeping through the exponential delays.
+    for attempt in 2..=10 {
+        let (port, _) = spawn_loopback_smtp(SmtpMode::TempFailMail451).await;
+        let offline = Arc::new(service_with(
+            &app,
+            config.clone(),
+            vec![transport(port)],
+            false,
+            None,
+        ));
+        assert!(run_email_job(&offline, &app, id).await.is_err());
+        let waiting = state(&app, id).await;
+        assert_eq!(waiting.attempts, attempt);
+        assert_eq!(waiting.status, "pending");
+    }
+    let original: String = sqlx::query_scalar("SELECT message_id FROM email_outbox WHERE id=$1")
+        .bind(id)
+        .fetch_one(&app)
+        .await
+        .unwrap();
     let (port, mut messages) = spawn_loopback_smtp(SmtpMode::Accept).await;
     let restored = Arc::new(service_with(
         &app,
@@ -506,7 +530,15 @@ async fn e2_withdrawal_recovers_from_a_real_loopback_smtp_refusal(pool: PgPool) 
     ));
     run_email_job(&restored, &app, id).await.unwrap();
     let message = messages.recv().await.unwrap();
+    assert_eq!(
+        gelyan_core::mail::mail_delivery_health(&app)
+            .await
+            .unwrap()
+            .outstanding_receipts,
+        0
+    );
     assert!(message.contains("INCONNU-E2"));
+    assert!(message.contains(&original));
     assert!(message.contains("To: adresse-choisie@example.invalid"));
     assert!(message.contains(&receipt.case_reference.to_string()));
     assert!(message.contains("UTC+"));

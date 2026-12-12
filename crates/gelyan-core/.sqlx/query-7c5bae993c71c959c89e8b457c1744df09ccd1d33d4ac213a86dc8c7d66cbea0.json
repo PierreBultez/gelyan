@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE legal_entities\n           SET legal_name = 'Kopang — Démonstration', siren = '000000000',\n               siret = '00000000000000', vat_number = 'FR12000000000',\n               legal_form='SAS fictive', share_capital_display='10 000 €', registration='RCS Paris 000 000 000',\n               public_phone='01 99 00 00 01', publication_director='Léa Exemple',\n               hosting_provider='Hébergement fictif', hosting_address='2 rue de la Démonstration, 75001 Paris, France',\n               hosting_phone='01 99 00 00 02', privacy_recipients='Équipe de démonstration, paiement et messagerie simulés, moteur de recherche local.',\n               privacy_transfers='Aucun transfert hors Espace économique européen dans cette simulation.',\n               legal_address = '{\"street_line1\":\"1 rue de la Démonstration\",\"city\":\"Paris\",\"postcode\":\"75001\",\"country_code\":\"FR\"}'::jsonb\n           WHERE id = $1 AND legal_name = 'Default Legal Entity'\n               AND siren IS NULL AND siret IS NULL AND vat_number IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7c5bae993c71c959c89e8b457c1744df09ccd1d33d4ac213a86dc8c7d66cbea0"
+}

@@ -220,7 +220,44 @@ impl From<StorefrontCountry> for StorefrontCountryDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct MediatorDto {
+    pub name: String,
+    pub contact: String,
+    pub website: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StorefrontTermsDto {
+    pub version: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct SellerNoticeDto {
+    pub legal_form: Option<String>,
+    pub share_capital_display: Option<String>,
+    pub registration: Option<String>,
+    pub vat_number: Option<String>,
+    pub public_phone: Option<String>,
+    pub publication_director: Option<String>,
+    pub hosting_provider: Option<String>,
+    pub hosting_address: Option<String>,
+    pub hosting_phone: Option<String>,
+    pub dpo_contact: Option<String>,
+    pub privacy_recipients: Option<String>,
+    pub privacy_transfers: Option<String>,
+    pub decided_days: i32,
+    pub unmatched_days: i32,
+    pub privacy_days: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct StorefrontBootstrapDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seller_notice: Option<SellerNoticeDto>,
+    pub guarantee_text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mediator: Option<MediatorDto>,
     pub store_id: Uuid,
     pub store_code: String,
     pub store_name: String,
@@ -257,6 +294,11 @@ pub struct StorefrontBootstrapDto {
     #[serde(default)]
     pub native_withdrawal: bool,
     pub withdrawal_contact_email: Option<String>,
+    /// Public registered office for the legal notice. Never the raw address JSON.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub registered_office: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seller_siren: Option<String>,
     pub swatch_config: StorefrontSwatchConfigDto,
     pub featured_products: Vec<StorefrontProductSummaryDto>,
     pub countries: Vec<StorefrontCountryDto>,
@@ -300,8 +342,13 @@ impl StorefrontBootstrapDto {
             payment_methods,
             terms_version,
             withdrawal_url,
+            mediator: None,
+            seller_notice: None,
+            guarantee_text: gelyan_core::mail::contract::GUARANTEE_TEXT.to_owned(),
             native_withdrawal: false,
             withdrawal_contact_email: None,
+            registered_office: None,
+            seller_siren: None,
             swatch_config: v.swatch_config.into(),
             featured_products: v.featured_products.into_iter().map(Into::into).collect(),
             countries: v.countries.into_iter().map(Into::into).collect(),

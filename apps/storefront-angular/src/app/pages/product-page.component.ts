@@ -489,7 +489,14 @@ function variantDisplaySuffix(
               <li class="kp-row gap-2.5"><kp-icon name="return" /><span>14 jours pour changer d’avis</span></li>
             }
             <li class="kp-row gap-2.5">
-              <kp-icon name="shield" /><span>Garantie légale de conformité : 2 ans.</span>
+              <kp-icon name="shield" />
+              @if (displayProductType() === 'virtual') {
+                <span>Garantie légale de conformité</span>
+              } @else {
+                <a class="kp-link inline-flex min-h-11 items-center" href="/aide/garanties-legales">
+                  Garantie légale de conformité : 2 ans. Lire la notice
+                </a>
+              }
             </li>
           </ul>
 

@@ -114,7 +114,8 @@ Material components are themed through `mat.*-overrides()` mixins fed with the t
 | Mobile menu | `MatSidenav` (mode `over`) | open/closed | Focus trapped, Esc/backdrop/close button. |
 | Footer | standalone, `surface-inverse` | — | Permanent « Renoncer au contrat ici » link (visible without login); « Prix en euros, TTC, TVA française incluse. » |
 | Demo banner | standalone, `surface-inverse`, `role="note"` | — | On every page incl. 404/503; not dismissible; driven by store "demo mode" config. |
-| Cookie banner | standalone, non-modal, end of DOM | open/dismissed | Information only (strictly necessary cookies, no consent needed); no cookie wall; dismissal stored locally for 6 months. |
+| Guarantee and mediation | Product and checkout links, legal pages, full and compact footers | Goods, including withdrawal exclusions | Open the full [French colour notice](../../third-party-assets.md) in one action. Keep its proportions and provide reflowing text. Show the mediator before purchase, in the published terms and on the contact page with a downloadable copy. |
+| Cookie banner | standalone, non-modal, end of DOM | open/dismissed | Essential-only dismissal lasts six months and grants no permission. Optional purposes have individual checkboxes, equally prominent « Tout refuser » / « Tout accepter » and a permanent « Gérer mes cookies » control in both footers. No cookie wall. |
 
 ## 6. Page rules (Sprint 4)
 
@@ -211,3 +212,9 @@ Screens: [`mockups-p1-1/`](mockups-p1-1/index.html) (supersedes the earlier canv
 | Virtual line / checkout note | Article immatériel — aucune livraison requise. |
 | Virtual card | Article immatériel · sans livraison |
 | Checkout summary | Sans livraison (article immatériel) |
+
+## P1.3d consumer notices
+
+Show the accessible French guarantee before the illustration on phones. The same-page link moves focus to the text heading. Keep the unmodified colour artwork and full-size link. Separate the merchant's explanation from the transcript. The legal pages reflect the selling entity, its host, data recipients and applicable case durations.
+
+Give accept and refuse equal weight. Name the operator and link to the policy for each enabled purpose. Announce a saved choice and return focus to the invoking control or the main landmark. Never compare a tied starting price. Use the selected SKU's own comparison after selection.

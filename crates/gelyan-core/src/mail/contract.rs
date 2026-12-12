@@ -2,11 +2,12 @@
 //!
 //! An order's contract snapshot references the EXACT texts the buyer received — the
 //! merchant's terms and conditions, Gelyan's durable contract information block and the
-//! model withdrawal form of Annex R221-1 — by id and SHA-256. Rows are immutable in SQL
+//! model withdrawal form of Annex R221-1, plus the Annex I PDF for goods — by id and SHA-256. Rows are immutable in SQL
 //! (no update, no delete, digest re-checked on insert), so a later edition of the terms
 //! (published under a NEW version) can never change what an earlier order confirmation
 //! carries. Re-registering an existing version with a different text is refused.
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use gelyan_types::GelyanError;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -23,6 +24,8 @@ pub enum ContractDocumentKind {
     ContractInformation,
     /// The model withdrawal form of Annex R221-1 of the French Consumer Code.
     WithdrawalForm,
+    /// Commission Annex I colour artwork, encoded as Base64.
+    GuaranteePdf,
 }
 
 impl ContractDocumentKind {
@@ -32,6 +35,7 @@ impl ContractDocumentKind {
             Self::Terms => "terms",
             Self::ContractInformation => "contract_information",
             Self::WithdrawalForm => "withdrawal_form",
+            Self::GuaranteePdf => "guarantee_pdf",
         }
     }
 }
@@ -55,6 +59,40 @@ pub struct ContractDocument {
 
 /// Version of Gelyan's durable contract information block.
 pub const CONTRACT_INFO_VERSION: &str = "informations-contrat-l221-13-v1";
+
+pub const GUARANTEE_VERSION: &str = "ue-2025-1960-fr-v1";
+pub const GUARANTEE_PDF: &[u8] = include_bytes!("garantie-legale-ue-fr-2025-1960.pdf");
+
+/// Accessible companion to the official image. Keep the v1 text intact for earlier sales.
+pub const GOODS_INFO_VERSION: &str = "informations-contrat-l221-13-biens-v3";
+/// French Annex I in reading order. Attribution and merchant comments remain separate.
+pub const GUARANTEE_TEXT: &str = "
+GARANTIE LÉGALE
+
+Protection offerte par la garantie légale minimale de deux ans sur des biens vendus dans l’Union européenne.
+
+Les consommateurs peuvent faire valoir leurs droits au titre de la garantie légale de conformité, par exemple si les biens:
+• ne correspondent pas à la description;
+• ne fonctionnent pas comme prévu.
+
+Les vendeurs sont responsables de tout défaut de conformité qui existait au moment de la livraison des biens et qui apparaît pendant la période de garantie légale. Les vendeurs se trouvant dans une telle situation sont tenus de proposer:
+• une réparation gratuite ou un remplacement gratuit;
+• dans certains cas, une réduction de prix ou un remboursement intégral.
+
+Dans certains pays, la période de garantie légale est plus longue. Pour les biens d’occasion, une période plus courte peut s’appliquer, mais elle ne peut être inférieure à un an.
+
+Pour en savoir plus sur vos droits dans un pays donné, scannez le code QR ci-dessous ou consultez le vendeur.
+https://europa.eu/youreurope/garanties
+
+Que faire
+si vous recevez des biens non conformes:
+1. contactez le vendeur dès que possible pour signaler le problème;
+2. fournissez une preuve d’achat, telle qu’un reçu, une facture ou un relevé bancaire.
+
+Les vendeurs et les producteurs peuvent également offrir des garanties commerciales, qui s’appliquent indépendamment de la garantie légale. Par exemple, il se peut que votre bien affiche ce label GARAN, représentant une garantie commerciale de durabilité offerte par le producteur sans frais supplémentaires et s’appliquant à l’ensemble du bien.
+
+© Union européenne, 2026 — Commission européenne, règlement d’exécution (UE) 2025/1960, annexe I.
+";
 
 /// Version of the model withdrawal form (Annex R221-1).
 pub const WITHDRAWAL_FORM_VERSION: &str = "formulaire-retractation-r221-1-v1";
@@ -202,12 +240,33 @@ pub async fn register_contract_document(
 pub async fn freeze_contract_documents_tx(
     tx: &mut Transaction<'_, Postgres>,
     terms_version: &str,
+    has_goods: bool,
 ) -> Result<serde_json::Value, GelyanError> {
+    let (version, text, guarantee) = if has_goods {
+        let artwork = register_tx(
+            tx,
+            ContractDocumentKind::GuaranteePdf,
+            GUARANTEE_VERSION,
+            &STANDARD.encode(GUARANTEE_PDF),
+        )
+        .await?;
+        (
+            GOODS_INFO_VERSION,
+            format!("{CONTRACT_INFO_TEXT_V1}{GUARANTEE_TEXT}"),
+            Some(artwork),
+        )
+    } else {
+        (
+            CONTRACT_INFO_VERSION,
+            CONTRACT_INFO_TEXT_V1.to_owned(),
+            None,
+        )
+    };
     let info = register_tx(
         tx,
         ContractDocumentKind::ContractInformation,
-        CONTRACT_INFO_VERSION,
-        CONTRACT_INFO_TEXT_V1,
+        version,
+        &text,
     )
     .await?;
     let form = register_tx(
@@ -232,6 +291,7 @@ pub async fn freeze_contract_documents_tx(
         }),
         "contract_information": info,
         "withdrawal_form": form,
+        "guarantee_pdf": guarantee,
     }))
 }
 

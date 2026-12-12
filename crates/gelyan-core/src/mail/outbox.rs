@@ -42,6 +42,8 @@ pub const EMAIL_MAX_ATTEMPTS: i32 = 6;
 /// sealed included). When they run out the intent becomes `failed` (`retries_exhausted`)
 /// before the job is completed, so an intent is never left pending without a job.
 pub const EMAIL_JOB_MAX_ATTEMPTS: i32 = 20;
+const RECEIPT_ATTEMPTS: i32 = 80;
+const RECEIPT_JOB_ATTEMPTS: i32 = 100;
 
 /// The six transactional message contracts (spec §4). `withdrawal_acknowledgment` is rendered
 /// and tested now; its live trigger lands with P1.3b. `guest_tracking_link` and
@@ -326,7 +328,13 @@ pub async fn enqueue_email_tx(
     .bind(intent.channel_id)
     .bind(intent.store_id)
     .bind(&intent.payload)
-    .bind(EMAIL_MAX_ATTEMPTS)
+    .bind(
+        if intent.template == EmailTemplateId::WithdrawalAcknowledgment {
+            RECEIPT_ATTEMPTS
+        } else {
+            EMAIL_MAX_ATTEMPTS
+        },
+    )
     .bind(job_id)
     .fetch_optional(&mut **tx)
     .await
@@ -355,7 +363,13 @@ pub async fn enqueue_email_tx(
     .bind(job_id)
     .bind(JOB_TYPE_EMAIL_DELIVER)
     .bind(id)
-    .bind(EMAIL_JOB_MAX_ATTEMPTS)
+    .bind(
+        if intent.template == EmailTemplateId::WithdrawalAcknowledgment {
+            RECEIPT_JOB_ATTEMPTS
+        } else {
+            EMAIL_JOB_MAX_ATTEMPTS
+        },
+    )
     .bind(i16::from(intent.template.is_urgent()))
     .execute(&mut **tx)
     .await
@@ -752,7 +766,13 @@ pub async fn reserve_manual_retry_tx(
     .bind(job_id)
     .bind(JOB_TYPE_EMAIL_DELIVER)
     .bind(email_id)
-    .bind(EMAIL_JOB_MAX_ATTEMPTS)
+    .bind(
+        if row.template_id == EmailTemplateId::WithdrawalAcknowledgment.as_str() {
+            RECEIPT_JOB_ATTEMPTS
+        } else {
+            EMAIL_JOB_MAX_ATTEMPTS
+        },
+    )
     .bind(i16::from(
         EmailTemplateId::parse(&row.template_id).is_some_and(EmailTemplateId::is_urgent),
     ))

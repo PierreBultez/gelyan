@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE products\n        SET attribute_set_id = $2,\n            tax_class_id = $3,\n            status = $4,\n            visibility = $5,\n            weight_grams = $6,\n            unit_measure = $7,\n            unit_quantity = $8,\n            is_withdrawal_excluded = $9,\n            withdrawal_exclusion_reason = $10,\n            gpsr_manufacturer = $11,\n            gpsr_eu_responsible = $12,\n            gpsr_safety_warnings_i18n = $13,\n            attributes = $14,\n            variant_combination_key = COALESCE($15, variant_combination_key),\n            rapidly_perishable = COALESCE($16, rapidly_perishable),\n            updated_at = now()\n        WHERE id = $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Int4",
+        "Text",
+        "Numeric",
+        "Bool",
+        "Text",
+        "Jsonb",
+        "Jsonb",
+        "Jsonb",
+        "Jsonb",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ec2335a2de1a5e5c37f118ce20c6dddae2330bb8c6f1b214749070dbab60ac69"
+}

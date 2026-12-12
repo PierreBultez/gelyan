@@ -77,6 +77,14 @@ async fn publish_in_past(
     .execute(pool)
     .await
     .expect("history");
+    sqlx::query(
+        "UPDATE product_publications SET offered=tstzrange($2,NULL,'[)') WHERE product_id=$1",
+    )
+    .bind(product_id)
+    .bind(published_at)
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 fn eur() -> CurrencyCode {
@@ -281,6 +289,7 @@ async fn hybrid_attributes_validation_draft_deletion_and_slug_301(migrator_pool:
     let invalid = create_admin_product(
         &pool,
         &CreateAdminProductInput {
+            rapidly_perishable: false,
             product_type: None,
             sku: "SKU-DRAFT-1".to_owned(),
             attribute_set_id: set.id,
@@ -330,6 +339,7 @@ async fn hybrid_attributes_validation_draft_deletion_and_slug_301(migrator_pool:
     let draft = create_admin_product(
         &pool,
         &CreateAdminProductInput {
+            rapidly_perishable: false,
             product_type: None,
             sku: "SKU-REUSABLE".to_owned(),
             attribute_set_id: set.id,
@@ -400,6 +410,7 @@ async fn hybrid_attributes_validation_draft_deletion_and_slug_301(migrator_pool:
     let active = create_admin_product(
         &pool,
         &CreateAdminProductInput {
+            rapidly_perishable: false,
             product_type: None,
             sku: "SKU-REUSABLE".to_owned(),
             attribute_set_id: set.id,
@@ -534,6 +545,7 @@ async fn omnibus_direct_db_isolated_vs_chained_and_infinity_rejected(migrator_po
     let prod = create_admin_product(
         &pool,
         &CreateAdminProductInput {
+            rapidly_perishable: false,
             product_type: None,
             sku: "SKU-OMNIBUS-1".to_owned(),
             attribute_set_id: seed.default_attribute_set_id,
@@ -671,7 +683,7 @@ async fn omnibus_direct_db_isolated_vs_chained_and_infinity_rejected(migrator_po
     .await
     .expect("promo 2");
 
-    publish_in_past(&pool, prod.id, seed.channel_id, t0, 100).await;
+    publish_in_past(&migrator_pool, prod.id, seed.channel_id, t0, 100).await;
 
     // Evaluate at t0+26d: MUST return P_ref = 80.00 EUR even without a worker tick!
     let isolated = compute_omnibus_reference(
@@ -695,6 +707,7 @@ async fn omnibus_direct_db_isolated_vs_chained_and_infinity_rejected(migrator_po
     let prod2 = create_admin_product(
         &pool,
         &CreateAdminProductInput {
+            rapidly_perishable: false,
             product_type: None,
             sku: "SKU-OMNIBUS-2".to_owned(),
             attribute_set_id: seed.default_attribute_set_id,
@@ -782,7 +795,7 @@ async fn omnibus_direct_db_isolated_vs_chained_and_infinity_rejected(migrator_po
     .await
     .expect("chain step 2");
 
-    publish_in_past(&pool, prod2.id, seed.channel_id, t0, 100).await;
+    publish_in_past(&migrator_pool, prod2.id, seed.channel_id, t0, 100).await;
 
     // Evaluate at t0+46d: MUST preserve P_ref = 100.00 EUR (-30%)!
     let chained = compute_omnibus_reference(
@@ -971,7 +984,9 @@ async fn categories_500_rapid_creates_concurrent_move_cycle_safety_and_descendan
 async fn media_lossy_webp_reorder_and_async_search_worker_and_demo(migrator_pool: PgPool) {
     let pool = connect_as_gelyan_app(&migrator_pool).await;
     // 1. Demo install enriched fixtures
-    let report = install_demo_data(&pool).await.expect("demo install");
+    let report = install_demo_data(&migrator_pool)
+        .await
+        .expect("demo install");
     assert_eq!(report.products_created, 6);
     assert_eq!(report.variants_created, 24);
     assert_eq!(report.categories_created, 5);
@@ -1141,4 +1156,245 @@ async fn demo_install_with_media_populates_swatch_texture_and_variant_search_sku
     );
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn l1_price_proof_stays_with_its_channel_and_variant(pool: PgPool) {
+    install_demo_data(&pool).await.unwrap();
+    let app = connect_as_gelyan_app(&pool).await;
+    let (product, parent, channel): (Uuid, Uuid, Uuid) = sqlx::query_as(
+        "SELECT id, parent_id, (SELECT id FROM channels LIMIT 1) FROM products
+         WHERE sku = 'KPG-HOODIE-CFG-NOIR-M'",
+    )
+    .fetch_one(&app)
+    .await
+    .unwrap();
+    let other: Uuid = sqlx::query_scalar(
+        "INSERT INTO channels (legal_entity_id, code, name, base_currency, default_country)
+         SELECT legal_entity_id, 'other', 'Other', base_currency, default_country
+         FROM channels WHERE id=$1 RETURNING id",
+    )
+    .bind(channel)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let at = OffsetDateTime::from_unix_timestamp(2_000_000_000).unwrap();
+    sqlx::query("INSERT INTO product_channels(product_id,channel_id) VALUES ($1,$3),($2,$3)")
+        .bind(parent)
+        .bind(product)
+        .bind(other)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO stores(channel_id,code,name,base_url)
+        VALUES ($1,'other','Other','https://other.example.test')",
+    )
+    .bind(other)
+    .execute(&app)
+    .await
+    .unwrap();
+    // A public markdown in a different channel has no earlier base, only a promotion
+    // scheduled while the product had no selling price. It cannot prove a reduction.
+    sqlx::query("INSERT INTO product_prices (product_id, channel_id, currency_code, tax_included, min_qty, price, valid_period)
+        VALUES ($1,$2,'EUR',true,1,100,tstzrange($3,NULL,'[)'))")
+        .bind(product).bind(other).bind(at).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO product_promotions (product_id, channel_id, currency_code, tax_included, promotional_price, valid_period)
+        VALUES ($1,$2,'EUR',true,75,tstzrange($3,NULL,'[)')),
+               ($1,$2,'EUR',true,90,tstzrange($3 - interval '3 days',$3 - interval '2 days','[)'))")
+        .bind(product).bind(other).bind(at).execute(&pool).await.unwrap();
+    let view = || compute_omnibus_reference(&app, product, other, eur(), at);
+    let initial = view().await.unwrap().unwrap();
+    assert!(!initial.show_discount_badge);
+    assert!(initial.reference_price.is_none());
+    // Effective audit evidence just before the sale is sufficient for a recent launch.
+    sqlx::query("INSERT INTO price_history(product_id,channel_id,currency_code,tax_included,effective_price,recorded_at)
+        VALUES ($1,$2,'EUR',true,80,$3),($1,$4,'EUR',true,20,$3)")
+        .bind(product).bind(other).bind(at - Duration::seconds(1)).bind(channel)
+        .execute(&pool).await.unwrap();
+    assert_eq!(view().await.unwrap().unwrap().discount_percent, Some(6));
+    for id in [product, parent] {
+        sqlx::query("UPDATE products SET rapidly_perishable = true WHERE id=$1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(view().await.unwrap().is_none());
+        sqlx::query("UPDATE products SET rapidly_perishable = false WHERE id=$1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("UPDATE products SET is_withdrawal_excluded=true, withdrawal_exclusion_reason='Bien rapidement périssable' WHERE id=$1")
+        .bind(parent).execute(&pool).await.unwrap();
+    assert!(view().await.unwrap().is_none());
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn l1_archive_and_disabled_channel_leave_gaps_in_public_evidence(pool: PgPool) {
+    let demo = install_demo_data(&pool).await.unwrap();
+    let app = connect_as_gelyan_app(&pool).await;
+    let id = demo.demo_product_id;
+    let channel = demo.baseline.channel_id;
+    let count =
+        "SELECT count(*) FROM product_publications WHERE product_id=$1 AND upper_inf(offered)";
+    for (sql, expected) in [
+        ("UPDATE products SET status='archived' WHERE id=$1", 0),
+        ("UPDATE products SET status='active' WHERE id=$1", 1),
+        (
+            "UPDATE product_channels SET is_enabled=false WHERE product_id=$1",
+            0,
+        ),
+        (
+            "UPDATE product_channels SET is_enabled=true WHERE product_id=$1",
+            1,
+        ),
+    ] {
+        sqlx::query(sql).bind(id).execute(&app).await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(count)
+                .bind(id)
+                .fetch_one(&app)
+                .await
+                .unwrap(),
+            expected
+        );
+        if expected == 0 {
+            sqlx::query("INSERT INTO price_history(product_id,channel_id,currency_code,tax_included,effective_price,recorded_at)
+                VALUES($1,$2,'EUR',true,1,now())").bind(id).bind(channel).execute(&pool).await.unwrap();
+        }
+    }
+    let hidden: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM offered_history WHERE product_id=$1 AND effective_price=1",
+    )
+    .bind(id)
+    .fetch_one(&app)
+    .await
+    .unwrap();
+    assert_eq!(hidden, 0);
+    assert!(
+        sqlx::query("DELETE FROM product_publications WHERE product_id=$1")
+            .bind(id)
+            .execute(&app)
+            .await
+            .is_err()
+    );
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn l1_channel_and_last_store_gate_publication(pool: PgPool) {
+    let demo = install_demo_data(&pool).await.unwrap();
+    let app = connect_as_gelyan_app(&pool).await;
+    let id = demo.demo_product_id;
+    let channel = demo.baseline.channel_id;
+    let other: Uuid = sqlx::query_scalar(
+        "INSERT INTO channels(legal_entity_id,code,name,base_currency,default_country)
+         SELECT legal_entity_id,'other','Other',base_currency,default_country
+         FROM channels WHERE id=$1 RETURNING id",
+    )
+    .bind(channel)
+    .fetch_one(&app)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO product_channels(product_id,channel_id) VALUES ($1,$2)")
+        .bind(id)
+        .bind(other)
+        .execute(&app)
+        .await
+        .unwrap();
+
+    let open = |scope: Uuid| {
+        sqlx::query_scalar::<_, Option<OffsetDateTime>>(
+            "SELECT max(lower(offered)) FROM product_publications
+             WHERE product_id=$1 AND channel_id=$2 AND upper_inf(offered)",
+        )
+        .bind(id)
+        .bind(scope)
+        .fetch_one(&app)
+    };
+    let original = open(channel).await.unwrap().unwrap();
+    assert_eq!(open(other).await.unwrap(), None);
+
+    // A prepared base price on a channel with no open store is never evidence.
+    sqlx::query("INSERT INTO product_prices(product_id,channel_id,currency_code,tax_included,min_qty,price,valid_period)
+        VALUES ($1,$2,'EUR',true,1,100,tstzrange(now(),NULL,'[)'))")
+        .bind(id).bind(other).execute(&app).await.unwrap();
+    let sibling: Uuid = sqlx::query_scalar(
+        "INSERT INTO stores(channel_id,code,name,base_url)
+         VALUES ($1,'sibling','Sibling','https://sibling.example.test') RETURNING id",
+    )
+    .bind(channel)
+    .fetch_one(&app)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE stores SET is_active=false WHERE id=$1")
+        .bind(demo.baseline.store_id)
+        .execute(&app)
+        .await
+        .unwrap();
+    assert_eq!(open(channel).await.unwrap(), Some(original));
+
+    sqlx::query("INSERT INTO product_promotions(product_id,channel_id,currency_code,tax_included,promotional_price,valid_period)
+        VALUES ($1,$2,'EUR',true,70,tstzrange(now(),NULL,'[)'))")
+        .bind(id).bind(other).execute(&app).await.unwrap();
+    sqlx::query("UPDATE stores SET channel_id=$1 WHERE id=$2")
+        .bind(other)
+        .bind(sibling)
+        .execute(&app)
+        .await
+        .unwrap();
+    assert_eq!(open(channel).await.unwrap(), None);
+    let launch = open(other).await.unwrap().unwrap();
+    let view = compute_omnibus_reference(&app, id, other, eur(), launch)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(view.is_on_sale);
+    assert!(!view.show_discount_badge);
+    assert!(view.reference_price.is_none());
+
+    sqlx::query("UPDATE channels SET is_active=false WHERE id=$1")
+        .bind(other)
+        .execute(&app)
+        .await
+        .unwrap();
+    assert_eq!(open(other).await.unwrap(), None);
+    // One price sample per closure, including a product assignment change
+    // while the channel is still closed.
+    sqlx::query("UPDATE product_channels SET is_enabled=true WHERE product_id=$1")
+        .bind(id)
+        .execute(&app)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO price_history(product_id,channel_id,currency_code,tax_included,effective_price,recorded_at)
+        VALUES ($1,$2,'EUR',true,1,now()), ($1,$3,'EUR',true,1,now())")
+        .bind(id).bind(channel).bind(other).execute(&app).await.unwrap();
+    sqlx::query("UPDATE channels SET is_active=true WHERE id=$1")
+        .bind(other)
+        .execute(&app)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE stores SET is_active=true WHERE id=$1")
+        .bind(demo.baseline.store_id)
+        .execute(&app)
+        .await
+        .unwrap();
+    assert!(open(channel).await.unwrap().unwrap() > original);
+    assert!(open(other).await.unwrap().unwrap() > launch);
+    let hidden: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM offered_history WHERE product_id=$1 AND effective_price=1",
+    )
+    .bind(id)
+    .fetch_one(&app)
+    .await
+    .unwrap();
+    assert_eq!(hidden, 0);
+    sqlx::query("DELETE FROM stores WHERE id=$1")
+        .bind(sibling)
+        .execute(&app)
+        .await
+        .unwrap();
+    assert_eq!(open(other).await.unwrap(), None);
+    assert!(open(channel).await.unwrap().is_some());
 }

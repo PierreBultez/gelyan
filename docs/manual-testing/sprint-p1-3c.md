@@ -79,7 +79,7 @@
            customer_email=shared, customer_first_name=first, customer_last_name=last,
            billing_address=address, shipping_address=address, shipping_carrier_code="standard",
            shipping_method_code="flat_rate", payment_provider_code="bank_transfer", terms_accepted=True,
-           terms_version="demo-v1.0-fr", expected_grand_total=cart["grand_total"]), status=201, headers=token)
+           terms_version=call("GET", "/store/v1/bootstrap")["terms_version"], expected_grand_total=cart["grand_total"]), status=201, headers=token)
        if paid:
            call("POST", f"/admin/v1/orders/{order['order_id']}/confirm-bank-transfer",
                 {"received_amount": order["grand_total"], "bank_reference": "RGPD-RECETTE"})

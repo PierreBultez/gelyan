@@ -165,6 +165,7 @@ import type {
   ShipmentTrackInputDto,
   StorefrontBootstrapDto,
   StorefrontSearchResponseDto,
+  StorefrontTermsDto,
   TransitionAdminShipmentRequestDto,
   TransitionOrderAxesRequestDto,
   UpdateAdminAttributeOptionRequestDto,
@@ -5696,6 +5697,41 @@ return immediately recalculated VAT / DOM / export totals.
     );
   }
 
+/**
+ * @summary Public, read-only view of the same immutable terms referenced by checkout.
+There is no client-controlled document ID or access to older publications.
+ */
+ getStorefrontTerms<TData = StorefrontTermsDto>( options?: HttpClientBodyOptions): Observable<TData>;
+ getStorefrontTerms<TData = StorefrontTermsDto>( options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getStorefrontTerms<TData = StorefrontTermsDto>( options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getStorefrontTerms<TData = StorefrontTermsDto>(
+     options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/store/v1/terms`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/store/v1/terms`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/store/v1/terms`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
  submitWithdrawal<TData = WithdrawalReceiptDto>(withdrawalDeclarationDto: WithdrawalDeclarationDto, options?: HttpClientBodyOptions): Observable<TData>;
  submitWithdrawal<TData = WithdrawalReceiptDto>(withdrawalDeclarationDto: WithdrawalDeclarationDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
  submitWithdrawal<TData = WithdrawalReceiptDto>(withdrawalDeclarationDto: WithdrawalDeclarationDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
@@ -5910,5 +5946,6 @@ export type SubmitPrivacyRequestClientResult = NonNullable<PrivacyAcknowledgemen
 export type ConfirmPrivacyVerificationClientResult = NonNullable<PrivacyVerificationResultDto>
 export type ResolveStorefrontPathClientResult = NonNullable<ResolveRouteResponseDto>
 export type SearchStorefrontProductsClientResult = NonNullable<StorefrontSearchResponseDto>
+export type GetStorefrontTermsClientResult = NonNullable<StorefrontTermsDto>
 export type SubmitWithdrawalClientResult = NonNullable<WithdrawalReceiptDto>
 export type GetHealthClientResult = NonNullable<HealthResponse>
