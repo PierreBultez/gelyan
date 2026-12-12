@@ -22,7 +22,8 @@ import { PAYMENT_ALERT_REASON_LABELS } from './payment-alerts-panel.component';
 import {
   BANK_TRANSFER_PENDING_LABEL,
   MAIL_FAILURE_CATEGORY_LABELS,
-  MAIL_OUTBOX_STATUS_LABELS,
+  MAIL_STATE_LABELS,
+  MAIL_STATE_OPTIONS,
   MAIL_TEMPLATE_LABELS,
   COMPLETENESS_LABELS,
   FULFILLMENT_STATUS_LABELS,
@@ -52,7 +53,10 @@ import {
   mailHealthLabel,
   mailRecipientRoleLabel,
   mailTransportLabel,
+  mailCheckLabel,
+  mailFactLabel,
   mailOutboxStatusLabel,
+  mailStateLabel,
   mailTemplateLabel,
   orderStatusLabel,
   paymentStatusLabel,
@@ -155,21 +159,55 @@ describe('admin-status-labels (README §5.1)', () => {
 
 describe('mail outbox labels (P1.3a)', () => {
   it('labels every delivery state in French and never leaks raw codes', () => {
-    const labels = MAIL_OUTBOX_STATUS_LABELS;
-    expect(Object.keys(labels).sort()).toEqual(
-      ['failed', 'in_progress', 'pending', 'sending', 'sent', 'uncertain'].sort(),
-    );
-    for (const value of Object.values(labels)) {
-      expect(value.label).toMatch(/[A-ZÀ-Ü]/);
+    expect(MAIL_STATE_OPTIONS.map((option) => option.value)).toEqual(Object.keys(MAIL_STATE_LABELS));
+    expect(Object.keys(MAIL_STATE_LABELS)).toHaveLength(14);
+    for (const [state, value] of Object.entries(MAIL_STATE_LABELS)) {
+      expect(mailStateLabel(state)).toBe(value);
+      expect(value.label).toMatch(/^[A-ZÀ-Ü]/);
+      // A delivery state never claims that the message was read.
+      expect(value.label).not.toMatch(/\blu\b|ouvert/i);
     }
+    // Same wording as the specification (§3).
+    expect(mailStateLabel('accepted').label).toBe('Accepté par KulaMail');
+    expect(mailStateLabel('sent').label).toBe('Envoyé par KulaMail');
+    expect(mailStateLabel('delivered').label).toBe('Accepté par la messagerie destinataire');
+    expect(mailStateLabel('delayed').label).toBe('Livraison retardée');
+    expect(mailStateLabel('complained').label).toBe('Signalé comme indésirable');
+    expect(mailStateLabel('blocked').label).toBe('Envoi bloqué');
+    expect(mailStateLabel(null).label).toBe('En attente d’envoi');
+    expect(mailStateLabel('whatever').label).toBe('Statut inconnu');
+  });
+
+  it('keeps the transport handoff apart from a remote result', () => {
     expect(mailOutboxStatusLabel('uncertain', 'smtp').label).toBe('À vérifier');
     expect(mailOutboxStatusLabel('failed', 'smtp').label).toBe('Échec d’envoi');
     expect(mailOutboxStatusLabel('pending', null).label).toBe('En attente d’envoi');
-    expect(mailOutboxStatusLabel('sent', 'smtp').label).toBe('Envoyé');
-    // Captured (demo/dev) is labelled simulated, never externally sent.
+    expect(mailOutboxStatusLabel('sent', 'smtp').label).toBe('Remis au serveur d’envoi');
+    expect(mailOutboxStatusLabel('sent', 'kulamail').label).toBe('Accepté par KulaMail');
     expect(mailOutboxStatusLabel('sent', 'capture').label).toContain('Simulation');
-    expect(mailOutboxStatusLabel('sent', 'capture').label).not.toBe('Envoyé');
     expect(mailOutboxStatusLabel('whatever', null).label).toBe('Statut inconnu');
+  });
+
+  it('words each line of the delivery history without raw codes', () => {
+    expect(mailFactLabel({ source: 'provider', code: 'bounced', detail: 'permanent' })).toEqual({
+      label: 'Rejeté par la messagerie',
+      detail: 'Refus définitif (adresse ou domaine inexistant)',
+    });
+    expect(mailFactLabel({ source: 'provider', code: 'failed' }).label).toBe('Échec signalé par KulaMail');
+    expect(mailFactLabel({ source: 'gelyan', code: 'to_check', detail: 'kulamail_timeout' }).detail).toBe(
+      'KulaMail n’a pas répondu à temps',
+    );
+    expect(mailFactLabel({ source: 'operator', code: 'new_request', detail: 'suppression_lifted' })).toEqual({
+      label: 'Nouvel envoi demandé après vérification',
+      detail: 'Adresse débloquée dans KulaMail',
+    });
+    expect(mailFactLabel({ source: 'operator', code: 'handed_over', detail: 'post' }).detail).toBe('Courrier postal');
+    expect(mailFactLabel({ source: 'provider', code: 'new_code', detail: 'x' })).toEqual({
+      label: 'Événement consigné',
+      detail: 'Motif non précisé',
+    });
+    expect(mailCheckLabel('no_match')).toBe('Message introuvable chez KulaMail');
+    expect(mailCheckLabel('kulamail_rate_limited')).toContain('patienter');
   });
 
   it('labels the six message templates and the failure categories', () => {

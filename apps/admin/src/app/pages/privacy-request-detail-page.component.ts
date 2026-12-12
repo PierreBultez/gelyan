@@ -10,7 +10,7 @@ import { translateAdminApiError } from '../core/admin-error';
 import {
   ARCHIVE_EXCEPTION_PURPOSE_LABELS, PRIVACY_BASIS_LABELS, PRIVACY_EXPORT_SCOPE_LABELS, PRIVACY_MESSAGE_LABELS,
   PRIVACY_NOTICE_LABELS, PRIVACY_ORIGIN_LABELS, PRIVACY_OUTCOME_LABELS, PRIVACY_RECORD_TYPE_LABELS,
-  RETENTION_GROUND_LABELS, mailOutboxStatusLabel, privacyAuditLabel, privacyDecisionLabel, privacyIdentityLabel,
+  RETENTION_GROUND_LABELS, mailStateLabel, privacyAuditLabel, privacyDecisionLabel, privacyIdentityLabel,
   privacyRightsLabel, privacyStatusLabel,
 } from '../core/admin-status-labels';
 import { ConfirmActionService } from '../core/confirm-action.service';
@@ -231,7 +231,7 @@ const ERASURE_LABELS: Readonly<Record<string, string>> = {
                 · {{ file.download_count }} téléchargement(s)</li>
             }
             @for (sent of current.messages; track $index) {
-              <li>{{ messageLabels[sent.kind] ?? 'Message' }} · {{ dateTime(sent.created_at) }}@if (sent.delivery_status) { · {{ mailLabel(sent.delivery_status, null).label }}}</li>
+              <li>{{ messageLabels[sent.kind] ?? 'Message' }} · {{ dateTime(sent.created_at) }}@if (sent.delivery_status) { · {{ mailLabel(sent.delivery_status).label }}}</li>
             }
             @for (notice of current.notices; track $index) {
               <li>{{ notice.recipient }} · {{ noticeLabels[notice.action] ?? '' }} · {{ dateTime(notice.recorded_at) }}</li>
@@ -279,7 +279,7 @@ export class PrivacyRequestDetailPageComponent {
   protected readonly decisionLabel = privacyDecisionLabel;
   protected readonly rightsLabel = privacyRightsLabel;
   protected readonly auditLabel = privacyAuditLabel;
-  protected readonly mailLabel = mailOutboxStatusLabel;
+  protected readonly mailLabel = mailStateLabel;
   protected readonly originLabels = PRIVACY_ORIGIN_LABELS;
   protected readonly basisLabels = PRIVACY_BASIS_LABELS;
   protected readonly scopeLabels = PRIVACY_EXPORT_SCOPE_LABELS;

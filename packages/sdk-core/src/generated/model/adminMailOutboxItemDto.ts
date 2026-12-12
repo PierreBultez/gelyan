@@ -38,6 +38,8 @@ export interface AdminMailOutboxItemDto {
   last_attempt_at?: string | null;
   max_attempts: number;
   message_id: string;
+  /** Waits for an operator decision. */
+  needs_attention: boolean;
   /**
      * Next scheduled try (status `pending` only).
      * @nullable
@@ -54,6 +56,18 @@ export interface AdminMailOutboxItemDto {
   requires_relay_decision: boolean;
   /** @nullable */
   smtp_reply_code?: number | null;
+  /**
+     * Combined state: `waiting` | `sending` | `relayed` | `captured` | `accepted` | `sent` |
+     * `delayed` | `delivered` | `bounced` | `complained` | `blocked` | `cancelled` | `failed` |
+     * `to_check`. `relayed` is all an SMTP relay can prove.
+     */
+  state: string;
+  state_at: string;
+  /**
+     * `transient` | `permanent` | `blocked`, for a message refused after acceptance.
+     * @nullable
+     */
+  state_reason?: string | null;
   /** `pending` | `in_progress` | `sending` | `sent` | `failed` | `uncertain`. */
   status: string;
   store_id: string;
@@ -64,4 +78,6 @@ export interface AdminMailOutboxItemDto {
      * @nullable
      */
   transport_code?: string | null;
+  /** Accepted by the provider over an hour ago, with no outcome since. */
+  unconfirmed: boolean;
 }

@@ -262,6 +262,11 @@ describe('@gelyan/admin-sdk Standalone DI extension tokens', () => {
       created_at: '2026-06-01T10:00:00Z',
       updated_at: '2026-06-01T10:00:00Z',
     });
+    await Promise.resolve();
+    detailFixture.detectChanges();
+    httpMock
+      .expectOne((req) => req.url === '/api/admin/v1/mail/outbox')
+      .flush({ items: [], total: 0 });
     await detailFixture.whenStable();
     detailFixture.detectChanges();
     const tabEl = (detailFixture.nativeElement as HTMLElement).querySelector(

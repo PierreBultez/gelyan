@@ -10,15 +10,20 @@
  * Body of `POST /api/admin/v1/mail/outbox/search`.
  */
 export interface AdminMailOutboxSearchRequest {
+  attention?: boolean;
   /** @nullable */
   limit?: number | null;
   /** @nullable */
   offset?: number | null;
+  /** @nullable */
+  order_id?: string | null;
   /**
      * Recipient address, message id or order/invoice/shipment number (≤ 100 characters).
      * @nullable
      */
   q?: string | null;
+  /** @nullable */
+  state?: string | null;
   /** @nullable */
   status?: string | null;
   /** @nullable */

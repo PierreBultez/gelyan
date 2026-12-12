@@ -51,6 +51,8 @@ import type {
   GetCartParams,
   GetStorefrontBootstrapParams,
   HealthResponse,
+  KulamailDomainDto,
+  KulamailOverviewDto,
   ListAdminAttachableVariantCandidatesParams,
   ListAdminCreditMemosParams,
   ListAdminInvoicesParams,
@@ -444,6 +446,27 @@ export function getAdminMailHealthResource(options: OrvalHttpResourceOptions<Adm
 export function getAdminMailHealthResource(options?: OrvalHttpResourceOptions<AdminMailHealthDto, unknown>): HttpResourceRef<AdminMailHealthDto | undefined>;
 export function getAdminMailHealthResource(options?: OrvalHttpResourceOptions<AdminMailHealthDto, unknown>): HttpResourceRef<AdminMailHealthDto | undefined> {
   return httpResource<AdminMailHealthDto>(() => applyOrvalRequestExtension(`/api/admin/v1/mail/health`, options), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function getAdminKulamailResource(options: OrvalHttpResourceOptions<KulamailOverviewDto, unknown> & { defaultValue: NoInfer<KulamailOverviewDto> }): HttpResourceRef<KulamailOverviewDto>;
+export function getAdminKulamailResource(options?: OrvalHttpResourceOptions<KulamailOverviewDto, unknown>): HttpResourceRef<KulamailOverviewDto | undefined>;
+export function getAdminKulamailResource(options?: OrvalHttpResourceOptions<KulamailOverviewDto, unknown>): HttpResourceRef<KulamailOverviewDto | undefined> {
+  return httpResource<KulamailOverviewDto>(() => applyOrvalRequestExtension(`/api/admin/v1/mail/kulamail`, options), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function getAdminKulamailDomainsResource(id: Signal<string | undefined>,
+  options: OrvalHttpResourceOptions<KulamailDomainDto[], unknown> & { defaultValue: NoInfer<KulamailDomainDto[]> }): HttpResourceRef<KulamailDomainDto[]>;
+export function getAdminKulamailDomainsResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<KulamailDomainDto[], unknown>): HttpResourceRef<KulamailDomainDto[] | undefined>;
+export function getAdminKulamailDomainsResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<KulamailDomainDto[], unknown>): HttpResourceRef<KulamailDomainDto[] | undefined> {
+  return httpResource<KulamailDomainDto[]>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/mail/kulamail/connections/${id()}/domains`, options)), options);
 }
 
 /**
@@ -1017,6 +1040,8 @@ export type ListAdminInvoicesResourceResult = NonNullable<AdminInvoiceListRespon
 export type GetAdminInvoiceResourceResult = NonNullable<AdminInvoiceDetailDto>
 export type DownloadAdminInvoicePdfResourceResult = NonNullable<Blob>
 export type GetAdminMailHealthResourceResult = NonNullable<AdminMailHealthDto>
+export type GetAdminKulamailResourceResult = NonNullable<KulamailOverviewDto>
+export type GetAdminKulamailDomainsResourceResult = NonNullable<KulamailDomainDto[]>
 export type ListAdminMailOutboxResourceResult = NonNullable<AdminMailOutboxListResponseDto>
 export type SearchAdminMailOutboxResourceResult = NonNullable<AdminMailOutboxListResponseDto>
 export type GetAdminMailOutboxItemResourceResult = NonNullable<AdminMailOutboxDetailDto>

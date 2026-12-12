@@ -1,5 +1,7 @@
 import { HttpErrorResponse } from '@angular/common/http';
 
+import { KULAMAIL_CODE_LABELS } from './admin-status-labels';
+
 export function adminProblemCode(error: unknown): string | null {
   const type = error instanceof HttpErrorResponse ? error.error?.type : null;
   const prefix = 'urn:gelyan:error:';
@@ -7,6 +9,31 @@ export function adminProblemCode(error: unknown): string | null {
 }
 
 const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
+  ...KULAMAIL_CODE_LABELS,
+  already_sent: 'Cet e-mail a déjà été remis : aucune relance possible.',
+  not_retryable: 'Relance impossible : l’envoi n’est plus dans un état relançable.',
+  not_closable: 'Cet e-mail n’attend plus de décision.',
+  recipient_refused: 'L’adresse a été refusée. Utilisez un autre moyen de remise.',
+  relay_changed: 'Le moyen d’envoi a changé. Confirmez la relance avant de continuer.',
+  provider_outcome_unresolved: 'Vérifiez d’abord dans KulaMail que ce message n’a pas été accepté.',
+  suppression_must_be_lifted: 'Débloquez d’abord cette adresse dans KulaMail.',
+  full_access_required: 'Ajoutez la clé à droits étendus pour utiliser cette fonction.',
+  recipient_erased: 'L’adresse a été effacée : ce message ne peut plus être suivi.',
+  decision_not_applicable: 'Cette confirmation ne correspond plus à l’état du message. Relisez sa chronologie.',
+  demo_mode_capture_only: 'Action désactivée en mode démo.',
+  kulamail_not_ready: 'Activez une connexion KulaMail et testez cet expéditeur avant de choisir ce transport. Rien n’a été enregistré.',
+  kulamail_space_already_connected: 'Cet espace est déjà connecté.',
+  connection_retired: 'Cette connexion a été retirée.',
+  connection_changed: 'La connexion a été modifiée entre-temps. Relisez-la avant de continuer.',
+  connection_not_tested: 'Envoyez un test accepté avant d’activer la connexion.',
+  connection_in_use: 'Une boutique utilise encore cette connexion. Choisissez d’abord un autre transport.',
+  sender_not_tested: 'Testez chaque expéditeur déjà utilisé avec KulaMail avant d’activer cette connexion.',
+  test_mode_not_confirmed: 'Confirmez l’usage d’un espace de test.',
+  test_recipient_required: 'Indiquez une boîte de réception que vous contrôlez.',
+  send_key_required: 'Enregistrez d’abord une clé d’envoi.',
+  invalid_kulamail_key: 'Cette valeur n’est pas une clé KulaMail. Elle commence par « ml_ ».',
+  invalid_webhook_secret: 'Cette valeur n’est pas un secret de webhook. Elle commence par « whsec_ ».',
+  invalid_callback_origin: 'Indiquez l’adresse publique en https:// de votre boutique.',
   attribute_used_as_variant_axis:
     'Cet attribut est utilisé comme axe de variante sur au moins un produit configurable et ne peut pas être désactivé.',
   attribute_option_code_exists: 'Ce code de valeur existe déjà pour cet attribut.',

@@ -9,8 +9,8 @@
   <div>
     <h1 class="text-xl font-semibold">File d’envoi des e-mails</h1>
     <p class="mt-1 text-text-muted">
-      Envois transactionnels (confirmation de commande, facture, avis d’expédition) : en attente,
-      envoyé, échec ou à vérifier, avec relance sûre.
+      Suivez chaque message de votre boutique, de sa préparation à la réponse de la messagerie du
+      destinataire. Aucun état n’indique si un message a été lu.
     </p>
   </div>
   <p class="text-sm text-text-muted" role="status" aria-live="polite">
@@ -23,6 +23,12 @@
       <gelyan-admin-alert family="warn" data-testid="receipt-delay">
         Accusés de rétractation en attente de remise · {{ h.outstanding_receipts }}.
         Le plus ancien attend depuis {{ oldestDue(h.oldest_receipt_seconds ?? 0) }}.
+      </gelyan-admin-alert>
+    }
+    @if (h.unconfirmed_receipts > 0) {
+      <gelyan-admin-alert family="warn" data-testid="receipt-unconfirmed">
+        Accusés de rétractation acceptés par KulaMail sans résultat connu depuis plus d’une heure ·
+        {{ h.unconfirmed_receipts }}.
       </gelyan-admin-alert>
     }
     @if (h.status !== 'ok') {
@@ -41,10 +47,10 @@
         (<a routerLink="/settings/mail" class="text-link underline">Paramètres › E-mails</a>).
       </gelyan-admin-alert>
     }
-    @if (h.failed_count + h.uncertain_count > 0) {
+    @if (h.failed_count + h.uncertain_count + h.rejected_count > 0) {
       <gelyan-admin-alert family="info" data-testid="mail-health-decisions">
-        {{ h.failed_count }} échec(s) et {{ h.uncertain_count }} envoi(s) à vérifier attendent une
-        décision.
+        En attente de décision · {{ h.failed_count }} échec(s), {{ h.uncertain_count }} envoi(s) à
+        vérifier, {{ h.rejected_count }} message(s) refusé(s) après acceptation.
       </gelyan-admin-alert>
     }
   }
@@ -80,12 +86,12 @@
         <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-full sm:w-56">
           <mat-label>État</mat-label>
           <mat-select
-            [value]="filters().status ?? ''"
-            (selectionChange)="onStatusChange($event.value)"
-            data-testid="mail-queue-status-filter"
+            [value]="filters().state ?? ''"
+            (selectionChange)="onStateChange($event.value)"
+            data-testid="mail-queue-state-filter"
           >
             <mat-option value="">Tous les états</mat-option>
-            @for (option of statusOptions; track option.value) {
+            @for (option of stateOptions; track option.value) {
               <mat-option [value]="option.value">{{ option.label }}</mat-option>
             }
           </mat-select>
@@ -103,6 +109,13 @@
             }
           </mat-select>
         </mat-form-field>
+        <mat-checkbox
+          [checked]="filters().attention"
+          (change)="onAttentionChange($event.checked)"
+          data-testid="mail-queue-attention-filter"
+        >
+          À traiter
+        </mat-checkbox>
         @if (hasFilters()) {
           <button matButton type="button" (click)="clearFilters()">Effacer les filtres</button>
         }
@@ -124,7 +137,7 @@
             </thead>
             <tbody class="divide-y divide-line">
               @for (item of list.items; track item.id) {
-                @let status = statusLabel(item.status, item.transport_code);
+                @let state = stateLabel(item.state);
                 <tr>
                   <td class="whitespace-nowrap px-3 py-2">{{ date(item.created_at) }}</td>
                   <td class="px-3 py-2">
@@ -146,8 +159,8 @@
                     <span class="block text-xs text-text-muted">{{ roleLabel(item.recipient_role) }}</span>
                   </td>
                   <td class="px-3 py-2">
-                    <gelyan-admin-status-badge [label]="status.label" [family]="status.family" />
-                    @if (failureCodeLabel(item.failure_code); as reason) {
+                    <gelyan-admin-status-badge [label]="state.label" [family]="state.family" />
+                    @if (reasonLabel(item.state_reason) ?? failureCodeLabel(item.failure_code); as reason) {
                       <span class="mt-1 block text-xs text-text-muted">{{ reason }}</span>
                     }
                   </td>
@@ -156,109 +169,31 @@
                   </td>
                   <td class="px-3 py-2 text-right">
                     @if (canRetry(item)) {
-                      @if (item.requires_relay_decision) {
-                        <button
-                          matButton
-                          type="button"
-                          (click)="toggleDetail(item.id)"
-                          [attr.data-testid]="'mail-decide-' + item.id"
-                        >
-                          Décider
-                        </button>
-                      } @else {
-                        <button
-                          matButton
-                          type="button"
-                          (click)="retry(item, false)"
-                          [disabled]="retrying() === item.id"
-                          [attr.data-testid]="'mail-retry-' + item.id"
-                        >
-                          Relancer
-                        </button>
-                      }
+                      <button
+                        matButton
+                        type="button"
+                        (click)="retry(item)"
+                        [disabled]="retrying() === item.id"
+                        [attr.data-testid]="'mail-retry-' + item.id"
+                      >
+                        Relancer
+                      </button>
+                    } @else if (item.needs_attention && selectedId() !== item.id) {
+                      <button
+                        matButton
+                        type="button"
+                        (click)="toggleDetail(item.id)"
+                        [attr.data-testid]="'mail-decide-' + item.id"
+                      >
+                        Décider
+                      </button>
                     }
                   </td>
                 </tr>
                 @if (selectedId() === item.id) {
                   <tr class="bg-surface-2" [id]="'mail-detail-' + item.id">
-                    <td colspan="6" class="p-4 text-sm">
-                      <dl class="grid gap-x-8 gap-y-2 sm:grid-cols-2">
-                        <div>
-                          <dt class="text-xs text-text-muted">Identifiant de message (stable)</dt>
-                          <dd class="break-all font-mono">{{ item.message_id }}</dd>
-                        </div>
-                        <div>
-                          <dt class="text-xs text-text-muted">Transport</dt>
-                          <dd>{{ transportLabel(item.transport_code) }}</dd>
-                        </div>
-                        <div>
-                          <dt class="text-xs text-text-muted">Version du modèle</dt>
-                          <dd>{{ item.template_version }}</dd>
-                        </div>
-                        <div>
-                          <dt class="text-xs text-text-muted">Document</dt>
-                          <dd>
-                            @if (item.context.order_id; as orderId) {
-                              <a [routerLink]="['/orders', orderId]" class="text-link underline">
-                                {{ contextLabel(item.context) }}
-                              </a>
-                            } @else {
-                              {{ contextLabel(item.context) }}
-                            }
-                          </dd>
-                        </div>
-                        @if (item.last_attempt_at) {
-                          <div>
-                            <dt class="text-xs text-text-muted">Dernière tentative</dt>
-                            <dd>{{ date(item.last_attempt_at) }}</dd>
-                          </div>
-                        }
-                        @if (item.status === 'sent' && item.accepted_at) {
-                          <div>
-                            <dt class="text-xs text-text-muted">Accepté par le serveur d’envoi</dt>
-                            <dd>{{ date(item.accepted_at) }}</dd>
-                          </div>
-                        }
-                        @if (item.status === 'pending' && item.next_attempt_at) {
-                          <div>
-                            <dt class="text-xs text-text-muted">Prochaine tentative</dt>
-                            <dd>{{ date(item.next_attempt_at) }}</dd>
-                          </div>
-                        }
-                        @if (failureCategoryLabel(item.failure_category); as category) {
-                          <div class="sm:col-span-2">
-                            <dt class="text-xs text-text-muted">Dernière erreur</dt>
-                            <dd>
-                              {{ category }} — {{ failureCodeLabel(item.failure_code) }}
-                              @if (item.smtp_reply_code) {
-                                (réponse SMTP {{ item.smtp_reply_code }})
-                              }
-                            </dd>
-                          </div>
-                        }
-                      </dl>
-                      @if (item.requires_relay_decision) {
-                        <div
-                          class="mt-4 rounded-md border border-line bg-surface p-3"
-                          data-testid="mail-relay-decision"
-                        >
-                          <p>
-                            Le serveur d’envoi a changé depuis la tentative à l’issue incertaine. Le
-                            client a peut-être déjà reçu cet e-mail : le relancer par le nouveau
-                            serveur peut produire un doublon (même identifiant de message).
-                          </p>
-                          <button
-                            matButton="outlined"
-                            type="button"
-                            class="mt-2"
-                            (click)="retry(item, true)"
-                            [disabled]="retrying() === item.id"
-                            [attr.data-testid]="'mail-retry-relay-' + item.id"
-                          >
-                            Relancer par le nouveau serveur
-                          </button>
-                        </div>
-                      }
+                    <td colspan="6" class="p-4">
+                      <gelyan-admin-mail-detail [id]="item.id" (changed)="refresh()" />
                     </td>
                   </tr>
                 }

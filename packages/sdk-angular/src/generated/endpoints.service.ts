@@ -44,6 +44,7 @@ import type {
   AdminInvoiceListResponseDto,
   AdminLegalEntityTaxRegimeDto,
   AdminLoginRequestDto,
+  AdminMailCloseRequest,
   AdminMailHealthDto,
   AdminMailOutboxDetailDto,
   AdminMailOutboxListResponseDto,
@@ -110,6 +111,16 @@ import type {
   HealthResponse,
   HoldOrderRequestDto,
   IssueAdminInvoiceRequestDto,
+  KulamailActivateRequest,
+  KulamailConnectRequest,
+  KulamailConnectionDto,
+  KulamailDomainDto,
+  KulamailFullKeyRequest,
+  KulamailOverviewDto,
+  KulamailSendKeyRequest,
+  KulamailTestRequest,
+  KulamailWebhookRequest,
+  KulamailWebhookSecretRequest,
   ListAdminAttachableVariantCandidatesParams,
   ListAdminCreditMemosParams,
   ListAdminInvoicesParams,
@@ -186,6 +197,7 @@ import type {
   WithdrawalDeclarationDto,
   WithdrawalDetailDto,
   WithdrawalExclusionReasonDto,
+  WithdrawalHandoffRequest,
   WithdrawalMatchRequest,
   WithdrawalReceiptDto,
   WithdrawalSummaryDto
@@ -1609,6 +1621,398 @@ low stock, incomplete products, and live service health).
     );
   }
 
+ getAdminKulamail<TData = KulamailOverviewDto>( options?: HttpClientBodyOptions): Observable<TData>;
+ getAdminKulamail<TData = KulamailOverviewDto>( options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getAdminKulamail<TData = KulamailOverviewDto>( options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getAdminKulamail<TData = KulamailOverviewDto>(
+     options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/mail/kulamail`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/mail/kulamail`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/mail/kulamail`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ connectAdminKulamail<TData = KulamailConnectionDto>(kulamailConnectRequest: KulamailConnectRequest, options?: HttpClientBodyOptions): Observable<TData>;
+ connectAdminKulamail<TData = KulamailConnectionDto>(kulamailConnectRequest: KulamailConnectRequest, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ connectAdminKulamail<TData = KulamailConnectionDto>(kulamailConnectRequest: KulamailConnectRequest, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  connectAdminKulamail<TData = KulamailConnectionDto>(
+    kulamailConnectRequest: KulamailConnectRequest, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/mail/kulamail/connections`,
+      kulamailConnectRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/mail/kulamail/connections`,
+      kulamailConnectRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/mail/kulamail/connections`,
+      kulamailConnectRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ activateAdminKulamail<TData = KulamailConnectionDto>(id: string,
+    kulamailActivateRequest: KulamailActivateRequest, options?: HttpClientBodyOptions): Observable<TData>;
+ activateAdminKulamail<TData = KulamailConnectionDto>(id: string,
+    kulamailActivateRequest: KulamailActivateRequest, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ activateAdminKulamail<TData = KulamailConnectionDto>(id: string,
+    kulamailActivateRequest: KulamailActivateRequest, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  activateAdminKulamail<TData = KulamailConnectionDto>(
+    id: string,
+    kulamailActivateRequest: KulamailActivateRequest, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/activate`,
+      kulamailActivateRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/activate`,
+      kulamailActivateRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/activate`,
+      kulamailActivateRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ getAdminKulamailDomains<TData = KulamailDomainDto[]>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ getAdminKulamailDomains<TData = KulamailDomainDto[]>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getAdminKulamailDomains<TData = KulamailDomainDto[]>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getAdminKulamailDomains<TData = KulamailDomainDto[]>(
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/domains`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/domains`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/domains`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ verifyAdminKulamailDomains<TData = KulamailDomainDto[]>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ verifyAdminKulamailDomains<TData = KulamailDomainDto[]>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ verifyAdminKulamailDomains<TData = KulamailDomainDto[]>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  verifyAdminKulamailDomains<TData = KulamailDomainDto[]>(
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/domains/verify`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/domains/verify`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/domains/verify`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ setAdminKulamailFullKey<TData = KulamailConnectionDto>(id: string,
+    kulamailFullKeyRequest: KulamailFullKeyRequest, options?: HttpClientBodyOptions): Observable<TData>;
+ setAdminKulamailFullKey<TData = KulamailConnectionDto>(id: string,
+    kulamailFullKeyRequest: KulamailFullKeyRequest, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ setAdminKulamailFullKey<TData = KulamailConnectionDto>(id: string,
+    kulamailFullKeyRequest: KulamailFullKeyRequest, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  setAdminKulamailFullKey<TData = KulamailConnectionDto>(
+    id: string,
+    kulamailFullKeyRequest: KulamailFullKeyRequest, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.put<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/full-key`,
+      kulamailFullKeyRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.put<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/full-key`,
+      kulamailFullKeyRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.put<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/full-key`,
+      kulamailFullKeyRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ retireAdminKulamail<TData = void>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ retireAdminKulamail<TData = void>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ retireAdminKulamail<TData = void>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  retireAdminKulamail<TData = void>(
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/retire`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/retire`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/retire`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ replaceAdminKulamailSendKey<TData = KulamailConnectionDto>(id: string,
+    kulamailSendKeyRequest: KulamailSendKeyRequest, options?: HttpClientBodyOptions): Observable<TData>;
+ replaceAdminKulamailSendKey<TData = KulamailConnectionDto>(id: string,
+    kulamailSendKeyRequest: KulamailSendKeyRequest, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ replaceAdminKulamailSendKey<TData = KulamailConnectionDto>(id: string,
+    kulamailSendKeyRequest: KulamailSendKeyRequest, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  replaceAdminKulamailSendKey<TData = KulamailConnectionDto>(
+    id: string,
+    kulamailSendKeyRequest: KulamailSendKeyRequest, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.put<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/send-key`,
+      kulamailSendKeyRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.put<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/send-key`,
+      kulamailSendKeyRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.put<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/send-key`,
+      kulamailSendKeyRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ testAdminKulamail<TData = KulamailConnectionDto>(id: string,
+    kulamailTestRequest: KulamailTestRequest, options?: HttpClientBodyOptions): Observable<TData>;
+ testAdminKulamail<TData = KulamailConnectionDto>(id: string,
+    kulamailTestRequest: KulamailTestRequest, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ testAdminKulamail<TData = KulamailConnectionDto>(id: string,
+    kulamailTestRequest: KulamailTestRequest, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  testAdminKulamail<TData = KulamailConnectionDto>(
+    id: string,
+    kulamailTestRequest: KulamailTestRequest, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/test`,
+      kulamailTestRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/test`,
+      kulamailTestRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/test`,
+      kulamailTestRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ registerAdminKulamailWebhook<TData = KulamailConnectionDto>(id: string,
+    kulamailWebhookRequest: KulamailWebhookRequest, options?: HttpClientBodyOptions): Observable<TData>;
+ registerAdminKulamailWebhook<TData = KulamailConnectionDto>(id: string,
+    kulamailWebhookRequest: KulamailWebhookRequest, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ registerAdminKulamailWebhook<TData = KulamailConnectionDto>(id: string,
+    kulamailWebhookRequest: KulamailWebhookRequest, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  registerAdminKulamailWebhook<TData = KulamailConnectionDto>(
+    id: string,
+    kulamailWebhookRequest: KulamailWebhookRequest, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/webhook`,
+      kulamailWebhookRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/webhook`,
+      kulamailWebhookRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/webhook`,
+      kulamailWebhookRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ setAdminKulamailWebhookSecret<TData = KulamailConnectionDto>(id: string,
+    kulamailWebhookSecretRequest: KulamailWebhookSecretRequest, options?: HttpClientBodyOptions): Observable<TData>;
+ setAdminKulamailWebhookSecret<TData = KulamailConnectionDto>(id: string,
+    kulamailWebhookSecretRequest: KulamailWebhookSecretRequest, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ setAdminKulamailWebhookSecret<TData = KulamailConnectionDto>(id: string,
+    kulamailWebhookSecretRequest: KulamailWebhookSecretRequest, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  setAdminKulamailWebhookSecret<TData = KulamailConnectionDto>(
+    id: string,
+    kulamailWebhookSecretRequest: KulamailWebhookSecretRequest, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.put<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/webhook-secret`,
+      kulamailWebhookSecretRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.put<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/webhook-secret`,
+      kulamailWebhookSecretRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.put<TData>(
+      `/api/admin/v1/mail/kulamail/connections/${id}/webhook-secret`,
+      kulamailWebhookSecretRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
 /**
  * @summary List the transactional mail delivery queue (newest first), optionally filtered.
  */
@@ -1711,6 +2115,78 @@ in the body so that a customer address never appears in a URL.
 
     return this.http.get<TData>(
       `/api/admin/v1/mail/outbox/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ checkAdminMailOutboxItem<TData = AdminMailOutboxDetailDto>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ checkAdminMailOutboxItem<TData = AdminMailOutboxDetailDto>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ checkAdminMailOutboxItem<TData = AdminMailOutboxDetailDto>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  checkAdminMailOutboxItem<TData = AdminMailOutboxDetailDto>(
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/mail/outbox/${id}/check`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/mail/outbox/${id}/check`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/mail/outbox/${id}/check`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+ closeAdminMailOutboxItem<TData = AdminMailOutboxDetailDto>(id: string,
+    adminMailCloseRequest: AdminMailCloseRequest, options?: HttpClientBodyOptions): Observable<TData>;
+ closeAdminMailOutboxItem<TData = AdminMailOutboxDetailDto>(id: string,
+    adminMailCloseRequest: AdminMailCloseRequest, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ closeAdminMailOutboxItem<TData = AdminMailOutboxDetailDto>(id: string,
+    adminMailCloseRequest: AdminMailCloseRequest, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  closeAdminMailOutboxItem<TData = AdminMailOutboxDetailDto>(
+    id: string,
+    adminMailCloseRequest: AdminMailCloseRequest, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/mail/outbox/${id}/close`,
+      adminMailCloseRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/mail/outbox/${id}/close`,
+      adminMailCloseRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/mail/outbox/${id}/close`,
+      adminMailCloseRequest,{
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
       }
@@ -5150,6 +5626,44 @@ one PostgreSQL transaction (`WITHOUT OVERLAPS` enforced).
     );
   }
 
+ recordAdminWithdrawalHandoff<TData = void>(id: string,
+    withdrawalHandoffRequest: WithdrawalHandoffRequest, options?: HttpClientBodyOptions): Observable<TData>;
+ recordAdminWithdrawalHandoff<TData = void>(id: string,
+    withdrawalHandoffRequest: WithdrawalHandoffRequest, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ recordAdminWithdrawalHandoff<TData = void>(id: string,
+    withdrawalHandoffRequest: WithdrawalHandoffRequest, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  recordAdminWithdrawalHandoff<TData = void>(
+    id: string,
+    withdrawalHandoffRequest: WithdrawalHandoffRequest, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/withdrawals/${id}/receipt-handoffs`,
+      withdrawalHandoffRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/withdrawals/${id}/receipt-handoffs`,
+      withdrawalHandoffRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/withdrawals/${id}/receipt-handoffs`,
+      withdrawalHandoffRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
 /**
  * @summary Cookieless storefront bootstrap returning store metadata and featured active products.
  */
@@ -5837,9 +6351,22 @@ export type GetAdminInvoiceClientResult = NonNullable<AdminInvoiceDetailDto>
 export type DownloadAdminInvoicePdfClientResult = NonNullable<Blob>
 export type UpdateAdminLegalEntityTaxRegimeClientResult = NonNullable<AdminLegalEntityTaxRegimeDto>
 export type GetAdminMailHealthClientResult = NonNullable<AdminMailHealthDto>
+export type GetAdminKulamailClientResult = NonNullable<KulamailOverviewDto>
+export type ConnectAdminKulamailClientResult = NonNullable<KulamailConnectionDto>
+export type ActivateAdminKulamailClientResult = NonNullable<KulamailConnectionDto>
+export type GetAdminKulamailDomainsClientResult = NonNullable<KulamailDomainDto[]>
+export type VerifyAdminKulamailDomainsClientResult = NonNullable<KulamailDomainDto[]>
+export type SetAdminKulamailFullKeyClientResult = NonNullable<KulamailConnectionDto>
+export type RetireAdminKulamailClientResult = NonNullable<void>
+export type ReplaceAdminKulamailSendKeyClientResult = NonNullable<KulamailConnectionDto>
+export type TestAdminKulamailClientResult = NonNullable<KulamailConnectionDto>
+export type RegisterAdminKulamailWebhookClientResult = NonNullable<KulamailConnectionDto>
+export type SetAdminKulamailWebhookSecretClientResult = NonNullable<KulamailConnectionDto>
 export type ListAdminMailOutboxClientResult = NonNullable<AdminMailOutboxListResponseDto>
 export type SearchAdminMailOutboxClientResult = NonNullable<AdminMailOutboxListResponseDto>
 export type GetAdminMailOutboxItemClientResult = NonNullable<AdminMailOutboxDetailDto>
+export type CheckAdminMailOutboxItemClientResult = NonNullable<AdminMailOutboxDetailDto>
+export type CloseAdminMailOutboxItemClientResult = NonNullable<AdminMailOutboxDetailDto>
 export type RetryAdminMailOutboxItemClientResult = NonNullable<AdminMailOutboxDetailDto>
 export type ListAdminOrdersClientResult = NonNullable<AdminOrderListResponseDto>
 export type ExportAdminOrdersCsvClientResult = NonNullable<Blob>
@@ -5931,6 +6458,7 @@ export type GetAdminWithdrawalClientResult = NonNullable<WithdrawalDetailDto>
 export type CompleteAdminWithdrawalClientResult = NonNullable<void>
 export type DecideAdminWithdrawalClientResult = NonNullable<void>
 export type MatchAdminWithdrawalClientResult = NonNullable<void>
+export type RecordAdminWithdrawalHandoffClientResult = NonNullable<void>
 export type GetStorefrontBootstrapClientResult = NonNullable<StorefrontBootstrapDto>
 export type GetCartClientResult = NonNullable<CartResponseDto>
 export type UpdateCartDestinationClientResult = NonNullable<CartResponseDto>

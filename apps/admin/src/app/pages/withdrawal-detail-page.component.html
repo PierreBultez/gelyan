@@ -181,16 +181,74 @@
 
     <section class="space-y-3 rounded-lg border border-line bg-surface p-4" aria-labelledby="mail-title">
       <h2 id="mail-title" class="font-semibold">Accusé de réception</h2>
-      <p>{{ mailLabel(summary.receipt_status ?? 'pending', summary.receipt_transport).label }}</p>
-      @if (summary.receipt_status === 'failed' || summary.receipt_status === 'uncertain') {
-        <p role="alert">L’accusé demande une intervention.</p>
-        <button mat-button type="button" [disabled]="busy() || !current.email_id" (click)="retryReceipt(current)">Relancer l’accusé</button>
+      @if (summary.receipt_needs_attention) {
+        <gelyan-admin-alert family="warn" title="L’accusé demande une intervention">
+          Vérifiez sa chronologie. Si l’adresse ne fonctionne pas, remettez l’accusé au client par un
+          autre moyen durable, puis consignez cette remise.
+        </gelyan-admin-alert>
       }
-      @for (entry of current.email_history; track $index) {
-        <p>
-          {{ dateTime(entry.recorded_at) }} · {{ mailLabel(entry.status, summary.receipt_transport).label }}
-          @if (entry.accepted_at) { · Remis au transport le {{ dateTime(entry.accepted_at) }} }
+      @if (current.email_id; as emailId) {
+        <gelyan-admin-mail-detail [id]="emailId" (changed)="resource.reload()" />
+      } @else {
+        <p>{{ mailLabel(summary.receipt_state).label }}</p>
+      }
+
+      <details>
+        <summary class="cursor-pointer font-medium">Texte de l’accusé d’origine</summary>
+        <p class="mt-2 text-sm text-text-muted">
+          Copie figée au dépôt. Joignez ce texte sans le modifier à toute remise par un autre moyen.
         </p>
+        <pre class="mt-2 rounded-md border border-line bg-surface-2 p-3 font-sans text-sm whitespace-pre-wrap break-words"
+             data-testid="receipt-text">{{ current.receipt_text }}</pre>
+        <button matButton type="button" (click)="copyReceipt(current.receipt_text)">Copier le texte</button>
+      </details>
+
+      @if (current.handoffs.length) {
+        <h3 class="font-semibold">Remises par un autre moyen</h3>
+        <ul class="space-y-2">
+          @for (handoff of current.handoffs; track $index) {
+            <li>
+              <p>{{ channels[handoff.channel] ?? 'Autre moyen' }} · remis le {{ dateTime(handoff.handed_at) }}</p>
+              <p class="whitespace-pre-wrap break-words">{{ handoff.evidence }}</p>
+              <p class="text-xs text-text-muted">Consigné par {{ handoff.actor_name }} le {{ dateTime(handoff.recorded_at) }}</p>
+            </li>
+          }
+        </ul>
+      }
+      @if (handingOver()) {
+        <form class="grid gap-3" [formRoot]="handoff" aria-label="Remise par un autre moyen">
+          <mat-form-field appearance="outline">
+            <mat-label>Moyen de remise</mat-label>
+            <select matNativeControl [formField]="handoff.channel">
+              @for (option of channelOptions; track option[0]) {
+                <option [value]="option[0]">{{ option[1] }}</option>
+              }
+            </select>
+          </mat-form-field>
+          <mat-form-field appearance="outline">
+            <mat-label>Date et heure réelles de la remise</mat-label>
+            <input matInput type="datetime-local" [formField]="handoff.handedAt" />
+            <mat-hint>Heure de cet appareil, entre le dépôt de la déclaration et maintenant.</mat-hint>
+            @for (problem of handoff.handedAt().errors(); track problem.kind) {
+              <mat-error>{{ problem.message }}</mat-error>
+            }
+          </mat-form-field>
+          <mat-form-field appearance="outline">
+            <mat-label>Preuve conservée</mat-label>
+            <textarea matInput [formField]="handoff.evidence"></textarea>
+            <mat-hint>Numéro de suivi ou référence de l’échange.</mat-hint>
+            @for (problem of handoff.evidence().errors(); track problem.kind) {
+              <mat-error>{{ problem.message }}</mat-error>
+            }
+          </mat-form-field>
+          @if (handoffError()) { <gelyan-admin-alert family="danger">{{ handoffError() }}</gelyan-admin-alert> }
+          <div class="flex flex-wrap gap-2">
+            <button matButton="filled" type="submit" [disabled]="handoff().submitting()">Consigner la remise</button>
+            <button matButton type="button" [disabled]="handoff().submitting()" (click)="handingOver.set(false)">Annuler</button>
+          </div>
+        </form>
+      } @else {
+        <button matButton="outlined" type="button" (click)="startHandoff()">Consigner une remise par un autre moyen</button>
       }
     </section>
   } @else {

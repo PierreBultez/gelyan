@@ -8,7 +8,10 @@
 
 export interface PrivacyMessageDto {
   created_at: string;
-  /** @nullable */
+  /**
+     * Same values as the `state` of a message in the e-mail queue.
+     * @nullable
+     */
   delivery_status?: string | null;
   kind: string;
   /** @nullable */

@@ -19,7 +19,11 @@ export interface AdminMailHealthDto {
   oldest_receipt_seconds?: number | null;
   outstanding_receipts: number;
   recent_transport_failures: number;
+  /** Accepted by the provider, then refused, blocked or reported as unwanted. */
+  rejected_count: number;
   /** `ok` | `degraded` | `outage`. */
   status: string;
   uncertain_count: number;
+  /** Withdrawal receipts without a confirmed outcome more than an hour after acceptance. */
+  unconfirmed_receipts: number;
 }

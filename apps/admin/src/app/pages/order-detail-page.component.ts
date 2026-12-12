@@ -78,6 +78,7 @@ import {
 import { OrderContractDialogComponent } from './order-contract-dialog.component';
 import { OrderCreditMemosSectionComponent } from './order-credit-memos-section.component';
 import { OrderInvoicesSectionComponent } from './order-invoices-section.component';
+import { OrderMailsSectionComponent } from './order-mails-section.component';
 import { OrderShipmentsSectionComponent } from './order-shipments-section.component';
 
 function decimalInputError(value: string) {
@@ -106,6 +107,7 @@ const QUANTITY = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 4 });
     AdminIconComponent,
     AdminStatusBadgeComponent,
     PaymentAlertsPanelComponent,
+    OrderMailsSectionComponent,
     OrderShipmentsSectionComponent,
     OrderInvoicesSectionComponent,
     OrderCreditMemosSectionComponent,

@@ -23,6 +23,10 @@ const ITEM = {
   accepted_at: null,
   next_attempt_at: null,
   template_version: 'v1',
+  state_reason: null,
+  state_at: '2026-12-10T16:00:00Z',
+  needs_attention: false,
+  unconfirmed: false,
 };
 
 const LIST = {
@@ -32,6 +36,7 @@ const LIST = {
       id: 'mail-1',
       template_id: 'order_confirmation',
       status: 'sent',
+      state: 'captured',
       transport_code: 'capture',
       message_id: '<order-confirmation-abc@kopang.test>',
       context: { kind: 'order', reference: 'ORD-2026-000042', order_id: 'order-42' },
@@ -44,6 +49,8 @@ const LIST = {
       id: 'mail-2',
       template_id: 'invoice',
       status: 'uncertain',
+      state: 'to_check',
+      needs_attention: true,
       failure_category: 'uncertain',
       failure_code: 'smtp_timeout_after_data',
       transport_code: 'smtp',
@@ -56,6 +63,8 @@ const LIST = {
       id: 'mail-3',
       template_id: 'shipment_tracking',
       status: 'uncertain',
+      state: 'to_check',
+      needs_attention: true,
       failure_category: 'uncertain',
       failure_code: 'relay_changed',
       requires_relay_decision: true,
@@ -70,20 +79,36 @@ const LIST = {
       id: 'mail-4',
       template_id: 'order_confirmation',
       status: 'pending',
+      state: 'waiting',
       transport_code: null,
       message_id: '<order-confirmation-jkl@kopang.test>',
       context: { kind: 'order', reference: 'ORD-2026-000043', order_id: 'order-43' },
       next_attempt_at: '2026-12-10T16:30:00Z',
       created_at: '2026-12-10T16:07:00Z',
     },
+    {
+      ...ITEM,
+      id: 'mail-5',
+      template_id: 'withdrawal_acknowledgment',
+      status: 'sent',
+      state: 'bounced',
+      state_reason: 'permanent',
+      needs_attention: true,
+      transport_code: 'kulamail',
+      message_id: '<withdrawal-mno@kopang.test>',
+      context: { kind: 'withdrawal', reference: null, withdrawal_id: 'case-1' },
+      created_at: '2026-12-10T16:08:00Z',
+    },
   ],
-  total: 4,
+  total: 5,
 };
 
 const HEALTH_OK = {
   status: 'ok',
   failed_count: 0,
   uncertain_count: 2,
+  rejected_count: 0,
+  unconfirmed_receipts: 0,
   due_count: 1,
   outstanding_receipts: 0,
   oldest_receipt_seconds: null as number | null,
@@ -94,7 +119,7 @@ const HEALTH_OK = {
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-describe('MailQueuePageComponent (P1.3a)', () => {
+describe('MailQueuePageComponent', () => {
   let http: HttpTestingController;
 
   beforeEach(() => {
@@ -148,9 +173,15 @@ describe('MailQueuePageComponent (P1.3a)', () => {
     expect(content).toContain('Contact de la commande');
     expect(content).toContain('Simulation (capture, aucun envoi externe)');
     expect(content).toContain('À vérifier');
+    expect(content).toContain('Accusé de rétractation');
+    expect(content).toContain('Rejeté par la messagerie');
+    expect(content).toContain('Refus définitif');
     expect(content).toContain('Délai dépassé après la transmission');
     for (const raw of [
       'uncertain',
+      'to_check',
+      'bounced',
+      'permanent',
       'order_confirmation',
       'smtp_timeout_after_data',
       'relay_changed',
@@ -162,14 +193,18 @@ describe('MailQueuePageComponent (P1.3a)', () => {
     }
   });
 
-  it('offers a plain retry on failed / à vérifier rows and a relay decision when required', async () => {
+  it('retries in one click only when no check or confirmation is needed', async () => {
     const fixture = await create();
     const host = fixture.nativeElement as HTMLElement;
-    const retries = Array.from(host.querySelectorAll('button[data-testid^="mail-retry-"]'));
-    expect(retries.map((b) => (b as HTMLElement).dataset['testid'])).toEqual(['mail-retry-mail-2']);
-    expect(host.querySelector('[data-testid="mail-decide-mail-3"]')).not.toBeNull();
+    const ids = (prefix: string) =>
+      Array.from(host.querySelectorAll<HTMLElement>(`button[data-testid^="${prefix}"]`)).map(
+        (button) => button.dataset['testid'],
+      );
+    expect(ids('mail-retry-')).toEqual(['mail-retry-mail-2']);
+    // Changed relay, then definitive rejection: the decision is made in the message detail.
+    expect(ids('mail-decide-')).toEqual(['mail-decide-mail-3', 'mail-decide-mail-5']);
 
-    (retries[0] as HTMLButtonElement).click();
+    host.querySelector<HTMLButtonElement>('[data-testid="mail-retry-mail-2"]')!.click();
     const req = http.expectOne('/api/admin/v1/mail/outbox/mail-2/retry');
     expect(req.request.method).toBe('POST');
     expect(req.request.body).toEqual({ accept_relay_change: false });
@@ -179,36 +214,36 @@ describe('MailQueuePageComponent (P1.3a)', () => {
     http.expectOne(HEALTH).flush(HEALTH_OK);
     await tick();
 
-    (host.querySelector('[data-testid="mail-decide-mail-3"]') as HTMLButtonElement).click();
+    host.querySelector<HTMLButtonElement>('[data-testid="mail-decide-mail-3"]')!.click();
     fixture.detectChanges();
-    expect(text(fixture)).toContain('peut produire un doublon');
-    (host.querySelector('[data-testid="mail-retry-relay-mail-3"]') as HTMLButtonElement).click();
-    const relay = http.expectOne('/api/admin/v1/mail/outbox/mail-3/retry');
-    expect(relay.request.body).toEqual({ accept_relay_change: true });
-    relay.flush(
-      { type: 'urn:gelyan:error:already_sent', title: 'Conflict', status: 409 },
-      { status: 409, statusText: 'Conflict' },
-    );
+    http.expectOne('/api/admin/v1/mail/outbox/mail-3').flush(null, { status: 500, statusText: 'x' });
     await tick();
-    http.expectOne(SEARCH).flush(LIST);
-    http.expectOne(HEALTH).flush(HEALTH_OK);
-    await tick();
+    expect(host.querySelector('#mail-detail-mail-3 gelyan-admin-mail-detail')).not.toBeNull();
+    expect(
+      host.querySelector('button[aria-controls="mail-detail-mail-3"]')?.getAttribute('aria-expanded'),
+    ).toBe('true');
   });
 
-  it('shows the next attempt only for pending rows, with fr-FR dates', async () => {
+  it('filters by known state and by pending decision from the URL', async () => {
+    await TestBed.inject(Router).navigateByUrl('/');
+    const router = TestBed.inject(Router);
+    vi.spyOn(router, 'navigate').mockResolvedValue(true);
     const fixture = await create();
-    const host = fixture.nativeElement as HTMLElement;
-    const toggles = Array.from(host.querySelectorAll('button[aria-expanded]')) as HTMLButtonElement[];
-    toggles[0].click();
-    fixture.detectChanges();
-    expect(text(fixture)).toContain('<order-confirmation-abc@kopang.test>');
-    expect(text(fixture)).toContain('Simulation (capture locale)');
-    expect(text(fixture)).toMatch(/Version du modèle\s*v1/);
-    expect(text(fixture)).not.toContain('Prochaine tentative');
-    toggles[3].click();
-    fixture.detectChanges();
-    expect(text(fixture)).toContain('Prochaine tentative');
-    expect(text(fixture)).toContain('décembre 2026');
+    const box = fixture.nativeElement.querySelector(
+      '[data-testid="mail-queue-attention-filter"] input',
+    ) as HTMLInputElement;
+    box.click();
+    expect(router.navigate).toHaveBeenCalledWith(
+      [],
+      expect.objectContaining({ queryParams: expect.objectContaining({ attention: 1, state: null }) }),
+    );
+  });
+
+  it('alerts on priority receipts accepted without any outcome', async () => {
+    const fixture = await create({ ...HEALTH_OK, unconfirmed_receipts: 3 });
+    const alert = fixture.nativeElement.querySelector('[data-testid="receipt-unconfirmed"]');
+    expect(alert?.textContent).toContain('3');
+    expect(alert?.textContent).toContain('depuis plus d’une heure');
   });
 
   it('keeps the search term out of the URL and sends it in the POST body after the debounce', async () => {

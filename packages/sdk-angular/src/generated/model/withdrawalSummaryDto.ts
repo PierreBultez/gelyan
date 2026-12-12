@@ -15,6 +15,12 @@ export interface WithdrawalSummaryDto {
   order_id?: string | null;
   /** @nullable */
   order_number?: string | null;
+  receipt_needs_attention: boolean;
+  /**
+     * Same values as the `state` of a message in the e-mail queue.
+     * @nullable
+     */
+  receipt_state?: string | null;
   /** @nullable */
   receipt_status?: string | null;
   /** @nullable */

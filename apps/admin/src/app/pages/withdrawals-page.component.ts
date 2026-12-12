@@ -8,7 +8,7 @@ import { interval } from 'rxjs';
 
 import { AdminAuthService } from '../core/admin-auth.service';
 import { formatAdminDate, formatAdminDateTime } from '../core/admin-dates';
-import { mailOutboxStatusLabel, WITHDRAWAL_REVIEW_LABELS, WITHDRAWAL_STATUS_LABELS, withdrawalStatusLabel } from '../core/admin-status-labels';
+import { mailStateLabel, WITHDRAWAL_REVIEW_LABELS, WITHDRAWAL_STATUS_LABELS, withdrawalStatusLabel } from '../core/admin-status-labels';
 
 @Component({
   selector: 'gelyan-admin-withdrawals',
@@ -29,7 +29,7 @@ import { mailOutboxStatusLabel, WITHDRAWAL_REVIEW_LABELS, WITHDRAWAL_STATUS_LABE
         </label>
         <mat-checkbox [checked]="unmatched()" (change)="unmatched.set($event.checked); offset.set(0)">Non rapprochées</mat-checkbox>
         <mat-checkbox [checked]="dueSoon()" (change)="dueSoon.set($event.checked); offset.set(0)">Échéance à 3 jours</mat-checkbox>
-        <mat-checkbox [checked]="receiptFailed()" (change)="receiptFailed.set($event.checked); offset.set(0)">Accusés en échec</mat-checkbox>
+        <mat-checkbox [checked]="receiptFailed()" (change)="receiptFailed.set($event.checked); offset.set(0)">Accusés à traiter</mat-checkbox>
       </div>
       @if (queue.error()) {
         <p role="alert">La file des rétractations est indisponible.</p>
@@ -60,8 +60,11 @@ import { mailOutboxStatusLabel, WITHDRAWAL_REVIEW_LABELS, WITHDRAWAL_STATUS_LABE
                     <p>Échéance indicative le {{ date(item.deadline) }}</p>
                   }
                   <p class="text-sm text-text-muted">
-                    Accusé · {{ item.receipt_status ? mailLabel(item.receipt_status, item.receipt_transport).label : 'En attente' }}
+                    Accusé · {{ mailLabel(item.receipt_state).label }}
                   </p>
+                  @if (item.receipt_needs_attention) {
+                    <p class="text-sm font-semibold">Accusé à traiter</p>
+                  }
                 </div>
               </li>
             }
@@ -93,7 +96,7 @@ export class WithdrawalsPageComponent {
   protected readonly statuses = Object.entries(WITHDRAWAL_STATUS_LABELS);
   protected readonly statusLabel = withdrawalStatusLabel;
   protected readonly shippingRefundLabel = WITHDRAWAL_REVIEW_LABELS['shipping_refund_pending'];
-  protected readonly mailLabel = mailOutboxStatusLabel;
+  protected readonly mailLabel = mailStateLabel;
   protected readonly dateTime = formatAdminDateTime;
   protected readonly date = formatAdminDate;
   private readonly orderId = inject(ActivatedRoute).snapshot.queryParamMap.get('commande');

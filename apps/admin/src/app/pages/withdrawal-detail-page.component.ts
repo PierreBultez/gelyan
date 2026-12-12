@@ -1,23 +1,29 @@
-import { Component, computed, inject, input, linkedSignal, signal } from '@angular/core';
-import { FormField, FormRoot, applyEach, form, maxLength, min, validate } from '@angular/forms/signals';
+import { Clipboard } from '@angular/cdk/clipboard';
+import { Component, computed, inject, input, linkedSignal, signal, viewChild } from '@angular/core';
+import { FormField, FormRoot, applyEach, form, maxLength, min, required, validate } from '@angular/forms/signals';
 import { MatButtonModule } from '@angular/material/button';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
+import { MatSnackBar } from '@angular/material/snack-bar';
 import { RouterLink } from '@angular/router';
-import { GelyanAPIService, getAdminWithdrawalResource, type WithdrawalDetailDto } from '@gelyan/sdk-angular';
+import { GelyanAPIService, getAdminWithdrawalResource } from '@gelyan/sdk-angular';
 import { firstValueFrom } from 'rxjs';
 
 import { formatAdminDate, formatAdminDateTime } from '../core/admin-dates';
 import { translateAdminApiError } from '../core/admin-error';
 import {
-  mailOutboxStatusLabel, REFUND_STATUS_LABELS, WITHDRAWAL_ACTION_LABELS, WITHDRAWAL_REVIEW_LABELS, withdrawalStatusLabel,
+  mailStateLabel, RECEIPT_CHANNEL_LABELS, REFUND_STATUS_LABELS, WITHDRAWAL_ACTION_LABELS, WITHDRAWAL_REVIEW_LABELS, withdrawalStatusLabel,
 } from '../core/admin-status-labels';
+import { AdminAlertComponent } from '../ui/admin-alert.component';
+import { MailDetailComponent } from './mail-detail.component';
+
+const EMPTY_HANDOFF = { channel: 'post', handedAt: '', evidence: '' };
 
 type Mode = 'match' | 'follow-up' | 'reject' | 'decision' | 'complete';
 
 @Component({
   selector: 'gelyan-admin-withdrawal-detail',
-  imports: [RouterLink, MatButtonModule, MatFormFieldModule, MatInputModule, FormField, FormRoot],
+  imports: [AdminAlertComponent, MailDetailComponent, RouterLink, MatButtonModule, MatFormFieldModule, MatInputModule, FormField, FormRoot],
   templateUrl: './withdrawal-detail-page.component.html',
 })
 export class WithdrawalDetailPageComponent {
@@ -28,7 +34,7 @@ export class WithdrawalDetailPageComponent {
   protected readonly date = formatAdminDate;
   protected readonly dateTime = formatAdminDateTime;
   protected readonly statusLabel = withdrawalStatusLabel;
-  protected readonly mailLabel = mailOutboxStatusLabel;
+  protected readonly mailLabel = mailStateLabel;
   protected refundLabel(status: string) {
     return REFUND_STATUS_LABELS[status as keyof typeof REFUND_STATUS_LABELS]?.label ?? 'État indisponible';
   }
@@ -56,6 +62,28 @@ export class WithdrawalDetailPageComponent {
       validate(line.rejected_qty, ({ value }) => Number.isInteger(value()) ? undefined : { kind: 'integer' });
     });
   }, { submission: { action: async () => this.save(), onInvalid: () => this.invalid() } });
+
+  private readonly clipboard = inject(Clipboard);
+  private readonly snackbar = inject(MatSnackBar);
+  protected readonly channels = RECEIPT_CHANNEL_LABELS;
+  protected readonly channelOptions = Object.entries(RECEIPT_CHANNEL_LABELS);
+  private readonly mailDetail = viewChild(MailDetailComponent);
+  protected readonly handingOver = signal(false);
+  protected readonly handoffError = signal('');
+  private readonly handoffModel = signal({ ...EMPTY_HANDOFF });
+  protected readonly handoff = form(this.handoffModel, (path) => {
+    required(path.handedAt, { message: 'Indiquez la date et l’heure de la remise.' });
+    validate(path.handedAt, ({ value }) => {
+      const handed = Date.parse(value());
+      const filed = Date.parse(this.file()?.summary.confirmed_at ?? '');
+      // The field has minute precision: a handoff in the filing minute stays acceptable.
+      return value() && (Number.isNaN(handed) || handed > Date.now() || handed < filed - 60_000)
+        ? { kind: 'handed-at', message: 'Choisissez une date entre le dépôt et maintenant.' }
+        : undefined;
+    });
+    required(path.evidence, { message: 'Indiquez la preuve conservée.' });
+    maxLength(path.evidence, 2000, { message: '2 000 caractères au maximum.' });
+  }, { submission: { action: async () => this.recordHandoff() } });
 
   protected choose(mode: Mode | null) {
     this.mode.set(mode);
@@ -102,10 +130,33 @@ export class WithdrawalDetailPageComponent {
     }
   }
 
-  protected retryReceipt(file: WithdrawalDetailDto) {
-    const id = file.email_id;
-    if (!id) return;
-    void this.record(() => firstValueFrom(this.api.retryAdminMailOutboxItem(id, { accept_relay_change: false })));
+  protected copyReceipt(text: string) {
+    const copied = this.clipboard.copy(text);
+    this.snackbar.open(copied ? 'Texte copié.' : 'Impossible de copier le texte.', 'Fermer', { duration: 4000 });
+  }
+
+  protected startHandoff() {
+    this.handoff().reset({ ...EMPTY_HANDOFF });
+    this.handoffError.set('');
+    this.handingOver.set(true);
+  }
+
+  private async recordHandoff() {
+    const { channel, handedAt, evidence } = this.handoffModel();
+    this.handoffError.set('');
+    try {
+      await firstValueFrom(this.api.recordAdminWithdrawalHandoff(this.id(), {
+        channel, handed_at: new Date(handedAt).toISOString(), evidence: evidence.trim(),
+      }));
+      this.handingOver.set(false);
+      this.snackbar.open('Remise consignée dans le dossier.', 'Fermer', { duration: 5000 });
+      this.resource.reload();
+      this.mailDetail()?.refresh();
+    } catch (error) {
+      this.handoffError.set(translateAdminApiError(
+        error, 'La remise n’a pas été consignée. Vérifiez sa date et la preuve.',
+      ));
+    }
   }
 
   private async record(action: () => Promise<unknown>) {
