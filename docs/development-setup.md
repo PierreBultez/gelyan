@@ -81,6 +81,21 @@ Run the provisioning script again when upgrading a cluster that predates P1.3c. 
 The development launcher defaults to `gelyan_privacy_dev`; set `GELYAN_DEV_PRIVACY_PASSWORD`
 when using a different development password.
 
+### Parallel SQLx tests and PostgreSQL lock capacity
+
+Each `#[sqlx::test]` builds a database and applies the migrations. Many concurrent
+migrations can exhaust the shared lock table even during migration 1. If PostgreSQL
+reports `out of shared memory` with a hint about `max_locks_per_transaction`,
+check the running instance with `SHOW max_locks_per_transaction;`. On a development
+machine, try `RUST_TEST_THREADS=6 ./scripts/check-all.sh` with the migrator
+`DATABASE_URL` set. Reduce the thread count further if needed.
+
+For a **dedicated disposable test cluster**, an alternative is to start PostgreSQL
+with `-c max_locks_per_transaction=256` or set `max_locks_per_transaction = 256`
+in that cluster's `postgresql.conf` and restart it. The default is 64. This setting
+sizes the shared table for object locks across sessions. A reload alone cannot
+change it. See [PostgreSQL 18 lock management](https://www.postgresql.org/docs/18/runtime-config-locks.html).
+
 ### Restore privacy erasure after a backup
 
 1. Stop the source web and worker processes and drain outstanding database writes before exporting
@@ -198,7 +213,7 @@ GELYAN_ADMIN_PASSWORD="ChangeMeStrongPassword!2026" \
    ```
    > **Security Notes**:
    > - Outside `GELYAN_DEMO_MODE=true`, `gelyan-server` requires a valid 32-byte `GELYAN_MASTER_KEY`, defaults `GELYAN_COOKIE_SECURE=true` even when bound to `127.0.0.1` (for TLS reverse proxies), and refuses to start if Bank Transfer is enabled without explicit `GELYAN_BANK_TRANSFER_ACCOUNT_HOLDER`, `GELYAN_BANK_TRANSFER_IBAN`, and `GELYAN_BANK_TRANSFER_BIC` values (the IBAN must pass the ISO 13616 country-length and `mod 97` checks).
-   > - **Live consumer settings** require migrations through 27. Complete the [single seller, host and privacy fields](consumer-operations.md#publish-the-merchants-information) before switching from closed staging. The obsolete withdrawal bypass logs a warning. Keep optional tracker versions unset until the Node disclosures and collectors are ready. Seed historical demo prices only with the migrator on a disposable database.
+   > - **Live consumer settings** require migrations through 28. Complete the [single seller, host and privacy fields](consumer-operations.md#publish-the-merchants-information) before switching from closed staging. The obsolete withdrawal bypass logs a warning. Keep optional tracker versions unset until the Node disclosures and collectors are ready. Seed historical demo prices only with the migrator on a disposable database.
    > - **Online withdrawal** uses the explicit validated HTTPS `GELYAN_WITHDRAWAL_URL` first. Otherwise live startup requires an active default store, filing and mail grants, worker, sender and scoped SMTP configuration. A later relay outage leaves filing open. Follow the [consumer runbook](consumer-operations.md) for staging, notices, the loopback rehearsal and receipt recovery.
    > - **Cart purge (GDPR Tier 1)**: a converted cart keeps no personal data (`orders` is the single legal copy; `chk_carts_converted_no_pii`), and the worker's hourly housekeeping deletes converted / abandoned carts 7 days after conversion and active carts 7 days after `expires_at` (14-day cart TTL), detaching `orders.cart_id`. A replayed checkout answers `409 cart_already_converted` until the purge, then `404`.
    > - All `/api/admin/v1/*` mutations require the `X-Gelyan-Client` anti-CSRF header, authenticated endpoints require the `HttpOnly; SameSite=Lax` PostgreSQL session cookie, failed-login lockouts are scoped per `(account, client_ip)` (`admin_login_lockouts`), and `X-Forwarded-For` is honored **only** when the peer IP matches `GELYAN_TRUSTED_PROXIES`.

@@ -18,7 +18,7 @@
    curl -fsS http://127.0.0.1:8090/api/store/v1/terms | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["version"], d["text"])'
    ```
 
-   ✅ The version is `demo-v2.0-fr`. The footer, CGV and `mediation.txt` identify the fictional Médiation Kopang, its postal address and `mediation@example.invalid`. The Ministry link provides public information. Every page has content and the seller is clearly marked as a demo.
+   ✅ The version is `demo-v2.0-fr`. The footer, CGV and `mediation.txt` identify the fictional Médiation Kopang, its postal address and `mediation@example.invalid`. The Ministry link provides public information. The seller is clearly marked as a demo. Check the single `contact@example.invalid` link in the publisher details. The privacy notice distinguishes the address copy used for delivery from the case file and shows the shorter privacy-mail deadlines.
 
 4. **Place one order and inspect the frozen proof (browser and terminal).** Open the [black hoodie](http://127.0.0.1:4200/p/hoodie-essentiel-kopang-noir), add one item and proceed to checkout. Enter `lea@example.invalid`, Léa Martin, 3 rue des Lilas, 69003 Lyon, France. Choose **Colis suivi France** and **Virement bancaire**. Open the guarantee and terms before accepting. Verify the mediator, accept the CGV and activate **Commande avec obligation de paiement**. Inspect the latest order in the disposable database.
 
@@ -71,6 +71,35 @@
    ✅ The final line is `ALL DEFINITION-OF-DONE CHECKS PASSED.` The shared browser IP can reach the privacy rate limit after the P1.3c cases. The next filing honours the server’s retry delay. The suite covers the Rust and PostgreSQL invariants, privacy sweep and rollback, licences, SDK generation, strict builds, Vitest, SSR, checkout, guest withdrawal, privacy, the consumer tests, loopback recovery and five Factur-X documents. Test servers stop automatically. Close the private browser window and discard the synthetic contact sheet. The next fresh start resets the demo.
 
 ## Retest after fix
+
+### Channel availability and seller notices
+
+1. **Start a disposable demo.** From the repository root with the three development roles provisioned, run the following command. It resets `gelyan_dev`. Keep that terminal open.
+
+   ```bash
+   npm run dev -- --fresh
+   ```
+
+   ✅ At [seller details](http://127.0.0.1:4200/legal/mentions-legales), check the single email link next to the publisher address. At [personal data](http://127.0.0.1:4200/legal/donnees-personnelles), check the address-copy retention periods of 30 and 90 days and the shorter privacy-mail periods of one and seven days.
+
+2. **Check the test cluster and price evidence.** In another terminal at the repository root, run the following commands.
+
+   ```bash
+   psql "postgres://gelyan_migrator:${GELYAN_DEV_MIGRATOR_PASSWORD:-gelyan_migrator_dev}@${GELYAN_DEV_PG:-127.0.0.1:5432}/gelyan_dev" -XAtc "SHOW max_locks_per_transaction;"
+   DATABASE_URL="postgres://gelyan_migrator:${GELYAN_DEV_MIGRATOR_PASSWORD:-gelyan_migrator_dev}@${GELYAN_DEV_PG:-127.0.0.1:5432}/gelyan_dev" cargo test -p gelyan-core --test sprint3_catalog_omnibus_categories l1_
+   ```
+
+   ✅ The first command reports the running lock setting. The full parallel rehearsal used 256. If PostgreSQL reports shared lock exhaustion with the default of 64, prefix the test command with `RUST_TEST_THREADS=6`. See `docs/development-setup.md` for the separate test-cluster option. All three price tests pass. Closing one of two stores retains the offer. Moving the last store closes the old channel, and opening the new one cannot turn a previously hidden price into a comparison. The tests also check channel deactivation and reopening.
+
+3. **Check the public pages in Chrome.** Run the browser tests against the separate disposable `gelyan_e2e` database.
+
+   ```bash
+   npm run test:e2e -- 17-p1-3d
+   ```
+
+   ✅ Five tests pass, including the direct email link and retention text with axe at 375 and 1280 px. Stop the demo with Ctrl+C.
+
+### Initial review fixes
 
 1. **Start a fresh demo.** Use a disposable PostgreSQL 18 instance with all three development roles. From the repository root, run the following command. It resets `gelyan_dev`. Keep this terminal open.
 
