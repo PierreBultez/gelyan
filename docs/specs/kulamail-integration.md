@@ -1,6 +1,6 @@
 # KulaMail transactional email integration
 
-**P1.3e proposal for review · 10 December 2026.** The connector sends the [P1.3 transactional messages](withdrawal-privacy-and-transactional-emails.md#4-transactional-mail) and brings delivery events into the Gelyan Admin. The [public provider references](../../sources.md#kulamail-integration) define its external contract.
+**P1.3e contract · implemented on `sprint/p1.3e-kulamail`, K4 outstanding.** The connector sends the [P1.3 transactional messages](withdrawal-privacy-and-transactional-emails.md#4-transactional-mail) and brings delivery events into the Gelyan Admin. The [public provider references](../../sources.md#kulamail-integration) define its external contract.
 
 ## 1. Merchant setup
 
@@ -50,4 +50,25 @@ The merchant's setup guide documents the [processing agreement](https://kulamail
 | K3 · Recover | Simulate a timeout after acceptance, a quota or suppression failure and a disabled webhook. Verify safe retries, reconciliation without exposing content, an operator alert for a stale withdrawal receipt and deliberate recovery with no duplicated business action. |
 | K4 · Validate the real provider | Use a merchant-authorized KulaMail test space and synthetic addresses for callbacks, with the documented simulated delivery, bounce and complaint outcomes. Verify a separate controlled real mailbox receives a correct PDF and receipt using an approved sending domain. Keep marketing tracking off and record the results without keys or customer data. |
 
+K1–K3 run locally against a provider stub. K4 has not been executed and blocks production use.
+
 KulaMail test spaces can deliver a real test copy to account members. Use the provider’s synthetic recipients for automated tests against a KulaMail test space. The everyday local suite uses a provider stub and simulated callbacks. Live provider verification needs an account, a verified sender and an explicitly approved test mailbox.
+
+## 6. Implementation decisions
+
+Where the public contract leaves a point open, Gelyan takes the state that cannot duplicate or lose a message.
+
+| Subject | Public contract | Gelyan |
+| --- | --- | --- |
+| Idempotency lifetime | No retention period is published for an `Idempotency-Key`. | An unresolved request is repeated byte for byte, with its key, for 24 hours at most. Later it becomes « À vérifier » (`kulamail_replay_expired`). A changed request is never sent under an unresolved key (`kulamail_request_changed`). |
+| Delayed, failed and blocked states | Webhooks cover sent, delivered, bounced, complained, opened and clicked. | `DELAYED`, `FAILED`, `CANCELLED` and `SUPPRESSED` come from the API answer or the status API. Without the optional full-access key a delay stays « Accepté par KulaMail », then is flagged after one hour for a withdrawal receipt. |
+| Order of events | Not guaranteed. | Ranks only go up: accepted, sent, delayed, then a final outcome. Among final outcomes a complaint always stays, otherwise the latest provider time wins. |
+| `Retry-After` | Can reach midnight UTC when the daily limit is spent. | Honoured up to 24 hours. A longer or malformed value falls back to the normal backoff. |
+| Exhausted quota (402) | Refused without processing. | Definite failure with an operator retry. No automatic loop on a commercial limit. |
+| Blocked address | The merchant lifts the suppression in KulaMail. | A new request needs the operator's confirmation `suppression_lifted`. A permanent bounce offers no retry. |
+| Account-wide keys | Accepted by the API. | Refused: a key must belong to one space. A send key with full access is refused too. |
+| Engagement events | `email.opened` and `email.clicked` exist. | Tracking is disabled in each request. These events are acknowledged and not stored. |
+
+Three facts stay separate in storage and in the Admin. The **transport handoff** is the outbox row (`email_outbox`). The **remote outcome** is derived from provider events (`kulamail_deliveries`, `kulamail_events`). The **operator decision** is a journal (`mail_delivery_decisions`, `withdrawal_receipt_handoffs`). A bounced message therefore remains `sent` in the outbox and reads « Rejeté par la messagerie ».
+
+`GELYAN_KULAMAIL_TEST_ORIGIN` points the server at a local stub. It accepts loopback addresses only, logs a warning at startup and has no Admin setting. Leave it unset in production.

@@ -26,6 +26,11 @@ npm run dev -- --fresh --stripe-mock  # also start the local Stripe API mock (12
   `gelyan-payment-stripe` with fake `sk_test_` / `whsec_` values and `STRIPE_API_BASE_URL` pointing at
   the mock: the card payment opens a local « Payer / Annuler » page, « Payer » sends a signed
   `checkout.session.completed` webhook to the API. No Stripe account and never a live key.
+- `--kulamail-mock` starts `e2e/support/kulamail-mock.mjs` (zero dependency) on `127.0.0.1:12112` and
+  sets `GELYAN_KULAMAIL_TEST_ORIGIN`. It leaves demo mode, which never calls a provider, for closed
+  pre-production: checkout answers `409 checkout_closed`. Connect with `ml_live_mock_send` and the
+  optional `ml_live_mock_full`. The local part of a recipient picks the outcome (`bounced@…`,
+  `suppressed@…`, `silent@…`, `lost@…`, `quota@…`). No e-mail leaves the machine.
 - The script aligns `stores.base_url` on `http://127.0.0.1:<store port>` (Stripe success / cancel
   URLs, canonical / JSON-LD URLs and the shopper's tab-scoped order snapshot live on that origin): open
   the storefront on `127.0.0.1`, not `localhost`. Only a loopback `base_url` is rewritten; a value set
@@ -214,7 +219,7 @@ GELYAN_ADMIN_PASSWORD="ChangeMeStrongPassword!2026" \
    > **Security Notes**:
    > - Outside `GELYAN_DEMO_MODE=true`, `gelyan-server` requires a valid 32-byte `GELYAN_MASTER_KEY`, defaults `GELYAN_COOKIE_SECURE=true` even when bound to `127.0.0.1` (for TLS reverse proxies), and refuses to start if Bank Transfer is enabled without explicit `GELYAN_BANK_TRANSFER_ACCOUNT_HOLDER`, `GELYAN_BANK_TRANSFER_IBAN`, and `GELYAN_BANK_TRANSFER_BIC` values (the IBAN must pass the ISO 13616 country-length and `mod 97` checks).
    > - **Live consumer settings** require migrations through 28. Complete the [single seller, host and privacy fields](consumer-operations.md#publish-the-merchants-information) before switching from closed staging. The obsolete withdrawal bypass logs a warning. Keep optional tracker versions unset until the Node disclosures and collectors are ready. Seed historical demo prices only with the migrator on a disposable database.
-   > - **Online withdrawal** uses the explicit validated HTTPS `GELYAN_WITHDRAWAL_URL` first. Otherwise live startup requires an active default store, filing and mail grants, worker, sender and scoped SMTP configuration. A later relay outage leaves filing open. Follow the [consumer runbook](consumer-operations.md) for staging, notices, the loopback rehearsal and receipt recovery.
+   > - **Online withdrawal** uses the explicit validated HTTPS `GELYAN_WITHDRAWAL_URL` first. Otherwise live startup requires an active default store, filing and mail grants, worker, sender and scoped SMTP or KulaMail configuration. A later relay outage leaves filing open. Follow the [consumer runbook](consumer-operations.md) for staging, notices, the loopback rehearsal and receipt recovery.
    > - **Cart purge (GDPR Tier 1)**: a converted cart keeps no personal data (`orders` is the single legal copy; `chk_carts_converted_no_pii`), and the worker's hourly housekeeping deletes converted / abandoned carts 7 days after conversion and active carts 7 days after `expires_at` (14-day cart TTL), detaching `orders.cart_id`. A replayed checkout answers `409 cart_already_converted` until the purge, then `404`.
    > - All `/api/admin/v1/*` mutations require the `X-Gelyan-Client` anti-CSRF header, authenticated endpoints require the `HttpOnly; SameSite=Lax` PostgreSQL session cookie, failed-login lockouts are scoped per `(account, client_ip)` (`admin_login_lockouts`), and `X-Forwarded-For` is honored **only** when the peer IP matches `GELYAN_TRUSTED_PROXIES`.
    > - Payment confirmation (`confirm-bank-transfer`) and refund settlement (`late-wire-refund`, `mark-succeeded`) require `admin` or `super_admin` (`PAYMENT_WRITE_ROLES`); `operator` handles day-to-day catalog & non-financial order actions.

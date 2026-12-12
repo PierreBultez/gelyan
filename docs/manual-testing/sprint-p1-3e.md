@@ -1,0 +1,145 @@
+# Sprint P1.3e — KulaMail delivery and recovery
+
+K1–K3 run on this machine against a local KulaMail mock. No account is needed and no e-mail leaves the machine. **K4, the check against the real provider, has not been executed and blocks production use.** Its prerequisites are in the last section.
+
+1. **Prepare the roles.** From the repository root, with native PostgreSQL 18, Meilisearch CE, system Chrome and the npm dependencies installed, run the provisioning script once. It can be repeated safely and adds the privacy role when the cluster predates P1.3c.
+
+   ```bash
+   sudo -u postgres psql -f scripts/provision-postgres-dev.sql
+   ```
+
+   ✅ The command ends without `ERROR`.
+
+2. **Start the disposable stack with the mock.** This resets `gelyan_dev`. Keep this terminal open and use a second one for the other commands.
+
+   ```bash
+   npm run dev -- --fresh --kulamail-mock
+   ```
+
+   ✅ The summary lists the Admin at `http://127.0.0.1:8090/admin/` and the mock at `http://127.0.0.1:12112/__state`. The server is in closed pre-production, because demo mode never calls a provider. Port 8080 is not used.
+
+3. **Set the sender (browser).** Open [Configuration → E-mails](http://127.0.0.1:8090/admin/settings/mail) and sign in with `owner@gelyan.local` and `OwnerPassword!2026`. In **Adresse d’expédition** enter `boutique@exemple.test`, then save.
+
+   ✅ The change is saved. **Mode d’envoi** still offers SMTP as the default choice.
+
+4. **Refuse an unsafe key, then connect (browser).** Under **Connexion KulaMail**, choose **Ajouter une connexion**. Keep **Production**, enter `ml_live_mock_full` as the sending key and choose **Vérifier et enregistrer**. Then replace it with `ml_live_mock_send` and submit again.
+
+   ✅ The first key is refused, because it is not limited to sending. The second creates « Espace local (production) », marked **Inactive**. **Activer la connexion** is disabled. The key is never displayed again.
+
+5. **Verify the domain and create the webhook (browser).** Choose **Ajouter une clé à droits étendus** and enter `ml_live_mock_full`. Choose **Consulter l’état du domaine**, then **Relancer la vérification DNS**. In **Adresse publique de la boutique (API)** enter `https://boutique.exemple.org`, then choose **Créer le webhook dans KulaMail**.
+
+   ✅ The domain goes from « Vérification en attente » to « Vérifié ». The webhook button becomes **Réparer le webhook** and a signature secret is stored.
+
+6. **Test, then activate (browser).** In **Votre boîte de contrôle** enter `controle@example.test` and choose **Envoyer un test**. Reload the page after a few seconds. Choose **Activer la connexion** and confirm. Select **KulaMail (API HTTPS)** in **Mode d’envoi** and save.
+
+   ✅ **Dernier test** reads « Envoi accepté par KulaMail ». **Dernier retour signé et vérifié** separately reads « Reçu pour le dernier test. ». The connection becomes **Active** and the transport is saved.
+
+7. **Restart to open the withdrawal function.** Press Ctrl+C in the first terminal, then run the following command there. The database and the webhook are kept.
+
+   ```bash
+   npm run dev -- --no-build --kulamail-mock
+   ```
+
+   ✅ In the second terminal, the following command prints `native withdrawal: True`.
+
+   ```bash
+   curl -fsS http://127.0.0.1:8090/api/store/v1/bootstrap | python3 -c 'import json,sys; print("native withdrawal:", json.load(sys.stdin)["native_withdrawal"])'
+   ```
+
+8. **File four synthetic withdrawals (terminal).** The mock chooses the outcome from the start of the address.
+
+   ```bash
+   for outcome in delivered bounced suppressed lost; do curl -fsS -X POST http://127.0.0.1:8090/api/store/v1/withdrawals -H 'Content-Type: application/json' -H "Idempotency-Key: $(cat /proc/sys/kernel/random/uuid)" -d "{\"given_name\":\"Léa\",\"family_name\":\"Martin\",\"submitted_order_reference\":\"CONTRAT-${outcome}\",\"receipt_email\":\"${outcome}@example.test\"}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["case_reference"])'; done
+   ```
+
+   ✅ Four case references appear.
+
+9. **Read each outcome (browser).** Open [Ventes → E-mails](http://127.0.0.1:8090/admin/mail) and reload after about one minute. Click the receipt sent to `delivered@example.test`.
+
+   ✅ The four rows read « Accepté par la messagerie destinataire », « Rejeté par la messagerie », « Envoi bloqué » and, for `lost`, « Accepté par la messagerie destinataire ». The timeline lists the preparation, the acceptance, the sending and the delivery. Nothing claims that the message was read.
+
+10. **Check that the lost answer created no duplicate (terminal).** For `lost@example.test` the mock accepted the message and cut the connection before answering.
+
+    ```bash
+    curl -fsS http://127.0.0.1:12112/__state | python3 -c 'import json,sys; d=json.load(sys.stdin); m=[x for x in d["messages"] if x["to"]=="lost@example.test"]; print("messages:", len(m), "tracking:", m[0]["tracked"])'
+    ```
+
+    ✅ `messages: 1 tracking: {'opens': False, 'clicks': False}`.
+
+11. **Decide what needs a person (browser).** In the queue, check **À traiter**. Choose **Décider** on the row of `suppressed@example.test`, then **Relancer…**, read the confirmation and choose **Annuler**. Choose **Décider** on the row of `bounced@example.test`.
+
+    ✅ Only the two unresolved receipts are listed. A new sending to the blocked address requires confirming that KulaMail lifted the block. The permanent rejection offers no retry.
+
+12. **Record another handoff (browser).** Open [Ventes → Rétractations](http://127.0.0.1:8090/admin/withdrawals) and the case of `bounced@example.test`. Open **Texte de l’accusé d’origine**. Choose **Consigner une remise par un autre moyen**, keep **Courrier postal**, enter the current date and time, enter `Recommandé 1A 000 000` as evidence and submit.
+
+    ✅ The original text shows the case reference and filing time, which do not change. The timeline adds « Remis au client par un autre moyen » and the alert disappears.
+
+13. **Refuse a forged callback (terminal).** The command reads the opaque address of the connection, then sends an invalid signature.
+
+    ```bash
+    curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' -H 'Mailler-Signature: t=1,v1=00' -d '{}' "http://127.0.0.1:8090/api/webhooks/v1/kulamail/$(psql "postgres://gelyan_migrator:${GELYAN_DEV_MIGRATOR_PASSWORD:-gelyan_migrator_dev}@${GELYAN_DEV_PG:-127.0.0.1:5432}/gelyan_dev" -Atc 'SELECT endpoint_token FROM kulamail_connections')"
+    ```
+
+    ✅ `401`. The queue is unchanged.
+
+14. **Check the operator's view (browser).** Sign out, then sign in with `ops@gelyan.local` and `OperatorPassword!2026`. Open [Configuration → E-mails](http://127.0.0.1:8090/admin/settings/mail), then [the queue](http://127.0.0.1:8090/admin/mail).
+
+    ✅ The settings are read-only and the KulaMail section is absent. The queue is reserved for administrators.
+
+15. **Check demo isolation.** Press Ctrl+C in the first terminal and start the ordinary demo there. This resets `gelyan_dev`.
+
+    ```bash
+    npm run dev -- --fresh --no-build
+    ```
+
+    ✅ As the owner, [Configuration → E-mails](http://127.0.0.1:8090/admin/settings/mail) states that demo mode keeps messages local. No connection can be added. Stop the demo with Ctrl+C.
+
+16. **Run the 24 KulaMail database scenarios (terminal).** They use temporary databases. They cover queued SMTP messages at upgrade, sealed PDF digests, the frozen receipt, races, lost leases, key rotation, quota, erased recipients and expired links.
+
+    ```bash
+    DATABASE_URL="postgres://gelyan_migrator:${GELYAN_DEV_MIGRATOR_PASSWORD:-gelyan_migrator_dev}@${GELYAN_DEV_PG:-127.0.0.1:5432}/gelyan_dev" RUST_TEST_THREADS=6 cargo test -p gelyan-core --test p1_3a_transactional_emails kulamail
+    ```
+
+    ✅ `24 passed`.
+
+17. **Run the browser scenarios (terminal, automated Chrome).** They use separate databases and ports.
+
+    ```bash
+    npm run test:e2e -- 18-p1-3e
+    ```
+
+    ✅ Four tests pass, with axe and reflow checks at 375 and 1280 px.
+
+18. **Rehearse the rollout (terminal).** The script starts the real server on a random database, with a loopback SMTP relay and the mock.
+
+    ```bash
+    python3 scripts/check-consumer-rollout.py
+    ```
+
+    ✅ The last five lines confirm that an untested connection blocks startup, that the signed callback was verified, that a lost answer followed by a restart left one provider message, that a refused receipt raised an alert and its reminder, and that demo mode called neither KulaMail nor SMTP.
+
+19. **Run the full gate (terminal).**
+
+    ```bash
+    RUST_TEST_THREADS=6 DATABASE_URL="postgres://gelyan_migrator:${GELYAN_DEV_MIGRATOR_PASSWORD:-gelyan_migrator_dev}@${GELYAN_DEV_PG:-127.0.0.1:5432}/gelyan_dev" ./scripts/check-all.sh
+    ```
+
+    ✅ The last line is `ALL DEFINITION-OF-DONE CHECKS PASSED.`
+
+20. **Clean up (terminal).** Stop the demo first. This removes the disposable databases.
+
+    ```bash
+    for db in gelyan_dev gelyan_e2e gelyan_kulamail_e2e; do psql "postgres://gelyan_migrator:${GELYAN_DEV_MIGRATOR_PASSWORD:-gelyan_migrator_dev}@${GELYAN_DEV_PG:-127.0.0.1:5432}/postgres" -qc "DROP DATABASE IF EXISTS ${db} WITH (FORCE)"; done
+    ```
+
+    ✅ The command prints no error.
+
+## K4 — real provider, not executed
+
+Nothing above proves that KulaMail itself accepts, signs and delivers as documented. Before production, the merchant must supply and authorise:
+
+- a KulaMail test space and a production space, each with a sending key and, if wanted, a full-access key;
+- a verified sending domain and an HTTPS address that reaches the webhook route;
+- one control mailbox whose owner agrees to receive the synthetic messages.
+
+Then, with synthetic data only: connect the test space, send the test and check the callbacks for the provider's simulated delivery, bounce and complaint addresses. With the production space, check separately that the control mailbox receives an intact Factur-X PDF (same SHA-256 as the sealed file) and a withdrawal receipt. Record the date, versions and results without any key or customer data. A test space can still send real copies to the account's members.

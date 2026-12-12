@@ -4,7 +4,7 @@ Use this checklist for the default active storefront before accepting a first or
 
 ## Publish the merchant's information
 
-1. Apply migrations through 28 with the migrator. Give the API its ordinary login and the separate privacy connection described in [development setup](development-setup.md). Configure the actual legal entity, registered address, SIREN, contact mailbox, timezone, channel and HTTPS store origin. Review the rendered pages with the merchant, including any publisher, host and privacy disclosures specific to the business. Replace all seed values. While terms and mediation are process-wide, live mode requires exactly one selling entity across active channels with active stores. Recheck this before enabling any new store.
+1. Apply migrations through 29 with the migrator. Give the API its ordinary login and the separate privacy connection described in [development setup](development-setup.md). Configure the actual legal entity, registered address, SIREN, contact mailbox, timezone, channel and HTTPS store origin. Review the rendered pages with the merchant, including any publisher, host and privacy disclosures specific to the business. Replace all seed values. While terms and mediation are process-wide, live mode requires exactly one selling entity across active channels with active stores. Recheck this before enabling any new store.
 
    Provision the selling row of `legal_entities` with the migrator while checkout is closed. Review its `code` and channel mapping before writing. Compare the public fields in `/api/store/v1/bootstrap` with `/legal/mentions-legales` and `/legal/donnees-personnelles` after restart.
 
@@ -23,18 +23,49 @@ Use this checklist for the default active storefront before accepting a first or
 
 | Deployment | Settings and release check |
 | --- | --- |
-| Native B2C | Leave `GELYAN_WITHDRAWAL_URL` unset. Enable the worker and set the store's sender, public link origin and SMTP profile in **Configuration → E-mails** (`/admin/settings/mail`). Use TLS or STARTTLS and a coherent credential pair. Plaintext is reserved for literal loopback tests. Check `native_withdrawal=true` on `/api/store/v1/bootstrap` and follow **Renoncer au contrat ici** from the footer. File a synthetic guest case through both steps. Verify a durable copy reaches a controlled mailbox before opening. |
+| Native B2C | Leave `GELYAN_WITHDRAWAL_URL` unset. Enable the worker and set the store's sender, public link origin and SMTP profile, or an [active KulaMail connection](#connect-kulamail), in **Configuration → E-mails** (`/admin/settings/mail`). Use TLS or STARTTLS and a coherent credential pair. Plaintext is reserved for literal loopback tests. Check `native_withdrawal=true` on `/api/store/v1/bootstrap` and follow **Renoncer au contrat ici** from the footer. File a synthetic guest case through both steps. Verify a durable copy reaches a controlled mailbox before opening. |
 | External | Set `GELYAN_WITHDRAWAL_URL` to the merchant's working HTTPS function. A malformed URL aborts startup in any mode. A valid URL has priority, including in demo. Check the actual guest form, confirmation, durable receipt, monitoring and availability on that service. The native endpoint is disabled. Keep the local worker and delivery configured for orders and privacy. |
 | Closed staging | Set `GELYAN_PREPRODUCTION=true` outside demo. Keep this instance private. No terms are published and the order endpoint returns `409 checkout_closed` before creating an order. Configure mail here before enabling sales. An unready native function stays unannounced. With working settings, rehearse filing, then restart without the staging flag and check the live prerequisites. |
 | Demo | `GELYAN_DEMO_MODE=true` forces synthetic `demo-v2.0-fr` terms, a fictional mediator and in-process capture. The Ministry link is informational. Leave the external override unset to test native filing. **Simulation** records handoff without sending or storing the rendered mail. Never enter real buyer details. |
 
-The old `GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL` flag logs a warning and has no effect. Remove it from deployment settings. Live native startup checks filing and outbox permissions, the default store and origin, worker and scoped delivery settings. This check opens no SMTP connection. Use a supervised worker and monitor the public function independently. If a form cannot commit, offer the merchant's alternative contact channel, restore service or switch to a tested external function and verify the link. A database failure cannot produce valid proof of receipt.
+The old `GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL` flag logs a warning and has no effect. Remove it from deployment settings. Live native startup checks filing and outbox permissions, the default store and origin, worker and scoped delivery settings. With KulaMail it requires a stored, tested and active connection. This check opens no SMTP connection and calls no provider. Use a supervised worker and monitor the public function independently. If a form cannot commit, offer the merchant's alternative contact channel, restore service or switch to a tested external function and verify the link. A database failure cannot produce valid proof of receipt.
+
+## Connect KulaMail
+
+Optional. SMTP remains the default and needs no KulaMail account. The merchant owns the KulaMail account, its subscription, its DNS records and its keys.
+
+1. **Prepare the space.** Create one production space per legal entity and verify the sending domain. Accept the [processing agreement](https://kulamail.com/legal/dpa), review the [subprocessors](https://kulamail.com/legal/subprocessors) and update the privacy notice: the provider states it keeps transactional content for 30 days.
+2. **Add the connection** under **Configuration → E-mails → Connexion KulaMail**, as Admin or super-admin. Paste a key limited to sending and to that space. Gelyan checks the space and its mode before saving. Keys are never shown again.
+3. **Choose how to follow deliveries.** With the optional full-access key, Gelyan shows the domain state, creates or repairs the webhook and looks up silent messages. Without it, create the webhook in KulaMail with the displayed address and the transactional events, then store its secret. The address must reach `/api/webhooks/v1/kulamail/` on the API over HTTPS, with the body and the `Mailler-Signature` header untouched.
+4. **Test.** Save the store's sender, enter a mailbox you control and send the synthetic message. It leaves for real from a production space. **Envoi accepté par KulaMail** proves the key and domain. **Reçu pour le dernier test** proves the signed callback. Check both.
+5. **Activate**, then select KulaMail as the transport and save. The save is refused while a concerned store has no active connection or its sender was not tested. Changing the sender or the send key requires a new test. Restart the server if the native withdrawal function was not yet announced.
+
+Messages already queued for SMTP and never attempted leave through the selected transport. A message whose SMTP handoff is uncertain stays on hold until an operator decides.
+
+| Task | What to do |
+| --- | --- |
+| Rotate the send key | Store the new key. The previous one keeps sending until a test proves the new one. Then revoke the old key in KulaMail. |
+| Rotate the webhook secret | Replace it in KulaMail, then in Gelyan. Callbacks signed with the other value are refused in the meantime, and KulaMail retries them for about 33 hours. |
+| Webhook disabled by KulaMail | It stops after repeated failures. Restore the public route, then use **Réparer le webhook** or enable it in KulaMail. |
+| Quota exhausted | Messages stop in **Échec d’envoi**. Raise the limit in KulaMail, then retry them from the queue. |
+| Return to SMTP | Select SMTP and save, then retire the connection. Resolve open requests first. Gelyan deletes the stored keys 30 days after retirement. Revoke them in KulaMail too. |
+| Personal data request | The export lists messages and their delivery status. Erasure stops replays and lookups in Gelyan. It does not reach KulaMail: ask the provider to erase its copy, or record the expected expiry, as a recipient notice in the case. |
 
 ## Recover delayed acknowledgments
 
 1. Monitor **Ventes → Rétractations** and **Ventes → E-mails** (`/admin/mail`, Admin or super-admin). Forward `gelyan::alert` to the on-call operator. A transient receipt failure emits `priority withdrawal receipt delayed` immediately and repeats only on attempts 7, 31 and 55. The dedicated indicator counts outstanding priority receipts and uses their creation time, including during backoff and manual review. The queue is degraded for a decision, a recent transport failure or a five-minute overdue job. Fifteen minutes overdue or three recent failures in one hour indicate an outage.
 2. **Leave intake running during a relay outage.** A successful submission commits the original declaration, database time, frozen receipt and priority-1 delivery together. Check the worker, queue age, sender, host, TLS, credentials and provider response. Restore the original relay. Pending receipts retry automatically for up to 80 attempts. The default backoff starts at 30 seconds and caps at one hour, allowing over 72 hours of transient failures. Check custom settings separately. Migration 27 extends active budgets. Review already failed and uncertain messages manually after the upgrade. Check that the oldest pending receipt clears and compare the case, original filing time, content, Message-ID and later handoff time. Keep buyer data out of incident logs.
 3. For a permanent failure or exhausted budget, correct the cause and use the queue retry on the existing intent. For an uncertain handoff, reconcile the Message-ID with the relay first. A retry can duplicate a delivered message. Approve a relay change only after checking the original handoff. Escalate undeliverable addresses to a case handler for verified, documented durable follow-up. Never recreate the declaration or move its filing time. Respect recipient erasure and expired evidence.
+4. **With KulaMail, acceptance is not delivery.** A withdrawal receipt without a proved outcome one hour after acceptance joins **À traiter**. The log repeats `priority withdrawal receipts need operator attention` every hour with a count, and a refusal logs `KulaMail reported a refused, blocked or unwanted transactional email` at once. Open the message and follow its timeline.
+
+   | State | Decision |
+   | --- | --- |
+   | **À vérifier** | Use **Vérifier auprès de KulaMail**, or search the message in KulaMail. Close the case if it was sent. Request a new sending only after confirming that KulaMail never received it. |
+   | **Envoi bloqué** | Lift the block in KulaMail with the customer's agreement, then confirm it in Gelyan. |
+   | **Rejeté par la messagerie** (permanent) | No retry is offered. Hand the original receipt over another way. |
+   | **Accepté par KulaMail**, silent | Check the webhook, then KulaMail. A delivery confirmation says that the recipient's server accepted the message, never that it was read. |
+
+5. For another durable handoff, open the case, copy **Texte de l’accusé d’origine** and send it without changing it. Record the channel, the real date and time and the evidence under **Consigner une remise par un autre moyen**. The filing time never changes.
 
 ## Review deadlines and privacy holds
 

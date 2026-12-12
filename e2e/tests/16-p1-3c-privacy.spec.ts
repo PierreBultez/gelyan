@@ -171,7 +171,7 @@ for (const viewport of VIEWPORTS) {
       if (!reply.ok()) return false;
       const { messages } = await reply.json();
       return messages.some((message: { kind: string; delivery_status: string }) =>
-        message.kind === 'export_ready' && message.delivery_status === 'sent');
+        message.kind === 'export_ready' && message.delivery_status === 'captured');
     }).toBe(true);
     const requestUrl = page.url();
     const requestId = requestUrl.split('/').at(-1) ?? '';
