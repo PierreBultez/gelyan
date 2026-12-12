@@ -470,8 +470,10 @@
             <p class="mt-1 text-xs text-text-muted">L'exclusion s'applique dès que le produit parent OU la variante est exclu.</p>
           </div>
         }
+        <mat-slide-toggle [formField]="fields.rapidlyPerishable">Bien périssable menacé d’une altération rapide</mat-slide-toggle>
+        <p class="mb-4 text-sm text-text-muted">La boutique affiche le prix en vigueur sans annoncer de réduction pour ce produit et ses variantes. Le motif de rétractation « Bien rapidement périssable » a le même effet.</p>
         <p class="mb-3 text-sm text-text-muted">Par défaut, le client dispose de 14 jours. N'excluez un produit que dans les cas prévus à l'article L221-28.</p>
-        <mat-slide-toggle [formField]="fields.isWithdrawalExcluded">Exclure ce produit du droit de rétractation</mat-slide-toggle>
+        <mat-slide-toggle data-testid="withdrawal-switch" [formField]="fields.isWithdrawalExcluded">Exclure ce produit du droit de rétractation</mat-slide-toggle>
         @if (model().isWithdrawalExcluded) {
           <mat-form-field appearance="outline" class="mt-3">
             <mat-label>Motif légal</mat-label>

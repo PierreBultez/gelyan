@@ -1,0 +1,141 @@
+import { Component, inject } from '@angular/core';
+import { ActivatedRoute, RouterLink } from '@angular/router';
+import { getStorefrontTermsResource } from '@gelyan/sdk-angular';
+
+import { SeoService } from '../core/seo.service';
+import { StoreContextService } from '../core/store-context.service';
+import { MediatorComponent } from '../ui/mediator.component';
+import { TrackerChoices } from '../core/tracker-choices';
+
+@Component({
+  selector: 'kp-terms',
+  template: `
+    @if (terms.hasValue() && terms.value(); as publication) {
+      @if (publication.version === store.termsVersion()) {
+        <p class="kp-overline mb-4">Version {{ publication.version }}</p>
+        <div class="whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="sale-terms">{{ publication.text }}</div>
+      } @else {
+        <p role="alert">Les conditions ont changé. Rechargez la boutique avant de commander.</p>
+      }
+    } @else if (terms.error()) {
+      <p role="alert">Les conditions de vente sont indisponibles. Contactez le vendeur avant de commander.</p>
+    } @else {
+      <p role="status">Chargement des conditions de vente…</p>
+    }
+  `,
+})
+class TermsComponent {
+  protected readonly store = inject(StoreContextService);
+  protected readonly terms = getStorefrontTermsResource();
+}
+
+@Component({
+  selector: 'kp-legal-page',
+  imports: [RouterLink, MediatorComponent, TermsComponent],
+  template: `
+    <article class="kp-section kp-stack mx-auto max-w-[42rem] gap-5 [overflow-wrap:anywhere]">
+      <h1 class="kp-h1">{{ title }}</h1>
+      @switch (path) {
+        @case ('legal/cgv') {
+          @if (store.termsVersion()) {
+            <kp-terms />
+            @if (store.value()?.mediator; as mediator) {
+              <a class="kp-link self-start" [href]="mediator.website" rel="noreferrer">
+                {{ store.demoMode() ? 'La médiation sur economie.gouv.fr' : 'Site du médiateur' }}
+              </a>
+            }
+          } @else if (store.value()) {
+            <p>Les ventes sont fermées. Aucune condition de vente n’est publiée.</p>
+          }
+          <a class="kp-link self-start" routerLink="/aide/garanties-legales">Notice de garantie légale</a>
+        }
+        @case ('legal/mentions-legales') {
+          <h2 class="kp-h2">Éditeur de la boutique {{ store.storeName() }}</h2>
+          <p>{{ store.legalEntityName() }}</p>
+          @if (store.value()?.registered_office; as address) {
+            <p>Siège social · {{ address }}</p>
+          }
+          @if (store.value()?.seller_siren; as siren) {
+            <p>SIREN · {{ siren }}</p>
+          }
+          @if (store.demoMode()) {
+            <p>Les coordonnées et les identifiants de cette boutique de démonstration sont fictifs.</p>
+          }
+          <a class="kp-link self-start" routerLink="/aide/contact">Contact et médiation</a>
+          <a class="kp-link self-start" routerLink="/legal/cgv">Conditions générales de vente</a>
+        }
+        @case ('legal/donnees-personnelles') {
+          <p>Le vendeur utilise vos coordonnées et vos adresses pour traiter votre commande, la livrer,
+            répondre à vos demandes et respecter ses obligations comptables.</p>
+          <p>Vous pouvez demander une copie, la portabilité ou l’effacement de vos données.
+            Les justificatifs soumis à une obligation de conservation sont placés en archive à accès restreint
+            avant leur anonymisation.</p>
+          <a class="kp-link self-start" routerLink="/confidentialite">Exercer mes droits sur mes données</a>
+          <a class="kp-link self-start" routerLink="/legal/cookies">Cookies et préférences</a>
+        }
+        @case ('legal/cookies') {
+          <p>Le stockage indispensable permet de conserver votre panier et de sécuriser la connexion.
+            Votre choix est mémorisé sur ce navigateur pendant six mois. Vous pouvez le modifier à tout moment.</p>
+          @if (choices.purposes().length) {
+            @for (purpose of choices.purposes(); track purpose.id) {
+              <p>{{ purpose.label }} · {{ purpose.detail }}</p>
+            }
+            <button type="button" class="kp-btn self-start" (click)="choices.open()">Modifier mes choix</button>
+          } @else {
+            <p>Aucun traceur facultatif n’est activé.</p>
+          }
+        }
+        @case ('aide/livraison-retours') {
+          <p>Le panier et le récapitulatif de commande indiquent les modes de livraison disponibles et leur prix.
+            Les articles immatériels ne nécessitent pas d’expédition.</p>
+          <p>Pour les biens éligibles, vous disposez de 14 jours après réception du dernier bien pour
+            déclarer votre rétractation. Vous pouvez aussi envoyer au vendeur le formulaire reçu avec la commande.</p>
+          @if (store.withdrawalUrl() || store.nativeWithdrawal()) {
+            <a class="kp-link self-start" [href]="store.withdrawalUrl() ?? '/retractation'" rel="noreferrer">Déclarer une rétractation</a>
+          }
+          <a class="kp-link self-start" routerLink="/legal/cgv">Conditions générales de vente</a>
+        }
+        @default {
+          <p>Pour une question ou une réclamation, écrivez au vendeur. Précisez la référence de votre commande si vous la connaissez.</p>
+          <kp-mediator />
+          @if (store.value()?.mediator) {
+            <button class="kp-btn self-start" type="button" (click)="download()">Télécharger les coordonnées du médiateur</button>
+          }
+          <a class="kp-link self-start" routerLink="/legal/cgv">Conditions générales de vente</a>
+        }
+      }
+      <div class="kp-sm border-t border-border pt-4">
+        <p>Vendeur · {{ store.legalEntityName() }}</p>
+        @if (store.withdrawalContact(); as email) {
+          <a class="kp-link" [href]="'mailto:' + email">{{ email }}</a>
+        }
+      </div>
+    </article>
+  `,
+})
+export class LegalPageComponent {
+  protected readonly store = inject(StoreContextService);
+  protected readonly choices = inject(TrackerChoices);
+  private readonly route = inject(ActivatedRoute).snapshot;
+  protected readonly title = String(this.route.data['title']);
+  protected readonly path = this.route.routeConfig?.path;
+
+  constructor() {
+    inject(SeoService).setPage({ title: this.title });
+  }
+
+  protected download(): void {
+    const mediator = this.store.value()?.mediator;
+    if (!mediator) return;
+    const text = [
+      this.store.legalEntityName(), 'Médiation de la consommation',
+      'Si votre réclamation écrite reste sans solution, vous pouvez saisir gratuitement le médiateur.',
+      mediator.name, mediator.contact, mediator.website,
+    ].join('\n');
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+    link.download = 'mediation.txt';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+}

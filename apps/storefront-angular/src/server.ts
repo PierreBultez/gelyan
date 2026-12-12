@@ -20,6 +20,16 @@ import {
   ifNoneMatchSatisfied,
 } from './ssr-cache';
 
+// Only public configuration is stamped into the common HTML shell (including
+// client-only checkout). No visitor state or tracker URL is rendered or preloaded.
+const trackerMeta = ['audience', 'catalog'].map((purpose) => {
+  const variable = 'GELYAN_TRACKER_' + purpose.toUpperCase() + '_VERSION';
+  const version = process.env[variable]?.trim();
+  if (!version) return '';
+  if (!/^[\w.-]{1,48}$/.test(version)) throw new Error('Invalid version in ' + variable);
+  return '<meta name="gelyan-' + purpose + '" content="' + version + '">';
+}).join('');
+
 const browserDistFolder = resolve(import.meta.dirname, '../browser');
 const internalApiOrigin = (
   process.env['GELYAN_API_INTERNAL_URL'] ?? 'http://127.0.0.1:8080'
@@ -336,7 +346,9 @@ async function writeHtmlResponse(
   }
   const capability = pathname === '/confidentialite/verification' || pathname === '/confidentialite/telechargement';
   const cacheControl = capability ? 'no-store' : htmlCacheControl(pathname, response.status);
-  const body = Buffer.from(await response.arrayBuffer());
+  const body = isHtml && trackerMeta
+    ? Buffer.from((await response.text()).replace('</head>', trackerMeta + '</head>'))
+    : Buffer.from(await response.arrayBuffer());
   const headers: Record<string, string> = {};
   response.headers.forEach((value, key) => {
     if (key !== 'content-length' && key !== 'transfer-encoding' && key !== 'connection') {
@@ -344,6 +356,7 @@ async function writeHtmlResponse(
     }
   });
   headers['cache-control'] = cacheControl;
+  if (trackerMeta) headers['referrer-policy'] = 'strict-origin';
   if (capability) {
     headers['referrer-policy'] = 'no-referrer';
     delete headers['etag'];
