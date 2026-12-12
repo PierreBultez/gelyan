@@ -496,6 +496,11 @@ impl ConfigService {
         Ok(out)
     }
 
+    /// Key that protects credentials stored outside `config_values`.
+    pub(crate) const fn master_key(&self) -> &MasterKey {
+        &self.master_key
+    }
+
     /// Key that signs privacy capability links (verification and export download).
     pub fn privacy_capability_key(&self) -> crate::privacy::CapabilityKey {
         crate::privacy::CapabilityKey::new(
@@ -811,6 +816,8 @@ impl ConfigService {
                     .load_effective_module_values_tx(&mut tx, channel_id, store_id, module_id)
                     .await?;
                 crate::mail::settings::validate_saved_mail_config(&merged)?;
+                crate::mail::kulamail::connection::require_ready_tx(&mut tx, channel_id, store_id)
+                    .await?;
             }
         }
 

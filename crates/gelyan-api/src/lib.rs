@@ -6,6 +6,7 @@
 pub mod admin;
 pub mod admin_catalog;
 pub mod admin_invoicing;
+pub mod admin_kulamail;
 pub mod admin_mail;
 pub mod catalog_dto;
 pub mod dto;
@@ -62,6 +63,7 @@ pub struct AppState {
     /// consommation) validated at startup; `None` = the storefront keeps its `/retractation` page.
     pub withdrawal_url: Option<String>,
     pub(crate) native_withdrawal: bool,
+    pub(crate) kulamail: Option<Arc<gelyan_core::mail::kulamail::KulamailService>>,
     pub mediator: Option<dto::MediatorDto>,
     pub version: &'static str,
     pub registry: Arc<GelyanRegistry>,
@@ -144,6 +146,7 @@ impl AppState {
                 .filter(|v| !v.is_empty()),
             mediator: cfg.mediator,
             native_withdrawal: false,
+            kulamail: None,
             version: env!("CARGO_PKG_VERSION"),
             registry,
             config_service,
@@ -176,6 +179,16 @@ impl AppState {
     #[must_use]
     pub fn with_native_withdrawal(mut self, enabled: bool) -> Self {
         self.native_withdrawal = enabled;
+        self
+    }
+
+    /// Attach the KulaMail integration (settings, message follow-up and callbacks).
+    #[must_use]
+    pub fn with_kulamail(
+        mut self,
+        service: Arc<gelyan_core::mail::kulamail::KulamailService>,
+    ) -> Self {
+        self.kulamail = Some(service);
         self
     }
 
@@ -328,6 +341,68 @@ fn privacy_storefront_routes(state: &AppState) -> Router<AppState> {
         .layer(middleware::from_fn(security::privacy_response_headers))
 }
 
+fn kulamail_settings_routes() -> Router<AppState> {
+    Router::new()
+        .route("/", get(admin_kulamail::get_kulamail))
+        .route("/connections", post(admin_kulamail::post_connection))
+        .route(
+            "/connections/{id}/send-key",
+            put(admin_kulamail::put_send_key),
+        )
+        .route(
+            "/connections/{id}/full-key",
+            put(admin_kulamail::put_full_key),
+        )
+        .route(
+            "/connections/{id}/webhook-secret",
+            put(admin_kulamail::put_webhook_secret),
+        )
+        .route(
+            "/connections/{id}/webhook",
+            post(admin_kulamail::post_webhook),
+        )
+        .route(
+            "/connections/{id}/domains",
+            get(admin_kulamail::get_domains),
+        )
+        .route(
+            "/connections/{id}/domains/verify",
+            post(admin_kulamail::post_verify_domains),
+        )
+        .route("/connections/{id}/test", post(admin_kulamail::post_test))
+        .route(
+            "/connections/{id}/activate",
+            post(admin_kulamail::post_activate),
+        )
+        .route(
+            "/connections/{id}/retire",
+            post(admin_kulamail::post_retire),
+        )
+}
+
+/// Signed KulaMail callbacks: bounded body, no session, never cached.
+fn kulamail_callback_routes() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/webhooks/v1/kulamail/{token}",
+            post(admin_kulamail::post_callback),
+        )
+        .layer(DefaultBodyLimit::max(
+            gelyan_core::mail::kulamail::feedback::MAX_CALLBACK_BYTES,
+        ))
+        .layer(middleware::from_fn(security::disable_admin_cache))
+}
+
+/// Request path for the logs. The opaque part of a callback address is not written there.
+fn logged_path(path: &str) -> &str {
+    const CALLBACK: &str = gelyan_core::mail::kulamail::connection::CALLBACK_PATH;
+    if path.starts_with(CALLBACK) {
+        CALLBACK
+    } else {
+        path
+    }
+}
+
 fn admin_routes(state: &AppState) -> Router<AppState> {
     let login_route = Router::new()
         .route("/auth/login", post(admin::post_login))
@@ -385,6 +460,10 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
         .route(
             "/withdrawals/{id}/complete",
             post(withdrawals::complete_withdrawal),
+        )
+        .route(
+            "/withdrawals/{id}/receipt-handoffs",
+            post(withdrawals::record_receipt_handoff),
         )
         // Sprint P1.3c — data subject rights and the restricted archive
         .route("/privacy/access", get(privacy::get_privacy_access))
@@ -491,6 +570,18 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
         .route(
             "/mail/outbox/{id}/retry",
             post(admin_mail::post_retry_mail_outbox_item),
+        )
+        .route(
+            "/mail/outbox/{id}/check",
+            post(admin_kulamail::post_check_message),
+        )
+        .route(
+            "/mail/outbox/{id}/close",
+            post(admin_kulamail::post_close_message),
+        )
+        .nest(
+            "/mail/kulamail",
+            kulamail_settings_routes().layer(DefaultBodyLimit::max(16 * 1024)),
         )
         .route("/payment-alerts", get(admin::list_payment_alerts_handler))
         .route(
@@ -720,7 +811,8 @@ pub fn build_app_router(
         .route("/health", get(health::get_health))
         .route("/media/{*key}", get(media_static::get_media_blob))
         .nest("/api/store/v1", storefront_routes(&state))
-        .nest("/api/admin/v1", admin_routes(&state));
+        .nest("/api/admin/v1", admin_routes(&state))
+        .merge(kulamail_callback_routes());
 
     for ext in extensions {
         router = router.merge(ext.routes());
@@ -784,7 +876,7 @@ fn apply_common_layers(router: Router<AppState>, state: AppState) -> Router {
                 tracing::info_span!(
                     "http_request",
                     method = %request.method(),
-                    uri = %request.uri().path(),
+                    uri = %logged_path(request.uri().path()),
                     request_id = %request_id,
                 )
             }),

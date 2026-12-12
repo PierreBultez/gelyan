@@ -22,7 +22,10 @@ use crate::mail_dto::{
 use crate::security::AuthenticatedAdmin;
 use crate::{ApiError, AppState};
 
-fn require_mail_queue_role(auth: &AuthenticatedAdmin, instance: &str) -> Result<(), ApiError> {
+pub(crate) fn require_mail_queue_role(
+    auth: &AuthenticatedAdmin,
+    instance: &str,
+) -> Result<(), ApiError> {
     if can_manage_mail_queue(&auth.session.admin.role_code) {
         return Ok(());
     }
@@ -71,6 +74,9 @@ pub async fn get_mail_outbox(
         template: query.template,
         q: None,
         store_id: query.store_id,
+        order_id: query.order_id,
+        state: query.state,
+        attention: query.attention,
         limit: query.limit,
         offset: query.offset,
     };
@@ -109,6 +115,9 @@ pub async fn post_search_mail_outbox(
         template: body.template,
         q: body.q,
         store_id: body.store_id,
+        order_id: body.order_id,
+        state: body.state,
+        attention: body.attention,
         limit: body.limit,
         offset: body.offset,
     };
@@ -189,7 +198,7 @@ pub async fn get_mail_outbox_item(
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "Missing X-Gelyan-Client anti-CSRF header or insufficient role (requires admin or super_admin)", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Not found", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 409, description = "Already sent, or not retryable (in flight or concurrent retry)", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Already sent, not retryable (in flight or concurrent retry), address refused, or a confirmation is required first (`provider_outcome_unresolved`, `suppression_must_be_lifted`)", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 400, description = "Malformed delivery intent id or JSON body", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 415, description = "Body is not application/json", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Unknown body field", body = ProblemDetails, content_type = "application/problem+json"),
@@ -203,9 +212,15 @@ pub async fn post_retry_mail_outbox_item(
 ) -> Result<Json<AdminMailOutboxDetailDto>, ApiError> {
     let instance = format!("/api/admin/v1/mail/outbox/{id}/retry");
     require_mail_queue_role(&auth, &instance)?;
-    let detail = retry_email_outbox(&state.db, id, body.accept_relay_change)
-        .await
-        .map_err(|err| ApiError::from(err).with_instance(&instance))?;
+    let detail = retry_email_outbox(
+        &state.db,
+        id,
+        auth.session.admin.id,
+        body.accept_relay_change,
+        body.basis.map(Into::into),
+    )
+    .await
+    .map_err(|err| ApiError::from(err).with_instance(&instance))?;
     tracing::info!(
         target: "gelyan::audit",
         admin_id = %auth.session.admin.id,

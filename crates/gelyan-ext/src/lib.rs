@@ -796,6 +796,8 @@ pub struct EmailTransportError {
     pub code: &'static str,
     /// Numeric reply code returned by an SMTP relay (e.g. `550`), when one was received.
     pub reply_code: Option<u16>,
+    /// Delay requested by the provider before the next attempt.
+    pub retry_after_seconds: Option<u32>,
 }
 
 impl EmailTransportError {
@@ -805,6 +807,7 @@ impl EmailTransportError {
             category: EmailFailureCategory::Transient,
             code,
             reply_code: None,
+            retry_after_seconds: None,
         }
     }
 
@@ -814,6 +817,7 @@ impl EmailTransportError {
             category: EmailFailureCategory::Permanent,
             code,
             reply_code: None,
+            retry_after_seconds: None,
         }
     }
 
@@ -823,12 +827,19 @@ impl EmailTransportError {
             category: EmailFailureCategory::Uncertain,
             code,
             reply_code: None,
+            retry_after_seconds: None,
         }
     }
 
     #[must_use]
     pub const fn with_reply_code(mut self, reply_code: u16) -> Self {
         self.reply_code = Some(reply_code);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_retry_after(mut self, seconds: Option<u32>) -> Self {
+        self.retry_after_seconds = seconds;
         self
     }
 }
@@ -849,6 +860,24 @@ impl std::error::Error for EmailTransportError {}
 pub struct EmailSendReceipt {
     /// Provider-side message id when the transport exposes one (SMTP: none; KulaMail P1.3e: yes).
     pub provider_message_id: Option<String>,
+    /// The provider recorded the message but blocked it (address on its suppression list).
+    #[serde(default)]
+    pub suppressed: bool,
+    /// Provider time of the acceptance, when it reports one.
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub accepted_at: Option<time::OffsetDateTime>,
+}
+
+impl EmailSendReceipt {
+    /// Receipt of a transport that only confirms the handoff.
+    #[must_use]
+    pub const fn accepted(provider_message_id: Option<String>) -> Self {
+        Self {
+            provider_message_id,
+            suppressed: false,
+            accepted_at: None,
+        }
+    }
 }
 
 /// The relay chosen for ONE delivery attempt, resolved from a single configuration snapshot.
@@ -1085,9 +1114,7 @@ impl EmailTransport for CaptureEmailTransport {
             ));
             self.prune(&mut guard, now);
         }
-        Ok(EmailSendReceipt {
-            provider_message_id: None,
-        })
+        Ok(EmailSendReceipt::accepted(None))
     }
 }
 

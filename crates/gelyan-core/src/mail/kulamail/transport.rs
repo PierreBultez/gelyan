@@ -1,0 +1,106 @@
+//! [`EmailTransport`] adapter over the KulaMail API.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use gelyan_ext::{EmailMessage, EmailRoute, EmailSendReceipt, EmailTransport, EmailTransportError};
+use gelyan_types::Scope;
+use uuid::Uuid;
+
+use super::client::{CallError, CallOutcome, PreparedSend};
+use super::connection::active_for_store;
+use super::{KULAMAIL_TRANSPORT, KulamailService};
+
+/// Connection selected for one attempt. The key stays in memory.
+pub(crate) struct ConnectionRoute {
+    pub connection_id: Uuid,
+    pub space_id: String,
+    pub mode: String,
+    pub send_key: String,
+}
+
+/// The same connection once the attempt is recorded, with the exact request to send.
+pub(crate) struct BoundRoute {
+    pub send_key: String,
+    pub request: PreparedSend,
+}
+
+#[must_use]
+pub(crate) fn relay_id(connection_id: Uuid) -> String {
+    format!("{KULAMAIL_TRANSPORT}:{connection_id}")
+}
+
+pub struct KulamailEmailTransport {
+    service: Arc<KulamailService>,
+}
+
+impl KulamailEmailTransport {
+    #[must_use]
+    pub const fn new(service: Arc<KulamailService>) -> Self {
+        Self { service }
+    }
+}
+
+#[async_trait]
+impl EmailTransport for KulamailEmailTransport {
+    fn code(&self) -> &'static str {
+        KULAMAIL_TRANSPORT
+    }
+
+    async fn resolve_route(&self, scope: Scope) -> Result<EmailRoute, EmailTransportError> {
+        let Scope::Store(store_id) = scope else {
+            return Err(EmailTransportError::permanent("config_invalid"));
+        };
+        let route = active_for_store(&self.service, store_id)
+            .await
+            .map_err(|_| EmailTransportError::transient("config_unavailable"))?
+            .ok_or(EmailTransportError::permanent("kulamail_not_connected"))?;
+        Ok(EmailRoute::with_private(
+            relay_id(route.connection_id),
+            Arc::new(route),
+        ))
+    }
+
+    /// Accepts only a route bound by [`super::delivery::bind_attempt_tx`]: no request leaves
+    /// before its idempotency key is durable.
+    async fn send(
+        &self,
+        route: &EmailRoute,
+        _message: &EmailMessage,
+    ) -> Result<EmailSendReceipt, EmailTransportError> {
+        if self.service.demo_mode {
+            return Err(EmailTransportError::permanent("demo_mode_capture_only"));
+        }
+        let bound = route
+            .private::<BoundRoute>()
+            .ok_or(EmailTransportError::permanent("route_mismatch"))?;
+        match self
+            .service
+            .client
+            .send(&bound.send_key, &bound.request)
+            .await
+        {
+            Ok(accepted) => Ok(EmailSendReceipt {
+                provider_message_id: Some(accepted.id),
+                suppressed: accepted.suppressed,
+                accepted_at: Some(accepted.created_at),
+            }),
+            Err(err) => Err(transport_error(err)),
+        }
+    }
+}
+
+fn transport_error(err: CallError) -> EmailTransportError {
+    let mapped = match err.outcome {
+        CallOutcome::NotProcessed | CallOutcome::Limited => {
+            EmailTransportError::transient(err.code)
+        }
+        CallOutcome::Refused => EmailTransportError::permanent(err.code),
+        CallOutcome::Unknown => EmailTransportError::uncertain(err.code),
+    }
+    .with_retry_after(err.retry_after_seconds);
+    match err.status {
+        Some(status) => mapped.with_reply_code(status),
+        None => mapped,
+    }
+}

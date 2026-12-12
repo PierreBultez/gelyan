@@ -9,6 +9,7 @@ use utoipa::OpenApi;
 use crate::admin;
 use crate::admin_catalog;
 use crate::admin_invoicing;
+use crate::admin_kulamail;
 use crate::admin_mail;
 use crate::catalog_dto::{
     AdminAttributeDefinitionDto, AdminAttributeListResponseDto, AdminAttributeOptionDto,
@@ -331,6 +332,7 @@ impl utoipa::Modify for AdminHttpContract {
         crate::withdrawals::match_withdrawal,
         crate::withdrawals::decide_withdrawal,
         crate::withdrawals::complete_withdrawal,
+        crate::withdrawals::record_receipt_handoff,
         crate::privacy::post_privacy_request,
         crate::privacy::post_privacy_verification,
         crate::privacy::post_privacy_export_download,
@@ -469,6 +471,19 @@ impl utoipa::Modify for AdminHttpContract {
         admin_mail::get_mail_health,
         admin_mail::get_mail_outbox_item,
         admin_mail::post_retry_mail_outbox_item,
+        admin_kulamail::post_check_message,
+        admin_kulamail::post_close_message,
+        admin_kulamail::get_kulamail,
+        admin_kulamail::post_connection,
+        admin_kulamail::put_send_key,
+        admin_kulamail::put_full_key,
+        admin_kulamail::put_webhook_secret,
+        admin_kulamail::post_webhook,
+        admin_kulamail::get_domains,
+        admin_kulamail::post_verify_domains,
+        admin_kulamail::post_test,
+        admin_kulamail::post_activate,
+        admin_kulamail::post_retire,
     ),
     components(
         schemas(

@@ -52,31 +52,54 @@ pub struct MailHealth {
     /// Transport-level failures (connection, TLS, authentication, relay refusals, unknown
     /// outcomes) recorded during the last hour.
     pub recent_transport_failures: i64,
+    /// Messages accepted by the provider, then refused, blocked or reported as unwanted.
+    pub rejected_count: i64,
+    /// Withdrawal receipts accepted by the provider more than an hour ago without an outcome.
+    pub unconfirmed_receipts: i64,
     pub checked_at: OffsetDateTime,
 }
 
 /// Compute the delivery health from the queue (one snapshot).
 pub async fn mail_delivery_health(pool: &PgPool) -> Result<MailHealth, GelyanError> {
-    let row: (i64, i64, i64, Option<i64>, i64, OffsetDateTime, i64, Option<i64>) = sqlx::query_as(
+    type HealthRow = (
+        i64,
+        i64,
+        i64,
+        Option<i64>,
+        i64,
+        OffsetDateTime,
+        i64,
+        Option<i64>,
+        i64,
+        i64,
+    );
+    let row: HealthRow = sqlx::query_as(
         r#"
         SELECT
-            COUNT(*) FILTER (WHERE status = 'failed'),
-            COUNT(*) FILTER (WHERE status = 'uncertain'),
+            COUNT(*) FILTER (WHERE status = 'failed' AND needs_attention),
+            COUNT(*) FILTER (WHERE status = 'uncertain' AND needs_attention),
             COUNT(*) FILTER (WHERE status IN ('pending', 'in_progress', 'sending') AND run_at <= now()),
             (EXTRACT(EPOCH FROM now() - MIN(run_at) FILTER (
                 WHERE status IN ('pending', 'in_progress', 'sending') AND run_at <= now())))::bigint,
             COUNT(*) FILTER (
                 WHERE updated_at > now() - interval '1 hour'
                   AND failure_code IS NOT NULL
-                  AND (failure_code LIKE 'smtp\_%' OR failure_code IN (
+                  AND (failure_code LIKE 'smtp\_%'
+                       OR (failure_code LIKE 'kulamail\_%'
+                           AND failure_code NOT IN ('kulamail_suppressed', 'kulamail_invalid_recipient'))
+                       OR failure_code IN (
                         'config_invalid', 'config_unavailable', 'transport_unavailable',
                         'send_deadline_exceeded', 'retries_exhausted',
                         'worker_interrupted_after_handoff'))),
             now(),
-            COUNT(*) FILTER (WHERE template_id='withdrawal_acknowledgment' AND status IN ('pending','in_progress','sending','failed','uncertain')),
+            COUNT(*) FILTER (WHERE template_id='withdrawal_acknowledgment' AND status IN ('pending','in_progress','sending','failed','uncertain')
+                AND NOT closed AND NOT handed_over),
             EXTRACT(EPOCH FROM now() - MIN(created_at) FILTER (WHERE template_id='withdrawal_acknowledgment'
-                AND status IN ('pending','in_progress','sending','failed','uncertain')))::bigint
-        FROM email_outbox
+                AND status IN ('pending','in_progress','sending','failed','uncertain')
+                AND NOT closed AND NOT handed_over))::bigint,
+            COUNT(*) FILTER (WHERE status = 'sent' AND needs_attention AND NOT unconfirmed),
+            COUNT(*) FILTER (WHERE unconfirmed AND needs_attention)
+        FROM email_outbox JOIN mail_delivery_states ON email_id = id
         "#,
     )
     .fetch_one(pool)
@@ -96,9 +119,11 @@ pub async fn mail_delivery_health(pool: &PgPool) -> Result<MailHealth, GelyanErr
         checked_at,
         outstanding_receipts,
         oldest_receipt_seconds,
+        rejected_count,
+        unconfirmed_receipts,
     ) = row;
     let status = classify(
-        failed_count + uncertain_count,
+        failed_count + uncertain_count + rejected_count + unconfirmed_receipts,
         oldest_due_seconds.max(oldest_receipt_seconds),
         recent,
     );
@@ -111,6 +136,8 @@ pub async fn mail_delivery_health(pool: &PgPool) -> Result<MailHealth, GelyanErr
         outstanding_receipts,
         oldest_receipt_seconds,
         recent_transport_failures: recent,
+        rejected_count,
+        unconfirmed_receipts,
         checked_at,
     })
 }

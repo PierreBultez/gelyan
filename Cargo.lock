@@ -1112,6 +1112,8 @@ dependencies = [
  "gelyan-payment-bank-transfer",
  "gelyan-search-meilisearch",
  "gelyan-types",
+ "hex",
+ "hmac",
  "http",
  "image",
  "ipnet",
@@ -1126,6 +1128,7 @@ dependencies = [
  "tower",
  "tower-http",
  "tracing",
+ "url",
  "utoipa",
  "uuid",
 ]
@@ -1173,6 +1176,7 @@ dependencies = [
  "quick-xml",
  "rand 0.9.5",
  "ravif",
+ "reqwest",
  "rust_decimal",
  "serde",
  "serde_json",
@@ -1199,6 +1203,7 @@ dependencies = [
  "rust_decimal",
  "serde",
  "serde_json",
+ "time",
  "tokio",
  "uuid",
 ]

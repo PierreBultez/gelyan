@@ -27,6 +27,7 @@ use sqlx::{Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use super::kulamail::delivery::{DecisionBasis, decide_retry_tx};
 use crate::worker::ClaimedAsyncJob;
 
 /// Canonical worker job type carrying ONLY the delivery-intent identifier.
@@ -525,6 +526,32 @@ pub async fn claim_email_for_job_tx(
     }
     match row.status.as_str() {
         "sent" | "failed" | "uncertain" => Ok(ClaimOutcome::Skip),
+        "sending" if super::kulamail::delivery::resumable_tx(tx, &row).await? => {
+            // Same request, same idempotency key: the provider returns the first message.
+            for status in ["pending", "in_progress"] {
+                sqlx::query(
+                    "UPDATE email_outbox
+                     SET status = $2, failure_category = 'uncertain',
+                         failure_code = 'worker_interrupted_after_handoff', smtp_reply_code = NULL,
+                         locked_job_id = CASE WHEN $2 = 'in_progress' THEN $3 END,
+                         locked_at = CASE WHEN $2 = 'in_progress' THEN $4 END
+                     WHERE id = $1",
+                )
+                .bind(row.id)
+                .bind(status)
+                .bind(job.id)
+                .bind(job.locked_at)
+                .execute(&mut **tx)
+                .await
+                .map_err(db_err)?;
+            }
+            let row = load_row_tx(tx, email_id)
+                .await?
+                .ok_or_else(|| GelyanError::Internal {
+                    message: "a locked email row disappeared".to_owned(),
+                })?;
+            Ok(ClaimOutcome::Dispatch(Box::new(row)))
+        }
         "sending" => {
             sqlx::query(
                 r#"
@@ -721,6 +748,19 @@ pub async fn settle_tx(
     .execute(&mut **tx)
     .await
     .map_err(db_err)?;
+    if let Settlement::Retry { backoff_seconds } = settlement
+        && updated.rows_affected() == 1
+    {
+        // The worker reschedules the job with its own backoff and keeps the later date.
+        sqlx::query(
+            "UPDATE async_jobs SET run_at = now() + ($2::bigint * interval '1 second') WHERE id = $1",
+        )
+        .bind(job.id)
+        .bind(backoff_seconds.max(0))
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
+    }
     Ok(updated.rows_affected() == 1)
 }
 
@@ -731,7 +771,9 @@ pub async fn settle_tx(
 pub async fn reserve_manual_retry_tx(
     tx: &mut Transaction<'_, Postgres>,
     email_id: Uuid,
+    actor_id: Uuid,
     accept_relay_change: bool,
+    basis: Option<DecisionBasis>,
 ) -> Result<Uuid, GelyanError> {
     let Some(row) = load_row_tx(tx, email_id).await? else {
         return Err(GelyanError::NotFound {
@@ -755,6 +797,7 @@ pub async fn reserve_manual_retry_tx(
             });
         }
     }
+    decide_retry_tx(tx, &row, actor_id, accept_relay_change, basis).await?;
     let job_id = next_job_id_tx(tx).await?;
     let inserted = sqlx::query(
         r#"

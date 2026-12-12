@@ -167,6 +167,9 @@ pub struct WithdrawalSummaryDto {
     pub review_flags: Vec<String>,
     pub receipt_status: Option<String>,
     pub receipt_transport: Option<String>,
+    /// Same values as the `state` of a message in the e-mail queue.
+    pub receipt_state: Option<String>,
+    pub receipt_needs_attention: bool,
 }
 
 impl From<review::Summary> for WithdrawalSummaryDto {
@@ -181,6 +184,8 @@ impl From<review::Summary> for WithdrawalSummaryDto {
             review_flags: domain.review_flags,
             receipt_status: domain.receipt_status,
             receipt_transport: domain.receipt_transport,
+            receipt_state: domain.receipt_state,
+            receipt_needs_attention: domain.receipt_needs_attention,
         }
     }
 }
@@ -256,6 +261,50 @@ pub struct WithdrawalMailEventDto {
     #[serde(with = "time::serde::rfc3339::option")]
     #[schema(value_type = Option<String>, format = DateTime)]
     pub accepted_at: Option<OffsetDateTime>,
+    /// Provider time of a remote outcome.
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub occurred_at: Option<OffsetDateTime>,
+    pub failure_code: Option<String>,
+}
+
+/// The receipt reached the customer by another durable channel.
+#[derive(Serialize, ToSchema)]
+pub struct WithdrawalHandoffDto {
+    pub actor_name: String,
+    /// `email` | `post` | `in_person` | `other`.
+    pub channel: String,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String, format = DateTime)]
+    pub handed_at: OffsetDateTime,
+    pub evidence: String,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String, format = DateTime)]
+    pub recorded_at: OffsetDateTime,
+}
+
+impl From<review::Handoff> for WithdrawalHandoffDto {
+    fn from(domain: review::Handoff) -> Self {
+        Self {
+            actor_name: domain.actor_name,
+            channel: domain.channel,
+            handed_at: domain.handed_at,
+            evidence: domain.evidence,
+            recorded_at: domain.recorded_at,
+        }
+    }
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WithdrawalHandoffRequest {
+    /// `email` | `post` | `in_person` | `other`.
+    pub channel: String,
+    /// Actual date and time of the handoff, between the filing and now.
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String, format = DateTime)]
+    pub handed_at: OffsetDateTime,
+    pub evidence: String,
 }
 
 impl From<review::MailEvent> for WithdrawalMailEventDto {
@@ -265,6 +314,8 @@ impl From<review::MailEvent> for WithdrawalMailEventDto {
             status: domain.status,
             recorded_at: domain.recorded_at,
             accepted_at: domain.accepted_at,
+            occurred_at: domain.occurred_at,
+            failure_code: domain.failure_code,
         }
     }
 }
@@ -301,6 +352,9 @@ pub struct WithdrawalDetailDto {
     pub credits: Vec<WithdrawalCreditDto>,
     pub email_id: Option<Uuid>,
     pub email_history: Vec<WithdrawalMailEventDto>,
+    pub handoffs: Vec<WithdrawalHandoffDto>,
+    /// Original text of the receipt frozen at the filing.
+    pub receipt_text: String,
     pub invoice_required: bool,
 }
 
@@ -316,6 +370,8 @@ impl From<review::Detail> for WithdrawalDetailDto {
             credits: domain.credits.into_iter().map(Into::into).collect(),
             email_id: domain.email_id,
             email_history: domain.email_history.into_iter().map(Into::into).collect(),
+            handoffs: domain.handoffs.into_iter().map(Into::into).collect(),
+            receipt_text: domain.receipt_text,
             invoice_required: domain.invoice_required,
         }
     }
@@ -541,5 +597,35 @@ pub async fn complete_withdrawal(
 ) -> Result<StatusCode, ApiError> {
     let command = command(&state, &auth, id, body.revision, body.reason).await?;
     review::complete(&state.db, command, &body.return_evidence).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    post, path = "/api/admin/v1/withdrawals/{id}/receipt-handoffs", operation_id = "recordAdminWithdrawalHandoff", tag = "admin",
+    params(("id" = Uuid, Path)), request_body = WithdrawalHandoffRequest,
+    responses(
+        (status = 204, description = "Alternative handoff recorded; the filing time is unchanged"),
+        (status = 403, description = "Case handler permission required", body = ProblemDetails),
+        (status = 404, description = "Case unavailable", body = ProblemDetails),
+        (status = 422, description = "Invalid channel, date or evidence", body = ProblemDetails),
+    )
+)]
+pub async fn record_receipt_handoff(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    AdminPath(id): AdminPath<Uuid>,
+    AdminJson(body): AdminJson<WithdrawalHandoffRequest>,
+) -> Result<StatusCode, ApiError> {
+    let channel = admin_channel(&state, &auth, true).await?;
+    review::record_handoff(
+        &state.db,
+        id,
+        channel,
+        auth.session.admin.id,
+        &body.channel,
+        body.handed_at,
+        &body.evidence,
+    )
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }

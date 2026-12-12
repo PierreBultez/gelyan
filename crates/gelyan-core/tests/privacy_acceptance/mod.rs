@@ -4,7 +4,7 @@
 
 use super::*;
 
-async fn connect_as_privacy(owner: &PgPool) -> PgPool {
+pub(super) async fn connect_as_privacy(owner: &PgPool) -> PgPool {
     sqlx::postgres::PgPoolOptions::new()
         .max_connections(8)
         .after_connect(|conn, _| {
@@ -521,6 +521,26 @@ async fn g1_shared_address_export_and_erasure_are_isolated(pool: PgPool) {
     let text = String::from_utf8(file.bytes.clone()).unwrap();
     let doc: serde_json::Value = serde_json::from_slice(&file.bytes).unwrap();
     assert_eq!(doc["format_version"], json!(export::FORMAT_VERSION));
+    // P1.3e: the messages of the included records, without identifiers of the provider.
+    let messages = doc["access"]["messages"].as_array().unwrap();
+    assert!(
+        messages
+            .iter()
+            .any(|m| m["message"] == "order_confirmation")
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|m| m["message"] == "privacy_verification")
+    );
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| m["message"] == "order_confirmation")
+            .count(),
+        1,
+        "nothing about the other person of this address"
+    );
     assert!(
         doc.get("context").is_some()
             && doc.get("access").is_some()

@@ -14,6 +14,7 @@
 
 pub mod contract;
 pub mod health;
+pub mod kulamail;
 pub mod outbox;
 pub mod privacy;
 pub mod render;
@@ -34,9 +35,9 @@ pub use outbox::{
 };
 pub use render::WithdrawalDestination;
 pub use service::{
-    EmailContext, EmailOutboxDetail, EmailOutboxFilter, EmailOutboxListItem,
-    EmailOutboxListResponse, MailJobHandler, MailService, get_email_outbox_detail,
-    list_email_outbox, retry_email_outbox,
+    DELIVERY_STATES, DeliveryActions, DeliveryFact, EmailContext, EmailOutboxDetail,
+    EmailOutboxFilter, EmailOutboxListItem, EmailOutboxListResponse, KulamailJobHandler,
+    MailJobHandler, MailService, get_email_outbox_detail, list_email_outbox, retry_email_outbox,
 };
 pub use settings::{
     CONFIG_MAIL_LINKS_BASE_URL, CONFIG_MAIL_LOCALE, CONFIG_MAIL_REPLY_TO, CONFIG_MAIL_SENDER_EMAIL,
@@ -183,6 +184,7 @@ pub fn core_mail_config_section_with_metadata() -> ConfigSectionSchemaWithMetada
                 Some("In demo mode the capture transport is always selected first and no SMTP connection is ever opened. Outside demo, SMTP (encrypted) is the default; capture is for local development and tests only."),
                 "smtp",
                 vec![
+                    ("kulamail", "KulaMail (HTTPS API)", Some("API HTTPS de KulaMail, avec suivi de livraison. Nécessite une connexion active et un expéditeur testé.")),
                     ("smtp", "SMTP (encrypted)", Some("Encrypted SMTP relay (STARTTLS or TLS) via lettre.")),
                     ("capture", "Capture (simulated, no external send)", Some("In-process capture: messages are labelled simulated and never leave the server. Demo mode always uses this.")),
                 ],
@@ -331,7 +333,8 @@ fn french_field_text(path: &str) -> Option<(&'static str, Option<&'static str>)>
 
 fn french_option_label(path: &str, value: &str) -> Option<&'static str> {
     Some(match (path, value) {
-        (CONFIG_MAIL_TRANSPORT, "smtp") => "SMTP chiffré",
+        (CONFIG_MAIL_TRANSPORT, "kulamail") => "KulaMail (API HTTPS)",
+        (CONFIG_MAIL_TRANSPORT, "smtp") => "SMTP personnalisé (chiffré)",
         (CONFIG_MAIL_TRANSPORT, "capture") => "Capture (simulation, aucun envoi externe)",
         (CONFIG_MAIL_SMTP_SECURITY, "starttls") => "STARTTLS (recommandé, port 587)",
         (CONFIG_MAIL_SMTP_SECURITY, "tls") => "TLS implicite (port 465)",

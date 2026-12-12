@@ -487,9 +487,7 @@ pub async fn send_with_profile(
         Ok(Ok(resp)) if resp.is_positive() && resp.code().to_string().starts_with('2') => {
             // Best-effort polite close: the message is already accepted.
             let _ = tokio::time::timeout(Duration::from_secs(5), conn.quit()).await;
-            Ok(EmailSendReceipt {
-                provider_message_id: None,
-            })
+            Ok(EmailSendReceipt::accepted(None))
         }
         Ok(Ok(_)) => Err(EmailTransportError::uncertain("smtp_unexpected_reply")),
     }

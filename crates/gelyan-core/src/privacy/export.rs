@@ -29,7 +29,7 @@ use crate::mail::EmailTemplateId;
 /// First path segment of every privacy object (never served by the public media route).
 pub const PRIVACY_STORAGE_PREFIX: &str = "privacy";
 /// Version of the documented export format (`docs/specs/privacy-export-format.md`).
-pub const FORMAT_VERSION: &str = "2.0";
+pub const FORMAT_VERSION: &str = "2.1";
 
 fn not_ready(message: &str) -> GelyanError {
     GelyanError::Conflict {
@@ -118,7 +118,7 @@ pub fn article_15_context(controller_name: &str) -> Value {
         ],
         "source": "Les données proviennent de vous (compte, commande, formulaires) ou sont produites par la boutique lors de l'exécution de vos commandes (statuts, numéros, factures).",
         "automated_decisions": "Aucune décision fondée exclusivement sur un traitement automatisé, y compris le profilage, ne vous concerne.",
-        "transfers": "Aucun transfert hors de l'Union européenne n'est réalisé par la boutique elle-même ; le prestataire de paiement peut en réaliser dans le cadre de ses propres garanties."
+        "transfers": "Aucun transfert hors de l'Union européenne n'est réalisé par la boutique elle-même ; les prestataires de paiement et d'envoi de courriels peuvent en réaliser dans le cadre de leurs propres garanties."
     })
 }
 
@@ -198,7 +198,13 @@ pub async fn prepare_export(
             message: "a copy is already available for download".to_owned(),
         });
     }
-    let data: Value = sqlx::query_scalar("SELECT privacy_subject_data($1, $2)")
+    let mut data: Value = sqlx::query_scalar("SELECT privacy_subject_data($1, $2)")
+        .bind(id)
+        .bind(handler.admin_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_error)?;
+    data["messages"] = sqlx::query_scalar("SELECT privacy_subject_messages($1, $2)")
         .bind(id)
         .bind(handler.admin_id)
         .fetch_one(&mut *tx)
