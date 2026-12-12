@@ -14,7 +14,7 @@ import { E2E, VIEWPORTS, adminTest as test, dismissCookieNotice, expectNoAxeViol
  * The browser opens capabilities for those delivered intents using the disposable stack's
  * fixed test key. The Rust suite independently tests the links produced by the mail renderer.
  */
-test.describe.configure({ mode: 'serial', timeout: 180_000 });
+test.describe.configure({ timeout: 180_000 });
 test.use({ actionTimeout: 20_000 });
 const expect = baseExpect.configure({ timeout: 30_000 });
 const admin = (path: string) => `${E2E.apiUrl}/admin${path}`;
@@ -124,7 +124,11 @@ for (const viewport of VIEWPORTS) {
       await page.goto(admin('/privacy'));
     }
     await expect(page.getByRole('heading', { name: 'Demandes RGPD' })).toBeVisible();
-    if (await page.getByTestId('privacy-no-grant').isVisible()) {
+    const noGrant = page.getByTestId('privacy-no-grant');
+    const queueFilters = page.getByRole('checkbox', { name: 'En cours uniquement' });
+    // The title renders before the asynchronous access check. Both branches here are resolved states.
+    await expect(noGrant.or(queueFilters), 'privacy access check completes').toBeVisible();
+    if (await noGrant.isVisible()) {
       await page.goto(admin('/privacy/archive'));
       await page.getByLabel('Adresse e-mail du compte Admin').fill(E2E.owner.email);
       await page.getByLabel('Motif').last().fill('Délégué à la protection des données');
@@ -135,6 +139,7 @@ for (const viewport of VIEWPORTS) {
       await expectNoAxeViolations(page, `archive restreinte ${viewport.width}`);
       await page.goto(admin('/privacy'));
     }
+    await expect(queueFilters).toBeVisible();
     const masked = `${address[0]}•••@example.invalid`;
     await expect(page.getByText(masked)).toBeVisible();
     await expect(page.getByText(address)).toHaveCount(0);

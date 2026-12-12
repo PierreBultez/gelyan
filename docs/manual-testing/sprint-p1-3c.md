@@ -293,3 +293,10 @@
    capabilities for delivered demo mail intents; the Rust acceptance suite inspects the actual
    message content. In Admin, the assisted identity check and the delivery-address check are
    separate actions.
+
+### Retest the Admin access check
+
+Run the privacy Playwright command above on the disposable database. At 375 px the queue checks
+the owner's permissions, displays the restricted-access notice and lets the owner grant access.
+The queue then shows the masked request. At 1280 px the scenario opens the queue with the existing
+grant. Each viewport reports its own result.
