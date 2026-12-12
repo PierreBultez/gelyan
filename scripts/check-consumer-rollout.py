@@ -1,4 +1,4 @@
-"""Rehearse L2 against the built binaries, an isolated native database and loopback SMTP."""
+"""Rehearse L2 against the built binaries, an isolated native database, loopback SMTP and KulaMail."""
 import argparse
 import contextlib
 import email
@@ -19,6 +19,7 @@ import uuid
 
 BIN = Path("target/debug").resolve()
 PG = os.getenv("GELYAN_DEV_PG", "127.0.0.1:5432")
+ADMIN_PASSWORD = "RolloutPassword!2026"
 DB = "gelyan_rollout_" + uuid.uuid4().hex + "_e2e"
 
 
@@ -66,10 +67,10 @@ def wait_for(predicate, seconds=12):
 
 
 @contextlib.contextmanager
-def server(directory, error=None, **options):
+def server(directory, error=None, bind=None, **options):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
-        bind = "127.0.0.1:" + str(sock.getsockname()[1])
+        bind = bind or "127.0.0.1:" + str(sock.getsockname()[1])
     env = dict(PATH=os.environ["PATH"], DATABASE_URL=url("app"),
                GELYAN_PRIVACY_DATABASE_URL=url("privacy"), GELYAN_BIND_ADDR=bind,
                GELYAN_WORKER_POLL_MS="100", GELYAN_MASTER_KEY="ad" * 32,
@@ -110,9 +111,9 @@ def server(directory, error=None, **options):
             process.wait(timeout=10)
 
 
-def file(call, reference):
+def file(call, reference, receipt_email="lea@example.invalid"):
     return call("withdrawals", dict(given_name="Léa", family_name="Martin",
-                submitted_order_reference=reference, receipt_email="lea@example.invalid"),
+                submitted_order_reference=reference, receipt_email=receipt_email),
                 {"Idempotency-Key": str(uuid.uuid4())})
 
 
@@ -234,6 +235,136 @@ def rehearse(directory, relay, full_retry_window):
     print("Demo captured the receipt without opening SMTP")
 
 
+class Admin:
+    """Configuration through the real Admin API, with its session and anti-CSRF header."""
+
+    def __init__(self, bind):
+        self.base = "http://" + bind + "/api/admin/v1/"
+        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
+        self("auth/login", dict(email="owner@example.org", password=ADMIN_PASSWORD))
+
+    def __call__(self, path, body=None, method=None):
+        request = urllib.request.Request(self.base + path, method=method,
+            data=json.dumps(body).encode() if body is not None else None,
+            headers={"Content-Type": "application/json", "X-Gelyan-Client": "rollout"})
+        with self.opener.open(request, timeout=30) as response:
+            raw = response.read()
+            return json.loads(raw) if raw else None
+
+
+@contextlib.contextmanager
+def kulamail(bind):
+    """The local API mock. Its callbacks go to the rehearsed server."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = str(sock.getsockname()[1])
+    process = subprocess.Popen(["node", "e2e/support/kulamail-mock.mjs"], stdout=subprocess.DEVNULL,
+                               env=dict(PATH=os.environ["PATH"], KULAMAIL_MOCK_PORT=port,
+                                        KULAMAIL_MOCK_CALLBACK_ORIGIN="http://" + bind))
+    origin = "http://127.0.0.1:" + port
+
+    def state():
+        with urllib.request.urlopen(origin + "/__state", timeout=5) as response:
+            return json.load(response)
+
+    def ready():
+        try:
+            return bool(state())
+        except urllib.error.URLError:
+            return False
+
+    try:
+        wait_for(ready)
+        yield origin, state
+    finally:
+        process.terminate()
+        process.wait(timeout=10)
+
+
+def messages_to(state, recipient):
+    return [message for message in state()["messages"] if message["to"] == recipient]
+
+
+def delivery_state(recipient):
+    return sql(f"""SELECT s.state FROM email_outbox e JOIN mail_delivery_states s ON s.email_id=e.id
+        JOIN email_outbox_recipients r ON r.email_id=e.id
+        WHERE r.recipient_email='{recipient}' ORDER BY e.created_at DESC LIMIT 1""")
+
+
+def rehearse_kulamail(directory, relay):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        bind = "127.0.0.1:" + str(sock.getsockname()[1])
+    subprocess.run([BIN / "gelyan-cli", "--database-url", url("migrator"), "admin", "create", "--email",
+                    "owner@example.org", "--role", "super_admin"], check=True, cwd=directory,
+                   stdout=subprocess.DEVNULL, env={**os.environ, "GELYAN_ADMIN_PASSWORD": ADMIN_PASSWORD})
+    smtp_connections = relay.connections
+    choice = """INSERT INTO config_values(scope_type,module_id,path,value_json)
+                VALUES ('global','core_mail','transport','"kulamail"')"""
+    sql(choice)
+    with server(directory, error="active KulaMail connection"):
+        pass
+    sql("DELETE FROM config_values WHERE module_id='core_mail' AND path='transport'")
+    print("KulaMail selected without a tested connection blocks startup")
+    with kulamail(bind) as (origin, state):
+        with server(directory, bind=bind, GELYAN_PREPRODUCTION="true", GELYAN_COOKIE_SECURE="false",
+                    GELYAN_KULAMAIL_TEST_ORIGIN=origin):
+            admin = Admin(bind)
+            base = "mail/kulamail/connections"
+            # The second, closed shop belongs to another legal entity: it keeps SMTP.
+            channel = sql("SELECT channel_id FROM stores WHERE is_active")
+            select = dict(scope_type="channel", scope_id=channel, updates=[dict(module_id="core_mail", path="transport", value="kulamail")])
+            try:
+                admin("config/values", select, "PUT")
+            except urllib.error.HTTPError as error:
+                assert json.load(error)["type"] == "urn:gelyan:error:kulamail_not_ready"
+            else:
+                raise AssertionError("An untested KulaMail transport was saved")
+            entity = sql("SELECT legal_entity_id FROM channels c JOIN stores s ON s.channel_id=c.id WHERE s.is_active")
+            store = sql("SELECT id FROM stores WHERE is_active")
+            connection = admin(base, dict(legal_entity_id=entity, mode="live", send_key="ml_live_mock_send"))
+            path = f"{base}/{connection['id']}/"
+            admin(path + "full-key", dict(key="ml_live_mock_full"), "PUT")
+            admin(path + "webhook", dict(public_origin="https://shop.example.org"))
+            tested = admin(path + "test", dict(store_id=store, recipient="control@example.invalid"))
+            assert tested["last_test"]["outcome"] == "accepted"
+            wait_for(lambda: admin("mail/kulamail")["connections"][0]["last_test"]["callback_at"])
+            admin(path + "activate", {})
+            admin("config/values", select, "PUT")
+        print("Connection tested, signed callback verified, transport selected")
+        options = dict(bind=bind, GELYAN_KULAMAIL_TEST_ORIGIN=origin)
+        with server(directory, **options) as call:
+            assert call("bootstrap")["native_withdrawal"]
+            file(call, "KULA-1", "delivered@example.invalid")
+            wait_for(lambda: delivery_state("delivered@example.invalid") == "delivered")
+            file(call, "KULA-B", "bounced@example.invalid")
+            wait_for(lambda: delivery_state("bounced@example.invalid") == "bounced")
+            wait_for(lambda: "KulaMail reported a refused" in (Path(directory) / "server.log").read_text())
+            file(call, "KULA-2", "silent@example.invalid")
+            wait_for(lambda: delivery_state("silent@example.invalid") == "accepted")
+            file(call, "KULA-3", "lost@example.invalid")
+            wait_for(lambda: messages_to(state, "lost@example.invalid"))
+        # The answer was lost and the server stopped: the same request is repeated, not a new one.
+        sql("UPDATE async_jobs SET run_at=now(), locked_at=locked_at - interval '1 day' "
+            "WHERE job_type='email.deliver' AND status IN ('pending','processing')")
+        with server(directory, **options) as call:
+            wait_for(lambda: delivery_state("lost@example.invalid") == "delivered", 40)
+            assert len(messages_to(state, "lost@example.invalid")) == 1
+            # The first maintenance tick reminds the operator of the refused receipt.
+            wait_for(lambda: "receipts need operator attention" in (Path(directory) / "server.log").read_text())
+            log = (Path(directory) / "server.log").read_text()
+            assert "lost@example.invalid" not in log and "ml_live_mock" not in log and "whsec_" not in log
+        print("Lost answer and restart left one provider message and no private value in the log")
+        print("Refused receipt raised an immediate alert, then the periodic reminder")
+        before = len(state()["calls"])
+        with server(directory, GELYAN_DEMO_MODE="true", GELYAN_KULAMAIL_TEST_ORIGIN=origin) as call:
+            file(call, "DEMO-KULA", "demo@example.invalid")
+            wait_for(lambda: delivery_state("demo@example.invalid") == "captured")
+        assert len(state()["calls"]) == before
+        assert relay.connections == smtp_connections
+    print("Demo never called KulaMail, and no message fell back to SMTP")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--full-retry-window", action="store_true",
@@ -245,5 +376,6 @@ if __name__ == "__main__":
             smtp.outage, smtp.connections, smtp.messages = True, 0, []
             threading.Thread(target=smtp.serve_forever, daemon=True).start()
             rehearse(work, smtp, args.full_retry_window)
+            rehearse_kulamail(work, smtp)
     finally:
         sql("DROP DATABASE " + DB, "postgres")
