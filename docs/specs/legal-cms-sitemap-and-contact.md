@@ -4,46 +4,59 @@
 
 ## 1. What must work when the sprint ships
 
-1. The footer links that today open a *page en préparation* (`/legal/mentions-legales`, `/legal/cgv`, `/legal/donnees-personnelles`, `/legal/cookies`, `/aide/livraison-retours`, `/aide/garanties-legales`, `/aide/contact`) open real pages that the merchant edits in the Admin.
-2. Every published version of a page is kept. The terms of sale shown on the site are the same text that checkout freezes for the buyer.
-3. A production shop cannot run without its mandatory pages published; the Admin says what is missing.
+1. The merchant edits the legal and help pages in the Admin, keeps every published version, and adds their own text to the blocks Gelyan generates.
+2. The merchant edits the seller information (legal notice, host, privacy contacts) in the Admin instead of provisioning it in SQL.
+3. The merchant can publish the terms of sale from the Admin. The text shown on the site is always the text checkout freezes for the buyer.
 4. Search engines find a sitemap listing only indexable public pages, and a `robots.txt` that keeps private and search pages out of the index. A demo shop is never indexed.
 5. A shopper sends a message through a contact form. The merchant receives it by email and in the Admin. The shopper's data is deleted after a stated period.
+
+### Starting point (P1.3d, merged in #55)
+
+| Delivered | Gap owned by P1.4g |
+| --- | --- |
+| The footer pages (`/legal/mentions-legales`, `/legal/cgv`, `/legal/donnees-personnelles`, `/legal/cookies`, `/aide/livraison-retours`, `/aide/garanties-legales`, `/aide/contact`) are rendered by a storefront component with **fixed French text and blocks generated** from `legal_entities` (seller, host, publication director, privacy recipients and retention periods), the mediator settings and the consent purposes. | Versioned CMS pages that keep these generated blocks and add the merchant's own text. |
+| The seller and host fields of `legal_entities` (migration 26) are provisioned in SQL, as `.env.example` explains. | An Admin screen to edit them, with the same validation. |
+| The terms of sale are a plain-text file named by `GELYAN_TERMS_VERSION` and `GELYAN_TERMS_FILE`, registered at start-up as an immutable `contract_documents` row with the mediator block appended. Live B2C start-up refuses to run without them. Checkout rejects an outdated version (`terms_version_mismatch`). | Publication from the Admin, without a restart, under the same freezing rules. |
+| `/aide/contact` shows the seller's email and the mediator. | The contact form. |
 
 ## 2. CMS pages
 
 ### Pages and versions
 
-- A page belongs to one store and has a **slug** (unique in the store with the other route aliases), a status (`draft` or `published`) and a list of **versions**. A version holds the title, the body, the meta title and meta description, its author and creation time, and its publication time once published.
+- A page belongs to one store and has a **slug** (unique in the store with the other route aliases), a status (`draft` or `published`) and a list of **versions**. A version holds the title, the merchant's body, the meta title and meta description, its author and creation time, and its publication time once published.
 - Published versions are immutable. Editing creates a new draft version; **« Publier »** makes it the current version. An older version can be copied into a new draft. Publishing never rewrites history.
-- The body is rich text, sanitised on save by the same allow-list as product descriptions ([CSV import spec §3.5](product-csv-import.md#35-html-descriptions)), plus internal links to other pages. No scripts, embeds, iframes or inline styles, so a page can never load a third-party resource.
+- The body is rich text, sanitised on save by the same allow-list as product descriptions ([CSV import spec §3.5](product-csv-import.md#35-html-descriptions)), plus internal links to other pages. No scripts, embeds, iframes or inline styles, so a page can never load a third-party resource. The terms of sale are the exception: they stay plain text (see below).
 - The Admin editor is a ProseMirror-based component (MIT) limited to the allowed elements, with a preview in the Kopang styles. No commercial editor extension is used.
 - Pages are served through the existing cookieless `/resolve` (`target_type = 'cms_page'`) and SSR, with the same cache rules as product pages. A page can be marked *noindex*.
+- The merchant can also create free pages (for example *Notre histoire*) with their own slug.
 
 ### System pages
 
-Each store has system pages with a fixed **key** and an initial slug matching today's footer links. Their key cannot be removed; their slug can change, with a 301 alias from the old one.
+Each store has system pages with a fixed **key** and the slugs of today's footer links. Their key cannot be removed; their slug can change, with a 301 alias from the old one. Each system page renders the **generated block delivered by P1.3d**, which the merchant cannot edit or remove, followed by the merchant's published text. Without a published merchant text, the page shows the generated block alone, exactly as today.
 
-| Key | Initial slug | Mandatory in production | Content rules |
+| Key | Slug | Generated block (kept from P1.3d) | Merchant text |
 | --- | --- | --- | --- |
-| `legal_notice` | `legal/mentions-legales` | Yes | A fixed block generated from the legal entity settings: company name, legal form, registered office, share capital, SIREN and RCS, VAT number, publication director, contact details, and the host's name, address and telephone number, as required for online publishers by the LCEN ([loi n° 2004-575](https://www.legifrance.gouv.fr/loda/id/JORFTEXT000000801164)). Missing settings block publication and are listed. The merchant's free text follows the fixed block. |
-| `terms_of_sale` | `legal/cgv` | Yes, for B2C channels | See *Terms of sale* below. |
-| `privacy_policy` | `legal/donnees-personnelles` | Yes | Starts from a Gelyan template listing what Gelyan itself processes: accounts, orders, the two-level retention of P1.3c, the transactional email provider, the enabled carriers and payment modules, and contact messages. The merchant completes and validates it. The template is updated in the product when a module adds a processing. |
-| `cookies` | `legal/cookies` | Yes | Lists the essential cookies set by Gelyan (session, cart, consent choice) and the purposes the merchant has enabled through the P1.3d consent hook. |
-| `delivery_returns` | `aide/livraison-retours` | Yes | A generated table of the enabled shipping methods, countries and delays from the carrier settings, then the merchant's text on returns and withdrawal, with a link to `/retractation`. |
-| `legal_guarantees` | `aide/garanties-legales` | Yes, for goods | Reuses the P1.3d harmonised guarantee notice. |
-| `contact` | `aide/contact` | Yes | The contact form of section 4, with an optional introduction. |
+| `legal_notice` | `legal/mentions-legales` | Seller identity, registered office, legal form, share capital, registration, VAT number, phone, publication director and host, as the LCEN ([loi n° 2004-575](https://www.legifrance.gouv.fr/loda/id/JORFTEXT000000801164)) requires for online publishers. | Optional additions (intellectual property, credits). |
+| `terms_of_sale` | `legal/cgv` | Version number, mediator link, link to the guarantee notice. | The terms themselves (see below). |
+| `privacy_policy` | `legal/donnees-personnelles` | Controller, DPO contact, purposes, recipients, transfers, retention periods and rights. P1.4 adds the processing it introduces: customer accounts and their sessions, relay carriers as recipients, contact messages and their retention. | Optional additions. |
+| `cookies` | `legal/cookies` | Essential storage and the consent purposes enabled through the P1.3d consent hook. P1.4a adds the customer session cookie. | Optional additions. |
+| `delivery_returns` | `aide/livraison-retours` | Withdrawal period and link to `/retractation`. P1.4g adds a generated table of the enabled shipping methods and countries. | The merchant's delivery and returns policy. |
+| `legal_guarantees` | `aide/garanties-legales` | The harmonised guarantee notice. | None: the notice is shown as delivered. |
+| `contact` | `aide/contact` | Seller email and mediator. | Optional introduction above the contact form of section 4. |
 
-**Production readiness.** Outside demo mode, the Admin dashboard shows a blocking alert while a mandatory page is unpublished or has empty mandatory fields, and the footer still links to it with a *page en cours de mise à jour* message rather than a broken link. Demo installs ship synthetic, clearly labelled pages.
+### Seller information
+
+**Paramètres › Informations légales** edits the `legal_entities` fields that the generated blocks use (migration 26), with the existing validation, for operators with the settings permission. Every change is logged with the actor. A missing field that a generated block needs is listed on the Admin dashboard, outside demo mode.
 
 ### Terms of sale
 
-P1.3a freezes the exact terms text in `contract_documents` (kind `terms`, one version per text, checked by SHA-256), and each order references the version the buyer accepted. P1.4g connects the CMS to that mechanism:
+The frozen text must be exactly what the shopper reads, so the terms stay **plain text**, as in P1.3d, edited in a plain-text area with a version label.
 
-- Publishing a version of `terms_of_sale` inserts the corresponding `contract_documents` row in the same transaction. That version becomes the one checkout shows and freezes.
-- A draft is never used at checkout.
-- If P1.3d stores configured terms elsewhere, the P1.4g migration copies that text into the first published version, so existing orders keep referencing the same `contract_documents` row.
-- The page shows its version number and publication date in `fr-FR`. The customer area and the order email keep linking to the version the buyer accepted, not the current one.
+- **Publishing from the Admin** registers the text as a new `contract_documents` row (kind `terms`, with the mediator block appended by the existing P1.3d rule) in the same transaction as the CMS version. From the next request, the storefront shows it and checkout requires it. A shopper whose page still shows the previous version gets the existing `terms_version_mismatch` and is asked to reload.
+- **Deployment-managed terms win.** When `GELYAN_TERMS_VERSION` is set, the start-up registration works as today, the Admin shows the terms read-only with the message *Conditions gérées par la configuration du serveur*, and Admin publication is refused (`409 terms_managed_by_deployment`). Removing the variable hands control to the Admin, starting from the last registered version.
+- The current version is read from the database, with a short in-process cache, instead of being fixed at start-up. The live B2C start-up guard accepts either source.
+- A draft is never used at checkout. Demo mode keeps its synthetic terms.
+- Orders keep referencing the version the buyer accepted, in their email and in the customer area.
 
 ## 3. Sitemap and robots.txt
 
@@ -99,7 +112,7 @@ Sitemap: https://<store host>/sitemap.xml
 | Table | Content |
 | --- | --- |
 | `cms_pages` | `id`, `store_id`, `page_key TEXT NULL` (unique per store when set), `status`, `current_version_id`, `noindex`, `created_at`, `updated_at`. Route through `route_aliases` (`target_type = 'cms_page'`). |
-| `cms_page_versions` | `id`, `page_id`, `version_number` (sequential per page), `title`, `body_html`, `meta_title`, `meta_description`, `created_by_admin_id`, `created_at`, `published_at`, `contract_document_id NULL`. A trigger refuses any change to a version once `published_at` is set, and `gelyan_app` has no `DELETE`. |
+| `cms_page_versions` | `id`, `page_id`, `version_number` (sequential per page), `title`, `body_html` (rich text) or `body_text` (terms of sale only), `meta_title`, `meta_description`, `created_by_admin_id`, `created_at`, `published_at`, `contract_document_id NULL`. A trigger refuses any change to a version once `published_at` is set, and `gelyan_app` has no `DELETE`. |
 | `contact_messages` | `id`, `store_id`, `name`, `email`, `subject`, `order_reference`, `message`, `created_at`, `handled_at`, `handled_by_admin_id`. Covered by housekeeping and by P1.3c erasure. |
 | `sitemap_runs` | `id`, `store_id`, `started_at`, `finished_at`, `url_count`, `file_count`, `status`. |
 
@@ -109,9 +122,9 @@ This replaces the earlier planning names `cms_pages` / `cms_page_translations` i
 
 | ID | Observable pass condition |
 | --- | --- |
-| C1 | Every former placeholder link opens its CMS page in SSR, with the right title and meta tags. A slug change answers 301 from the old URL. |
-| C2 | Publishing CGV version 2 makes checkout freeze version 2; an order placed under version 1 still shows version 1 in its email and in the customer area. A published version cannot be modified through `gelyan_app`. |
-| C3 | Removing the SIREN from the legal entity blocks publication of the legal notice and shows the missing field. A production shop with an unpublished mandatory page shows the dashboard alert. |
+| C1 | Every footer page renders in SSR with its P1.3d generated block unchanged and, once published, the merchant's text after it. A slug change answers 301 from the old URL. A free page can be created, published and linked. |
+| C2 | Without `GELYAN_TERMS_VERSION`, publishing CGV version 2 in the Admin makes checkout freeze version 2 without a restart, and a shopper still on version 1 gets `terms_version_mismatch`. An order placed under version 1 still shows version 1. With the variable set, the Admin is read-only and publication returns `terms_managed_by_deployment`. A published version cannot be modified through `gelyan_app`. |
+| C3 | The seller information screen saves the legal notice fields with the P1.3d validation; clearing the publication director shows it as missing on the dashboard; every change is logged. |
 | C4 | Pasted HTML with a script, an iframe, inline styles and a `javascript:` link is reduced to safe markup; the page loads no third-party resource (Playwright network log). |
 | C5 | The sitemap index and children validate against the sitemaps.org schema, list only indexable URLs, split at 45,000 URLs, and contain no filtered or private URL. `robots.txt` matches section 3 for a real store and is `Disallow: /` in demo. |
 | C6 | Contact: a message reaches the capture transport with *Reply-To*, appears in the Admin, and is deleted by housekeeping at the configured deadline; the 6th message from one IP within an hour is refused; the honeypot silently discards bot submissions. |
