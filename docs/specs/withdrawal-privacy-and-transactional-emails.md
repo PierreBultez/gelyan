@@ -128,6 +128,7 @@ Perform network I/O after commit. Retry transient failures with bounded backoff 
 
 - Publish the registered identity, registration and tax details where applicable, phone, publication director and hosting contact from the selling entity. Block incomplete live configuration, reserved test identities and multiple active sellers while terms and mediation are process-wide. See [French business guidance](https://entreprendre.service-public.gouv.fr/vosdroits/F37351).
 - Publish the controller, optional DPO, purposes and bases, recipients, transfers, retention from active evidence policies, rights and complaint route per [GDPR Article 13](https://eur-lex.europa.eu/eli/reg/2016/679/oj/eng). Each optional measurement purpose must name its operator and disclose recipients, retention, transfers and policy before choice.
+- Show the seller's public email with the publisher details. Distinguish the outbox copy of the recipient address from the underlying case records. Disclose the standard and privacy-specific erasure schedules of `purge_email_outbox()`, including earlier deletion on order restriction.
 - Provide the French text of Annex I in reading order on small screens and in a new durable version. Keep commercial claims separate.
 - Keep transient receipt delivery automatic through multi-hour outages. Count outstanding receipts and show age from creation even while waiting for retry. Permanent failures and uncertain handoffs require a human decision.
 

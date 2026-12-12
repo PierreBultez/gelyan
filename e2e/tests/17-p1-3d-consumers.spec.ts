@@ -77,10 +77,19 @@ for (const viewport of VIEWPORTS) {
         await expect(page.locator('main')).toContainText('SIREN · 000000000');
         await expect(page.locator('main')).toContainText('75001 Paris, France');
         await expect(page.locator('main')).toContainText('Hébergement fictif');
+        const email = page.locator('main a[href^="mailto:"]');
+        await expect(email).toHaveText('contact@example.invalid');
+        await expect(email).toHaveAttribute('href', 'mailto:contact@example.invalid');
+        await audit(page, 'Mentions légales');
       }
       if (path === 'donnees-personnelles') {
         await expect(page.locator('main')).toContainText('CNIL');
         await expect(page.locator('main')).toContainText('1826 jours');
+        await expect(page.locator('main')).toContainText('30 jours après l’acceptation');
+        await expect(page.locator('main')).toContainText('90 jours après la dernière mise à jour');
+        await expect(page.locator('main')).toContainText('un jour après acceptation');
+        await expect(page.locator('main')).toContainText('7 jours après la dernière mise à jour');
+        await audit(page, 'Données personnelles');
       }
       await expect(page.locator('main')).not.toContainText('sera publiée');
     }

@@ -55,6 +55,9 @@ class TermsComponent {
           @if (store.value()?.registered_office; as address) {
             <p>Siège social · {{ address }}</p>
           }
+          @if (store.withdrawalContact(); as email) {
+            <p>E-mail · <a class="kp-link" [href]="'mailto:' + email">{{ email }}</a></p>
+          }
           @if (store.value()?.seller_siren; as siren) {
             <p>SIREN · {{ siren }}</p>
           }
@@ -98,6 +101,13 @@ class TermsComponent {
               pour un dossier traité et {{ seller.unmatched_days }} jours pour un dossier non identifié.
               Les demandes relatives aux données sont conservées {{ seller.privacy_days }} jours.
               Les liens de vérification expirent après 30 minutes et les exports après 24 heures.</p>
+            <h3 class="kp-h3">Copie de votre adresse e-mail pour les envois</h3>
+            <p>Pour suivre chaque envoi, nous conservons une copie de l’adresse du destinataire.
+              Nous la supprimons 30 jours après l’acceptation du message par le serveur d’envoi.
+              Si l’envoi reste en attente, échoue ou reste incertain, nous la supprimons 90 jours après la dernière mise à jour.</p>
+            <p>Pour les e-mails relatifs à vos droits sur vos données, ces délais sont réduits à un jour après
+              acceptation et à 7 jours après la dernière mise à jour en cas d’échec ou d’incertitude.
+              Si la commande associée est anonymisée ou placée en archive restreinte, la copie est supprimée plus tôt.</p>
           }
           <h2 class="kp-h2">Vos droits</h2>
           <p>Vous pouvez demander l’accès, la rectification, l’effacement, la limitation et la portabilité,
@@ -146,7 +156,7 @@ class TermsComponent {
       }
       <div class="kp-sm border-t border-border pt-4">
         <p>Vendeur · {{ store.legalEntityName() }}</p>
-        @if (store.withdrawalContact(); as email) {
+        @if (path !== 'legal/mentions-legales' && store.withdrawalContact(); as email) {
           <a class="kp-link" [href]="'mailto:' + email">{{ email }}</a>
         }
       </div>
