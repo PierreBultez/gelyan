@@ -2,11 +2,12 @@
 //!
 //! An order's contract snapshot references the EXACT texts the buyer received — the
 //! merchant's terms and conditions, Gelyan's durable contract information block and the
-//! model withdrawal form of Annex R221-1 — by id and SHA-256. Rows are immutable in SQL
+//! model withdrawal form of Annex R221-1, plus the Annex I PDF for goods — by id and SHA-256. Rows are immutable in SQL
 //! (no update, no delete, digest re-checked on insert), so a later edition of the terms
 //! (published under a NEW version) can never change what an earlier order confirmation
 //! carries. Re-registering an existing version with a different text is refused.
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use gelyan_types::GelyanError;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -23,6 +24,8 @@ pub enum ContractDocumentKind {
     ContractInformation,
     /// The model withdrawal form of Annex R221-1 of the French Consumer Code.
     WithdrawalForm,
+    /// Commission Annex I colour artwork, encoded as Base64.
+    GuaranteePdf,
 }
 
 impl ContractDocumentKind {
@@ -32,6 +35,7 @@ impl ContractDocumentKind {
             Self::Terms => "terms",
             Self::ContractInformation => "contract_information",
             Self::WithdrawalForm => "withdrawal_form",
+            Self::GuaranteePdf => "guarantee_pdf",
         }
     }
 }
@@ -55,6 +59,30 @@ pub struct ContractDocument {
 
 /// Version of Gelyan's durable contract information block.
 pub const CONTRACT_INFO_VERSION: &str = "informations-contrat-l221-13-v1";
+
+pub const GUARANTEE_VERSION: &str = "ue-2025-1960-fr-v1";
+pub const GUARANTEE_PDF: &[u8] = include_bytes!("garantie-legale-ue-fr-2025-1960.pdf");
+
+/// Accessible companion to the official image. Keep the v1 text intact for earlier sales.
+pub const GOODS_INFO_VERSION: &str = "informations-contrat-l221-13-biens-v2";
+pub const GUARANTEE_TEXT: &str = "
+Garantie légale dans l’Union européenne — notice en couleur jointe (garantie-legale.pdf)
+La garantie légale protège vos biens pendant au moins deux ans. Certains pays assurent une
+protection plus longue. Pour un bien d’occasion, un délai plus court peut s’appliquer dans
+certains pays, sans descendre en dessous d’un an.
+Si le bien ne correspond pas à sa description ou ne fonctionne pas comme prévu, contactez
+rapidement le vendeur avec une preuve d’achat (ticket, facture ou relevé bancaire).
+Le vendeur répond des défauts présents à la livraison qui se révèlent pendant la garantie.
+Vous pouvez obtenir gratuitement une réparation ou un remplacement et, dans certains cas,
+une réduction du prix ou un remboursement intégral.
+Renseignez-vous auprès du vendeur ou sur https://europa.eu/youreurope/garanties
+Une garantie commerciale du vendeur ou du producteur est distincte de vos droits légaux.
+Le label GARAN illustré dans la notice concerne la garantie de durabilité du producteur
+offerte sans frais sur l’ensemble du bien pendant plus de deux ans. Cette illustration
+ne labellise aucun achat.
+Notice en pièce jointe © Union européenne, 2026 — Commission européenne, règlement
+d’exécution (UE) 2025/1960, annexe I. La page en couleur a été extraite sans retouche.
+";
 
 /// Version of the model withdrawal form (Annex R221-1).
 pub const WITHDRAWAL_FORM_VERSION: &str = "formulaire-retractation-r221-1-v1";
@@ -202,12 +230,33 @@ pub async fn register_contract_document(
 pub async fn freeze_contract_documents_tx(
     tx: &mut Transaction<'_, Postgres>,
     terms_version: &str,
+    has_goods: bool,
 ) -> Result<serde_json::Value, GelyanError> {
+    let (version, text, guarantee) = if has_goods {
+        let artwork = register_tx(
+            tx,
+            ContractDocumentKind::GuaranteePdf,
+            GUARANTEE_VERSION,
+            &STANDARD.encode(GUARANTEE_PDF),
+        )
+        .await?;
+        (
+            GOODS_INFO_VERSION,
+            format!("{CONTRACT_INFO_TEXT_V1}{GUARANTEE_TEXT}"),
+            Some(artwork),
+        )
+    } else {
+        (
+            CONTRACT_INFO_VERSION,
+            CONTRACT_INFO_TEXT_V1.to_owned(),
+            None,
+        )
+    };
     let info = register_tx(
         tx,
         ContractDocumentKind::ContractInformation,
-        CONTRACT_INFO_VERSION,
-        CONTRACT_INFO_TEXT_V1,
+        version,
+        &text,
     )
     .await?;
     let form = register_tx(
@@ -232,6 +281,7 @@ pub async fn freeze_contract_documents_tx(
         }),
         "contract_information": info,
         "withdrawal_form": form,
+        "guarantee_pdf": guarantee,
     }))
 }
 

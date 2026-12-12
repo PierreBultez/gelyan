@@ -77,6 +77,7 @@ fn product_input(
     status: &str,
 ) -> CreateAdminProductInput {
     CreateAdminProductInput {
+        rapidly_perishable: false,
         product_type: None,
         sku: sku.to_owned(),
         attribute_set_id,

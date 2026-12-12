@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            ch.default_tax_included,\n            cur.minor_units,\n            le.timezone\n        FROM channels ch\n        JOIN currencies cur ON cur.code = $2\n        JOIN legal_entities le ON le.id = ch.legal_entity_id\n        WHERE ch.id = $1\n        ",
+  "query": "\n        SELECT\n            ch.default_tax_included,\n            cur.minor_units,\n            le.timezone,\n            EXISTS(SELECT 1 FROM omnibus_exclusions WHERE product_id = $3) AS \"excluded!\"\n        FROM channels ch\n        JOIN currencies cur ON cur.code = $2\n        JOIN legal_entities le ON le.id = ch.legal_entity_id\n        WHERE ch.id = $1\n        ",
   "describe": {
     "columns": [
       {
@@ -35,19 +35,27 @@
             "name": "timezone"
           }
         }
+      },
+      {
+        "ordinal": 3,
+        "name": "excluded!",
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {
       "Left": [
         "Uuid",
-        "Bpchar"
+        "Bpchar",
+        "Uuid"
       ]
     },
     "nullable": [
       false,
       false,
-      false
+      false,
+      null
     ]
   },
-  "hash": "9b543c69a60339e974c7d2e5646244c0d196b56d783475e4f065da073f522a99"
+  "hash": "99eabc0ea8eeceaa7970446ac5d8ae1953248625307b6d2e31b0a3610b4b2a22"
 }

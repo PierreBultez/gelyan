@@ -56,6 +56,7 @@ pub fn checkout_state(pool: PgPool) -> AppState {
         config,
         AppStateConfig {
             demo_mode: true,
+            terms_version: Some("v1.0-fr".to_owned()),
             ..AppStateConfig::default()
         },
     )

@@ -281,6 +281,7 @@ async fn hybrid_attributes_validation_draft_deletion_and_slug_301(migrator_pool:
     let invalid = create_admin_product(
         &pool,
         &CreateAdminProductInput {
+            rapidly_perishable: false,
             product_type: None,
             sku: "SKU-DRAFT-1".to_owned(),
             attribute_set_id: set.id,
@@ -330,6 +331,7 @@ async fn hybrid_attributes_validation_draft_deletion_and_slug_301(migrator_pool:
     let draft = create_admin_product(
         &pool,
         &CreateAdminProductInput {
+            rapidly_perishable: false,
             product_type: None,
             sku: "SKU-REUSABLE".to_owned(),
             attribute_set_id: set.id,
@@ -400,6 +402,7 @@ async fn hybrid_attributes_validation_draft_deletion_and_slug_301(migrator_pool:
     let active = create_admin_product(
         &pool,
         &CreateAdminProductInput {
+            rapidly_perishable: false,
             product_type: None,
             sku: "SKU-REUSABLE".to_owned(),
             attribute_set_id: set.id,
@@ -534,6 +537,7 @@ async fn omnibus_direct_db_isolated_vs_chained_and_infinity_rejected(migrator_po
     let prod = create_admin_product(
         &pool,
         &CreateAdminProductInput {
+            rapidly_perishable: false,
             product_type: None,
             sku: "SKU-OMNIBUS-1".to_owned(),
             attribute_set_id: seed.default_attribute_set_id,
@@ -695,6 +699,7 @@ async fn omnibus_direct_db_isolated_vs_chained_and_infinity_rejected(migrator_po
     let prod2 = create_admin_product(
         &pool,
         &CreateAdminProductInput {
+            rapidly_perishable: false,
             product_type: None,
             sku: "SKU-OMNIBUS-2".to_owned(),
             attribute_set_id: seed.default_attribute_set_id,
@@ -1141,4 +1146,62 @@ async fn demo_install_with_media_populates_swatch_texture_and_variant_search_sku
     );
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn l1_price_proof_stays_with_its_channel_and_variant(pool: PgPool) {
+    install_demo_data(&pool).await.unwrap();
+    let app = connect_as_gelyan_app(&pool).await;
+    let (product, parent, channel): (Uuid, Uuid, Uuid) = sqlx::query_as(
+        "SELECT id, parent_id, (SELECT id FROM channels LIMIT 1) FROM products
+         WHERE sku = 'KPG-HOODIE-CFG-NOIR-M'",
+    )
+    .fetch_one(&app)
+    .await
+    .unwrap();
+    let other: Uuid = sqlx::query_scalar(
+        "INSERT INTO channels (legal_entity_id, code, name, base_currency, default_country)
+         SELECT legal_entity_id, 'other', 'Other', base_currency, default_country
+         FROM channels WHERE id=$1 RETURNING id",
+    )
+    .bind(channel)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let at = OffsetDateTime::from_unix_timestamp(2_000_000_000).unwrap();
+    // A public markdown in a different channel has no earlier base, only a promotion
+    // scheduled while the product had no selling price. It cannot prove a reduction.
+    sqlx::query("INSERT INTO product_prices (product_id, channel_id, currency_code, tax_included, min_qty, price, valid_period)
+        VALUES ($1,$2,'EUR',true,1,100,tstzrange($3,NULL,'[)'))")
+        .bind(product).bind(other).bind(at).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO product_promotions (product_id, channel_id, currency_code, tax_included, promotional_price, valid_period)
+        VALUES ($1,$2,'EUR',true,75,tstzrange($3,NULL,'[)')),
+               ($1,$2,'EUR',true,90,tstzrange($3 - interval '3 days',$3 - interval '2 days','[)'))")
+        .bind(product).bind(other).bind(at).execute(&pool).await.unwrap();
+    let view = || compute_omnibus_reference(&app, product, other, eur(), at);
+    let initial = view().await.unwrap().unwrap();
+    assert!(!initial.show_discount_badge);
+    assert!(initial.reference_price.is_none());
+    // Effective audit evidence just before the sale is sufficient for a recent launch.
+    sqlx::query("INSERT INTO price_history(product_id,channel_id,currency_code,tax_included,effective_price,recorded_at)
+        VALUES ($1,$2,'EUR',true,80,$3),($1,$4,'EUR',true,20,$3)")
+        .bind(product).bind(other).bind(at - Duration::seconds(1)).bind(channel)
+        .execute(&pool).await.unwrap();
+    assert_eq!(view().await.unwrap().unwrap().discount_percent, Some(6));
+    for id in [product, parent] {
+        sqlx::query("UPDATE products SET rapidly_perishable = true WHERE id=$1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(view().await.unwrap().is_none());
+        sqlx::query("UPDATE products SET rapidly_perishable = false WHERE id=$1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("UPDATE products SET is_withdrawal_excluded=true, withdrawal_exclusion_reason='Bien rapidement périssable' WHERE id=$1")
+        .bind(parent).execute(&pool).await.unwrap();
+    assert!(view().await.unwrap().is_none());
 }

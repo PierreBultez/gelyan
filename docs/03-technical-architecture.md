@@ -204,7 +204,7 @@ The optional [KulaMail adapter](specs/kulamail-integration.md) uses the same wor
 3. **EU Cross-Border Pricing & €10,000 OSS Threshold**: Specifies per-channel gross-price policy (fixed TTC vs fixed HT + destination VAT), tracks annual intra-EU B2C distance sales against €10,000, and uses **`countries.is_eu_vat_territory`** (excluding French DOM).
 4. **Omnibus 30-Day Lowest Price Formula (Immune to Missed Worker Ticks)**:
    - **Computed directly over `product_prices` + `product_promotions` (supplemented by `price_history`)** so a missed scheduled worker tick can never return 100 € instead of 80 €.
-   - Anchors the 30-day lookback window to **`promo_chain_start`** (start of the first markdown in an uninterrupted sequence of successive promotions) and evaluates both effective prices inside `[promo_chain_start - 30 days, promo_chain_start)` **and** the last known effective price strictly before `promo_chain_start - 30 days`.
+   - Anchors the 30-day lookback window to **`promo_chain_start`** (start of the first markdown in an uninterrupted sequence of successive promotions) and evaluates effective prices inside `[promo_chain_start - 30 days, promo_chain_start)` in the entity timezone. Only if no interval covers the first instant, also consider the latest earlier audit point. Use a single public SKU, channel, currency and tax basis. Require the displayed price and proof to agree and suppress announcements for rapidly perishable goods.
    - `price_history` still records every base price and active promotion transition for auditability (and is only populated once a product transitions to `active`, allowing `draft` products to be deleted cleanly).
 5. **Discount & Credit-Memo Allocation**: Cart discounts calculated on totals and distributed proportionally with remainder allocation; credit memos track exact prorated discounts and `payment_refunds` records actual gateway refunds separately.
 6. **20% VAT-Inclusive Cent Reality**: ~16.7% of cent-rounded 20% TTC prices have no exact cent-rounded `HT + VAT = TTC` pair; `proptest` suites distinguish exact conservation invariants from bounded EN 16931 tolerances.
@@ -213,7 +213,9 @@ The optional [KulaMail adapter](specs/kulamail-integration.md) uses the same wor
 
 ## 7. Anti-Waterfall REST API & Error Contract
 
-- **`/api/store/v1`**: Cookieless public `GET /bootstrap`, `GET /resolve?path=...` (no `no-store`/`private`/`Set-Cookie`, paired with `HTTP_TRANSFER_CACHE_ORIGIN_MAP`), `GET /search?q=...`, `GET /orders/track?token=...` (guest order tracking), plus transactional `/cart/*` (every mutation returns full recalculated `Cart`), `/checkout/*`, `/account/*`, `/withdrawals`.
+The [consumer rollout](consumer-operations.md) checks native filing at startup, independently of relay availability. The storefront SSR shell includes only public purpose versions in the ETag input. Browser-only choices gate worker creation after hydration. Checkout and private pages supply no measurement events.
+
+- **`/api/store/v1`**: Cookieless public `GET /bootstrap`, `GET /terms` (the registered text of the current CGV including mediation), `GET /resolve?path=...` (no `no-store`/`private`/`Set-Cookie`, paired with `HTTP_TRANSFER_CACHE_ORIGIN_MAP`), `GET /search?q=...`, `GET /orders/track?token=...` (guest order tracking), plus transactional `/cart/*` (every mutation returns full recalculated `Cart`), `/checkout/*`, `/account/*`, `/withdrawals`.
 - **`/api/admin/v1`**: Structured CRUD, explicit domain actions (`POST /orders/{id}/invoices`, `POST /orders/{id}/credit-memos`, `POST /orders/{id}/confirm-bank-transfer`, `POST /customers/{id}/anonymize`), `GET /config/schema`. *(Bound strictly to `127.0.0.1` in Sprint 1 until full Admin Auth lands in Sprint 2.)*
 - **`/api/webhooks/v1/{provider}`**: Signed incoming webhooks with `webhook_events` idempotency.
 - **RFC 9457 Errors (`application/problem+json`)**: Neutral URN `urn:gelyan:error:<code>`.

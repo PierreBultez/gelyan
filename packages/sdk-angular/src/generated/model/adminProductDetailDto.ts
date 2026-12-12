@@ -63,6 +63,7 @@ export interface AdminProductDetailDto {
   prices: AdminProductPriceDto[];
   product_type: ProductTypeDto;
   promotions: AdminProductPromotionDto[];
+  rapidly_perishable?: boolean;
   sku: string;
   status: ProductStatusDto;
   tax_class_id: string;

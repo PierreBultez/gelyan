@@ -286,7 +286,7 @@ describe('ProductEditPageComponent', () => {
     expect(root.querySelector('a[href$="#compliance"]')?.textContent).toContain('À compléter');
     expect(root.querySelector('#compliance')?.textContent).toContain('Fabricant à renseigner');
     expect(root.textContent).toContain('Par défaut, le client dispose de 14 jours.');
-    (root.querySelector('#compliance button[role=switch]') as HTMLButtonElement).click();
+    (root.querySelector('[data-testid=withdrawal-switch] button[role=switch]') as HTMLButtonElement).click();
     fixture.detectChanges();
     expect(root.querySelector('#compliance select')?.textContent).toContain('Bien réalisé sur mesure');
     expect(root.textContent).toContain('Extension catalogue · KPG-TEST-001');

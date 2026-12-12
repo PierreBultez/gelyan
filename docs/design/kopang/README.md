@@ -114,7 +114,8 @@ Material components are themed through `mat.*-overrides()` mixins fed with the t
 | Mobile menu | `MatSidenav` (mode `over`) | open/closed | Focus trapped, Esc/backdrop/close button. |
 | Footer | standalone, `surface-inverse` | — | Permanent « Renoncer au contrat ici » link (visible without login); « Prix en euros, TTC, TVA française incluse. » |
 | Demo banner | standalone, `surface-inverse`, `role="note"` | — | On every page incl. 404/503; not dismissible; driven by store "demo mode" config. |
-| Cookie banner | standalone, non-modal, end of DOM | open/dismissed | Information only (strictly necessary cookies, no consent needed); no cookie wall; dismissal stored locally for 6 months. |
+| Guarantee and mediation | Product and checkout links, legal pages, full and compact footers | Goods, including withdrawal exclusions | Open the full [French colour notice](../../third-party-assets.md) in one action. Keep its proportions and provide reflowing text. Show the mediator before purchase, in the published terms and on the contact page with a downloadable copy. |
+| Cookie banner | standalone, non-modal, end of DOM | open/dismissed | Essential-only dismissal lasts six months and grants no permission. Optional purposes have individual checkboxes, equally prominent « Tout refuser » / « Tout accepter » and a permanent « Gérer mes cookies » control in both footers. No cookie wall. |
 
 ## 6. Page rules (Sprint 4)
 

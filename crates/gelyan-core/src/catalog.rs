@@ -689,6 +689,9 @@ pub async fn get_storefront_bootstrap(
                 &store.locale,
             )
             .await?
+            .filter(|view| {
+                view.current_price == money && tax_included == store.default_tax_included
+            })
         } else {
             None
         };
@@ -999,7 +1002,8 @@ pub async fn resolve_storefront_path_page(
         eval_ts,
         &store.locale,
     )
-    .await?;
+    .await?
+    .filter(|view| view.current_price == money && tax_included == store.default_tax_included);
     let unit_price = compute_unit_price_for_locale(
         money,
         minor_units,
@@ -1343,6 +1347,9 @@ async fn resolve_storefront_category(
                 &store.locale,
             )
             .await?
+            .filter(|view| {
+                view.current_price == money && tax_included == store.default_tax_included
+            })
         } else {
             None
         };
@@ -2003,27 +2010,17 @@ pub(crate) async fn load_configurable_card_summary(
     let money = Money::new(rounded, currency);
     let price_display = money.display_for_locale_with_minor_units(&store.locale, minor_units);
 
-    // Card-level Omnibus: lowest-priced variant in the active pool with `show_discount_badge == true` (Spec §4.1.5).
-    let mut pool_promo_children: Vec<&ActivePricedChildRow> = children
-        .iter()
-        .filter(|c| (!agg.in_stock || c.in_stock) && c.promo_price.is_some())
-        .collect();
-    pool_promo_children.sort_by(|a, b| {
-        a.effective_price
-            .cmp(&b.effective_price)
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    let rates = pool_promo_children
-        .iter()
-        .map(|ch| (ch.id, ch.tax_rate))
-        .collect();
-    let mut references =
-        compute_storefront_omnibus_batch(&mut tx, store, currency, eval_ts, &rates).await?;
+    // A reference must belong to the exact SKU supplying the displayed starting price.
+    let rates = BTreeMap::from([(min_child.id, min_child.tax_rate)]);
+    let omnibus = if min_child.promo_price.is_some() {
+        compute_storefront_omnibus_batch(&mut tx, store, currency, eval_ts, &rates)
+            .await?
+            .remove(&min_child.id)
+            .filter(|view| view.show_discount_badge && view.current_price == money)
+    } else {
+        None
+    };
     tx.commit().await.map_err(db_err)?;
-    let omnibus = pool_promo_children
-        .into_iter()
-        .filter_map(|ch| references.remove(&ch.id))
-        .find(|view| view.show_discount_badge);
 
     let list_swatches = build_list_swatches(&axes, &children, &store.locale, swatch_settings);
 
@@ -2232,7 +2229,9 @@ async fn load_configurable_detail_bundle(
         let v_money = Money::new(round_currency(ch.effective_price, minor_units), currency);
         let v_price_display =
             v_money.display_for_locale_with_minor_units(&store.locale, minor_units);
-        let v_omnibus = references.remove(&ch.id);
+        let v_omnibus = references
+            .remove(&ch.id)
+            .filter(|view| view.current_price == v_money);
 
         if parent_omnibus.is_none()
             && (!agg.in_stock || ch.in_stock)

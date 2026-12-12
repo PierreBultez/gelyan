@@ -62,6 +62,7 @@ pub struct AppState {
     /// consommation) validated at startup; `None` = the storefront keeps its `/retractation` page.
     pub withdrawal_url: Option<String>,
     pub(crate) native_withdrawal: bool,
+    pub mediator: Option<dto::MediatorDto>,
     pub version: &'static str,
     pub registry: Arc<GelyanRegistry>,
     pub config_service: Arc<ConfigService>,
@@ -94,6 +95,7 @@ pub struct AppStateConfig {
     pub demo_mode: bool,
     /// See [`AppState::terms_version`].
     pub terms_version: Option<String>,
+    pub mediator: Option<dto::MediatorDto>,
     /// See [`AppState::withdrawal_url`].
     pub withdrawal_url: Option<String>,
     pub trusted_proxies: TrustedProxies,
@@ -108,6 +110,7 @@ impl Default for AppStateConfig {
         Self {
             demo_mode: false,
             terms_version: None,
+            mediator: None,
             withdrawal_url: None,
             trusted_proxies: TrustedProxies::default(),
             cookie_secure: true,
@@ -139,6 +142,7 @@ impl AppState {
                 .withdrawal_url
                 .map(|v| v.trim().to_owned())
                 .filter(|v| !v.is_empty()),
+            mediator: cfg.mediator,
             native_withdrawal: false,
             version: env!("CARGO_PKG_VERSION"),
             registry,
@@ -263,6 +267,7 @@ async fn sanitize_request_id(mut request: Request<Body>, next: Next) -> Response
 fn storefront_routes(state: &AppState) -> Router<AppState> {
     Router::new()
         .route("/bootstrap", get(storefront::get_bootstrap))
+        .route("/terms", get(storefront::get_terms))
         .route(
             "/withdrawals",
             post(withdrawals::post_withdrawal)

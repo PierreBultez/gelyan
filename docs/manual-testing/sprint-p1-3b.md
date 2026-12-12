@@ -123,7 +123,7 @@
            customer_email="claire@example.invalid", customer_first_name="Claire", customer_last_name="Moreau",
            billing_address=address, shipping_address=address, shipping_carrier_code="standard",
            shipping_method_code="flat_rate", payment_provider_code="bank_transfer", terms_accepted=True,
-           terms_version="demo-v1.0-fr", expected_grand_total=cart["grand_total"],
+           terms_version=call("GET", "/store/v1/bootstrap")["terms_version"], expected_grand_total=cart["grand_total"],
        ), status=201, headers=token)
        order_path = f"/admin/v1/orders/{order['order_id']}"
        if paid:

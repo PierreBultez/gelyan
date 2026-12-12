@@ -865,7 +865,10 @@ async fn t2_order_confirmation_delivers_frozen_contract_documents(pool: PgPool) 
     assert_eq!(docs["terms"]["sha256"], json!(terms_v1.sha256));
     assert_eq!(
         docs["contract_information"]["sha256"],
-        json!(sha256_hex(CONTRACT_INFO_TEXT_V1))
+        json!(sha256_hex(&format!(
+            "{CONTRACT_INFO_TEXT_V1}{}",
+            gelyan_core::mail::contract::GUARANTEE_TEXT
+        )))
     );
     assert_eq!(
         docs["withdrawal_form"]["sha256"],
@@ -937,7 +940,17 @@ async fn t2_order_confirmation_delivers_frozen_contract_documents(pool: PgPool) 
     );
     assert!(text.contains(&terms_v1.sha256));
     assert!(html.contains("Formulaire") || html.contains("formulaire"));
-    assert_eq!(msg.attachments.len(), 1);
+    assert_eq!(msg.attachments.len(), 2);
+    assert_eq!(
+        msg.attachments[1].bytes(),
+        gelyan_core::mail::contract::GUARANTEE_PDF
+    );
+    assert_eq!(
+        msg.attachments[1].content_type().as_str(),
+        "application/pdf"
+    );
+    assert_eq!(docs["guarantee_pdf"]["version"], "ue-2025-1960-fr-v1");
+    assert!(text.contains("europa.eu/youreurope/garanties"));
     let att = &msg.attachments[0];
     assert_eq!(att.filename(), "conditions-generales-v1.0-fr.txt");
     assert_eq!(att.content_type().as_str(), "text/plain");

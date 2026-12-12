@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { CurrencyCode } from './currencyCode';
+import type { MediatorDto } from './mediatorDto';
 import type { StorefrontCountryDto } from './storefrontCountryDto';
 import type { StorefrontPaymentMethodDto } from './storefrontPaymentMethodDto';
 import type { StorefrontProductSummaryDto } from './storefrontProductSummaryDto';
@@ -31,12 +32,20 @@ export interface StorefrontBootstrapDto {
   is_vat_exempt: boolean;
   legal_entity_name: string;
   locale: string;
+  mediator?: MediatorDto | null;
   native_withdrawal?: boolean;
   /**
      * Payment modules enabled for this channel / store, in registration order: the only methods
      * the checkout may offer (`place-order` rejects any other).
      */
   payment_methods: StorefrontPaymentMethodDto[];
+  /**
+     * Public registered office for the legal notice. Never the raw address JSON.
+     * @nullable
+     */
+  registered_office?: string | null;
+  /** @nullable */
+  seller_siren?: string | null;
   store_code: string;
   store_id: string;
   store_name: string;

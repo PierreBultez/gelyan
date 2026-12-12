@@ -21,6 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use gelyan_ext::{
     EmailAttachment, EmailContentType, EmailFailureCategory, EmailMessage, EmailRoute,
     EmailSendReceipt, EmailTransport, EmailTransportError, GelyanRegistry,
@@ -206,6 +207,20 @@ impl MailService {
                     terms.content_text.clone().into_bytes(),
                 )
                 .map_err(|_| stop(StopKind::Failed, "permanent", "attachment_invalid"))?,
+            );
+        }
+        if let Some(artwork) = &prepared.guarantee_pdf {
+            let invalid = || stop(StopKind::Failed, "permanent", "attachment_integrity");
+            let pdf = STANDARD
+                .decode(&artwork.content_text)
+                .map_err(|_| invalid())?;
+            out.push(
+                EmailAttachment::new(
+                    "garantie-legale.pdf".to_owned(),
+                    EmailContentType::pdf(),
+                    pdf,
+                )
+                .map_err(|_| invalid())?,
             );
         }
         if let Some((invoice_id, digest)) = &prepared.invoice {
@@ -406,7 +421,7 @@ impl MailService {
             tracing::warn!(email_id = %row.id, "email lease lost before settling; the new owner decides");
             return Ok(());
         }
-        self.alert_if_final(row, settlement, diagnostic);
+        self.alert_delivery(row, settlement, diagnostic);
         if reschedule {
             return Err(GelyanError::ServiceUnavailable {
                 message: format!("email delivery rescheduled ({})", diagnostic.code),
@@ -415,7 +430,13 @@ impl MailService {
         Ok(())
     }
 
-    fn alert_if_final(&self, row: &EmailOutboxRow, settlement: Settlement, d: Diagnostic) {
+    fn alert_delivery(&self, row: &EmailOutboxRow, settlement: Settlement, d: Diagnostic) {
+        if matches!(settlement, Settlement::Retry { .. })
+            && row.template_id == EmailTemplateId::WithdrawalAcknowledgment.as_str()
+        {
+            tracing::warn!(target: "gelyan::alert", email_id = %row.id, code = d.code,
+                "priority withdrawal receipt delayed");
+        }
         if matches!(settlement, Settlement::Failed | Settlement::Uncertain) {
             // Operator alert (no address, no free text): surfaced by `mail_delivery_health`.
             tracing::error!(
@@ -630,7 +651,7 @@ impl MailService {
             return Ok(());
         }
         if let Some(d) = diagnostic {
-            self.alert_if_final(row, settlement, d);
+            self.alert_delivery(row, settlement, d);
             if reschedule {
                 return Err(GelyanError::ServiceUnavailable {
                     message: format!("email delivery rescheduled ({})", d.code),

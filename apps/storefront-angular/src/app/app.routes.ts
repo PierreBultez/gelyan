@@ -1,7 +1,7 @@
 import { type Routes } from '@angular/router';
 
-const pending = (title: string) => ({
-  loadComponent: () => import('./pages/pending-page.component').then((m) => m.PendingPageComponent),
+const legal = (title: string) => ({
+  loadComponent: () => import('./pages/legal-page.component').then((m) => m.LegalPageComponent),
   data: { title },
 });
 
@@ -61,13 +61,13 @@ export const routes: Routes = [
     loadComponent: () =>
       import('./pages/privacy-capability-page.component').then((m) => m.PrivacyDownloadPageComponent),
   },
-  { path: 'legal/mentions-legales', ...pending('Mentions légales') },
-  { path: 'legal/cgv', ...pending('Conditions générales de vente') },
-  { path: 'legal/donnees-personnelles', ...pending('Données personnelles') },
-  { path: 'legal/cookies', ...pending('Cookies') },
-  { path: 'aide/livraison-retours', ...pending('Livraison et retours') },
-  { path: 'aide/garanties-legales', ...pending('Garanties légales') },
-  { path: 'aide/contact', ...pending('Nous contacter') },
+  { path: 'legal/mentions-legales', ...legal('Mentions légales') },
+  { path: 'legal/cgv', ...legal('Conditions générales de vente') },
+  { path: 'legal/donnees-personnelles', ...legal('Données personnelles') },
+  { path: 'legal/cookies', ...legal('Cookies') },
+  { path: 'aide/livraison-retours', ...legal('Livraison et retours') },
+  { path: 'aide/garanties-legales', loadComponent: () => import('./pages/guarantee-page.component').then((m) => m.GuaranteePageComponent) },
+  { path: 'aide/contact', ...legal('Nous contacter') },
   {
     path: '**',
     loadComponent: () =>

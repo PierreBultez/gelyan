@@ -39,6 +39,8 @@ export interface UpdateAdminProductRequestDto {
   inventory?: AdminProductInventoryInputDto | null;
   /** @nullable */
   is_withdrawal_excluded?: boolean | null;
+  /** @nullable */
+  rapidly_perishable?: boolean | null;
   /**
      * SKU can change only on a deletable, never-published draft.
      * @nullable

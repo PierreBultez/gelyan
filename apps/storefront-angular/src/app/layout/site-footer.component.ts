@@ -2,6 +2,8 @@ import { NgTemplateOutlet } from '@angular/common';
 import { Component, inject, input } from '@angular/core';
 import { RouterLink } from '@angular/router';
 
+import { MediatorComponent } from '../ui/mediator.component';
+import { TrackerChoices } from '../core/tracker-choices';
 import { MAIN_NAVIGATION } from '../core/navigation';
 import { StoreContextService } from '../core/store-context.service';
 import { withFinalStop } from '../ui/badges.component';
@@ -13,7 +15,7 @@ import { withFinalStop } from '../ui/badges.component';
  */
 @Component({
   selector: 'kp-site-footer',
-  imports: [NgTemplateOutlet, RouterLink],
+  imports: [NgTemplateOutlet, RouterLink, MediatorComponent],
   host: { class: 'block' },
   template: `
     <footer class="kp-footer surface-inverse">
@@ -72,6 +74,12 @@ import { withFinalStop } from '../ui/badges.component';
           </div>
         </div>
       }
+      <div class="flex flex-wrap items-center justify-between gap-4 py-4">
+        <kp-mediator class="max-w-[35rem]" />
+        @if (choices.purposes().length) {
+          <button type="button" class="kp-link min-h-11" (click)="choices.open()">Gérer mes cookies</button>
+        }
+      </div>
       <div class="kp-footer__legal" [class.border-t-0]="compact()">
         <span>
           © {{ year }} {{ store.legalEntityName() }}
@@ -112,6 +120,7 @@ import { withFinalStop } from '../ui/badges.component';
 export class SiteFooterComponent {
   /** Checkout keeps a reduced footer (README §6: reduced chrome, no distraction). */
   readonly compact = input(false);
+  protected readonly choices = inject(TrackerChoices);
   protected readonly store = inject(StoreContextService);
   protected readonly navigation = MAIN_NAVIGATION;
   protected readonly year = new Date().getFullYear();

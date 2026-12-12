@@ -1769,7 +1769,8 @@ async fn finalize_cart_for_storefront(
                 eval_ts,
                 &locale,
             )
-            .await?;
+            .await?
+            .filter(|view| view.current_price == item.unit_price_incl_tax);
         }
     }
     Ok(out)
