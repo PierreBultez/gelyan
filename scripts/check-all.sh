@@ -68,6 +68,8 @@ else
   command -v meilisearch >/dev/null 2>&1 || [[ -x "${HOME}/.local/bin/meilisearch" ]] ||
     { echo "ERROR: Meilisearch CE is required for E2E (docs/development-setup.md §2b)." >&2; exit 1; }
   npm run test:e2e
+  echo "==> 13b. Rehearsing consumer rollout and priority receipt recovery on loopback SMTP"
+  python3 scripts/check-consumer-rollout.py
 fi
 
 echo "==> 14. Validating five Factur-X PDFs and their embedded CII XML"
