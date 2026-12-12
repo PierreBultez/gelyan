@@ -200,6 +200,9 @@ pub async fn filing_schema_ready(pool: &PgPool) -> Result<bool, GelyanError> {
     sqlx::query_scalar(
         "SELECT COALESCE(has_table_privilege(to_regclass('public.withdrawal_requests'), 'INSERT'), false)
             AND COALESCE(has_table_privilege(to_regclass('public.withdrawal_reviews'), 'INSERT'), false)
+            AND COALESCE(has_table_privilege(to_regclass('public.email_outbox_recipients'), 'INSERT'), false)
+            AND COALESCE(has_table_privilege(to_regclass('public.async_jobs'), 'INSERT'), false)
+            AND to_regclass('public.withdrawal_receipt_intents') IS NOT NULL
             AND COALESCE(has_table_privilege(to_regclass('public.email_outbox'), 'INSERT'), false)",
     ).fetch_one(pool).await.map_err(db_error)
 }

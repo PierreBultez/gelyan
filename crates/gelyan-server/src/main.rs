@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gelyan_api::dto::MediatorDto;
 use gelyan_api::{
     ApiModuleExtension, AppState, AppStateConfig, DEFAULT_TRUSTED_PROXIES, TrustedProxies,
 };
@@ -122,24 +123,26 @@ where
     parse_bool_env(get_env("GELYAN_COOKIE_SECURE"), !demo_mode)
 }
 
-/// Published CGV version (`GELYAN_TERMS_VERSION`). The demo store ships placeholder legal pages
+/// Published CGV version (`GELYAN_TERMS_VERSION`). The demo store ships synthetic terms
 /// and accepts orders against [`DEMO_TERMS_VERSION`]; a real store takes no order until the
 /// merchant publishes its CGV and sets the variable.
-const DEMO_TERMS_VERSION: &str = "demo-v1.0-fr";
+const DEMO_TERMS_VERSION: &str = "demo-v2.0-fr";
 
 fn resolve_terms_version<F>(demo_mode: bool, get_env: F) -> Option<String>
 where
     F: Fn(&str) -> Option<String>,
 {
+    if demo_mode {
+        return Some(DEMO_TERMS_VERSION.to_owned());
+    }
     get_env("GELYAN_TERMS_VERSION")
         .map(|v| v.trim().to_owned())
         .filter(|v| !v.is_empty())
-        .or_else(|| demo_mode.then(|| DEMO_TERMS_VERSION.to_owned()))
 }
 
-/// Placeholder CGV text of the demo store, frozen under [`DEMO_TERMS_VERSION`].
+/// Synthetic CGV text of the demo store, frozen under [`DEMO_TERMS_VERSION`].
 const DEMO_TERMS_TEXT: &str = "\
-Conditions générales de vente — boutique de démonstration Gelyan (version demo-v1.0-fr)
+Conditions générales de vente — boutique de démonstration Gelyan (version demo-v2.0-fr)
 
 Cette boutique de démonstration ne conclut aucune vente réelle. Les commandes passées ici sont
 fictives : aucun paiement n'est encaissé et aucun produit n'est expédié.
@@ -169,6 +172,9 @@ where
         message,
         fields: BTreeMap::new(),
     };
+    if demo_mode && version == DEMO_TERMS_VERSION {
+        return Ok(Some((version.to_owned(), DEMO_TERMS_TEXT.to_owned())));
+    }
     match get_env("GELYAN_TERMS_FILE")
         .map(|v| v.trim().to_owned())
         .filter(|v| !v.is_empty())
@@ -186,9 +192,6 @@ where
             }
             Ok(Some((version.to_owned(), text)))
         }
-        None if demo_mode && version == DEMO_TERMS_VERSION => {
-            Ok(Some((version.to_owned(), DEMO_TERMS_TEXT.to_owned())))
-        }
         None => Err(GelyanError::Validation {
             code: "missing_terms_file".to_owned(),
             message: "GELYAN_TERMS_VERSION is set but GELYAN_TERMS_FILE is not: the text of the published CGV must be frozen with every order (Art. L221-13 du Code de la consommation). Set GELYAN_TERMS_FILE to the UTF-8 text of that version".to_owned(),
@@ -197,38 +200,91 @@ where
     }
 }
 
-/// Online withdrawal function required by Art. D221-5 du Code de la consommation (review m25).
-///
-/// Until the P1.3d production rollout, a real store
-/// (`GELYAN_DEMO_MODE=false`) refuses to start unless the merchant either points the permanent
-/// storefront link to a compliant external page (`GELYAN_WITHDRAWAL_URL=https://…`, exposed as
-/// `withdrawal_url` by `/bootstrap`) or explicitly opts into a pre-production / B2B-only instance
-/// (`GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL=true`, NOT compliant for B2C sales in France).
-/// The demo store takes no real order and starts without either.
-fn resolve_withdrawal_url<F>(demo_mode: bool, get_env: F) -> Result<Option<String>, GelyanError>
-where
-    F: Fn(&str) -> Option<String>,
-{
-    let configured = get_env("GELYAN_WITHDRAWAL_URL")
-        .map(|v| v.trim().to_owned())
-        .filter(|v| !v.is_empty());
-    if let Some(raw) = configured {
-        return validate_withdrawal_url(&raw).map(Some);
-    }
-    if demo_mode {
-        return Ok(None);
-    }
-    if parse_bool_env(get_env("GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL"), false) {
-        tracing::warn!(
-            "GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL=true: withdrawal production guard bypassed — pre-production / B2B-only instance, NOT compliant for B2C sales in France"
-        );
-        return Ok(None);
-    }
-    Err(GelyanError::Validation {
-        code: "missing_withdrawal_function".to_owned(),
-        message: "Art. D221-5 du Code de la consommation requires a permanent « Renoncer au contrat ici » online withdrawal function; The P1.3d production guard is still active. Outside GELYAN_DEMO_MODE=true, either set GELYAN_WITHDRAWAL_URL=https://… to a compliant external withdrawal page, or set GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL=true for a pre-production / B2B-only instance (NOT compliant for B2C sales in France)".to_owned(),
+fn configuration_error(code: &str, message: impl Into<String>) -> GelyanError {
+    GelyanError::Validation {
+        code: code.into(),
+        message: message.into(),
         fields: BTreeMap::new(),
+    }
+}
+
+fn mediator(demo: bool, get: impl Fn(&str) -> Option<String>) -> Result<MediatorDto, GelyanError> {
+    if demo {
+        return Ok(MediatorDto {
+            name: "Médiation Kopang (organisme fictif de démonstration)".into(),
+            contact: "1 rue de l’Exemple, 75001 Paris • mediation@example.invalid".into(),
+            website: "https://www.economie.gouv.fr/mediation-conso".into(),
+        });
+    }
+    let field = |key: &str| {
+        get(key)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control))
+            .ok_or_else(|| {
+                configuration_error(
+                    "invalid_mediator",
+                    format!("Set {key} to the competent mediator’s public details (1–512 bytes)"),
+                )
+            })
+    };
+    let website = field("GELYAN_MEDIATOR_URL")?;
+    validate_withdrawal_url(&website).map_err(|_| {
+        configuration_error(
+            "invalid_mediator",
+            "GELYAN_MEDIATOR_URL must be an absolute HTTPS URL without credentials",
+        )
+    })?;
+    Ok(MediatorDto {
+        name: field("GELYAN_MEDIATOR_NAME")?,
+        contact: field("GELYAN_MEDIATOR_CONTACT")?,
+        website,
     })
+}
+
+fn published_terms(text: &str, mediator: &MediatorDto) -> String {
+    format!(
+        "{text}\n\nMédiation de la consommation\nSi votre réclamation écrite auprès du vendeur reste sans solution, vous pouvez saisir gratuitement le médiateur de la consommation.\n{}\n{}\n{}{}\n",
+        mediator.name,
+        mediator.contact,
+        if mediator.website == "https://www.economie.gouv.fr/mediation-conso" {
+            "Information sur la médiation : "
+        } else {
+            ""
+        },
+        mediator.website
+    )
+}
+
+fn resolve_withdrawal_url(
+    get_env: impl Fn(&str) -> Option<String>,
+) -> Result<Option<String>, GelyanError> {
+    get_env("GELYAN_WITHDRAWAL_URL")
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .map(|raw| validate_withdrawal_url(&raw))
+        .transpose()
+}
+
+/// A relay connection is deliberately absent from this check. Route resolution only
+/// checks the scoped configuration. Once live, intake stays independent of SMTP health.
+fn withdrawal_destination(
+    external: Option<String>,
+    preproduction: bool,
+    readiness: Result<(), &'static str>,
+) -> Result<WithdrawalDestination, GelyanError> {
+    if let Some(url) = external {
+        return Ok(WithdrawalDestination::External(url));
+    }
+    match readiness {
+        Ok(()) => Ok(WithdrawalDestination::Native),
+        Err(_) if preproduction => Ok(WithdrawalDestination::NotAnnounced),
+        Err(reason) => Err(configuration_error(
+            "missing_withdrawal_function",
+            format!(
+                "Native withdrawal unavailable: {reason}. Configure filing and durable receipts or supply GELYAN_WITHDRAWAL_URL"
+            ),
+        )),
+    }
 }
 
 /// Strict `https://host[:port][/path][?query][#fragment]` check for `GELYAN_WITHDRAWAL_URL`: no
@@ -477,14 +533,26 @@ async fn serve() -> Result<(), GelyanError> {
     let trusted_proxies = TrustedProxies::parse(&trusted_proxies_raw)?;
 
     let master_key = load_master_key(demo_mode, |k| std::env::var(k).ok())?;
-    let withdrawal_url = resolve_withdrawal_url(demo_mode, |k| std::env::var(k).ok())?;
-    let terms_version = resolve_terms_version(demo_mode, |k| std::env::var(k).ok());
-    let terms_document = resolve_terms_document(
-        demo_mode,
-        terms_version.as_deref(),
-        |k| std::env::var(k).ok(),
-        |path| std::fs::read_to_string(path),
-    )?;
+    let env = |k: &str| std::env::var(k).ok();
+    let preproduction = !demo_mode && parse_bool_env(env("GELYAN_PREPRODUCTION"), false);
+    let withdrawal_url = resolve_withdrawal_url(env)?;
+    let (terms_version, mediator, terms_document) = if preproduction {
+        tracing::warn!("Pre-production: storefront checkout is closed");
+        (None, None, None)
+    } else {
+        let version = resolve_terms_version(demo_mode, env).ok_or_else(|| {
+            configuration_error(
+                "missing_terms_version",
+                "Set GELYAN_TERMS_VERSION and GELYAN_TERMS_FILE before opening checkout",
+            )
+        })?;
+        let mediator = mediator(demo_mode, env)?;
+        let document = resolve_terms_document(demo_mode, Some(&version), env, |path| {
+            std::fs::read_to_string(path)
+        })?
+        .map(|(version, text)| (version, published_terms(&text, &mediator)));
+        (Some(version), Some(mediator), document)
+    };
     let bank_transfer_base = build_bank_transfer_provider(demo_mode, |k| std::env::var(k).ok())?;
     let stripe_base = build_stripe_provider(demo_mode, |k| std::env::var(k).ok())?;
     if demo_mode && std::env::var("GELYAN_BANK_TRANSFER_IBAN").is_err() {
@@ -610,33 +678,33 @@ async fn serve() -> Result<(), GelyanError> {
         Some(media_storage),
     )
     .with_worker_policy(&worker_cfg);
-    let native_withdrawal = if worker_enabled
-        && withdrawal_url.is_none()
-        && gelyan_core::withdrawals::filing_schema_ready(&pool).await?
-    {
-        let store_id = gelyan_core::withdrawals::default_filing_store_id(&pool).await?;
-        if let Some(store_id) = store_id {
-            let scope = Scope::Store(store_id);
-            let settings =
-                resolve_mail_settings(&pool, config_service.as_ref(), scope, demo_mode).await;
-            match settings.and_then(|settings| mail_service.resolve_transport(&settings)) {
-                Ok(transport) if demo_mode || transport.code() == "smtp" => {
-                    // Resolve configuration only. A transient relay outage must leave filing open.
-                    transport.resolve_route(scope).await.is_ok()
-                }
-                _ => false,
+    let readiness = if withdrawal_url.is_some() {
+        // An external deployment never selects native intake.
+        Err("external function selected")
+    } else if !worker_enabled {
+        Err("enable GELYAN_WORKER_ENABLED")
+    } else if !gelyan_core::withdrawals::filing_schema_ready(&pool).await? {
+        Err("apply withdrawal and outbox migrations and runtime grants")
+    } else if let Some(store_id) = gelyan_core::withdrawals::default_filing_store_id(&pool).await? {
+        let scope = Scope::Store(store_id);
+        let settings =
+            resolve_mail_settings(&pool, config_service.as_ref(), scope, demo_mode).await;
+        match settings.and_then(|settings| mail_service.resolve_transport(&settings)) {
+            Ok(transport) if transport.code() == if demo_mode { "capture" } else { "smtp" } => {
+                transport
+                    .resolve_route(scope)
+                    .await
+                    .map(|_| ())
+                    .map_err(|_| "configure the scoped SMTP relay")
             }
-        } else {
-            false
+            _ => Err("configure the mail sender, public origin and durable SMTP transport"),
         }
     } else {
-        false
+        Err("configure an active default store with a trusted public origin")
     };
-    let withdrawal_destination = match withdrawal_url.clone() {
-        Some(url) => WithdrawalDestination::External(url),
-        None if native_withdrawal => WithdrawalDestination::Native,
-        None => WithdrawalDestination::NotAnnounced,
-    };
+    let withdrawal_destination =
+        withdrawal_destination(withdrawal_url.clone(), preproduction, readiness)?;
+    let native_withdrawal = withdrawal_destination == WithdrawalDestination::Native;
     mail_service = mail_service.with_withdrawal_destination(withdrawal_destination);
     let mail_service = Arc::new(mail_service);
     if demo_mode {
@@ -666,6 +734,7 @@ async fn serve() -> Result<(), GelyanError> {
         AppStateConfig {
             demo_mode,
             terms_version,
+            mediator,
             withdrawal_url,
             trusted_proxies,
             cookie_secure,
@@ -863,10 +932,14 @@ mod tests {
         let no_env = |_: &str| None;
         let unreadable =
             |_: &str| -> std::io::Result<String> { Err(std::io::ErrorKind::NotFound.into()) };
-        let (version, text) =
-            resolve_terms_document(true, Some(DEMO_TERMS_VERSION), no_env, unreadable)
-                .expect("ok")
-                .expect("demo terms");
+        let (version, text) = resolve_terms_document(
+            true,
+            Some(DEMO_TERMS_VERSION),
+            |_| Some("/merchant.txt".to_owned()),
+            unreadable,
+        )
+        .expect("ok")
+        .expect("demo terms");
         assert_eq!(version, DEMO_TERMS_VERSION);
         assert_eq!(text, DEMO_TERMS_TEXT);
         assert_eq!(
@@ -908,6 +981,10 @@ mod tests {
             Some(DEMO_TERMS_VERSION)
         );
         let set = |k: &str| (k == "GELYAN_TERMS_VERSION").then(|| " cgv-2027-01 ".to_owned());
+        assert_eq!(
+            resolve_terms_version(true, set).as_deref(),
+            Some(DEMO_TERMS_VERSION)
+        );
         assert_eq!(
             resolve_terms_version(false, set).as_deref(),
             Some("cgv-2027-01")
@@ -963,63 +1040,63 @@ mod tests {
     }
 
     #[test]
-    fn demo_server_starts_without_withdrawal_url_nor_opt_in() {
-        assert_eq!(resolve_withdrawal_url(true, |_| None).unwrap(), None);
-    }
-
-    #[test]
-    fn non_demo_server_refuses_to_start_without_withdrawal_function() {
-        for env in [
-            &[][..],
-            &[("GELYAN_WITHDRAWAL_URL", "   ")][..],
-            &[("GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL", "false")][..],
-        ] {
-            let err = resolve_withdrawal_url(false, env_of(env)).unwrap_err();
-            match err {
-                GelyanError::Validation { code, message, .. } => {
-                    assert_eq!(code, "missing_withdrawal_function");
-                    assert!(message.contains("Art. D221-5 du Code de la consommation"));
-                    assert!(message.contains("GELYAN_WITHDRAWAL_URL"));
-                    assert!(message.contains("GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL=true"));
-                }
-                other => panic!("unexpected error {other:?}"),
-            }
+    fn l2_withdrawal_rollout_requires_readiness_or_external_url_and_closes_preproduction() {
+        for reason in ["worker", "schema", "store", "SMTP"] {
+            let url = resolve_withdrawal_url(env_of(&[(
+                "GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL",
+                "true",
+            )]))
+            .unwrap();
+            assert_eq!(
+                code_of(withdrawal_destination(url, false, Err(reason)).unwrap_err()),
+                "missing_withdrawal_function"
+            );
+            assert_eq!(
+                withdrawal_destination(None, true, Err(reason)).unwrap(),
+                WithdrawalDestination::NotAnnounced
+            );
         }
+        let external = resolve_withdrawal_url(env_of(&[(
+            "GELYAN_WITHDRAWAL_URL",
+            " https://service.example.fr/retrait ",
+        )]))
+        .unwrap();
+        for ready in [Ok(()), Err("worker")] {
+            assert_eq!(
+                withdrawal_destination(external.clone(), false, ready).unwrap(),
+                WithdrawalDestination::External("https://service.example.fr/retrait".into())
+            );
+        }
+        assert_eq!(
+            withdrawal_destination(None, false, Ok(())).unwrap(),
+            WithdrawalDestination::Native
+        );
     }
 
     #[test]
-    fn non_demo_server_accepts_https_withdrawal_url_or_explicit_opt_in() {
-        assert_eq!(
-            resolve_withdrawal_url(
-                false,
-                env_of(&[(
-                    "GELYAN_WITHDRAWAL_URL",
-                    " https://boutique.example.fr/retractation-en-ligne?src=footer#form "
-                )])
-            )
-            .unwrap()
-            .as_deref(),
-            Some("https://boutique.example.fr/retractation-en-ligne?src=footer#form")
-        );
-        assert_eq!(
-            resolve_withdrawal_url(
-                false,
-                env_of(&[(
-                    "GELYAN_WITHDRAWAL_URL",
-                    "https://retractation.example.fr:8443"
-                )])
-            )
-            .unwrap()
-            .as_deref(),
-            Some("https://retractation.example.fr:8443")
-        );
-        assert_eq!(
-            resolve_withdrawal_url(
-                false,
-                env_of(&[("GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL", "true")])
-            )
-            .unwrap(),
-            None
+    fn l1_merchant_mediator_is_required_and_frozen_into_the_terms() {
+        let settings = [
+            ("GELYAN_MEDIATOR_NAME", "Médiation Test"),
+            ("GELYAN_MEDIATOR_CONTACT", "1 rue Exemple, Paris"),
+            ("GELYAN_MEDIATOR_URL", "https://mediation.example.org"),
+        ];
+        for i in 0..3 {
+            let mut missing = settings;
+            missing[i].1 = " ";
+            assert!(mediator(false, env_of(&missing)).is_err());
+        }
+        let mut bad = settings;
+        bad[2].1 = "javascript:alert(1)";
+        assert!(mediator(false, env_of(&bad)).is_err());
+        let published = published_terms("CGV", &mediator(false, env_of(&settings)).unwrap());
+        for (_, value) in settings {
+            assert!(published.contains(value));
+        }
+        assert!(
+            mediator(true, env_of(&settings))
+                .unwrap()
+                .name
+                .contains("fictif")
         );
     }
 
@@ -1045,25 +1122,22 @@ mod tests {
             "https://boutique.example.fr:99999",
             "https://boutique.example.fr:/",
         ] {
-            for demo_mode in [false, true] {
-                let err = resolve_withdrawal_url(demo_mode, |k| {
+            {
+                let err = resolve_withdrawal_url(|k| {
                     (k == "GELYAN_WITHDRAWAL_URL").then(|| bad.to_owned())
                 })
                 .unwrap_err();
                 assert!(
                     matches!(&err, GelyanError::Validation { code, .. } if code == "invalid_withdrawal_url"),
-                    "{bad:?} must be rejected (demo_mode={demo_mode}), got {err:?}"
+                    "{bad:?} must be rejected, got {err:?}"
                 );
             }
         }
         // A configured URL wins over the opt-in, and is still validated.
-        let err = resolve_withdrawal_url(
-            false,
-            env_of(&[
-                ("GELYAN_WITHDRAWAL_URL", "http://boutique.example.fr"),
-                ("GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL", "true"),
-            ]),
-        )
+        let err = resolve_withdrawal_url(env_of(&[
+            ("GELYAN_WITHDRAWAL_URL", "http://boutique.example.fr"),
+            ("GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL", "true"),
+        ]))
         .unwrap_err();
         assert!(
             matches!(err, GelyanError::Validation { code, .. } if code == "invalid_withdrawal_url")

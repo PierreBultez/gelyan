@@ -127,6 +127,7 @@ pub struct PreparedContext {
     pub recipient: String,
     /// Frozen terms to attach (order confirmation).
     pub terms: Option<ContractDocument>,
+    pub guarantee_pdf: Option<ContractDocument>,
     /// Invoice whose sealed PDF must be attached, with the digest checked at dispatch.
     pub invoice: Option<(Uuid, String)>,
 }
@@ -315,6 +316,7 @@ pub async fn prepare_context(
             ctx,
             recipient,
             terms: None,
+            guarantee_pdf: None,
             invoice: None,
         });
     }
@@ -378,6 +380,19 @@ pub async fn prepare_context(
             let terms = docs.remove(0);
             let info = docs.remove(0);
             let form = docs.remove(0);
+            // Old sales and virtual-only orders have no artwork. Never substitute today's PDF.
+            let guarantee_pdf = if !snapshot["contract_documents"]["guarantee_pdf"].is_null() {
+                let kind = ContractDocumentKind::GuaranteePdf;
+                let reference = snapshot_ref(&snapshot, kind)
+                    .ok_or(PrepareError::Failed("contract_documents_missing"))?;
+                Some(
+                    load_contract_document(pool, kind, &reference)
+                        .await?
+                        .ok_or(PrepareError::Failed("contract_documents_missing"))?,
+                )
+            } else {
+                None
+            };
 
             let items: Vec<JsonValue> = sqlx::query(
                 r#"SELECT sku, product_name, qty_ordered, unit_price_incl_tax, row_total_incl_tax
@@ -471,6 +486,7 @@ pub async fn prepare_context(
                 ctx,
                 recipient,
                 terms: Some(terms),
+                guarantee_pdf,
                 invoice: None,
             })
         }
@@ -526,6 +542,7 @@ pub async fn prepare_context(
                 ctx,
                 recipient,
                 terms: None,
+                guarantee_pdf: None,
                 invoice: Some((invoice_id, digest)),
             })
         }
@@ -611,6 +628,7 @@ pub async fn prepare_context(
                 ctx,
                 recipient,
                 terms: None,
+                guarantee_pdf: None,
                 invoice: None,
             })
         }

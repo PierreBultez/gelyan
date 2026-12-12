@@ -1222,6 +1222,7 @@ pub async fn post_product(
         weight_grams: body.weight_grams,
         unit_measure: body.unit_measure,
         unit_quantity,
+        rapidly_perishable: body.rapidly_perishable,
         is_withdrawal_excluded: body.is_withdrawal_excluded,
         withdrawal_exclusion_reason: body.withdrawal_exclusion_reason,
         gpsr_manufacturer: body.gpsr_manufacturer,
@@ -1315,6 +1316,9 @@ pub async fn patch_product(
     if body.unit_measure.is_some() || body.unit_quantity.is_some() || body.clear_unit_pricing {
         changed_fields.push("unit_pricing");
     }
+    if body.rapidly_perishable.is_some() {
+        changed_fields.push("rapidly_perishable");
+    }
     if body.is_withdrawal_excluded.is_some()
         || body.withdrawal_exclusion_reason.is_some()
         || body.clear_withdrawal_exclusion_reason
@@ -1398,6 +1402,7 @@ pub async fn patch_product(
         },
         unit_measure,
         unit_quantity,
+        rapidly_perishable: body.rapidly_perishable,
         is_withdrawal_excluded: body.is_withdrawal_excluded,
         withdrawal_exclusion_reason: if body.clear_withdrawal_exclusion_reason {
             Some(None)

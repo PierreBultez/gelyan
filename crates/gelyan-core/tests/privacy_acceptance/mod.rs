@@ -1634,3 +1634,11 @@ async fn g2d_holds_and_evidence_periods_bound_disposal(pool: PgPool) {
     .unwrap();
     assert_eq!(copies, 0);
 }
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn l2_worker_completes_the_entire_privacy_sweep(pool: PgPool) {
+    let runtime = connect_as_privacy(&pool).await;
+    disposal::run_disposal(&runtime, None, disposal::DisposalConfig::default())
+        .await
+        .unwrap();
+}

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            id, sku, product_type, parent_id, attribute_set_id, tax_class_id,\n            status, visibility, weight_grams,\n            unit_measure, unit_quantity,\n            is_withdrawal_excluded, withdrawal_exclusion_reason,\n            gpsr_manufacturer, gpsr_eu_responsible, gpsr_safety_warnings_i18n,\n            attributes, created_at, updated_at,\n            (\n                status = 'draft'\n                AND NOT EXISTS(SELECT 1 FROM price_history ph WHERE ph.product_id = products.id)\n                AND NOT EXISTS(SELECT 1 FROM order_items oi WHERE oi.product_id = products.id)\n                AND NOT EXISTS(SELECT 1 FROM inventory_reservations ir WHERE ir.product_id = products.id)\n                AND NOT EXISTS(SELECT 1 FROM products ch WHERE ch.parent_id = products.id)\n            ) AS \"can_delete!\"\n        FROM products\n        WHERE id = $1\n        ",
+  "query": "\n        SELECT\n            id, sku, product_type, parent_id, attribute_set_id, tax_class_id,\n            status, visibility, weight_grams,\n            unit_measure, unit_quantity,\n            rapidly_perishable, is_withdrawal_excluded, withdrawal_exclusion_reason,\n            gpsr_manufacturer, gpsr_eu_responsible, gpsr_safety_warnings_i18n,\n            attributes, created_at, updated_at,\n            (\n                status = 'draft'\n                AND NOT EXISTS(SELECT 1 FROM price_history ph WHERE ph.product_id = products.id)\n                AND NOT EXISTS(SELECT 1 FROM order_items oi WHERE oi.product_id = products.id)\n                AND NOT EXISTS(SELECT 1 FROM inventory_reservations ir WHERE ir.product_id = products.id)\n                AND NOT EXISTS(SELECT 1 FROM products ch WHERE ch.parent_id = products.id)\n            ) AS \"can_delete!\"\n        FROM products\n        WHERE id = $1\n        ",
   "describe": {
     "columns": [
       {
@@ -126,6 +126,17 @@
       },
       {
         "ordinal": 11,
+        "name": "rapidly_perishable",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "rapidly_perishable"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
         "name": "is_withdrawal_excluded",
         "type_info": "Bool",
         "origin": {
@@ -136,7 +147,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 13,
         "name": "withdrawal_exclusion_reason",
         "type_info": "Text",
         "origin": {
@@ -147,7 +158,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "gpsr_manufacturer",
         "type_info": "Jsonb",
         "origin": {
@@ -158,7 +169,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "gpsr_eu_responsible",
         "type_info": "Jsonb",
         "origin": {
@@ -169,7 +180,7 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "gpsr_safety_warnings_i18n",
         "type_info": "Jsonb",
         "origin": {
@@ -180,7 +191,7 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "attributes",
         "type_info": "Jsonb",
         "origin": {
@@ -191,7 +202,7 @@
         }
       },
       {
-        "ordinal": 17,
+        "ordinal": 18,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -202,7 +213,7 @@
         }
       },
       {
-        "ordinal": 18,
+        "ordinal": 19,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -213,7 +224,7 @@
         }
       },
       {
-        "ordinal": 19,
+        "ordinal": 20,
         "name": "can_delete!",
         "type_info": "Bool",
         "origin": "Expression"
@@ -237,6 +248,7 @@
       true,
       true,
       false,
+      false,
       true,
       true,
       true,
@@ -247,5 +259,5 @@
       null
     ]
   },
-  "hash": "3a1c56a30bdf9c7352da6080fee320463ea0de3f75f18bc4b05483088b460624"
+  "hash": "c85e095647cb6a9c9ceb57a62d9b747a4e4197bc0abdcd3221c2212497212591"
 }

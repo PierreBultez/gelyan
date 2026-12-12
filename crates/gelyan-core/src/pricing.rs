@@ -391,63 +391,8 @@ pub fn evaluate_omnibus_timeline_for_locale(
         message: format!("failed to compute 30-day Omnibus window: {err}"),
     })?;
 
-    // Collect boundary points inside [window_start, chain_start] for piecewise-constant sweep.
-    let mut boundaries: Vec<OffsetDateTime> = vec![window_start, chain_start];
-    for interval in base_prices.iter().chain(promotions.iter()) {
-        if interval.start > window_start && interval.start < chain_start {
-            boundaries.push(interval.start);
-        }
-        if let Some(end) = interval.end
-            && end > window_start
-            && end < chain_start
-        {
-            boundaries.push(end);
-        }
-    }
-    boundaries.sort();
-    boundaries.dedup();
-
-    let mut candidates: Vec<Decimal> = Vec::new();
-    for pair in boundaries.windows(2) {
-        let t_start = pair[0];
-        let base_p = base_at(t_start);
-        let promo_p = promotions
-            .iter()
-            .filter(|p| p.covers(t_start))
-            .map(|p| p.amount)
-            .min();
-        match (base_p, promo_p) {
-            (Some(b), Some(p)) => candidates.push(b.min(p)),
-            (Some(b), None) => candidates.push(b),
-            (None, Some(p)) => candidates.push(p),
-            (None, None) => {}
-        }
-    }
-
-    // Supplement with `price_history` rows in [window_start, chain_start) + latest strictly before window_start.
-    for h in history
-        .iter()
-        .filter(|h| h.recorded_at >= window_start && h.recorded_at < chain_start)
-    {
-        candidates.push(h.amount);
-    }
-
-    // The "last known price before the window" is only needed when no base/promotion interval
-    // covers `window_start`: otherwise the sweep above already captured the price actually in
-    // effect at `window_start`, and an older `price_history` row may describe a promotion that
-    // ended long before the window (it must not leak into the reference price).
-    let interval_covers_window_start =
-        base_at(window_start).is_some() || promotions.iter().any(|p| p.covers(window_start));
-    if !interval_covers_window_start
-        && let Some(prior_hist) = history
-            .iter()
-            .filter(|h| h.recorded_at < window_start)
-            .max_by_key(|h| h.recorded_at)
-    {
-        candidates.push(prior_hist.amount);
-    }
-
-    let Some(ref_amount_raw) = candidates.into_iter().min() else {
+    let prior = prior_price(base_prices, promotions, history, window_start, chain_start);
+    let Some(ref_amount_raw) = prior else {
         let current_price = Money::new(current_promo, currency);
         return Ok(Some(OmnibusReferenceView {
             is_on_sale: true,
@@ -514,6 +459,19 @@ pub fn lowest_effective_price_in_window(
     window_end: OffsetDateTime,
     fallback_amount: Decimal,
 ) -> Decimal {
+    prior_price(base_prices, promotions, history, window_start, window_end)
+        .unwrap_or(fallback_amount)
+}
+
+/// Sweep effective prices, including flash sales missed by the history worker.
+/// No fallback to a base price that was first published with the reduction.
+fn prior_price(
+    base_prices: &[PriceInterval],
+    promotions: &[PriceInterval],
+    history: &[PriceHistoryPoint],
+    window_start: OffsetDateTime,
+    window_end: OffsetDateTime,
+) -> Option<Decimal> {
     let base_at = |t: OffsetDateTime| -> Option<Decimal> {
         base_prices
             .iter()
@@ -549,8 +507,8 @@ pub fn lowest_effective_price_in_window(
         match (base_p, promo_p) {
             (Some(b), Some(p)) => candidates.push(b.min(p)),
             (Some(b), None) => candidates.push(b),
-            (None, Some(p)) => candidates.push(p),
-            (None, None) => {}
+            // Without a base, the catalogue could not offer the item.
+            (None, _) => {}
         }
     }
 
@@ -572,7 +530,7 @@ pub fn lowest_effective_price_in_window(
         candidates.push(prior_hist.amount);
     }
 
-    candidates.into_iter().min().unwrap_or(fallback_amount)
+    candidates.into_iter().min()
 }
 
 /// Compute the 30-day lowest effective price display string (even when not currently on sale)
@@ -934,6 +892,7 @@ pub(crate) async fn compute_admin_omnibus_batch(
         r#"
         WITH scopes AS MATERIALIZED (
             SELECT * FROM admin_catalog_public_price WHERE product_id = ANY($1)
+              AND product_id NOT IN (SELECT product_id FROM omnibus_exclusions)
         ),
         timeline AS (
             SELECT s.product_id, 'base' AS kind, lower(p.valid_period) AS starts_at,
@@ -1083,6 +1042,7 @@ pub(crate) async fn compute_storefront_omnibus_batch(
         FROM timeline t
         JOIN channels ch ON ch.id = $2
         JOIN legal_entities le ON le.id = ch.legal_entity_id
+        WHERE t.product_id NOT IN (SELECT product_id FROM omnibus_exclusions)
         "#,
         &ids,
         store.channel_id,
@@ -1176,7 +1136,8 @@ pub async fn compute_omnibus_reference_for_locale(
         SELECT
             ch.default_tax_included,
             cur.minor_units,
-            le.timezone
+            le.timezone,
+            EXISTS(SELECT 1 FROM omnibus_exclusions WHERE product_id = $3) AS "excluded!"
         FROM channels ch
         JOIN currencies cur ON cur.code = $2
         JOIN legal_entities le ON le.id = ch.legal_entity_id
@@ -1184,6 +1145,7 @@ pub async fn compute_omnibus_reference_for_locale(
         "#,
         channel_id,
         currency_code.as_str(),
+        product_id,
     )
     .fetch_optional(pool)
     .await
@@ -1192,6 +1154,9 @@ pub async fn compute_omnibus_reference_for_locale(
         resource: format!("channel {channel_id}"),
     })?;
 
+    if channel_meta.excluded {
+        return Ok(None);
+    }
     let minor_units = channel_meta.minor_units as u32;
     let target_tax_included = channel_meta.default_tax_included;
 
@@ -2449,6 +2414,39 @@ mod tests {
 
     fn day(n: i64) -> OffsetDateTime {
         datetime!(2026-06-01 00:00:00 UTC) + Duration::days(n)
+    }
+
+    #[test]
+    fn l1_a_single_second_at_base_price_restarts_the_campaign() {
+        let base = [PriceInterval {
+            start: day(0),
+            end: None,
+            amount: Decimal::from(100),
+        }];
+        for gap in [0, 1] {
+            let promos = [
+                PriceInterval {
+                    start: day(20),
+                    end: Some(day(25) - Duration::seconds(gap)),
+                    amount: Decimal::from(80),
+                },
+                PriceInterval {
+                    start: day(25),
+                    end: None,
+                    amount: Decimal::from(75),
+                },
+            ];
+            let result =
+                evaluate_omnibus_timeline(&base, &promos, &[], eur(), 2, "Europe/Paris", day(26))
+                    .unwrap()
+                    .unwrap();
+            let (start, reference) = if gap == 0 { (20, 100) } else { (25, 80) };
+            assert_eq!(result.promo_chain_start, Some(day(start)));
+            assert_eq!(
+                result.reference_price.unwrap().amount,
+                Decimal::from(reference)
+            );
+        }
     }
 
     #[test]

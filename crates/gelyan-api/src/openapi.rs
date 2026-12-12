@@ -324,6 +324,7 @@ impl utoipa::Modify for AdminHttpContract {
     paths(
         health::get_health,
         storefront::get_bootstrap,
+        storefront::get_terms,
         crate::withdrawals::post_withdrawal,
         crate::withdrawals::list_withdrawals,
         crate::withdrawals::get_withdrawal,
@@ -496,6 +497,8 @@ impl utoipa::Modify for AdminHttpContract {
             ProductMediaDto,
             ProductMediaVariantDto,
             StorefrontBootstrapDto,
+            crate::dto::MediatorDto,
+            crate::dto::StorefrontTermsDto,
             StorefrontSwatchConfigDto,
             StorefrontSwatchVisualDto,
             StorefrontCardSwatchOptionDto,

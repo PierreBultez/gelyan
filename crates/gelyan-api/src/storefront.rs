@@ -226,15 +226,67 @@ pub async fn get_bootstrap(
         state.terms_version.clone(),
         state.withdrawal_url.clone(),
     );
+    dto.mediator = state.mediator.clone();
     dto.native_withdrawal =
         state.native_withdrawal && state.withdrawal_url.is_none() && query.store.is_none();
-    dto.withdrawal_contact_email = sqlx::query_scalar(
-        "SELECT le.contact_email FROM channels c JOIN legal_entities le ON le.id = c.legal_entity_id WHERE c.id = $1",
-    ).bind(dto.channel_id).fetch_optional(&state.db).await
-        .map_err(|_| ApiError::from(GelyanError::Internal { message: "withdrawal contact lookup failed".to_owned() }))?
-        .filter(|email: &String| gelyan_core::mail::settings::is_valid_email(email));
+    let (contact, office, siren): (String, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT le.contact_email,
+                NULLIF(concat_ws(', ', le.legal_address->>'street_line1', le.legal_address->>'street_line2',
+                  NULLIF(concat_ws(' ', le.legal_address->>'postcode', le.legal_address->>'city'), ''),
+                  le.legal_address->>'country_code'), ''), le.siren
+         FROM channels c JOIN legal_entities le ON le.id = c.legal_entity_id WHERE c.id = $1",
+    )
+    .bind(dto.channel_id)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|_| ApiError::from(GelyanError::Internal {
+        message: "seller contact lookup failed".to_owned(),
+    }))?;
+    dto.withdrawal_contact_email =
+        gelyan_core::mail::settings::is_valid_email(&contact).then_some(contact);
+    dto.registered_office = office;
+    dto.seller_siren = siren;
     public_cacheable_json(&headers, &dto)
         .map_err(|err| err.with_instance("/api/store/v1/bootstrap"))
+}
+
+/// Public, read-only view of the same immutable terms referenced by checkout.
+/// There is no client-controlled document ID or access to older publications.
+#[utoipa::path(
+    get, path = "/api/store/v1/terms", operation_id = "getStorefrontTerms", tag = "storefront",
+    responses(
+        (status = 200, description = "Published sale terms", body = crate::dto::StorefrontTermsDto),
+        (status = 304, description = "Not modified"),
+        (status = 404, description = "No published terms", body = ProblemDetails, content_type = "application/problem+json")
+    )
+)]
+pub async fn get_terms(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let path = "/api/store/v1/terms";
+    let missing = || {
+        ApiError::from(GelyanError::NotFound {
+            resource: "terms".into(),
+        })
+        .with_instance(path)
+    };
+    let version = state.terms_version.ok_or_else(missing)?;
+    let text = sqlx::query_scalar(
+        "SELECT content_text FROM contract_documents WHERE kind='terms' AND version=$1",
+    )
+    .bind(&version)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|_| {
+        ApiError::from(GelyanError::Internal {
+            message: "terms lookup failed".into(),
+        })
+        .with_instance(path)
+    })?
+    .ok_or_else(missing)?;
+    public_cacheable_json(&headers, &crate::dto::StorefrontTermsDto { version, text })
+        .map_err(|err| err.with_instance(path))
 }
 
 /// Cookieless storefront route resolver backed by `route_aliases`.
@@ -578,10 +630,14 @@ pub async fn post_place_order(
 ) -> Result<(StatusCode, Json<PlaceOrderResponseDto>), ApiError> {
     let token = require_cart_token(&headers)?;
 
-    // The accepted CGV must be the published version (`GELYAN_TERMS_VERSION`), when one is set.
-    if let Some(expected) = state.terms_version.as_deref()
-        && body.terms_version.trim() != expected
-    {
+    // A closed pre-production storefront cannot be bypassed with a fabricated version.
+    let expected = state.terms_version.as_deref().ok_or_else(|| {
+        ApiError::from(GelyanError::ServiceUnavailable {
+            message: "checkout is closed".into(),
+        })
+        .with_instance("/api/store/v1/checkout/place-order")
+    })?;
+    if body.terms_version.trim() != expected {
         let mut fields = BTreeMap::new();
         fields.insert(
             "terms_version".to_owned(),

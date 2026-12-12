@@ -16852,6 +16852,40 @@
         }
       }
     },
+    "/api/store/v1/terms": {
+      "get": {
+        "tags": [
+          "storefront"
+        ],
+        "summary": "Public, read-only view of the same immutable terms referenced by checkout.\nThere is no client-controlled document ID or access to older publications.",
+        "operationId": "getStorefrontTerms",
+        "responses": {
+          "200": {
+            "description": "Published sale terms",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontTermsDto"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified"
+          },
+          "404": {
+            "description": "No published terms",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/store/v1/withdrawals": {
       "post": {
         "tags": [
@@ -20411,6 +20445,9 @@
               "$ref": "#/components/schemas/AdminProductPromotionDto"
             }
           },
+          "rapidly_perishable": {
+            "type": "boolean"
+          },
           "sku": {
             "type": "string"
           },
@@ -22929,6 +22966,9 @@
               }
             ]
           },
+          "rapidly_perishable": {
+            "type": "boolean"
+          },
           "sku": {
             "type": "string"
           },
@@ -23383,6 +23423,25 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "MediatorDto": {
+        "type": "object",
+        "required": [
+          "name",
+          "contact",
+          "website"
+        ],
+        "properties": {
+          "contact": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "website": {
+            "type": "string"
           }
         }
       },
@@ -25570,6 +25629,16 @@
           "locale": {
             "type": "string"
           },
+          "mediator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MediatorDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "native_withdrawal": {
             "type": "boolean"
           },
@@ -25579,6 +25648,19 @@
               "$ref": "#/components/schemas/StorefrontPaymentMethodDto"
             },
             "description": "Payment modules enabled for this channel / store, in registration order: the only methods\nthe checkout may offer (`place-order` rejects any other)."
+          },
+          "registered_office": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Public registered office for the legal notice. Never the raw address JSON."
+          },
+          "seller_siren": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "store_code": {
             "type": "string"
@@ -26464,6 +26546,21 @@
           }
         }
       },
+      "StorefrontTermsDto": {
+        "type": "object",
+        "required": [
+          "version",
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
       "StorefrontTierPriceDto": {
         "type": "object",
         "description": "\"From `min_qty` units: `unit_price_display` each\".",
@@ -27018,6 +27115,12 @@
             ]
           },
           "is_withdrawal_excluded": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "rapidly_perishable": {
             "type": [
               "boolean",
               "null"

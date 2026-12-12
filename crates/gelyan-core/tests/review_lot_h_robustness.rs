@@ -631,6 +631,7 @@ fn product_input(
 ) -> CreateAdminProductInput {
     let (channel_id, store_id, tax_class_id, attribute_set_id) = scope;
     CreateAdminProductInput {
+        rapidly_perishable: false,
         product_type: None,
         sku: sku.to_owned(),
         attribute_set_id,
