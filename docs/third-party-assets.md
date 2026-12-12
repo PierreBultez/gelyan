@@ -4,6 +4,20 @@ Code dependencies are audited automatically: Rust with `cargo deny check license
 `npm run audit:licenses` (`scripts/audit-npm-licenses.mjs`, runtime vs dev/build allowlists in `AGENTS.md §3.8`).
 This file records the **non-code assets** shipped with Gelyan, which those tools cannot see.
 
+## EU harmonised legal guarantee notice (French)
+
+© European Union, 2026. European Commission, [official distribution and practical guidelines](https://commission.europa.eu/publications/practical-guidelines-and-high-resolution-vector-files-eu-notice-and-label-product-guarantees_en).
+The [Commission reuse notice](https://commission.europa.eu/legal-notice_en) applies [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) unless otherwise indicated.
+Use the complete notice in accordance with [Implementing Regulation (EU) 2025/1960, Annex I](https://eur-lex.europa.eu/eli/reg_impl/2025/1960/oj/fra).
+Keep its emblem, proportions, colours, illustration and QR together. No separate use of logos, implied endorsement or product durability certification.
+
+| Local file | Source and integration | SHA-256 of shipped bytes |
+| --- | --- | --- |
+| `apps/storefront-angular/public/garantie-legale-ue-fr-2025-1960.png` | `PNG/Legal guarantee_notice_FR.png` in the PNG and JPG archive. Unmodified RGB, 1654 × 2339, self-hosted with a full-size link, attribution, reflowing equivalent and [QR destination](https://europa.eu/youreurope/garanties). | `ab882f710545493e2fcbf47f3fe2a509b8b6c093c4a864c92ffc8d9b4ea2bdb1` |
+| `crates/gelyan-core/src/mail/garantie-legale-ue-fr-2025-1960.pdf` | Commission PDF archive, `Legal guarantee_notice FRN.pdf`. Page 1 extracted with `pdfseparate` to omit the duplicate monochrome page. Colour artwork unchanged. Attached as `garantie-legale.pdf` with a separate French text equivalent. | `7ce3c17183b20f2fd5f501325eb0d963d5cf652d94899448f33dc6a588a91acc` |
+
+For each revision, compare the French text, QR target and artwork with Annex I and the Commission guide §2.3. Replace both assets together, record the new checksums and publish new document versions. Preserve all earlier sale references.
+
 ## Fonts — default Kopang storefront theme
 
 | Font | Version | Use (Design System) | Source | Licence | Shipped file |

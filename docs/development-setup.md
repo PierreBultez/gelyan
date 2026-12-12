@@ -30,10 +30,9 @@ npm run dev -- --fresh --stripe-mock  # also start the local Stripe API mock (12
   URLs, canonical / JSON-LD URLs and the shopper's tab-scoped order snapshot live on that origin): open
   the storefront on `127.0.0.1`, not `localhost`. Only a loopback `base_url` is rewritten; a value set
   by hand to a real host is kept.
-- Demo mode accepts orders against the placeholder CGV version `demo-v1.0-fr`. Outside demo mode set
-  `GELYAN_TERMS_VERSION` once your CGV are published, else the checkout shows « Commandes en ligne
-  fermées » (`.env.example`), together with `GELYAN_TERMS_FILE` (the full text, frozen at startup
-  and attached to every order confirmation e-mail; the server refuses to start without it).
+- Demo mode always uses synthetic `demo-v2.0-fr` terms, a fictional mediator and the capture transport.
+  Live mode requires published terms and a mediator. Set `GELYAN_PREPRODUCTION=true` only for a
+  closed staging checkout. See the [merchant runbook](consumer-operations.md).
 - E-mails in dev and demo are captured in-process (« Simulation »): no SMTP connection is ever
   opened, whatever the mail settings say. The queue is at `/admin/mail` (roles `admin` and
   `super_admin` only).
@@ -199,11 +198,11 @@ GELYAN_ADMIN_PASSWORD="ChangeMeStrongPassword!2026" \
    ```
    > **Security Notes**:
    > - Outside `GELYAN_DEMO_MODE=true`, `gelyan-server` requires a valid 32-byte `GELYAN_MASTER_KEY`, defaults `GELYAN_COOKIE_SECURE=true` even when bound to `127.0.0.1` (for TLS reverse proxies), and refuses to start if Bank Transfer is enabled without explicit `GELYAN_BANK_TRANSFER_ACCOUNT_HOLDER`, `GELYAN_BANK_TRANSFER_IBAN`, and `GELYAN_BANK_TRANSFER_BIC` values (the IBAN must pass the ISO 13616 country-length and `mod 97` checks).
-   > - **Online withdrawal**: `GELYAN_WITHDRAWAL_URL=https://…` remains the preferred live destination and takes precedence in all modes. The server validates the scheme and rejects credentials, whitespace and control characters. With migration 17 and the worker active, demo mode exposes `/retractation` and uses the capture transport. Non-demo deployments without the external URL still require the existing `GELYAN_ALLOW_UNIMPLEMENTED_WITHDRAWAL=true` pre-production override. In that case native filing is exposed when the effective SMTP configuration resolves successfully at startup. The explicit production rollout is P1.3d. A later relay outage leaves filing active. Check **Ventes → Rétractations** for receipt status and **Ventes → E-mails** for relay health. Restore the relay before using the existing retry action. The case reference and filing time stay fixed during recovery.
+   > - **Online withdrawal** uses the explicit validated HTTPS `GELYAN_WITHDRAWAL_URL` first. Otherwise live startup requires an active default store, filing and mail grants, worker, sender and scoped SMTP configuration. A later relay outage leaves filing open. Follow the [consumer runbook](consumer-operations.md) for staging, notices, the loopback rehearsal and receipt recovery.
    > - **Cart purge (GDPR Tier 1)**: a converted cart keeps no personal data (`orders` is the single legal copy; `chk_carts_converted_no_pii`), and the worker's hourly housekeeping deletes converted / abandoned carts 7 days after conversion and active carts 7 days after `expires_at` (14-day cart TTL), detaching `orders.cart_id`. A replayed checkout answers `409 cart_already_converted` until the purge, then `404`.
    > - All `/api/admin/v1/*` mutations require the `X-Gelyan-Client` anti-CSRF header, authenticated endpoints require the `HttpOnly; SameSite=Lax` PostgreSQL session cookie, failed-login lockouts are scoped per `(account, client_ip)` (`admin_login_lockouts`), and `X-Forwarded-For` is honored **only** when the peer IP matches `GELYAN_TRUSTED_PROXIES`.
    > - Payment confirmation (`confirm-bank-transfer`) and refund settlement (`late-wire-refund`, `mark-succeeded`) require `admin` or `super_admin` (`PAYMENT_WRITE_ROLES`); `operator` handles day-to-day catalog & non-financial order actions.
-   > - Set `GELYAN_WORKER_ENABLED=false` if running a separate worker instance.
+   > - Keep `GELYAN_WORKER_ENABLED=true` for native withdrawal. External deployments can run a separate worker.
 4. **Start the Angular v22 SSR Storefront** (`http://127.0.0.1:4200`, proxies `/api/store/v1/*` to `127.0.0.1:8080` and blocks `/api/admin/*`):
    ```bash
    # Dev server with /api proxy:
