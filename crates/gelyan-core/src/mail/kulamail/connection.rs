@@ -181,25 +181,40 @@ async fn lock_activation_tx(tx: &mut Transaction<'_, Postgres>) -> Result<(), Ge
     Ok(())
 }
 
-/// Refuse the surrounding change when a store it concerns would send through KulaMail without
-/// an active connection and a tested sender. Called by `ConfigService::update_values` on the
-/// uncommitted settings.
+/// Stores that send through KulaMail, each with its effective sender.
+pub(crate) type StoresInUse = Vec<(Uuid, Option<String>)>;
+
+/// Read before a change of mail settings, under the lock that the surrounding transaction keeps.
+pub(crate) async fn stores_in_use_tx(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<StoresInUse, GelyanError> {
+    lock_activation_tx(tx).await?;
+    sqlx::query_as("SELECT store_id, sender_email FROM kulamail_stores")
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)
+}
+
+/// Refuse the surrounding change when it makes a store send through KulaMail, or under another
+/// sender, without an active connection and a tested sender. A store whose effective transport and
+/// sender stay the same is not concerned, even after a later refused test. Called by
+/// `ConfigService::update_values` on the uncommitted settings.
 pub(crate) async fn require_ready_tx(
     tx: &mut Transaction<'_, Postgres>,
-    channel_id: Option<Uuid>,
-    store_id: Option<Uuid>,
+    before: &StoresInUse,
 ) -> Result<(), GelyanError> {
-    lock_activation_tx(tx).await?;
-    let missing: Vec<String> = sqlx::query_scalar(
-        "SELECT store_name FROM kulamail_stores WHERE NOT ready
-           AND ($1::uuid IS NULL OR channel_id = $1) AND ($2::uuid IS NULL OR store_id = $2)
+    let unproved: Vec<(Uuid, Option<String>, String)> = sqlx::query_as(
+        "SELECT store_id, sender_email, store_name FROM kulamail_stores WHERE NOT ready
          ORDER BY store_name",
     )
-    .bind(channel_id)
-    .bind(store_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
+    let missing: Vec<String> = unproved
+        .into_iter()
+        .filter(|(store, sender, _)| !before.iter().any(|(s, e)| s == store && e == sender))
+        .map(|(_, _, name)| name)
+        .collect();
     if missing.is_empty() {
         return Ok(());
     }

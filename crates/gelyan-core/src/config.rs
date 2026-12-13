@@ -711,6 +711,14 @@ impl ConfigService {
 
         let mut tx = self.pool.begin().await.map_err(db_err)?;
         let mut touched_modules: BTreeSet<String> = BTreeSet::new();
+        let kulamail_stores = if updates
+            .iter()
+            .any(|item| item.module_id == crate::mail::MAIL_MODULE_ID)
+        {
+            Some(crate::mail::kulamail::connection::stores_in_use_tx(&mut tx).await?)
+        } else {
+            None
+        };
 
         for item in updates {
             touched_modules.insert(item.module_id.clone());
@@ -816,20 +824,8 @@ impl ConfigService {
                     .load_effective_module_values_tx(&mut tx, channel_id, store_id, module_id)
                     .await?;
                 crate::mail::settings::validate_saved_mail_config(&merged)?;
-                // Only these two settings change what must be proved. A later refused test of a store
-                // in service must not block its other settings.
-                if updates.iter().any(|item| {
-                    item.module_id == crate::mail::MAIL_MODULE_ID
-                        && matches!(
-                            item.path.as_str(),
-                            crate::mail::CONFIG_MAIL_TRANSPORT
-                                | crate::mail::CONFIG_MAIL_SENDER_EMAIL
-                        )
-                }) {
-                    crate::mail::kulamail::connection::require_ready_tx(
-                        &mut tx, channel_id, store_id,
-                    )
-                    .await?;
+                if let Some(before) = &kulamail_stores {
+                    crate::mail::kulamail::connection::require_ready_tx(&mut tx, before).await?;
                 }
             }
         }

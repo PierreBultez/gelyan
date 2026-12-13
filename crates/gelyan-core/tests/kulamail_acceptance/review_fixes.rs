@@ -368,6 +368,29 @@ async fn n01_a_refused_test_keeps_a_store_in_service(pool: PgPool) {
         ),
         "kulamail_not_ready"
     );
+    // With its own transport and sender, the store is not concerned by a global change, until
+    // it inherits the unproved sender.
+    let own = async |inherit: bool| {
+        let updates = [
+            (CONFIG_MAIL_TRANSPORT, "kulamail"),
+            (CONFIG_MAIL_SENDER_EMAIL, "no-reply@kopang.test"),
+        ]
+        .map(|(path, value)| gelyan_core::ConfigValueUpdate {
+            module_id: MAIL_MODULE_ID.to_owned(),
+            path: path.to_owned(),
+            value: (!inherit).then(|| json!(value)),
+            inherit,
+        });
+        shop.config
+            .update_values(Scope::Store(shop.store), &updates)
+            .await
+    };
+    own(false).await.unwrap();
+    shop.choose(CONFIG_MAIL_SENDER_EMAIL, "autre@boutique.example")
+        .await
+        .unwrap();
+    assert_eq!(code_of(own(true).await), "kulamail_not_ready");
+    assert_eq!(proof().await.unwrap(), StoreProof::Refused);
     // A sender never accepted with the key in use holds no proof at all.
     sqlx::query("DELETE FROM kulamail_sender_tests WHERE outcome = 'accepted'")
         .execute(&pool)
