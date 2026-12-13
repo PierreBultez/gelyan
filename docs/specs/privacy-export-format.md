@@ -50,7 +50,8 @@ included without a handler's decision.
 - `messages` (2.1): transactional messages about the included records. Each has its kind, creation
   and handoff times, the service used (`SMTP` or `KulaMail`), the handoff state with its date
   (`state`, `state_at`) and the last delivery status reported by the provider. The latter is `null`
-  when the provider reported nothing, which is always the case with SMTP.
+  when the provider reported nothing, which is always the case with SMTP. `simulated` is `true` when
+  a test space reported that status without delivering anything.
   Provider identifiers, bounce details and internal decisions are left out.
 - `receipt_handoffs` (2.1): withdrawal receipts handed over by another means, with the case, the
   channel and the actual date. The handler's free-text evidence is a case note and is left out.

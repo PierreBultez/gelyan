@@ -94,13 +94,13 @@ K1–K3 run on this machine against a local KulaMail mock. No account is needed 
 
     ✅ As the owner, [Configuration → E-mails](http://127.0.0.1:8090/admin/settings/mail) states that demo mode keeps messages local. No connection can be added. Stop the demo with Ctrl+C.
 
-16. **Run the 65 KulaMail database scenarios (terminal).** They use temporary databases. They cover queued SMTP messages at upgrade, sealed PDF digests, the frozen receipt, races, lost leases, key rotation, quota, erased recipients and expired links.
+16. **Run the 77 KulaMail database scenarios (terminal).** They use temporary databases. They cover queued SMTP messages at upgrade, sealed PDF digests, the frozen receipt, races, lost leases, key rotation, quota, erased recipients and expired links.
 
     ```bash
     DATABASE_URL="postgres://gelyan_migrator:${GELYAN_DEV_MIGRATOR_PASSWORD:-gelyan_migrator_dev}@${GELYAN_DEV_PG:-127.0.0.1:5432}/gelyan_dev" RUST_TEST_THREADS=6 cargo test -p gelyan-core --test p1_3a_transactional_emails kulamail
     ```
 
-    ✅ `65 passed`.
+    ✅ `77 passed`.
 
 17. **Run the browser scenarios (terminal, automated Chrome).** They use separate databases and ports.
 
@@ -136,7 +136,9 @@ K1–K3 run on this machine against a local KulaMail mock. No account is needed 
 
 ## Retest after fix
 
-These scenarios cover the corrections made after the second independent review. They are self-contained and can be run without the list above.
+These scenarios cover the corrections made after the independent reviews. They are self-contained and can be run without the list above. Scenarios 10 to 12 are new since the third review (`P13E-057` to `P13E-074`).
+
+A rehearsal database created before these corrections no longer migrates: `migration 20260101000029 was previously applied but has been modified`. Use `--fresh` as below.
 
 1. **Start the disposable stack (terminal 1).** This resets `gelyan_dev`. Keep the terminal open.
 
@@ -192,15 +194,37 @@ These scenarios cover the corrections made after the second independent review. 
 
    ✅ The form says that this hour does not exist in Paris. With `25/10/2026 02:30`, a list asks which of the two passages is meant. Both dates precede the filing and cannot be recorded. Choose **Annuler**, then stop the stack with Ctrl+C.
 
-10. **Run the KulaMail regressions (terminal).** They cover what needs a race, a lost answer, an old message or another role: erasure and deadlines, closures on a stale screen, revoked keys, test spaces, webhook leases, lookup budgets, purges, and the invoices and refunds held after a restore.
+10. **File two privacy requests (terminal 1, then terminal 2).** Restart the stack in terminal 1.
+
+    ```bash
+    npm run dev -- --no-build --kulamail-mock
+    ```
+
+    In terminal 2:
+
+    ```bash
+    for outcome in silent bounced; do curl -fsS -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8090/api/store/v1/privacy/requests -H 'Content-Type: application/json' -d "{\"rights\":[\"access\"],\"given_name\":\"Léa\",\"family_name\":\"Martin\",\"reply_email\":\"${outcome}@example.test\"}"; done
+    ```
+
+    ✅ `202` twice.
+
+11. **Extend a deadline while the notice travels (browser).** Open [Archive et habilitations](http://127.0.0.1:8090/admin/privacy/archive). Enter `owner@gelyan.local` in **Adresse e-mail du compte Admin**, `Délégué` in **Motif**, choose the global scope and **Accorder**. Open [Demandes RGPD](http://127.0.0.1:8090/admin/privacy) and the request of `s•••@example.test`. Choose **Vérifier l’identité par un autre moyen**, describe the check and save. Do the same with **Vérifier l’adresse de remise**. Note the date under **Réponse avant le**. Choose **Prolonger le délai**, enter a reason, save, and reload after a few seconds.
+
+    ✅ « L’avis de prolongation est en cours de remise » appears. The date has not moved, because KulaMail accepted the notice without delivering it. **Consigner la remise de l’avis** is offered. **Références chez KulaMail** lists two messages with their identifiers.
+
+12. **Read a refused notice (browser).** Do the same with the request of `b•••@example.test`.
+
+    ✅ « L’avis de prolongation n’a pas été remis avec certitude » appears and the date has not moved. Choose **Consigner la remise de l’avis**, enter the current time and save: the alert disappears and the date moves by two months. Stop the stack with Ctrl+C.
+
+13. **Run the KulaMail regressions (terminal).** They cover what needs a race, a lost answer, an old message or another role: erasure and deadlines, closures on a stale screen, revoked keys and late answers, test spaces, webhook leases, lookup budgets, purges, and what a restore holds.
 
     ```bash
     DATABASE_URL="postgres://gelyan_migrator:${GELYAN_DEV_MIGRATOR_PASSWORD:-gelyan_migrator_dev}@${GELYAN_DEV_PG:-127.0.0.1:5432}/gelyan_dev" RUST_TEST_THREADS=6 cargo test -p gelyan-core --test p1_3a_transactional_emails kulamail
     ```
 
-    ✅ `65 passed`.
+    ✅ `77 passed`.
 
-11. **Rehearse a copy and a restore (terminal).** The script uses its own random databases.
+14. **Rehearse a copy and a restore (terminal).** The script uses its own random databases.
 
     ```bash
     python3 scripts/check-consumer-rollout.py

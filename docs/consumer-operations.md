@@ -23,7 +23,15 @@ Use this checklist for the default active storefront before accepting a first or
 
 The former server and the new one share the `default` queue. A former worker would claim the new follow-up jobs without knowing them, and it cannot send through KulaMail. Never run both.
 
-1. Back up the database and the private media, with the [erasure journal](development-setup.md#restore-privacy-erasure-after-a-backup).
+These steps start from a database at migration 28, the last published version. Check it first:
+
+   ```bash
+   psql "$MIGRATOR_DATABASE_URL" -Atc "SELECT max(version) FROM public._sqlx_migrations_core"
+   ```
+
+   Expect `20260101000028`. A rehearsal database that already ran an earlier draft of migration 29 follows [its own case](#rehearsal-database-already-at-a-draft-of-migration-29).
+
+1. Close every entry: the storefront, the Admin, the public API and the payment and mail callbacks. Keep them closed until step 5.
 2. Stop every former server and worker. Let each finish its current job: a message interrupted during its handoff becomes uncertain and waits for a decision. Check that nothing is still claimed and that no application session remains.
 
    ```bash
@@ -31,10 +39,30 @@ The former server and the new one share the `default` queue. A former worker wou
    ```
 
    Expect `0|0`. A job left in `processing` by a process that was killed is claimed again by the new worker once its lease expires.
+   Only now back up the database and the private media together, with the [erasure journal](development-setup.md#restore-privacy-erasure-after-a-backup). Nothing can change any more, so this backup is complete. Note its time.
 3. Run the migrations. Migration 29 is one transaction: after an interruption or an error nothing of it is applied, and it can be run again. A lock wait means that a session is still open.
-4. Deploy the new server everywhere, then start it. Queued SMTP messages keep their route and attempts. Check the queue before connecting KulaMail.
+4. Deploy the new server everywhere, then start it. Queued SMTP messages keep their route and attempts: the worker sends them as soon as it starts.
+5. Check the Admin and the queue, then open the entries again. Connect KulaMail afterwards.
 
-**Going back.** Before any KulaMail message was sent, stop the new server, restore the backup and start the former one. Once the shop has worked on migration 29, do not start the former server on that database: it ignores the new jobs and states. Select SMTP, wait until the queue holds no message to check, and fix the problem forward. A restore then follows [the production restore steps](#restore-or-copy-a-database).
+**Going back.** Restoring the backup erases everything recorded since: orders, payments, invoices, withdrawals and personal data requests.
+
+| Situation | What to do |
+| --- | --- |
+| The new server never started | Restore the backup of step 2 and start the former server. Nothing was lost. |
+| The new server started, entries still closed | It may already have sent queued messages or executed refunds. Restore only if the database shows no write and the relay and the payment provider show no operation since the backup. Otherwise use the next row. |
+| Entries were opened, even for a moment | Do not restore to go back. Keep the new server, select SMTP if KulaMail is at fault and fix the problem forward. |
+| The database itself is lost or damaged | Follow the [production restore steps](#restore-or-copy-a-database). They include the comparison with the payment provider, the relays and KulaMail. |
+
+Never start the former server on a database that worked on migration 29: it ignores the new jobs and states.
+
+### Rehearsal database already at a draft of migration 29
+
+Migration 29 changed while its pull request was open. `sqlx` then refuses to migrate, with `migration 20260101000029 was previously applied but has been modified`. This cannot happen to a shop that only ran published versions.
+
+- The database is disposable: rebuild it, for instance with `npm run dev -- --fresh`.
+- Its content matters: restore its backup taken at migration 28, then run the migrations.
+
+Never edit the recorded checksum. The tables would keep the structure of the draft, and the server would fail later.
 
 ## Select and rehearse the withdrawal destination
 
@@ -76,8 +104,8 @@ Messages already queued for SMTP and never attempted leave through the selected 
 
 KulaMail processes these messages for the merchant. An expiry date does not replace the merchant's instruction. [Article 19 GDPR](https://www.cnil.fr/fr/reglement-europeen-protection-donnees/chapitre3) asks for a notification to each recipient unless this is impossible or takes a disproportionate effort.
 
-1. List the messages of the person in the case and their dates. Note which ones went through KulaMail.
-2. Send KulaMail an erasure instruction through the contact of the [processing agreement](https://kulamail.com/legal/dpa). Identify the messages by their provider identifiers, shown under **Informations techniques**. Read them before the erasure: they disappear from Gelyan with the message.
+1. Open the case and attach the person's orders and withdrawals. **Références chez KulaMail** then lists every request made for them and for the case itself: the message, its date, the space and the provider identifier. An identifier that was never received is replaced by the tracking tag `gelyan_delivery`, which KulaMail can search. Copy the list before you close the case, then read it again after the last message of the case. These lines go when the messages are purged, 400 days after their creation.
+2. Send KulaMail an erasure instruction through the contact of the [processing agreement](https://kulamail.com/legal/dpa), with that list. A message linked to neither the case nor an included record, such as a password reset, is not in it: give the address and the period for those.
 3. Ask for an answer on each kind of data, because their retention differs.
 
    | Data | What to establish |
@@ -109,14 +137,29 @@ A database contains queued messages, refunds, encrypted credentials and the call
 **Restore of production.** The shop must resume without repeating what left after the backup.
 
 1. Keep every server stopped and traffic closed. Restore the database and the private media, then [replay the erasure journal](development-setup.md#restore-privacy-erasure-after-a-backup).
-2. Hold the messages that the backup considered unsent, the invoices not rendered yet and the pending refunds. The last line counts them.
+2. Hold the messages that the backup considered unsent, the invoices not rendered yet and the pending refunds. It prints four counts, then the privacy cases concerned.
 
    ```bash
    psql "$MIGRATOR_DATABASE_URL" -f scripts/hold-restored-mail.sql
    ```
 
-3. Start the server and open **Ventes → E-mails → À traiter**. For each held message, search the recipient and the date in KulaMail or in the relay log. If it left, close the alert, or record the handoff in the case for a withdrawal receipt. An invoice rendered after the restore joins the same list. Retry a message only if it never left: the restored database no longer knows the former request, so KulaMail cannot recognise a repetition.
-4. Compare payments and refunds made since the backup with the payment provider before reopening. Held refunds wait in a queue that no worker reads:
+3. Start the server and open **Ventes → E-mails → À traiter**. For each held message, search the recipient and the date in KulaMail or in the relay log. If it left, close the alert, or record the handoff in the case for a withdrawal receipt. An invoice rendered after the restore joins the same list. Retry a message only if it never left: the restored database no longer knows the former request, so KulaMail cannot recognise a repetition. A message that SMTP may have taken asks for an explicit decision before it can leave through KulaMail.
+4. Give the listed case references to the authorised privacy handler. These messages never appear in **Ventes → E-mails**. In each case, after the same search in KulaMail or in the relay log:
+
+   | Held message | Action in the case |
+   | --- | --- |
+   | `privacy_verification` | **Renvoyer le lien de confirmation**. The former link stops working. |
+   | `privacy_export_ready` | **Préparer l’export** again when its 24 hours are over, otherwise **Renvoyer ce message**. |
+   | `privacy_response`, extension notice | The original deadline applies. **Renvoyer ce message** if it never left, or inform the person another way and use **Consigner la remise de l’avis** with the real date. |
+   | `privacy_response`, closing answer | **Renvoyer ce message** if it never left. |
+
+   To print the list again:
+
+   ```bash
+   psql "$MIGRATOR_DATABASE_URL" -c "SELECT payload->>'privacy_request_id' AS privacy_case, template_id, created_at FROM email_outbox WHERE failure_code = 'restored_from_backup' AND template_id LIKE 'privacy\_%' ORDER BY created_at"
+   ```
+
+5. Compare payments and refunds made since the backup with the payment provider before reopening. Held refunds wait in a queue that no worker reads:
 
    ```bash
    psql "$MIGRATOR_DATABASE_URL" -c "SELECT id, payload->>'payment_refund_id' AS refund FROM async_jobs WHERE queue = 'restored'"
@@ -128,7 +171,7 @@ A database contains queued messages, refunds, encrypted credentials and the call
    psql "$MIGRATOR_DATABASE_URL" -v job=<id> <<< "UPDATE async_jobs SET queue = 'default', run_at = now() WHERE id = :'job' AND queue = 'restored'"
    ```
 
-5. Send a test and check the signed callback, then reopen.
+6. Send a test and check the signed callback, then reopen.
 
 ## Recover delayed acknowledgments
 
