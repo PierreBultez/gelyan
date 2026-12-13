@@ -64,6 +64,20 @@ Migration 29 changed while its pull request was open. `sqlx` then refuses to mig
 
 Never edit the recorded checksum. The tables would keep the structure of the draft, and the server would fail later.
 
+## Customer accounts and order tracking (P1.4a)
+
+Migration 30 adds customer accounts. Before upgrading, follow the same closed-entry routine as for migration 29 (no former server or worker running). The migration repairs data first: when a customer has several default addresses of one kind or several active carts in one store, it keeps the most recent and clears the others, then adds the unique indexes. Customers who already ordered are marked as verified.
+
+1. Set `GELYAN_STOREFRONT_ORIGINS` to the public storefront origin(s), for example `https://boutique.example.fr`. Without it, the `base_url` of the active stores is used. A request from any other origin gets `403 origin_not_allowed`.
+2. Serve the storefront over HTTPS. The customer session cookie is `__Host-gelyan_customer`, which browsers accept only over HTTPS (or on `localhost` / `127.0.0.1` during development).
+3. Account emails go through the configured mail transport like other transactional emails. In demo mode they are captured and never sent.
+
+**Helping a customer.** In *Clients & contenu › Clients*, an administrator can send a password-reset link to the registered address, resend the verification link, close every session, and deactivate or reactivate the account. Each action asks for confirmation and is written to the server log with the administrator's name. Nobody can read or set a customer's password. To delete an account, file a privacy erasure request: invoices stay archived for the legal period.
+
+**A customer cannot sign in.** After 5 wrong passwords the next attempts wait 1 minute, then 2, 4… up to 1 hour; after 25 failures in 24 hours sign-in is refused until the window ends. There is no manual unlock: the delay protects the customer. The reset link remains available, except during the 72 hours after an email change.
+
+**A guest lost their tracking link.** They can ask for a new one on `/suivi-commande` with the order number and the order's email address. The new link goes to that address and replaces the old one. Links expire 180 days after the order is settled, and erasure or archiving revokes them at once.
+
 ## Select and rehearse the withdrawal destination
 
 | Deployment | Settings and release check |

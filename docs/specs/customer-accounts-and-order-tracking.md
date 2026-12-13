@@ -174,3 +174,25 @@ All errors use RFC 9457 with `urn:gelyan:error:<code>`. The storefront shows Fre
 | A7 | Playwright and axe WCAG 2.1 AA at 375 and 1280 px on registration, login, reset, account pages and tracking page. Keyboard-only journey from registration to an invoice download. Demo mode captures every account email and sends nothing. |
 
 Run SQL invariants as PostgreSQL 18 `#[sqlx::test]` under `gelyan_app`, with a deterministic clock for every expiry. Each implementation PR supplies its executed walkthrough.
+
+## 11. Implementation notes and deviations (P1.4a, built)
+
+Where this spec left a choice open or a detail had to change, the implementation took the option safest for privacy. The [walkthrough](../manual-testing/sprint-p1-4a.md) exercises each point.
+
+| Topic | Spec | Built | Why |
+| --- | --- | --- | --- |
+| Token format | 256-bit random token, hash stored | `base64url(purpose tag ‖ row id ‖ HMAC-SHA256)`, keyed by `GELYAN_MASTER_KEY` derived for `gelyan/account-token/v1`; only the SHA-256 of the token is stored | Still unguessable (256-bit MAC) and single-use through the row; a token of one purpose never opens another; the plain token is rebuilt from the row id when the mail is rendered, so it never sits in the outbox. |
+| Throttle key | Keyed hash of the address | HMAC with a key derived for `gelyan/login-throttle/v1`, scoped by channel and limit | No separate secret to provision; rows hold no plain address. |
+| Throttle rows and erasure | Erasure deletes throttle rows | The API computes the subjects before the erasure and deletes them after it succeeds | The privacy role cannot read `customers`; the keyed subject needs the address and the key, which only the application holds. |
+| *Account exists* mail | Contains a password-reset link | Links to the forgot-password page | Sending a live reset token to whoever typed an address would let anyone trigger valid reset tokens for that account. |
+| Email change | `409 email_change_conflict` when taken | The request always answers `202`; the uniqueness check and `409` happen when the link is used | A `409` at request time would reveal that the address has an account. |
+| Confirmation-page offer | Link the new account to that order | The attachment also needs the checkout token of that order (kept in the browser tab), checked when the address is verified; a trigger only lets `gelyan_app` move an order from guest to that account, never back | Knowing an order id alone must not be enough to take an order into an account. |
+| Logout | Browser starts without a cart | The storefront also forgets its cart token; an account cart answers `404` to a request without its session | A shared computer never shows the previous customer's cart. |
+| Tracking lifetime | 180 days after settlement | `expires_at` stays `NULL` while the order is open and is set to settlement + 180 days | Same rule, computed once the settlement date exists. |
+| Relay addresses | Never saved | The guard arrives with P1.4b, which introduces relay delivery | No relay address exists yet. |
+| `email_verified_at` backfill | — | Existing customers with orders are marked verified at their creation date | They already proved the address by ordering; nobody is locked out by the upgrade. |
+| Account emails | French copy | ASCII-only subjects and bodies for the four new messages | Matches the P1.3a plain-text transport rules. |
+| Signed-in orders | — | A signed-in order always uses the account email; the checkout shows it read-only | The confirmation and tracking reach the verified address. |
+| Storefront origins | Configured origins | `GELYAN_STOREFRONT_ORIGINS` (comma-separated); when empty, the `base_url` of the active stores | Works out of the box; `scripts/dev.sh` allows both `127.0.0.1` and `localhost` on the storefront port. |
+| Admin placement and rights | *Clients* under *Ventes*; masked for operators without the permission | *Clients* in the *Clients & contenu* group (Gelyan Admin README §4.1); `super_admin` and `admin` see full emails and may act, every other role sees masked emails and no action | The Admin README is the UX source of truth; P1.6 introduces finer permissions. |
+| Admin trace | Logged with the actor | `tracing` target `gelyan::audit` with the admin id and display name, never the customer's email | `admin_audit_logs` arrives in P1.6. |

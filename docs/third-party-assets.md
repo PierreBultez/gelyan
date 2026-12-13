@@ -48,6 +48,17 @@ For each revision, compare the French text, QR target and artwork with Annex I a
 
 Same rules as the storefront: self-hosted only, never Google Fonts, never `@fontsource/*`.
 
+## Common-password list — customer password policy (P1.4a)
+
+CNIL deliberation 2022-100 §37 asks that common passwords be refused. `gelyan-core` embeds two lists with `include_str!` (`crates/gelyan-core/data/passwords/`); the comparison ignores case.
+
+| Local file | Source and integration | Licence | SHA-256 of shipped bytes |
+| :--- | :--- | :--- | :--- |
+| `burnett-zxcvbn-ts.txt` (49,233 lines) | `passwords.json` of the npm package [`@zxcvbn-ts/language-common`](https://github.com/zxcvbn-ts/zxcvbn), converted to one password per line, order kept. The data is Mark Burnett's ten million passwords release. `diceware.json` of the same package (EFF word list, CC-BY-4.0) is **not** shipped. | `MIT` (`LICENSE-zxcvbn-ts.txt`); the package `NOTICE-zxcvbn-ts.md` is kept verbatim as it requires (the source author dedicates the data to the public domain) | `861b4d0bacb7ff670bd98e8f92260694f7d75e2267239ebd92c007357d1cfe2b` (source `passwords.json`: `f422773d94d630f27e08b26d7017e847bb1feb2a84809340e9c0b0c47b33e3f1`) |
+| `gelyan-fr-bases.txt` (French bases, expanded at start-up with digits, years 1950–2030, department numbers and `!`) | Original work written for Gelyan from general knowledge of French password habits | Project licence (MIT OR Apache-2.0) | `6c1698cc4f75c3b90da6afb04120689852de46b8fc3f4024e6aeb4b5d7fb003b` |
+
+Rejected: the *Richelieu* French list (CC-BY-4.0, not allowed by `AGENTS.md` for runtime data), lists derived from it, and any list whose licence or provenance could not be proved. The `zxcvbn` crate is not used: the policy only needs the list, not the strength estimator.
+
 ## Accounting documents — Factur-X
 
 | Asset | Use | Origin and licence |
