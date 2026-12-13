@@ -301,6 +301,7 @@ mod k2_feedback;
 mod k3_recovery;
 mod review_fixes;
 mod second_review;
+mod third_review;
 
 /// Review R01: closing a message covers what was known then, not a refusal learned later.
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]

@@ -270,17 +270,17 @@ async fn p13e_011_a_late_event_does_not_reopen_an_erased_message(pool: PgPool) {
 }
 
 /// A verified access and erasure request whose messages go through KulaMail.
-struct PrivacyCase {
-    pool: PgPool,
+pub(super) struct PrivacyCase {
+    pub(super) pool: PgPool,
     mail: Arc<MailService>,
     storage: Arc<dyn MediaStorage>,
-    handler: Handler,
-    id: Uuid,
+    pub(super) handler: Handler,
+    pub(super) id: Uuid,
     key: gelyan_core::privacy::CapabilityKey,
 }
 
 impl PrivacyCase {
-    async fn open(owner: &PgPool, shop: &Shop, address: &str) -> Self {
+    pub(super) async fn open(owner: &PgPool, shop: &Shop, address: &str) -> Self {
         let pool = privacy_kit::connect_as_privacy(owner).await;
         let granted: bool =
             sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM privacy_access_grants)")
@@ -348,11 +348,11 @@ impl PrivacyCase {
         }
     }
 
-    async fn revision(&self) -> i32 {
+    pub(super) async fn revision(&self) -> i32 {
         privacy_kit::revision(&self.pool, self.id).await
     }
 
-    async fn export(&self) -> Uuid {
+    pub(super) async fn export(&self) -> Uuid {
         let revision = self.revision().await;
         export::prepare_export(
             &self.pool,
@@ -365,21 +365,28 @@ impl PrivacyCase {
         .unwrap()
     }
 
-    async fn erase(&self) -> Result<serde_json::Value, GelyanError> {
+    pub(super) async fn erase(&self) -> Result<serde_json::Value, GelyanError> {
         let revision = self.revision().await;
         handling::execute_erasure(&self.pool, self.handler, self.id, revision).await
     }
 
-    async fn message(&self, template: &str) -> Uuid {
+    pub(super) async fn message(&self, template: &str) -> Uuid {
         privacy_kit::latest_intent(&self.pool, template, self.id).await
     }
 
-    async fn send(&self, email: Uuid) -> Result<(), GelyanError> {
+    pub(super) async fn send(&self, email: Uuid) -> Result<(), GelyanError> {
         run_email_job(&self.mail, &self.pool, email).await
     }
 
     /// Same as [`Shop::notify`], with the role that sees privacy messages.
-    async fn notify(&self, shop: &Shop, event: &str, kind: &str, email: Uuid, hard: bool) {
+    pub(super) async fn notify(
+        &self,
+        shop: &Shop,
+        event: &str,
+        kind: &str,
+        email: Uuid,
+        hard: bool,
+    ) {
         let id: String =
             sqlx::query_scalar("SELECT provider_message_id FROM email_outbox WHERE id = $1")
                 .bind(email)
@@ -482,6 +489,9 @@ async fn p13e_002_a_refused_notice_restores_the_deadline(pool: PgPool) {
     assert_eq!(case.due().await, original, "not notified yet");
     let notice = case.message("privacy_response").await;
     case.send(notice).await.unwrap();
+    assert_eq!(case.due().await, original, "accepted, not delivered yet");
+    case.notify(&shop, "evt-remis", "email.delivered", notice, false)
+        .await;
     assert!(case.due().await > original);
     case.notify(&shop, "evt-delai", "email.bounced", notice, true)
         .await;
@@ -533,7 +543,7 @@ async fn p13e_002_a_refused_notice_restores_the_deadline(pool: PgPool) {
 }
 
 impl PrivacyCase {
-    async fn due(&self) -> OffsetDateTime {
+    pub(super) async fn due(&self) -> OffsetDateTime {
         handling::get_request(&self.pool, self.handler, self.id)
             .await
             .unwrap()
@@ -936,7 +946,7 @@ async fn p13e_048_a_followed_space_keeps_its_entity(pool: PgPool) {
 }
 
 /// Accepted messages whose status is due now.
-async fn due_messages(pool: &PgPool, shop: &Shop, n: usize) -> Vec<Uuid> {
+pub(super) async fn due_messages(pool: &PgPool, shop: &Shop, n: usize) -> Vec<Uuid> {
     let mut emails = Vec::new();
     for i in 0..n {
         let email = shop.order_mail(&format!("suivi-{i}@example.invalid")).await;
@@ -947,9 +957,9 @@ async fn due_messages(pool: &PgPool, shop: &Shop, n: usize) -> Vec<Uuid> {
     emails
 }
 
-type Lookup = (i32, bool, Option<OffsetDateTime>, bool);
+pub(super) type Lookup = (i32, bool, Option<OffsetDateTime>, bool);
 
-async fn lookup_of(app: &PgPool, email: Uuid) -> Lookup {
+pub(super) async fn lookup_of(app: &PgPool, email: Uuid) -> Lookup {
     sqlx::query_as(
         "SELECT checks, next_check_at <= now(), last_checked_at, check_claimed_until IS NULL
          FROM kulamail_deliveries WHERE email_id = $1",
@@ -992,13 +1002,14 @@ async fn p13e_025_lookups_share_one_budget(pool: PgPool) {
     assert!((590..=600).contains(&seconds), "{seconds}");
     let (code, seconds) = wait(shop.kula.check_now(emails[0]).await.unwrap_err());
     assert_eq!(code, "checked_recently");
-    assert!((50..=60).contains(&seconds), "{seconds}");
+    // Every known constraint counts, not only the one of this message.
+    assert!((590..=600).contains(&seconds), "{seconds}");
     assert_eq!(shop.stub.lookups().len(), calls);
     assert_eq!(lookup_of(&shop.app, emails[1]).await, untouched);
 
     // The daily budget covers the sweep and the operators.
     sqlx::query(
-        "UPDATE kulamail_connections SET checks_paused_until = NULL, lookups_today = 5000, last_lookup_at = now()",
+        "UPDATE kulamail_lookup_budgets SET paused_until = NULL, lookups_today = 5000, last_lookup_at = now()",
     )
     .execute(&shop.app)
     .await
@@ -1011,7 +1022,7 @@ async fn p13e_025_lookups_share_one_budget(pool: PgPool) {
 
     // A spent second is told apart, and two workers share the rest.
     sqlx::query(
-        "UPDATE kulamail_connections SET lookups_today = 0, lookups_this_second = 5,
+        "UPDATE kulamail_lookup_budgets SET lookups_today = 0, lookups_this_second = 5,
                 last_lookup_at = now() + interval '2 seconds'",
     )
     .execute(&shop.app)
@@ -1019,7 +1030,7 @@ async fn p13e_025_lookups_share_one_budget(pool: PgPool) {
     .unwrap();
     let (code, _) = wait(shop.kula.check_now(emails[1]).await.unwrap_err());
     assert_eq!(code, "checks_busy");
-    sqlx::query("UPDATE kulamail_connections SET last_lookup_at = NULL")
+    sqlx::query("UPDATE kulamail_lookup_budgets SET last_lookup_at = NULL")
         .execute(&shop.app)
         .await
         .unwrap();
@@ -1027,7 +1038,7 @@ async fn p13e_025_lookups_share_one_budget(pool: PgPool) {
     let (a, b) = tokio::join!(shop.kula.sweep(), shop.kula.sweep());
     assert_eq!(a.unwrap() + b.unwrap(), 10);
     assert_eq!(shop.stub.lookups().len(), calls + 10);
-    let spent: i32 = sqlx::query_scalar("SELECT lookups_today FROM kulamail_connections")
+    let spent: i32 = sqlx::query_scalar("SELECT lookups_today FROM kulamail_lookup_budgets")
         .fetch_one(&shop.app)
         .await
         .unwrap();
@@ -1377,10 +1388,9 @@ async fn counter_d5_a_lookup_and_a_settlement_do_not_block_each_other(pool: PgPo
         .with_full_key()
         .await;
     let email = due_messages(&pool, &shop, 1).await[0];
-    // The lookup claimed the message and waits for the connection, held for a moment.
+    // The lookup claimed the message and waits for the budget, held for a moment.
     let mut first = shop.app.begin().await.unwrap();
-    sqlx::query("SELECT id FROM kulamail_connections WHERE id = $1 FOR UPDATE")
-        .bind(shop.connection)
+    sqlx::query("SELECT key_fingerprint FROM kulamail_lookup_budgets FOR UPDATE")
         .execute(&mut *first)
         .await
         .unwrap();
@@ -1436,6 +1446,17 @@ async fn counter_d7_an_erased_message_does_not_hold_the_others(pool: PgPool) {
     assert_eq!(left, None);
 }
 
+/// Runs the data changes of the real restore script.
+pub(super) async fn hold_restored_mail(pool: &PgPool) {
+    let script = include_str!("../../../../scripts/hold-restored-mail.sql");
+    let changes = &script[script.find("DELETE FROM async_jobs").unwrap()..];
+    let changes = &changes[..changes.find("COMMIT;").unwrap()];
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("BEGIN; {changes} COMMIT;")))
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 /// Counter-review D1: after a restore, an invoice sealed again and a pending refund wait for an
 /// operator. Runs the data changes of the real script.
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
@@ -1456,13 +1477,7 @@ async fn counter_d1_a_restored_shop_repeats_no_invoice_and_no_refund(pool: PgPoo
             .await
             .unwrap();
     }
-    let script = include_str!("../../../../scripts/hold-restored-mail.sql");
-    let changes = &script[script.find("DELETE FROM async_jobs").unwrap()..];
-    let changes = &changes[..changes.find("COMMIT;").unwrap()];
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("BEGIN; {changes} COMMIT;")))
-        .execute(&pool)
-        .await
-        .unwrap();
+    hold_restored_mail(&pool).await;
 
     render_pending(&shop.app, &storage, invoice.id).await;
     let email = intent_of(&shop.app, "invoice", "invoice_id", invoice.id).await;

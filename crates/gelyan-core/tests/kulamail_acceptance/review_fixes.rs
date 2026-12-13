@@ -423,7 +423,7 @@ async fn r09_a_paused_sweep_consumes_nothing(pool: PgPool) {
         .unwrap()
     };
     let unpause = async || {
-        sqlx::query("UPDATE kulamail_connections SET checks_paused_until = NULL")
+        sqlx::query("UPDATE kulamail_lookup_budgets SET paused_until = NULL, refused_until = NULL")
             .execute(&shop.app)
             .await
             .unwrap();
