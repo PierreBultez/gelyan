@@ -112,14 +112,20 @@ $$;
 
 -- Every store whose effective transport is KulaMail, with the proof it needs: an active
 -- connection of its legal entity and an accepted test of its effective sender with the key in use. Saving the
--- settings, activating and retiring a connection all check this one view.
+-- transport or the sender, activating and retiring a connection all check `ready`. A store already
+-- in service keeps running after a later refused test: `in_service` only needs one accepted test.
 CREATE VIEW kulamail_stores WITH (security_invoker = true) AS
 SELECT s.id AS store_id, s.name AS store_name, s.channel_id, ch.legal_entity_id,
        lower(btrim(sender.value)) AS sender_email,
        EXISTS (
            SELECT 1 FROM kulamail_connections k
            WHERE k.legal_entity_id = ch.legal_entity_id AND k.status = 'active'
-             AND kulamail_sender_proved(k.id, k.send_key_revision, lower(btrim(sender.value)))) AS ready
+             AND kulamail_sender_proved(k.id, k.send_key_revision, lower(btrim(sender.value)))) AS ready,
+       EXISTS (
+           SELECT 1 FROM kulamail_connections k
+           JOIN kulamail_sender_tests t ON t.connection_id = k.id AND t.key_revision = k.send_key_revision
+           WHERE k.legal_entity_id = ch.legal_entity_id AND k.status = 'active'
+             AND t.outcome = 'accepted' AND t.sender_email = lower(btrim(sender.value))) AS in_service
 FROM stores s
 JOIN channels ch ON ch.id = s.channel_id
 CROSS JOIN LATERAL (

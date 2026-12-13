@@ -230,15 +230,29 @@ async fn require_entity_ready_tx(
     Ok(())
 }
 
+/// Proof held by a store whose effective transport is KulaMail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreProof {
+    /// No active connection ever sent for this sender with the key in use.
+    Missing,
+    /// Accepted once, then refused by the latest test: the store keeps running and is reported.
+    Refused,
+    Ready,
+}
+
 /// Can this store's effective configuration deliver through KulaMail? Read-only, no network.
-pub async fn store_is_ready(pool: &sqlx::PgPool, store_id: Uuid) -> Result<bool, GelyanError> {
-    sqlx::query_scalar(
-        "SELECT COALESCE((SELECT ready FROM kulamail_stores WHERE store_id = $1), FALSE)",
-    )
-    .bind(store_id)
-    .fetch_one(pool)
-    .await
-    .map_err(db)
+pub async fn store_proof(pool: &sqlx::PgPool, store_id: Uuid) -> Result<StoreProof, GelyanError> {
+    let proof: Option<(bool, bool)> =
+        sqlx::query_as("SELECT ready, in_service FROM kulamail_stores WHERE store_id = $1")
+            .bind(store_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(db)?;
+    Ok(match proof {
+        Some((true, _)) => StoreProof::Ready,
+        Some((false, true)) => StoreProof::Refused,
+        _ => StoreProof::Missing,
+    })
 }
 
 pub(crate) async fn active_for_store(
@@ -984,13 +998,16 @@ impl KulamailService {
         Ok(domains.into_iter().collect())
     }
 
-    /// Create the callback endpoint of this connection at the provider, or repair it. Only
-    /// endpoints that carry this connection's own URL are touched.
+    /// Create the callback endpoint of this connection at the provider, or replace it. A secret is
+    /// shown once and may have been renewed at the provider, so a repair always creates a new one.
+    /// Only endpoints that carry this connection's own token are touched, and one registered under
+    /// another public address only when `replace_address` is set: it may serve a live copy.
     pub async fn register_webhook(
         &self,
         actor_id: Uuid,
         id: Uuid,
         public_origin: &str,
+        replace_address: bool,
     ) -> Result<ConnectionView, GelyanError> {
         self.require_network()?;
         let row = self.load_open(id).await?;
@@ -1017,43 +1034,30 @@ impl KulamailService {
             .into_iter()
             .filter(|endpoint| endpoint.url.ends_with(&path))
             .collect();
-        // A verified callback is the only proof that the stored secret is the right one.
-        let kept = ours.iter().find(|endpoint| {
-            endpoint.url == url
-                && row.webhook_secret.is_some()
-                && row.last_callback_at.is_some()
-                && row.provider_endpoint_id.as_deref() == Some(endpoint.id.as_str())
-        });
-        let (endpoint_id, secret) = match kept {
-            Some(endpoint) => {
-                let endpoint = self
-                    .client
-                    .enable_webhook(&key, &endpoint.id)
-                    .await
-                    .map_err(provider_error)?;
-                (endpoint.id, None)
-            }
-            // A secret is shown once, so an endpoint whose secret is not proved is replaced. The
-            // new one exists before any other is removed: a failure leaves the current state.
-            None => {
-                let created = self
-                    .client
-                    .register_webhook(&key, &url)
-                    .await
-                    .map_err(provider_error)?;
-                (created.endpoint.id, Some(created.secret))
-            }
-        };
-        let created = secret.is_some();
-        let sealed = secret
-            .map(|secret| seal(&self.config, id, SecretField::WebhookSecret, &secret))
-            .transpose()?;
+        if !replace_address && ours.iter().any(|endpoint| endpoint.url != url) {
+            return Err(conflict(
+                "webhook_address_in_use",
+                "this connection has a webhook under another public address; confirm its replacement",
+            ));
+        }
+        // The new endpoint exists before any other is removed: a failure leaves the current state.
+        let created = self
+            .client
+            .register_webhook(&key, &url)
+            .await
+            .map_err(provider_error)?;
+        let endpoint_id = created.endpoint.id;
+        let sealed = seal(
+            &self.config,
+            id,
+            SecretField::WebhookSecret,
+            &created.secret,
+        )?;
         let mut tx = self.pool.begin().await.map_err(db)?;
         let updated = sqlx::query(
             "UPDATE kulamail_connections
              SET provider_endpoint_id = $2, callback_origin = $3,
-                 last_callback_at = CASE WHEN $4::bytea IS NULL THEN last_callback_at END,
-                 webhook_secret = COALESCE($4, webhook_secret)
+                 last_callback_at = NULL, webhook_secret = $4
              WHERE id = $1 AND status <> 'retired'",
         )
         .bind(id)
@@ -1065,7 +1069,7 @@ impl KulamailService {
         .map_err(db)?;
         if updated.rows_affected() != 1 {
             // Nothing here knows the new endpoint: do not leave it behind at the provider.
-            if created && let Err(err) = self.client.delete_webhook(&key, &endpoint_id).await {
+            if let Err(err) = self.client.delete_webhook(&key, &endpoint_id).await {
                 tracing::warn!(connection_id = %id, code = err.code,
                     "an unused KulaMail webhook could not be removed");
             }

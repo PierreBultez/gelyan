@@ -246,8 +246,7 @@ createServer(async (req, res) => {
       res.writeHead(204);
       return res.end();
     }
-    webhooks.get(id).enabled = true;
-    return json(res, 200, publicView(webhooks.get(id)));
+    return refuse(res, 405, 'method_not_allowed');
   }
   return refuse(res, 404, 'not_found');
 }).listen(PORT, HOST, () => console.log(`KulaMail mock on http://${HOST}:${PORT}`));

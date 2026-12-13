@@ -161,6 +161,10 @@ pub struct KulamailWebhookSecretRequest {
 pub struct KulamailWebhookRequest {
     /// Public `https://` address that reaches this API.
     pub public_origin: String,
+    /// Remove the webhook registered for this connection under another public address. Without it,
+    /// such a webhook answers `409 webhook_address_in_use`.
+    #[serde(default)]
+    pub replace_address: bool,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -434,11 +438,11 @@ pub async fn put_webhook_secret(
     post, path = "/api/admin/v1/mail/kulamail/connections/{id}/webhook", operation_id = "registerAdminKulamailWebhook", tag = "admin",
     params(("id" = Uuid, Path)), request_body = KulamailWebhookRequest,
     responses(
-        (status = 200, description = "Callback endpoint created or repaired in the space", body = KulamailConnectionDto),
+        (status = 200, description = "Callback endpoint created or replaced in the space", body = KulamailConnectionDto),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "Insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Unknown connection", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 409, description = "Full-access key required, or refused by the provider", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Full-access key required, webhook under another address, or refused by the provider", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "The address is not a public https:// origin", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 429, description = "KulaMail asked to slow down. See `Retry-After`", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 503, description = "The KulaMail integration is not started", body = ProblemDetails, content_type = "application/problem+json"),
@@ -453,7 +457,7 @@ pub async fn post_webhook(
     let (service, actor) = settings_service(&state, &auth)?;
     Ok(Json(
         service
-            .register_webhook(actor, id, &body.public_origin)
+            .register_webhook(actor, id, &body.public_origin, body.replace_address)
             .await?
             .into(),
     ))

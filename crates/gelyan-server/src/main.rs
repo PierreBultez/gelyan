@@ -12,6 +12,7 @@ use gelyan_api::{
     ApiModuleExtension, AppState, AppStateConfig, DEFAULT_TRUSTED_PROXIES, TrustedProxies,
 };
 use gelyan_core::accounting::facturx::recover_unsealed_documents;
+use gelyan_core::mail::kulamail::connection::StoreProof;
 use gelyan_core::mail::kulamail::{
     self, KULAMAIL_TRANSPORT, KulamailClient, KulamailEmailTransport, KulamailService,
 };
@@ -775,6 +776,7 @@ async fn serve() -> Result<(), GelyanError> {
         let scope = Scope::Store(store_id);
         let settings =
             resolve_mail_settings(&pool, config_service.as_ref(), scope, demo_mode).await;
+        let proof = kulamail::connection::store_proof(&pool, store_id).await?;
         match settings.and_then(|settings| mail_service.resolve_transport(&settings)) {
             // KulaMail resolves to a stored, tested connection: no network call is made here.
             Ok(transport)
@@ -782,8 +784,15 @@ async fn serve() -> Result<(), GelyanError> {
                     || (!demo_mode && transport.code() == "smtp")
                     || (!demo_mode
                         && transport.code() == KULAMAIL_TRANSPORT
-                        && kulamail::connection::store_is_ready(&pool, store_id).await?) =>
+                        && proof != StoreProof::Missing) =>
             {
+                if transport.code() == KULAMAIL_TRANSPORT && proof == StoreProof::Refused {
+                    tracing::warn!(
+                        target: "gelyan::alert",
+                        %store_id,
+                        "KulaMail refused the latest test of the sender in use"
+                    );
+                }
                 transport
                     .resolve_route(scope)
                     .await

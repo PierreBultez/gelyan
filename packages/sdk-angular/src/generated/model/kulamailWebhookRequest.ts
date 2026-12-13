@@ -9,4 +9,9 @@
 export interface KulamailWebhookRequest {
   /** Public `https://` address that reaches this API. */
   public_origin: string;
+  /**
+     * Remove the webhook registered for this connection under another public address. Without it,
+     * such a webhook answers `409 webhook_address_in_use`.
+     */
+  replace_address?: boolean;
 }

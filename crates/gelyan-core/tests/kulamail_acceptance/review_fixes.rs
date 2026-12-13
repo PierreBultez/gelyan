@@ -95,11 +95,11 @@ async fn r05_a_new_sender_is_proved_before_it_is_saved(pool: PgPool) {
             .unwrap()
             .contains("Nouvelle@boutique.example")
     );
-    assert!(store_is_ready(&shop.app, shop.store).await.unwrap());
+    assert!(store_is_ready(&shop.app, shop.store).await);
     shop.choose(CONFIG_MAIL_SENDER_EMAIL, "nouvelle@boutique.example")
         .await
         .unwrap();
-    assert!(store_is_ready(&shop.app, shop.store).await.unwrap());
+    assert!(store_is_ready(&shop.app, shop.store).await);
 }
 
 /// R06: the proof concerns the key in use and the latest refusal of the sender.
@@ -130,10 +130,10 @@ async fn r06_a_proof_is_bound_to_the_key_and_can_be_lost(pool: PgPool) {
     let view = try_sender(Some(other)).await;
     assert!(view.send_key_waiting_for_test);
     assert!(view.senders[0].tested && !view.senders[0].tested_with_waiting_key);
-    assert!(store_is_ready(&shop.app, shop.store).await.unwrap());
+    assert!(store_is_ready(&shop.app, shop.store).await);
     let view = try_sender(None).await;
     assert!(!view.send_key_waiting_for_test);
-    assert!(store_is_ready(&shop.app, shop.store).await.unwrap());
+    assert!(store_is_ready(&shop.app, shop.store).await);
 
     // A later refusal that concerns the sender withdraws its proof; a quota does not.
     shop.choose(CONFIG_MAIL_TRANSPORT, "smtp").await.unwrap();
@@ -244,7 +244,7 @@ async fn r07_a_connection_activated_meanwhile_is_not_retired(pool: PgPool) {
     lock.commit().await.unwrap();
     activate.await.unwrap().expect("activated");
     assert_eq!(code_of(retire.await.unwrap()), "connection_in_use");
-    assert!(store_is_ready(&shop.app, shop.store).await.unwrap());
+    assert!(store_is_ready(&shop.app, shop.store).await);
     // A second retirement of the former connection changes and audits nothing.
     assert_eq!(
         code_of(shop.kula.retire(admin, shop.connection).await),
@@ -278,7 +278,9 @@ async fn r08_a_repair_always_ends_with_a_working_webhook(pool: PgPool) {
         );
         kula.receive_callback(token, &header, &body, now).await
     };
-    kula.register_webhook(admin, id, ORIGIN).await.unwrap();
+    kula.register_webhook(admin, id, ORIGIN, false)
+        .await
+        .unwrap();
     proves("evt-1").await.expect("signed with the new secret");
 
     // A wrong secret was pasted: the repair replaces the endpoint.
@@ -286,13 +288,24 @@ async fn r08_a_repair_always_ends_with_a_working_webhook(pool: PgPool) {
         .await
         .unwrap();
     assert!(proves("evt-2").await.is_err());
-    kula.register_webhook(admin, id, ORIGIN).await.unwrap();
+    kula.register_webhook(admin, id, ORIGIN, false)
+        .await
+        .unwrap();
     proves("evt-3").await.expect("repaired");
     assert_eq!(shop.stub.webhooks().len(), 1);
 
     // Another public address replaces the former one.
     let moved = "https://www.boutique.example";
-    let view = kula.register_webhook(admin, id, moved).await.unwrap();
+    // It may serve another copy of this shop, so its removal is confirmed first (N03).
+    assert_eq!(
+        code_of(kula.register_webhook(admin, id, moved, false).await),
+        "webhook_address_in_use"
+    );
+    assert_eq!(shop.stub.webhooks().len(), 1);
+    proves("evt-3b")
+        .await
+        .expect("the former address still works");
+    let view = kula.register_webhook(admin, id, moved, true).await.unwrap();
     assert_eq!(view.callback_origin.as_deref(), Some(moved));
     proves("evt-4").await.expect("moved");
     let endpoints = shop.stub.webhooks();
@@ -301,9 +314,66 @@ async fn r08_a_repair_always_ends_with_a_working_webhook(pool: PgPool) {
 
     // A refused creation leaves the working endpoint and its secret in place.
     shop.stub.refuse_webhook_creation();
-    assert!(kula.register_webhook(admin, id, ORIGIN).await.is_err());
+    assert!(
+        kula.register_webhook(admin, id, ORIGIN, true)
+            .await
+            .is_err()
+    );
     assert_eq!(shop.stub.webhooks().len(), 1);
     proves("evt-5").await.expect("unchanged");
+
+    // N02: a secret proved earlier, then renewed at the provider, is replaced by a repair.
+    shop.stub.renew_webhook_secret();
+    assert!(proves("evt-6").await.is_err());
+    kula.register_webhook(admin, id, moved, false)
+        .await
+        .unwrap();
+    proves("evt-7").await.expect("repaired after a renewal");
+}
+
+/// N01: a refused diagnostic test blocks a new choice, never a store already in service.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn n01_a_refused_test_keeps_a_store_in_service(pool: PgPool) {
+    let shop = shop_on_smtp(&pool, None).await.connect().await;
+    shop.stub.script(SendAnswer::Refuse {
+        status: 400,
+        code: "domain_not_verified",
+        retry_after: None,
+    });
+    shop.kula
+        .test(
+            shop.admin,
+            shop.connection,
+            shop.store,
+            None,
+            Some("controle@example.invalid"),
+        )
+        .await
+        .unwrap();
+    let proof = || store_proof(&shop.app, shop.store);
+    assert_eq!(proof().await.unwrap(), StoreProof::Refused);
+    // Another mail setting is still saved, and messages still leave.
+    shop.choose(
+        gelyan_core::mail::CONFIG_MAIL_SENDER_NAME,
+        "Nouvelle enseigne",
+    )
+    .await
+    .unwrap();
+    let email = shop.order_mail("cliente@example.invalid").await;
+    shop.run(email).await.unwrap();
+    assert_eq!(
+        code_of(
+            shop.choose(CONFIG_MAIL_SENDER_EMAIL, "autre@boutique.example")
+                .await
+        ),
+        "kulamail_not_ready"
+    );
+    // A sender never accepted with the key in use holds no proof at all.
+    sqlx::query("DELETE FROM kulamail_sender_tests WHERE outcome = 'accepted'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(proof().await.unwrap(), StoreProof::Missing);
 }
 
 /// R09: a pause gives the claimed messages back, and a new key resumes the exhausted ones.
@@ -395,7 +465,7 @@ async fn r11_r12_a_retired_connection_is_listed_and_frozen(pool: PgPool) {
             match step {
                 0 => kula.replace_send_key(admin, id, SEND_KEY).await,
                 1 => kula.set_full_key(admin, id, Some(FULL_KEY)).await,
-                _ => kula.register_webhook(admin, id, ORIGIN).await,
+                _ => kula.register_webhook(admin, id, ORIGIN, false).await,
             }
         });
         shop.stub.held().await;

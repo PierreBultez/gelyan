@@ -3,7 +3,7 @@
 
 use super::*;
 use gelyan_core::mail::kulamail::client::CORRELATION_TAG;
-use gelyan_core::mail::kulamail::connection::{ConnectionView, store_is_ready};
+use gelyan_core::mail::kulamail::connection::{ConnectionView, StoreProof, store_proof};
 use gelyan_core::mail::kulamail::delivery::{DecisionBasis, close_email};
 use gelyan_core::mail::kulamail::feedback::process_event;
 use gelyan_core::mail::kulamail::{
@@ -420,4 +420,8 @@ async fn k3_an_old_queued_receipt_is_alerted(pool: PgPool) {
         .await
         .is_err()
     );
+}
+
+async fn store_is_ready(pool: &PgPool, store: Uuid) -> bool {
+    store_proof(pool, store).await.unwrap() == StoreProof::Ready
 }

@@ -189,6 +189,11 @@ impl Stub {
         self.lock().webhook_secret.clone()
     }
 
+    /// The secret is renewed in the provider's dashboard.
+    pub fn renew_webhook_secret(&self) {
+        self.lock().webhook_secret = format!("whsec_{}", Uuid::new_v4().simple());
+    }
+
     pub fn refuse_webhook_creation(&self) {
         self.lock().refuse_next_webhook = true;
     }
@@ -459,12 +464,6 @@ fn handle(state: &mut State, request: &Request) -> Option<Answer> {
                 201,
                 json!({"endpoint": endpoint, "secret": state.webhook_secret}),
             )
-        }
-        ("PATCH", path) if path.starts_with("/v1/webhooks/") => {
-            let id = path.rsplit('/').next().unwrap_or_default().to_owned();
-            let endpoint = state.webhooks.iter_mut().find(|w| w["id"] == id.as_str())?;
-            endpoint["enabled"] = json!(true);
-            answer(200, endpoint.clone())
         }
         ("DELETE", path) if path.starts_with("/v1/webhooks/") => {
             let id = path.rsplit('/').next().unwrap_or_default().to_owned();

@@ -816,8 +816,21 @@ impl ConfigService {
                     .load_effective_module_values_tx(&mut tx, channel_id, store_id, module_id)
                     .await?;
                 crate::mail::settings::validate_saved_mail_config(&merged)?;
-                crate::mail::kulamail::connection::require_ready_tx(&mut tx, channel_id, store_id)
+                // Only these two settings change what must be proved. A later refused test of a store
+                // in service must not block its other settings.
+                if updates.iter().any(|item| {
+                    item.module_id == crate::mail::MAIL_MODULE_ID
+                        && matches!(
+                            item.path.as_str(),
+                            crate::mail::CONFIG_MAIL_TRANSPORT
+                                | crate::mail::CONFIG_MAIL_SENDER_EMAIL
+                        )
+                }) {
+                    crate::mail::kulamail::connection::require_ready_tx(
+                        &mut tx, channel_id, store_id,
+                    )
                     .await?;
+                }
             }
         }
 

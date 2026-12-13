@@ -5008,7 +5008,7 @@
         },
         "responses": {
           "200": {
-            "description": "Callback endpoint created or repaired in the space",
+            "description": "Callback endpoint created or replaced in the space",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -5098,7 +5098,7 @@
             }
           },
           "409": {
-            "description": "Full-access key required, or refused by the provider",
+            "description": "Full-access key required, webhook under another address, or refused by the provider",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -26860,6 +26860,10 @@
           "public_origin": {
             "type": "string",
             "description": "Public `https://` address that reaches this API."
+          },
+          "replace_address": {
+            "type": "boolean",
+            "description": "Remove the webhook registered for this connection under another public address. Without it,\nsuch a webhook answers `409 webhook_address_in_use`."
           }
         },
         "additionalProperties": false

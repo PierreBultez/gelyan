@@ -445,20 +445,6 @@ impl KulamailClient {
         .await
     }
 
-    pub async fn enable_webhook(&self, key: &str, id: &str) -> Result<WebhookEndpoint, CallError> {
-        if !valid_id(id) {
-            return Err(CallError::new(CallOutcome::Refused, "kulamail_not_found"));
-        }
-        self.json(
-            self.request(Method::PATCH, &format!("/webhooks/{id}"), key)
-                .json(&serde_json::json!({
-                    "enabled": true,
-                    "eventTypes": super::feedback::WEBHOOK_EVENT_TYPES,
-                })),
-        )
-        .await
-    }
-
     pub async fn delete_webhook(&self, key: &str, id: &str) -> Result<(), CallError> {
         if !valid_id(id) {
             return Err(CallError::new(CallOutcome::Refused, "kulamail_not_found"));

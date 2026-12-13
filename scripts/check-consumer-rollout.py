@@ -353,9 +353,18 @@ def rehearse_kulamail(directory, relay):
             # The first maintenance tick reminds the operator of the refused receipt.
             wait_for(lambda: "receipts need operator attention" in (Path(directory) / "server.log").read_text())
             log = (Path(directory) / "server.log").read_text()
+            assert "refused the latest test of the sender" not in log
             assert "lost@example.invalid" not in log and "ml_live_mock" not in log and "whsec_" not in log
         print("Lost answer and restart left one provider message and no private value in the log")
         print("Refused receipt raised an immediate alert, then the periodic reminder")
+        # A refused diagnostic test is reported, but the shop in service starts again.
+        sql("INSERT INTO kulamail_sender_tests (connection_id, key_revision, sender_email, outcome, failure_code, finished_at) "
+            "SELECT connection_id, key_revision, sender_email, 'refused', 'kulamail_domain_not_verified', now() "
+            "FROM kulamail_sender_tests WHERE outcome='accepted' ORDER BY id DESC LIMIT 1")
+        with server(directory, **options) as call:
+            assert call("bootstrap")["native_withdrawal"]
+            assert "refused the latest test of the sender" in (Path(directory) / "server.log").read_text()
+        print("Refused diagnostic test was reported without blocking the restart")
         before = len(state()["calls"])
         with server(directory, GELYAN_DEMO_MODE="true", GELYAN_KULAMAIL_TEST_ORIGIN=origin) as call:
             file(call, "DEMO-KULA", "demo@example.invalid")

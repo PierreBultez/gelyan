@@ -102,11 +102,11 @@ async fn k1_only_a_tested_connection_can_be_selected(pool: PgPool) {
     assert!(proved.last_callback_at.is_some());
 
     kula.activate(admin, shop.connection, false).await.unwrap();
-    assert!(!store_is_ready(&shop.app, shop.store).await.unwrap());
+    assert!(!store_is_ready(&shop.app, shop.store).await);
     shop.choose(CONFIG_MAIL_TRANSPORT, "kulamail")
         .await
         .unwrap();
-    assert!(store_is_ready(&shop.app, shop.store).await.unwrap());
+    assert!(store_is_ready(&shop.app, shop.store).await);
 
     // An untested sender is refused, and the tested one stays.
     assert_eq!(
@@ -116,7 +116,7 @@ async fn k1_only_a_tested_connection_can_be_selected(pool: PgPool) {
         ),
         "kulamail_not_ready"
     );
-    assert!(store_is_ready(&shop.app, shop.store).await.unwrap());
+    assert!(store_is_ready(&shop.app, shop.store).await);
     assert_eq!(
         code_of(kula.retire(admin, shop.connection).await),
         "connection_in_use"
@@ -320,12 +320,15 @@ async fn k1_full_key_manages_domain_and_webhook_only(pool: PgPool) {
 
     assert_eq!(
         code_of(
-            kula.register_webhook(admin, id, "http://boutique.example")
+            kula.register_webhook(admin, id, "http://boutique.example", false)
                 .await
         ),
         "invalid_callback_origin"
     );
-    let view = kula.register_webhook(admin, id, ORIGIN).await.unwrap();
+    let view = kula
+        .register_webhook(admin, id, ORIGIN, false)
+        .await
+        .unwrap();
     assert!(view.webhook_registered && view.webhook_secret_stored);
     let endpoints = shop.stub.webhooks();
     assert_eq!(
@@ -341,21 +344,15 @@ async fn k1_full_key_manages_domain_and_webhook_only(pool: PgPool) {
             "email.complained"
         ])
     );
-    // Once a callback proved the secret, repairing keeps the endpoint and its secret.
-    sqlx::query("UPDATE kulamail_connections SET last_callback_at = now() WHERE id = $1")
-        .bind(id)
-        .execute(&shop.app)
-        .await
-        .unwrap();
-    kula.register_webhook(admin, id, ORIGIN).await.unwrap();
-    assert_eq!(shop.stub.webhooks()[0]["id"], endpoints[0]["id"]);
-    // Without the secret, the endpoint is replaced and never duplicated.
+    // The endpoint is replaced and never duplicated.
     sqlx::query("UPDATE kulamail_connections SET webhook_secret = NULL WHERE id = $1")
         .bind(id)
         .execute(&shop.app)
         .await
         .unwrap();
-    kula.register_webhook(admin, id, ORIGIN).await.unwrap();
+    kula.register_webhook(admin, id, ORIGIN, false)
+        .await
+        .unwrap();
     assert_eq!(shop.stub.webhooks().len(), 1);
     assert_ne!(shop.stub.webhooks()[0]["id"], endpoints[0]["id"]);
 
@@ -488,7 +485,7 @@ async fn k1_demo_mode_never_reaches_the_provider(pool: PgPool) {
         code_of(demo.activate(admin, id, true).await),
         code_of(demo.domains(id).await),
         code_of(demo.verify_domains(admin, id).await),
-        code_of(demo.register_webhook(admin, id, ORIGIN).await),
+        code_of(demo.register_webhook(admin, id, ORIGIN, false).await),
         code_of(demo.check_now(sent).await),
     ] {
         assert_eq!(refused, "demo_mode_capture_only");
