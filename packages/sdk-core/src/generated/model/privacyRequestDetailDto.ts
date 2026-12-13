@@ -24,8 +24,8 @@ export interface PrivacyRequestDetailDto {
   erasure_summary?: PrivacyRequestDetailDtoErasureSummary;
   exports: PrivacyExportDto[];
   /**
-     * The extension notice was refused or blocked and no other notice is recorded: the original
-     * deadline applies.
+     * The extension notice was refused, blocked or is uncertain, and no other notice given in
+     * time is recorded: the original deadline applies.
      */
   extension_notice_refused: boolean;
   /** @nullable */

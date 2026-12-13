@@ -383,6 +383,32 @@ pub async fn enqueue_email_tx(
     Ok(Some(id))
 }
 
+/// Stop a message queued in this transaction before anything leaves. The restored backup cannot
+/// tell whether the same document was already mailed: an operator decides in the Admin queue.
+pub(crate) async fn hold_restored_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    email_id: Uuid,
+) -> Result<(), GelyanError> {
+    // No worker saw this job yet: it belongs to the same transaction.
+    for statement in [
+        "UPDATE async_jobs j SET status = 'completed' FROM email_outbox e
+         WHERE e.id = $1 AND j.id = e.active_job_id AND j.status = 'pending'",
+        "UPDATE email_outbox SET status = 'in_progress', locked_job_id = active_job_id, locked_at = now()
+         WHERE id = $1 AND status = 'pending'",
+        "UPDATE email_outbox SET status = 'failed', failure_category = 'permanent',
+                failure_code = 'restored_from_backup', locked_job_id = NULL, locked_at = NULL,
+                active_job_id = NULL
+         WHERE id = $1 AND status = 'in_progress'",
+    ] {
+        sqlx::query(statement)
+            .bind(email_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(db_err)?;
+    }
+    Ok(())
+}
+
 /// Scope + recipient of a delivery intent (business-event context of the enqueue call).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailEventScope {
@@ -852,7 +878,11 @@ pub async fn reserve_manual_retry_tx(
             attempt_base = attempts,
             active_job_id = $2,
             run_at = now(),
-            accept_relay_change = $3
+            accept_relay_change = $3,
+            -- The former diagnostic is settled by this decision: it must not raise a new doubt.
+            failure_category = NULL,
+            failure_code = NULL,
+            smtp_reply_code = NULL
         WHERE id = $1 AND status IN ('failed', 'uncertain')
         "#,
     )

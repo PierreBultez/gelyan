@@ -8,7 +8,7 @@ use gelyan_types::Scope;
 use uuid::Uuid;
 
 use super::client::{CallError, CallOutcome, PreparedSend};
-use super::connection::{TEST_SPACE_REFUSED, active_for_store};
+use super::connection::{TEST_SPACE_REFUSED, active_for_store, refuses_key};
 use super::{KULAMAIL_TRANSPORT, KulamailService, Mode};
 
 /// Connection selected for one attempt. The key stays in memory.
@@ -17,6 +17,7 @@ pub(crate) struct ConnectionRoute {
     pub space_id: String,
     pub mode: String,
     pub send_key: String,
+    pub key_revision: i32,
 }
 
 /// The same connection once the attempt is recorded, with the exact request to send.
@@ -24,6 +25,8 @@ pub(crate) struct BoundRoute {
     /// Mode of the connection that this request belongs to, active or not.
     pub mode: String,
     pub send_key: String,
+    pub connection_id: Uuid,
+    pub key_revision: i32,
     pub request: PreparedSend,
 }
 
@@ -40,6 +43,23 @@ impl KulamailEmailTransport {
     #[must_use]
     pub const fn new(service: Arc<KulamailService>) -> Self {
         Self { service }
+    }
+
+    /// A key refused during a real sending proves no sender any more, as in a test. The answer
+    /// itself matters more: a failure here is logged and never hides it.
+    async fn refuse_key(&self, bound: &BoundRoute) {
+        if let Err(err) = sqlx::query(
+            "UPDATE kulamail_connections SET refused_key_revision = $2
+             WHERE id = $1 AND send_key_revision = $2 AND status <> 'retired'",
+        )
+        .bind(bound.connection_id)
+        .bind(bound.key_revision)
+        .execute(&self.service.pool)
+        .await
+        {
+            tracing::error!(connection_id = %bound.connection_id, error = %err,
+                "the refused KulaMail key could not be recorded");
+        }
     }
 
     /// Last barrier before a customer message: a copied or reopened shop may still hold an active
@@ -98,7 +118,12 @@ impl EmailTransport for KulamailEmailTransport {
                 outcome: accepted.outcome,
                 accepted_at: Some(accepted.created_at),
             }),
-            Err(err) => Err(transport_error(err)),
+            Err(err) => {
+                if refuses_key(err.code) {
+                    self.refuse_key(bound).await;
+                }
+                Err(transport_error(err))
+            }
         }
     }
 }

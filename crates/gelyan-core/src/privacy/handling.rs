@@ -229,8 +229,8 @@ pub struct MessageView {
 pub struct RequestDetail {
     pub summary: RequestSummary,
     pub revision: i32,
-    /// The notice of the extension was refused or blocked, and no other notice is recorded: the
-    /// original deadline applies.
+    /// The notice of the extension was refused, blocked or is uncertain, and no other notice given
+    /// in time is recorded: the original deadline applies.
     pub extension_notice_refused: bool,
     pub given_name: Option<String>,
     pub family_name: Option<String>,
@@ -391,9 +391,11 @@ pub async fn get_request(
              SELECT 1 FROM privacy_messages m
              JOIN email_outbox e ON e.payload ->> 'privacy_message_id' = m.id::text
              JOIN mail_delivery_states s ON s.email_id = e.id
+             JOIN privacy_requests p ON p.id = m.request_id
              WHERE m.request_id = $1 AND m.kind = 'extension'
-               AND s.state IN ('bounced', 'blocked', 'failed', 'cancelled')
-               AND NOT EXISTS (SELECT 1 FROM privacy_message_handoffs h WHERE h.message_id = m.id))",
+               AND s.state IN ('bounced', 'blocked', 'failed', 'cancelled', 'to_check')
+               AND NOT EXISTS (SELECT 1 FROM privacy_message_handoffs h
+                               WHERE h.message_id = m.id AND h.handed_at <= p.response_due_at))",
     )
     .bind(id)
     .fetch_one(&mut *tx)

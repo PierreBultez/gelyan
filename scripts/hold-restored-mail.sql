@@ -1,5 +1,6 @@
 -- After a production restore, stops every message that the backup still considered unsent: it may
--- have left after the backup. An operator then decides for each one in the Admin queue.
+-- have left after the backup. An operator then decides for each one in the Admin queue. Invoices
+-- not rendered yet are held the same way once sealed, and refunds wait in the queue `restored`.
 --
 -- Run it on the restored database, as gelyan_migrator, before any Gelyan process opens it:
 --   psql "$MIGRATOR_DATABASE_URL" -f scripts/hold-restored-mail.sql
@@ -14,6 +15,12 @@ BEGIN
 END;
 $$;
 DELETE FROM async_jobs WHERE job_type = 'email.deliver' AND status IN ('pending', 'processing');
+-- No worker reads this queue. See docs/consumer-operations.md to release a refund.
+UPDATE async_jobs SET queue = 'restored', status = 'pending', locked_at = NULL
+WHERE job_type IN ('payment.execute_refund', 'stripe.execute_refund') AND status IN ('pending', 'processing');
+ALTER TABLE invoice_seal_notifications DISABLE TRIGGER USER;
+UPDATE invoice_seal_notifications SET held = TRUE WHERE consumed_at IS NULL;
+ALTER TABLE invoice_seal_notifications ENABLE TRIGGER USER;
 ALTER TABLE email_outbox DISABLE TRIGGER USER;
 UPDATE email_outbox
 SET status = CASE WHEN status = 'sending' THEN 'uncertain' ELSE 'failed' END,
@@ -23,4 +30,6 @@ SET status = CASE WHEN status = 'sending' THEN 'uncertain' ELSE 'failed' END,
 WHERE status IN ('pending', 'in_progress', 'sending');
 ALTER TABLE email_outbox ENABLE TRIGGER USER;
 COMMIT;
-SELECT count(*) AS held_messages FROM email_outbox WHERE failure_code = 'restored_from_backup';
+SELECT (SELECT count(*) FROM email_outbox WHERE failure_code = 'restored_from_backup') AS held_messages,
+       (SELECT count(*) FROM invoice_seal_notifications WHERE held AND consumed_at IS NULL) AS held_invoices,
+       (SELECT count(*) FROM async_jobs WHERE queue = 'restored') AS held_refunds;

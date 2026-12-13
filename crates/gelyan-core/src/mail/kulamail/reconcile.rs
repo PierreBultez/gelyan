@@ -138,6 +138,17 @@ impl KulamailService {
                     )
                     .await;
                 }
+                // This message alone has nothing to look up any more.
+                Ok(Ok(Checked::Denied(Denied::Erased))) => {
+                    sqlx::query(
+                        "UPDATE kulamail_deliveries SET check_claimed_until = NULL, next_check_at = NULL
+                         WHERE id = $1",
+                    )
+                    .bind(item.id)
+                    .execute(&self.pool)
+                    .await
+                    .map_err(db)?;
+                }
                 Ok(Ok(Checked::Denied(_) | Checked::Refused(_))) => {
                     // Nothing more can be asked for this connection now.
                     seen.insert(item.connection_id, BATCH_PER_CONNECTION);
@@ -272,7 +283,7 @@ impl KulamailService {
                     ceil(EXTRACT(EPOCH FROM date_trunc('day', clock_timestamp(), 'UTC')
                         + interval '1 day' - clock_timestamp()))::bigint AS until_tomorrow
              FROM kulamail_deliveries d JOIN kulamail_connections c ON c.id = d.connection_id
-             WHERE d.id = $1 FOR UPDATE OF c",
+             WHERE d.id = $1 FOR NO KEY UPDATE OF c",
         )
         .bind(item.id)
         .bind(LOOKUPS_PER_SECOND)

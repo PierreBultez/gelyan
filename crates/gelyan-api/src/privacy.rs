@@ -552,8 +552,8 @@ pub struct PrivacyAuditDto {
 pub struct PrivacyRequestDetailDto {
     pub summary: PrivacyRequestSummaryDto,
     pub revision: i32,
-    /// The extension notice was refused or blocked and no other notice is recorded: the original
-    /// deadline applies.
+    /// The extension notice was refused, blocked or is uncertain, and no other notice given in
+    /// time is recorded: the original deadline applies.
     pub extension_notice_refused: bool,
     pub given_name: Option<String>,
     pub family_name: Option<String>,

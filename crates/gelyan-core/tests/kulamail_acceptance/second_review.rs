@@ -501,7 +501,30 @@ async fn p13e_002_a_refused_notice_restores_the_deadline(pool: PgPool) {
         code_of(hand(now + Span::hours(1)).await),
         "invalid_handoff_date"
     );
+    // A notice given too late confirms nothing: the alert and the original deadline stay.
+    let mut owner = pool.begin().await.unwrap();
+    for sql in [
+        "ALTER TABLE privacy_requests DISABLE TRIGGER USER",
+        "UPDATE privacy_requests SET response_due_at = now() - interval '1 minute'",
+        "ALTER TABLE privacy_requests ENABLE TRIGGER USER",
+    ] {
+        sqlx::query(sql).execute(&mut *owner).await.unwrap();
+    }
+    owner.commit().await.unwrap();
     hand(now).await.unwrap();
+    let detail = handling::get_request(&case.pool, case.handler, case.id)
+        .await
+        .unwrap();
+    assert!(detail.extension_notice_refused && detail.summary.overdue);
+    let mut owner = pool.begin().await.unwrap();
+    for sql in [
+        "ALTER TABLE privacy_requests DISABLE TRIGGER USER",
+        "UPDATE privacy_requests SET response_due_at = received_at + interval '1 month'",
+        "ALTER TABLE privacy_requests ENABLE TRIGGER USER",
+    ] {
+        sqlx::query(sql).execute(&mut *owner).await.unwrap();
+    }
+    owner.commit().await.unwrap();
     assert!(case.due().await > original);
     let detail = handling::get_request(&case.pool, case.handler, case.id)
         .await
@@ -648,6 +671,47 @@ async fn p13e_005_a_revoked_key_proves_nothing(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(proof().await.unwrap(), StoreProof::Ready);
+}
+
+/// Counter-review D3: a refusal met by a customer message counts as much as one met by a test.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn p13e_005_a_key_refused_to_the_worker_proves_nothing(pool: PgPool) {
+    let shop = shop_on_smtp(&pool, None).await.connect().await;
+    let email = shop.order_mail("cle@example.invalid").await;
+    shop.stub.revoke_key(SEND_KEY);
+    shop.run(email).await.unwrap();
+    assert_eq!(
+        state(&shop.app, email).await.failure_code.as_deref(),
+        Some("kulamail_invalid_key")
+    );
+    assert!(
+        shop.kula
+            .connection(shop.connection)
+            .await
+            .unwrap()
+            .send_key_refused
+    );
+    // The privacy worker has its own role: it records the refusal too.
+    sqlx::query("UPDATE kulamail_connections SET refused_key_revision = NULL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let case = PrivacyCase::open(&pool, &shop, "cle-rgpd@example.invalid").await;
+    case.export().await;
+    let link = case.message("privacy_export_ready").await;
+    case.send(link).await.unwrap();
+    assert!(
+        shop.kula
+            .connection(shop.connection)
+            .await
+            .unwrap()
+            .send_key_refused
+    );
+    shop.choose(CONFIG_MAIL_TRANSPORT, "smtp").await.unwrap();
+    assert_eq!(
+        code_of(shop.choose(CONFIG_MAIL_TRANSPORT, "kulamail").await),
+        "kulamail_not_ready"
+    );
 }
 
 /// P13E-008, P13E-009: the facts decide which reasons close a message.
@@ -1001,7 +1065,7 @@ async fn p13e_012_an_erased_address_stops_a_running_lookup(pool: PgPool) {
     assert_eq!(shop.stub.lookups().len(), 1, "the search only");
 }
 
-/// P13E-024, P13E-045, P13E-046: connections take turns, one sweep is queued, and a stopped
+/// P13E-045, P13E-046: one sweep is queued, and a stopped
 /// worker loses nothing.
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn p13e_046_a_stopped_sweep_loses_no_lookup(pool: PgPool) {
@@ -1076,7 +1140,7 @@ async fn p13e_027_a_truncated_refusal_keeps_its_meaning(pool: PgPool) {
     assert!(wait > Span::minutes(14), "{wait}");
 }
 
-/// P13E-015, P13E-024: the time limit covers every request, and a slow connection does not hold
+/// P13E-015: the time limit covers every request, and a slow connection does not hold
 /// the others back.
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn p13e_015_a_sweep_ends_on_time(pool: PgPool) {
@@ -1280,4 +1344,145 @@ async fn p13e_030_obsolete_sender_tests_are_purged(pool: PgPool) {
         .unwrap();
     assert_eq!(purge().await, [(2, "accepted".to_owned())]);
     assert!(store_is_ready(&shop.app, shop.store).await);
+}
+
+/// Counter-review D6: a doubt that an operator settled does not come back with a later refusal.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn counter_d6_a_settled_doubt_stays_settled(pool: PgPool) {
+    let shop = shop_on_smtp(&pool, None).await;
+    let email = shop.order_mail("tranche@example.invalid").await;
+    shop.smtp
+        .script(Err(EmailTransportError::uncertain("smtp_outcome_unknown")));
+    shop.run(email).await.unwrap();
+    shop.decide(email, true, None).await.unwrap();
+    shop.smtp
+        .script(Err(EmailTransportError::transient("smtp_connect_failed")));
+    assert!(shop.run(email).await.is_err());
+    let unresolved: bool =
+        sqlx::query_scalar("SELECT outcome_unresolved FROM email_outbox WHERE id = $1")
+            .bind(email)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!unresolved);
+}
+
+/// Counter-review D5: a lookup waits for the settlement of the same message, without a deadlock.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn counter_d5_a_lookup_and_a_settlement_do_not_block_each_other(pool: PgPool) {
+    let shop = shop_on_smtp(&pool, None)
+        .await
+        .connect()
+        .await
+        .with_full_key()
+        .await;
+    let email = due_messages(&pool, &shop, 1).await[0];
+    // The lookup claimed the message and waits for the connection, held for a moment.
+    let mut first = shop.app.begin().await.unwrap();
+    sqlx::query("SELECT id FROM kulamail_connections WHERE id = $1 FOR UPDATE")
+        .bind(shop.connection)
+        .execute(&mut *first)
+        .await
+        .unwrap();
+    let lookup = tokio::spawn({
+        let kula = shop.kula.clone();
+        async move { kula.check_now(email).await }
+    });
+    let pause = || tokio::time::sleep(std::time::Duration::from_millis(400));
+    pause().await;
+    // Meanwhile the settlement takes the delivery, then its event needs the connection.
+    let mut settling = shop.app.begin().await.unwrap();
+    sqlx::query("SELECT id FROM kulamail_deliveries WHERE email_id = $1 FOR UPDATE")
+        .bind(email)
+        .execute(&mut *settling)
+        .await
+        .unwrap();
+    first.commit().await.unwrap();
+    pause().await;
+    sqlx::query("SELECT id FROM kulamail_connections WHERE id = $1 FOR KEY SHARE")
+        .bind(shop.connection)
+        .execute(&mut *settling)
+        .await
+        .unwrap();
+    settling.commit().await.unwrap();
+    lookup.await.unwrap().unwrap();
+}
+
+/// Counter-review D7: an erased message leaves the lookups of its connection to the others.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn counter_d7_an_erased_message_does_not_hold_the_others(pool: PgPool) {
+    let shop = shop_on_smtp(&pool, None)
+        .await
+        .connect()
+        .await
+        .with_full_key()
+        .await;
+    let emails = due_messages(&pool, &shop, 3).await;
+    sqlx::query(
+        "UPDATE kulamail_deliveries SET request_digest = NULL,
+                next_check_at = next_check_at - interval '1 day' WHERE email_id = $1",
+    )
+    .bind(emails[0])
+    .execute(&shop.app)
+    .await
+    .unwrap();
+    assert_eq!(shop.kula.sweep().await.unwrap(), 2);
+    let left: Option<OffsetDateTime> =
+        sqlx::query_scalar("SELECT next_check_at FROM kulamail_deliveries WHERE email_id = $1")
+            .bind(emails[0])
+            .fetch_one(&shop.app)
+            .await
+            .unwrap();
+    assert_eq!(left, None);
+}
+
+/// Counter-review D1: after a restore, an invoice sealed again and a pending refund wait for an
+/// operator. Runs the data changes of the real script.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn counter_d1_a_restored_shop_repeats_no_invoice_and_no_refund(pool: PgPool) {
+    let dir = std::env::temp_dir().join(format!("gelyan-restore-{}", Uuid::now_v7()));
+    let storage: Arc<dyn MediaStorage> = Arc::new(LocalMediaStorage::new(dir));
+    let shop = shop_on_smtp(&pool, Some(storage.clone()))
+        .await
+        .connect()
+        .await;
+    let (order, _, total) = place_bank_order(&shop.app, "facture@example.invalid", "v1.0-fr").await;
+    pay_order(&shop.app, order, total, shop.admin).await;
+    let invoice = invoice_of(&shop.app, order, shop.admin).await;
+    for kind in ["payment.execute_refund", "stripe.execute_refund"] {
+        sqlx::query("INSERT INTO async_jobs (job_type, payload) VALUES ($1, '{}')")
+            .bind(kind)
+            .execute(&shop.app)
+            .await
+            .unwrap();
+    }
+    let script = include_str!("../../../../scripts/hold-restored-mail.sql");
+    let changes = &script[script.find("DELETE FROM async_jobs").unwrap()..];
+    let changes = &changes[..changes.find("COMMIT;").unwrap()];
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("BEGIN; {changes} COMMIT;")))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    render_pending(&shop.app, &storage, invoice.id).await;
+    let email = intent_of(&shop.app, "invoice", "invoice_id", invoice.id).await;
+    let row = state(&shop.app, email).await;
+    assert_eq!(
+        (row.status.as_str(), row.failure_code.as_deref()),
+        ("failed", Some("restored_from_backup"))
+    );
+    assert!(claim_email_job(&shop.app, email).await.is_none());
+    let active: (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE queue = 'default'), count(*) FILTER (WHERE queue = 'restored')
+         FROM async_jobs WHERE job_type LIKE '%execute_refund' AND status = 'pending'",
+    )
+    .fetch_one(&shop.app)
+    .await
+    .unwrap();
+    assert_eq!(active, (0, 2));
+    let sends = shop.stub.sends().len();
+    // The operator found no trace of it: one decision sends it once.
+    shop.decide(email, false, None).await.unwrap();
+    shop.run(email).await.unwrap();
+    assert_eq!(shop.stub.sends().len(), sends + 1);
 }

@@ -191,6 +191,8 @@ pub(crate) async fn bind_attempt_tx(
             std::sync::Arc::new(BoundRoute {
                 mode: connection.mode.clone(),
                 send_key: connection.send_key.clone(),
+                connection_id: connection.connection_id,
+                key_revision: connection.key_revision,
                 request,
             }),
         ),

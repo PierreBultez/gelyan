@@ -28392,7 +28392,7 @@
           },
           "extension_notice_refused": {
             "type": "boolean",
-            "description": "The extension notice was refused or blocked and no other notice is recorded: the original\ndeadline applies."
+            "description": "The extension notice was refused, blocked or is uncertain, and no other notice given in\ntime is recorded: the original deadline applies."
           },
           "extension_reason": {
             "type": [

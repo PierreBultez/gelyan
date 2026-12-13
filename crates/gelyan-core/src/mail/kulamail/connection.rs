@@ -309,8 +309,8 @@ pub(crate) async fn active_for_store(
     service: &KulamailService,
     store_id: Uuid,
 ) -> Result<Option<ConnectionRoute>, GelyanError> {
-    let row: Option<(Uuid, String, String, Vec<u8>)> = sqlx::query_as(
-        "SELECT k.id, k.space_id, k.mode, k.send_key FROM kulamail_connections k
+    let row: Option<(Uuid, String, String, Vec<u8>, i32)> = sqlx::query_as(
+        "SELECT k.id, k.space_id, k.mode, k.send_key, k.send_key_revision FROM kulamail_connections k
          JOIN channels ch ON ch.legal_entity_id = k.legal_entity_id
          JOIN stores s ON s.channel_id = ch.id
          WHERE s.id = $1 AND k.status = 'active'",
@@ -319,7 +319,7 @@ pub(crate) async fn active_for_store(
     .fetch_optional(&service.pool)
     .await
     .map_err(db)?;
-    row.map(|(connection_id, space_id, mode, sealed)| {
+    row.map(|(connection_id, space_id, mode, sealed, key_revision)| {
         Ok(ConnectionRoute {
             connection_id,
             space_id,
@@ -330,6 +330,7 @@ pub(crate) async fn active_for_store(
                 SecretField::SendKey,
                 &sealed,
             )?,
+            key_revision,
         })
     })
     .transpose()
@@ -1289,7 +1290,7 @@ impl KulamailService {
 }
 
 /// The provider answered that this key, or its account, may not send at all.
-fn refuses_key(code: &str) -> bool {
+pub(super) fn refuses_key(code: &str) -> bool {
     matches!(
         code,
         "kulamail_invalid_key" | "kulamail_forbidden" | "kulamail_account_suspended"

@@ -407,6 +407,9 @@ GRANT SELECT ON withdrawal_receipt_history TO gelyan_app;
 -- An attempt through a relay other than KulaMail may have been accepted. The last diagnostic
 -- cannot carry that fact: a later failure replaces it. Only a settlement or an operator clears it.
 ALTER TABLE email_outbox ADD COLUMN outcome_unresolved BOOLEAN NOT NULL DEFAULT FALSE;
+-- Set only by scripts/hold-restored-mail.sql: the invoice may have been sealed and mailed after
+-- the backup, so its message waits for an operator instead of leaving.
+ALTER TABLE invoice_seal_notifications ADD COLUMN held BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE email_outbox DISABLE TRIGGER USER;
 UPDATE email_outbox SET outcome_unresolved = TRUE
 WHERE failure_category = 'uncertain' AND status <> 'sent';
