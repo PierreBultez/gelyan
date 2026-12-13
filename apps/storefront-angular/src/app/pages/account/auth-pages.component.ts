@@ -393,33 +393,54 @@ const EXPIRED_RESET = `
 
 @Component({
   selector: 'gelyan-verify-email-page',
-  imports: [RouterLink],
+  imports: [FormRoot, FormField, RouterLink, FieldComponent],
   template: `
     <section class="kp-section kp-stack mx-auto max-w-[32rem] gap-5" aria-labelledby="verify-title">
       <h1 id="verify-title" class="kp-h1">Confirmer mon adresse e-mail</h1>
       @if (link() === 'missing') {
         ${EXPIRED_VERIFY}
       } @else {
-        <p>Confirmez votre adresse pour activer votre compte. Vous serez connecté ensuite.</p>
-        ${ERROR_LINE}
-        <button class="kp-btn kp-btn--primary self-start" type="button" [disabled]="busy()" (click)="confirm()">
-          Confirmer mon adresse
-        </button>
+        <form class="kp-stack gap-4" [formRoot]="verify" novalidate>
+          <p>Saisissez le mot de passe choisi à l’inscription pour activer votre compte. Vous serez connecté ensuite.</p>
+          ${ERROR_LINE}
+          <kp-field label="Mot de passe" for="verify-password"
+                    [error]="announced() && verify.password().invalid() ? 'Indiquez votre mot de passe.' : null">
+            <input id="verify-password" class="kp-input w-full" type="password" autocomplete="current-password"
+                   [formField]="verify.password"
+                   [attr.aria-invalid]="announced() && verify.password().invalid() ? 'true' : null"
+                   [attr.aria-describedby]="describedBy('verify-password', false, announced() && verify.password().invalid() ? 'x' : null)" />
+          </kp-field>
+          <button class="kp-btn kp-btn--primary self-start" type="submit" [disabled]="busy()">Confirmer mon adresse</button>
+        </form>
+        <p class="kp-sm">Vous n’avez pas créé ce compte ou vous avez oublié le mot de passe ?
+          <a class="kp-link" routerLink="/compte/mot-de-passe-oublie">Choisir un nouveau mot de passe</a></p>
       }
     </section>
   `,
 })
 export class VerifyEmailPageComponent extends LinkPage {
+  protected readonly model = signal({ password: '' });
+  protected readonly verify = form(this.model, (v) => {
+    required(v.password);
+  }, {
+    submission: { action: async () => this.confirm(), onInvalid: () => this.invalid() },
+  });
+
   constructor() {
     super('Confirmer mon adresse e-mail');
   }
 
-  protected async confirm(): Promise<void> {
+  private async confirm(): Promise<void> {
     const token = this.token;
     if (!token) return;
     await this.guard(
-      () => this.signIn(this.api.verifyCustomerEmail({ token }, undefined, { transferCache: false }), '/compte'),
-      (err) => this.linkError(err),
+      () => this.signIn(
+        this.api.verifyCustomerEmail({ token, password: this.model().password }, undefined, { transferCache: false }),
+        '/compte',
+      ),
+      (err) => problemOf(err)?.code === 'invalid_credentials'
+        ? 'Mot de passe incorrect. Le lien reste valable : réessayez.'
+        : this.linkError(err),
     );
   }
 }

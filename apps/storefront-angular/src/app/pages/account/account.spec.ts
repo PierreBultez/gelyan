@@ -131,12 +131,27 @@ describe('AccountService', () => {
     expect(account.cartNotice()).toContain('le prix de Hoodie a changé');
   });
 
+  it('keeps the browser cart token when the sign-in brings no new one', async () => {
+    const http = setup();
+    writeStoredCartToken('guest-token');
+    const account = TestBed.inject(AccountService);
+    const done = account.applySignIn({ customer: profile, cart_token: null, cart_adjustments: [] } as never);
+    const cartReq = http.expectOne('/api/store/v1/cart');
+    expect(cartReq.request.headers.get('X-Cart-Token')).toBe('guest-token');
+    cartReq.flush({ cart_token: 'guest-token', cart: null });
+    await done;
+    expect(readStoredCartToken()).toBe('guest-token');
+  });
+
   it('leaves the cart with the account at logout: this browser forgets its cart token', async () => {
     const http = setup();
     writeStoredCartToken('account-token');
     const account = TestBed.inject(AccountService);
     const done = account.logout();
-    http.expectOne((r) => r.method === 'DELETE' && r.url === '/api/store/v1/customer/sessions/current').flush(null, { status: 204, statusText: 'No Content' });
+    const logoutReq = http.expectOne((r) => r.method === 'DELETE' && r.url === '/api/store/v1/customer/sessions/current');
+    // The server keeps the browser's cart with the account before the token is forgotten.
+    expect(logoutReq.request.headers.get('X-Cart-Token')).toBe('account-token');
+    logoutReq.flush(null, { status: 204, statusText: 'No Content' });
     await Promise.resolve();
     await Promise.resolve();
     const cartReq = http.match('/api/store/v1/cart');

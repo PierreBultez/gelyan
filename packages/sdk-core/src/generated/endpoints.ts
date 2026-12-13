@@ -93,6 +93,7 @@ import type {
   CustomerProfileDto,
   DisposalHealthDto,
   EmailChangeDto,
+  EmailVerificationDto,
   ExportAdminOrdersCsvParams,
   FileAssistedPrivacyRequestParams,
   GenerateVariantsRequestDto,
@@ -11764,15 +11765,25 @@ export type verifyCustomerEmailResponse400 = {
   status: 400
 }
 
+export type verifyCustomerEmailResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
 export type verifyCustomerEmailResponse403 = {
   data: ProblemDetails
   status: 403
 }
 
+export type verifyCustomerEmailResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type verifyCustomerEmailResponseSuccess = (verifyCustomerEmailResponse200) & {
   headers: Headers;
 };
-export type verifyCustomerEmailResponseError = (verifyCustomerEmailResponse400 | verifyCustomerEmailResponse403) & {
+export type verifyCustomerEmailResponseError = (verifyCustomerEmailResponse400 | verifyCustomerEmailResponse401 | verifyCustomerEmailResponse403 | verifyCustomerEmailResponse429) & {
   headers: Headers;
 };
 
@@ -11796,7 +11807,7 @@ export const getVerifyCustomerEmailUrl = (params?: VerifyCustomerEmailParams,) =
 /**
  * @summary Confirm the address with the link of the verification message; opens a session.
  */
-export const verifyCustomerEmail = async (accountTokenDto: AccountTokenDto,
+export const verifyCustomerEmail = async (emailVerificationDto: EmailVerificationDto,
     params?: VerifyCustomerEmailParams, options?: RequestInit): Promise<verifyCustomerEmailResponse> => {
 
   const res = await fetch(getVerifyCustomerEmailUrl(params),
@@ -11804,7 +11815,7 @@ export const verifyCustomerEmail = async (accountTokenDto: AccountTokenDto,
     ...options,
     method: 'POST',
     headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
-    body: JSON.stringify(accountTokenDto)
+    body: JSON.stringify(emailVerificationDto)
   }
 )
 

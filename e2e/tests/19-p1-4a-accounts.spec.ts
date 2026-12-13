@@ -101,6 +101,7 @@ for (const viewport of VIEWPORTS) {
     expect(posts).toBe(0);
     await expectNoAxeViolations(page, `vérification ${viewport.width}`);
     const verified = page.waitForResponse((r) => r.url().endsWith('/customer/email-verifications'));
+    await page.locator('#verify-password').fill(PASSWORD);
     await page.getByRole('button', { name: 'Confirmer mon adresse' }).click();
     const verifiedResponse = await verified;
     expect(verifiedResponse.status()).toBe(200);
@@ -166,13 +167,26 @@ for (const viewport of VIEWPORTS) {
     await expect(page.getByRole('heading', { level: 1, name: 'Mes informations' })).toBeVisible();
     await expectNoAxeViolations(page, `informations ${viewport.width}`);
 
+    // A cart started after the signed-in checkout (a plain browser cart) is kept at logout.
+    await addToCart(page, 'hoodie-essentiel-kopang-noir');
+
     // Logout: the cart stays with the account, this browser starts empty.
     await page.goto('/compte');
     await page.getByTestId('logout').click();
     await expect(page).toHaveURL(/\/$/);
     expect((await context.cookies()).some((c) => c.name === '__Host-gelyan_customer')).toBe(false);
+    await page.goto('/cart');
+    await expect(page.getByTestId('cart-line')).toHaveCount(0);
     await page.goto('/compte/commandes');
     await expect(page).toHaveURL(/\/compte\/connexion\?retour=/);
+
+    // Signing in again brings that cart back.
+    await page.locator('#signin-email').fill(email);
+    await page.locator('#signin-password').fill(PASSWORD);
+    await page.getByRole('button', { name: 'Se connecter' }).click();
+    await expect(page).toHaveURL(/\/compte\/commandes$/);
+    await page.goto('/cart');
+    await expect(page.getByTestId('cart-line').first()).toContainText('Hoodie');
   });
 
   test(`Guest order tracking at ${viewport.width}px`, async ({ page }) => {

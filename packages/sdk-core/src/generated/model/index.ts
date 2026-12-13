@@ -199,6 +199,7 @@ export * from './customerTrackDto';
 export * from './disposalHealthDto';
 export * from './disposalHealthDtoCounts';
 export * from './emailChangeDto';
+export * from './emailVerificationDto';
 export * from './exportAdminOrdersCsvParams';
 export * from './fileAssistedPrivacyRequestParams';
 export * from './fulfillmentStatus';

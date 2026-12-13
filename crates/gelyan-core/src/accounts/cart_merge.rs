@@ -10,7 +10,8 @@
 //!
 //! The browser token of the resulting cart is always rotated, so a token known before sign-in
 //! (shared device, logs of a proxy that should not have kept it) never reaches the account's
-//! cart. Logout clears the token (see `sessions::logout`). A cart never reserves stock: the
+//! cart. At logout the browser's guest cart, if any, is first merged into the account's cart, then
+//! the token is cleared (see `sessions::logout`). A cart never reserves stock: the
 //! availability read here takes no lock; only `PlaceOrder` reserves, in ascending `product_id`
 //! order.
 
@@ -138,12 +139,25 @@ async fn lines_tx(
         .collect())
 }
 
-/// Locked active cart of the account in this store.
+/// Locked active cart of the account in this store. An `active` cart past its `expires_at`
+/// (kept until housekeeping) is abandoned first: it still holds the one-active-cart index, so
+/// attaching the guest cart would otherwise fail.
 async fn customer_cart_tx(
     tx: &mut Transaction<'_, Postgres>,
     customer_id: Uuid,
     store_id: Uuid,
 ) -> Result<Option<(Uuid, bool)>, GelyanError> {
+    sqlx::query(
+        "UPDATE carts SET status = 'abandoned', guest_token_hash = NULL,
+                customer_email = NULL, billing_address = NULL, shipping_address = NULL,
+                pickup_point_snapshot = NULL, extension_data = '{}'::jsonb, updated_at = now()
+          WHERE customer_id = $1 AND store_id = $2 AND status = 'active' AND expires_at <= now()",
+    )
+    .bind(customer_id)
+    .bind(store_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
     sqlx::query_as(
         "SELECT id, shipping_method_code IS NOT NULL FROM carts
           WHERE customer_id = $1 AND store_id = $2 AND status = 'active' AND expires_at > now()
@@ -411,6 +425,45 @@ pub async fn merge_at_sign_in(
 }
 
 /// Whether a cart token designates an account's cart, and which account.
+/// Store of the browser's live guest cart, when that store belongs to `channel_id`. Used at
+/// logout: a cart filled while signed in stays with the account (spec §4).
+pub async fn guest_cart_store(
+    pool: &PgPool,
+    token: &str,
+    channel_id: Uuid,
+) -> Result<Option<Uuid>, GelyanError> {
+    let token = token.trim();
+    if token.is_empty() || token.len() > 128 {
+        return Ok(None);
+    }
+    sqlx::query_scalar(
+        "SELECT c.store_id FROM carts c JOIN stores s ON s.id = c.store_id
+          WHERE c.guest_token_hash = $1 AND c.customer_id IS NULL AND c.status = 'active'
+            AND c.expires_at > now() AND s.channel_id = $2",
+    )
+    .bind(hash_opaque_token(token))
+    .bind(channel_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)
+}
+
+/// Channel of the store a cart token belongs to (any status).
+pub async fn cart_channel(pool: &PgPool, token: &str) -> Result<Option<Uuid>, GelyanError> {
+    let token = token.trim();
+    if token.is_empty() || token.len() > 128 {
+        return Ok(None);
+    }
+    sqlx::query_scalar(
+        "SELECT s.channel_id FROM carts c JOIN stores s ON s.id = c.store_id
+          WHERE c.guest_token_hash = $1",
+    )
+    .bind(hash_opaque_token(token))
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)
+}
+
 pub async fn cart_owner(pool: &PgPool, token: &str) -> Result<Option<Uuid>, GelyanError> {
     let token = token.trim();
     if token.is_empty() || token.len() > 128 {

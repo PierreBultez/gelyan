@@ -431,14 +431,48 @@ impl AccountsService {
         Ok(found)
     }
 
-    /// `POST /customer/email-verifications`: consume the link, mark the address verified,
-    /// attach the confirmation-page order if any, and open a session.
+    /// `POST /customer/email-verifications`: check the account password, consume the link, mark
+    /// the address verified, attach the confirmation-page order if any, and open a session.
+    ///
+    /// The password is required so that following a link received for an account someone else
+    /// registered with this address never signs its holder into that account (pre-registration
+    /// takeover); such a holder uses « mot de passe oublié », which replaces the password.
     pub async fn verify_email(
         &self,
+        scope: &StoreScope,
         raw_token: &str,
+        password: &str,
         client: &ClientInfo,
     ) -> Result<SignedIn, AccountError> {
         let now = self.now();
+        let id = self
+            .keys
+            .tokens
+            .open(TokenPurpose::EmailVerification, raw_token)
+            .ok_or(AccountError::TokenInvalid)?;
+        let pending: Option<(String, String)> = sqlx::query_as(
+            "SELECT c.email, c.password_hash FROM customer_tokens t JOIN customers c ON c.id = t.customer_id
+              WHERE t.id = $1 AND t.token_hash = $2 AND t.purpose = 'email_verification'
+                AND t.consumed_at IS NULL AND t.expires_at > $3
+                AND c.is_active AND c.anonymized_at IS NULL AND c.channel_id = $4",
+        )
+        .bind(id)
+        .bind(super::tokens::digest(raw_token))
+        .bind(now)
+        .bind(scope.channel_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let (email, hash) = pending.ok_or(AccountError::TokenInvalid)?;
+        let subject = self.login_subject(scope.channel_id, &email);
+        if let Some(retry_after_secs) = throttle::reserve(&self.pool, &subject, now).await? {
+            return Err(AccountError::TooManyAttempts { retry_after_secs });
+        }
+        if password.chars().count() > password_policy::MAX_PASSWORD_CHARS
+            || !verify_password_off_runtime(password, &hash).await?
+        {
+            return Err(AccountError::InvalidCredentials);
+        }
+        throttle::clear(&self.pool, &subject).await?;
         let mut tx = self.pool.begin().await?;
         let Some((customer_id, _, order_id)) = consume_token_tx(
             self,
@@ -569,7 +603,8 @@ impl AccountsService {
             }
         };
         let subject = self.login_subject(scope.channel_id, &email);
-        if let Some(retry_after_secs) = throttle::check(&self.pool, &subject, now).await? {
+        // Counted before the hash is checked: parallel guesses cannot slip past the delay.
+        if let Some(retry_after_secs) = throttle::reserve(&self.pool, &subject, now).await? {
             return Err(AccountError::TooManyAttempts { retry_after_secs });
         }
         let account = find_account(&self.pool, scope.channel_id, &email).await?;
@@ -578,13 +613,12 @@ impl AccountsService {
             .map_or(DUMMY_ARGON2ID_HASH, |a| a.password_hash.as_str());
         let valid = verify_password_off_runtime(password, hash).await?;
         let Some(account) = account.filter(|a| valid && a.is_active) else {
-            throttle::record_failure(&self.pool, &subject, now).await?;
             return Err(AccountError::InvalidCredentials);
         };
+        throttle::clear(&self.pool, &subject).await?;
         if account.email_verified_at.is_none() {
             return Err(AccountError::EmailNotVerified);
         }
-        throttle::clear(&self.pool, &subject).await?;
         let rehash = if needs_rehash(&account.password_hash) {
             Some(hash_password_off_runtime(password).await?)
         } else {
@@ -660,15 +694,12 @@ impl AccountsService {
         if !account.is_active {
             return Ok(());
         }
-        if account.email_verified_at.is_none() {
-            self.send_verification_tx(&mut tx, scope, &account, now)
-                .await?;
-            tx.commit().await?;
-            return Ok(());
-        }
-        if account
-            .email_changed_at
-            .is_some_and(|changed| now < changed + EMAIL_CHANGE_RESET_EMBARGO)
+        // An unverified account gets a real reset link too: using it proves the mailbox, sets a
+        // password chosen by its holder and confirms the address (spec §11, pre-registration).
+        if account.email_verified_at.is_some()
+            && account
+                .email_changed_at
+                .is_some_and(|changed| now < changed + EMAIL_CHANGE_RESET_EMBARGO)
         {
             tracing::info!(target: "gelyan::audit", customer_id = %account.id, "password reset embargoed after email change");
             return Ok(());
@@ -737,7 +768,8 @@ impl AccountsService {
             return Err(AccountError::TokenInvalid);
         };
         sqlx::query(
-            "UPDATE customers SET password_hash = $2, password_changed_at = $3, updated_at = $3
+            "UPDATE customers SET password_hash = $2, password_changed_at = $3, updated_at = $3,
+                    email_verified_at = COALESCE(email_verified_at, $3)
               WHERE id = $1",
         )
         .bind(customer_id)
@@ -747,8 +779,8 @@ impl AccountsService {
         .await?;
         revoke_all(&mut *tx, customer_id, None, now).await?;
         sqlx::query(
-            "DELETE FROM customer_tokens WHERE customer_id = $1 AND purpose = 'password_reset'
-                AND consumed_at IS NULL",
+            "DELETE FROM customer_tokens WHERE customer_id = $1
+                AND purpose IN ('password_reset', 'email_verification') AND consumed_at IS NULL",
         )
         .bind(customer_id)
         .execute(&mut *tx)
@@ -806,15 +838,15 @@ impl AccountsService {
         .await?;
         let (email, hash) = row.ok_or(AccountError::SessionRequired)?;
         let subject = self.login_subject(channel_id, &email);
-        if let Some(retry_after_secs) = throttle::check(&self.pool, &subject, now).await? {
+        if let Some(retry_after_secs) = throttle::reserve(&self.pool, &subject, now).await? {
             return Err(AccountError::TooManyAttempts { retry_after_secs });
         }
         if password.chars().count() > password_policy::MAX_PASSWORD_CHARS
             || !verify_password_off_runtime(password, &hash).await?
         {
-            throttle::record_failure(&self.pool, &subject, now).await?;
             return Err(AccountError::InvalidCredentials);
         }
+        throttle::clear(&self.pool, &subject).await?;
         Ok((email, hash))
     }
 
@@ -928,6 +960,7 @@ impl AccountsService {
     /// channel; every session is revoked and a fresh one opened for this browser.
     pub async fn confirm_email_change(
         &self,
+        scope: &StoreScope,
         raw_token: &str,
         client: &ClientInfo,
     ) -> Result<SignedIn, AccountError> {
@@ -942,6 +975,10 @@ impl AccountsService {
             .bind(customer_id)
             .fetch_one(&mut *tx)
             .await?;
+        if channel_id != scope.channel_id {
+            // Not this storefront's account: leave the link unused.
+            return Err(AccountError::TokenInvalid);
+        }
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 41))")
             .bind(format!("{channel_id}:{}", new_email.to_ascii_lowercase()))
             .execute(&mut *tx)

@@ -74,7 +74,7 @@ Everything runs on this machine in demo mode: account e-mails are captured, noth
    python3 /tmp/gelyan-p14a-link.py verification lea-p14a@example.test
    ```
 
-   ✅ The page « Confirmer mon adresse e-mail » shows only a button and the `#t=…` fragment disappears from the address bar at once. After **Confirmer mon adresse** you land on **Mon compte** (« Bonjour Léa »). In the developer tools (Application → Cookies) `__Host-gelyan_customer` is `HttpOnly`, `Secure`, `SameSite=Lax`, with a *Session* expiry. Opening the same link again shows « Ce lien n’est plus valable… ».
+   ✅ The page « Confirmer mon adresse e-mail » asks for the account password and the `#t=…` fragment disappears from the address bar at once. A wrong password (`pas-le-bon-1`) shows « Mot de passe incorrect. Le lien reste valable : réessayez. ». With `motdepassesur`, **Confirmer mon adresse** lands on **Mon compte** (« Bonjour Léa »). In the developer tools (Application → Cookies) `__Host-gelyan_customer` is `HttpOnly`, `Secure`, `SameSite=Lax`, with a *Session* expiry. Opening the same link again shows « Ce lien n’est plus valable… ».
 
 9. **Merged cart and address book.** Open [http://127.0.0.1:4200/cart](http://127.0.0.1:4200/cart), then [http://127.0.0.1:4200/compte/adresses](http://127.0.0.1:4200/compte/adresses). Choose **Ajouter une adresse**, submit it empty, then enter `Léa` / `Martin` / `8 quai des Chartrons` / `33000` / `Bordeaux`, tick **Adresse de livraison par défaut** and **Enregistrer l’adresse**.
 
@@ -139,3 +139,54 @@ Everything runs on this machine in demo mode: account e-mails are captured, noth
     ```
 
     ✅ All three finish green. The Rust suites include `p1_4a_customer_accounts` (SQL invariants under `gelyan_app` with a fixed clock) and `p1_4a_accounts_http` (HTTP contract, cookie attributes, and captured logs free of tokens, passwords and addresses).
+
+## Retest after fix (review round 1)
+
+The independent review found seven issues; all are fixed (see spec §11). Run steps 1–3 above first. With the stack from step 2 still running, these scenarios cover only what changed.
+
+1. **The verification link alone signs nobody in (browser).** Register `prise-p14a@example.test` with `motdepassesur` at [http://127.0.0.1:4200/compte/inscription](http://127.0.0.1:4200/compte/inscription), then print and open its link:
+
+   ```bash
+   python3 /tmp/gelyan-p14a-link.py verification prise-p14a@example.test
+   ```
+
+   Enter `pas-le-bon-1` and choose **Confirmer mon adresse**.
+
+   ✅ « Mot de passe incorrect. Le lien reste valable : réessayez. ». The page also offers **Choisir un nouveau mot de passe**.
+
+2. **« Mot de passe oublié » on an unverified account sends a real reset (terminal, then browser).**
+
+   ```bash
+   curl -sS -o /dev/null -w "%{http_code}\n" -X POST http://127.0.0.1:8090/api/store/v1/customer/password-resets -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:4200' -d '{"email":"prise-p14a@example.test"}'
+   python3 /tmp/gelyan-p14a-link.py reinitialisation prise-p14a@example.test
+   ```
+
+   Open the printed link, enter `Granit-Rose-Choisi-2026` and choose **Enregistrer**.
+
+   ✅ The first command prints `202` and the second a `…/compte/reinitialiser#t=…` link. After **Enregistrer** you land on **Mon compte**, signed in. The verification link of scenario 1 now shows « Ce lien n’est plus valable… », and signing in with `motdepassesur` fails.
+
+3. **Parallel wrong passwords are each counted (terminal).**
+
+   ```bash
+   for i in $(seq 1 12); do curl -sS -o /dev/null -w "%{http_code}\n" -X POST http://127.0.0.1:8090/api/store/v1/customer/sessions -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:4200' -d '{"email":"rafale-p14a@example.test","password":"mauvais-mot"}' & done; wait
+   ```
+
+   ✅ Exactly five lines print `401`; the other seven print `429`, in any order.
+
+4. **A cart started while signed in comes back after logout (browser).** Sign in as `prise-p14a@example.test` / `Granit-Rose-Choisi-2026` at [http://127.0.0.1:4200/compte/connexion](http://127.0.0.1:4200/compte/connexion). Add the hoodie from [http://127.0.0.1:4200/p/hoodie-essentiel-kopang-noir](http://127.0.0.1:4200/p/hoodie-essentiel-kopang-noir), choose **Se déconnecter** in [http://127.0.0.1:4200/compte](http://127.0.0.1:4200/compte), open [http://127.0.0.1:4200/cart](http://127.0.0.1:4200/cart), then sign in again.
+
+   ✅ After logout the cart is empty. After signing in again, [http://127.0.0.1:4200/cart](http://127.0.0.1:4200/cart) shows the hoodie.
+
+5. **Masked roles cannot search a full address (Admin).** Sign in at [http://127.0.0.1:8090/admin/](http://127.0.0.1:8090/admin/) as `ops@gelyan.local` / `OperatorPassword!2026`, open **Clients** and search `prise-p14a@example.test`. Sign out, sign in as `owner@gelyan.local` / `OwnerPassword!2026` and search the same text.
+
+   ✅ The operator gets no result. The owner gets the account.
+
+6. **Automated checks.**
+
+   ```bash
+   ./scripts/check-all.sh
+   npm run test:apps
+   npm run test:e2e -- e2e/tests/19-p1-4a-accounts.spec.ts
+   ```
+
+   ✅ All three finish green. `p1_4a_customer_accounts` now also runs `a2_pre_registered_address_cannot_be_taken_over`, `a3_parallel_guesses_are_each_counted`, `a5_expired_account_cart_does_not_block_the_merge` and `a5_cart_started_while_signed_in_is_kept_at_logout`.

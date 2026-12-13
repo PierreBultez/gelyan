@@ -648,6 +648,18 @@ pub async fn post_place_order(
     Json(body): Json<PlaceOrderRequestDto>,
 ) -> Result<(StatusCode, Json<PlaceOrderResponseDto>), ApiError> {
     let token = require_cart_token(&headers)?;
+    // An account belongs to one channel: a session of another channel orders as a guest.
+    let customer = match customer {
+        Some(c) => {
+            let channel = gelyan_core::accounts::cart_merge::cart_channel(&state.db, token)
+                .await
+                .map_err(|err| {
+                    ApiError::from(err).with_instance("/api/store/v1/checkout/place-order")
+                })?;
+            (channel == Some(c.channel_id)).then_some(c)
+        }
+        None => None,
+    };
 
     // A closed pre-production storefront cannot be bypassed with a fabricated version.
     let expected = state.terms_version.as_deref().ok_or_else(|| {

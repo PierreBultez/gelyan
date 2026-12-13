@@ -111,6 +111,7 @@ import type {
   CustomerProfileDto,
   DisposalHealthDto,
   EmailChangeDto,
+  EmailVerificationDto,
   ExportAdminOrdersCsvParams,
   FileAssistedPrivacyRequestParams,
   GenerateVariantsRequestDto,
@@ -6532,21 +6533,21 @@ return immediately recalculated VAT / DOM / export totals.
 /**
  * @summary Confirm the address with the link of the verification message; opens a session.
  */
- verifyCustomerEmail<TData = SignedInDto>(accountTokenDto: AccountTokenDto,
+ verifyCustomerEmail<TData = SignedInDto>(emailVerificationDto: EmailVerificationDto,
     params?: VerifyCustomerEmailParams, options?: HttpClientBodyOptions): Observable<TData>;
- verifyCustomerEmail<TData = SignedInDto>(accountTokenDto: AccountTokenDto,
+ verifyCustomerEmail<TData = SignedInDto>(emailVerificationDto: EmailVerificationDto,
     params?: VerifyCustomerEmailParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
- verifyCustomerEmail<TData = SignedInDto>(accountTokenDto: AccountTokenDto,
+ verifyCustomerEmail<TData = SignedInDto>(emailVerificationDto: EmailVerificationDto,
     params?: VerifyCustomerEmailParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
   verifyCustomerEmail<TData = SignedInDto>(
-    accountTokenDto: AccountTokenDto,
+    emailVerificationDto: EmailVerificationDto,
     params?: VerifyCustomerEmailParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
     const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
 
     if (options?.observe === 'events') {
       return this.http.post<TData>(
       `/api/store/v1/customer/email-verifications`,
-      accountTokenDto,{
+      emailVerificationDto,{
     ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'events',
         params: filteredParams,}
@@ -6556,7 +6557,7 @@ return immediately recalculated VAT / DOM / export totals.
     if (options?.observe === 'response') {
       return this.http.post<TData>(
       `/api/store/v1/customer/email-verifications`,
-      accountTokenDto,{
+      emailVerificationDto,{
     ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'response',
         params: filteredParams,}
@@ -6565,7 +6566,7 @@ return immediately recalculated VAT / DOM / export totals.
 
     return this.http.post<TData>(
       `/api/store/v1/customer/email-verifications`,
-      accountTokenDto,{
+      emailVerificationDto,{
     ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
         params: filteredParams,}

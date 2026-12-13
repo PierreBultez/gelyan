@@ -20,7 +20,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use gelyan_core::accounts::addresses::{DefaultFlags, SavedAddress};
 use gelyan_core::accounts::area::{CustomerOrderDetail, CustomerOrderSummary, ORDERS_PAGE_SIZE};
-use gelyan_core::accounts::cart_merge::{CartAdjustment, merge_at_sign_in};
+use gelyan_core::accounts::cart_merge::{CartAdjustment, guest_cart_store, merge_at_sign_in};
 use gelyan_core::accounts::lifecycle::{
     CustomerProfile, ProfilePatch, RegistrationInput, SignedIn,
 };
@@ -413,6 +413,14 @@ fn accepted() -> Response {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct AccountTokenDto {
     pub token: String,
+}
+
+/// Address confirmation: the link credential and the account password (spec §11: the link
+/// alone never signs anyone into an account whose password they did not choose).
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct EmailVerificationDto {
+    pub token: String,
+    pub password: String,
 }
 
 /// An address-only request (resend, reset).
@@ -884,10 +892,12 @@ pub async fn post_registration(
 #[utoipa::path(
     post, path = "/api/store/v1/customer/email-verifications", operation_id = "verifyCustomerEmail", tag = "customer",
     params(CustomerStoreQuery),
-    request_body = AccountTokenDto,
+    request_body = EmailVerificationDto,
     responses(
         (status = 200, description = "Verified and signed in (sets the session cookie)", body = SignedInDto),
         (status = 400, description = "urn:gelyan:error:token_invalid", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 401, description = "urn:gelyan:error:invalid_credentials (wrong password; the link stays usable)", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 429, description = "urn:gelyan:error:too_many_attempts", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "urn:gelyan:error:origin_not_allowed", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
@@ -896,14 +906,14 @@ pub async fn post_email_verification(
     OptionalPeerAddr(connect): OptionalPeerAddr,
     Query(q): Query<CustomerStoreQuery>,
     headers: HeaderMap,
-    Json(b): Json<AccountTokenDto>,
+    Json(b): Json<EmailVerificationDto>,
 ) -> Result<Response, ApiError> {
     let instance = "/api/store/v1/customer/email-verifications";
     let scope = scope(&state, q.store.as_deref(), instance).await?;
     let client = client_info(&state, connect, &headers);
     let signed = state
         .accounts
-        .verify_email(&b.token, &client)
+        .verify_email(&scope, &b.token, &b.password, &client)
         .await
         .map_err(|e| account_problem(e, instance))?;
     signed_in_response(&state, &scope, signed, &headers, instance).await
@@ -981,6 +991,24 @@ pub async fn delete_session(
 ) -> Result<Response, ApiError> {
     let instance = "/api/store/v1/customer/sessions/current";
     if let Some(token) = customer_cookie(&headers) {
+        // A cart started while signed in is a guest cart of this browser: keep it with the
+        // account before the browser forgets its token (spec §4). Best effort.
+        if let (Ok(Some(session)), Some(cart_token)) = (
+            state.accounts.verify_session(&token).await,
+            headers.get(CART_TOKEN_HEADER).and_then(|v| v.to_str().ok()),
+        ) && let Ok(Some(store_id)) =
+            guest_cart_store(&state.db, cart_token, session.channel_id).await
+            && let Err(err) = merge_at_sign_in(
+                &state.db,
+                session.customer_id,
+                store_id,
+                Some(cart_token),
+                state.registry.cart_hooks(),
+            )
+            .await
+        {
+            tracing::warn!(error = %err, "cart merge at logout failed");
+        }
         state
             .accounts
             .logout(&token)
@@ -1190,7 +1218,7 @@ pub async fn post_email_change_confirm(
     let client = client_info(&state, connect, &headers);
     let signed = state
         .accounts
-        .confirm_email_change(&b.token, &client)
+        .confirm_email_change(&scope, &b.token, &client)
         .await
         .map_err(|e| account_problem(e, instance))?;
     signed_in_response(&state, &scope, signed, &headers, instance).await

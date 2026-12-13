@@ -164,7 +164,7 @@ macro_rules! summary_select {
 
 macro_rules! list_conditions {
     () => {
-        " AND ($1::text IS NULL OR c.email ILIKE $1
+        " AND ($1::text IS NULL OR ($4::bool AND c.email ILIKE $1)
               OR (c.first_name || ' ' || c.last_name) ILIKE $1
               OR (c.last_name || ' ' || c.first_name) ILIKE $1)
           AND ($2::bool IS NULL OR (c.email_verified_at IS NOT NULL) = $2)
@@ -196,6 +196,9 @@ impl AccountsService {
                     escape_like(&q.chars().take(100).collect::<String>())
                 )
             });
+        // A role that only sees masked addresses searches by name: matching on the address
+        // would confirm a full address it is not allowed to read (spec §7).
+        let full = can_manage_customers(role_code);
         let total: i64 = sqlx::query_scalar(concat!(
             "SELECT COUNT(*) FROM customers c WHERE c.anonymized_at IS NULL",
             list_conditions!()
@@ -203,22 +206,23 @@ impl AccountsService {
         .bind(&q)
         .bind(filter.verified)
         .bind(filter.active)
+        .bind(full)
         .fetch_one(&self.pool)
         .await?;
         let page = filter.page.max(1);
         let rows: Vec<SummaryRow> = sqlx::query_as(concat!(
             summary_select!(),
             list_conditions!(),
-            " ORDER BY c.created_at DESC, c.id DESC LIMIT $4 OFFSET $5"
+            " ORDER BY c.created_at DESC, c.id DESC LIMIT $5 OFFSET $6"
         ))
         .bind(&q)
         .bind(filter.verified)
         .bind(filter.active)
+        .bind(full)
         .bind(ADMIN_PAGE_SIZE)
         .bind((page - 1).saturating_mul(ADMIN_PAGE_SIZE))
         .fetch_all(&self.pool)
         .await?;
-        let full = can_manage_customers(role_code);
         Ok((rows.into_iter().map(|r| summary(r, full)).collect(), total))
     }
 

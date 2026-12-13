@@ -57,10 +57,10 @@ export class AccountService {
   /** After a login, a verification, a reset or an email change: adopt the merged cart. */
   async applySignIn(result: SignedInDto): Promise<void> {
     this.stateSignal.set(result.customer);
+    // Without a new token (no cart, or a merge that did not run) the browser keeps its own:
+    // a stale token is dropped by `loadCart` on its 404.
     if (result.cart_token) {
       writeStoredCartToken(result.cart_token);
-    } else {
-      clearStoredCartToken();
     }
     this.noticeSignal.set(adjustmentNotice(result.cart_adjustments));
     try {

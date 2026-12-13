@@ -20387,7 +20387,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AccountTokenDto"
+                "$ref": "#/components/schemas/EmailVerificationDto"
               }
             }
           },
@@ -20414,8 +20414,28 @@
               }
             }
           },
+          "401": {
+            "description": "urn:gelyan:error:invalid_credentials (wrong password; the link stays usable)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
           "403": {
             "description": "urn:gelyan:error:origin_not_allowed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "urn:gelyan:error:too_many_attempts",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -29105,6 +29125,22 @@
             "format": "password"
           },
           "new_email": {
+            "type": "string"
+          }
+        }
+      },
+      "EmailVerificationDto": {
+        "type": "object",
+        "description": "Address confirmation: the link credential and the account password (spec §11: the link\nalone never signs anyone into an account whose password they did not choose).",
+        "required": [
+          "token",
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "token": {
             "type": "string"
           }
         }

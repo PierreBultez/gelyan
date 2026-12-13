@@ -172,7 +172,11 @@ async fn verified_account(c: &Ctx, email: &str) -> (Uuid, SignedIn) {
     let token = open_token(c, id, TokenPurpose::EmailVerification)
         .await
         .expect("verification token");
-    let signed = c.svc.verify_email(&token, &client()).await.expect("verify");
+    let signed = c
+        .svc
+        .verify_email(&c.scope, &token, PASSWORD, &client())
+        .await
+        .expect("verify");
     (id, signed)
 }
 
@@ -512,6 +516,95 @@ async fn a3_delays_double_after_five_failures(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn a3_parallel_guesses_are_each_counted(pool: PgPool) {
+    let c = ctx(&pool).await;
+    verified_account(&c, "burst@example.test").await;
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..20 {
+        let (svc, scope) = (c.svc.clone(), c.scope.clone());
+        set.spawn(async move {
+            svc.login(&scope, "burst@example.test", "wrong-password-9", &client())
+                .await
+                .map(|_| ())
+        });
+    }
+    let results: Vec<Result<(), AccountError>> = set.join_all().await;
+    let checked = results
+        .iter()
+        .filter(|r| matches!(r, Err(AccountError::InvalidCredentials)))
+        .count();
+    let refused = results
+        .iter()
+        .filter(|r| matches!(r, Err(AccountError::TooManyAttempts { .. })))
+        .count();
+    assert_eq!(
+        checked, 5,
+        "only the five free attempts reach the password check"
+    );
+    assert_eq!(refused, 15);
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn a2_pre_registered_address_cannot_be_taken_over(pool: PgPool) {
+    let c = ctx(&pool).await;
+    // Someone registers the victim's address with a password of their choosing.
+    c.svc
+        .register(&c.scope, &registration("victim@example.test"))
+        .await
+        .expect("register");
+    let id = customer_id_of(&c.app, "victim@example.test").await;
+    let link = open_token(&c, id, TokenPurpose::EmailVerification)
+        .await
+        .expect("link");
+    // The victim follows the link: without that password nothing happens, the link survives.
+    assert!(matches!(
+        c.svc
+            .verify_email(&c.scope, &link, "victim-guess-1", &client())
+            .await,
+        Err(AccountError::InvalidCredentials)
+    ));
+    assert!(
+        open_token(&c, id, TokenPurpose::EmailVerification)
+            .await
+            .is_some()
+    );
+    // « Mot de passe oublié » on the unverified account sends a real reset link.
+    c.svc
+        .request_password_reset(&c.scope, "victim@example.test", None)
+        .await
+        .expect("generic answer");
+    let reset = open_token(&c, id, TokenPurpose::PasswordReset)
+        .await
+        .expect("a reset link, not another verification");
+    c.svc
+        .confirm_password_reset(&c.scope, &reset, "Granit-Rose-Choisi-2026", &client())
+        .await
+        .expect("reset");
+    assert!(
+        open_token(&c, id, TokenPurpose::EmailVerification)
+            .await
+            .is_none(),
+        "the pending verification link is gone"
+    );
+    // The first registrant's password no longer opens the account; the holder's does.
+    assert!(matches!(
+        c.svc
+            .login(&c.scope, "victim@example.test", PASSWORD, &client())
+            .await,
+        Err(AccountError::InvalidCredentials)
+    ));
+    c.svc
+        .login(
+            &c.scope,
+            "victim@example.test",
+            "Granit-Rose-Choisi-2026",
+            &client(),
+        )
+        .await
+        .expect("verified by the reset");
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn a3_reset_requests_are_silently_capped(pool: PgPool) {
     let c = ctx(&pool).await;
     let (id, _) = verified_account(&c, "reset@example.test").await;
@@ -714,7 +807,7 @@ async fn a4_email_change_confirms_and_embargoes_reset(pool: PgPool) {
     );
     let after = c
         .svc
-        .confirm_email_change(&link, &client())
+        .confirm_email_change(&c.scope, &link, &client())
         .await
         .expect("confirm");
     assert_eq!(
@@ -777,7 +870,7 @@ async fn a4_email_change_to_a_taken_address_conflicts_at_confirmation(pool: PgPo
         .expect("link");
     verified_account(&c, "two@example.test").await;
     assert!(matches!(
-        c.svc.confirm_email_change(&link, &client()).await,
+        c.svc.confirm_email_change(&c.scope, &link, &client()).await,
         Err(AccountError::EmailChangeConflict)
     ));
     assert_eq!(
@@ -902,6 +995,98 @@ async fn a5_concurrent_sign_ins_merge_once(pool: PgPool) {
         .await
         .expect("qty");
     assert_eq!(qty, Decimal::from(2), "the guest lines are counted once");
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn a5_expired_account_cart_does_not_block_the_merge(pool: PgPool) {
+    let c = ctx_demo(&pool).await;
+    let (id, _) = verified_account(&c, "stale@example.test").await;
+    let product = first_physical_product(&c.app).await;
+    let old = guest_cart(&c.app, product, 1).await;
+    merge_at_sign_in(&c.app, id, c.scope.store_id, Some(&old), &[])
+        .await
+        .expect("adopt");
+    // The account cart is past its expiry but still `active` (housekeeping not run yet).
+    sqlx::query(
+        "UPDATE carts SET expires_at = now() - interval '1 day'
+          WHERE customer_id = $1 AND status = 'active'",
+    )
+    .bind(id)
+    .execute(&c.app)
+    .await
+    .expect("expire");
+    let guest = guest_cart(&c.app, product, 2).await;
+    let merged = merge_at_sign_in(&c.app, id, c.scope.store_id, Some(&guest), &[])
+        .await
+        .expect("the merge succeeds");
+    assert!(merged.cart_token.is_some());
+    assert_eq!(
+        merged.cart.expect("cart").items[0]
+            .qty
+            .parse::<Decimal>()
+            .ok(),
+        Some(Decimal::from(2)),
+        "the expired cart's lines are not revived"
+    );
+    let states: Vec<(String,)> =
+        sqlx::query_as("SELECT status FROM carts WHERE customer_id = $1 ORDER BY created_at")
+            .bind(id)
+            .fetch_all(&c.app)
+            .await
+            .expect("carts");
+    assert_eq!(
+        states.into_iter().map(|s| s.0).collect::<Vec<_>>(),
+        ["abandoned", "active"]
+    );
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn a5_cart_started_while_signed_in_is_kept_at_logout(pool: PgPool) {
+    let c = ctx_demo(&pool).await;
+    let (id, signed) = verified_account(&c, "later@example.test").await;
+    let session = c
+        .svc
+        .verify_session(signed.token.expose())
+        .await
+        .expect("ok")
+        .expect("session");
+    let product = first_physical_product(&c.app).await;
+    // Signed in, no account cart: « Ajouter au panier » creates a plain browser cart.
+    let browser = guest_cart(&c.app, product, 2).await;
+    // What `DELETE /customer/sessions/current` does with the browser's `X-Cart-Token`.
+    let store =
+        gelyan_core::accounts::cart_merge::guest_cart_store(&c.app, &browser, session.channel_id)
+            .await
+            .expect("store")
+            .expect("the browser cart is in the session's channel");
+    merge_at_sign_in(&c.app, id, store, Some(&browser), &[])
+        .await
+        .expect("keep");
+    c.svc.logout(signed.token.expose()).await.expect("logout");
+    assert_eq!(
+        gelyan_core::accounts::cart_merge::cart_owner(&c.app, &browser)
+            .await
+            .expect("owner"),
+        None,
+        "the browser token no longer opens anything"
+    );
+    let back = merge_at_sign_in(&c.app, id, c.scope.store_id, None, &[])
+        .await
+        .expect("restore");
+    assert_eq!(
+        back.cart.expect("the cart comes back").items[0]
+            .qty
+            .parse::<Decimal>()
+            .ok(),
+        Some(Decimal::from(2))
+    );
+    // A cart of another channel is never picked up.
+    assert_eq!(
+        gelyan_core::accounts::cart_merge::guest_cart_store(&c.app, &browser, Uuid::now_v7())
+            .await
+            .expect("store"),
+        None
+    );
 }
 
 // ============================================================================
@@ -1069,6 +1254,24 @@ async fn f_operator_sees_masked_email_and_cannot_act(pool: PgPool) {
         .await
         .expect("list");
     assert_eq!(rows[0].email, "camille.dupont@example.test");
+    // A masked role cannot confirm a full address by searching it.
+    let by_address = CustomerListFilter {
+        q: Some("camille.dupont@example.test".to_owned()),
+        page: 1,
+        ..CustomerListFilter::default()
+    };
+    let (_, masked_total) = c
+        .svc
+        .admin_list_customers("operator", &by_address)
+        .await
+        .expect("list");
+    assert_eq!(masked_total, 0);
+    let (_, full_total) = c
+        .svc
+        .admin_list_customers("admin", &by_address)
+        .await
+        .expect("list");
+    assert_eq!(full_total, 1);
 
     let operator = AdminActor {
         admin_id: Uuid::now_v7(),
@@ -1176,7 +1379,10 @@ async fn a1_confirmation_offer_attaches_once_and_tracking_follows_the_order(pool
     let link = open_token(&c, id, TokenPurpose::EmailVerification)
         .await
         .expect("link");
-    c.svc.verify_email(&link, &client()).await.expect("verify");
+    c.svc
+        .verify_email(&c.scope, &link, PASSWORD, &client())
+        .await
+        .expect("verify");
     let (owner, is_guest): (Option<Uuid>, bool) =
         sqlx::query_as("SELECT customer_id, is_guest_order FROM orders WHERE id = $1")
             .bind(placed.order_id)

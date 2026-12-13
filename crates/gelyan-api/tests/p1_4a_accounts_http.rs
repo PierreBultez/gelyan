@@ -311,10 +311,20 @@ async fn customer_http_contract_and_quiet_logs(owner: PgPool) {
 
     // --- Verification opens a session with the right cookie -------------------
     let link = open_link(&pool, &keys, EMAIL, TokenPurpose::EmailVerification).await;
+    // The link alone signs nobody in: the account password is required, the link survives.
+    let wrong = send(
+        &app,
+        Call::new(Method::POST, "/api/store/v1/customer/email-verifications")
+            .json(json!({ "token": link, "password": "not-the-password-1" })),
+    )
+    .await;
+    assert_eq!(wrong.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(wrong.code(), "invalid_credentials");
+    assert!(wrong.cookie().is_none());
     let verified = send(
         &app,
         Call::new(Method::POST, "/api/store/v1/customer/email-verifications")
-            .json(json!({ "token": link })),
+            .json(json!({ "token": link, "password": PASSWORD })),
     )
     .await;
     assert_eq!(verified.status, StatusCode::OK);
@@ -331,7 +341,7 @@ async fn customer_http_contract_and_quiet_logs(owner: PgPool) {
     let replay = send(
         &app,
         Call::new(Method::POST, "/api/store/v1/customer/email-verifications")
-            .json(json!({ "token": link })),
+            .json(json!({ "token": link, "password": PASSWORD })),
     )
     .await;
     assert_eq!(replay.code(), "token_invalid");

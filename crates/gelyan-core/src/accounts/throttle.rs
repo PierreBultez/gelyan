@@ -158,6 +158,45 @@ pub async fn record_failure(
     Ok(next)
 }
 
+/// Reserve one password attempt atomically: refuse it while the subject is blocked, otherwise
+/// count it as a failure **before** the password is checked, so concurrent attempts are
+/// serialised on the row and each one is counted (a success then calls [`clear`]).
+pub async fn reserve(
+    pool: &PgPool,
+    subject: &ThrottleSubject,
+    now: OffsetDateTime,
+) -> Result<Option<u64>, AccountError> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO customer_login_throttles (subject_key, failures, window_started_at, updated_at)
+         VALUES ($1, 0, $2, $2) ON CONFLICT (subject_key) DO NOTHING",
+    )
+    .bind(subject.as_bytes())
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+    let current = load(&mut *tx, subject, true).await?;
+    if let Some(wait) = current.as_ref().and_then(|s| retry_after(s, now)) {
+        tx.rollback().await?;
+        return Ok(Some(wait));
+    }
+    let next = after_failure(current.filter(|s| s.failures > 0), now);
+    sqlx::query(
+        "UPDATE customer_login_throttles
+            SET failures = $2, window_started_at = $3, blocked_until = $4, updated_at = $5
+          WHERE subject_key = $1",
+    )
+    .bind(subject.as_bytes())
+    .bind(next.failures)
+    .bind(next.window_started_at)
+    .bind(next.blocked_until)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(None)
+}
+
 /// A successful sign-in resets the account counter.
 pub async fn clear(pool: &PgPool, subject: &ThrottleSubject) -> Result<(), AccountError> {
     sqlx::query("DELETE FROM customer_login_throttles WHERE subject_key = $1")

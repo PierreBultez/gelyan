@@ -24,15 +24,14 @@ ALTER TABLE customers
     ADD COLUMN last_login_at       TIMESTAMPTZ NULL,
     ADD COLUMN email_changed_at    TIMESTAMPTZ NULL;
 
--- Carry-over rule (spec §8): before P1.4a no storefront path could create an account, so an
--- existing row was created by an operator. A row already attached to an order was vouched for
--- by that operator and keeps working as verified; any other row stays unverified (it cannot sign
--- in until its owner confirms the address through a reset request) and falls under the 7-day
--- purge of unverified accounts. Anonymised rows are left untouched.
+-- Carry-over rule (spec §8, §11): before P1.4a no storefront path could create an account, so
+-- an existing row was created or imported by an operator, who vouched for its address. Every
+-- such row keeps working as verified: leaving it unverified would let the first 7-day purge of
+-- unverified accounts delete it (and its address book) before its owner could react.
+-- Anonymised rows are left untouched.
 UPDATE customers c
    SET email_verified_at = c.created_at
- WHERE c.anonymized_at IS NULL
-   AND EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id);
+ WHERE c.anonymized_at IS NULL;
 
 -- Customer sessions expire after 12 hours of inactivity (spec §3, enforced by the server).
 ALTER TABLE sessions ADD COLUMN last_seen_at TIMESTAMPTZ NULL;
