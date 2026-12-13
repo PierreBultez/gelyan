@@ -14,11 +14,14 @@
  *   delayed                          sent, then a delay that only the status API reports
  *   suppressed                       blocked answer, no callback
  *   silent                           accepted, then nothing
- *   lost                             accepted, but the first answer never arrives
+ *   lost                             accepted, but the first answer never arrives; the callbacks
+ *                                    wait for the repeated request
+ *   unheard                          accepted, the answer never arrives, the callbacks do
  *   quota                            refused (402)
  *   anything else                    sent, then delivered
  *
- * GET /__state lists messages and calls, without credentials. Callbacks go to the path of the
+ * GET /__state lists messages and calls, without credentials. `posts` holds the body digest of each
+ * request received under the idempotency key of a message. Callbacks go to the path of the
  * registered endpoint on KULAMAIL_MOCK_CALLBACK_ORIGIN, whatever public host was registered. The
  * endpoints survive a restart when KULAMAIL_MOCK_STATE_FILE names a file, as at a real provider. The
  * manual setup signs with KULAMAIL_MOCK_WEBHOOK_SECRET on the path given to POST /__manual-webhook.
@@ -137,6 +140,8 @@ function follow(message, outcome) {
   }, 300);
 }
 
+const outcomeOf = (request) => /^[a-z]+/.exec(request.to)?.[0] ?? '';
+
 function send(req, res, key, body) {
   const request = JSON.parse(body);
   const digest = createHash('sha256').update(body).digest('hex');
@@ -144,29 +149,31 @@ function send(req, res, key, body) {
   const previous = replays.get(replayKey);
   if (previous) {
     const { message } = previous;
+    message.posts.push(digest);
+    if (message.posts.length === 2 && outcomeOf(message.request) === 'lost') follow(message, 'lost');
     return json(
       res,
       200,
-      { id: message.id, status: message.status, to: request.to, createdAt: message.createdAt },
+      { id: message.id, status: message.status, to: message.request.to, createdAt: message.createdAt },
       { 'Idempotent-Replayed': 'true' },
     );
   }
-  const outcome = /^[a-z]+/.exec(request.to)?.[0] ?? '';
+  const outcome = outcomeOf(request);
   if (outcome === 'quota') return refuse(res, 402, 'quota_exceeded');
   const blocked = outcome === 'suppressed';
   const message = {
     id: `msg_${randomUUID().replaceAll('-', '')}`,
     space: key.space,
     request,
-    digest,
+    posts: [digest],
     status: blocked ? 'SUPPRESSED' : 'QUEUED',
     createdAt: new Date().toISOString(),
     events: [],
   };
   messages.set(message.id, message);
   replays.set(replayKey, { message });
-  follow(message, outcome);
-  if (outcome === 'lost') return res.destroy();
+  if (outcome !== 'lost') follow(message, outcome);
+  if (outcome === 'lost' || outcome === 'unheard') return res.destroy();
   return json(res, 201, { id: message.id, status: message.status, to: request.to, createdAt: message.createdAt });
 }
 
@@ -182,7 +189,7 @@ createServer(async (req, res) => {
         subject: message.request.subject,
         status: message.status,
         tracked: message.request.track,
-        sha256: message.digest,
+        posts: message.posts,
         attachments: (message.request.attachments ?? []).map((file) => ({
           filename: file.filename,
           sha256: createHash('sha256').update(Buffer.from(file.content, 'base64')).digest('hex'),
@@ -239,7 +246,7 @@ createServer(async (req, res) => {
       keepWebhooks();
       return json(res, 201, { endpoint: hook, secret });
     }
-    if (!webhooks.has(id)) return refuse(res, 404, 'not_found');
+    if (!webhooks.has(id) || !own(webhooks.get(id))) return refuse(res, 404, 'not_found');
     if (req.method === 'DELETE') {
       webhooks.delete(id);
       keepWebhooks();

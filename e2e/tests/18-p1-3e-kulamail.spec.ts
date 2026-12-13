@@ -78,7 +78,7 @@ async function secret(page: Page, button: string, value: string): Promise<void> 
 async function state() {
   return (await (await fetch(`${mock}/__state`)).json()) as {
     calls: string[];
-    messages: { to: string; tracked: unknown; status: string }[];
+    messages: { to: string; tracked: unknown; status: string; posts: string[] }[];
   };
 }
 
@@ -157,7 +157,7 @@ test('K2 and K3: follow each outcome, decide, and keep the original proof', asyn
   await start(false);
   const store = await request.newContext({ baseURL: api });
   const cases: Record<string, string> = {};
-  for (const outcome of ['delivered', 'bounced', 'suppressed', 'lost']) {
+  for (const outcome of ['delivered', 'bounced', 'suppressed', 'lost', 'unheard']) {
     const filed = await store.post('/api/store/v1/withdrawals', {
       headers: { 'Idempotency-Key': crypto.randomUUID() },
       data: {
@@ -183,9 +183,16 @@ test('K2 and K3: follow each outcome, decide, and keep the original proof', asyn
   await refreshed('delivered', 'Accepté par la messagerie destinataire');
   await refreshed('bounced', 'Rejeté par la messagerie');
   await refreshed('suppressed', 'Envoi bloqué');
-  // The first answer never arrived. The same request is repeated: the provider holds one message.
+  // The answer never arrived, but the signed callback did: nothing is sent again.
+  await refreshed('unheard', 'Accepté par la messagerie destinataire');
+  const requests = async (outcome: string) =>
+    (await state()).messages.filter((message) => message.to === `${outcome}@example.test`).map((message) => message.posts);
+  expect((await requests('unheard')).map((posts) => posts.length)).toEqual([1]);
+  // Neither arrived: the very same request is repeated, and the provider holds one message.
   await refreshed('lost', 'Accepté par la messagerie destinataire');
-  expect((await state()).messages.filter((message) => message.to === 'lost@example.test')).toHaveLength(1);
+  const [posts, ...others] = await requests('lost');
+  expect(others).toEqual([]);
+  expect(posts).toEqual([posts[0], posts[0]]);
 
   await page.getByLabel('À traiter').check();
   await expect(page).toHaveURL(/attention=1/);
@@ -236,6 +243,25 @@ test('operators see neither the connection nor the messages', async ({ page }) =
   await expect(page.getByRole('alert')).toContainText('réservée aux gestionnaires de dossiers');
   await expect(page.getByRole('button', { name: /Consigner une remise/ })).toHaveCount(0);
   expect(asked.filter((url) => url.includes('/mail/outbox'))).toEqual([]);
+});
+
+test('the local double keeps the first request and separates the spaces', async () => {
+  const call = (path: string, key: string, init: RequestInit = {}) =>
+    fetch(`${mock}${path}`, { ...init, headers: { authorization: `Bearer ml_${key}`, 'idempotency-key': 'double-1' } });
+  const send = async (to: string) =>
+    (await (await call('/v1/emails', 'live_mock_send', { method: 'POST', body: JSON.stringify({ to }) })).json()) as {
+      id: string;
+      to: string;
+    };
+  const first = await send('silent+1@example.test');
+  expect(await send('silent+2@example.test')).toMatchObject({ id: first.id, to: 'silent+1@example.test' });
+
+  const hooks = async () => (await (await call('/v1/webhooks', 'live_mock_full')).json()) as { id: string }[];
+  const [hook] = await hooks();
+  expect((await call(`/v1/webhooks/${hook.id}`, 'test_mock_full', { method: 'DELETE' })).status).toBe(404);
+  expect(await hooks()).toContainEqual(hook);
+  expect((await call(`/v1/webhooks/${hook.id}`, 'live_mock_full', { method: 'DELETE' })).status).toBe(204);
+  expect(await hooks()).not.toContainEqual(hook);
 });
 
 test('demo mode keeps KulaMail closed', async ({ page }) => {

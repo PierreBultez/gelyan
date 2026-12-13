@@ -291,6 +291,18 @@ def delivery_state(recipient):
         WHERE r.recipient_email='{recipient}' ORDER BY e.created_at DESC LIMIT 1""")
 
 
+WAITING = "SELECT count(*) FROM email_outbox WHERE status='pending' AND attempts > 0"
+
+
+def script(name, database, copy="", refused=None):
+    result = subprocess.run(["psql", "-X", url("migrator", database), "-v", "copy=" + copy, "-qAt", "-f",
+                             Path(__file__).parent / name], capture_output=True, text=True)
+    if refused:
+        assert result.returncode != 0 and refused in result.stderr, result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+
+
 def rehearse_kulamail(directory, relay):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -342,6 +354,10 @@ def rehearse_kulamail(directory, relay):
             wait_for(lambda: "KulaMail reported a refused" in (Path(directory) / "server.log").read_text())
             file(call, "KULA-2", "silent@example.invalid")
             wait_for(lambda: delivery_state("silent@example.invalid") == "accepted")
+            # Signed callback only: the lost answer is resolved without another request.
+            file(call, "KULA-4", "unheard@example.invalid")
+            wait_for(lambda: delivery_state("unheard@example.invalid") == "delivered")
+            assert [len(m["posts"]) for m in messages_to(state, "unheard@example.invalid")] == [1]
             file(call, "KULA-3", "lost@example.invalid")
             wait_for(lambda: messages_to(state, "lost@example.invalid"))
         # The answer was lost and the server stopped: the same request is repeated, not a new one.
@@ -349,13 +365,14 @@ def rehearse_kulamail(directory, relay):
             "WHERE job_type='email.deliver' AND status IN ('pending','processing')")
         with server(directory, **options) as call:
             wait_for(lambda: delivery_state("lost@example.invalid") == "delivered", 40)
-            assert len(messages_to(state, "lost@example.invalid")) == 1
+            (message,) = messages_to(state, "lost@example.invalid")
+            assert len(message["posts"]) == 2 and len(set(message["posts"])) == 1
             # The first maintenance tick reminds the operator of the refused receipt.
             wait_for(lambda: "receipts need operator attention" in (Path(directory) / "server.log").read_text())
             log = (Path(directory) / "server.log").read_text()
             assert "refused the latest test of the sender" not in log
             assert "lost@example.invalid" not in log and "ml_live_mock" not in log and "whsec_" not in log
-        print("Lost answer and restart left one provider message and no private value in the log")
+        print("Lost answer and restart repeated one identical request, left one provider message and no private value in the log")
         print("Refused receipt raised an immediate alert, then the periodic reminder")
         # A refused diagnostic test is reported, but the shop in service starts again.
         sql("INSERT INTO kulamail_sender_tests (connection_id, key_revision, sender_email, outcome, failure_code, finished_at) "
@@ -372,6 +389,38 @@ def rehearse_kulamail(directory, relay):
         assert len(state()["calls"]) == before
         assert relay.connections == smtp_connections
     print("Demo never called KulaMail, and no message fell back to SMTP")
+
+    # KulaMail is unreachable here: one receipt waits for its next attempt, as in a backup.
+    with server(directory, **options) as call:
+        file(call, "KULA-5", "delivered+backup@example.invalid")
+        wait_for(lambda: sql(WAITING) == "1")
+    sql("UPDATE async_jobs SET run_at=now(), status='pending', locked_at=NULL WHERE status IN ('pending','processing')")
+    sql("UPDATE kulamail_deliveries SET next_check_at=now() WHERE next_check_at IS NOT NULL")
+    copy = DB + "_copy"
+    sql(f"CREATE DATABASE {copy} TEMPLATE {DB}", "postgres")
+    try:
+        with kulamail(bind) as (origin, state):
+            def opened(database, **more):
+                return server(directory, bind=bind, DATABASE_URL=url("app", database),
+                              GELYAN_PRIVACY_DATABASE_URL=url("privacy", database),
+                              GELYAN_KULAMAIL_TEST_ORIGIN=origin, **more)
+
+            script("isolate-database-copy.sql", copy, DB, refused="not to the copy named")
+            script("isolate-database-copy.sql", copy, copy)
+            with opened(copy, GELYAN_PREPRODUCTION="true", GELYAN_COOKIE_SECURE="false"):
+                script("isolate-database-copy.sql", copy, copy, refused="a Gelyan process uses this database")
+                time.sleep(4)
+            assert state()["calls"] == [] and relay.connections == smtp_connections
+            print("Isolated copy called neither the provider nor a relay")
+            script("hold-restored-mail.sql", DB)
+            with opened(DB):
+                wait_for(lambda: any(call.startswith("GET /v1/emails") for call in state()["calls"]))
+                time.sleep(3)
+            assert "POST /v1/emails" not in state()["calls"]
+            assert sql("SELECT status FROM email_outbox WHERE failure_code='restored_from_backup'") == "failed"
+            print("Restored shop followed its sent messages and sent nothing again before a decision")
+    finally:
+        sql(f"DROP DATABASE {copy}", "postgres")
 
 
 if __name__ == "__main__":

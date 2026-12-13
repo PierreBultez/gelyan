@@ -160,7 +160,7 @@ for (const viewport of VIEWPORTS) {
     await expect(page.getByRole('button', { name: 'Préparer l’export' })).toBeVisible();
     await page.getByRole('button', { name: 'Exécuter l’effacement' }).click();
     await page.getByRole('button', { name: 'Effacer définitivement' }).click();
-    await expect(page.getByRole('alert')).toContainText('Préparez d’abord l’export');
+    await expect(page.getByRole('alert')).toContainText('La personne doit d’abord recevoir sa copie');
     await page.getByRole('button', { name: 'Préparer l’export' }).click();
     await expect(page.getByText(/Export Accès du/)).toBeVisible();
     await expect.poll(async () => {
