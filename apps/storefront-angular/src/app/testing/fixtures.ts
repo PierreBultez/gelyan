@@ -1,3 +1,4 @@
+import { type Provider, signal } from '@angular/core';
 import type { HttpTestingController } from '@angular/common/http/testing';
 import type {
   CartDto,
@@ -5,6 +6,8 @@ import type {
   StorefrontBootstrapDto,
   StorefrontProductDetailDto,
 } from '@gelyan/sdk-angular';
+
+import { AccountService } from '../core/account.service';
 
 /** Every display string below uses U+202F like the real API (`Money::display_for_locale`). */
 const N = ' ';
@@ -208,4 +211,17 @@ export async function settle(fixture: { whenStable(): Promise<unknown>; detectCh
     await fixture.whenStable();
     fixture.detectChanges();
   }
+}
+
+/** Guest shopper: no `/customer/me` round trip in page specs (covered by account.spec.ts). */
+export function guestAccountProvider(): Provider {
+  return {
+    provide: AccountService,
+    useValue: {
+      customer: signal(null).asReadonly(),
+      signedIn: signal(false).asReadonly(),
+      cartNotice: signal('').asReadonly(),
+      refresh: async () => null,
+    } satisfies Partial<AccountService>,
+  };
 }

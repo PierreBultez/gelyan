@@ -221,7 +221,16 @@ export class CartStateService {
   });
 
   async loadCart(): Promise<CartDto> {
-    return this.mutate(() => this.api.getCart());
+    try {
+      return await this.mutate(() => this.api.getCart());
+    } catch (err) {
+      // An account's cart answers 404 once its session is gone (P1.4a): start a fresh cart.
+      if (this.isBrowser && problemOf(err)?.status === 404) {
+        clearStoredCartToken();
+        return this.mutate(() => this.api.getCart());
+      }
+      throw err;
+    }
   }
 
   async addItem(productId: string, qty: number): Promise<CartDto> {

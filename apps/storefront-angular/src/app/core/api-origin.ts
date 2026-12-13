@@ -79,13 +79,23 @@ export const apiOriginInterceptor: HttpInterceptorFn = (req, next) => {
  * Public cookieless endpoints (`/api/store/v1/bootstrap`, `/api/store/v1/resolve`) MUST remain
  * completely free of credentials/tokens so Angular v22 SSR HTTP Transfer Cache reuses them.
  */
+const SIGN_IN_ROUTES = [
+  '/api/store/v1/customer/sessions',
+  '/api/store/v1/customer/email-verifications',
+  '/api/store/v1/customer/password-resets/confirm',
+  '/api/store/v1/customer/email-change/confirm',
+];
+
 export const cartTokenInterceptor: HttpInterceptorFn = (req, next) => {
   const platformId = inject(PLATFORM_ID);
   if (!isPlatformBrowser(platformId)) {
     return next(req);
   }
+  // Sign-in endpoints carry the guest cart so the server can merge it into the account's cart.
   const isTransactionalStoreRoute =
-    req.url.includes('/api/store/v1/cart') || req.url.includes('/api/store/v1/checkout');
+    req.url.includes('/api/store/v1/cart') ||
+    req.url.includes('/api/store/v1/checkout') ||
+    SIGN_IN_ROUTES.some((path) => req.url.includes(path));
   if (!isTransactionalStoreRoute || req.headers.has('X-Cart-Token')) {
     return next(req);
   }

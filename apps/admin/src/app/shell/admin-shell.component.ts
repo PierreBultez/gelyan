@@ -75,7 +75,10 @@ const FIRST_PARTY_NAV: readonly ShellNavGroup[] = [
   {
     id: 'customers',
     label: 'Clients & contenu',
-    entries: [{ id: 'privacy', label: 'Demandes RGPD', path: '/privacy', icon: 'lock' }],
+    entries: [
+      { id: 'customers', label: 'Clients', path: '/customers', icon: 'users' },
+      { id: 'privacy', label: 'Demandes RGPD', path: '/privacy', icon: 'lock' },
+    ],
   },
   {
     id: 'settings',

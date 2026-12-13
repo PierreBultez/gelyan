@@ -15,6 +15,7 @@ import {
   problem,
   settle,
   vatExemptCartFixture,
+  guestAccountProvider,
 } from '../testing/fixtures';
 import { CartPageComponent } from './cart-page.component';
 import { CheckoutPageComponent } from './checkout-page.component';
@@ -74,6 +75,8 @@ function setup(queryParams: Record<string, string> = {}) {
       provideHttpClient(),
       provideHttpClientTesting(),
       { provide: EXTERNAL_REDIRECT, useValue: redirect },
+      // Guest shopper: the account session lookup is covered by account.service.spec.ts.
+      guestAccountProvider(),
       {
         provide: ActivatedRoute,
         useValue: {

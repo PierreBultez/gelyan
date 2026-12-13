@@ -2377,6 +2377,203 @@
         ]
       }
     },
+    "/api/admin/v1/customers": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List customers.",
+        "operationId": "listAdminCustomers",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Part of the email address or of the name.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "verified",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "active",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "1-based page.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Customers, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminCustomerPageDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/customers/{id}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Open a customer.",
+        "operationId": "getAdminCustomer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Customer id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Customer detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminCustomerDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown or erased customer",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/customers/{id}/actions": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Run an account action (customer-data permission; logged with the actor).",
+        "operationId": "postAdminCustomerAction",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Customer id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminCustomerActionDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:insufficient_role",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown or erased customer",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unknown action or urn:gelyan:error:customer_action_not_applicable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/v1/dashboard": {
       "get": {
         "tags": [
@@ -19638,6 +19835,1468 @@
         }
       }
     },
+    "/api/store/v1/customer/addresses": {
+      "get": {
+        "tags": [
+          "customer"
+        ],
+        "summary": "The address book.",
+        "operationId": "listCustomerAddresses",
+        "responses": {
+          "200": {
+            "description": "Addresses, defaults first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SavedAddressDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "urn:gelyan:error:authentication_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "summary": "Add an address.",
+        "operationId": "createCustomerAddress",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SavedAddressInputDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedAddressDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "urn:gelyan:error:authentication_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:origin_not_allowed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid field or urn:gelyan:error:address_limit_reached",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/customer/addresses/{id}": {
+      "put": {
+        "tags": [
+          "customer"
+        ],
+        "summary": "Replace an address.",
+        "operationId": "updateCustomerAddress",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Address id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SavedAddressInputDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedAddressDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "urn:gelyan:error:authentication_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:origin_not_allowed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown address",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid field",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "customer"
+        ],
+        "summary": "Delete an address (a removed default passes to the most recent address).",
+        "operationId": "deleteCustomerAddress",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Address id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "401": {
+            "description": "urn:gelyan:error:authentication_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:origin_not_allowed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown address",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/customer/addresses/{id}/default": {
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "summary": "Make an address the default billing and/or shipping address.",
+        "operationId": "setCustomerDefaultAddress",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Address id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddressDefaultDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedAddressDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "urn:gelyan:error:authentication_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:origin_not_allowed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown address",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/customer/credit-memos/{id}/pdf": {
+      "get": {
+        "tags": [
+          "customer"
+        ],
+        "summary": "A sealed credit note of one of the customer's orders.",
+        "operationId": "downloadCustomerCreditMemoPdf",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Credit memo id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Sealed Factur-X PDF",
+            "content": {
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "urn:gelyan:error:authentication_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "urn:gelyan:error:pdf_not_ready",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/customer/email-change": {
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "summary": "Request an email change (current password required).",
+        "operationId": "requestCustomerEmailChange",
+        "parameters": [
+          {
+            "name": "store",
+            "in": "query",
+            "description": "Optional store code (defaults to the active default store).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailChangeDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Link sent to the new address, notice to the current one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountAcknowledgementDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "urn:gelyan:error:invalid_credentials or authentication_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:origin_not_allowed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid field",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "urn:gelyan:error:too_many_attempts",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/customer/email-change/confirm": {
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "summary": "Confirm the new address with its link; every session is revoked and a fresh one opened.",
+        "operationId": "confirmCustomerEmailChange",
+        "parameters": [
+          {
+            "name": "store",
+            "in": "query",
+            "description": "Optional store code (defaults to the active default store).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountTokenDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Address changed and signed in (sets the session cookie)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedInDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "urn:gelyan:error:token_invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:origin_not_allowed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "urn:gelyan:error:email_change_conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/customer/email-verifications": {
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "summary": "Confirm the address with the link of the verification message; opens a session.",
+        "operationId": "verifyCustomerEmail",
+        "parameters": [
+          {
+            "name": "store",
+            "in": "query",
+            "description": "Optional store code (defaults to the active default store).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountTokenDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Verified and signed in (sets the session cookie)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedInDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "urn:gelyan:error:token_invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:origin_not_allowed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/customer/email-verifications/resend": {
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "summary": "Send a new verification link (always `202`).",
+        "operationId": "resendCustomerVerification",
+        "parameters": [
+          {
+            "name": "store",
+            "in": "query",
+            "description": "Optional store code (defaults to the active default store).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountEmailDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "If an unverified account exists, a new link was sent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountAcknowledgementDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:origin_not_allowed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/customer/invoices/{id}/pdf": {
+      "get": {
+        "tags": [
+          "customer"
+        ],
+        "summary": "A sealed invoice of one of the customer's orders.",
+        "operationId": "downloadCustomerInvoicePdf",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Invoice id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Sealed Factur-X PDF",
+            "content": {
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "urn:gelyan:error:authentication_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "urn:gelyan:error:pdf_not_ready",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/customer/me": {
+      "get": {
+        "tags": [
+          "customer"
+        ],
+        "summary": "The signed-in customer's profile.",
+        "operationId": "getCustomerProfile",
+        "responses": {
+          "200": {
+            "description": "Profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerProfileDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "urn:gelyan:error:authentication_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "customer"
+        ],
+        "summary": "Update the profile (order snapshots are never rewritten).",
+        "operationId": "updateCustomerProfile",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProfilePatchDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerProfileDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "urn:gelyan:error:authentication_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:origin_not_allowed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid field",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/customer/orders": {
+      "get": {
+        "tags": [
+          "customer"
+        ],
+        "summary": "« Mes commandes ».",
+        "operationId": "listCustomerOrders",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "description": "1-based page.",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Orders, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerOrdersPageDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "urn:gelyan:error:authentication_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/customer/orders/{id}": {
+      "get": {
+        "tags": [
+          "customer"
+        ],
+        "summary": "One order of the customer (`404` for anything else, archived orders included).",
+        "operationId": "getCustomerOrder",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Order id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Order detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerOrderDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "urn:gelyan:error:authentication_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/customer/password": {
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "summary": "Change the password (current password required; other sessions are revoked).",
+        "operationId": "changeCustomerPassword",
+        "parameters": [
+          {
+            "name": "store",
+            "in": "query",
+            "description": "Optional store code (defaults to the active default store).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordChangeDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Changed (the session cookie is rotated)"
+          },
+          "401": {
+            "description": "urn:gelyan:error:invalid_credentials or authentication_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:origin_not_allowed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "urn:gelyan:error:password_policy_violation",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "urn:gelyan:error:too_many_attempts",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/customer/password-resets": {
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "summary": "Request a password reset link (always `202`, CNIL §56).",
+        "operationId": "requestCustomerPasswordReset",
+        "parameters": [
+          {
+            "name": "store",
+            "in": "query",
+            "description": "Optional store code (defaults to the active default store).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountEmailDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "If an account exists, a link has been sent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountAcknowledgementDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:origin_not_allowed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/customer/password-resets/confirm": {
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "summary": "Choose a new password with the reset link; revokes every session and opens a fresh one.",
+        "operationId": "confirmCustomerPasswordReset",
+        "parameters": [
+          {
+            "name": "store",
+            "in": "query",
+            "description": "Optional store code (defaults to the active default store).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordResetConfirmDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Password changed and signed in (sets the session cookie)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedInDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "urn:gelyan:error:token_invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:origin_not_allowed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "urn:gelyan:error:password_policy_violation",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/customer/registrations": {
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "summary": "Create an account (always `202`, whatever the address).",
+        "operationId": "registerCustomer",
+        "parameters": [
+          {
+            "name": "store",
+            "in": "query",
+            "description": "Optional store code (defaults to the active default store).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegistrationRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "If the address is new, a verification link was sent; otherwise the holder was told",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountAcknowledgementDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:origin_not_allowed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid field or urn:gelyan:error:password_policy_violation",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "urn:gelyan:error:too_many_attempts",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/customer/sessions": {
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "summary": "Sign in; merges the browser's guest cart into the account's cart.",
+        "operationId": "loginCustomer",
+        "parameters": [
+          {
+            "name": "store",
+            "in": "query",
+            "description": "Optional store code (defaults to the active default store).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Signed in (sets the session cookie)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedInDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "urn:gelyan:error:invalid_credentials",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:email_not_verified or origin_not_allowed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "urn:gelyan:error:too_many_attempts (Retry-After)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/customer/sessions/current": {
+      "delete": {
+        "tags": [
+          "customer"
+        ],
+        "summary": "Sign out: the session ends, the cart stays with the account, the browser starts without one.",
+        "operationId": "logoutCustomer",
+        "responses": {
+          "204": {
+            "description": "Signed out (clears the session cookie)"
+          },
+          "403": {
+            "description": "urn:gelyan:error:origin_not_allowed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/order-tracking/documents/{id}": {
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "summary": "Download a sealed document with the tracking link.",
+        "operationId": "downloadTrackedOrderDocument",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Invoice or credit memo id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrackingDocumentDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Sealed Factur-X PDF",
+            "content": {
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:origin_not_allowed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "urn:gelyan:error:tracking_link_invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "urn:gelyan:error:pdf_not_ready",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/order-tracking/links": {
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "summary": "Ask for a new tracking link (always `202`; the link goes to the order's own address).",
+        "operationId": "requestTrackingLink",
+        "parameters": [
+          {
+            "name": "store",
+            "in": "query",
+            "description": "Optional store code (defaults to the active default store).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrackingLinkRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "If the number and address match a guest order, a new link was sent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountAcknowledgementDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:origin_not_allowed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/order-tracking/lookup": {
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "summary": "Open an order with its tracking link (any failure is `404 tracking_link_invalid`).",
+        "operationId": "lookupTrackedOrder",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrackingLookupDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Order detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerOrderDetailDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:origin_not_allowed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "urn:gelyan:error:tracking_link_invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/store/v1/orders/{id}/payment-attempts": {
       "post": {
         "tags": [
@@ -20335,6 +21994,43 @@
   },
   "components": {
     "schemas": {
+      "AccountAcknowledgementDto": {
+        "type": "object",
+        "description": "Generic acknowledgement (always the same, whatever the address).",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "description": "`accepted`."
+          }
+        }
+      },
+      "AccountEmailDto": {
+        "type": "object",
+        "description": "An address-only request (resend, reset).",
+        "required": [
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          }
+        }
+      },
+      "AccountTokenDto": {
+        "type": "object",
+        "description": "A single-use link credential read from the URL fragment.",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string"
+          }
+        }
+      },
       "AddCartItemRequestDto": {
         "type": "object",
         "required": [
@@ -20434,6 +22130,18 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "AddressDefaultDto": {
+        "type": "object",
+        "description": "Default switch.",
+        "properties": {
+          "billing": {
+            "type": "boolean"
+          },
+          "shipping": {
+            "type": "boolean"
           }
         }
       },
@@ -21372,6 +23080,217 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "AdminCustomerActionDto": {
+        "type": "object",
+        "description": "Admin action on an account.",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "`send_password_reset`, `resend_verification`, `deactivate`, `reactivate` or\n`revoke_sessions`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AdminCustomerDetailDto": {
+        "type": "object",
+        "description": "Customer detail.",
+        "required": [
+          "customer",
+          "active_session_count",
+          "addresses",
+          "orders",
+          "can_manage"
+        ],
+        "properties": {
+          "active_session_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "addresses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SavedAddressDto"
+            }
+          },
+          "can_manage": {
+            "type": "boolean"
+          },
+          "company_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "customer": {
+            "$ref": "#/components/schemas/AdminCustomerSummaryDto"
+          },
+          "email_verified_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_login_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "orders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminCustomerOrderDto"
+            }
+          },
+          "password_changed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "siren": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vat_number": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AdminCustomerOrderDto": {
+        "type": "object",
+        "description": "One order of the customer.",
+        "required": [
+          "id",
+          "order_number",
+          "created_at",
+          "order_status",
+          "grand_total_display"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "grand_total_display": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "order_number": {
+            "type": "string"
+          },
+          "order_status": {
+            "type": "string"
+          }
+        }
+      },
+      "AdminCustomerPageDto": {
+        "type": "object",
+        "description": "Paginated customers.",
+        "required": [
+          "customers",
+          "total",
+          "page",
+          "page_size",
+          "can_manage"
+        ],
+        "properties": {
+          "can_manage": {
+            "type": "boolean",
+            "description": "The caller may run the account actions and see full contact data."
+          },
+          "customers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminCustomerSummaryDto"
+            }
+          },
+          "page": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "page_size": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "AdminCustomerSummaryDto": {
+        "type": "object",
+        "description": "One customer of the Admin list.",
+        "required": [
+          "id",
+          "email",
+          "email_masked",
+          "first_name",
+          "last_name",
+          "channel_name",
+          "is_active",
+          "is_verified",
+          "order_count",
+          "created_at"
+        ],
+        "properties": {
+          "channel_name": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "email": {
+            "type": "string",
+            "description": "Partly masked when `email_masked` is true."
+          },
+          "email_masked": {
+            "type": "boolean"
+          },
+          "first_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "is_verified": {
+            "type": "boolean"
+          },
+          "last_name": {
+            "type": "string"
+          },
+          "order_count": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -25457,6 +27376,44 @@
           }
         }
       },
+      "CartAdjustmentDto": {
+        "type": "object",
+        "description": "Typed cart change made at sign-in.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "`quantity_reduced`, `item_removed_unavailable`, `price_changed`, `coupon_removed`,\n`shipping_method_reset`."
+          },
+          "new_qty": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "previous_qty": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "product_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "product_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "CartDto": {
         "type": "object",
         "required": [
@@ -26744,6 +28701,386 @@
         "maxLength": 3,
         "minLength": 3
       },
+      "CustomerDocumentDto": {
+        "type": "object",
+        "description": "A sealed invoice or credit note.",
+        "required": [
+          "id",
+          "kind",
+          "number",
+          "issued_at",
+          "grand_total_display",
+          "is_ready"
+        ],
+        "properties": {
+          "grand_total_display": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_ready": {
+            "type": "boolean",
+            "description": "The PDF is sealed and can be downloaded."
+          },
+          "issued_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`invoice` or `credit_memo`."
+          },
+          "number": {
+            "type": "string"
+          }
+        }
+      },
+      "CustomerLineOptionDto": {
+        "type": "object",
+        "description": "A frozen variant option (`Couleur : Bleu`).",
+        "required": [
+          "label",
+          "value"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        }
+      },
+      "CustomerOrderDetailDto": {
+        "type": "object",
+        "description": "Order detail shared by the customer area and guest tracking. Statuses are codes for the\nstorefront's shared label map; money is pre-rendered; addresses are display lines.",
+        "required": [
+          "id",
+          "order_number",
+          "created_at",
+          "order_status",
+          "payment_status",
+          "fulfillment_status",
+          "billing_address_lines",
+          "items",
+          "subtotal_incl_tax_display",
+          "shipping_incl_tax_display",
+          "discount_amount_display",
+          "tax_amount_display",
+          "grand_total_display",
+          "shipments",
+          "documents"
+        ],
+        "properties": {
+          "billing_address_lines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "discount_amount_display": {
+            "type": "string"
+          },
+          "documents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CustomerDocumentDto"
+            }
+          },
+          "fulfillment_status": {
+            "type": "string"
+          },
+          "grand_total_display": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CustomerOrderLineDto"
+            }
+          },
+          "order_number": {
+            "type": "string"
+          },
+          "order_status": {
+            "type": "string"
+          },
+          "payment_provider_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "payment_status": {
+            "type": "string"
+          },
+          "shipments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CustomerShipmentDto"
+            }
+          },
+          "shipping_address_lines": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "shipping_description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shipping_incl_tax_display": {
+            "type": "string"
+          },
+          "subtotal_incl_tax_display": {
+            "type": "string"
+          },
+          "tax_amount_display": {
+            "type": "string"
+          }
+        }
+      },
+      "CustomerOrderLineDto": {
+        "type": "object",
+        "description": "One order line.",
+        "required": [
+          "product_name",
+          "sku",
+          "qty",
+          "options",
+          "unit_price_incl_tax_display",
+          "row_total_incl_tax_display"
+        ],
+        "properties": {
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CustomerLineOptionDto"
+            }
+          },
+          "product_name": {
+            "type": "string"
+          },
+          "qty": {
+            "type": "string"
+          },
+          "row_total_incl_tax_display": {
+            "type": "string"
+          },
+          "sku": {
+            "type": "string"
+          },
+          "unit_price_incl_tax_display": {
+            "type": "string"
+          }
+        }
+      },
+      "CustomerOrderSummaryDto": {
+        "type": "object",
+        "description": "One order of « Mes commandes ».",
+        "required": [
+          "id",
+          "order_number",
+          "created_at",
+          "order_status",
+          "payment_status",
+          "fulfillment_status",
+          "grand_total_display"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "fulfillment_status": {
+            "type": "string"
+          },
+          "grand_total_display": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "order_number": {
+            "type": "string"
+          },
+          "order_status": {
+            "type": "string"
+          },
+          "payment_status": {
+            "type": "string"
+          }
+        }
+      },
+      "CustomerOrdersPageDto": {
+        "type": "object",
+        "description": "Paginated orders.",
+        "required": [
+          "orders",
+          "total",
+          "page",
+          "page_size"
+        ],
+        "properties": {
+          "orders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CustomerOrderSummaryDto"
+            }
+          },
+          "page": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "page_size": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "CustomerProfileDto": {
+        "type": "object",
+        "description": "Customer profile.",
+        "required": [
+          "id",
+          "email",
+          "first_name",
+          "last_name",
+          "created_at",
+          "email_change_pending"
+        ],
+        "properties": {
+          "company_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "email": {
+            "type": "string"
+          },
+          "email_change_pending": {
+            "type": "boolean",
+            "description": "An email change waits for confirmation."
+          },
+          "first_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "last_name": {
+            "type": "string"
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "siren": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vat_number": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CustomerShipmentDto": {
+        "type": "object",
+        "description": "A shipment.",
+        "required": [
+          "shipment_number",
+          "status",
+          "carrier_code",
+          "tracks"
+        ],
+        "properties": {
+          "carrier_code": {
+            "type": "string"
+          },
+          "delivered_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "shipment_number": {
+            "type": "string"
+          },
+          "shipped_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string"
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CustomerTrackDto"
+            }
+          }
+        }
+      },
+      "CustomerTrackDto": {
+        "type": "object",
+        "description": "One tracking number (`tracking_url` only when it is `https`).",
+        "required": [
+          "carrier_code",
+          "tracking_number"
+        ],
+        "properties": {
+          "carrier_code": {
+            "type": "string"
+          },
+          "tracking_number": {
+            "type": "string"
+          },
+          "tracking_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "DisposalHealthDto": {
         "type": "object",
         "required": [
@@ -26752,6 +29089,23 @@
         "properties": {
           "counts": {
             "type": "object"
+          }
+        }
+      },
+      "EmailChangeDto": {
+        "type": "object",
+        "description": "Email change request.",
+        "required": [
+          "current_password",
+          "new_email"
+        ],
+        "properties": {
+          "current_password": {
+            "type": "string",
+            "format": "password"
+          },
+          "new_email": {
+            "type": "string"
           }
         }
       },
@@ -27343,6 +29697,23 @@
         },
         "additionalProperties": false
       },
+      "LoginRequestDto": {
+        "type": "object",
+        "description": "Sign-in.",
+        "required": [
+          "email",
+          "password"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string",
+            "format": "password"
+          }
+        }
+      },
       "MarkPaymentRefundSucceededRequestDto": {
         "type": "object",
         "properties": {
@@ -27540,6 +29911,41 @@
           "exceeded100"
         ]
       },
+      "PasswordChangeDto": {
+        "type": "object",
+        "description": "Password change.",
+        "required": [
+          "current_password",
+          "new_password"
+        ],
+        "properties": {
+          "current_password": {
+            "type": "string",
+            "format": "password"
+          },
+          "new_password": {
+            "type": "string",
+            "format": "password"
+          }
+        }
+      },
+      "PasswordResetConfirmDto": {
+        "type": "object",
+        "description": "Reset confirmation.",
+        "required": [
+          "token",
+          "new_password"
+        ],
+        "properties": {
+          "new_password": {
+            "type": "string",
+            "format": "password"
+          },
+          "token": {
+            "type": "string"
+          }
+        }
+      },
       "PaymentAlertReasonDto": {
         "type": "string",
         "description": "Why a payment anomaly alert was raised (`docs/specs/checkout-and-payment-state-machine.md §6.6`).",
@@ -27695,6 +30101,10 @@
             "type": "string",
             "description": "Payment provider code (`\"bank_transfer\"` or `\"stripe\"`).",
             "example": "bank_transfer"
+          },
+          "save_address": {
+            "type": "boolean",
+            "description": "Signed-in customers only: save the entered shipping (else billing) address to the\naddress book once the order is placed. Ignored for guests."
           },
           "shipping_address": {
             "oneOf": [
@@ -29106,6 +31516,48 @@
           "not_visible"
         ]
       },
+      "ProfilePatchDto": {
+        "type": "object",
+        "description": "Profile update (`\"\"` clears an optional field).",
+        "properties": {
+          "company_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "first_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "siren": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vat_number": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "RecordLateWireRefundRequestDto": {
         "type": "object",
         "required": [
@@ -29134,6 +31586,66 @@
           "online",
           "offline"
         ]
+      },
+      "RegistrationRequestDto": {
+        "type": "object",
+        "description": "Registration (spec §3: no gender, birth date or title).",
+        "required": [
+          "email",
+          "password",
+          "first_name",
+          "last_name"
+        ],
+        "properties": {
+          "company_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "email": {
+            "type": "string"
+          },
+          "first_name": {
+            "type": "string"
+          },
+          "last_name": {
+            "type": "string"
+          },
+          "order_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Order confirmation offer: the order to attach once the address is verified."
+          },
+          "order_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Checkout token of that order, held by the confirmation page."
+          },
+          "password": {
+            "type": "string",
+            "format": "password"
+          },
+          "siren": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "9 digits with a valid Luhn key."
+          },
+          "vat_number": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Intra-community VAT number (format checked only)."
+          }
+        }
       },
       "ReorderAdminProductMediaRequestDto": {
         "type": "object",
@@ -29305,6 +31817,49 @@
           }
         },
         "additionalProperties": false
+      },
+      "SavedAddressDto": {
+        "type": "object",
+        "description": "Address book entry.",
+        "required": [
+          "id",
+          "address",
+          "is_default_billing",
+          "is_default_shipping"
+        ],
+        "properties": {
+          "address": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_default_billing": {
+            "type": "boolean"
+          },
+          "is_default_shipping": {
+            "type": "boolean"
+          }
+        }
+      },
+      "SavedAddressInputDto": {
+        "type": "object",
+        "description": "Address create or update.",
+        "required": [
+          "address"
+        ],
+        "properties": {
+          "address": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "is_default_billing": {
+            "type": "boolean"
+          },
+          "is_default_shipping": {
+            "type": "boolean"
+          }
+        }
       },
       "ScheduleTaxRateChangeRequestDto": {
         "type": "object",
@@ -29691,6 +32246,32 @@
           },
           "price_tax_included": {
             "type": "boolean"
+          }
+        }
+      },
+      "SignedInDto": {
+        "type": "object",
+        "description": "Result of a sign-in (login, verification, reset, email change).",
+        "required": [
+          "customer",
+          "cart_adjustments"
+        ],
+        "properties": {
+          "cart_adjustments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CartAdjustmentDto"
+            }
+          },
+          "cart_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "New `X-Cart-Token` of the account's cart in this store (omitted when it has none)."
+          },
+          "customer": {
+            "$ref": "#/components/schemas/CustomerProfileDto"
           }
         }
       },
@@ -30872,6 +33453,51 @@
           },
           "vat_category_code": {
             "$ref": "#/components/schemas/VatCategoryCode"
+          }
+        }
+      },
+      "TrackingDocumentDto": {
+        "type": "object",
+        "description": "Tracking document download.",
+        "required": [
+          "token",
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "`invoice` or `credit_memo`."
+          },
+          "token": {
+            "type": "string"
+          }
+        }
+      },
+      "TrackingLinkRequestDto": {
+        "type": "object",
+        "description": "New tracking link request.",
+        "required": [
+          "order_number",
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "order_number": {
+            "type": "string"
+          }
+        }
+      },
+      "TrackingLookupDto": {
+        "type": "object",
+        "description": "Tracking lookup.",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string"
           }
         }
       },
@@ -32487,6 +35113,10 @@
     {
       "name": "storefront",
       "description": "Cookieless storefront discovery, search, guest cart, and checkout"
+    },
+    {
+      "name": "customer",
+      "description": "Customer accounts (__Host-gelyan_customer session, Origin-checked, no-store) and guest order tracking"
     },
     {
       "name": "admin",

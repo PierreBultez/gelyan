@@ -6,8 +6,12 @@
  * OpenAPI spec version: 0.1.0
  */
 import type {
+  AccountAcknowledgementDto,
+  AccountEmailDto,
+  AccountTokenDto,
   AddCartItemRequestDto,
   AddOrderCommentRequestDto,
+  AddressDefaultDto,
   AdminAttributeDefinitionDto,
   AdminAttributeListResponseDto,
   AdminAttributeOptionDto,
@@ -21,6 +25,9 @@ import type {
   AdminCreditMemoDetailDto,
   AdminCreditMemoListResponseDto,
   AdminCreditMemoRefundDto,
+  AdminCustomerActionDto,
+  AdminCustomerDetailDto,
+  AdminCustomerPageDto,
   AdminDashboardDto,
   AdminInvoiceDetailDto,
   AdminInvoiceListResponseDto,
@@ -65,7 +72,10 @@ import type {
   CancelOrderRequestDto,
   CartResponseDto,
   CartShippingRatesResponseDto,
+  ChangeCustomerPasswordParams,
   ConfirmBankTransferRequestDto,
+  ConfirmCustomerEmailChangeParams,
+  ConfirmCustomerPasswordResetParams,
   ConfirmPaymentRefundRequestDto,
   CreateAdminAttributeOptionRequestDto,
   CreateAdminAttributeRequestDto,
@@ -78,7 +88,11 @@ import type {
   CreateAdminShipmentRequestDto,
   CreateAdminTaxRuleRequestDto,
   CreatePaymentAttemptRequestDto,
+  CustomerOrderDetailDto,
+  CustomerOrdersPageDto,
+  CustomerProfileDto,
   DisposalHealthDto,
+  EmailChangeDto,
   ExportAdminOrdersCsvParams,
   FileAssistedPrivacyRequestParams,
   GenerateVariantsRequestDto,
@@ -105,6 +119,7 @@ import type {
   KulamailWebhookSecretRequest,
   ListAdminAttachableVariantCandidatesParams,
   ListAdminCreditMemosParams,
+  ListAdminCustomersParams,
   ListAdminInvoicesParams,
   ListAdminMailOutboxParams,
   ListAdminOrdersParams,
@@ -113,9 +128,14 @@ import type {
   ListAdminTaxClassesParams,
   ListAdminTaxRulesParams,
   ListAdminWithdrawalsParams,
+  ListCustomerOrdersParams,
   ListPrivacyRequestsParams,
+  LoginCustomerParams,
+  LoginRequestDto,
   MarkPaymentRefundSucceededRequestDto,
   MoveAdminCategoryRequestDto,
+  PasswordChangeDto,
+  PasswordResetConfirmDto,
   PaymentAttemptResponseDto,
   PlaceOrderRequestDto,
   PlaceOrderResponseDto,
@@ -146,12 +166,21 @@ import type {
   PrivacyVerificationResultDto,
   ProblemDetails,
   ProductMediaDto,
+  ProfilePatchDto,
   RecordLateWireRefundRequestDto,
+  RegisterCustomerParams,
+  RegistrationRequestDto,
   ReorderAdminProductMediaRequestDto,
+  RequestCustomerEmailChangeParams,
+  RequestCustomerPasswordResetParams,
+  RequestTrackingLinkParams,
+  ResendCustomerVerificationParams,
   ResolveRouteResponseDto,
   ResolveStorefrontPathParams,
   RetentionPolicyDto,
   RetentionPolicyUpdateDto,
+  SavedAddressDto,
+  SavedAddressInputDto,
   ScheduleTaxRateChangeRequestDto,
   ScheduledTaxRateChangeResponseDto,
   SearchStorefrontProductsParams,
@@ -159,9 +188,13 @@ import type {
   SetProductVariantAxesRequestDto,
   SetStoreRootCategoryRequestDto,
   ShipmentTrackInputDto,
+  SignedInDto,
   StorefrontBootstrapDto,
   StorefrontSearchResponseDto,
   StorefrontTermsDto,
+  TrackingDocumentDto,
+  TrackingLinkRequestDto,
+  TrackingLookupDto,
   TransitionAdminShipmentRequestDto,
   TransitionOrderAxesRequestDto,
   UpdateAdminAttributeOptionRequestDto,
@@ -177,6 +210,7 @@ import type {
   UpdateLegalEntityTaxRegimeRequestDto,
   UploadAdminProductMediaFormDto,
   UploadSwatchImageFormDto,
+  VerifyCustomerEmailParams,
   WithdrawalCompleteRequest,
   WithdrawalDecisionRequest,
   WithdrawalDeclarationDto,
@@ -2054,6 +2088,184 @@ export const downloadAdminCreditMemoPdf = async (id: string, options?: RequestIn
   const body = [204, 205, 304].includes(res.status) ? null : await res.blob();
   const data: downloadAdminCreditMemoPdfResponseSuccess['data'] = body as downloadAdminCreditMemoPdfResponseSuccess['data']
   return { data, status: res.status, headers: res.headers } as downloadAdminCreditMemoPdfResponseSuccess
+}
+
+
+
+export type listAdminCustomersResponse200 = {
+  data: AdminCustomerPageDto
+  status: 200
+}
+
+export type listAdminCustomersResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type listAdminCustomersResponseSuccess = (listAdminCustomersResponse200) & {
+  headers: Headers;
+};
+export type listAdminCustomersResponseError = (listAdminCustomersResponse401) & {
+  headers: Headers;
+};
+
+export type listAdminCustomersResponse = (listAdminCustomersResponseSuccess | listAdminCustomersResponseError)
+
+export const getListAdminCustomersUrl = (params?: ListAdminCustomersParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/admin/v1/customers?${stringifiedParams}` : `/api/admin/v1/customers`
+}
+
+/**
+ * @summary List customers.
+ */
+export const listAdminCustomers = async (params?: ListAdminCustomersParams, options?: RequestInit): Promise<listAdminCustomersResponse> => {
+
+  const res = await fetch(getListAdminCustomersUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: listAdminCustomersResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as listAdminCustomersResponse
+}
+
+
+
+export type getAdminCustomerResponse200 = {
+  data: AdminCustomerDetailDto
+  status: 200
+}
+
+export type getAdminCustomerResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type getAdminCustomerResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type getAdminCustomerResponseSuccess = (getAdminCustomerResponse200) & {
+  headers: Headers;
+};
+export type getAdminCustomerResponseError = (getAdminCustomerResponse401 | getAdminCustomerResponse404) & {
+  headers: Headers;
+};
+
+export type getAdminCustomerResponse = (getAdminCustomerResponseSuccess | getAdminCustomerResponseError)
+
+export const getGetAdminCustomerUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/customers/${id}`
+}
+
+/**
+ * @summary Open a customer.
+ */
+export const getAdminCustomer = async (id: string, options?: RequestInit): Promise<getAdminCustomerResponse> => {
+
+  const res = await fetch(getGetAdminCustomerUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getAdminCustomerResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getAdminCustomerResponse
+}
+
+
+
+export type postAdminCustomerActionResponse204 = {
+  data: void
+  status: 204
+}
+
+export type postAdminCustomerActionResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type postAdminCustomerActionResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type postAdminCustomerActionResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type postAdminCustomerActionResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type postAdminCustomerActionResponseSuccess = (postAdminCustomerActionResponse204) & {
+  headers: Headers;
+};
+export type postAdminCustomerActionResponseError = (postAdminCustomerActionResponse401 | postAdminCustomerActionResponse403 | postAdminCustomerActionResponse404 | postAdminCustomerActionResponse422) & {
+  headers: Headers;
+};
+
+export type postAdminCustomerActionResponse = (postAdminCustomerActionResponseSuccess | postAdminCustomerActionResponseError)
+
+export const getPostAdminCustomerActionUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/customers/${id}/actions`
+}
+
+/**
+ * @summary Run an account action (customer-data permission; logged with the actor).
+ */
+export const postAdminCustomerAction = async (id: string,
+    adminCustomerActionDto: AdminCustomerActionDto, options?: RequestInit): Promise<postAdminCustomerActionResponse> => {
+
+  const res = await fetch(getPostAdminCustomerActionUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(adminCustomerActionDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: postAdminCustomerActionResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as postAdminCustomerActionResponse
 }
 
 
@@ -11041,6 +11253,1463 @@ export const placeOrder = async (placeOrderRequestDto: PlaceOrderRequestDto, opt
 
   const data: placeOrderResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as placeOrderResponse
+}
+
+
+
+export type listCustomerAddressesResponse200 = {
+  data: SavedAddressDto[]
+  status: 200
+}
+
+export type listCustomerAddressesResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type listCustomerAddressesResponseSuccess = (listCustomerAddressesResponse200) & {
+  headers: Headers;
+};
+export type listCustomerAddressesResponseError = (listCustomerAddressesResponse401) & {
+  headers: Headers;
+};
+
+export type listCustomerAddressesResponse = (listCustomerAddressesResponseSuccess | listCustomerAddressesResponseError)
+
+export const getListCustomerAddressesUrl = () => {
+
+
+
+
+  return `/api/store/v1/customer/addresses`
+}
+
+/**
+ * @summary The address book.
+ */
+export const listCustomerAddresses = async ( options?: RequestInit): Promise<listCustomerAddressesResponse> => {
+
+  const res = await fetch(getListCustomerAddressesUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: listCustomerAddressesResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as listCustomerAddressesResponse
+}
+
+
+
+export type createCustomerAddressResponse201 = {
+  data: SavedAddressDto
+  status: 201
+}
+
+export type createCustomerAddressResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type createCustomerAddressResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type createCustomerAddressResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type createCustomerAddressResponseSuccess = (createCustomerAddressResponse201) & {
+  headers: Headers;
+};
+export type createCustomerAddressResponseError = (createCustomerAddressResponse401 | createCustomerAddressResponse403 | createCustomerAddressResponse422) & {
+  headers: Headers;
+};
+
+export type createCustomerAddressResponse = (createCustomerAddressResponseSuccess | createCustomerAddressResponseError)
+
+export const getCreateCustomerAddressUrl = () => {
+
+
+
+
+  return `/api/store/v1/customer/addresses`
+}
+
+/**
+ * @summary Add an address.
+ */
+export const createCustomerAddress = async (savedAddressInputDto: SavedAddressInputDto, options?: RequestInit): Promise<createCustomerAddressResponse> => {
+
+  const res = await fetch(getCreateCustomerAddressUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(savedAddressInputDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: createCustomerAddressResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as createCustomerAddressResponse
+}
+
+
+
+export type updateCustomerAddressResponse200 = {
+  data: SavedAddressDto
+  status: 200
+}
+
+export type updateCustomerAddressResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type updateCustomerAddressResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type updateCustomerAddressResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type updateCustomerAddressResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type updateCustomerAddressResponseSuccess = (updateCustomerAddressResponse200) & {
+  headers: Headers;
+};
+export type updateCustomerAddressResponseError = (updateCustomerAddressResponse401 | updateCustomerAddressResponse403 | updateCustomerAddressResponse404 | updateCustomerAddressResponse422) & {
+  headers: Headers;
+};
+
+export type updateCustomerAddressResponse = (updateCustomerAddressResponseSuccess | updateCustomerAddressResponseError)
+
+export const getUpdateCustomerAddressUrl = (id: string,) => {
+
+
+
+
+  return `/api/store/v1/customer/addresses/${id}`
+}
+
+/**
+ * @summary Replace an address.
+ */
+export const updateCustomerAddress = async (id: string,
+    savedAddressInputDto: SavedAddressInputDto, options?: RequestInit): Promise<updateCustomerAddressResponse> => {
+
+  const res = await fetch(getUpdateCustomerAddressUrl(id),
+  {
+    ...options,
+    method: 'PUT',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(savedAddressInputDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: updateCustomerAddressResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as updateCustomerAddressResponse
+}
+
+
+
+export type deleteCustomerAddressResponse204 = {
+  data: void
+  status: 204
+}
+
+export type deleteCustomerAddressResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type deleteCustomerAddressResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type deleteCustomerAddressResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type deleteCustomerAddressResponseSuccess = (deleteCustomerAddressResponse204) & {
+  headers: Headers;
+};
+export type deleteCustomerAddressResponseError = (deleteCustomerAddressResponse401 | deleteCustomerAddressResponse403 | deleteCustomerAddressResponse404) & {
+  headers: Headers;
+};
+
+export type deleteCustomerAddressResponse = (deleteCustomerAddressResponseSuccess | deleteCustomerAddressResponseError)
+
+export const getDeleteCustomerAddressUrl = (id: string,) => {
+
+
+
+
+  return `/api/store/v1/customer/addresses/${id}`
+}
+
+/**
+ * @summary Delete an address (a removed default passes to the most recent address).
+ */
+export const deleteCustomerAddress = async (id: string, options?: RequestInit): Promise<deleteCustomerAddressResponse> => {
+
+  const res = await fetch(getDeleteCustomerAddressUrl(id),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: deleteCustomerAddressResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as deleteCustomerAddressResponse
+}
+
+
+
+export type setCustomerDefaultAddressResponse200 = {
+  data: SavedAddressDto
+  status: 200
+}
+
+export type setCustomerDefaultAddressResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type setCustomerDefaultAddressResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type setCustomerDefaultAddressResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type setCustomerDefaultAddressResponseSuccess = (setCustomerDefaultAddressResponse200) & {
+  headers: Headers;
+};
+export type setCustomerDefaultAddressResponseError = (setCustomerDefaultAddressResponse401 | setCustomerDefaultAddressResponse403 | setCustomerDefaultAddressResponse404) & {
+  headers: Headers;
+};
+
+export type setCustomerDefaultAddressResponse = (setCustomerDefaultAddressResponseSuccess | setCustomerDefaultAddressResponseError)
+
+export const getSetCustomerDefaultAddressUrl = (id: string,) => {
+
+
+
+
+  return `/api/store/v1/customer/addresses/${id}/default`
+}
+
+/**
+ * @summary Make an address the default billing and/or shipping address.
+ */
+export const setCustomerDefaultAddress = async (id: string,
+    addressDefaultDto: AddressDefaultDto, options?: RequestInit): Promise<setCustomerDefaultAddressResponse> => {
+
+  const res = await fetch(getSetCustomerDefaultAddressUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(addressDefaultDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: setCustomerDefaultAddressResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as setCustomerDefaultAddressResponse
+}
+
+
+
+export type downloadCustomerCreditMemoPdfResponse200 = {
+  data: Blob
+  status: 200
+}
+
+export type downloadCustomerCreditMemoPdfResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type downloadCustomerCreditMemoPdfResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type downloadCustomerCreditMemoPdfResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type downloadCustomerCreditMemoPdfResponseSuccess = (downloadCustomerCreditMemoPdfResponse200) & {
+  headers: Headers;
+};
+export type downloadCustomerCreditMemoPdfResponseError = (downloadCustomerCreditMemoPdfResponse401 | downloadCustomerCreditMemoPdfResponse404 | downloadCustomerCreditMemoPdfResponse409) & {
+  headers: Headers;
+};
+
+export type downloadCustomerCreditMemoPdfResponse = (downloadCustomerCreditMemoPdfResponseSuccess | downloadCustomerCreditMemoPdfResponseError)
+
+export const getDownloadCustomerCreditMemoPdfUrl = (id: string,) => {
+
+
+
+
+  return `/api/store/v1/customer/credit-memos/${id}/pdf`
+}
+
+/**
+ * @summary A sealed credit note of one of the customer's orders.
+ */
+export const downloadCustomerCreditMemoPdf = async (id: string, options?: RequestInit): Promise<downloadCustomerCreditMemoPdfResponse> => {
+
+  const res = await fetch(getDownloadCustomerCreditMemoPdfUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.blob();
+  const data: downloadCustomerCreditMemoPdfResponse['data'] = body as downloadCustomerCreditMemoPdfResponse['data']
+  return { data, status: res.status, headers: res.headers } as downloadCustomerCreditMemoPdfResponse
+}
+
+
+
+export type requestCustomerEmailChangeResponse202 = {
+  data: AccountAcknowledgementDto
+  status: 202
+}
+
+export type requestCustomerEmailChangeResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type requestCustomerEmailChangeResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type requestCustomerEmailChangeResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type requestCustomerEmailChangeResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type requestCustomerEmailChangeResponseSuccess = (requestCustomerEmailChangeResponse202) & {
+  headers: Headers;
+};
+export type requestCustomerEmailChangeResponseError = (requestCustomerEmailChangeResponse401 | requestCustomerEmailChangeResponse403 | requestCustomerEmailChangeResponse422 | requestCustomerEmailChangeResponse429) & {
+  headers: Headers;
+};
+
+export type requestCustomerEmailChangeResponse = (requestCustomerEmailChangeResponseSuccess | requestCustomerEmailChangeResponseError)
+
+export const getRequestCustomerEmailChangeUrl = (params?: RequestCustomerEmailChangeParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/store/v1/customer/email-change?${stringifiedParams}` : `/api/store/v1/customer/email-change`
+}
+
+/**
+ * @summary Request an email change (current password required).
+ */
+export const requestCustomerEmailChange = async (emailChangeDto: EmailChangeDto,
+    params?: RequestCustomerEmailChangeParams, options?: RequestInit): Promise<requestCustomerEmailChangeResponse> => {
+
+  const res = await fetch(getRequestCustomerEmailChangeUrl(params),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(emailChangeDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: requestCustomerEmailChangeResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as requestCustomerEmailChangeResponse
+}
+
+
+
+export type confirmCustomerEmailChangeResponse200 = {
+  data: SignedInDto
+  status: 200
+}
+
+export type confirmCustomerEmailChangeResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type confirmCustomerEmailChangeResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type confirmCustomerEmailChangeResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type confirmCustomerEmailChangeResponseSuccess = (confirmCustomerEmailChangeResponse200) & {
+  headers: Headers;
+};
+export type confirmCustomerEmailChangeResponseError = (confirmCustomerEmailChangeResponse400 | confirmCustomerEmailChangeResponse403 | confirmCustomerEmailChangeResponse409) & {
+  headers: Headers;
+};
+
+export type confirmCustomerEmailChangeResponse = (confirmCustomerEmailChangeResponseSuccess | confirmCustomerEmailChangeResponseError)
+
+export const getConfirmCustomerEmailChangeUrl = (params?: ConfirmCustomerEmailChangeParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/store/v1/customer/email-change/confirm?${stringifiedParams}` : `/api/store/v1/customer/email-change/confirm`
+}
+
+/**
+ * @summary Confirm the new address with its link; every session is revoked and a fresh one opened.
+ */
+export const confirmCustomerEmailChange = async (accountTokenDto: AccountTokenDto,
+    params?: ConfirmCustomerEmailChangeParams, options?: RequestInit): Promise<confirmCustomerEmailChangeResponse> => {
+
+  const res = await fetch(getConfirmCustomerEmailChangeUrl(params),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(accountTokenDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: confirmCustomerEmailChangeResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as confirmCustomerEmailChangeResponse
+}
+
+
+
+export type verifyCustomerEmailResponse200 = {
+  data: SignedInDto
+  status: 200
+}
+
+export type verifyCustomerEmailResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type verifyCustomerEmailResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type verifyCustomerEmailResponseSuccess = (verifyCustomerEmailResponse200) & {
+  headers: Headers;
+};
+export type verifyCustomerEmailResponseError = (verifyCustomerEmailResponse400 | verifyCustomerEmailResponse403) & {
+  headers: Headers;
+};
+
+export type verifyCustomerEmailResponse = (verifyCustomerEmailResponseSuccess | verifyCustomerEmailResponseError)
+
+export const getVerifyCustomerEmailUrl = (params?: VerifyCustomerEmailParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/store/v1/customer/email-verifications?${stringifiedParams}` : `/api/store/v1/customer/email-verifications`
+}
+
+/**
+ * @summary Confirm the address with the link of the verification message; opens a session.
+ */
+export const verifyCustomerEmail = async (accountTokenDto: AccountTokenDto,
+    params?: VerifyCustomerEmailParams, options?: RequestInit): Promise<verifyCustomerEmailResponse> => {
+
+  const res = await fetch(getVerifyCustomerEmailUrl(params),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(accountTokenDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: verifyCustomerEmailResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as verifyCustomerEmailResponse
+}
+
+
+
+export type resendCustomerVerificationResponse202 = {
+  data: AccountAcknowledgementDto
+  status: 202
+}
+
+export type resendCustomerVerificationResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type resendCustomerVerificationResponseSuccess = (resendCustomerVerificationResponse202) & {
+  headers: Headers;
+};
+export type resendCustomerVerificationResponseError = (resendCustomerVerificationResponse403) & {
+  headers: Headers;
+};
+
+export type resendCustomerVerificationResponse = (resendCustomerVerificationResponseSuccess | resendCustomerVerificationResponseError)
+
+export const getResendCustomerVerificationUrl = (params?: ResendCustomerVerificationParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/store/v1/customer/email-verifications/resend?${stringifiedParams}` : `/api/store/v1/customer/email-verifications/resend`
+}
+
+/**
+ * @summary Send a new verification link (always `202`).
+ */
+export const resendCustomerVerification = async (accountEmailDto: AccountEmailDto,
+    params?: ResendCustomerVerificationParams, options?: RequestInit): Promise<resendCustomerVerificationResponse> => {
+
+  const res = await fetch(getResendCustomerVerificationUrl(params),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(accountEmailDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: resendCustomerVerificationResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as resendCustomerVerificationResponse
+}
+
+
+
+export type downloadCustomerInvoicePdfResponse200 = {
+  data: Blob
+  status: 200
+}
+
+export type downloadCustomerInvoicePdfResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type downloadCustomerInvoicePdfResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type downloadCustomerInvoicePdfResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type downloadCustomerInvoicePdfResponseSuccess = (downloadCustomerInvoicePdfResponse200) & {
+  headers: Headers;
+};
+export type downloadCustomerInvoicePdfResponseError = (downloadCustomerInvoicePdfResponse401 | downloadCustomerInvoicePdfResponse404 | downloadCustomerInvoicePdfResponse409) & {
+  headers: Headers;
+};
+
+export type downloadCustomerInvoicePdfResponse = (downloadCustomerInvoicePdfResponseSuccess | downloadCustomerInvoicePdfResponseError)
+
+export const getDownloadCustomerInvoicePdfUrl = (id: string,) => {
+
+
+
+
+  return `/api/store/v1/customer/invoices/${id}/pdf`
+}
+
+/**
+ * @summary A sealed invoice of one of the customer's orders.
+ */
+export const downloadCustomerInvoicePdf = async (id: string, options?: RequestInit): Promise<downloadCustomerInvoicePdfResponse> => {
+
+  const res = await fetch(getDownloadCustomerInvoicePdfUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.blob();
+  const data: downloadCustomerInvoicePdfResponse['data'] = body as downloadCustomerInvoicePdfResponse['data']
+  return { data, status: res.status, headers: res.headers } as downloadCustomerInvoicePdfResponse
+}
+
+
+
+export type getCustomerProfileResponse200 = {
+  data: CustomerProfileDto
+  status: 200
+}
+
+export type getCustomerProfileResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type getCustomerProfileResponseSuccess = (getCustomerProfileResponse200) & {
+  headers: Headers;
+};
+export type getCustomerProfileResponseError = (getCustomerProfileResponse401) & {
+  headers: Headers;
+};
+
+export type getCustomerProfileResponse = (getCustomerProfileResponseSuccess | getCustomerProfileResponseError)
+
+export const getGetCustomerProfileUrl = () => {
+
+
+
+
+  return `/api/store/v1/customer/me`
+}
+
+/**
+ * @summary The signed-in customer's profile.
+ */
+export const getCustomerProfile = async ( options?: RequestInit): Promise<getCustomerProfileResponse> => {
+
+  const res = await fetch(getGetCustomerProfileUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getCustomerProfileResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getCustomerProfileResponse
+}
+
+
+
+export type updateCustomerProfileResponse200 = {
+  data: CustomerProfileDto
+  status: 200
+}
+
+export type updateCustomerProfileResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type updateCustomerProfileResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type updateCustomerProfileResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type updateCustomerProfileResponseSuccess = (updateCustomerProfileResponse200) & {
+  headers: Headers;
+};
+export type updateCustomerProfileResponseError = (updateCustomerProfileResponse401 | updateCustomerProfileResponse403 | updateCustomerProfileResponse422) & {
+  headers: Headers;
+};
+
+export type updateCustomerProfileResponse = (updateCustomerProfileResponseSuccess | updateCustomerProfileResponseError)
+
+export const getUpdateCustomerProfileUrl = () => {
+
+
+
+
+  return `/api/store/v1/customer/me`
+}
+
+/**
+ * @summary Update the profile (order snapshots are never rewritten).
+ */
+export const updateCustomerProfile = async (profilePatchDto: ProfilePatchDto, options?: RequestInit): Promise<updateCustomerProfileResponse> => {
+
+  const res = await fetch(getUpdateCustomerProfileUrl(),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(profilePatchDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: updateCustomerProfileResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as updateCustomerProfileResponse
+}
+
+
+
+export type listCustomerOrdersResponse200 = {
+  data: CustomerOrdersPageDto
+  status: 200
+}
+
+export type listCustomerOrdersResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type listCustomerOrdersResponseSuccess = (listCustomerOrdersResponse200) & {
+  headers: Headers;
+};
+export type listCustomerOrdersResponseError = (listCustomerOrdersResponse401) & {
+  headers: Headers;
+};
+
+export type listCustomerOrdersResponse = (listCustomerOrdersResponseSuccess | listCustomerOrdersResponseError)
+
+export const getListCustomerOrdersUrl = (params?: ListCustomerOrdersParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/store/v1/customer/orders?${stringifiedParams}` : `/api/store/v1/customer/orders`
+}
+
+/**
+ * @summary « Mes commandes ».
+ */
+export const listCustomerOrders = async (params?: ListCustomerOrdersParams, options?: RequestInit): Promise<listCustomerOrdersResponse> => {
+
+  const res = await fetch(getListCustomerOrdersUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: listCustomerOrdersResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as listCustomerOrdersResponse
+}
+
+
+
+export type getCustomerOrderResponse200 = {
+  data: CustomerOrderDetailDto
+  status: 200
+}
+
+export type getCustomerOrderResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type getCustomerOrderResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type getCustomerOrderResponseSuccess = (getCustomerOrderResponse200) & {
+  headers: Headers;
+};
+export type getCustomerOrderResponseError = (getCustomerOrderResponse401 | getCustomerOrderResponse404) & {
+  headers: Headers;
+};
+
+export type getCustomerOrderResponse = (getCustomerOrderResponseSuccess | getCustomerOrderResponseError)
+
+export const getGetCustomerOrderUrl = (id: string,) => {
+
+
+
+
+  return `/api/store/v1/customer/orders/${id}`
+}
+
+/**
+ * @summary One order of the customer (`404` for anything else, archived orders included).
+ */
+export const getCustomerOrder = async (id: string, options?: RequestInit): Promise<getCustomerOrderResponse> => {
+
+  const res = await fetch(getGetCustomerOrderUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getCustomerOrderResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getCustomerOrderResponse
+}
+
+
+
+export type changeCustomerPasswordResponse204 = {
+  data: void
+  status: 204
+}
+
+export type changeCustomerPasswordResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type changeCustomerPasswordResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type changeCustomerPasswordResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type changeCustomerPasswordResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type changeCustomerPasswordResponseSuccess = (changeCustomerPasswordResponse204) & {
+  headers: Headers;
+};
+export type changeCustomerPasswordResponseError = (changeCustomerPasswordResponse401 | changeCustomerPasswordResponse403 | changeCustomerPasswordResponse422 | changeCustomerPasswordResponse429) & {
+  headers: Headers;
+};
+
+export type changeCustomerPasswordResponse = (changeCustomerPasswordResponseSuccess | changeCustomerPasswordResponseError)
+
+export const getChangeCustomerPasswordUrl = (params?: ChangeCustomerPasswordParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/store/v1/customer/password?${stringifiedParams}` : `/api/store/v1/customer/password`
+}
+
+/**
+ * @summary Change the password (current password required; other sessions are revoked).
+ */
+export const changeCustomerPassword = async (passwordChangeDto: PasswordChangeDto,
+    params?: ChangeCustomerPasswordParams, options?: RequestInit): Promise<changeCustomerPasswordResponse> => {
+
+  const res = await fetch(getChangeCustomerPasswordUrl(params),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(passwordChangeDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: changeCustomerPasswordResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as changeCustomerPasswordResponse
+}
+
+
+
+export type requestCustomerPasswordResetResponse202 = {
+  data: AccountAcknowledgementDto
+  status: 202
+}
+
+export type requestCustomerPasswordResetResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type requestCustomerPasswordResetResponseSuccess = (requestCustomerPasswordResetResponse202) & {
+  headers: Headers;
+};
+export type requestCustomerPasswordResetResponseError = (requestCustomerPasswordResetResponse403) & {
+  headers: Headers;
+};
+
+export type requestCustomerPasswordResetResponse = (requestCustomerPasswordResetResponseSuccess | requestCustomerPasswordResetResponseError)
+
+export const getRequestCustomerPasswordResetUrl = (params?: RequestCustomerPasswordResetParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/store/v1/customer/password-resets?${stringifiedParams}` : `/api/store/v1/customer/password-resets`
+}
+
+/**
+ * @summary Request a password reset link (always `202`, CNIL §56).
+ */
+export const requestCustomerPasswordReset = async (accountEmailDto: AccountEmailDto,
+    params?: RequestCustomerPasswordResetParams, options?: RequestInit): Promise<requestCustomerPasswordResetResponse> => {
+
+  const res = await fetch(getRequestCustomerPasswordResetUrl(params),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(accountEmailDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: requestCustomerPasswordResetResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as requestCustomerPasswordResetResponse
+}
+
+
+
+export type confirmCustomerPasswordResetResponse200 = {
+  data: SignedInDto
+  status: 200
+}
+
+export type confirmCustomerPasswordResetResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type confirmCustomerPasswordResetResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type confirmCustomerPasswordResetResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type confirmCustomerPasswordResetResponseSuccess = (confirmCustomerPasswordResetResponse200) & {
+  headers: Headers;
+};
+export type confirmCustomerPasswordResetResponseError = (confirmCustomerPasswordResetResponse400 | confirmCustomerPasswordResetResponse403 | confirmCustomerPasswordResetResponse422) & {
+  headers: Headers;
+};
+
+export type confirmCustomerPasswordResetResponse = (confirmCustomerPasswordResetResponseSuccess | confirmCustomerPasswordResetResponseError)
+
+export const getConfirmCustomerPasswordResetUrl = (params?: ConfirmCustomerPasswordResetParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/store/v1/customer/password-resets/confirm?${stringifiedParams}` : `/api/store/v1/customer/password-resets/confirm`
+}
+
+/**
+ * @summary Choose a new password with the reset link; revokes every session and opens a fresh one.
+ */
+export const confirmCustomerPasswordReset = async (passwordResetConfirmDto: PasswordResetConfirmDto,
+    params?: ConfirmCustomerPasswordResetParams, options?: RequestInit): Promise<confirmCustomerPasswordResetResponse> => {
+
+  const res = await fetch(getConfirmCustomerPasswordResetUrl(params),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(passwordResetConfirmDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: confirmCustomerPasswordResetResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as confirmCustomerPasswordResetResponse
+}
+
+
+
+export type registerCustomerResponse202 = {
+  data: AccountAcknowledgementDto
+  status: 202
+}
+
+export type registerCustomerResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type registerCustomerResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type registerCustomerResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type registerCustomerResponseSuccess = (registerCustomerResponse202) & {
+  headers: Headers;
+};
+export type registerCustomerResponseError = (registerCustomerResponse403 | registerCustomerResponse422 | registerCustomerResponse429) & {
+  headers: Headers;
+};
+
+export type registerCustomerResponse = (registerCustomerResponseSuccess | registerCustomerResponseError)
+
+export const getRegisterCustomerUrl = (params?: RegisterCustomerParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/store/v1/customer/registrations?${stringifiedParams}` : `/api/store/v1/customer/registrations`
+}
+
+/**
+ * @summary Create an account (always `202`, whatever the address).
+ */
+export const registerCustomer = async (registrationRequestDto: RegistrationRequestDto,
+    params?: RegisterCustomerParams, options?: RequestInit): Promise<registerCustomerResponse> => {
+
+  const res = await fetch(getRegisterCustomerUrl(params),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(registrationRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: registerCustomerResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as registerCustomerResponse
+}
+
+
+
+export type loginCustomerResponse200 = {
+  data: SignedInDto
+  status: 200
+}
+
+export type loginCustomerResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type loginCustomerResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type loginCustomerResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type loginCustomerResponseSuccess = (loginCustomerResponse200) & {
+  headers: Headers;
+};
+export type loginCustomerResponseError = (loginCustomerResponse401 | loginCustomerResponse403 | loginCustomerResponse429) & {
+  headers: Headers;
+};
+
+export type loginCustomerResponse = (loginCustomerResponseSuccess | loginCustomerResponseError)
+
+export const getLoginCustomerUrl = (params?: LoginCustomerParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/store/v1/customer/sessions?${stringifiedParams}` : `/api/store/v1/customer/sessions`
+}
+
+/**
+ * @summary Sign in; merges the browser's guest cart into the account's cart.
+ */
+export const loginCustomer = async (loginRequestDto: LoginRequestDto,
+    params?: LoginCustomerParams, options?: RequestInit): Promise<loginCustomerResponse> => {
+
+  const res = await fetch(getLoginCustomerUrl(params),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(loginRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: loginCustomerResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as loginCustomerResponse
+}
+
+
+
+export type logoutCustomerResponse204 = {
+  data: void
+  status: 204
+}
+
+export type logoutCustomerResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type logoutCustomerResponseSuccess = (logoutCustomerResponse204) & {
+  headers: Headers;
+};
+export type logoutCustomerResponseError = (logoutCustomerResponse403) & {
+  headers: Headers;
+};
+
+export type logoutCustomerResponse = (logoutCustomerResponseSuccess | logoutCustomerResponseError)
+
+export const getLogoutCustomerUrl = () => {
+
+
+
+
+  return `/api/store/v1/customer/sessions/current`
+}
+
+/**
+ * @summary Sign out: the session ends, the cart stays with the account, the browser starts without one.
+ */
+export const logoutCustomer = async ( options?: RequestInit): Promise<logoutCustomerResponse> => {
+
+  const res = await fetch(getLogoutCustomerUrl(),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: logoutCustomerResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as logoutCustomerResponse
+}
+
+
+
+export type downloadTrackedOrderDocumentResponse200 = {
+  data: Blob
+  status: 200
+}
+
+export type downloadTrackedOrderDocumentResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type downloadTrackedOrderDocumentResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type downloadTrackedOrderDocumentResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type downloadTrackedOrderDocumentResponseSuccess = (downloadTrackedOrderDocumentResponse200) & {
+  headers: Headers;
+};
+export type downloadTrackedOrderDocumentResponseError = (downloadTrackedOrderDocumentResponse403 | downloadTrackedOrderDocumentResponse404 | downloadTrackedOrderDocumentResponse409) & {
+  headers: Headers;
+};
+
+export type downloadTrackedOrderDocumentResponse = (downloadTrackedOrderDocumentResponseSuccess | downloadTrackedOrderDocumentResponseError)
+
+export const getDownloadTrackedOrderDocumentUrl = (id: string,) => {
+
+
+
+
+  return `/api/store/v1/order-tracking/documents/${id}`
+}
+
+/**
+ * @summary Download a sealed document with the tracking link.
+ */
+export const downloadTrackedOrderDocument = async (id: string,
+    trackingDocumentDto: TrackingDocumentDto, options?: RequestInit): Promise<downloadTrackedOrderDocumentResponse> => {
+
+  const res = await fetch(getDownloadTrackedOrderDocumentUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(trackingDocumentDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.blob();
+  const data: downloadTrackedOrderDocumentResponse['data'] = body as downloadTrackedOrderDocumentResponse['data']
+  return { data, status: res.status, headers: res.headers } as downloadTrackedOrderDocumentResponse
+}
+
+
+
+export type requestTrackingLinkResponse202 = {
+  data: AccountAcknowledgementDto
+  status: 202
+}
+
+export type requestTrackingLinkResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type requestTrackingLinkResponseSuccess = (requestTrackingLinkResponse202) & {
+  headers: Headers;
+};
+export type requestTrackingLinkResponseError = (requestTrackingLinkResponse403) & {
+  headers: Headers;
+};
+
+export type requestTrackingLinkResponse = (requestTrackingLinkResponseSuccess | requestTrackingLinkResponseError)
+
+export const getRequestTrackingLinkUrl = (params?: RequestTrackingLinkParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/store/v1/order-tracking/links?${stringifiedParams}` : `/api/store/v1/order-tracking/links`
+}
+
+/**
+ * @summary Ask for a new tracking link (always `202`; the link goes to the order's own address).
+ */
+export const requestTrackingLink = async (trackingLinkRequestDto: TrackingLinkRequestDto,
+    params?: RequestTrackingLinkParams, options?: RequestInit): Promise<requestTrackingLinkResponse> => {
+
+  const res = await fetch(getRequestTrackingLinkUrl(params),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(trackingLinkRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: requestTrackingLinkResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as requestTrackingLinkResponse
+}
+
+
+
+export type lookupTrackedOrderResponse200 = {
+  data: CustomerOrderDetailDto
+  status: 200
+}
+
+export type lookupTrackedOrderResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type lookupTrackedOrderResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type lookupTrackedOrderResponseSuccess = (lookupTrackedOrderResponse200) & {
+  headers: Headers;
+};
+export type lookupTrackedOrderResponseError = (lookupTrackedOrderResponse403 | lookupTrackedOrderResponse404) & {
+  headers: Headers;
+};
+
+export type lookupTrackedOrderResponse = (lookupTrackedOrderResponseSuccess | lookupTrackedOrderResponseError)
+
+export const getLookupTrackedOrderUrl = () => {
+
+
+
+
+  return `/api/store/v1/order-tracking/lookup`
+}
+
+/**
+ * @summary Open an order with its tracking link (any failure is `404 tracking_link_invalid`).
+ */
+export const lookupTrackedOrder = async (trackingLookupDto: TrackingLookupDto, options?: RequestInit): Promise<lookupTrackedOrderResponse> => {
+
+  const res = await fetch(getLookupTrackedOrderUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(trackingLookupDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: lookupTrackedOrderResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as lookupTrackedOrderResponse
 }
 
 

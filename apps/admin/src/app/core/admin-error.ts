@@ -86,6 +86,8 @@ const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
     'Certains champs sont incomplets ou invalides. Vérifiez les valeurs saisies (prix, poids, codes).',
   invalid_media: 'Image non prise en charge ou trop volumineuse (JPEG, PNG ou WebP, 10 Mo max).',
   media_too_large: 'Image trop volumineuse (10 Mo maximum).',
+  insufficient_role: 'Votre rôle ne permet pas cette action sur les comptes clients.',
+  unknown_action: 'Action inconnue.',
 };
 
 /**

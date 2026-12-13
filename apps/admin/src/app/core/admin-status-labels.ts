@@ -835,3 +835,68 @@ export const DISPOSAL_HEALTH_LABELS: Readonly<Record<string, string>> = {
   overdue_requests: 'Demandes en retard',
   journal_entries: 'Entrées du journal d’effacement',
 };
+
+/** Customer account state (P1.4a « Clients »). */
+export function customerAccountLabel(isActive: boolean, isVerified: boolean): AdminStatusLabel {
+  if (!isActive) return { label: 'Désactivé', family: 'danger' };
+  if (!isVerified) return { label: 'Adresse non confirmée', family: 'todo' };
+  return { label: 'Actif', family: 'done' };
+}
+
+export type AdminCustomerAction =
+  | 'send_password_reset'
+  | 'resend_verification'
+  | 'deactivate'
+  | 'reactivate'
+  | 'revoke_sessions';
+
+/** Confirmation copy of each account action: what happens, and whether it can be undone. */
+export const CUSTOMER_ACTION_COPY: Readonly<Record<AdminCustomerAction, {
+  label: string;
+  title: string;
+  message: string;
+  confirm: string;
+  done: string;
+  destructive: boolean;
+}>> = {
+  send_password_reset: {
+    label: 'Envoyer un lien de réinitialisation',
+    title: 'Envoyer un lien de réinitialisation ?',
+    message: 'Le client reçoit un e-mail pour choisir un nouveau mot de passe. Son mot de passe actuel reste valable tant qu’il n’utilise pas le lien. L’action est tracée à votre nom.',
+    confirm: 'Envoyer le lien',
+    done: 'Lien de réinitialisation envoyé.',
+    destructive: false,
+  },
+  resend_verification: {
+    label: 'Renvoyer la confirmation d’adresse',
+    title: 'Renvoyer l’e-mail de confirmation ?',
+    message: 'Le client reçoit un nouveau lien pour confirmer son adresse e-mail. L’ancien lien cesse de fonctionner. L’action est tracée à votre nom.',
+    confirm: 'Renvoyer',
+    done: 'E-mail de confirmation renvoyé.',
+    destructive: false,
+  },
+  revoke_sessions: {
+    label: 'Déconnecter partout',
+    title: 'Déconnecter toutes les sessions ?',
+    message: 'Le client est déconnecté de tous ses appareils et devra se reconnecter. Son panier reste dans son compte. L’action est tracée à votre nom.',
+    confirm: 'Déconnecter partout',
+    done: 'Toutes les sessions sont fermées.',
+    destructive: true,
+  },
+  deactivate: {
+    label: 'Désactiver le compte',
+    title: 'Désactiver ce compte ?',
+    message: 'Le client ne peut plus se connecter et toutes ses sessions sont fermées. Ses commandes et factures ne changent pas. Vous pourrez réactiver le compte. L’action est tracée à votre nom.',
+    confirm: 'Désactiver',
+    done: 'Compte désactivé.',
+    destructive: true,
+  },
+  reactivate: {
+    label: 'Réactiver le compte',
+    title: 'Réactiver ce compte ?',
+    message: 'Le client peut de nouveau se connecter avec son mot de passe. L’action est tracée à votre nom.',
+    confirm: 'Réactiver',
+    done: 'Compte réactivé.',
+    destructive: false,
+  },
+};

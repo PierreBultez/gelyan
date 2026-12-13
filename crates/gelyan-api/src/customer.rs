@@ -627,18 +627,152 @@ pub struct CustomerOrdersPageDto {
     pub page_size: i64,
 }
 
-/// Order detail (customer area and tracking). Statuses are codes for the storefront's
-/// shared label map; money is pre-rendered.
+/// A frozen variant option (`Couleur : Bleu`).
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CustomerLineOptionDto {
+    pub label: String,
+    pub value: String,
+}
+
+/// One order line.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CustomerOrderLineDto {
+    pub product_name: String,
+    pub sku: String,
+    pub qty: String,
+    pub options: Vec<CustomerLineOptionDto>,
+    pub unit_price_incl_tax_display: String,
+    pub row_total_incl_tax_display: String,
+}
+
+/// One tracking number (`tracking_url` only when it is `https`).
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CustomerTrackDto {
+    pub carrier_code: String,
+    pub tracking_number: String,
+    pub tracking_url: Option<String>,
+}
+
+/// A shipment.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CustomerShipmentDto {
+    pub shipment_number: String,
+    pub status: String,
+    pub carrier_code: String,
+    #[schema(format = DateTime)]
+    pub shipped_at: Option<String>,
+    #[schema(format = DateTime)]
+    pub delivered_at: Option<String>,
+    pub tracks: Vec<CustomerTrackDto>,
+}
+
+/// A sealed invoice or credit note.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CustomerDocumentDto {
+    pub id: Uuid,
+    /// `invoice` or `credit_memo`.
+    pub kind: String,
+    pub number: String,
+    #[schema(format = DateTime)]
+    pub issued_at: String,
+    pub grand_total_display: String,
+    /// The PDF is sealed and can be downloaded.
+    pub is_ready: bool,
+}
+
+/// Order detail shared by the customer area and guest tracking. Statuses are codes for the
+/// storefront's shared label map; money is pre-rendered; addresses are display lines.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct CustomerOrderDetailDto {
-    #[schema(value_type = Object)]
-    #[serde(flatten)]
-    pub detail: serde_json::Value,
+    pub id: Uuid,
+    pub order_number: String,
+    #[schema(format = DateTime)]
+    pub created_at: String,
+    pub order_status: String,
+    pub payment_status: String,
+    pub fulfillment_status: String,
+    pub payment_provider_code: Option<String>,
+    pub shipping_description: Option<String>,
+    pub shipping_address_lines: Option<Vec<String>>,
+    pub billing_address_lines: Vec<String>,
+    pub items: Vec<CustomerOrderLineDto>,
+    pub subtotal_incl_tax_display: String,
+    pub shipping_incl_tax_display: String,
+    pub discount_amount_display: String,
+    pub tax_amount_display: String,
+    pub grand_total_display: String,
+    pub shipments: Vec<CustomerShipmentDto>,
+    pub documents: Vec<CustomerDocumentDto>,
 }
 
 fn detail_dto(d: CustomerOrderDetail) -> CustomerOrderDetailDto {
     CustomerOrderDetailDto {
-        detail: serde_json::to_value(d).unwrap_or_default(),
+        id: d.id,
+        order_number: d.order_number,
+        created_at: rfc3339(d.created_at),
+        order_status: d.order_status,
+        payment_status: d.payment_status,
+        fulfillment_status: d.fulfillment_status,
+        payment_provider_code: d.payment_provider_code,
+        shipping_description: d.shipping_description,
+        shipping_address_lines: d.shipping_address.map(|a| a.lines),
+        billing_address_lines: d.billing_address.lines,
+        items: d
+            .items
+            .into_iter()
+            .map(|l| CustomerOrderLineDto {
+                product_name: l.product_name,
+                sku: l.sku,
+                qty: l.qty,
+                options: l
+                    .options
+                    .into_iter()
+                    .map(|o| CustomerLineOptionDto {
+                        label: o.label,
+                        value: o.value,
+                    })
+                    .collect(),
+                unit_price_incl_tax_display: l.unit_price_incl_tax_display,
+                row_total_incl_tax_display: l.row_total_incl_tax_display,
+            })
+            .collect(),
+        subtotal_incl_tax_display: d.subtotal_incl_tax_display,
+        shipping_incl_tax_display: d.shipping_incl_tax_display,
+        discount_amount_display: d.discount_amount_display,
+        tax_amount_display: d.tax_amount_display,
+        grand_total_display: d.grand_total_display,
+        shipments: d
+            .shipments
+            .into_iter()
+            .map(|s| CustomerShipmentDto {
+                shipment_number: s.shipment_number,
+                status: s.status,
+                carrier_code: s.carrier_code,
+                shipped_at: s.shipped_at.map(rfc3339),
+                delivered_at: s.delivered_at.map(rfc3339),
+                tracks: s
+                    .tracks
+                    .into_iter()
+                    .map(|t| CustomerTrackDto {
+                        carrier_code: t.carrier_code,
+                        tracking_number: t.tracking_number,
+                        tracking_url: t.tracking_url,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        documents: d
+            .documents
+            .into_iter()
+            .map(|doc| CustomerDocumentDto {
+                id: doc.id,
+                kind: doc.kind,
+                number: doc.number,
+                issued_at: rfc3339(doc.issued_at),
+                grand_total_display: doc.grand_total_display,
+                is_ready: doc.is_ready,
+            })
+            .collect(),
     }
 }
 

@@ -1,0 +1,134 @@
+import { Component, input, output } from '@angular/core';
+import { type CustomerDocumentDto, type CustomerOrderDetailDto } from '@gelyan/sdk-angular';
+
+import {
+  documentKindLabel,
+  formatQtyLabel,
+  fulfillmentStatusLabel,
+  orderStatusLabel,
+  paymentStatusLabel,
+  shipmentStatusLabel,
+} from '../../core/account-text';
+import { formatDateFr } from '../../core/format';
+
+/**
+ * One order, as the customer area and guest tracking show it (spec §5–§6). Statuses go through
+ * the shared label map, dates through `fr-FR` formatting, money is rendered verbatim.
+ */
+@Component({
+  selector: 'gelyan-order-detail-view',
+  template: `
+    @let o = order();
+    <div class="kp-stack gap-6">
+      <dl class="grid gap-x-6 gap-y-2 sm:grid-cols-2">
+        <div><dt class="kp-sm">Commande</dt><dd class="kp-strong" data-testid="order-number">{{ o.order_number }}</dd></div>
+        <div><dt class="kp-sm">Passée le</dt><dd>{{ date(o.created_at) }}</dd></div>
+        <div><dt class="kp-sm">Statut</dt><dd data-testid="order-status">{{ orderStatus(o.order_status) }}</dd></div>
+        <div><dt class="kp-sm">Paiement</dt><dd>{{ paymentStatus(o.payment_status) }}</dd></div>
+        <div><dt class="kp-sm">Livraison</dt><dd>{{ fulfillmentStatus(o.fulfillment_status) }}</dd></div>
+        @if (o.shipping_description) {
+          <div><dt class="kp-sm">Mode de livraison</dt><dd>{{ o.shipping_description }}</dd></div>
+        }
+      </dl>
+
+      <section class="kp-stack gap-3" aria-labelledby="order-lines-title">
+        <h2 id="order-lines-title" class="kp-h3">Articles</h2>
+        <ul class="kp-stack gap-3">
+          @for (line of o.items; track $index) {
+            <li class="flex justify-between gap-4 border-b border-border pb-3">
+              <span class="grid gap-1">
+                <span class="kp-strong">{{ line.product_name }}</span>
+                @if (line.options.length > 0) {
+                  <span class="kp-sm">
+                    @for (opt of line.options; track $index) {
+                      {{ opt.label }} : {{ opt.value }}@if (!$last) { · }
+                    }
+                  </span>
+                }
+                <span class="kp-sm">Quantité : {{ qty(line.qty) }}</span>
+              </span>
+              <span>{{ line.row_total_incl_tax_display }}</span>
+            </li>
+          }
+        </ul>
+        <dl class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1">
+          <dt>Sous-total</dt><dd class="text-right">{{ o.subtotal_incl_tax_display }}</dd>
+          <dt>Livraison</dt><dd class="text-right">{{ o.shipping_incl_tax_display }}</dd>
+          <dt class="kp-strong">Total</dt><dd class="kp-strong text-right" data-testid="order-total">{{ o.grand_total_display }}</dd>
+          <dt class="kp-sm">dont TVA</dt><dd class="kp-sm text-right">{{ o.tax_amount_display }}</dd>
+        </dl>
+      </section>
+
+      <div class="grid gap-6 sm:grid-cols-2">
+        @if (o.shipping_address_lines; as lines) {
+          <section aria-labelledby="order-ship-title">
+            <h2 id="order-ship-title" class="kp-h3">Adresse de livraison</h2>
+            <address class="not-italic">@for (l of lines; track $index) { {{ l }}<br /> }</address>
+          </section>
+        }
+        <section aria-labelledby="order-bill-title">
+          <h2 id="order-bill-title" class="kp-h3">Adresse de facturation</h2>
+          <address class="not-italic">@for (l of o.billing_address_lines; track $index) { {{ l }}<br /> }</address>
+        </section>
+      </div>
+
+      @if (o.shipments.length > 0) {
+        <section class="kp-stack gap-3" aria-labelledby="order-shipments-title">
+          <h2 id="order-shipments-title" class="kp-h3">Expéditions</h2>
+          <ul class="kp-stack gap-3">
+            @for (s of o.shipments; track s.shipment_number) {
+              <li class="grid gap-1">
+                <span>Colis {{ s.shipment_number }} — {{ shipmentStatus(s.status) }}</span>
+                @if (s.shipped_at) { <span class="kp-sm">Expédié le {{ date(s.shipped_at) }}</span> }
+                @if (s.delivered_at) { <span class="kp-sm">Livré le {{ date(s.delivered_at) }}</span> }
+                @for (t of s.tracks; track t.tracking_number) {
+                  @if (t.tracking_url) {
+                    <a class="kp-link" [href]="t.tracking_url" target="_blank" rel="noopener noreferrer">
+                      Suivre le colis {{ t.tracking_number }}<span class="sr-only"> (nouvelle fenêtre)</span>
+                    </a>
+                  } @else {
+                    <span class="kp-sm">Numéro de suivi : {{ t.tracking_number }}</span>
+                  }
+                }
+              </li>
+            }
+          </ul>
+        </section>
+      }
+
+      @if (o.documents.length > 0) {
+        <section class="kp-stack gap-3" aria-labelledby="order-docs-title">
+          <h2 id="order-docs-title" class="kp-h3">Factures et avoirs</h2>
+          <ul class="kp-stack gap-2">
+            @for (d of o.documents; track d.id) {
+              <li class="flex flex-wrap items-center justify-between gap-3">
+                <span>{{ kind(d.kind) }} {{ d.number }} du {{ date(d.issued_at) }} — {{ d.grand_total_display }}</span>
+                @if (d.is_ready) {
+                  <button class="kp-btn kp-btn--secondary" type="button" (click)="download.emit(d)">
+                    Télécharger<span class="sr-only"> {{ kind(d.kind) }} {{ d.number }} (PDF)</span>
+                  </button>
+                } @else {
+                  <span class="kp-sm">En cours de préparation</span>
+                }
+              </li>
+            }
+          </ul>
+        </section>
+      }
+    </div>
+  `,
+})
+export class OrderDetailViewComponent {
+  readonly order = input.required<CustomerOrderDetailDto>();
+  readonly download = output<CustomerDocumentDto>();
+
+  protected readonly orderStatus = orderStatusLabel;
+  protected readonly paymentStatus = paymentStatusLabel;
+  protected readonly fulfillmentStatus = fulfillmentStatusLabel;
+  protected readonly shipmentStatus = shipmentStatusLabel;
+  protected readonly kind = documentKindLabel;
+  protected readonly qty = formatQtyLabel;
+  protected date(iso: string | null | undefined): string {
+    return formatDateFr(iso) ?? '';
+  }
+}
