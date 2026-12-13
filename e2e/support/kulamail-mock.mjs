@@ -10,7 +10,8 @@
  * Keys: ml_live_mock_send, ml_live_mock_full (production), ml_test_mock_send, ml_test_mock_full.
  *
  * The local part of the recipient selects the outcome (before any `+`, `-` or digit):
- *   bounced · complained · delayed   the matching callbacks or status
+ *   bounced · complained             the matching callbacks
+ *   delayed                          sent, then a delay that only the status API reports
  *   suppressed                       blocked answer, no callback
  *   silent                           accepted, then nothing
  *   lost                             accepted, but the first answer never arrives
@@ -80,6 +81,10 @@ function view(message) {
   };
 }
 
+/** Events as the status API names them (`SENT`, `DELAYED`…). */
+const published = (message) =>
+  message.events.map((event) => ({ ...event, type: event.type.replace('email.', '').toUpperCase() }));
+
 async function emit(message, type, status) {
   const occurredAt = new Date().toISOString();
   message.status = status;
@@ -123,12 +128,12 @@ function follow(message, outcome) {
     bounced: [['email.sent', 'SENT'], ['email.bounced', 'BOUNCED']],
     complained: [['email.sent', 'SENT'], ['email.delivered', 'DELIVERED'], ['email.complained', 'COMPLAINED']],
     silent: [],
-    delayed: [],
+    delayed: [['email.sent', 'SENT']],
     suppressed: [],
   }[outcome] ?? [['email.sent', 'SENT'], ['email.delivered', 'DELIVERED']];
-  if (outcome === 'delayed') message.status = 'DELAYED';
   setTimeout(async () => {
     for (const [type, status] of steps) await emit(message, type, status);
+    if (outcome === 'delayed') message.events.push({ type: 'email.delayed', occurredAt: new Date().toISOString() });
   }, 300);
 }
 
@@ -142,7 +147,7 @@ function send(req, res, key, body) {
     return json(
       res,
       200,
-      { id: message.id, status: message.blocked ? 'SUPPRESSED' : 'QUEUED', to: request.to, createdAt: message.createdAt },
+      { id: message.id, status: message.status, to: request.to, createdAt: message.createdAt },
       { 'Idempotent-Replayed': 'true' },
     );
   }
@@ -154,7 +159,6 @@ function send(req, res, key, body) {
     space: key.space,
     request,
     digest,
-    blocked,
     status: blocked ? 'SUPPRESSED' : 'QUEUED',
     createdAt: new Date().toISOString(),
     events: [],
@@ -210,7 +214,7 @@ createServer(async (req, res) => {
   if (resource === 'emails' && id) {
     const message = messages.get(id);
     if (!message || !own(message)) return refuse(res, 404, 'not_found');
-    return json(res, 200, { message: view(message), tags: message.request.tags ?? {}, events: message.events });
+    return json(res, 200, { message: view(message), tags: message.request.tags ?? {}, events: published(message) });
   }
   if (resource === 'emails') {
     const [name, value] = (url.searchParams.get('tag') ?? '').split(/:(.*)/s);

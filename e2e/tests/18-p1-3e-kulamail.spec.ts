@@ -134,6 +134,21 @@ test('K1: connect, test, verify the signed callback, then activate', async ({ pa
   await page.getByRole('button', { name: /Enregistrer les/ }).or(page.getByRole('button', { name: 'Enregistrer', exact: true })).first().click();
   await expect(page.getByText(/Réglages enregistrés/)).toBeVisible();
   expect(await page.content()).not.toMatch(/ml_live_mock|whsec_/);
+
+  // A new sender is proved first, then saved without leaving KulaMail.
+  const sender = page.locator('#cfg-core_mail-sender_email');
+  await sender.fill('nouvelle@exemple.test');
+  await page.getByRole('button', { name: /Enregistrer/ }).first().click();
+  await expect(page.getByRole('alert').filter({ hasText: 'testez cet expéditeur' }).first()).toBeVisible();
+  await section.getByLabel('Nouvel expéditeur à tester').fill('nouvelle@exemple.test');
+  await section.getByLabel('Votre boîte de contrôle').fill('controle@example.test');
+  await section.getByRole('button', { name: 'Envoyer un test' }).click();
+  await expect(section.getByTestId('kulamail-last-test')).toContainText('nouvelle@exemple.test');
+  await audit(page, 'KulaMail new sender tested');
+  await page.reload();
+  await sender.fill('nouvelle@exemple.test');
+  await page.getByRole('button', { name: /Enregistrer/ }).first().click();
+  await expect(page.getByText(/Réglages enregistrés/)).toBeVisible();
 });
 
 test('K2 and K3: follow each outcome, decide, and keep the original proof', async ({ page }) => {
@@ -180,10 +195,8 @@ test('K2 and K3: follow each outcome, decide, and keep the original proof', asyn
   const detail = page.getByTestId('mail-detail');
   await expect(detail.getByTestId('mail-timeline')).toContainText('Envoi bloqué par KulaMail');
   await audit(page, 'mail queue with a pending decision');
-  await detail.getByRole('button', { name: 'Relancer…' }).click();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog).toContainText('débloqué cette adresse dans KulaMail');
-  await dialog.getByRole('button', { name: 'Annuler' }).click();
+  await expect(detail).toContainText('ce blocage ne peut pas être levé');
+  await expect(detail.getByRole('button', { name: 'Relancer…' })).toHaveCount(0);
   await row('bounced').getByRole('button', { name: 'Décider' }).click();
   await expect(detail).toContainText('Refus définitif');
   await expect(detail.getByRole('button', { name: 'Relancer…' })).toHaveCount(0);
@@ -216,6 +229,13 @@ test('operators see neither the connection nor the messages', async ({ page }) =
   await expect(page.getByRole('region', { name: 'Connexion KulaMail' })).toHaveCount(0);
   expect(asked.filter((url) => url.includes('/mail/kulamail'))).toEqual([]);
   expect((await page.request.get(`${api}/api/admin/v1/mail/kulamail`)).status()).toBe(403);
+  // A case opened by its address is refused as a whole: no receipt, no reserved form.
+  const list = await page.request.get(`${api}/api/admin/v1/withdrawals?receipt_failed=true`);
+  const [file] = (await list.json()) as { id: string }[];
+  await page.goto(`${api}/admin/withdrawals/${file.id}`);
+  await expect(page.getByRole('alert')).toContainText('réservée aux gestionnaires de dossiers');
+  await expect(page.getByRole('button', { name: /Consigner une remise/ })).toHaveCount(0);
+  expect(asked.filter((url) => url.includes('/mail/outbox'))).toEqual([]);
 });
 
 test('demo mode keeps KulaMail closed', async ({ page }) => {
