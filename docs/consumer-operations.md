@@ -4,7 +4,7 @@ Use this checklist for the default active storefront before accepting a first or
 
 ## Publish the merchant's information
 
-1. Apply migrations through 29 with the migrator. Give the API its ordinary login and the separate privacy connection described in [development setup](development-setup.md). Configure the actual legal entity, registered address, SIREN, contact mailbox, timezone, channel and HTTPS store origin. Review the rendered pages with the merchant, including any publisher, host and privacy disclosures specific to the business. Replace all seed values. While terms and mediation are process-wide, live mode requires exactly one selling entity across active channels with active stores. Recheck this before enabling any new store.
+1. Apply migrations through 29 with the migrator, following [the upgrade steps](#upgrade-to-migration-29) on a shop already in service. Give the API its ordinary login and the separate privacy connection described in [development setup](development-setup.md). Configure the actual legal entity, registered address, SIREN, contact mailbox, timezone, channel and HTTPS store origin. Review the rendered pages with the merchant, including any publisher, host and privacy disclosures specific to the business. Replace all seed values. While terms and mediation are process-wide, live mode requires exactly one selling entity across active channels with active stores. Recheck this before enabling any new store.
 
    Provision the selling row of `legal_entities` with the migrator while checkout is closed. Review its `code` and channel mapping before writing. Compare the public fields in `/api/store/v1/bootstrap` with `/legal/mentions-legales` and `/legal/donnees-personnelles` after restart.
 
@@ -18,6 +18,23 @@ Use this checklist for the default active storefront before accepting a first or
 2. On the Rust server set `GELYAN_TERMS_VERSION` (1–100 characters) and `GELYAN_TERMS_FILE` (a readable plain UTF-8 file). Include the merchant's delivery, return, warranty and complaint conditions. Set `GELYAN_MEDIATOR_NAME`, `GELYAN_MEDIATOR_CONTACT` (full postal address and contact channel on one line) and `GELYAN_MEDIATOR_URL` (absolute HTTPS, no credentials). Use the actual mediator competent for this business. Each field takes 1–512 UTF-8 bytes with no controls. The server validates the values' shape. The merchant must check competence and reachability.
 3. The server appends the mediation block to the file. The result must fit 500,000 UTF-8 bytes. Missing live values, unreadable content or reuse of a version with different text prevent startup. **Issue a new version even for a mediator-only change**. On upgrade from P1.3c, first publish a new version to include this block. Purge old public HTML and bootstrap caches at cutover. Compare `GET /api/store/v1/terms`, `/legal/cgv`, the footer and checkout. When a written complaint remains unresolved, send the customer the contact sheet from `/aide/contact` with the written response. Check it against the applicable terms and retain evidence of the response. See [L616-1](https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000032224762) and [R616-1](https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000032808378).
 4. Check the [official French notice](third-party-assets.md) from a physical product and checkout with a keyboard and a phone. At 375 px read the reflowing text before the illustration. The link focuses the text heading on the same page. This preserves the complete artwork while providing readable text at phone width (Commission guide §2.3). New goods orders freeze the transcript in contract information v3. Keep it visible even where withdrawal is excluded. Confirm an order containing goods delivers the colour PDF, accessible contract information, terms and withdrawal form. Each attachment resolves from the order's frozen version and digest. A missing or corrupt reference requires investigation of the original evidence. Never replace a past document with today's edition. No separate commercial label is asserted. Require evidence of a free producer guarantee covering the entire item for more than two years before considering such a label.
+
+## Upgrade to migration 29
+
+The former server and the new one share the `default` queue. A former worker would claim the new follow-up jobs without knowing them, and it cannot send through KulaMail. Never run both.
+
+1. Back up the database and the private media, with the [erasure journal](development-setup.md#restore-privacy-erasure-after-a-backup).
+2. Stop every former server and worker. Let each finish its current job: a message interrupted during its handoff becomes uncertain and waits for a decision. Check that nothing is still claimed and that no application session remains.
+
+   ```bash
+   psql "$MIGRATOR_DATABASE_URL" -Atc "SELECT (SELECT count(*) FROM async_jobs WHERE status='processing'), (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND usename IN ('gelyan_app','gelyan_privacy'))"
+   ```
+
+   Expect `0|0`. A job left in `processing` by a process that was killed is claimed again by the new worker once its lease expires.
+3. Run the migrations. Migration 29 is one transaction: after an interruption or an error nothing of it is applied, and it can be run again. A lock wait means that a session is still open.
+4. Deploy the new server everywhere, then start it. Queued SMTP messages keep their route and attempts. Check the queue before connecting KulaMail.
+
+**Going back.** Before any KulaMail message was sent, stop the new server, restore the backup and start the former one. Once the shop has worked on migration 29, do not start the former server on that database: it ignores the new jobs and states. Select SMTP, wait until the queue holds no message to check, and fix the problem forward. A restore then follows [the production restore steps](#restore-or-copy-a-database).
 
 ## Select and rehearse the withdrawal destination
 
@@ -48,10 +65,59 @@ Messages already queued for SMTP and never attempted leave through the selected 
 | Rotate the webhook secret | Replace it in KulaMail, then in Gelyan. Callbacks signed with the other value are refused in the meantime, and KulaMail retries them for about 33 hours. |
 | Webhook disabled by KulaMail | It stops after repeated failures. Restore the public route, then use **Réparer le webhook** or enable it in KulaMail. The repair replaces the endpoint and its secret. After a change of public address, Gelyan asks before removing the former one: check in KulaMail which address it is. |
 | Quota exhausted | Messages stop in **Échec d’envoi**. Raise the limit in KulaMail, then retry them from the queue. |
-| Return to SMTP | Select SMTP and save, then retire the connection. Resolve open requests first. Gelyan deletes the stored keys 30 days after retirement. Revoke them in KulaMail too. |
-| Copy of the production database | Give the copy another KulaMail space, or remove its keys before opening it. It shares the callback token of production: confirming the replacement of the webhook address there would cut production feedback. |
+| Return to SMTP | Select SMTP and save, then retire the connection. Resolve open requests first. Gelyan deletes the stored keys 30 days after retirement. Revoke them in KulaMail too, after removing the webhook as described below. |
+| Connection retired or replaced | Its webhook stays at KulaMail, uses one of the space's endpoints and is refused once its secret is erased. Wait until its messages have a final outcome. In KulaMail, list the endpoints of that space. The one to keep is the address displayed under **Adresse du webhook** for the active connection: compare the whole path, because only its last part differs. Delete the other Gelyan address, then send a test and check **Reçu pour le dernier test**. Never delete an endpoint whose path you do not recognise. |
+| Copy or restore of the database | Follow [Restore or copy a database](#restore-or-copy-a-database) before any Gelyan process opens it. |
+| Test space | It never delivers to customers. It can be activated only under `GELYAN_PREPRODUCTION=true`. A shop open to customers refuses to select it or to send through it, and reports it at startup. |
 | A control test is refused | The store in service keeps sending and restarts, with an alert in the log. Fix the domain or the account, then send the test again. Until then the transport and sender cannot be changed to an unproved value. |
-| Personal data request | The export lists messages and their delivery status. Erasure stops replays and lookups in Gelyan. It does not reach KulaMail: ask the provider to erase its copy, or record the expected expiry, as a recipient notice in the case. |
+| Personal data request | The export lists messages and their delivery status. Erasure stops replays and lookups in Gelyan. It does not reach KulaMail: follow [Erasure at the mail provider](#erasure-at-the-mail-provider). |
+
+### Erasure at the mail provider
+
+KulaMail processes these messages for the merchant. An expiry date does not replace the merchant's instruction. [Article 19 GDPR](https://www.cnil.fr/fr/reglement-europeen-protection-donnees/chapitre3) asks for a notification to each recipient unless this is impossible or takes a disproportionate effort.
+
+1. List the messages of the person in the case and their dates. Note which ones went through KulaMail.
+2. Send KulaMail an erasure instruction through the contact of the [processing agreement](https://kulamail.com/legal/dpa). Identify the messages by their provider identifiers, shown under **Informations techniques**. Read them before the erasure: they disappear from Gelyan with the message.
+3. Ask for an answer on each kind of data, because their retention differs.
+
+   | Data | What to establish |
+   | --- | --- |
+   | Content and attachments | The provider states 30 days for transactional content. Ask for an earlier erasure or a confirmation of the date. |
+   | Sending and event metadata | Address, subject, dates and outcome. The 30 days are not stated for them: ask for their retention and their erasure. |
+   | Suppression entry | Kept after a permanent rejection or a complaint, to stop further sending. If it must stay, record its purpose, its basis and who decided. |
+
+4. Record the instruction under **Consigner le suivi d’un destinataire**, with its date and reference. Record the answer, or the reason for an exception, as a second entry. An expected expiry alone is not an answer.
+5. Set a reminder in your own follow-up tool and ask again without an answer. Tell the person about these recipients if they ask. If part of the data is kept, state what, why and until when in the reply.
+
+### Restore or copy a database
+
+A database contains queued messages, refunds, encrypted credentials and the callback address. Closing checkout does not stop the worker. Decide first which case applies.
+
+**Copy for a rehearsal or an investigation.** It must reach nobody.
+
+1. Restore it on a host without outbound network access. Do not start Gelyan.
+2. Give the copy its own name and its own `GELYAN_MASTER_KEY`. Set no Stripe key.
+3. Cut it off. The script deletes every stored credential, queued job and delivery address, stops unsent messages, renews the callback addresses and selects local capture. It refuses another database name and a database in use.
+
+   ```bash
+   psql "$COPY_MIGRATOR_URL" -v copy=gelyan_copy -f scripts/isolate-database-copy.sql
+   ```
+
+4. Start Gelyan with `GELYAN_PREPRODUCTION=true`, then check that the queue shows no message waiting and that the KulaMail section lists no open connection.
+5. Keep access restricted: accounts, orders and addresses are still there. Never select SMTP or KulaMail on a copy. Rehearse a provider on a fresh database with synthetic data.
+
+**Restore of production.** The shop must resume without repeating what left after the backup.
+
+1. Keep every server stopped and traffic closed. Restore the database and the private media, then [replay the erasure journal](development-setup.md#restore-privacy-erasure-after-a-backup).
+2. Hold the messages that the backup considered unsent.
+
+   ```bash
+   psql "$MIGRATOR_DATABASE_URL" -f scripts/hold-restored-mail.sql
+   ```
+
+3. Start the server and open **Ventes → E-mails → À traiter**. For each held message, search the recipient and the date in KulaMail or in the relay log. If it left, close the alert, or record the handoff in the case for a withdrawal receipt. Retry it only if it never left: the restored database no longer knows the former request, so KulaMail cannot recognise a repetition.
+4. Compare payments and refunds made since the backup with the payment provider before reopening.
+5. Send a test and check the signed callback, then reopen.
 
 ## Recover delayed acknowledgments
 
@@ -62,7 +128,7 @@ Messages already queued for SMTP and never attempted leave through the selected 
 
    | State | Decision |
    | --- | --- |
-   | **À vérifier** | Use **Vérifier auprès de KulaMail**, or search the message in KulaMail. Close the case if it was sent. Request a new sending only after confirming that KulaMail never received it. |
+   | **À vérifier** | Use **Vérifier auprès de KulaMail**, or search the message in KulaMail. Close the alert if it was sent. Request a new sending only after confirming that KulaMail never received it. If the message changes while you decide, Gelyan shows its new state and asks again. |
    | **Envoi bloqué** | The address already bounced for good and KulaMail never removes that block. No retry is offered. Hand the original receipt over another way. |
    | **Rejeté par la messagerie** (permanent) | No retry is offered. Hand the original receipt over another way. |
    | **Accepté par KulaMail**, silent | Check the webhook, then KulaMail. A delivery confirmation says that the recipient's server accepted the message, never that it was read. |
@@ -72,7 +138,7 @@ Messages already queued for SMTP and never attempted leave through the selected 
 ## Review deadlines and privacy holds
 
 - Review even partial, unmatched or apparently late cases. Verify delivery, exclusions and evidence against the purchased variant. Track declaration, return and reimbursement separately using the [case rules and exceptions](specs/withdrawal-privacy-and-transactional-emails.md#eligibility-belongs-in-case-review). Generally allow 14 days from receipt of the last good in a split order, excluding the triggering day and applying local non-working-day extensions. Check missing information, services and regular supply separately. Goods normally go back within 14 days of notice. Reimbursement generally falls due within 14 days of notification. Unless collecting, check the earlier of return receipt and proof of dispatch before withholding repayment. Reconcile prior refunds, standard shipping and attributable partial amounts.
-- Route privacy cases to the authorised handler. Verify identity and the reply channel separately. Respond within one month or notify a justified extension within that first month. Verification lasts 30 minutes and a private export lasts 24 hours. Prepare authorised access before simultaneous erasure. Follow [P1.3c operations](manual-testing/sprint-p1-3c.md) for shared addresses, restricted access, recipient follow-up and exports.
+- Route privacy cases to the authorised handler. Verify identity and the reply channel separately. Respond within one month or notify a justified extension within that first month. An extension only counts once the person was told: if the notice is refused or blocked, the case shows the original deadline again until a handler records how the person was informed. Verification lasts 30 minutes and a private export lasts 24 hours. An erasure requested with a copy waits until the copy was downloaded or its message handed over: accepted by the relay with SMTP, delivered to the recipient server with KulaMail. Prepare authorised access before simultaneous erasure. Follow [P1.3c operations](manual-testing/sprint-p1-3c.md) for shared addresses, restricted access, recipient follow-up and exports.
 - Record a justified finite evidence policy for withdrawal and privacy files (30–3650 days). Review each hold by record, purpose, supporting claim and expiry. Release it when the reason ends. A hold delays disposal and grants no general access. Check separately any temporary access exception for unfinished delivery, payment, refund, sealing or dispute. Keep immediately erasable accounts, carts and addresses out of the archive.
 - Distinguish the address copy used for delivery from the underlying case. The outbox purge removes the copy 30 days after acceptance or 90 days after the last update for unsent mail. For privacy messages the deadlines are one day after acceptance and seven days after the last update for failed or uncertain delivery. Order anonymisation or restricted archive access can cause earlier erasure. Compare the public notice with `purge_email_outbox()` when these rules change.
 - Review due cases, failed media disposal and the privacy worker. Accounting documents follow their own SQL retention floor from fiscal year-end, extended where required for deferred delivery. The worker rechecks holds and deadlines under lock. Migration 24 restores recovery of missed Factur-X purge jobs after the one-hour cooldown. Check deletion of private files separately from database anonymisation. After a restore, keep traffic closed through [journal replay and file verification](development-setup.md#restore-privacy-erasure-after-a-backup).

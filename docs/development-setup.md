@@ -30,7 +30,9 @@ npm run dev -- --fresh --stripe-mock  # also start the local Stripe API mock (12
   sets `GELYAN_KULAMAIL_TEST_ORIGIN`. It leaves demo mode, which never calls a provider, for closed
   pre-production: checkout answers `409 checkout_closed`. Connect with `ml_live_mock_send` and the
   optional `ml_live_mock_full`. The local part of a recipient picks the outcome (`bounced@…`,
-  `suppressed@…`, `silent@…`, `lost@…`, `quota@…`). No e-mail leaves the machine.
+  `suppressed@…`, `silent@…`, `lost@…`, `unheard@…`, `quota@…`). No e-mail leaves the machine: while
+  the mock origin is set, the server also refuses any SMTP relay that is not a literal loopback
+  address, even one stored earlier in a reused database.
 - The script aligns `stores.base_url` on `http://127.0.0.1:<store port>` (Stripe success / cancel
   URLs, canonical / JSON-LD URLs and the shopper's tab-scoped order snapshot live on that origin): open
   the storefront on `127.0.0.1`, not `localhost`. Only a loopback `base_url` is rewritten; a value set
@@ -38,8 +40,8 @@ npm run dev -- --fresh --stripe-mock  # also start the local Stripe API mock (12
 - Demo mode always uses synthetic `demo-v2.0-fr` terms, a fictional mediator and the capture transport.
   Live mode requires published terms and a mediator. Set `GELYAN_PREPRODUCTION=true` only for a
   closed staging checkout. See the [merchant runbook](consumer-operations.md).
-- E-mails in dev and demo are captured in-process (« Simulation »): no SMTP connection is ever
-  opened, whatever the mail settings say. The queue is at `/admin/mail` (roles `admin` and
+- Without `--kulamail-mock`, dev runs in demo mode and captures e-mails in-process (« Simulation »):
+  no SMTP connection is ever opened, whatever the mail settings say. The queue is at `/admin/mail` (roles `admin` and
   `super_admin` only).
 
 - It uses its own database `gelyan_dev` (created on first run with the enriched demo fixture and two

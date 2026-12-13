@@ -1976,18 +1976,21 @@ jobs already queued are unchanged.
 
 | Table / view / function | Purpose | Runtime grants (`gelyan_app`) |
 | :--- | :--- | :--- |
-| `kulamail_connections` | One connection binds a legal entity, a space and a mode, for good. Keys and the webhook secret are AES-256-GCM values bound to their connection and purpose. `endpoint_token` is the opaque callback path. At most one `active` connection per entity, and one open connection per space. A new send key waits in `candidate_key`. On an active connection it takes over once every sender in use passed a test with it. | `SELECT, INSERT, UPDATE` |
+| `kulamail_connections` | One connection binds a legal entity, a space and a mode, for good. Keys and the webhook secret are AES-256-GCM values bound to their connection and purpose. `endpoint_token` is the opaque callback path. At most one `active` connection per entity, and one open connection per space. A space whose former connection still has credentials stays with its legal entity. `refused_key_revision` withdraws the proofs of a key refused by the provider, `webhook_lease` admits one registration at a time, and the `lookup` columns hold the budget of the full-access key. A new send key waits in `candidate_key`. On an active connection it takes over once every sender in use passed a test with it. | `SELECT, INSERT, UPDATE` |
 | `kulamail_sender_tests` | Synthetic message sent with one key revision and one sender address. It holds no recipient. | `SELECT, INSERT, UPDATE` |
 | `kulamail_connection_audit` | Who changed a connection and what kind of change, without any value. | `SELECT, INSERT` |
-| `kulamail_deliveries` | One logical provider request per `(email_id, generation)`: connection, space, mode, unique idempotency key and correlation ID, request digest, provider message ID and derived remote status. | `SELECT, INSERT, UPDATE` |
+| `kulamail_deliveries` | One logical provider request per `(email_id, generation)`: connection, space, mode, unique idempotency key and correlation ID, request digest, provider message ID and derived remote status. `check_claimed_until` is the claim of one status lookup. | `SELECT, INSERT, UPDATE` |
 | `kulamail_events` | Minimal immutable provider fact, unique by `(connection_id, dedupe_key)`. No address, subject or raw body. It is linked once to a delivery or a test. | `SELECT, INSERT, UPDATE (delivery_id, test_id)` |
 | `mail_delivery_decisions` | Operator journal with fixed codes: retry, new request or closure, and its basis. `seen_status` keeps the remote outcome known at that time, so that a different refusal learned later opens the alert again. | `SELECT, INSERT` |
 | `withdrawal_receipt_handoffs` | Receipt handed over by another channel, with its actual date and evidence. The date lies between the filing minute and now. | `SELECT, INSERT` |
 | `kulamail_stores` (view) | Stores whose effective transport is KulaMail, and whether their sender is proved with the key in use (`kulamail_sender_proved()`, latest conclusive test). `in_service` only needs one accepted test with that key: a store already running starts again after a later refusal. A setting that would leave one unready is refused. | `SELECT` |
 | `kulamail_outcomes` (view) | One outcome per message across its requests: complaint, then delivery, then refusal, then the newest request with a known state. | see migration |
-| `mail_delivery_states` (view) | The single state shown by the Admin, with `unconfirmed`, `closed`, `handed_over` and `needs_attention`. | `SELECT` |
+| `mail_delivery_states` (view) | The single state shown by the Admin, with `unconfirmed`, `closed`, `handed_over`, `needs_attention`, `simulated` (test space), the `close_bases` that the facts allow and a `revision` that an operator decision must match. | `SELECT` |
+| `withdrawal_receipt_history` (view) | The same state for receipts whose outbox row was purged, from `withdrawal_mail_history`. | `SELECT` |
+| `privacy_message_handoffs` | Extension notice given to the requester by another channel, with its actual date. | `SELECT, INSERT` (`gelyan_privacy` only) |
+| `privacy_effective_due_at()`, `privacy_export_remitted()` | An extension counts unless its notice was refused and no handoff replaced it. An erasure requested with a copy needs a download or a message handed over (accepted by the SMTP relay, or delivered through KulaMail). | see migration |
 | `privacy_subject_messages()`, `privacy_subject_handoffs()` | Messages, and receipts handed over by another channel, of a verified access request. | none (`gelyan_privacy` only) |
-| `purge_kulamail_data()` | Fixed windows: unlinked events after 7 days, superseded tests after 400 days, credentials of a retired connection after 30 days. Deliveries, linked events and decisions follow their outbox row. | `EXECUTE` only |
+| `purge_kulamail_data()` | Fixed windows: unlinked events after 7 days, tests after 400 days except the latest proof of an open connection, credentials of a retired connection after 30 days. Deliveries, linked events and decisions follow their outbox row. | `EXECUTE` only |
 
 Triggers enforce the rest:
 
