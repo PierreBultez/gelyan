@@ -39,8 +39,9 @@ export class KulamailSettingsComponent {
   protected readonly error = signal('');
   protected readonly date = formatAdminDateTime;
 
+  private readonly firstEntity = computed(() => this.data()?.legal_entities[0]?.id ?? '');
   private readonly model = linkedSignal(() => ({
-    entity: this.data()?.legal_entities[0]?.id ?? '',
+    entity: this.firstEntity(),
     mode: 'live' as KulamailModeDto,
     key: '',
   }));

@@ -109,6 +109,26 @@ describe('MailDetailComponent (P1.3e)', () => {
     expect(button('Traité autrement')).toBeUndefined();
   });
 
+  it('explains that a blocked address cannot be unblocked', async () => {
+    const { host } = await create({
+      ...DETAIL,
+      item: { ...ITEM, status: 'failed', state: 'blocked', needs_attention: true },
+      actions: { ...ACTIONS, can_close: true },
+    });
+    expect(host.textContent).toContain('ne peut pas être levé');
+    expect(host.querySelector('[data-testid="mail-detail-retry"]')).toBeNull();
+  });
+
+  it('announces a late receipt that will still be sent, without offering to close it', async () => {
+    const { host } = await create({
+      ...DETAIL,
+      item: { ...ITEM, status: 'pending', state: 'waiting', needs_attention: true },
+    });
+    expect(host.textContent).toContain('depuis plus de 15 minutes');
+    expect(host.textContent).not.toContain('ne renvoie pas ce message');
+    expect(host.textContent).not.toContain('Traité autrement');
+  });
+
   it('asks the confirmation required by the server before a new request', async () => {
     const { button } = await create({
       ...DETAIL,

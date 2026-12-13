@@ -77,13 +77,11 @@ export class MailDetailComponent {
     const basis = detail.actions.required_basis ?? null;
     const changeRelay = detail.item.requires_relay_decision;
     const question =
-      basis === 'suppression_lifted'
-        ? 'Confirmez-vous avoir débloqué cette adresse dans KulaMail ? Sans cela, le message sera de nouveau bloqué.'
-        : basis === 'not_received_by_provider'
-          ? 'Confirmez-vous avoir vérifié dans KulaMail que ce message n’a pas été accepté ? S’il l’a été, le client le recevra deux fois.'
-          : changeRelay
-            ? 'Le client a peut-être déjà reçu cet e-mail. La relance par le nouveau serveur peut produire un doublon.'
-            : null;
+      basis === 'not_received_by_provider'
+        ? 'Confirmez-vous avoir vérifié dans KulaMail que ce message n’a pas été accepté ? S’il l’a été, le client le recevra deux fois.'
+        : changeRelay
+          ? 'Le client a peut-être déjà reçu cet e-mail. La relance par le nouveau serveur peut produire un doublon.'
+          : null;
     if (
       question &&
       !(await this.confirm.confirm({

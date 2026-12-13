@@ -20,7 +20,19 @@
         KulaMail a accepté ce message il y a plus d’une heure, sans résultat connu depuis.
       </gelyan-admin-alert>
     }
-    @if (item.needs_attention && !current.actions.can_retry) {
+    @if (item.state === 'blocked') {
+      <p>
+        Cette adresse a déjà été rejetée définitivement. KulaMail n’y envoie plus aucun message, et ce
+        blocage ne peut pas être levé.
+      </p>
+    }
+    @if (item.needs_attention && item.state === 'waiting') {
+      <gelyan-admin-alert family="warn">
+        Cet accusé attend son envoi depuis plus de 15 minutes. Il partira dès que le service d’envoi
+        répondra. Vérifiez l’état des envois.
+      </gelyan-admin-alert>
+    }
+    @if (current.actions.can_close && !current.actions.can_retry) {
       <p>
         Gelyan ne renvoie pas ce message. Contactez le client par un autre moyen si l’information est
         nécessaire, puis clôturez l’alerte.

@@ -101,7 +101,7 @@
     </p>
     <mat-form-field appearance="outline" class="w-full">
       <mat-label>Adresse publique de la boutique (API)</mat-label>
-      <input matInput type="url" [formField]="originForm.origin" />
+      <input matInput type="url" [formField]="originForm.origin" data-testid="kulamail-origin" />
     </mat-form-field>
     <div class="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
       <span class="font-medium">Adresse du webhook</span>
@@ -132,6 +132,9 @@
         <li>
           {{ sender.store_name }} · <span class="break-all">{{ sender.sender_email || 'expéditeur à renseigner' }}</span> ·
           {{ sender.tested ? 'testé' : 'à tester' }}{{ sender.in_use ? ' · utilise KulaMail' : '' }}
+          @if (current.send_key_ready && current.send_key_waiting_for_test) {
+            · {{ sender.tested_with_waiting_key ? 'testé avec la nouvelle clé' : 'à tester avec la nouvelle clé' }}
+          }
         </li>
       }
     </ul>
@@ -143,6 +146,12 @@
             <option [value]="sender.store_id">{{ sender.store_name }}</option>
           }
         </select>
+      </mat-form-field>
+      <mat-form-field appearance="outline">
+        <mat-label>Nouvel expéditeur à tester (facultatif)</mat-label>
+        <input matInput type="email" autocomplete="off" [formField]="testForm.sender" data-testid="kulamail-test-sender" />
+        <mat-hint>Testez une adresse avant de l’enregistrer. Laissez vide pour tester l’adresse actuelle.</mat-hint>
+        @for (problem of testForm.sender().errors(); track problem.kind) { <mat-error>{{ problem.message }}</mat-error> }
       </mat-form-field>
       @if (testMode()) {
         <p class="self-center text-sm text-text-muted">

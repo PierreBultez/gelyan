@@ -70,7 +70,7 @@
           @for (connection of retired(); track connection.id) {
             <li>
               {{ connection.space_name }} · {{ connection.mode === 'test' ? 'Test' : 'Production' }} ·
-              {{ connection.legal_entity_name }}
+              {{ connection.legal_entity_name }} · retirée le {{ date(connection.retired_at) }}
             </li>
           }
         </ul>

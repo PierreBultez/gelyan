@@ -197,9 +197,9 @@ describe('mail outbox labels (P1.3a)', () => {
     expect(mailFactLabel({ source: 'gelyan', code: 'to_check', detail: 'kulamail_timeout' }).detail).toBe(
       'KulaMail n’a pas répondu à temps',
     );
-    expect(mailFactLabel({ source: 'operator', code: 'new_request', detail: 'suppression_lifted' })).toEqual({
+    expect(mailFactLabel({ source: 'operator', code: 'new_request', detail: 'not_received_by_provider' })).toEqual({
       label: 'Nouvel envoi demandé après vérification',
-      detail: 'Adresse débloquée dans KulaMail',
+      detail: 'Absence confirmée dans l’interface KulaMail',
     });
     expect(mailFactLabel({ source: 'operator', code: 'handed_over', detail: 'post' }).detail).toBe('Courrier postal');
     expect(mailFactLabel({ source: 'provider', code: 'new_code', detail: 'x' })).toEqual({

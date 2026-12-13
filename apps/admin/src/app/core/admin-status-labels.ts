@@ -421,7 +421,6 @@ const MAIL_FACT_LABELS: Readonly<Record<string, Readonly<Record<string, string>>
 
 const MAIL_DECISION_LABELS: Readonly<Record<string, string>> = {
   not_received_by_provider: 'Absence confirmée dans l’interface KulaMail',
-  suppression_lifted: 'Adresse débloquée dans KulaMail',
   confirmed_at_provider: 'Envoi constaté dans l’interface KulaMail',
   handled_otherwise: 'Traité autrement',
 };

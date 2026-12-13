@@ -59,15 +59,25 @@ export class KulamailConnectionComponent {
   protected readonly failureLabel = mailFailureCodeLabel;
   protected readonly testMode = computed(() => this.connection().mode === 'test');
 
-  private readonly originModel = signal({ origin: inject(DOCUMENT).location.origin });
+  private readonly currentOrigin = inject(DOCUMENT).location.origin;
+  private readonly registeredOrigin = computed(() => this.connection().callback_origin);
+  // Only another registered address replaces the typed one: a refresh of the connection must not.
+  private readonly originModel = linkedSignal({
+    source: this.registeredOrigin,
+    computation: (registered) => ({ origin: registered ?? this.currentOrigin }),
+  });
   protected readonly originForm = form(this.originModel);
   protected readonly callbackUrl = computed(
     () => `${this.originModel().origin.trim().replace(/\/+$/, '')}${this.connection().callback_path}`,
   );
 
-  private readonly testModel = linkedSignal<string, { store: string; recipient: string }>({
+  private readonly testModel = linkedSignal<string, { store: string; sender: string; recipient: string }>({
     source: () => this.connection().senders[0]?.store_id ?? '',
-    computation: (store, previous) => ({ store, recipient: previous?.value.recipient ?? '' }),
+    computation: (store, previous) => ({
+      store,
+      sender: previous?.value.sender ?? '',
+      recipient: previous?.value.recipient ?? '',
+    }),
   });
   protected readonly testForm = form(
     this.testModel,
@@ -76,6 +86,7 @@ export class KulamailConnectionComponent {
         when: () => !this.testMode(),
         message: 'Indiquez une boîte de réception que vous contrôlez.',
       });
+      email(path.sender, { message: 'Saisissez une adresse e-mail valide.' });
       email(path.recipient, { message: 'Saisissez une adresse e-mail valide.' });
     },
     { submission: { action: async () => this.test() } },
@@ -97,12 +108,12 @@ export class KulamailConnectionComponent {
     const key = await this.askSecret({
       label: 'clé d’envoi',
       action: 'Remplacer',
-      message: 'La clé actuelle reste utilisée jusqu’à ce qu’un test soit accepté avec la nouvelle.',
+      message: 'La clé actuelle reste utilisée jusqu’à ce que chaque expéditeur en service ait réussi un test avec la nouvelle.',
     });
     if (key) {
       await this.run(
         () => this.api.replaceAdminKulamailSendKey(this.connection().id, { key }),
-        'Nouvelle clé enregistrée. Envoyez un test pour l’utiliser.',
+        'Nouvelle clé enregistrée. Testez chaque expéditeur en service pour l’utiliser.',
       );
     }
   }
@@ -214,11 +225,12 @@ export class KulamailConnectionComponent {
   }
 
   private test(): Promise<void> {
-    const { store, recipient } = this.testModel();
+    const { store, sender, recipient } = this.testModel();
     return this.run(
       () =>
         this.api.testAdminKulamail(this.connection().id, {
           store_id: store,
+          ...(sender.trim() ? { sender_email: sender.trim() } : {}),
           ...(this.testMode() ? {} : { recipient: recipient.trim() }),
         }),
       'Test terminé. Consultez son résultat ci-dessous.',

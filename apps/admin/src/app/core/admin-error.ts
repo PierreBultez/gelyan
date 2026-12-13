@@ -16,7 +16,6 @@ const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
   recipient_refused: 'L’adresse a été refusée. Utilisez un autre moyen de remise.',
   relay_changed: 'Le moyen d’envoi a changé. Confirmez la relance avant de continuer.',
   provider_outcome_unresolved: 'Vérifiez d’abord dans KulaMail que ce message n’a pas été accepté.',
-  suppression_must_be_lifted: 'Débloquez d’abord cette adresse dans KulaMail.',
   full_access_required: 'Ajoutez la clé à droits étendus pour utiliser cette fonction.',
   recipient_erased: 'L’adresse a été effacée : ce message ne peut plus être suivi.',
   decision_not_applicable: 'Cette confirmation ne correspond plus à l’état du message. Relisez sa chronologie.',

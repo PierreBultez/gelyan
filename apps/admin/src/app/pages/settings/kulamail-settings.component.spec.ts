@@ -23,10 +23,12 @@ const CONNECTION = {
   send_key_waiting_for_test: true,
   full_key_stored: false,
   webhook_registered: false,
+  callback_origin: null as string | null,
+  retired_at: null as string | null,
   webhook_secret_stored: false,
   last_callback_at: null as string | null,
   last_test: null as object | null,
-  senders: [{ store_id: 's1', store_name: 'Kopang', sender_email: 'a@example.test', tested: false, in_use: false }],
+  senders: [{ store_id: 's1', store_name: 'Kopang', sender_email: 'a@example.test', tested: false, tested_with_waiting_key: false, in_use: false }],
 };
 const overview = (connections: object[], demo_mode = false) => ({
   connections,
@@ -151,12 +153,13 @@ describe('KulamailSettingsComponent (P1.3e)', () => {
   });
 
   it('sends a replaced secret once and shows provider features only with the full-access key', async () => {
-    const { host, button, settle } = await create(
+    const { host, button, fill, settle } = await create(
       overview([{ ...CONNECTION, mode: 'test', full_key_stored: true }]),
     );
     expect(host.textContent).toContain('boîte simulée');
     expect(host.querySelector('[data-testid="kulamail-test-recipient"]')).toBeNull();
 
+    fill('kulamail-origin', 'https://saisie.example');
     open.mockReturnValue({ afterClosed: () => of('whsec_synthetic') });
     button('Enregistrer le secret')!.click();
     await settle();
@@ -167,11 +170,61 @@ describe('KulamailSettingsComponent (P1.3e)', () => {
     http.expectOne(URL).flush(overview([{ ...CONNECTION, mode: 'test', full_key_stored: true }]));
     await settle();
     expect(host.innerHTML).not.toContain('whsec_synthetic');
+    // The refresh keeps the address being typed.
+    expect(host.textContent).toContain('https://saisie.example/api/webhooks');
 
     button('Consulter l’état du domaine')!.click();
     http.expectOne(`${URL}/connections/k1/domains`).flush([{ domain: 'example.test', status: 'missing' }]);
     await settle();
     expect(host.textContent).toContain('À ajouter dans KulaMail');
     expect(button('Créer le webhook dans KulaMail')).toBeDefined();
+  });
+
+  it('proposes the registered address for a repair and proves a new sender before it is saved', async () => {
+    const { host, button, fill, settle } = await create(
+      overview([
+        {
+          ...CONNECTION,
+          status: 'active',
+          send_key_ready: true,
+          full_key_stored: true,
+          webhook_registered: true,
+          callback_origin: 'https://boutique.example',
+        },
+      ]),
+    );
+    expect(host.textContent).toContain('https://boutique.example/api/webhooks/v1/kulamail/opaque');
+    expect(host.textContent).toContain('à tester avec la nouvelle clé');
+    button('Réparer le webhook')!.click();
+    await settle();
+    const repair = http.expectOne(`${URL}/connections/k1/webhook`);
+    expect(repair.request.body).toEqual({ public_origin: 'https://boutique.example' });
+    repair.flush(CONNECTION);
+    await settle();
+    http.expectOne(URL).flush(overview([{ ...CONNECTION, callback_origin: 'https://boutique.example' }]));
+    await settle();
+
+    fill('kulamail-test-sender', 'nouvelle@example.test');
+    fill('kulamail-test-recipient', 'controle@example.test');
+    button('Envoyer un test')!.click();
+    await settle();
+    const test = http.expectOne(`${URL}/connections/k1/test`);
+    expect(test.request.body).toEqual({
+      store_id: 's1',
+      sender_email: 'nouvelle@example.test',
+      recipient: 'controle@example.test',
+    });
+    test.flush(CONNECTION);
+    await settle();
+    http.expectOne(URL).flush(overview([CONNECTION]));
+  });
+
+  it('lists a retired connection while its keys are still stored', async () => {
+    const { host } = await create(
+      overview([{ ...CONNECTION, status: 'retired', retired_at: '2026-11-10T10:00:00Z' }]),
+    );
+    expect(host.querySelector('details')?.textContent).toContain('retirée le 10 novembre 2026');
+    expect(host.querySelector('details')?.textContent).toContain('30 jours');
+    expect(host.querySelector('gelyan-kulamail-connection')).toBeNull();
   });
 });
