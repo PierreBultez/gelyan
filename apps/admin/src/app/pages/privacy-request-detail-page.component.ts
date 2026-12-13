@@ -86,7 +86,7 @@ const ERASURE_LABELS: Readonly<Record<string, string>> = {
           <section class="space-y-3 rounded-lg border border-line bg-surface p-4" aria-labelledby="actions-title">
             <h2 id="actions-title" class="font-semibold">Actions</h2>
             @if (current.extension_notice_refused) {
-              <gelyan-admin-alert family="danger" title="L’avis de prolongation n’est pas parvenu à la personne" data-testid="extension-refused">
+              <gelyan-admin-alert family="danger" title="L’avis de prolongation n’a pas été remis avec certitude" data-testid="extension-refused">
                 Le délai initial s’applique tant qu’elle n’est pas informée. Prévenez-la par un autre moyen
                 avant ce délai, puis consignez la remise.
               </gelyan-admin-alert>

@@ -73,7 +73,7 @@ const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
   privacy_request_changed: 'La demande a été modifiée entre-temps. Relisez la fiche avant de confirmer.',
   privacy_request_not_ready: 'Cette action exige une identité vérifiée et aucun rapprochement à arbitrer.',
   privacy_transition_refused: 'Cette action n’est plus possible à ce stade de la demande.',
-  privacy_export_required_first: 'La personne doit d’abord recevoir sa copie : préparez l’export, puis attendez son téléchargement ou la remise du message qui l’annonce.',
+  privacy_export_required_first: 'La personne doit d’abord recevoir sa copie : préparez l’export, puis attendez son téléchargement ou la remise du message qui l’annonce. Si l’adresse ne fonctionne pas, saisissez une nouvelle demande avec une autre adresse.',
   invalid_handoff_date: 'Indiquez la date et l’heure réelles de la remise, entre la rédaction de l’avis et maintenant.',
   privacy_export_exists: 'Un export encore valable existe déjà pour cette demande.',
   privacy_request_incomplete: 'Toutes les demandes doivent être exécutées avant une clôture « satisfaite ».',
