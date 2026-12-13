@@ -2,9 +2,10 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PRIVACY_AUDIT_LABELS, privacyStatusLabel } from '../core/admin-status-labels';
+import { ConfirmActionService } from '../core/confirm-action.service';
 import { PrivacyRequestDetailPageComponent } from './privacy-request-detail-page.component';
 import { PrivacyRequestsPageComponent } from './privacy-requests-page.component';
 
@@ -73,7 +74,11 @@ describe('Privacy Admin pages (P1.3c)', () => {
       given_name: 'Léa', family_name: 'Martin', reply_email: 'foyer@example.invalid',
       records: [{ record_type: 'order', record_id: 'o1', basis: 'email_and_name', decision: 'included', label: 'ORD-2026-000001', archived: true }],
       exports: [{ id: 'x1', scope: 'access', created_at: '2026-12-10T10:00:00Z', expires_at: '2026-12-11T10:00:00Z', download_count: 1, byte_size: 900, format_version: '2.0', available: true }],
-      messages: [{ kind: 'export_ready', created_at: '2026-12-10T10:00:00Z', delivery_status: 'sent' }],
+      messages: [{ id: 'm1', kind: 'export_ready', created_at: '2026-12-10T10:00:00Z', delivery_status: 'delivered', simulated: true, can_retry: false }],
+      provider_references: [
+        { message: 'privacy_export_ready', space_name: 'Boutique', sent_at: '2026-12-10T10:00:00Z', provider_message_id: 'msg_1', tracking_tag: 't1' },
+        { message: 'order_confirmation', space_name: 'Boutique', sent_at: '2026-12-09T10:00:00Z', provider_message_id: null, tracking_tag: 't2' },
+      ],
       notices: [], audit: [{ action: 'erasure_executed', recorded_at: '2026-12-10T11:00:00Z', actor_name: 'Camille' }],
       erasure_summary: { erased: { accounts: 1, addresses: 1, carts: 2, sessions_revoked: 1 }, restricted_orders: 1 },
       retention: { orders: [{ order_number: 'ORD-2026-000001', retained_until: '2037-01-01T00:00:00Z', ground: 'accounting_and_contract_evidence' }] },
@@ -86,6 +91,10 @@ describe('Privacy Admin pages (P1.3c)', () => {
     expect(text).toContain('Commandes placées en archive restreinte : 1');
     expect(text).toContain('Adresse et nom identiques');
     expect(text).toContain('Effacement exécuté');
+    expect(text).toContain('Accepté par la messagerie destinataire · simulation');
+    expect(text).toContain('Export RGPD disponible');
+    expect(text).toContain('msg_1');
+    expect(text).toContain('étiquette de suivi t2');
     expect(text).not.toContain('Exécuter l’effacement');
     expect(text).not.toMatch(/\b(accounting_and_contract_evidence|email_and_name|erasure_executed)\b/);
   });
@@ -103,7 +112,7 @@ describe('Privacy Admin pages (P1.3c)', () => {
     fixture.detectChanges();
     const detail = {
       summary: { ...SUMMARY, extended: true }, revision: 4, extension_notice_refused: true, reply_verified: true,
-      records: [], exports: [], messages: [], notices: [], audit: [], retention: {},
+      records: [], exports: [], messages: [], provider_references: [], notices: [], audit: [], retention: {},
     };
     http.expectOne(`${LIST}/req-1`).flush(detail);
     await tick();
@@ -127,5 +136,33 @@ describe('Privacy Admin pages (P1.3c)', () => {
     await tick();
     fixture.detectChanges();
     expect(el.querySelector('[data-testid="extension-refused"]')).toBeNull();
+  });
+
+  it('keeps the original deadline while the notice travels, and sends a held message again', async () => {
+    const confirm = vi.spyOn(TestBed.inject(ConfirmActionService), 'confirm').mockResolvedValue(true);
+    const fixture = TestBed.createComponent(PrivacyRequestDetailPageComponent);
+    fixture.componentRef.setInput('id', 'req-1');
+    fixture.detectChanges();
+    http.expectOne(`${LIST}/req-1`).flush({
+      summary: { ...SUMMARY, extended: true }, revision: 4, extension_notice_pending: true, reply_verified: true,
+      records: [], exports: [], provider_references: [], notices: [], audit: [], retention: {},
+      messages: [{ id: 'm1', kind: 'extension', created_at: '2026-12-10T10:00:00Z', delivery_status: 'failed', simulated: false, can_retry: true }],
+    });
+    await tick();
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-testid="extension-pending"]')?.textContent).toContain('Le délai initial s’applique');
+    expect(el.textContent).toContain('prolongation sans effet pour l’instant');
+    const buttons = Array.from(el.querySelectorAll('button'));
+    expect(buttons.some((b) => b.textContent?.includes('Consigner la remise de l’avis'))).toBe(true);
+    buttons.find((b) => b.textContent?.includes('Renvoyer ce message'))!.click();
+    await tick();
+    expect(confirm).toHaveBeenCalledOnce();
+    const sent = http.expectOne(`${LIST}/req-1/messages/retry`);
+    expect(sent.request.body).toEqual({ revision: 4, message_id: 'm1', confirmed_not_received: true });
+    sent.flush(null);
+    await tick();
+    fixture.detectChanges();
+    http.expectOne(`${LIST}/req-1`);
   });
 });

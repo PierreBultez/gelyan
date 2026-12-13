@@ -488,8 +488,15 @@ export const MAIL_TEMPLATE_OPTIONS: readonly { value: string; label: string }[] 
   )
   .map(([value, label]) => ({ value, label }));
 
+/** Absents de la file d’envoi : visibles seulement dans le dossier RGPD. */
+const PRIVACY_TEMPLATE_LABELS: Readonly<Record<string, string>> = {
+  privacy_verification: 'Lien de confirmation RGPD',
+  privacy_export_ready: 'Export RGPD disponible',
+  privacy_response: 'Réponse ou avis RGPD',
+};
+
 export function mailTemplateLabel(code: string): string {
-  return MAIL_TEMPLATE_LABELS[code] ?? 'Message transactionnel';
+  return MAIL_TEMPLATE_LABELS[code] ?? PRIVACY_TEMPLATE_LABELS[code] ?? 'Message transactionnel';
 }
 
 export const MAIL_RECIPIENT_ROLE_LABELS: Readonly<Record<string, string>> = {
@@ -774,6 +781,7 @@ export const PRIVACY_AUDIT_LABELS: Readonly<Record<string, string>> = {
   erasure_executed: 'Effacement exécuté',
   deadline_extended: 'Délai prolongé',
   extension_notice_handed_over: 'Avis de prolongation remis par un autre moyen',
+  message_retried: 'Message renvoyé',
   recipient_notice_recorded: 'Suivi des destinataires consigné',
   request_closed: 'Demande clôturée',
   archive_read: 'Lecture de l’archive restreinte',

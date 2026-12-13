@@ -2,7 +2,7 @@ import { Component, computed, inject, input, signal } from '@angular/core';
 import { FormField, FormRoot, form, maxLength } from '@angular/forms/signals';
 import { MatButtonModule } from '@angular/material/button';
 import { RouterLink } from '@angular/router';
-import { GelyanAPIService, getPrivacyRequestResource, type PrivacyRecordDto } from '@gelyan/sdk-angular';
+import { GelyanAPIService, getPrivacyRequestResource, type PrivacyMessageDto, type PrivacyRecordDto } from '@gelyan/sdk-angular';
 import { firstValueFrom } from 'rxjs';
 
 import { formatAdminDate, formatAdminDateTime, parisInstant, parisInstants } from '../core/admin-dates';
@@ -10,7 +10,7 @@ import { translateAdminApiError } from '../core/admin-error';
 import {
   ARCHIVE_EXCEPTION_PURPOSE_LABELS, PRIVACY_BASIS_LABELS, PRIVACY_EXPORT_SCOPE_LABELS, PRIVACY_MESSAGE_LABELS,
   PRIVACY_NOTICE_LABELS, PRIVACY_ORIGIN_LABELS, PRIVACY_OUTCOME_LABELS, PRIVACY_RECORD_TYPE_LABELS,
-  RECEIPT_CHANNEL_LABELS, RETENTION_GROUND_LABELS, mailStateLabel, privacyAuditLabel, privacyDecisionLabel, privacyIdentityLabel,
+  RECEIPT_CHANNEL_LABELS, RETENTION_GROUND_LABELS, mailStateLabel, mailTemplateLabel, privacyAuditLabel, privacyDecisionLabel, privacyIdentityLabel,
   privacyRightsLabel, privacyStatusLabel,
 } from '../core/admin-status-labels';
 import { ConfirmActionService } from '../core/confirm-action.service';
@@ -60,7 +60,7 @@ const ERASURE_LABELS: Readonly<Record<string, string>> = {
             <div><dt class="text-text-muted">Personne</dt><dd class="break-words">{{ current.given_name ?? '—' }} {{ current.family_name ?? '' }}</dd></div>
             <div><dt class="text-text-muted">Adresse de réponse</dt><dd class="break-all">{{ current.reply_email ?? 'Supprimée' }}</dd></div>
             <div><dt class="text-text-muted">Reçue le</dt><dd>{{ dateTime(summary.received_at) }}</dd></div>
-            <div><dt class="text-text-muted">Réponse avant le</dt><dd>{{ date(summary.due_at) }}@if (summary.extended) { · délai prolongé}</dd></div>
+            <div><dt class="text-text-muted">Réponse avant le</dt><dd>{{ date(summary.due_at) }}@if (current.extension_notice_refused || current.extension_notice_pending) { · prolongation sans effet pour l’instant} @else if (summary.extended) { · délai prolongé}</dd></div>
             @if (current.order_references) {
               <div><dt class="text-text-muted">Commandes citées</dt><dd class="break-words">{{ current.order_references }}</dd></div>
             }
@@ -87,8 +87,13 @@ const ERASURE_LABELS: Readonly<Record<string, string>> = {
             <h2 id="actions-title" class="font-semibold">Actions</h2>
             @if (current.extension_notice_refused) {
               <gelyan-admin-alert family="danger" title="L’avis de prolongation n’a pas été remis avec certitude" data-testid="extension-refused">
-                Le délai initial s’applique tant qu’elle n’est pas informée. Prévenez-la par un autre moyen
+                Le délai initial s’applique tant que la personne n’est pas informée. Prévenez-la par un autre moyen
                 avant ce délai, puis consignez la remise.
+              </gelyan-admin-alert>
+            } @else if (current.extension_notice_pending) {
+              <gelyan-admin-alert family="info" title="L’avis de prolongation est en cours de remise" data-testid="extension-pending">
+                Le délai initial s’applique jusqu’à la confirmation de sa livraison. Si elle tarde, prévenez la personne
+                par un autre moyen et consignez la remise.
               </gelyan-admin-alert>
             }
             <div class="flex flex-wrap gap-2">
@@ -109,7 +114,7 @@ const ERASURE_LABELS: Readonly<Record<string, string>> = {
                 }
                 <button mat-stroked-button type="button" (click)="choose('notice')">Consigner le suivi d’un destinataire</button>
               }
-              @if (current.extension_notice_refused) {
+              @if (current.extension_notice_refused || current.extension_notice_pending) {
                 <button mat-stroked-button type="button" (click)="choose('handoff')">Consigner la remise de l’avis</button>
               }
               @if (!summary.extended) {
@@ -255,14 +260,33 @@ const ERASURE_LABELS: Readonly<Record<string, string>> = {
                 @else { indisponible }
                 · {{ file.download_count }} téléchargement(s)</li>
             }
-            @for (sent of current.messages; track $index) {
-              <li>{{ messageLabels[sent.kind] ?? 'Message' }} · {{ dateTime(sent.created_at) }}@if (sent.delivery_status) { · {{ mailLabel(sent.delivery_status).label }}}</li>
+            @for (sent of current.messages; track sent.id) {
+              <li>{{ messageLabels[sent.kind] ?? 'Message' }} · {{ dateTime(sent.created_at) }}@if (sent.delivery_status) { · {{ mailLabel(sent.delivery_status, sent.simulated).label }}}
+                @if (sent.can_retry) {
+                  <button mat-button type="button" [disabled]="busy()" (click)="retry(sent)">Renvoyer ce message</button>
+                }</li>
             }
             @for (notice of current.notices; track $index) {
               <li>{{ notice.recipient }} · {{ noticeLabels[notice.action] ?? '' }} · {{ dateTime(notice.recorded_at) }}</li>
             }
           </ul>
         </section>
+
+        @if (current.provider_references.length) {
+          <section class="space-y-2 rounded-lg border border-line bg-surface p-4" aria-labelledby="references-title">
+            <h2 id="references-title" class="font-semibold">Références chez KulaMail</h2>
+            <p class="text-sm text-text-muted">À joindre à une demande d’effacement adressée à KulaMail. Ne les transmettez pas à la personne.</p>
+            <ul class="list-disc ps-6">
+              @for (reference of current.provider_references; track reference.tracking_tag) {
+                <li>{{ templateLabel(reference.message) }} · {{ dateTime(reference.sent_at) }} · espace {{ reference.space_name }}
+                  <span class="block break-all font-mono text-sm">
+                    @if (reference.provider_message_id) { {{ reference.provider_message_id }} }
+                    @else { Identifiant inconnu, étiquette de suivi {{ reference.tracking_tag }} }
+                  </span></li>
+              }
+            </ul>
+          </section>
+        }
 
         <section class="space-y-2 rounded-lg border border-line bg-surface p-4" aria-labelledby="audit-title">
           <h2 id="audit-title" class="font-semibold">Journal</h2>
@@ -305,6 +329,7 @@ export class PrivacyRequestDetailPageComponent {
   protected readonly rightsLabel = privacyRightsLabel;
   protected readonly auditLabel = privacyAuditLabel;
   protected readonly mailLabel = mailStateLabel;
+  protected readonly templateLabel = mailTemplateLabel;
   protected readonly originLabels = PRIVACY_ORIGIN_LABELS;
   protected readonly basisLabels = PRIVACY_BASIS_LABELS;
   protected readonly scopeLabels = PRIVACY_EXPORT_SCOPE_LABELS;
@@ -404,6 +429,21 @@ export class PrivacyRequestDetailPageComponent {
   protected resend() {
     const current = this.request();
     if (current) void this.run(() => this.api.resendPrivacyVerification(this.id(), { revision: current.revision }));
+  }
+
+  protected async retry(sent: PrivacyMessageDto) {
+    const current = this.request();
+    if (!current) return;
+    const ok = await this.confirm.confirm({
+      title: 'Renvoyer ce message ?',
+      message: 'Vérifiez d’abord auprès du service d’envoi qu’il n’est pas déjà parti : la personne pourrait le recevoir deux fois.',
+      confirmLabel: 'Il n’est pas parti, renvoyer',
+    });
+    if (ok) {
+      await this.run(() => this.api.retryPrivacyMessage(this.id(), {
+        revision: current.revision, message_id: sent.id, confirmed_not_received: true,
+      }));
+    }
   }
 
   protected prepareExport() {
