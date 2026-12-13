@@ -226,6 +226,14 @@ describe('KulamailSettingsComponent (P1.3e)', () => {
     http.expectOne(URL).flush(overview([CONNECTION]));
   });
 
+  it.each(['live', 'test'])('warns that activating a %s space retires the active connection for good', async (mode) => {
+    confirm.mockResolvedValue(false);
+    const { button, settle } = await create(overview([{ ...CONNECTION, mode, send_key_ready: true }]));
+    button('Activer la connexion')!.click();
+    await settle();
+    expect(confirm.mock.lastCall?.[0].message).toContain('elle est retirée définitivement');
+  });
+
   it('lists a retired connection while its keys are still stored', async () => {
     const { host } = await create(
       overview([{ ...CONNECTION, status: 'retired', retired_at: '2026-11-10T10:00:00Z' }]),

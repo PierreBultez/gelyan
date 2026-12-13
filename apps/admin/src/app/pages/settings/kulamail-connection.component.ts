@@ -209,9 +209,11 @@ export class KulamailConnectionComponent {
     if (
       await this.confirm.confirm({
         title: test ? 'Activer un espace de test ?' : 'Activer cette connexion ?',
-        message: test
-          ? 'Un espace de test ne remet pas les messages à vos clients. Ne l’utilisez jamais pour une boutique ouverte.'
-          : 'Elle remplace la connexion active de cette entité. Les boutiques restent sur leur transport actuel jusqu’à ce que vous choisissiez KulaMail dans les réglages.',
+        message:
+          (test
+            ? 'Un espace de test ne remet pas les messages à vos clients. Ne l’utilisez jamais pour une boutique ouverte. '
+            : 'Les boutiques restent sur leur transport actuel jusqu’à ce que vous choisissiez KulaMail dans les réglages. ') +
+          'Si une autre connexion de cette entité est active, elle est retirée définitivement : pour la réutiliser, vous devrez l’ajouter de nouveau avec ses clés.',
         confirmLabel: 'Activer',
       })
     ) {
