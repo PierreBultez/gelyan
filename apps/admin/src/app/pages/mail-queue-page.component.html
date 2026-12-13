@@ -185,7 +185,7 @@
                         (click)="toggleDetail(item.id)"
                         [attr.data-testid]="'mail-decide-' + item.id"
                       >
-                        Décider
+                        {{ item.state === 'waiting' ? 'Voir' : 'Décider' }}
                       </button>
                     }
                   </td>

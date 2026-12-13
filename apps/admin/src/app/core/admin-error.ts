@@ -23,6 +23,7 @@ const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
   kulamail_not_ready: 'Activez une connexion KulaMail et testez cet expéditeur avant de choisir ce transport. Rien n’a été enregistré.',
   kulamail_space_already_connected: 'Cet espace est déjà connecté.',
   connection_retired: 'Cette connexion a été retirée.',
+  webhook_address_in_use: 'Cette connexion a déjà un webhook sous une autre adresse publique.',
   connection_changed: 'La connexion a été modifiée entre-temps. Relisez-la avant de continuer.',
   connection_not_tested: 'Envoyez un test accepté avant d’activer la connexion.',
   connection_in_use: 'Une boutique utilise encore cette connexion. Choisissez d’abord un autre transport.',

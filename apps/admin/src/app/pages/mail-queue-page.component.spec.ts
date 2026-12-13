@@ -135,14 +135,14 @@ describe('MailQueuePageComponent', () => {
     http.verify();
   });
 
-  async function create(health = HEALTH_OK) {
+  async function create(health = HEALTH_OK, list: object = LIST) {
     const fixture = TestBed.createComponent(MailQueuePageComponent);
     fixture.detectChanges();
     const search = http.expectOne((r) => r.url === SEARCH);
     http.expectOne((r) => r.url === HEALTH).flush(health);
     expect(search.request.method).toBe('POST');
     expect(search.request.body).toEqual({ limit: 25, offset: 0 });
-    search.flush(LIST);
+    search.flush(list);
     await tick();
     fixture.detectChanges();
     return fixture;
@@ -191,6 +191,15 @@ describe('MailQueuePageComponent', () => {
     ]) {
       expect(content).not.toContain(raw);
     }
+  });
+
+  it('offers to read, not to decide, a late receipt that is still queued', async () => {
+    const fixture = await create(HEALTH_OK, {
+      items: [{ ...LIST.items[3], needs_attention: true }],
+      total: 1,
+    });
+    const button = (fixture.nativeElement as HTMLElement).querySelector('[data-testid="mail-decide-mail-4"]');
+    expect(button?.textContent?.trim()).toBe('Voir');
   });
 
   it('retries in one click only when no check or confirmation is needed', async () => {

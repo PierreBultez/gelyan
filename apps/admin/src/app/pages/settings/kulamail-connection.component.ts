@@ -11,7 +11,7 @@ import { GelyanAPIService, type KulamailConnectionDto, type KulamailDomainDto } 
 import { type Observable, firstValueFrom } from 'rxjs';
 
 import { formatAdminDateTime } from '../../core/admin-dates';
-import { translateAdminApiError } from '../../core/admin-error';
+import { adminProblemCode, translateAdminApiError } from '../../core/admin-error';
 import { type AdminStatusLabel, mailFailureCodeLabel } from '../../core/admin-status-labels';
 import { ConfirmActionService } from '../../core/confirm-action.service';
 import { AdminAlertComponent } from '../../ui/admin-alert.component';
@@ -164,14 +164,25 @@ export class KulamailConnectionComponent {
     }
   }
 
-  protected registerWebhook(): Promise<void> {
-    return this.run(
-      () =>
-        this.api.registerAdminKulamailWebhook(this.connection().id, {
-          public_origin: this.originModel().origin.trim(),
-        }),
-      'Webhook prêt chez KulaMail. Envoyez un test pour vérifier le retour signé.',
-    );
+  protected async registerWebhook(): Promise<void> {
+    const create = (replace_address: boolean) => () =>
+      this.api.registerAdminKulamailWebhook(this.connection().id, {
+        public_origin: this.originModel().origin.trim(),
+        replace_address,
+      });
+    const done = 'Webhook prêt chez KulaMail. Envoyez un test pour vérifier le retour signé.';
+    const refused = await this.run(create(false), done, 'webhook_address_in_use');
+    if (
+      refused &&
+      (await this.confirm.confirm({
+        title: 'Remplacer l’ancienne adresse ?',
+        message: `Un webhook existe déjà pour ${this.connection().callback_origin ?? 'une autre adresse'}. Il sera supprimé de KulaMail. Si une autre installation de la boutique l’utilise, elle ne recevra plus ses retours.`,
+        confirmLabel: 'Remplacer l’adresse',
+        destructive: true,
+      }))
+    ) {
+      await this.run(create(true), done);
+    }
   }
 
   protected async loadDomains(verify: boolean): Promise<void> {
@@ -224,9 +235,9 @@ export class KulamailConnectionComponent {
     }
   }
 
-  private test(): Promise<void> {
+  private async test(): Promise<void> {
     const { store, sender, recipient } = this.testModel();
-    return this.run(
+    await this.run(
       () =>
         this.api.testAdminKulamail(this.connection().id, {
           store_id: store,
@@ -245,18 +256,21 @@ export class KulamailConnectionComponent {
     return firstValueFrom(ref.afterClosed());
   }
 
-  private async run(action: () => Observable<unknown>, done: string): Promise<void> {
-    if (this.busy()) return;
+  /** Returns true when the server refused with `expected`, which the caller then handles. */
+  private async run(action: () => Observable<unknown>, done: string, expected?: string): Promise<boolean> {
+    if (this.busy()) return false;
     this.busy.set(true);
     this.error.set('');
     try {
       await firstValueFrom(action());
       this.snackbar.open(done, 'Fermer', { duration: 5000 });
     } catch (error) {
+      if (expected && adminProblemCode(error) === expected) return true;
       this.error.set(translateAdminApiError(error, 'L’opération a échoué. La connexion n’a pas été modifiée.'));
     } finally {
       this.busy.set(false);
       this.changed.emit();
     }
+    return false;
   }
 }

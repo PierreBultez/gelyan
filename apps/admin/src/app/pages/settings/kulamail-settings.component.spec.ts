@@ -198,8 +198,15 @@ describe('KulamailSettingsComponent (P1.3e)', () => {
     button('Réparer le webhook')!.click();
     await settle();
     const repair = http.expectOne(`${URL}/connections/k1/webhook`);
-    expect(repair.request.body).toEqual({ public_origin: 'https://boutique.example' });
-    repair.flush(CONNECTION);
+    expect(repair.request.body).toEqual({ public_origin: 'https://boutique.example', replace_address: false });
+    repair.flush({ type: 'urn:gelyan:error:webhook_address_in_use' }, { status: 409, statusText: 'x' });
+    await settle();
+    http.expectOne(URL).flush(overview([{ ...CONNECTION, full_key_stored: true, callback_origin: 'https://boutique.example' }]));
+    await settle();
+    expect(confirm.mock.lastCall?.[0].message).toContain('https://boutique.example');
+    const confirmed = http.expectOne(`${URL}/connections/k1/webhook`);
+    expect(confirmed.request.body.replace_address).toBe(true);
+    confirmed.flush(CONNECTION);
     await settle();
     http.expectOne(URL).flush(overview([{ ...CONNECTION, callback_origin: 'https://boutique.example' }]));
     await settle();
