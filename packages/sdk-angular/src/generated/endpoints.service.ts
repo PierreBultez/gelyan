@@ -146,6 +146,7 @@ import type {
   PrivacyErasureResultDto,
   PrivacyExportDocumentDto,
   PrivacyExtensionDto,
+  PrivacyExtensionHandoffDto,
   PrivacyGrantDto,
   PrivacyGrantRequestDto,
   PrivacyHoldDto,
@@ -3834,6 +3835,44 @@ permanently failed refunds), newest first, with the install-wide count of open a
     );
   }
 
+ recordPrivacyExtensionHandoff<TData = void>(id: string,
+    privacyExtensionHandoffDto: PrivacyExtensionHandoffDto, options?: HttpClientBodyOptions): Observable<TData>;
+ recordPrivacyExtensionHandoff<TData = void>(id: string,
+    privacyExtensionHandoffDto: PrivacyExtensionHandoffDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ recordPrivacyExtensionHandoff<TData = void>(id: string,
+    privacyExtensionHandoffDto: PrivacyExtensionHandoffDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  recordPrivacyExtensionHandoff<TData = void>(
+    id: string,
+    privacyExtensionHandoffDto: PrivacyExtensionHandoffDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/extension-handoff`,
+      privacyExtensionHandoffDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/extension-handoff`,
+      privacyExtensionHandoffDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/extension-handoff`,
+      privacyExtensionHandoffDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
  recordPrivacyRecipientNotice<TData = void>(id: string,
     privacyNoticeRequestDto: PrivacyNoticeRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
  recordPrivacyRecipientNotice<TData = void>(id: string,
@@ -6411,6 +6450,7 @@ export type ClosePrivacyRequestClientResult = NonNullable<void>
 export type ExecutePrivacyErasureClientResult = NonNullable<PrivacyErasureResultDto>
 export type PreparePrivacyExportClientResult = NonNullable<PrivacyCreatedDto>
 export type ExtendPrivacyDeadlineClientResult = NonNullable<void>
+export type RecordPrivacyExtensionHandoffClientResult = NonNullable<void>
 export type RecordPrivacyRecipientNoticeClientResult = NonNullable<void>
 export type LinkPrivacyRecordClientResult = NonNullable<void>
 export type DecidePrivacyRecordClientResult = NonNullable<void>

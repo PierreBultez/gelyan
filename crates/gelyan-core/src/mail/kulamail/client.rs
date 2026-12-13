@@ -364,7 +364,8 @@ impl KulamailClient {
             "COMPLAINED" => EmailReceiptOutcome::Complained,
             "FAILED" => EmailReceiptOutcome::Failed,
             "CANCELLED" => EmailReceiptOutcome::Cancelled,
-            "QUEUED" | "SENDING" | "SENT" => EmailReceiptOutcome::Accepted,
+            "SENT" => EmailReceiptOutcome::Sent,
+            "QUEUED" | "SENDING" => EmailReceiptOutcome::Accepted,
             // The id proves the provider holds the message. Dropping it would invite a duplicate;
             // callbacks or the unconfirmed alert settle the rest.
             _ => {
@@ -508,22 +509,23 @@ async fn execute(request: RequestBuilder) -> Result<(StatusCode, Vec<u8>), CallE
         .and_then(|v| v.to_str().ok())
         .and_then(parse_retry_after);
     let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| CallError::new(CallOutcome::Unknown, "kulamail_connection_lost"))?
-    {
-        if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
-            return Err(CallError::new(
-                CallOutcome::Unknown,
-                "kulamail_unreadable_response",
-            ));
+    let broken = loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES => {
+                break Some("kulamail_unreadable_response");
+            }
+            Ok(Some(chunk)) => bytes.extend_from_slice(&chunk),
+            Ok(None) => break None,
+            Err(_) => break Some("kulamail_connection_lost"),
         }
-        bytes.extend_from_slice(&chunk);
-    }
+    };
     if status.is_success() {
-        return Ok((status, bytes));
+        return match broken {
+            Some(code) => Err(CallError::new(CallOutcome::Unknown, code)),
+            None => Ok((status, bytes)),
+        };
     }
+    // The status and `Retry-After` came before the body: a truncated body does not change them.
     let (outcome, code) = classify(status, &bytes);
     Err(CallError {
         outcome,

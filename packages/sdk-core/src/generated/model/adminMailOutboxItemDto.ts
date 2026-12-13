@@ -54,6 +54,8 @@ export interface AdminMailOutboxItemDto {
   recipient_role: string;
   /** A retry requires `accept_relay_change: true`. */
   requires_relay_decision: boolean;
+  /** Sent through a KulaMail test space: the outcome is simulated. */
+  simulated: boolean;
   /** @nullable */
   smtp_reply_code?: number | null;
   /**

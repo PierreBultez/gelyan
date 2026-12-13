@@ -75,6 +75,8 @@ pub struct KulamailTestDto {
     /// Verified callback received for this very test.
     #[schema(value_type = Option<String>, format = DateTime)]
     pub callback_at: Option<String>,
+    /// That callback was signed with the secret in use. Otherwise a new test is needed.
+    pub callback_current: bool,
 }
 
 /// A connection without any credential: stored keys are only reported as present.
@@ -91,6 +93,8 @@ pub struct KulamailConnectionDto {
     /// Path to append to the public address of the API.
     pub callback_path: String,
     pub send_key_ready: bool,
+    /// KulaMail refused the key in use during the latest test.
+    pub send_key_refused: bool,
     pub send_key_waiting_for_test: bool,
     pub full_key_stored: bool,
     pub webhook_secret_stored: bool,
@@ -113,6 +117,8 @@ pub struct KulamailConnectionDto {
 pub struct KulamailOverviewDto {
     /// Every KulaMail operation is disabled in demo mode.
     pub demo_mode: bool,
+    /// Only a shop closed to customers may activate a test space.
+    pub test_spaces_allowed: bool,
     pub legal_entities: Vec<KulamailEntityDto>,
     pub connections: Vec<KulamailConnectionDto>,
 }
@@ -183,13 +189,19 @@ pub struct KulamailActivateRequest {
     /// Required for a test space, which does not deliver customer messages.
     #[serde(default)]
     pub accept_test_mode: bool,
+    /// Active connection of this legal entity that the administrator agreed to retire, if any.
+    /// Another one answers `409 connection_changed`.
+    pub replaces: Option<Uuid>,
 }
 
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AdminMailCloseRequest {
-    /// `confirmed_at_provider` or `handled_otherwise`.
+    /// One of the `close_bases` of the message.
     pub basis: AdminMailDecisionBasisDto,
+    /// `revision` of the displayed detail. A message that changed since answers
+    /// `409 delivery_changed`.
+    pub revision: String,
 }
 
 impl From<SenderState> for KulamailSenderDto {
@@ -213,6 +225,7 @@ impl From<SenderTest> for KulamailTestDto {
             failure_code: v.failure_code,
             started_at: format_rfc3339(v.started_at),
             callback_at: v.callback_at.map(format_rfc3339),
+            callback_current: v.callback_current,
         }
     }
 }
@@ -232,6 +245,7 @@ impl From<ConnectionView> for KulamailConnectionDto {
             space_name: v.space_name,
             callback_path: v.callback_path,
             send_key_ready: v.send_key_ready,
+            send_key_refused: v.send_key_refused,
             send_key_waiting_for_test: v.send_key_waiting_for_test,
             full_key_stored: v.full_key_stored,
             webhook_secret_stored: v.webhook_secret_stored,
@@ -250,6 +264,7 @@ impl From<ConnectionsOverview> for KulamailOverviewDto {
     fn from(v: ConnectionsOverview) -> Self {
         Self {
             demo_mode: v.demo_mode,
+            test_spaces_allowed: v.test_spaces_allowed,
             legal_entities: v
                 .legal_entities
                 .into_iter()
@@ -442,7 +457,7 @@ pub async fn put_webhook_secret(
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "Insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Unknown connection", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 409, description = "Full-access key required, webhook under another address, or refused by the provider", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Full-access key required, registration already running, webhook under another address, or refused by the provider", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "The address is not a public https:// origin", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 429, description = "KulaMail asked to slow down. See `Retry-After`", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 503, description = "The KulaMail integration is not started", body = ProblemDetails, content_type = "application/problem+json"),
@@ -550,7 +565,7 @@ pub async fn post_test(
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "Insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Unknown connection", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 409, description = "Not tested, a sender in use is not tested, or test mode not confirmed", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Not tested, a sender in use is not tested, test space refused or not confirmed, or another connection is active", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 503, description = "The KulaMail integration is not started", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
@@ -563,7 +578,7 @@ pub async fn post_activate(
     let (service, actor) = settings_service(&state, &auth)?;
     Ok(Json(
         service
-            .activate(actor, id, body.accept_test_mode)
+            .activate(actor, id, body.accept_test_mode, body.replaces)
             .await?
             .into(),
     ))
@@ -599,8 +614,8 @@ pub async fn post_retire(
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "Insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Not found, or never sent through KulaMail", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 409, description = "Full-access key required, address erased or demo mode", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 429, description = "Checked less than a minute ago, or KulaMail asked to slow down. See `Retry-After`", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Full-access key required or refused, address erased, provider unreachable or demo mode", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 429, description = "Just checked, lookups paused or limited, or KulaMail asked to slow down. See `Retry-After`", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 503, description = "The KulaMail integration is not started", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
@@ -626,7 +641,7 @@ pub async fn post_check_message(
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "Insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Not found", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 409, description = "This message does not wait for a decision", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "This message does not wait for a decision, changed since it was displayed, or its facts contradict this reason", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "This reason does not close a message", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
@@ -638,7 +653,14 @@ pub async fn post_close_message(
 ) -> Result<Json<AdminMailOutboxDetailDto>, ApiError> {
     require_mail_queue_role(&auth, "/api/admin/v1/mail/outbox/{id}/close")?;
     get_email_outbox_detail(&state.db, id).await?;
-    delivery::close_email(&state.db, id, auth.session.admin.id, body.basis.into()).await?;
+    delivery::close_email(
+        &state.db,
+        id,
+        auth.session.admin.id,
+        body.basis.into(),
+        &body.revision,
+    )
+    .await?;
     Ok(Json(get_email_outbox_detail(&state.db, id).await?.into()))
 }
 

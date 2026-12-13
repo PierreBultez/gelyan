@@ -33,6 +33,8 @@ export interface AdminMailOutboxDetailDto {
      * @nullable
      */
   relay_id?: string | null;
+  /** Opaque version of the displayed state, to send back with a close decision. */
+  revision: string;
   timeline: AdminMailFactDto[];
   updated_at: string;
 }

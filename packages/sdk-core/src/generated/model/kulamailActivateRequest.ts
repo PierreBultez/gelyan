@@ -9,4 +9,10 @@
 export interface KulamailActivateRequest {
   /** Required for a test space, which does not deliver customer messages. */
   accept_test_mode?: boolean;
+  /**
+     * Active connection of this legal entity that the administrator agreed to retire, if any.
+     * Another one answers `409 connection_changed`.
+     * @nullable
+     */
+  replaces?: string | null;
 }

@@ -37,6 +37,10 @@ pub struct Summary {
     /// Combined delivery state of the receipt; the last known one once the message is purged.
     pub receipt_state: Option<String>,
     pub receipt_needs_attention: bool,
+    /// Sent through a test space, which only simulates deliveries.
+    pub receipt_simulated: bool,
+    /// A first attempt failed and another one is planned: nothing to decide yet.
+    pub receipt_retrying: bool,
 }
 
 #[derive(sqlx::FromRow, Serialize)]
@@ -219,22 +223,16 @@ async fn queue_page(
                 COALESCE(e.status, history.status) AS receipt_status,
                 COALESCE(e.transport_code, history.transport) AS receipt_transport,
                 COALESCE(ds.state, history.state) AS receipt_state,
-                COALESCE(ds.needs_attention, FALSE) AS receipt_needs_attention
+                COALESCE(ds.needs_attention, FALSE) AS receipt_needs_attention,
+                COALESCE(ds.simulated, history.simulated, FALSE) AS receipt_simulated,
+                COALESCE(e.status IN ('pending', 'in_progress', 'sending') AND e.failure_code IS NOT NULL, FALSE) AS receipt_retrying
          FROM withdrawal_reviews r JOIN withdrawal_requests w ON w.id = r.withdrawal_id
          JOIN stores s ON s.id = r.store_id JOIN channels c ON c.id = s.channel_id
          LEFT JOIN orders o ON o.id = r.order_id
          LEFT JOIN withdrawal_delivery_refund_review delivery ON delivery.withdrawal_id = r.withdrawal_id
          LEFT JOIN email_outbox e ON e.template_id = 'withdrawal_acknowledgment'
              AND e.payload ->> 'withdrawal_id' = w.id::text
-         LEFT JOIN LATERAL (
-             SELECT CASE WHEN starts_with(h.status, 'remote_') THEN 'sent' ELSE h.status END AS status, h.transport,
-                    CASE WHEN starts_with(h.status, 'remote_') THEN replace(substr(h.status, 8), 'suppressed', 'blocked')
-                         WHEN h.status = 'sent' THEN CASE h.transport WHEN 'kulamail' THEN 'accepted'
-                             WHEN 'capture' THEN 'captured' ELSE 'relayed' END
-                         WHEN h.status = 'uncertain' THEN 'to_check' WHEN h.status = 'failed' THEN 'failed'
-                         ELSE 'waiting' END AS state
-             FROM withdrawal_mail_history h WHERE h.withdrawal_id = w.id ORDER BY h.id DESC LIMIT 1
-         ) history ON true
+         LEFT JOIN withdrawal_receipt_history history ON history.withdrawal_id = w.id
          LEFT JOIN mail_delivery_states ds ON ds.email_id = e.id
          WHERE ($1::uuid IS NULL OR c.id = $1)
            AND ($2::text IS NULL OR r.status = $2)
@@ -277,21 +275,15 @@ pub async fn detail(pool: &PgPool, id: Uuid, channel: Option<Uuid>) -> Result<De
                 r.review_flags, delivery.withdrawal_id IS NOT NULL AS shipping_refund_pending, e.id AS email_id, COALESCE(e.status, history.status) AS receipt_status,
                 COALESCE(e.transport_code, history.transport) AS receipt_transport,
                 COALESCE(ds.state, history.state) AS receipt_state,
-                COALESCE(ds.needs_attention, FALSE) AS receipt_needs_attention
+                COALESCE(ds.needs_attention, FALSE) AS receipt_needs_attention,
+                COALESCE(ds.simulated, history.simulated, FALSE) AS receipt_simulated,
+                COALESCE(e.status IN ('pending', 'in_progress', 'sending') AND e.failure_code IS NOT NULL, FALSE) AS receipt_retrying
          FROM withdrawal_reviews r JOIN withdrawal_requests w ON w.id = r.withdrawal_id
          JOIN stores s ON s.id = r.store_id LEFT JOIN orders o ON o.id = r.order_id
          LEFT JOIN withdrawal_delivery_refund_review delivery ON delivery.withdrawal_id = r.withdrawal_id
          LEFT JOIN email_outbox e ON e.template_id = 'withdrawal_acknowledgment'
             AND e.payload ->> 'withdrawal_id' = r.withdrawal_id::text
-         LEFT JOIN LATERAL (
-             SELECT CASE WHEN starts_with(h.status, 'remote_') THEN 'sent' ELSE h.status END AS status, h.transport,
-                    CASE WHEN starts_with(h.status, 'remote_') THEN replace(substr(h.status, 8), 'suppressed', 'blocked')
-                         WHEN h.status = 'sent' THEN CASE h.transport WHEN 'kulamail' THEN 'accepted'
-                             WHEN 'capture' THEN 'captured' ELSE 'relayed' END
-                         WHEN h.status = 'uncertain' THEN 'to_check' WHEN h.status = 'failed' THEN 'failed'
-                         ELSE 'waiting' END AS state
-             FROM withdrawal_mail_history h WHERE h.withdrawal_id = r.withdrawal_id ORDER BY h.id DESC LIMIT 1
-         ) history ON true
+         LEFT JOIN withdrawal_receipt_history history ON history.withdrawal_id = w.id
          LEFT JOIN mail_delivery_states ds ON ds.email_id = e.id
          WHERE r.withdrawal_id = $1 AND ($2::uuid IS NULL OR s.channel_id = $2)",
     ).bind(id).bind(channel).fetch_optional(&mut *tx).await.map_err(db_error)?.ok_or_else(not_found)?;

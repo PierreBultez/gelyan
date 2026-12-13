@@ -235,8 +235,8 @@ async fn r07_a_connection_activated_meanwhile_is_not_retired(pool: PgPool) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
-    let (kula, admin) = (shop.kula.clone(), shop.admin);
-    let activate = tokio::spawn(async move { kula.activate(admin, b, false).await });
+    let (kula, admin, first) = (shop.kula.clone(), shop.admin, shop.connection);
+    let activate = tokio::spawn(async move { kula.activate(admin, b, false, Some(first)).await });
     wait_for(1).await;
     let kula = shop.kula.clone();
     let retire = tokio::spawn(async move { kula.retire(admin, b).await });

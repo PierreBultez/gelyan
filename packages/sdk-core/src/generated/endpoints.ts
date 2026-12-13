@@ -128,6 +128,7 @@ import type {
   PrivacyErasureResultDto,
   PrivacyExportDocumentDto,
   PrivacyExtensionDto,
+  PrivacyExtensionHandoffDto,
   PrivacyGrantDto,
   PrivacyGrantRequestDto,
   PrivacyHoldDto,
@@ -7041,6 +7042,89 @@ export const extendPrivacyDeadline = async (id: string,
 
   const data: extendPrivacyDeadlineResponse['data'] = body ? JSON.parse(body) : undefined
   return { data, status: res.status, headers: res.headers } as extendPrivacyDeadlineResponse
+}
+
+
+
+export type recordPrivacyExtensionHandoffResponse204 = {
+  data: void
+  status: 204
+}
+
+export type recordPrivacyExtensionHandoffResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type recordPrivacyExtensionHandoffResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type recordPrivacyExtensionHandoffResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type recordPrivacyExtensionHandoffResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type recordPrivacyExtensionHandoffResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type recordPrivacyExtensionHandoffResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type recordPrivacyExtensionHandoffResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type recordPrivacyExtensionHandoffResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type recordPrivacyExtensionHandoffResponseSuccess = (recordPrivacyExtensionHandoffResponse204) & {
+  headers: Headers;
+};
+export type recordPrivacyExtensionHandoffResponseError = (recordPrivacyExtensionHandoffResponse400 | recordPrivacyExtensionHandoffResponse403 | recordPrivacyExtensionHandoffResponse404 | recordPrivacyExtensionHandoffResponse409 | recordPrivacyExtensionHandoffResponse413 | recordPrivacyExtensionHandoffResponse415 | recordPrivacyExtensionHandoffResponse422 | recordPrivacyExtensionHandoffResponse429) & {
+  headers: Headers;
+};
+
+export type recordPrivacyExtensionHandoffResponse = (recordPrivacyExtensionHandoffResponseSuccess | recordPrivacyExtensionHandoffResponseError)
+
+export const getRecordPrivacyExtensionHandoffUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/privacy/requests/${id}/extension-handoff`
+}
+
+export const recordPrivacyExtensionHandoff = async (id: string,
+    privacyExtensionHandoffDto: PrivacyExtensionHandoffDto, options?: RequestInit): Promise<recordPrivacyExtensionHandoffResponse> => {
+
+  const res = await fetch(getRecordPrivacyExtensionHandoffUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(privacyExtensionHandoffDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: recordPrivacyExtensionHandoffResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as recordPrivacyExtensionHandoffResponse
 }
 
 

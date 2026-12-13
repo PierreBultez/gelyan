@@ -22,7 +22,7 @@ use super::feedback::{
 };
 use super::transport::{BoundRoute, ConnectionRoute, relay_id};
 use super::{KULAMAIL_TRANSPORT, conflict, db};
-use crate::mail::outbox::EmailOutboxRow;
+use crate::mail::outbox::{Acceptance, EmailOutboxRow};
 
 /// KulaMail does not publish how long it remembers an idempotency key. Gelyan never relies on
 /// one for longer than this.
@@ -83,7 +83,8 @@ pub async fn latest(
 
 /// Outcome of recording an attempt before its handoff.
 pub(crate) enum Binding {
-    Bound(EmailRoute),
+    /// Route of this request, and the request it belongs to.
+    Bound(EmailRoute, Uuid),
     /// The message can no longer be built, or no longer matches the unresolved request.
     Refused(EmailTransportError),
 }
@@ -144,13 +145,13 @@ pub(crate) async fn bind_attempt_tx(
         }
     };
     let digest = digest(service_key, request.body());
-    match reusable {
+    let delivery_id = match reusable {
         Some(d) if d.outcome_open && d.request_digest.as_deref() != Some(digest.as_str()) => {
             return Ok(Binding::Refused(EmailTransportError::uncertain(
                 "kulamail_request_changed",
             )));
         }
-        Some(d) if d.outcome_open => {}
+        Some(d) if d.outcome_open => d.id,
         // Everything the provider answered so far was a refusal: start again under this key.
         Some(d) => {
             sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -163,34 +164,38 @@ pub(crate) async fn bind_attempt_tx(
             .execute(&mut **tx)
             .await
             .map_err(db)?;
+            d.id
         }
-        None => {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "INSERT INTO kulamail_deliveries
+        None => sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO kulamail_deliveries
                     (email_id, generation, connection_id, space_id, mode, idempotency_key,
                      correlation_id, request_digest, next_check_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now() + interval '{FIRST_CHECK}')"
-            )))
-            .bind(row.id)
-            .bind(generation)
-            .bind(connection.connection_id)
-            .bind(&connection.space_id)
-            .bind(&connection.mode)
-            .bind(&idempotency_key)
-            .bind(correlation_id)
-            .bind(&digest)
-            .execute(&mut **tx)
-            .await
-            .map_err(db)?;
-        }
-    }
-    Ok(Binding::Bound(EmailRoute::with_private(
-        route.relay_id().to_owned(),
-        std::sync::Arc::new(BoundRoute {
-            send_key: connection.send_key.clone(),
-            request,
-        }),
-    )))
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now() + interval '{FIRST_CHECK}')
+                 RETURNING id"
+        )))
+        .bind(row.id)
+        .bind(generation)
+        .bind(connection.connection_id)
+        .bind(&connection.space_id)
+        .bind(&connection.mode)
+        .bind(&idempotency_key)
+        .bind(correlation_id)
+        .bind(&digest)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?,
+    };
+    Ok(Binding::Bound(
+        EmailRoute::with_private(
+            route.relay_id().to_owned(),
+            std::sync::Arc::new(BoundRoute {
+                mode: connection.mode.clone(),
+                send_key: connection.send_key.clone(),
+                request,
+            }),
+        ),
+        delivery_id,
+    ))
 }
 
 fn digest(key: &[u8], body: &[u8]) -> String {
@@ -203,7 +208,7 @@ fn digest(key: &[u8], body: &[u8]) -> String {
 /// What the provider record says about a finished handoff.
 pub(crate) enum HandoffFact {
     /// The provider holds the message.
-    Accepted(String),
+    Accepted(Acceptance),
     /// The provider holds the message but will not send it.
     Suppressed,
     /// Established refusal, nothing unresolved.
@@ -215,48 +220,128 @@ pub(crate) enum HandoffFact {
     },
 }
 
-/// Combine the HTTP answer with what callbacks already proved, in the settling transaction.
-/// The caller holds the outbox row lock.
-pub(crate) async fn settle_answer_tx(
+/// Date and id of the best proof held for an email, whatever request it belongs to. The date is
+/// the one the provider gave for its acceptance. Callbacks do not carry it, so without an answer
+/// it is the start of the request: an alert may come early, never late.
+async fn proof_of(
     tx: &mut Transaction<'_, Postgres>,
     email_id: Uuid,
-    result: &Result<EmailSendReceipt, EmailTransportError>,
-) -> Result<HandoffFact, GelyanError> {
-    let Some(d) = latest(tx, email_id, true).await? else {
-        return Err(GelyanError::Internal {
-            message: "a KulaMail handoff has no recorded request".to_owned(),
-        });
+) -> Result<Option<(String, bool, OffsetDateTime)>, GelyanError> {
+    sqlx::query_as(
+        "SELECT d.provider_message_id, d.remote_status IS NOT DISTINCT FROM 'suppressed',
+                COALESCE((SELECT min(n.occurred_at) FROM kulamail_events n
+                          WHERE n.delivery_id = d.id AND n.source <> 'callback'
+                            AND n.event_type = 'accepted'), d.first_attempt_at)
+         FROM kulamail_deliveries d
+         WHERE d.email_id = $1 AND d.provider_message_id IS NOT NULL
+         ORDER BY (d.remote_status IS NOT DISTINCT FROM 'suppressed'),
+                  (COALESCE(d.remote_status, '') IN ('delivered', 'complained')) DESC,
+                  d.generation DESC
+         LIMIT 1",
+    )
+    .bind(email_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)
+}
+
+/// Settle an outbox row from what the provider already proved, without any new request.
+/// `false` when nothing is proved. The caller holds the outbox row lock and decides that no
+/// other worker owns the row.
+pub(crate) async fn settle_proved_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    row: &EmailOutboxRow,
+) -> Result<bool, GelyanError> {
+    if row.transport_code.as_deref() != Some(KULAMAIL_TRANSPORT) {
+        return Ok(false);
+    }
+    let Some((id, suppressed, accepted_at)) = proof_of(tx, row.id).await? else {
+        return Ok(false);
     };
-    if let Ok(receipt) = result
-        && let Some(id) = receipt.provider_message_id.as_deref()
+    if suppressed {
+        sqlx::query(
+            "UPDATE email_outbox SET status = 'failed', failure_category = 'permanent',
+                    failure_code = 'kulamail_suppressed', smtp_reply_code = NULL,
+                    locked_job_id = NULL, locked_at = NULL
+             WHERE id = $1 AND status IN ('pending', 'in_progress', 'sending', 'uncertain')",
+        )
+        .bind(row.id)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+        return Ok(true);
+    }
+    sqlx::query(
+        "UPDATE email_outbox SET status = 'sent', accepted_at = LEAST($3, now()),
+                provider_message_id = $2, failure_category = NULL, failure_code = NULL,
+                smtp_reply_code = NULL, locked_job_id = NULL, locked_at = NULL
+         WHERE id = $1 AND status <> 'sent'",
+    )
+    .bind(row.id)
+    .bind(id)
+    .bind(accepted_at)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(true)
+}
+
+async fn by_id(
+    tx: &mut Transaction<'_, Postgres>,
+    delivery_id: Uuid,
+) -> Result<Delivery, GelyanError> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM kulamail_deliveries WHERE id = $1 FOR UPDATE"
+    )))
+    .bind(delivery_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)
+}
+
+/// Keep what an answer proves, on the request that was sent. Returns `false` when the answer
+/// names another message than the one already known.
+pub(crate) async fn record_answer_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    delivery_id: Uuid,
+    started_at: OffsetDateTime,
+    result: &Result<EmailSendReceipt, EmailTransportError>,
+) -> Result<bool, GelyanError> {
+    let d = by_id(tx, delivery_id).await?;
+    let Ok(receipt) = result else {
+        return Ok(true);
+    };
+    let Some(id) = receipt.provider_message_id.as_deref() else {
+        return Ok(true);
+    };
+    if d.provider_message_id
+        .as_deref()
+        .is_some_and(|known| known != id)
     {
-        if d.provider_message_id
-            .as_deref()
-            .is_some_and(|known| known != id)
-        {
-            return Ok(HandoffFact::Unresolved {
-                error: EmailTransportError::uncertain("kulamail_response_mismatch"),
-                replayable: false,
-            });
-        }
-        let accepted_at = receipt.accepted_at.unwrap_or_else(OffsetDateTime::now_utc);
-        // The answer dates the acceptance only. A later outcome is known as of now.
-        let (kind, occurred_at) = match receipt.outcome {
-            EmailReceiptOutcome::Accepted => (RemoteStatus::Accepted, accepted_at),
-            EmailReceiptOutcome::Suppressed => (RemoteStatus::Suppressed, accepted_at),
-            EmailReceiptOutcome::Delivered => (RemoteStatus::Delivered, OffsetDateTime::now_utc()),
-            EmailReceiptOutcome::Bounced => (RemoteStatus::Bounced, OffsetDateTime::now_utc()),
-            EmailReceiptOutcome::Complained => {
-                (RemoteStatus::Complained, OffsetDateTime::now_utc())
-            }
-            EmailReceiptOutcome::Failed => (RemoteStatus::Failed, OffsetDateTime::now_utc()),
-            EmailReceiptOutcome::Cancelled => (RemoteStatus::Cancelled, OffsetDateTime::now_utc()),
-        };
+        return Ok(false);
+    }
+    let accepted_at = receipt.accepted_at.unwrap_or(started_at);
+    let later = match receipt.outcome {
+        EmailReceiptOutcome::Accepted => None,
+        EmailReceiptOutcome::Sent => Some((RemoteStatus::Sent, started_at)),
+        EmailReceiptOutcome::Suppressed => Some((RemoteStatus::Suppressed, accepted_at)),
+        // A replay tells the current state, not when it was reached. It was true when the
+        // request left at the earliest: any event the provider dates after that is more recent.
+        EmailReceiptOutcome::Delivered => Some((RemoteStatus::Delivered, started_at)),
+        EmailReceiptOutcome::Bounced => Some((RemoteStatus::Bounced, started_at)),
+        EmailReceiptOutcome::Complained => Some((RemoteStatus::Complained, started_at)),
+        EmailReceiptOutcome::Failed => Some((RemoteStatus::Failed, started_at)),
+        EmailReceiptOutcome::Cancelled => Some((RemoteStatus::Cancelled, started_at)),
+    };
+    // A blocked message was never accepted for delivery.
+    let accepted = (receipt.outcome != EmailReceiptOutcome::Suppressed)
+        .then_some((RemoteStatus::Accepted, accepted_at));
+    for (status, occurred_at) in accepted.into_iter().chain(later) {
         let event = ProviderEvent {
             connection_id: d.connection_id,
             source: EventSource::Response,
-            dedupe_key: format!("response:{id}:{}", kind.as_str()),
-            status: kind,
+            dedupe_key: format!("response:{id}:{}", status.as_str()),
+            status,
             reason: None,
             provider_message_id: id.to_owned(),
             correlation_id: Some(d.correlation_id),
@@ -265,28 +350,43 @@ pub(crate) async fn settle_answer_tx(
         if let Some(event_id) = record_event_tx(tx, &event).await? {
             link_and_apply_tx(tx, event_id).await?;
         }
-        // Callbacks received before this answer are waiting for the provider id.
-        link_waiting_tx(tx, d.connection_id, id).await?;
     }
-    let current = latest(tx, email_id, true).await?.unwrap_or(d);
-    if current.remote_status.as_deref() == Some("suppressed") {
-        return Ok(HandoffFact::Suppressed);
+    // Callbacks received before this answer are waiting for the provider id.
+    link_waiting_tx(tx, d.connection_id, id).await?;
+    Ok(true)
+}
+
+/// Combine the HTTP answer with what callbacks already proved, in the settling transaction.
+/// The caller holds the outbox row lock and the lease of the attempt.
+pub(crate) async fn settle_answer_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    email_id: Uuid,
+    delivery_id: Uuid,
+    started_at: OffsetDateTime,
+    result: &Result<EmailSendReceipt, EmailTransportError>,
+) -> Result<HandoffFact, GelyanError> {
+    if !record_answer_tx(tx, delivery_id, started_at, result).await? {
+        return Ok(HandoffFact::Unresolved {
+            error: EmailTransportError::uncertain("kulamail_response_mismatch"),
+            replayable: false,
+        });
     }
-    if let Some(id) = current.provider_message_id {
-        return Ok(HandoffFact::Accepted(id));
+    if let Some((id, suppressed, at)) = proof_of(tx, email_id).await? {
+        return Ok(if suppressed {
+            HandoffFact::Suppressed
+        } else {
+            HandoffFact::Accepted(Acceptance {
+                provider_message_id: Some(id),
+                at: Some(at),
+            })
+        });
     }
+    let current = by_id(tx, delivery_id).await?;
     let error = match result {
         Ok(_) => EmailTransportError::uncertain("kulamail_response_mismatch"),
         Err(error) => error.clone(),
     };
-    let first_attempt: bool = sqlx::query_scalar(
-        "SELECT d.first_attempt_at = e.last_attempt_at FROM kulamail_deliveries d
-         JOIN email_outbox e ON e.id = d.email_id WHERE d.id = $1",
-    )
-    .bind(current.id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db)?;
+    let first_attempt = current.first_attempt_at == started_at;
     // A refusal closes the request only when no earlier attempt of it is still unresolved.
     if first_attempt && error.category != EmailFailureCategory::Uncertain {
         sqlx::query(
@@ -344,6 +444,17 @@ impl DecisionBasis {
             Self::ConfirmedAtProvider => "confirmed_at_provider",
             Self::HandledOtherwise => "handled_otherwise",
         }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        [
+            Self::NotReceivedByProvider,
+            Self::ConfirmedAtProvider,
+            Self::HandledOtherwise,
+        ]
+        .into_iter()
+        .find(|basis| basis.as_str() == raw)
     }
 }
 
@@ -461,11 +572,14 @@ async fn record_decision_tx(
 }
 
 /// Stop following a message that needs attention, without changing what is known about it.
+/// `seen` is the revision of the detail the operator decided on: a fact learned since then is
+/// shown before any decision covers it.
 pub async fn close_email(
     pool: &sqlx::PgPool,
     email_id: Uuid,
     actor_id: Uuid,
     basis: DecisionBasis,
+    seen: &str,
 ) -> Result<(), GelyanError> {
     if !matches!(
         basis,
@@ -483,17 +597,30 @@ pub async fn close_email(
         .ok_or_else(|| GelyanError::NotFound {
             resource: format!("email_outbox {email_id}"),
         })?;
-    let needs_attention: bool =
-        sqlx::query_scalar("SELECT needs_attention FROM mail_delivery_states WHERE email_id = $1")
-            .bind(row.id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db)?;
+    let (needs_attention, close_bases, revision): (bool, Vec<String>, String) = sqlx::query_as(
+        "SELECT needs_attention, close_bases, revision FROM mail_delivery_states WHERE email_id = $1",
+    )
+    .bind(row.id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db)?;
+    if revision != seen {
+        return Err(conflict(
+            "delivery_changed",
+            "this message changed since it was displayed; read its new state first",
+        ));
+    }
     // A late message that is still queued needs attention, but it will be sent: not closable.
-    if !needs_attention || !matches!(row.status.as_str(), "failed" | "uncertain" | "sent") {
+    if !needs_attention || close_bases.is_empty() {
         return Err(conflict(
             "not_closable",
             "this message does not need a decision",
+        ));
+    }
+    if !close_bases.iter().any(|allowed| allowed == basis.as_str()) {
+        return Err(conflict(
+            "decision_not_applicable",
+            "the facts recorded for this message contradict that reason",
         ));
     }
     record_decision_tx(&mut tx, email_id, actor_id, "close", Some(basis), false).await?;

@@ -170,6 +170,10 @@ pub struct WithdrawalSummaryDto {
     /// Same values as the `state` of a message in the e-mail queue.
     pub receipt_state: Option<String>,
     pub receipt_needs_attention: bool,
+    /// Sent through a KulaMail test space, which only simulates deliveries.
+    pub receipt_simulated: bool,
+    /// A first attempt failed and another one is planned automatically.
+    pub receipt_retrying: bool,
 }
 
 impl From<review::Summary> for WithdrawalSummaryDto {
@@ -186,6 +190,8 @@ impl From<review::Summary> for WithdrawalSummaryDto {
             receipt_transport: domain.receipt_transport,
             receipt_state: domain.receipt_state,
             receipt_needs_attention: domain.receipt_needs_attention,
+            receipt_simulated: domain.receipt_simulated,
+            receipt_retrying: domain.receipt_retrying,
         }
     }
 }

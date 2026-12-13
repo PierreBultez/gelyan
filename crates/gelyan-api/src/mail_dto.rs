@@ -115,7 +115,8 @@ pub struct AdminMailFactDto {
 pub struct AdminMailActionsDto {
     pub can_retry: bool,
     pub required_basis: Option<AdminMailDecisionBasisDto>,
-    pub can_close: bool,
+    /// Reasons accepted by the close operation. Empty when there is nothing to close.
+    pub close_bases: Vec<AdminMailDecisionBasisDto>,
     /// A status lookup is possible from Gelyan.
     pub can_check: bool,
     /// No full-access key: check this message in the KulaMail interface.
@@ -179,6 +180,8 @@ pub struct AdminMailOutboxItemDto {
     pub state_at: String,
     /// Accepted by the provider over an hour ago, with no outcome since.
     pub unconfirmed: bool,
+    /// Sent through a KulaMail test space: the outcome is simulated.
+    pub simulated: bool,
     /// Waits for an operator decision.
     pub needs_attention: bool,
     #[schema(value_type = String, format = DateTime)]
@@ -207,6 +210,8 @@ pub struct AdminMailOutboxDetailDto {
     pub last_check_code: Option<String>,
     pub timeline: Vec<AdminMailFactDto>,
     pub actions: AdminMailActionsDto,
+    /// Opaque version of the displayed state, to send back with a close decision.
+    pub revision: String,
     #[schema(value_type = String, format = DateTime)]
     pub updated_at: String,
 }
@@ -216,6 +221,8 @@ pub struct AdminMailOutboxDetailDto {
 pub struct AdminMailHealthDto {
     /// `ok` | `degraded` | `outage`.
     pub status: String,
+    /// Same values for the sending alone, whatever decisions are waiting.
+    pub sending: String,
     pub failed_count: i64,
     pub uncertain_count: i64,
     pub due_count: i64,
@@ -268,6 +275,7 @@ impl From<EmailOutboxListItem> for AdminMailOutboxItemDto {
             state_reason: v.state_reason,
             state_at: format_rfc3339(v.state_at),
             unconfirmed: v.unconfirmed,
+            simulated: v.simulated,
             needs_attention: v.needs_attention,
             created_at: format_rfc3339(v.created_at),
         }
@@ -308,10 +316,11 @@ impl From<EmailOutboxDetail> for AdminMailOutboxDetailDto {
             actions: AdminMailActionsDto {
                 can_retry: v.actions.can_retry,
                 required_basis: v.actions.required_basis.map(Into::into),
-                can_close: v.actions.can_close,
+                close_bases: v.actions.close_bases.into_iter().map(Into::into).collect(),
                 can_check: v.actions.can_check,
                 check_at_provider: v.actions.check_at_provider,
             },
+            revision: v.revision,
             updated_at: format_rfc3339(v.updated_at),
         }
     }
@@ -321,6 +330,7 @@ impl From<MailHealth> for AdminMailHealthDto {
     fn from(v: MailHealth) -> Self {
         Self {
             status: v.status.as_str().to_owned(),
+            sending: v.sending.as_str().to_owned(),
             failed_count: v.failed_count,
             uncertain_count: v.uncertain_count,
             due_count: v.due_count,

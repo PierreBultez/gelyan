@@ -259,6 +259,7 @@ export * from './privacyExportDocumentDtoController';
 export * from './privacyExportDocumentDtoRequest';
 export * from './privacyExportDto';
 export * from './privacyExtensionDto';
+export * from './privacyExtensionHandoffDto';
 export * from './privacyGrantDto';
 export * from './privacyGrantRequestDto';
 export * from './privacyHoldDto';

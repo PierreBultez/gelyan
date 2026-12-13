@@ -59,7 +59,10 @@ async fn k2_each_state_comes_from_its_own_source(pool: PgPool) {
             ),
             ("bounced", Some(reason))
         );
-        assert!(detail.item.needs_attention && detail.actions.can_close);
+        assert!(
+            detail.item.needs_attention
+                && detail.actions.close_bases == [DecisionBasis::HandledOtherwise]
+        );
         // A refused message is never sent again, whatever the operator confirms.
         assert!(!detail.actions.can_retry);
         assert_eq!(
@@ -134,14 +137,9 @@ async fn k2_each_state_comes_from_its_own_source(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(waiting.total, 6);
-    close_email(
-        &shop.app,
-        failed,
-        shop.admin,
-        DecisionBasis::HandledOtherwise,
-    )
-    .await
-    .unwrap();
+    shop.close(failed, DecisionBasis::HandledOtherwise)
+        .await
+        .unwrap();
     let closed = shop.shown(failed).await;
     assert_eq!(closed.item.state, "failed", "closing changes no fact");
     assert!(!closed.item.needs_attention);

@@ -670,7 +670,8 @@ async fn serve() -> Result<(), GelyanError> {
     schemas.extend_from_slice(startup_registry.config_sections_with_metadata());
     let config_service = Arc::new(
         ConfigService::new_with_metadata(pool.clone(), master_key, schemas)?
-            .with_validators(startup_registry.modules().to_vec()),
+            .with_validators(startup_registry.modules().to_vec())
+            .with_kulamail_test_spaces(preproduction),
     );
 
     // Wire providers to the live multi-scope ConfigService.
@@ -700,9 +701,13 @@ async fn serve() -> Result<(), GelyanError> {
     let capture_transport: Arc<CaptureEmailTransport> = Arc::new(
         CaptureEmailTransport::result_only(256, Duration::from_secs(3600)),
     );
-    let smtp_transport: Arc<dyn EmailTransport> = Arc::new(SmtpEmailTransport::new(
-        config_service.clone() as Arc<dyn SmtpProfileSource>,
-    ));
+    // A local KulaMail stub means a rehearsal: no message may leave through a real relay either.
+    let rehearsal =
+        env("GELYAN_KULAMAIL_TEST_ORIGIN").is_some_and(|origin| !origin.trim().is_empty());
+    let smtp_transport: Arc<dyn EmailTransport> = Arc::new(
+        SmtpEmailTransport::new(config_service.clone() as Arc<dyn SmtpProfileSource>)
+            .loopback_only(rehearsal),
+    );
 
     let kulamail_client = kulamail_client(env)?;
     let kulamail_service = |pool: &sqlx::PgPool| {
@@ -797,7 +802,7 @@ async fn serve() -> Result<(), GelyanError> {
                     .resolve_route(scope)
                     .await
                     .map(|_| ())
-                    .map_err(|_| "configure the scoped SMTP relay or KulaMail connection")
+                    .map_err(|_| "configure the scoped SMTP relay or a live KulaMail connection (a test space needs GELYAN_PREPRODUCTION=true)")
             }
             _ => Err(
                 "configure the mail sender, public origin and a durable transport (SMTP or an active KulaMail connection)",
@@ -829,6 +834,12 @@ async fn serve() -> Result<(), GelyanError> {
         |k| std::env::var(k).ok(),
     )?;
 
+    let callback_max_per_min = resolve_rate_limit_env(
+        "GELYAN_CALLBACK_RATE_LIMIT_PER_MIN",
+        default_state_cfg.callback_max_per_min,
+        |k| std::env::var(k).ok(),
+    )?;
+
     let worker_heartbeat =
         WorkerHeartbeat::configured(worker_enabled, Duration::from_millis(poll_ms));
     let state = AppState::new(
@@ -844,6 +855,7 @@ async fn serve() -> Result<(), GelyanError> {
             cookie_secure,
             admin_login_max_per_min,
             api_max_per_min,
+            callback_max_per_min,
             ..default_state_cfg
         },
     )

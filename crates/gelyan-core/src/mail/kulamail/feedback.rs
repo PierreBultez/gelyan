@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::client::{CORRELATION_TAG, valid_id};
 use super::connection::{SecretField, open_secret};
-use super::{JOB_TYPE_KULAMAIL_EVENT, KULAMAIL_TRANSPORT, KulamailService, db};
+use super::{JOB_TYPE_KULAMAIL_EVENT, KulamailService, db};
 
 /// Events subscribed by Gelyan. Engagement and marketing events are never requested.
 pub const WEBHOOK_EVENT_TYPES: [&str; 4] = [
@@ -250,10 +250,12 @@ impl KulamailService {
         }
         sqlx::query(
             "UPDATE kulamail_connections SET last_callback_at = GREATEST(last_callback_at, $2)
-             WHERE id = $1",
+             WHERE id = $1 AND webhook_secret = $3",
         )
         .bind(connection_id)
         .bind(now)
+        // A secret replaced meanwhile has not verified this callback.
+        .bind(&sealed)
         .execute(&mut *tx)
         .await
         .map_err(db)?;
@@ -299,7 +301,6 @@ struct StoredEvent {
     source: String,
     provider_message_id: String,
     correlation_id: Option<Uuid>,
-    occurred_at: OffsetDateTime,
     received_at: OffsetDateTime,
     delivery_id: Option<Uuid>,
     test_id: Option<Uuid>,
@@ -314,8 +315,8 @@ pub(crate) async fn link_and_apply_tx(
     event_id: Uuid,
 ) -> Result<(), GelyanError> {
     let Some(event): Option<StoredEvent> = sqlx::query_as(
-        "SELECT connection_id, source, provider_message_id, correlation_id, occurred_at,
-                received_at, delivery_id, test_id FROM kulamail_events WHERE id = $1",
+        "SELECT connection_id, source, provider_message_id, correlation_id, received_at,
+                delivery_id, test_id FROM kulamail_events WHERE id = $1",
     )
     .bind(event_id)
     .fetch_optional(&mut **tx)
@@ -347,6 +348,18 @@ pub(crate) async fn link_and_apply_tx(
     let Some(email) = crate::mail::outbox::load_row_tx(tx, email_id).await? else {
         return Ok(());
     };
+    // Checked under the lock: once the address is erased the message is no longer followed. The
+    // event stays unlinked and is purged with the others.
+    let followed: bool = sqlx::query_scalar(
+        "SELECT request_digest IS NOT NULL FROM kulamail_deliveries WHERE id = $1 FOR UPDATE",
+    )
+    .bind(delivery_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    if !followed {
+        return Ok(());
+    }
     let bound = sqlx::query(
         "UPDATE kulamail_deliveries SET provider_message_id = $2, outcome_open = FALSE
          WHERE id = $1 AND (provider_message_id IS NULL OR provider_message_id = $2)",
@@ -400,40 +413,13 @@ pub(crate) async fn link_and_apply_tx(
     }
 
     // The event can prove the outcome of an attempt whose answer was lost. A row in `sending`
-    // is settled by the worker that owns it.
-    if email.transport_code.as_deref() != Some(KULAMAIL_TRANSPORT)
-        || !matches!(
-            email.status.as_str(),
-            "pending" | "in_progress" | "uncertain" | "failed"
-        )
-    {
-        return Ok(());
+    // is settled by the worker that owns it, or by the one that takes over.
+    if matches!(
+        email.status.as_str(),
+        "pending" | "in_progress" | "uncertain" | "failed"
+    ) {
+        super::delivery::settle_proved_tx(tx, &email).await?;
     }
-    if status == RemoteStatus::Suppressed.as_str() {
-        sqlx::query(
-            "UPDATE email_outbox SET status = 'failed', failure_category = 'permanent',
-                    failure_code = 'kulamail_suppressed', smtp_reply_code = NULL,
-                    locked_job_id = NULL, locked_at = NULL
-             WHERE id = $1 AND status IN ('pending', 'in_progress', 'uncertain')",
-        )
-        .bind(email_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(db)?;
-        return Ok(());
-    }
-    sqlx::query(
-        "UPDATE email_outbox SET status = 'sent', accepted_at = LEAST($3, now()),
-                provider_message_id = $2, failure_category = NULL, failure_code = NULL,
-                smtp_reply_code = NULL, locked_job_id = NULL, locked_at = NULL
-         WHERE id = $1",
-    )
-    .bind(email_id)
-    .bind(&event.provider_message_id)
-    .bind(event.occurred_at)
-    .execute(&mut **tx)
-    .await
-    .map_err(db)?;
     Ok(())
 }
 

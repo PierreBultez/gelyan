@@ -212,12 +212,24 @@ impl SmtpProfileSource for ConfigService {
 /// `lettre`-based encrypted SMTP [`EmailTransport`]. Registered under code `"smtp"`.
 pub struct SmtpEmailTransport {
     profiles: Arc<dyn SmtpProfileSource>,
+    loopback_only: bool,
 }
 
 impl SmtpEmailTransport {
     #[must_use]
     pub fn new(profiles: Arc<dyn SmtpProfileSource>) -> Self {
-        Self { profiles }
+        Self {
+            profiles,
+            loopback_only: false,
+        }
+    }
+
+    /// Local rehearsals reuse a database whose relay may be real: only a literal loopback address
+    /// is then accepted, whatever the stored settings say.
+    #[must_use]
+    pub fn loopback_only(mut self, loopback_only: bool) -> Self {
+        self.loopback_only = loopback_only;
+        self
     }
 }
 
@@ -238,6 +250,9 @@ impl EmailTransport for SmtpEmailTransport {
                 }
                 _ => EmailTransportError::transient("config_unavailable"),
             })?;
+        if self.loopback_only && parse_loopback_ip(&profile.host).is_none() {
+            return Err(EmailTransportError::permanent("relay_not_local"));
+        }
         Ok(EmailRoute::with_private(
             profile.relay_id(),
             Arc::new(profile),
@@ -624,5 +639,34 @@ mod tests {
             profile_from_snapshot(&rows).unwrap().timeout_seconds,
             MAX_SMTP_TIMEOUT_SECONDS
         );
+    }
+
+    struct Relay(&'static str);
+
+    #[async_trait]
+    impl SmtpProfileSource for Relay {
+        async fn smtp_profile(&self, _: Scope) -> Result<SmtpProfile, GelyanError> {
+            profile_from_snapshot(&[row(
+                Scope::Global,
+                CONFIG_MAIL_SMTP_HOST,
+                serde_json::json!(self.0),
+            )])
+        }
+    }
+
+    #[tokio::test]
+    async fn a_local_rehearsal_refuses_a_real_relay_before_any_connection() {
+        for (host, rehearsal, refused) in [
+            ("smtp.example.fr", true, true),
+            ("localhost", true, true),
+            ("127.0.0.1", true, false),
+            ("smtp.example.fr", false, false),
+        ] {
+            let route = SmtpEmailTransport::new(Arc::new(Relay(host)))
+                .loopback_only(rehearsal)
+                .resolve_route(Scope::Global)
+                .await;
+            assert_eq!(route.is_err(), refused, "{host}");
+        }
     }
 }

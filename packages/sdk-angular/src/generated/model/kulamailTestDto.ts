@@ -12,6 +12,8 @@ export interface KulamailTestDto {
      * @nullable
      */
   callback_at?: string | null;
+  /** That callback was signed with the secret in use. Otherwise a new test is needed. */
+  callback_current: boolean;
   /** @nullable */
   failure_code?: string | null;
   /** `started` | `accepted` | `refused` | `uncertain`. */

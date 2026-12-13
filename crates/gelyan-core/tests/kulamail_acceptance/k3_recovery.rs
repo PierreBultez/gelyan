@@ -259,7 +259,7 @@ async fn k3_a_blocked_receipt_is_handled_by_a_person(pool: PgPool) {
     assert_eq!(detail.item.state, "blocked");
     assert_eq!(detail.item.context.kind, "withdrawal");
     assert_eq!(detail.item.context.withdrawal_id, Some(case));
-    assert!(!detail.actions.can_retry && detail.actions.can_close);
+    assert!(!detail.actions.can_retry && detail.actions.close_bases.is_empty());
     assert_eq!(
         code_of(shop.decide(email, false, None).await),
         "recipient_refused"
@@ -452,9 +452,7 @@ async fn k3_late_proof_wins_over_uncertainty(pool: PgPool) {
     assert!(shop.run(email).await.is_err());
     age(&pool, email, "25 hours").await;
     shop.run(email).await.unwrap();
-    close_email(&shop.app, email, shop.admin, ConfirmedAtProvider)
-        .await
-        .unwrap();
+    shop.close(email, ConfirmedAtProvider).await.unwrap();
     let detail = shop.shown(email).await;
     assert_eq!(detail.item.state, "to_check");
     assert!(!detail.item.needs_attention);

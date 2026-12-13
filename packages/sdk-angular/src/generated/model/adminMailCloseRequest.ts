@@ -8,6 +8,11 @@
 import type { AdminMailDecisionBasisDto } from './adminMailDecisionBasisDto';
 
 export interface AdminMailCloseRequest {
-  /** `confirmed_at_provider` or `handled_otherwise`. */
+  /** One of the `close_bases` of the message. */
   basis: AdminMailDecisionBasisDto;
+  /**
+     * `revision` of the displayed detail. A message that changed since answers
+     * `409 delivery_changed`.
+     */
+  revision: string;
 }

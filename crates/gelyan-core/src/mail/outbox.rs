@@ -206,6 +206,9 @@ pub struct EmailOutboxRow {
     pub transport_code: Option<String>,
     pub relay_id: Option<String>,
     pub accept_relay_change: bool,
+    /// An attempt through a relay other than KulaMail may have been accepted. Survives later
+    /// failures (maintained by the table's trigger).
+    pub outcome_unresolved: bool,
     pub provider_message_id: Option<String>,
     pub failure_category: Option<String>,
     pub failure_code: Option<String>,
@@ -233,7 +236,7 @@ impl EmailOutboxRow {
 const ROW_COLUMNS: &str = "id, message_id, idempotency_key, template_id, template_version, \
      recipient_role, legal_entity_id, channel_id, store_id, payload, status, attempts, \
      attempt_base, max_attempts, run_at, active_job_id, locked_job_id, locked_at, \
-     last_attempt_at, accepted_at, transport_code, relay_id, accept_relay_change, \
+     last_attempt_at, accepted_at, transport_code, relay_id, accept_relay_change, outcome_unresolved, \
      provider_message_id, failure_category, failure_code, smtp_reply_code, created_at, updated_at";
 
 impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for EmailOutboxRow {
@@ -263,6 +266,7 @@ impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for EmailOutboxRow {
             transport_code: row.try_get("transport_code")?,
             relay_id: row.try_get("relay_id")?,
             accept_relay_change: row.try_get("accept_relay_change")?,
+            outcome_unresolved: row.try_get("outcome_unresolved")?,
             provider_message_id: row.try_get("provider_message_id")?,
             failure_category: row.try_get("failure_category")?,
             failure_code: row.try_get("failure_code")?,
@@ -526,6 +530,10 @@ pub async fn claim_email_for_job_tx(
     }
     match row.status.as_str() {
         "sent" | "failed" | "uncertain" => Ok(ClaimOutcome::Skip),
+        // A callback may have settled the interrupted attempt already: nothing is sent again.
+        "sending" if super::kulamail::delivery::settle_proved_tx(tx, &row).await? => {
+            Ok(ClaimOutcome::Skip)
+        }
         "sending" if super::kulamail::delivery::resumable_tx(tx, &row).await? => {
             // Same request, same idempotency key: the provider returns the first message.
             for status in ["pending", "in_progress"] {
@@ -694,6 +702,14 @@ pub enum Settlement {
     Uncertain,
 }
 
+/// What the transport told about an accepted message.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Acceptance {
+    pub provider_message_id: Option<String>,
+    /// Date given by the provider. `None` dates the acceptance from its settlement.
+    pub at: Option<OffsetDateTime>,
+}
+
 /// Record the outcome of the current claim, fenced by the real lease and the row lease copy.
 /// `from` is `in_progress` (preparation outcome) or `sending` (handoff outcome).
 pub async fn settle_tx(
@@ -703,7 +719,7 @@ pub async fn settle_tx(
     from: &str,
     settlement: Settlement,
     diagnostic: Option<Diagnostic>,
-    provider_message_id: Option<&str>,
+    accepted: Option<&Acceptance>,
 ) -> Result<bool, GelyanError> {
     if !job_lease_held_tx(tx, job).await? {
         return Ok(false);
@@ -724,7 +740,7 @@ pub async fn settle_tx(
         r#"
         UPDATE email_outbox
         SET status = $4,
-            accepted_at = CASE WHEN $4 = 'sent' THEN now() ELSE NULL END,
+            accepted_at = CASE WHEN $4 = 'sent' THEN LEAST(COALESCE($11, now()), now()) ELSE NULL END,
             provider_message_id = CASE WHEN $4 = 'sent' THEN $5 ELSE provider_message_id END,
             run_at = CASE WHEN $4 = 'pending' THEN now() + ($6::bigint * interval '1 second') ELSE run_at END,
             failure_category = $7,
@@ -739,12 +755,13 @@ pub async fn settle_tx(
     .bind(job.id)
     .bind(job.locked_at)
     .bind(status)
-    .bind(provider_message_id)
+    .bind(accepted.and_then(|a| a.provider_message_id.as_deref()))
     .bind(backoff)
     .bind(category)
     .bind(code)
     .bind(reply)
     .bind(from)
+    .bind(accepted.and_then(|a| a.at))
     .execute(&mut **tx)
     .await
     .map_err(db_err)?;

@@ -31,6 +31,11 @@ pub enum SendAnswer {
     },
     /// Redirect to another origin.
     Redirect(String),
+    /// Announce a body that never arrives in full, after this status and `Retry-After`.
+    Truncated {
+        status: u16,
+        retry_after: &'static str,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -89,6 +94,8 @@ struct State {
     /// Secret of the last created webhook.
     webhook_secret: String,
     refuse_next_webhook: bool,
+    /// Delay before the answer of every status lookup.
+    slow_lookups: Option<std::time::Duration>,
     /// Requests received when the answers were last held.
     held_from: usize,
 }
@@ -158,6 +165,17 @@ impl Stub {
 
     pub fn set_failing(&self, failing: Option<(u16, Option<&'static str>)>) {
         self.lock().failing = failing;
+    }
+
+    pub fn slow_lookups(&self, delay: Option<std::time::Duration>) {
+        self.lock().slow_lookups = delay;
+    }
+
+    /// Status lookups received, search or detail.
+    pub fn lookups(&self) -> Vec<Request> {
+        let mut requests = self.requests();
+        requests.retain(|r| r.method == "GET" && r.path.starts_with("/v1/emails"));
+        requests
     }
 
     pub fn set_domains(&self, domains: Vec<Value>) {
@@ -357,15 +375,36 @@ async fn serve(
     let Some(request) = read_request(&mut stream).await? else {
         return Ok(());
     };
-    let (reply, delay) = {
+    let (reply, delay, truncated) = {
         let mut state = state.lock().expect("stub state");
         state.requests.push(request.clone());
         let delay = match state.script.front() {
             Some(SendAnswer::AcceptSlowly(delay)) if request.method == "POST" => Some(*delay),
+            _ if request.method == "GET" && request.path.starts_with("/v1/emails") => {
+                state.slow_lookups
+            }
             _ => None,
         };
-        (handle(&mut state, &request), delay)
+        let truncated = match state.script.front() {
+            Some(SendAnswer::Truncated {
+                status,
+                retry_after,
+            }) if request.method == "POST" => Some(format!(
+                "HTTP/1.1 {status} Status\r\ncontent-length: 900\r\nretry-after: {retry_after}\r\n\r\n{{\"error\""
+            )),
+            _ => None,
+        };
+        if truncated.is_some() {
+            state.script.pop_front();
+            (None, None, truncated)
+        } else {
+            (handle(&mut state, &request), delay, None)
+        }
     };
+    if let Some(head) = truncated {
+        stream.write_all(head.as_bytes()).await?;
+        return stream.shutdown().await;
+    }
     drop(gate.lock().await);
     if let Some(delay) = delay {
         tokio::time::sleep(delay).await;

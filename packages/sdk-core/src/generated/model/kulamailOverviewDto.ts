@@ -13,4 +13,6 @@ export interface KulamailOverviewDto {
   /** Every KulaMail operation is disabled in demo mode. */
   demo_mode: boolean;
   legal_entities: KulamailEntityDto[];
+  /** Only a shop closed to customers may activate a test space. */
+  test_spaces_allowed: boolean;
 }

@@ -862,6 +862,8 @@ impl std::error::Error for EmailTransportError {}
 pub enum EmailReceiptOutcome {
     #[default]
     Accepted,
+    /// Left the provider, without any answer from the recipient yet.
+    Sent,
     /// Recorded but never sent: the address is on the provider's suppression list.
     Suppressed,
     Delivered,

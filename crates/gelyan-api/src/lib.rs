@@ -73,6 +73,9 @@ pub struct AppState {
     pub api_limiter: Arc<IpRateLimiter>,
     pub(crate) withdrawal_limiter: Arc<IpRateLimiter>,
     pub(crate) privacy_limiter: Arc<IpRateLimiter>,
+    pub(crate) callback_limiter: Arc<IpRateLimiter>,
+    /// Callbacks handled at once: they never take the database connections of the shop.
+    pub(crate) callback_slots: Arc<tokio::sync::Semaphore>,
     pub cookie_secure: bool,
     pub session_ttl_hours: i64,
     pub worker_heartbeat: WorkerHeartbeat,
@@ -105,6 +108,8 @@ pub struct AppStateConfig {
     pub session_ttl_hours: i64,
     pub admin_login_max_per_min: u32,
     pub api_max_per_min: u32,
+    /// Signed provider callbacks accepted per minute and address.
+    pub callback_max_per_min: u32,
 }
 
 impl Default for AppStateConfig {
@@ -119,6 +124,7 @@ impl Default for AppStateConfig {
             session_ttl_hours: DEFAULT_ADMIN_SESSION_TTL_HOURS,
             admin_login_max_per_min: 20,
             api_max_per_min: 300,
+            callback_max_per_min: 600,
         }
     }
 }
@@ -161,6 +167,11 @@ impl AppState {
             )),
             withdrawal_limiter: Arc::new(IpRateLimiter::new(12, Duration::from_secs(60))),
             privacy_limiter: Arc::new(IpRateLimiter::new(10, Duration::from_secs(60))),
+            callback_limiter: Arc::new(IpRateLimiter::new(
+                cfg.callback_max_per_min,
+                Duration::from_secs(60),
+            )),
+            callback_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             cookie_secure: cfg.cookie_secure,
             session_ttl_hours: cfg.session_ttl_hours,
             worker_heartbeat: WorkerHeartbeat::configured(false, Duration::ZERO),
@@ -380,8 +391,8 @@ fn kulamail_settings_routes() -> Router<AppState> {
         )
 }
 
-/// Signed KulaMail callbacks: bounded body, no session, never cached.
-fn kulamail_callback_routes() -> Router<AppState> {
+/// Signed KulaMail callbacks: bounded body and rate, no session, never cached.
+fn kulamail_callback_routes(state: &AppState) -> Router<AppState> {
     Router::new()
         .route(
             "/api/webhooks/v1/kulamail/{token}",
@@ -389,6 +400,10 @@ fn kulamail_callback_routes() -> Router<AppState> {
         )
         .layer(DefaultBodyLimit::max(
             gelyan_core::mail::kulamail::feedback::MAX_CALLBACK_BYTES,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            security::limit_callbacks,
         ))
         .layer(middleware::from_fn(security::disable_admin_cache))
 }
@@ -507,6 +522,10 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
         .route(
             "/privacy/requests/{id}/erasure",
             post(privacy::post_privacy_erasure),
+        )
+        .route(
+            "/privacy/requests/{id}/extension-handoff",
+            post(privacy::post_privacy_extension_handoff),
         )
         .route(
             "/privacy/requests/{id}/recipient-notices",
@@ -812,7 +831,7 @@ pub fn build_app_router(
         .route("/media/{*key}", get(media_static::get_media_blob))
         .nest("/api/store/v1", storefront_routes(&state))
         .nest("/api/admin/v1", admin_routes(&state))
-        .merge(kulamail_callback_routes());
+        .merge(kulamail_callback_routes(&state));
 
     for ext in extensions {
         router = router.merge(ext.routes());

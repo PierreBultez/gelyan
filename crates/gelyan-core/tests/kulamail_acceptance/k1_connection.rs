@@ -43,7 +43,7 @@ async fn k1_only_a_tested_connection_can_be_selected(pool: PgPool) {
     );
     assert!(!view.send_key_ready && view.send_key_waiting_for_test);
     assert_eq!(
-        code_of(kula.activate(admin, view.id, false).await),
+        code_of(kula.activate(admin, view.id, false, None).await),
         "connection_not_tested"
     );
     let transport = |app: PgPool| async move {
@@ -68,7 +68,7 @@ async fn k1_only_a_tested_connection_can_be_selected(pool: PgPool) {
         ("refused", Some("kulamail_domain_not_verified"))
     );
     assert_eq!(
-        code_of(kula.activate(admin, view.id, false).await),
+        code_of(kula.activate(admin, view.id, false, None).await),
         "connection_not_tested"
     );
 
@@ -101,7 +101,9 @@ async fn k1_only_a_tested_connection_can_be_selected(pool: PgPool) {
     assert!(proved.last_test.unwrap().callback_at.is_some());
     assert!(proved.last_callback_at.is_some());
 
-    kula.activate(admin, shop.connection, false).await.unwrap();
+    kula.activate(admin, shop.connection, false, None)
+        .await
+        .unwrap();
     assert!(!store_is_ready(&shop.app, shop.store).await);
     shop.choose(CONFIG_MAIL_TRANSPORT, "kulamail")
         .await
@@ -482,7 +484,7 @@ async fn k1_demo_mode_never_reaches_the_provider(pool: PgPool) {
             demo.test(admin, id, shop.store, None, Some("a@example.invalid"))
                 .await,
         ),
-        code_of(demo.activate(admin, id, true).await),
+        code_of(demo.activate(admin, id, true, None).await),
         code_of(demo.domains(id).await),
         code_of(demo.verify_domains(admin, id).await),
         code_of(demo.register_webhook(admin, id, ORIGIN, false).await),

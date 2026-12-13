@@ -21,6 +21,10 @@ use crate::mail::settings::{is_valid_email, parse_trusted_origin, resolve_mail_s
 
 /// Path prefix of the callback route; the opaque token of the connection follows.
 pub const CALLBACK_PATH: &str = "/api/webhooks/v1/kulamail";
+/// A shop open to customers never sends through a space that simulates deliveries.
+pub const TEST_SPACE_REFUSED: &str = "kulamail_test_space_refused";
+/// How long one webhook registration may hold its connection: five calls at their time limit.
+const WEBHOOK_LEASE_SECONDS: i64 = 180;
 /// Provider mailbox that simulates a delivery in a test space.
 const SIMULATED_DOMAIN: &str = "test.kulamail.com";
 
@@ -87,6 +91,8 @@ pub struct SenderTest {
     pub failure_code: Option<String>,
     pub started_at: OffsetDateTime,
     pub callback_at: Option<OffsetDateTime>,
+    /// That callback was signed with the secret in use.
+    pub callback_current: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -100,6 +106,8 @@ pub struct ConnectionView {
     pub space_name: String,
     pub callback_path: String,
     pub send_key_ready: bool,
+    /// KulaMail refused the key in use: no sender is proved until a test succeeds.
+    pub send_key_refused: bool,
     pub send_key_waiting_for_test: bool,
     pub full_key_stored: bool,
     pub webhook_secret_stored: bool,
@@ -122,6 +130,8 @@ pub struct EntityOption {
 #[derive(Debug, Clone, Serialize)]
 pub struct ConnectionsOverview {
     pub demo_mode: bool,
+    /// A test space can be activated here. Never true for a shop open to customers.
+    pub test_spaces_allowed: bool,
     pub legal_entities: Vec<EntityOption>,
     pub connections: Vec<ConnectionView>,
 }
@@ -145,6 +155,7 @@ struct Row {
     endpoint_token: Uuid,
     send_key: Option<Vec<u8>>,
     send_key_revision: i32,
+    refused_key_revision: Option<i32>,
     candidate_key: Option<Vec<u8>>,
     candidate_key_revision: Option<i32>,
     full_key: Option<Vec<u8>>,
@@ -157,7 +168,7 @@ struct Row {
 }
 
 const SELECT: &str = "SELECT c.id, c.legal_entity_id, le.legal_name AS legal_entity_name, c.mode, c.status, \
-     c.space_id, c.space_name, c.endpoint_token, c.send_key, c.send_key_revision, c.candidate_key, \
+     c.space_id, c.space_name, c.endpoint_token, c.send_key, c.send_key_revision, c.refused_key_revision, c.candidate_key, \
      c.candidate_key_revision, c.full_key, c.webhook_secret, c.provider_endpoint_id, \
      c.callback_origin, c.last_callback_at, c.activated_at, c.retired_at \
      FROM kulamail_connections c JOIN legal_entities le ON le.id = c.legal_entity_id";
@@ -202,6 +213,7 @@ pub(crate) async fn stores_in_use_tx(
 pub(crate) async fn require_ready_tx(
     tx: &mut Transaction<'_, Postgres>,
     before: &StoresInUse,
+    test_spaces_allowed: bool,
 ) -> Result<(), GelyanError> {
     let unproved: Vec<(Uuid, Option<String>, String)> = sqlx::query_as(
         "SELECT store_id, sender_email, store_name FROM kulamail_stores WHERE NOT ready
@@ -216,7 +228,30 @@ pub(crate) async fn require_ready_tx(
         .map(|(_, _, name)| name)
         .collect();
     if missing.is_empty() {
-        return Ok(());
+        if test_spaces_allowed {
+            return Ok(());
+        }
+        let simulated: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT store_id, store_name FROM kulamail_stores s JOIN kulamail_connections c
+               ON c.legal_entity_id = s.legal_entity_id AND c.status = 'active' AND c.mode = 'test'
+             ORDER BY store_name",
+        )
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)?;
+        let simulated: Vec<String> = simulated
+            .into_iter()
+            .filter(|(store, _)| !before.iter().any(|(s, _)| s == store))
+            .map(|(_, name)| name)
+            .collect();
+        if simulated.is_empty() {
+            return Ok(());
+        }
+        return Err(GelyanError::Validation {
+            code: TEST_SPACE_REFUSED.to_owned(),
+            message: "a test space simulates deliveries; activate a live space first".to_owned(),
+            fields: [("core_mail.transport".to_owned(), simulated)].into(),
+        });
     }
     Err(GelyanError::Validation {
         code: "kulamail_not_ready".to_owned(),
@@ -440,6 +475,7 @@ impl KulamailService {
         }
         Ok(ConnectionsOverview {
             demo_mode: self.demo_mode,
+            test_spaces_allowed: self.config.kulamail_test_spaces(),
             legal_entities,
             connections,
         })
@@ -452,8 +488,11 @@ impl KulamailService {
 
     async fn view(&self, row: Row) -> Result<ConnectionView, GelyanError> {
         let last_test = sqlx::query_as(
-            "SELECT sender_email, outcome, failure_code, started_at, callback_at
-             FROM kulamail_sender_tests WHERE connection_id = $1 ORDER BY id DESC LIMIT 1",
+            "SELECT t.sender_email, t.outcome, t.failure_code, t.started_at, t.callback_at,
+                    t.callback_at IS NOT NULL
+                        AND t.started_at >= COALESCE(c.webhook_changed_at, '-infinity') AS callback_current
+             FROM kulamail_sender_tests t JOIN kulamail_connections c ON c.id = t.connection_id
+             WHERE t.connection_id = $1 ORDER BY t.id DESC LIMIT 1",
         )
         .bind(row.id)
         .fetch_optional(&self.pool)
@@ -508,6 +547,7 @@ impl KulamailService {
             space_name: row.space_name,
             callback_path: format!("{CALLBACK_PATH}/{}", row.endpoint_token),
             send_key_ready: row.send_key.is_some(),
+            send_key_refused: row.refused_key_revision == Some(row.send_key_revision),
             send_key_waiting_for_test: row.candidate_key.is_some(),
             full_key_stored: row.full_key.is_some(),
             webhook_secret_stored: row.webhook_secret.is_some(),
@@ -577,9 +617,20 @@ impl KulamailService {
         .bind(space.name.chars().take(200).collect::<String>())
         .bind(sealed)
         .execute(&mut *tx)
-        .await
-        .map_err(db)?;
-        if inserted.rows_affected() == 0 {
+        .await;
+        let already = match inserted {
+            Ok(done) => done.rows_affected() == 0,
+            // A retired connection of another legal entity still follows messages of this space.
+            Err(err)
+                if err
+                    .as_database_error()
+                    .is_some_and(sqlx::error::DatabaseError::is_unique_violation) =>
+            {
+                true
+            }
+            Err(err) => return Err(db(err)),
+        };
+        if already {
             return Err(conflict(
                 "kulamail_space_already_connected",
                 "this space is already connected, or the legal entity does not exist",
@@ -692,7 +743,8 @@ impl KulamailService {
         // A new secret has not verified any callback yet, and may belong to another endpoint.
         let updated = sqlx::query(
             "UPDATE kulamail_connections SET webhook_secret = $2, last_callback_at = NULL,
-                    provider_endpoint_id = NULL
+                    provider_endpoint_id = NULL, webhook_changed_at = now(),
+                    webhook_lease = NULL, webhook_lease_until = NULL
              WHERE id = $1 AND status <> 'retired'",
         )
         .bind(id)
@@ -773,7 +825,17 @@ impl KulamailService {
         };
         let key = open_secret(&self.config, id, SecretField::SendKey, sealed)?;
         // The space binding is checked again before any send.
-        let (_, space) = self.identify(&key, Permission::Sending).await?;
+        let space = match self.identify(&key, Permission::Sending).await {
+            Ok((_, space)) => space,
+            Err(err) => {
+                if !candidate
+                    && matches!(&err, GelyanError::Conflict { code, .. } if refuses_key(code))
+                {
+                    self.refuse_key(actor_id, id, revision).await?;
+                }
+                return Err(err);
+            }
+        };
         require_same_space(&row, &space)?;
 
         let (test_id, correlation_id): (Uuid, Uuid) = sqlx::query_as(
@@ -815,9 +877,9 @@ impl KulamailService {
             };
         let (outcome, code, message_id) = match answer {
             Ok(accepted) => match accepted.outcome {
-                EmailReceiptOutcome::Accepted | EmailReceiptOutcome::Delivered => {
-                    ("accepted", None, Some(accepted.id))
-                }
+                EmailReceiptOutcome::Accepted
+                | EmailReceiptOutcome::Sent
+                | EmailReceiptOutcome::Delivered => ("accepted", None, Some(accepted.id)),
                 EmailReceiptOutcome::Suppressed => {
                     ("refused", Some("kulamail_suppressed"), Some(accepted.id))
                 }
@@ -839,6 +901,18 @@ impl KulamailService {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
+        if !candidate && (outcome == "accepted" || code.is_some_and(refuses_key)) {
+            sqlx::query(
+                "UPDATE kulamail_connections SET refused_key_revision = $3
+                 WHERE id = $1 AND send_key_revision = $2",
+            )
+            .bind(id)
+            .bind(revision)
+            .bind((outcome != "accepted").then_some(revision))
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        }
         if outcome == "accepted" && candidate {
             // Promote only the key that was tested: a newer candidate keeps waiting. A key in use
             // is replaced once every sender that relies on it is proved with the new one.
@@ -862,12 +936,32 @@ impl KulamailService {
         self.connection(id).await
     }
 
-    /// Make a tested connection the only one that sends for its legal entity.
+    /// The provider refused the key in use: its former tests prove nothing any more. Stores
+    /// already in service keep their transport and are reported.
+    async fn refuse_key(&self, actor_id: Uuid, id: Uuid, revision: i32) -> Result<(), GelyanError> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        lock_activation_tx(&mut tx).await?;
+        sqlx::query(
+            "UPDATE kulamail_connections SET refused_key_revision = $2
+             WHERE id = $1 AND send_key_revision = $2 AND status <> 'retired'",
+        )
+        .bind(id)
+        .bind(revision)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        audit(&mut tx, id, actor_id, "tested").await?;
+        tx.commit().await.map_err(db)
+    }
+
+    /// Make a tested connection the only one that sends for its legal entity. `replaces` is the
+    /// active connection that the administrator saw and agreed to retire.
     pub async fn activate(
         &self,
         actor_id: Uuid,
         id: Uuid,
         accept_test_mode: bool,
+        replaces: Option<Uuid>,
     ) -> Result<ConnectionView, GelyanError> {
         self.require_network()?;
         let row = self.load_open(id).await?;
@@ -878,6 +972,12 @@ impl KulamailService {
             return Err(conflict(
                 "connection_not_tested",
                 "send a successful test before activating this connection",
+            ));
+        }
+        if row.mode() == Mode::Test && !self.config.kulamail_test_spaces() {
+            return Err(conflict(
+                TEST_SPACE_REFUSED,
+                "a test space simulates deliveries; it is only for a closed preproduction shop",
             ));
         }
         if row.mode() == Mode::Test && !accept_test_mode {
@@ -896,6 +996,9 @@ impl KulamailService {
         .fetch_optional(&mut *tx)
         .await
         .map_err(db)?;
+        if replaced != replaces {
+            return Err(changed());
+        }
         let updated = sqlx::query(
             "UPDATE kulamail_connections SET status = 'active', activated_at = now()
              WHERE id = $1 AND status = 'draft' AND send_key IS NOT NULL",
@@ -1037,13 +1140,61 @@ impl KulamailService {
                     "enter the public https:// address of this shop's API",
                 )
             })?;
+        let lease = Uuid::now_v7();
+        let reserved = sqlx::query(
+            "UPDATE kulamail_connections SET webhook_lease = $2,
+                    webhook_lease_until = now() + make_interval(secs => $3::bigint::double precision)
+             WHERE id = $1 AND status <> 'retired' AND COALESCE(webhook_lease_until, '-infinity') <= now()",
+        )
+        .bind(id)
+        .bind(lease)
+        .bind(WEBHOOK_LEASE_SECONDS)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        if reserved.rows_affected() != 1 {
+            return Err(conflict(
+                "webhook_repair_running",
+                "another registration of this webhook is running; wait for its result",
+            ));
+        }
+        let result = self
+            .replace_webhook(actor_id, &row, &key, &origin, replace_address, lease)
+            .await;
+        // Left to expire when this fails: the registration itself has its own result.
+        if let Err(err) = sqlx::query(
+            "UPDATE kulamail_connections SET webhook_lease = NULL, webhook_lease_until = NULL
+             WHERE id = $1 AND webhook_lease = $2",
+        )
+        .bind(id)
+        .bind(lease)
+        .execute(&self.pool)
+        .await
+        {
+            tracing::warn!(connection_id = %id, error = %db(err), "a webhook reservation was not released");
+        }
+        result?;
+        self.connection(id).await
+    }
+
+    /// Runs under the reservation. No transaction is open during a call to the provider.
+    async fn replace_webhook(
+        &self,
+        actor_id: Uuid,
+        row: &Row,
+        key: &str,
+        origin: &str,
+        replace_address: bool,
+        lease: Uuid,
+    ) -> Result<(), GelyanError> {
+        let id = row.id;
         let path = format!("{CALLBACK_PATH}/{}", row.endpoint_token);
         let url = format!("{origin}{path}");
         // The token is random: an endpoint that ends with it was made for this connection, even
         // under a former public address.
         let ours: Vec<_> = self
             .client
-            .webhooks(&key)
+            .webhooks(key)
             .await
             .map_err(provider_error)?
             .into_iter()
@@ -1058,50 +1209,91 @@ impl KulamailService {
         // The new endpoint exists before any other is removed: a failure leaves the current state.
         let created = self
             .client
-            .register_webhook(&key, &url)
+            .register_webhook(key, &url)
             .await
             .map_err(provider_error)?;
         let endpoint_id = created.endpoint.id;
-        let sealed = seal(
-            &self.config,
-            id,
-            SecretField::WebhookSecret,
-            &created.secret,
-        )?;
+        if let Err(err) = self
+            .store_webhook(actor_id, id, &endpoint_id, origin, &created.secret, lease)
+            .await
+        {
+            // The answer to a commit can be lost: only the stored id tells which endpoint serves.
+            let stored: Result<Option<String>, _> = sqlx::query_scalar(
+                "SELECT provider_endpoint_id FROM kulamail_connections WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await;
+            match stored {
+                Ok(current) if current.as_deref() == Some(endpoint_id.as_str()) => {}
+                Ok(_) => {
+                    self.remove_webhook(id, key, &endpoint_id).await;
+                    return Err(err);
+                }
+                Err(_) => {
+                    tracing::warn!(connection_id = %id,
+                        "a new KulaMail webhook may be unused; the next repair removes it");
+                    return Err(err);
+                }
+            }
+        }
+        // The stored endpoint works from here. A leftover is refused by its signature and the
+        // next repair removes it.
+        for endpoint in ours.iter().filter(|endpoint| endpoint.id != endpoint_id) {
+            self.remove_webhook(id, key, &endpoint.id).await;
+        }
+        Ok(())
+    }
+
+    async fn remove_webhook(&self, id: Uuid, key: &str, endpoint_id: &str) {
+        if let Err(err) = self.client.delete_webhook(key, endpoint_id).await {
+            tracing::warn!(connection_id = %id, code = err.code,
+                "an unused KulaMail webhook could not be removed");
+        }
+    }
+
+    /// Store the endpoint only while the reservation still holds: a secret typed meanwhile, a
+    /// retirement or a later registration wins.
+    async fn store_webhook(
+        &self,
+        actor_id: Uuid,
+        id: Uuid,
+        endpoint_id: &str,
+        origin: &str,
+        secret: &str,
+        lease: Uuid,
+    ) -> Result<(), GelyanError> {
+        let sealed = seal(&self.config, id, SecretField::WebhookSecret, secret)?;
         let mut tx = self.pool.begin().await.map_err(db)?;
         let updated = sqlx::query(
             "UPDATE kulamail_connections
-             SET provider_endpoint_id = $2, callback_origin = $3,
+             SET provider_endpoint_id = $2, callback_origin = $3, webhook_changed_at = now(),
                  last_callback_at = NULL, webhook_secret = $4
-             WHERE id = $1 AND status <> 'retired'",
+             WHERE id = $1 AND status <> 'retired' AND webhook_lease = $5",
         )
         .bind(id)
-        .bind(&endpoint_id)
+        .bind(endpoint_id)
         .bind(origin)
         .bind(sealed)
+        .bind(lease)
         .execute(&mut *tx)
         .await
         .map_err(db)?;
         if updated.rows_affected() != 1 {
-            // Nothing here knows the new endpoint: do not leave it behind at the provider.
-            if let Err(err) = self.client.delete_webhook(&key, &endpoint_id).await {
-                tracing::warn!(connection_id = %id, code = err.code,
-                    "an unused KulaMail webhook could not be removed");
-            }
+            tx.rollback().await.map_err(db)?;
             return Err(changed());
         }
         audit(&mut tx, id, actor_id, "webhook_registered").await?;
-        tx.commit().await.map_err(db)?;
-        // The stored endpoint works from here. A leftover is refused by its signature and the
-        // next repair removes it.
-        for endpoint in ours.iter().filter(|endpoint| endpoint.id != endpoint_id) {
-            if let Err(err) = self.client.delete_webhook(&key, &endpoint.id).await {
-                tracing::warn!(connection_id = %id, code = err.code,
-                    "a former KulaMail webhook could not be removed");
-            }
-        }
-        self.connection(id).await
+        tx.commit().await.map_err(db)
     }
+}
+
+/// The provider answered that this key, or its account, may not send at all.
+fn refuses_key(code: &str) -> bool {
+    matches!(
+        code,
+        "kulamail_invalid_key" | "kulamail_forbidden" | "kulamail_account_suspended"
+    )
 }
 
 /// The connection was retired or replaced while the provider was answering.

@@ -42,9 +42,9 @@ use crate::worker::{AsyncJobHandler, ClaimedAsyncJob, WorkerConfig, compute_back
 use super::kulamail::KULAMAIL_TRANSPORT;
 use super::kulamail::delivery::{self, Binding, DecisionBasis, HandoffFact};
 use super::outbox::{
-    ClaimOutcome, Diagnostic, EmailOutboxRow, EmailTemplateId, JOB_TYPE_EMAIL_DELIVER, Settlement,
-    begin_attempt_tx, claim_email_for_job_tx, erase_recipient_tx, load_row_tx,
-    reserve_manual_retry_tx, settle_tx,
+    Acceptance, ClaimOutcome, Diagnostic, EmailOutboxRow, EmailTemplateId, JOB_TYPE_EMAIL_DELIVER,
+    Settlement, begin_attempt_tx, claim_email_for_job_tx, erase_recipient_tx, job_lease_held_tx,
+    load_row_tx, reserve_manual_retry_tx, settle_tx,
 };
 use super::render::{
     PrepareError, PreparedContext, WithdrawalDestination, final_eligibility_tx, prepare_context,
@@ -302,12 +302,16 @@ impl MailService {
             .await
             .map_err(|_| stop(StopKind::Wait, "transient", "internal_error"))?;
         let moved = |previous: &str| previous != route.relay_id();
-        if (row.failure_category.as_deref() == Some("uncertain")
-            && row.relay_id.as_deref().is_some_and(moved)
-            || unresolved.as_deref().is_some_and(moved))
-            && !row.accept_relay_change
-        {
-            return Err(stop(StopKind::Uncertain, "uncertain", "relay_changed"));
+        let relay_moved = row.relay_id.as_deref().is_some_and(moved);
+        if !row.accept_relay_change {
+            if (row.outcome_unresolved && relay_moved) || unresolved.as_deref().is_some_and(moved) {
+                return Err(stop(StopKind::Uncertain, "uncertain", "relay_changed"));
+            }
+            // Refused for certain, but a message attempted through KulaMail keeps its space until
+            // someone decides otherwise.
+            if relay_moved && row.transport_code.as_deref() == Some(KULAMAIL_TRANSPORT) {
+                return Err(stop(StopKind::Failed, "permanent", "relay_changed"));
+            }
         }
 
         let template = EmailTemplateId::parse(&row.template_id);
@@ -559,6 +563,7 @@ impl MailService {
                     .await;
             }
         };
+        let mut request = None;
         {
             let mut tx = handoff.as_mut().begin().await.map_err(db_err)?;
             if let Some(code) = final_eligibility_tx(
@@ -588,7 +593,14 @@ impl MailService {
                 match delivery::bind_attempt_tx(&mut tx, &key, &row, &ready.route, &ready.message)
                     .await?
                 {
-                    Binding::Bound(route) => ready.route = route,
+                    Binding::Bound(route, delivery_id) => {
+                        ready.route = route;
+                        let started_at: OffsetDateTime = sqlx::query_scalar("SELECT now()")
+                            .fetch_one(&mut *tx)
+                            .await
+                            .map_err(db_err)?;
+                        request = Some((delivery_id, started_at));
+                    }
                     Binding::Refused(err) => {
                         // No attempt is counted: the request never left.
                         tx.rollback().await.map_err(db_err)?;
@@ -623,8 +635,7 @@ impl MailService {
         handoff.release_now().await.map_err(db_err)?;
 
         // ---- 5. Settle from `sending` ----
-        self.settle_handoff(&row, job, ready.transport.code(), result)
-            .await
+        self.settle_handoff(&row, job, request, result).await
     }
 
     fn remaining_lease(&self, job: &ClaimedAsyncJob) -> Duration {
@@ -673,18 +684,29 @@ impl MailService {
         &self,
         row: &EmailOutboxRow,
         job: &ClaimedAsyncJob,
-        transport_code: &str,
+        request: Option<(Uuid, OffsetDateTime)>,
         result: Result<EmailSendReceipt, EmailTransportError>,
     ) -> Result<(), GelyanError> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
-        let fact = if transport_code == KULAMAIL_TRANSPORT {
-            load_row_tx(&mut tx, row.id).await?;
-            Some(delivery::settle_answer_tx(&mut tx, row.id, &result).await?)
-        } else {
-            None
+        let fact = match request {
+            Some((request, started_at)) => {
+                load_row_tx(&mut tx, row.id).await?;
+                if !job_lease_held_tx(&mut tx, job).await? {
+                    // Another worker owns the message. The answer stays a proof of this request.
+                    delivery::record_answer_tx(&mut tx, request, started_at, &result).await?;
+                    tx.commit().await.map_err(db_err)?;
+                    tracing::warn!(email_id = %row.id, "email lease lost during the handoff; the new owner decides");
+                    return Ok(());
+                }
+                Some(
+                    delivery::settle_answer_tx(&mut tx, row.id, request, started_at, &result)
+                        .await?,
+                )
+            }
+            None => None,
         };
-        let (settlement, diagnostic, provider_id) = match (fact, result) {
-            (Some(HandoffFact::Accepted(id)), _) => (Settlement::Sent, None, Some(id)),
+        let (settlement, diagnostic, accepted) = match (fact, result) {
+            (Some(HandoffFact::Accepted(proof)), _) => (Settlement::Sent, None, Some(proof)),
             (Some(HandoffFact::Suppressed), _) => (
                 Settlement::Failed,
                 Some(Diagnostic {
@@ -706,7 +728,14 @@ impl MailService {
                 let (settlement, d) = self.after_failure(row, job, err, false);
                 (settlement, Some(d), None)
             }
-            (None, Ok(receipt)) => (Settlement::Sent, None, receipt.provider_message_id),
+            (None, Ok(receipt)) => (
+                Settlement::Sent,
+                None,
+                Some(Acceptance {
+                    provider_message_id: receipt.provider_message_id,
+                    at: None,
+                }),
+            ),
         };
         let applied = settle_tx(
             &mut tx,
@@ -715,7 +744,7 @@ impl MailService {
             "sending",
             settlement,
             diagnostic,
-            provider_id.as_deref(),
+            accepted.as_ref(),
         )
         .await?;
         tx.commit().await.map_err(db_err)?;
@@ -924,6 +953,8 @@ pub struct EmailOutboxListItem {
     pub state_at: OffsetDateTime,
     /// Accepted by the provider more than an hour ago without any outcome since.
     pub unconfirmed: bool,
+    /// Sent through a test space: the outcome is simulated and no customer received anything.
+    pub simulated: bool,
     pub needs_attention: bool,
     pub created_at: OffsetDateTime,
 }
@@ -945,7 +976,9 @@ pub struct DeliveryActions {
     pub can_retry: bool,
     /// Confirmation required with a retry, if any.
     pub required_basis: Option<DecisionBasis>,
-    pub can_close: bool,
+    /// Reasons that the recorded facts allow to stop following this message. Empty when there is
+    /// nothing to close.
+    pub close_bases: Vec<DecisionBasis>,
     /// A status lookup is possible (full-access key stored, address not erased).
     pub can_check: bool,
     /// Without that key, the operator checks this message in the provider's own interface.
@@ -971,6 +1004,8 @@ pub struct EmailOutboxDetail {
     pub last_check_code: Option<String>,
     pub timeline: Vec<DeliveryFact>,
     pub actions: DeliveryActions,
+    /// State shown to the operator, to send back with a decision.
+    pub revision: String,
     pub updated_at: OffsetDateTime,
 }
 
@@ -998,7 +1033,7 @@ const LIST_SELECT: &str = r#"
            e.smtp_reply_code, e.transport_code, e.message_id, e.last_attempt_at, e.accepted_at,
            e.run_at, e.created_at, e.updated_at, e.idempotency_key, e.provider_message_id,
            e.relay_id, e.payload->>'withdrawal_id' AS withdrawal_id,
-           ds.state, ds.reason AS state_reason, ds.state_at, ds.unconfirmed, ds.needs_attention,
+           ds.state, ds.reason AS state_reason, ds.state_at, ds.unconfirmed, ds.simulated, ds.needs_attention,
            CASE WHEN e.payload ? 'order_id' AND o.id IS NULL THEN NULL
                 WHEN o.anonymized_at IS NULL THEN r.recipient_email END AS recipient_email,
            o.id AS order_id, o.order_number, i.invoice_number, s.shipment_number
@@ -1062,7 +1097,7 @@ fn item_from_row(r: &sqlx::postgres::PgRow) -> Result<EmailOutboxListItem, Gelya
         attempts: attempts - attempt_base,
         max_attempts: r.try_get("max_attempts").map_err(db_err)?,
         failure_category: r.try_get("failure_category").map_err(db_err)?,
-        requires_relay_decision: status == "uncertain"
+        requires_relay_decision: matches!(status.as_str(), "failed" | "uncertain")
             && failure_code.as_deref() == Some("relay_changed"),
         failure_code,
         smtp_reply_code: r.try_get("smtp_reply_code").map_err(db_err)?,
@@ -1076,6 +1111,7 @@ fn item_from_row(r: &sqlx::postgres::PgRow) -> Result<EmailOutboxListItem, Gelya
         state_reason: r.try_get("state_reason").map_err(db_err)?,
         state_at: r.try_get("state_at").map_err(db_err)?,
         unconfirmed: r.try_get("unconfirmed").map_err(db_err)?,
+        simulated: r.try_get("simulated").map_err(db_err)?,
         needs_attention: r.try_get("needs_attention").map_err(db_err)?,
         created_at: r.try_get("created_at").map_err(db_err)?,
         template_id,
@@ -1219,6 +1255,20 @@ pub async fn get_email_outbox_detail(
     .fetch_optional(&mut *conn)
     .await
     .map_err(db_err)?;
+    let (close_bases, revision): (Vec<DecisionBasis>, String) = {
+        let (bases, revision): (Vec<String>, String) = sqlx::query_as(
+            "SELECT close_bases, revision FROM mail_delivery_states WHERE email_id = $1",
+        )
+        .bind(id)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(db_err)?;
+        let bases = bases
+            .iter()
+            .filter_map(|basis| DecisionBasis::parse(basis))
+            .collect();
+        (bases, revision)
+    };
     let timeline = sqlx::query_as(TIMELINE)
         .bind(id)
         .fetch_all(&mut *conn)
@@ -1238,8 +1288,11 @@ pub async fn get_email_outbox_detail(
             .as_ref()
             .filter(|_| retryable)
             .and_then(|d| delivery::needed_basis(d, item.failure_code.as_deref(), false)),
-        can_close: item.needs_attention
-            && matches!(item.status.as_str(), "failed" | "uncertain" | "sent"),
+        close_bases: if item.needs_attention {
+            close_bases
+        } else {
+            Vec::new()
+        },
         can_check: followed && has_key,
         check_at_provider: followed
             && !has_key
@@ -1263,6 +1316,7 @@ pub async fn get_email_outbox_detail(
         last_check_code,
         timeline,
         actions,
+        revision,
         updated_at: row.try_get("updated_at").map_err(db_err)?,
     })
 }

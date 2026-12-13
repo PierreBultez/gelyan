@@ -36,7 +36,7 @@ fn request(rights: &[PrivacyRight], first: &str, last: &str, email: &str) -> Pri
     }
 }
 
-async fn grant(app: &PgPool, admin: Uuid) {
+pub(super) async fn grant(app: &PgPool, admin: Uuid) {
     let email: String = sqlx::query_scalar("SELECT email FROM admin_users WHERE id = $1")
         .bind(admin)
         .fetch_one(app)
@@ -53,7 +53,7 @@ async fn grant(app: &PgPool, admin: Uuid) {
     .expect("grant");
 }
 
-async fn approve_record(
+pub(super) async fn approve_record(
     app: &PgPool,
     handler: Handler,
     request_id: Uuid,
@@ -76,7 +76,7 @@ async fn approve_record(
     .unwrap();
 }
 
-async fn latest_request(pool: &PgPool, email: &str) -> Uuid {
+pub(super) async fn latest_request(pool: &PgPool, email: &str) -> Uuid {
     sqlx::query_scalar(
         "SELECT id FROM privacy_requests WHERE reply_email = $1 ORDER BY received_at DESC, id DESC LIMIT 1",
     )
@@ -86,7 +86,7 @@ async fn latest_request(pool: &PgPool, email: &str) -> Uuid {
     .unwrap()
 }
 
-async fn latest_intent(app: &PgPool, template: &str, request_id: Uuid) -> Uuid {
+pub(super) async fn latest_intent(app: &PgPool, template: &str, request_id: Uuid) -> Uuid {
     sqlx::query_scalar(
         "SELECT id FROM email_outbox WHERE template_id = $1 AND payload ->> 'privacy_request_id' = $2
          ORDER BY created_at DESC, id DESC LIMIT 1",
@@ -121,7 +121,7 @@ async fn deliver_token(
         .to_owned()
 }
 
-async fn revision(app: &PgPool, id: Uuid) -> i32 {
+pub(super) async fn revision(app: &PgPool, id: Uuid) -> i32 {
     sqlx::query_scalar("SELECT revision FROM privacy_requests WHERE id = $1")
         .bind(id)
         .fetch_one(app)
@@ -139,7 +139,7 @@ async fn default_scope(pool: &PgPool) -> (Uuid, Uuid) {
 }
 
 /// Owner-side fixture: an account with an address, an open cart and a session.
-async fn account(pool: &PgPool, email: &str, first: &str, last: &str) -> Uuid {
+pub(super) async fn account(pool: &PgPool, email: &str, first: &str, last: &str) -> Uuid {
     let (channel, store) = default_scope(pool).await;
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO customers (channel_id, group_id, email, password_hash, first_name, last_name, phone)

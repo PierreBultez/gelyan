@@ -13,9 +13,10 @@ import type { AdminMailDecisionBasisDto } from './adminMailDecisionBasisDto';
 export interface AdminMailActionsDto {
   /** A status lookup is possible from Gelyan. */
   can_check: boolean;
-  can_close: boolean;
   can_retry: boolean;
   /** No full-access key: check this message in the KulaMail interface. */
   check_at_provider: boolean;
+  /** Reasons accepted by the close operation. Empty when there is nothing to close. */
+  close_bases: AdminMailDecisionBasisDto[];
   required_basis?: AdminMailDecisionBasisDto | null;
 }

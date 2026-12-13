@@ -136,7 +136,7 @@ impl Shop {
             .await
             .expect("secret");
         self.kula
-            .activate(self.admin, self.connection, false)
+            .activate(self.admin, self.connection, false, None)
             .await
             .expect("activate");
         self.choose(CONFIG_MAIL_TRANSPORT, "kulamail")
@@ -151,6 +151,12 @@ impl Shop {
             .await
             .expect("full key");
         self
+    }
+
+    /// Close from the detail that is displayed now.
+    async fn close(&self, email: Uuid, basis: DecisionBasis) -> Result<(), GelyanError> {
+        let seen = self.shown(email).await.revision;
+        close_email(&self.app, email, self.admin, basis, &seen).await
     }
 
     async fn order_mail(&self, address: &str) -> Uuid {
@@ -294,6 +300,7 @@ mod k1_connection;
 mod k2_feedback;
 mod k3_recovery;
 mod review_fixes;
+mod second_review;
 
 /// Review R01: closing a message covers what was known then, not a refusal learned later.
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
@@ -302,7 +309,7 @@ async fn k2_a_refusal_after_a_close_reopens_the_alert(pool: PgPool) {
     let shop = shop_on_smtp(&pool, None).await.connect().await;
     for lost in [true, false] {
         let address = format!("clos-{lost}@example.invalid");
-        let (_, email) = shop.receipt(&address).await;
+        let (case, email) = shop.receipt(&address).await;
         if lost {
             shop.stub.script(SendAnswer::AcceptThenLose);
             let _ = shop.run(email).await;
@@ -313,14 +320,7 @@ async fn k2_a_refusal_after_a_close_reopens_the_alert(pool: PgPool) {
             age(&pool, email, "2 hours").await;
         }
         assert_eq!(alert_receipts(&shop.app).await.unwrap(), 1);
-        let close = || {
-            close_email(
-                &shop.app,
-                email,
-                shop.admin,
-                DecisionBasis::ConfirmedAtProvider,
-            )
-        };
+        let close = || shop.close(email, DecisionBasis::ConfirmedAtProvider);
         close().await.unwrap();
         assert_eq!(alert_receipts(&shop.app).await.unwrap(), 0);
 
@@ -334,11 +334,23 @@ async fn k2_a_refusal_after_a_close_reopens_the_alert(pool: PgPool) {
                 .await;
             let shown = shop.shown(email).await;
             assert_eq!(shown.item.state, event);
-            assert!(shown.item.needs_attention && shown.actions.can_close);
+            // The refusal contradicts the confirmation: only the case records another handoff.
+            assert!(shown.item.needs_attention && shown.actions.close_bases.is_empty());
+            assert_eq!(code_of(close().await), "not_closable");
             assert_eq!(alert_receipts(&shop.app).await.unwrap(), 1);
-            close().await.unwrap();
-            assert_eq!(alert_receipts(&shop.app).await.unwrap(), 0);
         }
+        review::record_handoff(
+            &shop.app,
+            case,
+            None,
+            shop.admin,
+            "post",
+            OffsetDateTime::now_utc(),
+            "Recommandé 1A 000",
+        )
+        .await
+        .unwrap();
+        assert_eq!(alert_receipts(&shop.app).await.unwrap(), 0);
     }
 }
 
@@ -409,16 +421,11 @@ async fn k3_an_old_queued_receipt_is_alerted(pool: PgPool) {
     tx.commit().await.unwrap();
     assert_eq!(alerts().await.unwrap(), 1);
     let shown = shop.shown(email).await;
-    assert!(shown.item.needs_attention && !shown.actions.can_close);
+    assert!(shown.item.needs_attention && shown.actions.close_bases.is_empty());
     assert!(
-        close_email(
-            &shop.app,
-            email,
-            shop.admin,
-            DecisionBasis::HandledOtherwise
-        )
-        .await
-        .is_err()
+        shop.close(email, DecisionBasis::HandledOtherwise)
+            .await
+            .is_err()
     );
 }
 

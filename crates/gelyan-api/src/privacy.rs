@@ -552,6 +552,9 @@ pub struct PrivacyAuditDto {
 pub struct PrivacyRequestDetailDto {
     pub summary: PrivacyRequestSummaryDto,
     pub revision: i32,
+    /// The extension notice was refused or blocked and no other notice is recorded: the original
+    /// deadline applies.
+    pub extension_notice_refused: bool,
     pub given_name: Option<String>,
     pub family_name: Option<String>,
     pub reply_email: Option<String>,
@@ -585,6 +588,7 @@ impl From<handling::RequestDetail> for PrivacyRequestDetailDto {
         Self {
             summary: d.summary.into(),
             revision: d.revision,
+            extension_notice_refused: d.extension_notice_refused,
             given_name: d.given_name,
             family_name: d.family_name,
             reply_email: d.reply_email,
@@ -763,6 +767,18 @@ pub struct PrivacyErasureResultDto {
     pub summary: Value,
 }
 
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrivacyExtensionHandoffDto {
+    pub revision: i32,
+    /// `email` | `post` | `in_person` | `other`.
+    pub channel: String,
+    /// When the requester was really informed, between the writing of the notice and now.
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String, format = DateTime)]
+    pub handed_at: OffsetDateTime,
+}
+
 macro_rules! admin_action {
     ($(#[$meta:meta])* $name:ident, $path:literal, $op:literal, $body:ty, |$state:ident, $h:ident, $id:ident, $b:ident| $call:expr) => {
         $(#[$meta])*
@@ -862,6 +878,20 @@ admin_action!(
         b.revision,
         b.months,
         &b.reason
+    )
+);
+admin_action!(
+    post_privacy_extension_handoff,
+    "/api/admin/v1/privacy/requests/{id}/extension-handoff",
+    "recordPrivacyExtensionHandoff",
+    PrivacyExtensionHandoffDto,
+    |state, h, id, b| handling::record_extension_handoff(
+        &state.privacy_db,
+        h,
+        id,
+        b.revision,
+        &b.channel,
+        b.handed_at
     )
 );
 admin_action!(

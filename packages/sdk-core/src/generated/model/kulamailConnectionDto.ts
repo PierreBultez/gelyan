@@ -36,6 +36,8 @@ export interface KulamailConnectionDto {
      */
   retired_at?: string | null;
   send_key_ready: boolean;
+  /** KulaMail refused the key in use during the latest test. */
+  send_key_refused: boolean;
   send_key_waiting_for_test: boolean;
   senders: KulamailSenderDto[];
   space_id: string;

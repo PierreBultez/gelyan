@@ -33,7 +33,18 @@ CREATE TABLE kulamail_connections (
     callback_origin         TEXT NULL CHECK (length(callback_origin) <= 300),
     provider_endpoint_id    TEXT NULL CHECK (provider_endpoint_id ~ '^[A-Za-z0-9_-]{1,100}$'),
     last_callback_at        TIMESTAMPTZ NULL,
+    -- The provider refused this revision of the sending key: none of its tests proves a sender.
+    refused_key_revision    INTEGER NULL CHECK (refused_key_revision > 0),
+    -- A callback received before this date was verified with a former secret.
+    webhook_changed_at      TIMESTAMPTZ NULL,
+    -- One webhook registration at a time. A stopped one gives way after this date.
+    webhook_lease           UUID NULL,
+    webhook_lease_until     TIMESTAMPTZ NULL,
     checks_paused_until     TIMESTAMPTZ NULL,
+    -- Status lookups already spent with the full key, whoever asked for them.
+    last_lookup_at          TIMESTAMPTZ NULL,
+    lookups_this_second     INTEGER NOT NULL DEFAULT 0 CHECK (lookups_this_second >= 0),
+    lookups_today           INTEGER NOT NULL DEFAULT 0 CHECK (lookups_today >= 0),
     created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
     activated_at            TIMESTAMPTZ NULL,
@@ -49,6 +60,16 @@ CREATE UNIQUE INDEX uq_kulamail_open_space ON kulamail_connections (space_id) WH
 CREATE FUNCTION guard_kulamail_connection() RETURNS TRIGGER
 LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
+    IF TG_OP = 'INSERT' THEN
+        -- A retired connection still follows its messages until its credentials are erased.
+        PERFORM pg_advisory_xact_lock(hashtextextended('gelyan:kulamail-space:' || NEW.space_id, 0));
+        IF EXISTS (SELECT 1 FROM kulamail_connections c
+                   WHERE c.space_id = NEW.space_id AND c.legal_entity_id <> NEW.legal_entity_id
+                     AND COALESCE(c.send_key, c.candidate_key, c.full_key, c.webhook_secret) IS NOT NULL) THEN
+            RAISE EXCEPTION 'this space still belongs to another legal entity' USING ERRCODE = '23505';
+        END IF;
+        RETURN NEW;
+    END IF;
     IF (NEW.id, NEW.legal_entity_id, NEW.mode, NEW.space_id, NEW.endpoint_token, NEW.created_at)
        IS DISTINCT FROM (OLD.id, OLD.legal_entity_id, OLD.mode, OLD.space_id, OLD.endpoint_token, OLD.created_at) THEN
         RAISE EXCEPTION 'the entity, mode and space of a connection never change' USING ERRCODE = '23514';
@@ -64,7 +85,7 @@ BEGIN
     RETURN NEW;
 END;
 $$;
-CREATE TRIGGER trg_kulamail_connection_guard BEFORE UPDATE ON kulamail_connections
+CREATE TRIGGER trg_kulamail_connection_guard BEFORE INSERT OR UPDATE ON kulamail_connections
     FOR EACH ROW EXECUTE FUNCTION guard_kulamail_connection();
 
 -- A synthetic message sent with one key revision and one sender address.
@@ -101,7 +122,9 @@ CREATE INDEX idx_kulamail_audit ON kulamail_connection_audit (connection_id, id 
 -- recipient, the quota or the network says nothing about the sender.
 CREATE FUNCTION kulamail_sender_proved(p_connection UUID, p_revision INTEGER, p_sender TEXT) RETURNS BOOLEAN
 LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $$
-    SELECT COALESCE((
+    SELECT NOT EXISTS (SELECT 1 FROM kulamail_connections c
+                       WHERE c.id = p_connection AND c.refused_key_revision = p_revision)
+       AND COALESCE((
         SELECT t.outcome = 'accepted' FROM kulamail_sender_tests t
         WHERE t.connection_id = p_connection AND t.key_revision = p_revision AND t.sender_email = p_sender
           AND (t.outcome = 'accepted' OR (t.outcome = 'refused' AND t.failure_code IN (
@@ -177,6 +200,8 @@ CREATE TABLE kulamail_deliveries (
     remote_at           TIMESTAMPTZ NULL,
     next_check_at       TIMESTAMPTZ NULL,
     checks              INTEGER NOT NULL DEFAULT 0 CHECK (checks >= 0),
+    -- A worker that stops during a lookup loses its claim after this date, not the lookup.
+    check_claimed_until TIMESTAMPTZ NULL,
     last_checked_at     TIMESTAMPTZ NULL,
     last_check_code     TEXT NULL CHECK (last_check_code ~ '^[a-z0-9_]{1,64}$'),
     UNIQUE (email_id, generation),
@@ -187,6 +212,8 @@ CREATE TABLE kulamail_deliveries (
         AND (provider_message_id IS NULL OR NOT outcome_open)),
     CONSTRAINT kulamail_abandoned_is_closed CHECK (NOT (abandoned AND outcome_open))
 );
+CREATE UNIQUE INDEX uq_kulamail_sweep ON async_jobs (job_type)
+    WHERE job_type = 'mail.kulamail_sweep' AND status IN ('pending', 'processing');
 CREATE INDEX idx_kulamail_deliveries_due ON kulamail_deliveries (next_check_at) WHERE next_check_at IS NOT NULL;
 
 CREATE FUNCTION guard_kulamail_delivery() RETURNS TRIGGER
@@ -337,12 +364,14 @@ CREATE TRIGGER trg_withdrawal_handoff_disposal AFTER UPDATE OF disposed_at ON wi
 
 -- The case keeps the remote outcome after the outbox is purged.
 ALTER TABLE withdrawal_mail_history ADD COLUMN occurred_at TIMESTAMPTZ NULL;
+ALTER TABLE withdrawal_mail_history ADD COLUMN generation INTEGER NULL;
+ALTER TABLE withdrawal_mail_history ADD COLUMN simulated BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE FUNCTION record_withdrawal_remote_history() RETURNS TRIGGER
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
-    INSERT INTO withdrawal_mail_history (withdrawal_id, attempt, status, failure_code, transport, occurred_at)
+    INSERT INTO withdrawal_mail_history (withdrawal_id, attempt, status, failure_code, transport, occurred_at, generation, simulated)
     SELECT (e.payload ->> 'withdrawal_id')::uuid, e.attempts, 'remote_' || NEW.remote_status,
-           NEW.remote_reason, 'kulamail', NEW.remote_at
+           NEW.remote_reason, 'kulamail', NEW.remote_at, NEW.generation, NEW.mode = 'test'
     FROM email_outbox e WHERE e.id = NEW.email_id AND e.template_id = 'withdrawal_acknowledgment';
     RETURN NULL;
 END;
@@ -352,9 +381,37 @@ CREATE TRIGGER trg_withdrawal_remote_history AFTER UPDATE OF remote_status ON ku
     FOR EACH ROW WHEN (OLD.remote_status IS DISTINCT FROM NEW.remote_status)
     EXECUTE FUNCTION record_withdrawal_remote_history();
 
+-- Receipt state once the outbox row is purged, with the priorities of `mail_delivery_states`.
+CREATE VIEW withdrawal_receipt_history WITH (security_invoker = true) AS
+SELECT DISTINCT ON (withdrawal_id) withdrawal_id, transport,
+       CASE WHEN remote IS NULL THEN status WHEN remote = 'suppressed' THEN 'failed' ELSE 'sent' END AS status,
+       CASE WHEN remote = 'suppressed' THEN 'blocked' WHEN remote IS NOT NULL THEN remote
+            WHEN status = 'sent' THEN CASE transport WHEN 'kulamail' THEN 'accepted'
+                                                     WHEN 'capture' THEN 'captured' ELSE 'relayed' END
+            WHEN status = 'uncertain' THEN 'to_check' WHEN status = 'failed' THEN 'failed'
+            ELSE 'waiting' END AS state, simulated
+FROM (SELECT DISTINCT ON (withdrawal_id, generation) withdrawal_id, generation, id, transport, status, simulated,
+             CASE WHEN starts_with(status, 'remote_') THEN substr(status, 8) END AS remote
+      FROM withdrawal_mail_history ORDER BY withdrawal_id, generation, id DESC) last
+ORDER BY withdrawal_id, (remote IS NOT DISTINCT FROM 'complained') DESC,
+         (remote IS NOT DISTINCT FROM 'delivered') DESC,
+         (COALESCE(remote, '') IN ('bounced', 'suppressed', 'failed', 'cancelled')) DESC,
+         -- A message relayed elsewhere afterwards is the newest fact.
+         (status = 'sent' AND transport IS DISTINCT FROM 'kulamail') DESC,
+         (remote IS NOT NULL) DESC, id DESC;
+GRANT SELECT ON withdrawal_receipt_history TO gelyan_app;
+
 -- ----------------------------------------------------------------------------
 -- 4. Outbox transitions proved by the provider
 -- ----------------------------------------------------------------------------
+-- An attempt through a relay other than KulaMail may have been accepted. The last diagnostic
+-- cannot carry that fact: a later failure replaces it. Only a settlement or an operator clears it.
+ALTER TABLE email_outbox ADD COLUMN outcome_unresolved BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE email_outbox DISABLE TRIGGER USER;
+UPDATE email_outbox SET outcome_unresolved = TRUE
+WHERE failure_category = 'uncertain' AND status <> 'sent';
+ALTER TABLE email_outbox ENABLE TRIGGER USER;
+
 CREATE OR REPLACE FUNCTION guard_email_outbox_intent() RETURNS TRIGGER
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 BEGIN
@@ -410,12 +467,17 @@ BEGIN
        AND NEW.attempt_base <> NEW.attempts THEN
         RAISE EXCEPTION 'a manual retry must restart the attempt budget';
     END IF;
+    -- A message attempted through KulaMail keeps its space. Through another relay, it only moves
+    -- by itself when every attempt was refused for certain.
     IF OLD.relay_id IS NOT NULL AND NEW.relay_id IS DISTINCT FROM OLD.relay_id
        AND NOT OLD.accept_relay_change
-       AND (OLD.failure_category = 'uncertain' OR EXISTS (
-            SELECT 1 FROM kulamail_deliveries d WHERE d.email_id = OLD.id AND d.outcome_open)) THEN
+       AND (OLD.outcome_unresolved OR OLD.transport_code = 'kulamail') THEN
         RAISE EXCEPTION 'email_outbox relay changed without an explicit decision';
     END IF;
+    NEW.outcome_unresolved := CASE
+        WHEN NEW.status = 'sent' OR (NEW.accept_relay_change AND NOT OLD.accept_relay_change) THEN FALSE
+        WHEN NEW.failure_category = 'uncertain' AND NEW.transport_code IS DISTINCT FROM 'kulamail' THEN TRUE
+        ELSE OLD.outcome_unresolved END;
     NEW.updated_at := now();
     RETURN NEW;
 END;
@@ -434,8 +496,90 @@ CREATE TRIGGER trg_stop_erased_kulamail_delivery AFTER UPDATE OF recipient_email
     FOR EACH ROW WHEN (OLD.recipient_email IS NOT NULL AND NEW.recipient_email IS NULL)
     EXECUTE FUNCTION stop_erased_kulamail_delivery();
 
+-- Remote outcome of a message across its requests. A request declared lost can still answer
+-- late: a proved outcome wins over a later request that proved nothing.
+CREATE VIEW kulamail_outcomes WITH (security_invoker = true) AS
+SELECT DISTINCT ON (email_id) email_id, mode, remote_status, remote_reason, remote_at
+FROM kulamail_deliveries
+ORDER BY email_id,
+         (remote_status IS NOT DISTINCT FROM 'complained') DESC,
+         (remote_status IS NOT DISTINCT FROM 'delivered') DESC,
+         (COALESCE(remote_status, '') IN ('bounced', 'suppressed', 'failed', 'cancelled')) DESC,
+         (remote_status IS NOT NULL) DESC,
+         generation DESC;
+GRANT SELECT ON kulamail_outcomes TO gelyan_app;
+
 -- ----------------------------------------------------------------------------
--- 5. Access, export and retention
+-- 5. Privacy deadlines and erasure follow the remote outcome
+-- ----------------------------------------------------------------------------
+-- The requester was informed another way, at its actual date.
+CREATE TABLE privacy_message_handoffs (
+    id              UUID PRIMARY KEY DEFAULT uuidv7(),
+    message_id      UUID NOT NULL REFERENCES privacy_messages(id) ON DELETE CASCADE,
+    actor_id        UUID NOT NULL REFERENCES admin_users(id) ON DELETE RESTRICT,
+    channel         TEXT NOT NULL CHECK (channel IN ('email', 'post', 'in_person', 'other')),
+    handed_at       TIMESTAMPTZ NOT NULL,
+    recorded_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_privacy_message_handoffs ON privacy_message_handoffs (message_id, handed_at);
+
+CREATE FUNCTION guard_privacy_message_handoff() RETURNS TRIGGER
+LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+    NEW.recorded_at := now();
+    IF TG_OP = 'UPDATE' OR NEW.handed_at > now() OR NOT EXISTS (
+        SELECT 1 FROM privacy_messages m WHERE m.id = NEW.message_id AND m.kind = 'extension'
+          AND NEW.handed_at >= date_trunc('minute', m.created_at)) THEN
+        RAISE EXCEPTION 'an extension notice is handed over once written, and never edited'
+            USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER trg_privacy_message_handoff_guard BEFORE INSERT OR UPDATE ON privacy_message_handoffs
+    FOR EACH ROW EXECUTE FUNCTION guard_privacy_message_handoff();
+REVOKE ALL ON privacy_message_handoffs FROM gelyan_app;
+GRANT SELECT, INSERT ON privacy_message_handoffs TO gelyan_privacy;
+
+-- An extension only counts when its notice reached the requester in time. A notice refused
+-- afterwards restores the original deadline.
+CREATE OR REPLACE FUNCTION privacy_effective_due_at(p_request UUID, p_original TIMESTAMPTZ, p_extended TIMESTAMPTZ)
+RETURNS TIMESTAMPTZ
+LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $$
+    SELECT CASE WHEN p_extended IS NOT NULL AND EXISTS (
+        SELECT 1 FROM privacy_messages m
+        WHERE m.request_id = p_request AND m.kind = 'extension' AND (
+            EXISTS (SELECT 1 FROM email_outbox e LEFT JOIN kulamail_outcomes d ON d.email_id = e.id
+                    WHERE e.payload ->> 'privacy_message_id' = m.id::text AND e.status = 'sent'
+                      AND e.accepted_at <= p_original
+                      AND COALESCE(d.remote_status, '') NOT IN ('bounced', 'suppressed', 'failed', 'cancelled'))
+            OR EXISTS (SELECT 1 FROM privacy_message_handoffs h
+                       WHERE h.message_id = m.id AND h.handed_at <= p_original))
+    ) THEN p_extended ELSE p_original END;
+$$;
+
+-- Erasure cannot be undone. KulaMail reports what happened after it accepted the link, so its
+-- acceptance alone is not enough: the link must have reached the mail server of the requester,
+-- or the copy must have been downloaded. SMTP has no later outcome to wait for.
+CREATE OR REPLACE FUNCTION privacy_export_remitted(p_request_id UUID) RETURNS BOOLEAN
+LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $$
+    SELECT EXISTS (
+        SELECT 1 FROM privacy_exports x
+        WHERE x.request_id = p_request_id AND x.ready_at IS NOT NULL AND x.revoked_at IS NULL
+          AND (x.first_downloaded_at IS NOT NULL OR (
+              x.deleted_at IS NULL AND x.expires_at > statement_timestamp() AND EXISTS (
+                  SELECT 1 FROM email_outbox e LEFT JOIN kulamail_outcomes d ON d.email_id = e.id
+                  WHERE e.template_id = 'privacy_export_ready' AND e.status = 'sent'
+                    AND e.payload ->> 'export_id' = x.id::text
+                    AND (e.transport_code IS DISTINCT FROM 'kulamail'
+                         OR d.remote_status IN ('delivered', 'complained'))
+              )
+          ))
+    );
+$$;
+
+-- ----------------------------------------------------------------------------
+-- 6. Access, export and retention
 -- ----------------------------------------------------------------------------
 REVOKE ALL ON kulamail_connections, kulamail_sender_tests, kulamail_connection_audit, kulamail_deliveries,
     kulamail_events, mail_delivery_decisions, withdrawal_receipt_handoffs FROM gelyan_app;
@@ -460,19 +604,6 @@ CREATE POLICY mail_visible_decisions ON mail_delivery_decisions TO gelyan_app
 CREATE POLICY withdrawal_runtime_scope ON withdrawal_receipt_handoffs FOR ALL TO gelyan_app
     USING (privacy_withdrawal_open(withdrawal_id)) WITH CHECK (privacy_withdrawal_open(withdrawal_id));
 
--- Remote outcome of a message across its requests. A request declared lost can still answer
--- late: a proved outcome wins over a later request that proved nothing.
-CREATE VIEW kulamail_outcomes WITH (security_invoker = true) AS
-SELECT DISTINCT ON (email_id) email_id, remote_status, remote_reason, remote_at
-FROM kulamail_deliveries
-ORDER BY email_id,
-         (remote_status IS NOT DISTINCT FROM 'complained') DESC,
-         (remote_status IS NOT DISTINCT FROM 'delivered') DESC,
-         (COALESCE(remote_status, '') IN ('bounced', 'suppressed', 'failed', 'cancelled')) DESC,
-         (remote_status IS NOT NULL) DESC,
-         generation DESC;
-GRANT SELECT ON kulamail_outcomes TO gelyan_app;
-
 -- One readable state per message. It combines the handoff, the remote outcome and the
 -- operator's decision without merging them in storage. The Admin list, the details and the
 -- alerts all read this view.
@@ -491,6 +622,19 @@ SELECT e.id AS email_id,
        CASE WHEN e.status = 'sent' THEN d.remote_reason END AS reason,
        CASE WHEN e.status = 'sent' THEN COALESCE(d.remote_at, e.accepted_at) ELSE e.updated_at END AS state_at,
        x.unconfirmed, x.closed, x.handed_over,
+       -- A test space proves nothing about a real mailbox.
+       e.transport_code IS NOT DISTINCT FROM 'kulamail' AND COALESCE(d.mode = 'test', FALSE) AS simulated,
+       -- Reasons the facts allow to close an alert with. A withdrawal receipt handed over another
+       -- way is recorded in its case, with its channel and date.
+       array_remove(ARRAY[
+           CASE WHEN x.unconfirmed OR (e.status = 'uncertain' AND EXISTS (
+                         SELECT 1 FROM kulamail_deliveries o WHERE o.email_id = e.id AND o.outcome_open))
+                THEN 'confirmed_at_provider' END,
+           CASE WHEN e.template_id <> 'withdrawal_acknowledgment'
+                     AND e.status IN ('failed', 'uncertain', 'sent') THEN 'handled_otherwise' END], NULL) AS close_bases,
+       -- What an operator saw. A decision on another revision is refused.
+       md5(concat_ws('|', e.status, e.attempts, e.failure_code, d.remote_status, d.remote_reason,
+                     x.unconfirmed, x.closed, x.handed_over)) AS revision,
        NOT x.closed AND NOT x.handed_over AND (
            e.status IN ('failed', 'uncertain')
            OR (e.status = 'sent'
@@ -528,8 +672,10 @@ BEGIN
         SELECT jsonb_agg(jsonb_build_object(
             'message', e.template_id, 'created_at', e.created_at, 'handed_over_at', e.accepted_at,
             'sent_through', CASE e.transport_code WHEN 'kulamail' THEN 'KulaMail' WHEN 'smtp' THEN 'SMTP' END,
+            'state', s.state, 'state_at', s.state_at,
             'delivery_status', d.remote_status, 'delivery_status_at', d.remote_at) ORDER BY e.created_at)
         FROM email_outbox e
+        JOIN mail_delivery_states s ON s.email_id = e.id
         LEFT JOIN kulamail_outcomes d ON d.email_id = e.id
         WHERE e.payload ->> 'privacy_request_id' = req.id::text
            OR EXISTS (SELECT 1 FROM privacy_request_records r
@@ -573,10 +719,15 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp 
 BEGIN
     DELETE FROM kulamail_events WHERE delivery_id IS NULL AND test_id IS NULL
         AND received_at < now() - interval '7 days';
+    -- Only a proof that an open connection still relies on outlives the window.
     DELETE FROM kulamail_sender_tests t WHERE t.started_at < now() - interval '400 days'
-        AND EXISTS (SELECT 1 FROM kulamail_sender_tests n WHERE n.connection_id = t.connection_id
-                    AND n.sender_email = t.sender_email AND n.key_revision = t.key_revision
-                    AND n.outcome = 'accepted' AND n.id > t.id);
+        AND (NOT EXISTS (SELECT 1 FROM kulamail_connections c
+                         WHERE c.id = t.connection_id AND c.status <> 'retired'
+                           AND t.key_revision IN (c.send_key_revision, c.candidate_key_revision))
+             OR t.outcome <> 'accepted'
+             OR EXISTS (SELECT 1 FROM kulamail_sender_tests n WHERE n.connection_id = t.connection_id
+                        AND n.sender_email = t.sender_email AND n.key_revision = t.key_revision
+                        AND n.outcome = 'accepted' AND n.id > t.id));
     UPDATE kulamail_connections SET send_key = NULL, candidate_key = NULL, candidate_key_revision = NULL,
         full_key = NULL, webhook_secret = NULL
     WHERE status = 'retired' AND retired_at < now() - interval '30 days'

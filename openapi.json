@@ -3569,7 +3569,7 @@
             }
           },
           "409": {
-            "description": "Not tested, a sender in use is not tested, or test mode not confirmed",
+            "description": "Not tested, a sender in use is not tested, test space refused or not confirmed, or another connection is active",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -5098,7 +5098,7 @@
             }
           },
           "409": {
-            "description": "Full-access key required, webhook under another address, or refused by the provider",
+            "description": "Full-access key required, registration already running, webhook under another address, or refused by the provider",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -6118,7 +6118,7 @@
             }
           },
           "409": {
-            "description": "Full-access key required, address erased or demo mode",
+            "description": "Full-access key required or refused, address erased, provider unreachable or demo mode",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -6154,7 +6154,7 @@
             }
           },
           "429": {
-            "description": "Checked less than a minute ago, or KulaMail asked to slow down. See `Retry-After`",
+            "description": "Just checked, lookups paused or limited, or KulaMail asked to slow down. See `Retry-After`",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -6326,7 +6326,7 @@
             }
           },
           "409": {
-            "description": "This message does not wait for a decision",
+            "description": "This message does not wait for a decision, changed since it was displayed, or its facts contradict this reason",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -12931,6 +12931,213 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/PrivacyExtensionDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing CSRF header or insufficient role",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown request or no grant for its channel",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale revision or state does not allow the action",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the allowed size",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Expected application/json",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid field",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
+    "/api/admin/v1/privacy/requests/{id}/extension-handoff": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "recordPrivacyExtensionHandoff",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Request id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Gelyan-Client",
+            "in": "header",
+            "description": "Client identifier required for Admin mutations",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivacyExtensionHandoffDto"
               }
             }
           },
@@ -21691,7 +21898,7 @@
         "description": "What an operator may do now with a message.",
         "required": [
           "can_retry",
-          "can_close",
+          "close_bases",
           "can_check",
           "check_at_provider"
         ],
@@ -21700,15 +21907,19 @@
             "type": "boolean",
             "description": "A status lookup is possible from Gelyan."
           },
-          "can_close": {
-            "type": "boolean"
-          },
           "can_retry": {
             "type": "boolean"
           },
           "check_at_provider": {
             "type": "boolean",
             "description": "No full-access key: check this message in the KulaMail interface."
+          },
+          "close_bases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminMailDecisionBasisDto"
+            },
+            "description": "Reasons accepted by the close operation. Empty when there is nothing to close."
           },
           "required_basis": {
             "oneOf": [
@@ -21725,12 +21936,17 @@
       "AdminMailCloseRequest": {
         "type": "object",
         "required": [
-          "basis"
+          "basis",
+          "revision"
         ],
         "properties": {
           "basis": {
             "$ref": "#/components/schemas/AdminMailDecisionBasisDto",
-            "description": "`confirmed_at_provider` or `handled_otherwise`."
+            "description": "One of the `close_bases` of the message."
+          },
+          "revision": {
+            "type": "string",
+            "description": "`revision` of the displayed detail. A message that changed since answers\n`409 delivery_changed`."
           }
         },
         "additionalProperties": false
@@ -21818,6 +22034,7 @@
         "description": "Operator indicator of transactional mail delivery.",
         "required": [
           "status",
+          "sending",
           "failed_count",
           "uncertain_count",
           "due_count",
@@ -21867,6 +22084,10 @@
             "format": "int64",
             "description": "Accepted by the provider, then refused, blocked or reported as unwanted."
           },
+          "sending": {
+            "type": "string",
+            "description": "Same values for the sending alone, whatever decisions are waiting."
+          },
           "status": {
             "type": "string",
             "description": "`ok` | `degraded` | `outage`."
@@ -21890,6 +22111,7 @@
           "provider_test_mode",
           "timeline",
           "actions",
+          "revision",
           "updated_at"
         ],
         "properties": {
@@ -21939,6 +22161,10 @@
             ],
             "description": "Non-secret identity of the relay used by the last attempt."
           },
+          "revision": {
+            "type": "string",
+            "description": "Opaque version of the displayed state, to send back with a close decision."
+          },
           "timeline": {
             "type": "array",
             "items": {
@@ -21969,6 +22195,7 @@
           "state",
           "state_at",
           "unconfirmed",
+          "simulated",
           "needs_attention",
           "created_at"
         ],
@@ -22052,6 +22279,10 @@
           "requires_relay_decision": {
             "type": "boolean",
             "description": "A retry requires `accept_relay_change: true`."
+          },
+          "simulated": {
+            "type": "boolean",
+            "description": "Sent through a KulaMail test space: the outcome is simulated."
           },
           "smtp_reply_code": {
             "type": [
@@ -26521,6 +26752,14 @@
           "accept_test_mode": {
             "type": "boolean",
             "description": "Required for a test space, which does not deliver customer messages."
+          },
+          "replaces": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Active connection of this legal entity that the administrator agreed to retire, if any.\nAnother one answers `409 connection_changed`."
           }
         },
         "additionalProperties": false
@@ -26561,6 +26800,7 @@
           "space_name",
           "callback_path",
           "send_key_ready",
+          "send_key_refused",
           "send_key_waiting_for_test",
           "full_key_stored",
           "webhook_secret_stored",
@@ -26630,6 +26870,10 @@
           },
           "send_key_ready": {
             "type": "boolean"
+          },
+          "send_key_refused": {
+            "type": "boolean",
+            "description": "KulaMail refused the key in use during the latest test."
           },
           "send_key_waiting_for_test": {
             "type": "boolean"
@@ -26716,6 +26960,7 @@
         "type": "object",
         "required": [
           "demo_mode",
+          "test_spaces_allowed",
           "legal_entities",
           "connections"
         ],
@@ -26735,6 +26980,10 @@
             "items": {
               "$ref": "#/components/schemas/KulamailEntityDto"
             }
+          },
+          "test_spaces_allowed": {
+            "type": "boolean",
+            "description": "Only a shop closed to customers may activate a test space."
           }
         }
       },
@@ -26794,7 +27043,8 @@
         "required": [
           "sender_email",
           "outcome",
-          "started_at"
+          "started_at",
+          "callback_current"
         ],
         "properties": {
           "callback_at": {
@@ -26804,6 +27054,10 @@
             ],
             "format": "date-time",
             "description": "Verified callback received for this very test."
+          },
+          "callback_current": {
+            "type": "boolean",
+            "description": "That callback was signed with the secret in use. Otherwise a new test is needed."
           },
           "failure_code": {
             "type": [
@@ -27695,6 +27949,30 @@
         },
         "additionalProperties": false
       },
+      "PrivacyExtensionHandoffDto": {
+        "type": "object",
+        "required": [
+          "revision",
+          "channel",
+          "handed_at"
+        ],
+        "properties": {
+          "channel": {
+            "type": "string",
+            "description": "`email` | `post` | `in_person` | `other`."
+          },
+          "handed_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the requester was really informed, between the writing of the notice and now."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
       "PrivacyGrantDto": {
         "type": "object",
         "required": [
@@ -28071,6 +28349,7 @@
         "required": [
           "summary",
           "revision",
+          "extension_notice_refused",
           "reply_verified",
           "retention",
           "records",
@@ -28110,6 +28389,10 @@
             "items": {
               "$ref": "#/components/schemas/PrivacyExportDto"
             }
+          },
+          "extension_notice_refused": {
+            "type": "boolean",
+            "description": "The extension notice was refused or blocked and no other notice is recorded: the original\ndeadline applies."
           },
           "extension_reason": {
             "type": [
@@ -31812,7 +32095,9 @@
           "confirmed_at",
           "status",
           "review_flags",
-          "receipt_needs_attention"
+          "receipt_needs_attention",
+          "receipt_simulated",
+          "receipt_retrying"
         ],
         "properties": {
           "confirmed_at": {
@@ -31845,6 +32130,14 @@
           },
           "receipt_needs_attention": {
             "type": "boolean"
+          },
+          "receipt_retrying": {
+            "type": "boolean",
+            "description": "A first attempt failed and another one is planned automatically."
+          },
+          "receipt_simulated": {
+            "type": "boolean",
+            "description": "Sent through a KulaMail test space, which only simulates deliveries."
           },
           "receipt_state": {
             "type": [

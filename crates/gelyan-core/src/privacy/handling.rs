@@ -229,6 +229,9 @@ pub struct MessageView {
 pub struct RequestDetail {
     pub summary: RequestSummary,
     pub revision: i32,
+    /// The notice of the extension was refused or blocked, and no other notice is recorded: the
+    /// original deadline applies.
+    pub extension_notice_refused: bool,
     pub given_name: Option<String>,
     pub family_name: Option<String>,
     pub reply_email: Option<String>,
@@ -383,6 +386,19 @@ pub async fn get_request(
         })
     })
     .collect::<Result<Vec<_>, GelyanError>>()?;
+    let extension_notice_refused: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM privacy_messages m
+             JOIN email_outbox e ON e.payload ->> 'privacy_message_id' = m.id::text
+             JOIN mail_delivery_states s ON s.email_id = e.id
+             WHERE m.request_id = $1 AND m.kind = 'extension'
+               AND s.state IN ('bounced', 'blocked', 'failed', 'cancelled')
+               AND NOT EXISTS (SELECT 1 FROM privacy_message_handoffs h WHERE h.message_id = m.id))",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_error)?;
     sqlx::query(
         "INSERT INTO privacy_audit_events (request_id, actor_id, action) VALUES ($1, $2, 'request_viewed')",
     )
@@ -395,6 +411,7 @@ pub async fn get_request(
     Ok(RequestDetail {
         summary,
         revision: row.try_get("revision").map_err(db_error)?,
+        extension_notice_refused,
         given_name: row.try_get("given_name").map_err(db_error)?,
         family_name: row.try_get("family_name").map_err(db_error)?,
         reply_email: row.try_get("reply_email").map_err(db_error)?,
@@ -916,6 +933,71 @@ pub async fn extend_deadline(
         "deadline_extended",
         None,
         Some(&reason),
+    )
+    .await?;
+    tx.commit().await.map_err(db_error)
+}
+
+/// Record that the extension notice reached the requester another way, at its actual date.
+pub async fn record_extension_handoff(
+    pool: &PgPool,
+    handler: Handler,
+    id: Uuid,
+    revision: i32,
+    channel: &str,
+    handed_at: OffsetDateTime,
+) -> Result<(), GelyanError> {
+    if !["email", "post", "in_person", "other"].contains(&channel) {
+        return Err(invalid("channel"));
+    }
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let locked = lock_request(&mut tx, handler, id, Some(revision)).await?;
+    let notice: Option<(Uuid, bool)> = sqlx::query_as(
+        "SELECT id, $2 BETWEEN date_trunc('minute', created_at) AND now()
+         FROM privacy_messages WHERE request_id = $1 AND kind = 'extension'
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(id)
+    .bind(handed_at)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    let Some((message_id, dated)) = notice.filter(|_| !locked.closed) else {
+        return Err(GelyanError::Conflict {
+            code: "privacy_request_not_ready".to_owned(),
+            message: "an open request with an extension is required".to_owned(),
+        });
+    };
+    if !dated {
+        return Err(GelyanError::Validation {
+            code: "invalid_handoff_date".to_owned(),
+            message: "the notice was handed over between its writing and now".to_owned(),
+            fields: [(
+                "handed_at".to_owned(),
+                vec!["enter the actual date and time".to_owned()],
+            )]
+            .into(),
+        });
+    }
+    sqlx::query(
+        "INSERT INTO privacy_message_handoffs (message_id, actor_id, channel, handed_at)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(message_id)
+    .bind(handler.admin_id)
+    .bind(channel)
+    .bind(handed_at)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    bump(&mut tx, id).await?;
+    audit_tx(
+        &mut tx,
+        Some(id),
+        handler.admin_id,
+        "extension_notice_handed_over",
+        Some(("message", message_id)),
+        None,
     )
     .await?;
     tx.commit().await.map_err(db_error)

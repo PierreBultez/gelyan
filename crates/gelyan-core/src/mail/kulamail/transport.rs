@@ -8,8 +8,8 @@ use gelyan_types::Scope;
 use uuid::Uuid;
 
 use super::client::{CallError, CallOutcome, PreparedSend};
-use super::connection::active_for_store;
-use super::{KULAMAIL_TRANSPORT, KulamailService};
+use super::connection::{TEST_SPACE_REFUSED, active_for_store};
+use super::{KULAMAIL_TRANSPORT, KulamailService, Mode};
 
 /// Connection selected for one attempt. The key stays in memory.
 pub(crate) struct ConnectionRoute {
@@ -21,6 +21,8 @@ pub(crate) struct ConnectionRoute {
 
 /// The same connection once the attempt is recorded, with the exact request to send.
 pub(crate) struct BoundRoute {
+    /// Mode of the connection that this request belongs to, active or not.
+    pub mode: String,
     pub send_key: String,
     pub request: PreparedSend,
 }
@@ -39,6 +41,15 @@ impl KulamailEmailTransport {
     pub const fn new(service: Arc<KulamailService>) -> Self {
         Self { service }
     }
+
+    /// Last barrier before a customer message: a copied or reopened shop may still hold an active
+    /// test space, or a request first made through one.
+    fn require_real_space(&self, mode: &str) -> Result<(), EmailTransportError> {
+        if mode == Mode::Test.as_str() && !self.service.config.kulamail_test_spaces() {
+            return Err(EmailTransportError::permanent(TEST_SPACE_REFUSED));
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -55,6 +66,7 @@ impl EmailTransport for KulamailEmailTransport {
             .await
             .map_err(|_| EmailTransportError::transient("config_unavailable"))?
             .ok_or(EmailTransportError::permanent("kulamail_not_connected"))?;
+        self.require_real_space(&route.mode)?;
         Ok(EmailRoute::with_private(
             relay_id(route.connection_id),
             Arc::new(route),
@@ -74,6 +86,7 @@ impl EmailTransport for KulamailEmailTransport {
         let bound = route
             .private::<BoundRoute>()
             .ok_or(EmailTransportError::permanent("route_mismatch"))?;
+        self.require_real_space(&bound.mode)?;
         match self
             .service
             .client

@@ -378,7 +378,7 @@ async fn kulamail_settings_feedback_and_decisions(owner: PgPool) {
         (
             Method::POST,
             format!("/api/admin/v1/mail/outbox/{email}/close"),
-            Some(json!({"basis": "handled_otherwise"})),
+            Some(json!({"basis": "handled_otherwise", "revision": ""})),
         ),
     ] {
         let (status, problem) = ops.call(method, &uri, body).await;
@@ -463,7 +463,8 @@ async fn kulamail_settings_feedback_and_decisions(owner: PgPool) {
     let item = format!("/api/admin/v1/mail/outbox/{email}");
     let (_, detail) = admin.call(Method::GET, &item, None).await;
     assert_eq!(detail["actions"]["can_retry"], false);
-    assert_eq!(detail["actions"]["can_close"], true);
+    // A refused receipt is handed over another way from its case, never just closed.
+    assert_eq!(detail["actions"]["close_bases"], json!([]));
     let (status, problem) = admin
         .call(Method::POST, &format!("{item}/check"), None)
         .await;
@@ -478,10 +479,29 @@ async fn kulamail_settings_feedback_and_decisions(owner: PgPool) {
         .call(
             Method::POST,
             &format!("{item}/close"),
-            Some(json!({"basis": "not_received_by_provider"})),
+            Some(json!({"basis": "not_received_by_provider", "revision": detail["revision"]})),
         )
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    for (revision, code) in [
+        (json!("stale"), "delivery_changed"),
+        (detail["revision"].clone(), "not_closable"),
+    ] {
+        let (status, problem) = admin
+            .call(
+                Method::POST,
+                &format!("{item}/close"),
+                Some(json!({"basis": "handled_otherwise", "revision": revision})),
+            )
+            .await;
+        assert_eq!(
+            (status, problem["type"].as_str()),
+            (
+                StatusCode::CONFLICT,
+                Some(format!("urn:gelyan:error:{code}").as_str())
+            )
+        );
+    }
 
     // Alternative handoff of the receipt, at its actual date.
     let handoffs = format!("/api/admin/v1/withdrawals/{case}/receipt-handoffs");
@@ -533,7 +553,7 @@ async fn kulamail_settings_feedback_and_decisions(owner: PgPool) {
     let (_, detail) = admin.call(Method::GET, &item, None).await;
     assert_eq!(detail["item"]["state"], "blocked");
     assert_eq!(detail["actions"]["can_retry"], false);
-    assert_eq!(detail["actions"]["can_close"], true);
+    assert_eq!(detail["actions"]["close_bases"], json!([]));
     let (status, problem) = admin
         .call(Method::POST, &format!("{item}/retry"), Some(json!({})))
         .await;
@@ -595,4 +615,57 @@ async fn callbacks_are_unavailable_until_the_integration_starts(owner: PgPool) {
         .unwrap()
         .status();
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+/// P13E-034: a flood of callbacks is refused before the storage, the same way for a known and an
+/// unknown address, and the other routes keep answering.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn callbacks_have_their_own_rate_limit(owner: PgPool) {
+    let pool = runtime_pool(&owner).await;
+    let registry = Arc::new(GelyanBuilder::new().build().unwrap());
+    let config = Arc::new(ConfigService::from_registry(
+        pool.clone(),
+        MasterKey::generate(),
+        &registry,
+    ));
+    let app = build_app_router(
+        AppState::new(
+            pool,
+            registry,
+            config,
+            AppStateConfig {
+                callback_max_per_min: 2,
+                ..AppStateConfig::default()
+            },
+        ),
+        &[],
+        None,
+    );
+    let token = Uuid::new_v4().to_string();
+    let call = async |method: Method, uri: String| {
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header("Mailler-Signature", "t=1,v1=00")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    };
+    let uri = format!("/api/webhooks/v1/kulamail/{token}");
+    for _ in 0..2 {
+        let status = call(Method::POST, uri.clone()).await.status();
+        assert_ne!(status, StatusCode::TOO_MANY_REQUESTS);
+    }
+    let refused = call(Method::POST, uri).await;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(refused.headers().contains_key(header::RETRY_AFTER));
+    let body = to_bytes(refused.into_body(), 1 << 16).await.unwrap();
+    let text = String::from_utf8_lossy(&body);
+    assert!(text.contains("urn:gelyan:error:rate_limited") && !text.contains(&token));
+    let status = call(Method::GET, "/health".to_owned()).await.status();
+    assert_ne!(status, StatusCode::TOO_MANY_REQUESTS);
 }
