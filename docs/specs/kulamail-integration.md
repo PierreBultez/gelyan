@@ -65,7 +65,15 @@ Where the public contract leaves a point open, Gelyan takes the state that canno
 | Order of events | Not guaranteed. | Ranks only go up: accepted, sent, delayed, then a final outcome. Among final outcomes a complaint always stays, otherwise the latest provider time wins. |
 | `Retry-After` | Can reach midnight UTC when the daily limit is spent. | Honoured up to 24 hours. A longer or malformed value falls back to the normal backoff. |
 | Exhausted quota (402) | Refused without processing. | Definite failure with an operator retry. No automatic loop on a commercial limit. |
-| Blocked address | The merchant lifts the suppression in KulaMail. | A new request needs the operator's confirmation `suppression_lifted`. A permanent bounce offers no retry. |
+| Blocked address | `SUPPRESSED` on the transactional stream means an earlier hard bounce. That suppression is global and cannot be removed. | Treated as a definitive refusal: no retry (`recipient_refused`). The operator records another way of informing the customer. |
+| Replayed answer | A replay returns the first message with its current status. | Any documented status is accepted and its provider id kept. `BOUNCED`, `COMPLAINED`, `FAILED`, `CANCELLED` and `DELIVERED` settle the remote outcome. An undocumented status keeps the id and stays « Accepté par KulaMail ». |
+| Temporary bounce | Reported once the provider gave up. | No resend from Gelyan: a message handed over stays final in the outbox. The operator informs the customer another way and closes the alert. |
+| Several requests for one message | Not covered. | A late outcome of an earlier request counts. A complaint wins, then a delivery, then a refusal, then the newest request with a known state. |
+| Closed alert | Not covered. | A decision records the remote outcome known at that time. A different refusal learned later opens the alert again. |
+| Proof of a sender | A domain can lose its verification. | The latest conclusive test of the address **with the key in use** decides. A quota or a refused control mailbox does not withdraw a proof. A new key replaces the active one once every sender in use passed a test with it. |
+| Webhook secret | Shown once, at creation. | A repair keeps the endpoint only when a callback proved its secret. Otherwise it creates the new endpoint first, then removes the former ones of this connection, whatever their public address. |
+| Status lookups | 20 requests per second and per key. | 10 per connection and sweep, 60 seconds at most per sweep. A refusal, a rate limit or an outage pauses the connection and gives the other messages back. A new full-access key resumes the lookups. |
+| Sender name | `Name <address>`, no quoting rule. | Characters that would need quotes are dropped from the name. |
 | Account-wide keys | Accepted by the API. | Refused: a key must belong to one space. A send key with full access is refused too. |
 | Engagement events | `email.opened` and `email.clicked` exist. | Tracking is disabled in each request. These events are acknowledged and not stored. |
 

@@ -66,9 +66,9 @@ K1–K3 run on this machine against a local KulaMail mock. No account is needed 
 
     ✅ `messages: 1 tracking: {'opens': False, 'clicks': False}`.
 
-11. **Decide what needs a person (browser).** In the queue, check **À traiter**. Choose **Décider** on the row of `suppressed@example.test`, then **Relancer…**, read the confirmation and choose **Annuler**. Choose **Décider** on the row of `bounced@example.test`.
+11. **Decide what needs a person (browser).** In the queue, check **À traiter**. Choose **Décider** on the row of `suppressed@example.test`. Then choose **Décider** on the row of `bounced@example.test`.
 
-    ✅ Only the two unresolved receipts are listed. A new sending to the blocked address requires confirming that KulaMail lifted the block. The permanent rejection offers no retry.
+    ✅ Only the two unresolved receipts are listed. Both explain why Gelyan does not resend, and neither offers **Relancer…**.
 
 12. **Record another handoff (browser).** Open [Ventes → Rétractations](http://127.0.0.1:8090/admin/withdrawals) and the case of `bounced@example.test`. Open **Texte de l’accusé d’origine**. Choose **Consigner une remise par un autre moyen**, keep **Courrier postal**, enter the current date and time, enter `Recommandé 1A 000 000` as evidence and submit.
 
@@ -94,13 +94,13 @@ K1–K3 run on this machine against a local KulaMail mock. No account is needed 
 
     ✅ As the owner, [Configuration → E-mails](http://127.0.0.1:8090/admin/settings/mail) states that demo mode keeps messages local. No connection can be added. Stop the demo with Ctrl+C.
 
-16. **Run the 24 KulaMail database scenarios (terminal).** They use temporary databases. They cover queued SMTP messages at upgrade, sealed PDF digests, the frozen receipt, races, lost leases, key rotation, quota, erased recipients and expired links.
+16. **Run the 34 KulaMail database scenarios (terminal).** They use temporary databases. They cover queued SMTP messages at upgrade, sealed PDF digests, the frozen receipt, races, lost leases, key rotation, quota, erased recipients and expired links.
 
     ```bash
     DATABASE_URL="postgres://gelyan_migrator:${GELYAN_DEV_MIGRATOR_PASSWORD:-gelyan_migrator_dev}@${GELYAN_DEV_PG:-127.0.0.1:5432}/gelyan_dev" RUST_TEST_THREADS=6 cargo test -p gelyan-core --test p1_3a_transactional_emails kulamail
     ```
 
-    ✅ `24 passed`.
+    ✅ `34 passed`.
 
 17. **Run the browser scenarios (terminal, automated Chrome).** They use separate databases and ports.
 
@@ -133,6 +133,56 @@ K1–K3 run on this machine against a local KulaMail mock. No account is needed 
     ```
 
     ✅ The command prints no error.
+
+## Retest after fix
+
+These scenarios cover the corrections made after the independent review of the pull request. They are self-contained and can be run without the list above.
+
+1. **Start the disposable stack (terminal 1).** This resets `gelyan_dev`. Keep the terminal open.
+
+   ```bash
+   npm run dev -- --fresh --kulamail-mock
+   ```
+
+   ✅ The summary lists the Admin on port 8090 and the mock on port 12112.
+
+2. **Connect KulaMail (browser).** Open [Configuration → E-mails](http://127.0.0.1:8090/admin/settings/mail) and sign in with `owner@gelyan.local` and `OwnerPassword!2026`. Enter `boutique@exemple.test` in **Adresse d’expédition** and save. Choose **Ajouter une connexion**, enter `ml_live_mock_send` and choose **Vérifier et enregistrer**. Choose **Ajouter une clé à droits étendus** and enter `ml_live_mock_full`. Enter `https://boutique.exemple.org` in **Adresse publique de la boutique (API)** and choose **Créer le webhook dans KulaMail**. Enter `controle@example.test` in **Votre boîte de contrôle** and choose **Envoyer un test**. Choose **Activer la connexion**, confirm, select **KulaMail (API HTTPS)** in **Mode d’envoi** and save.
+
+   ✅ The connection is **Active** and the transport is saved.
+
+3. **Recover from a wrong webhook secret (browser).** Choose **Remplacer le secret** and enter `whsec_wrong_paste_000001`. Send a test and reload: **Dernier retour signé et vérifié** reads « Aucun ». The button reads **Créer le webhook dans KulaMail** again, because a pasted secret may belong to another endpoint. Choose it, send a test and reload. Gelyan creates the new endpoint and removes the former one.
+
+   ✅ The public address is still `https://boutique.exemple.org`, and the callback reads « Reçu pour le dernier test. »
+
+4. **Change the sender without leaving KulaMail (browser).** Enter `nouvelle@exemple.test` in **Adresse d’expédition** and save: the change is refused. Enter the same address in **Nouvel expéditeur à tester**, send a test, then save the sender again.
+
+   ✅ The second save succeeds. KulaMail stays selected throughout.
+
+5. **Check a blocked address (terminal 1, then terminal 2).** Press Ctrl+C in terminal 1 and restart there without resetting.
+
+   ```bash
+   npm run dev -- --no-build --kulamail-mock
+   ```
+
+   In terminal 2, file a withdrawal whose receipt the provider blocks.
+
+   ```bash
+   curl -fsS -X POST http://127.0.0.1:8090/api/store/v1/withdrawals -H 'Content-Type: application/json' -H "Idempotency-Key: $(cat /proc/sys/kernel/random/uuid)" -d '{"given_name":"Léa","family_name":"Martin","submitted_order_reference":"CONTRAT-1","receipt_email":"suppressed@example.test"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["case_reference"])'
+   ```
+
+   ✅ After a few seconds, [Ventes → E-mails](http://127.0.0.1:8090/admin/mail) shows « Envoi bloqué ». The detail states that the block cannot be lifted and offers no **Relancer…**.
+
+6. **Retire the connection (browser).** In the settings, select SMTP in **Mode d’envoi** and save. Choose **Retirer la connexion…** and confirm.
+
+   ✅ « Connexions retirées · 1 » gives the date and states that the keys are erased after 30 days. Stop the stack with Ctrl+C.
+
+7. **Run the regressions that need a lost answer, a race or an old message (terminal).**
+
+   ```bash
+   DATABASE_URL="postgres://gelyan_migrator:${GELYAN_DEV_MIGRATOR_PASSWORD:-gelyan_migrator_dev}@${GELYAN_DEV_PG:-127.0.0.1:5432}/gelyan_dev" RUST_TEST_THREADS=6 cargo test -p gelyan-core --test p1_3a_transactional_emails kulamail
+   ```
+
+   ✅ `34 passed`. They cover the alert reopened by a late refusal, the late outcome of an earlier request, the replay of a bounced message, the old queued receipt, the proof bound to the key, the concurrent retirement and the paused lookups.
 
 ## K4 — real provider, not executed
 
