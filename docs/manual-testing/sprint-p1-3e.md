@@ -94,13 +94,13 @@ K1–K3 run on this machine against a local KulaMail mock. No account is needed 
 
     ✅ As the owner, [Configuration → E-mails](http://127.0.0.1:8090/admin/settings/mail) states that demo mode keeps messages local. No connection can be added. Stop the demo with Ctrl+C.
 
-16. **Run the 60 KulaMail database scenarios (terminal).** They use temporary databases. They cover queued SMTP messages at upgrade, sealed PDF digests, the frozen receipt, races, lost leases, key rotation, quota, erased recipients and expired links.
+16. **Run the 65 KulaMail database scenarios (terminal).** They use temporary databases. They cover queued SMTP messages at upgrade, sealed PDF digests, the frozen receipt, races, lost leases, key rotation, quota, erased recipients and expired links.
 
     ```bash
     DATABASE_URL="postgres://gelyan_migrator:${GELYAN_DEV_MIGRATOR_PASSWORD:-gelyan_migrator_dev}@${GELYAN_DEV_PG:-127.0.0.1:5432}/gelyan_dev" RUST_TEST_THREADS=6 cargo test -p gelyan-core --test p1_3a_transactional_emails kulamail
     ```
 
-    ✅ `60 passed`.
+    ✅ `65 passed`.
 
 17. **Run the browser scenarios (terminal, automated Chrome).** They use separate databases and ports.
 
@@ -192,13 +192,13 @@ These scenarios cover the corrections made after the second independent review. 
 
    ✅ The form says that this hour does not exist in Paris. With `25/10/2026 02:30`, a list asks which of the two passages is meant. Both dates precede the filing and cannot be recorded. Choose **Annuler**, then stop the stack with Ctrl+C.
 
-10. **Run the KulaMail regressions (terminal).** They cover what needs a race, a lost answer, an old message or another role: erasure and deadlines, closures on a stale screen, revoked keys, test spaces, webhook leases, lookup budgets and purges.
+10. **Run the KulaMail regressions (terminal).** They cover what needs a race, a lost answer, an old message or another role: erasure and deadlines, closures on a stale screen, revoked keys, test spaces, webhook leases, lookup budgets, purges, and the invoices and refunds held after a restore.
 
     ```bash
     DATABASE_URL="postgres://gelyan_migrator:${GELYAN_DEV_MIGRATOR_PASSWORD:-gelyan_migrator_dev}@${GELYAN_DEV_PG:-127.0.0.1:5432}/gelyan_dev" RUST_TEST_THREADS=6 cargo test -p gelyan-core --test p1_3a_transactional_emails kulamail
     ```
 
-    ✅ `60 passed`.
+    ✅ `65 passed`.
 
 11. **Rehearse a copy and a restore (terminal).** The script uses its own random databases.
 

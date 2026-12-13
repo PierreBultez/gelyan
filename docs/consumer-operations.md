@@ -109,14 +109,25 @@ A database contains queued messages, refunds, encrypted credentials and the call
 **Restore of production.** The shop must resume without repeating what left after the backup.
 
 1. Keep every server stopped and traffic closed. Restore the database and the private media, then [replay the erasure journal](development-setup.md#restore-privacy-erasure-after-a-backup).
-2. Hold the messages that the backup considered unsent.
+2. Hold the messages that the backup considered unsent, the invoices not rendered yet and the pending refunds. The last line counts them.
 
    ```bash
    psql "$MIGRATOR_DATABASE_URL" -f scripts/hold-restored-mail.sql
    ```
 
-3. Start the server and open **Ventes → E-mails → À traiter**. For each held message, search the recipient and the date in KulaMail or in the relay log. If it left, close the alert, or record the handoff in the case for a withdrawal receipt. Retry it only if it never left: the restored database no longer knows the former request, so KulaMail cannot recognise a repetition.
-4. Compare payments and refunds made since the backup with the payment provider before reopening.
+3. Start the server and open **Ventes → E-mails → À traiter**. For each held message, search the recipient and the date in KulaMail or in the relay log. If it left, close the alert, or record the handoff in the case for a withdrawal receipt. An invoice rendered after the restore joins the same list. Retry a message only if it never left: the restored database no longer knows the former request, so KulaMail cannot recognise a repetition.
+4. Compare payments and refunds made since the backup with the payment provider before reopening. Held refunds wait in a queue that no worker reads:
+
+   ```bash
+   psql "$MIGRATOR_DATABASE_URL" -c "SELECT id, payload->>'payment_refund_id' AS refund FROM async_jobs WHERE queue = 'restored'"
+   ```
+
+   If Stripe already shows the refund (its metadata carries `payment_refund_id`), resend its `refund.created` or `refund.updated` event from Stripe and check that the Admin shows it as settled. Never release it before. If Stripe has no such refund, release that one job by its id:
+
+   ```bash
+   psql "$MIGRATOR_DATABASE_URL" -v job=<id> <<< "UPDATE async_jobs SET queue = 'default', run_at = now() WHERE id = :'job' AND queue = 'restored'"
+   ```
+
 5. Send a test and check the signed callback, then reopen.
 
 ## Recover delayed acknowledgments
@@ -138,7 +149,7 @@ A database contains queued messages, refunds, encrypted credentials and the call
 ## Review deadlines and privacy holds
 
 - Review even partial, unmatched or apparently late cases. Verify delivery, exclusions and evidence against the purchased variant. Track declaration, return and reimbursement separately using the [case rules and exceptions](specs/withdrawal-privacy-and-transactional-emails.md#eligibility-belongs-in-case-review). Generally allow 14 days from receipt of the last good in a split order, excluding the triggering day and applying local non-working-day extensions. Check missing information, services and regular supply separately. Goods normally go back within 14 days of notice. Reimbursement generally falls due within 14 days of notification. Unless collecting, check the earlier of return receipt and proof of dispatch before withholding repayment. Reconcile prior refunds, standard shipping and attributable partial amounts.
-- Route privacy cases to the authorised handler. Verify identity and the reply channel separately. Respond within one month or notify a justified extension within that first month. An extension only counts once the person was told: if the notice is refused or blocked, the case shows the original deadline again until a handler records how the person was informed. Verification lasts 30 minutes and a private export lasts 24 hours. An erasure requested with a copy waits until the copy was downloaded or its message handed over: accepted by the relay with SMTP, delivered to the recipient server with KulaMail. Prepare authorised access before simultaneous erasure. Follow [P1.3c operations](manual-testing/sprint-p1-3c.md) for shared addresses, restricted access, recipient follow-up and exports.
+- Route privacy cases to the authorised handler. Verify identity and the reply channel separately. Respond within one month or notify a justified extension within that first month. An extension only counts once the person was told: if the notice is refused, blocked or uncertain, the case shows the original deadline again until a handler records how the person was informed before that deadline. Verification lasts 30 minutes and a private export lasts 24 hours. An erasure requested with a copy waits until the copy was downloaded or its message handed over: accepted by the relay with SMTP, delivered to the recipient server with KulaMail. If the reply address does not work, ask the person for another one, verify it, file a new request with it and close the first one as refused, with that reason. Prepare authorised access before simultaneous erasure. Follow [P1.3c operations](manual-testing/sprint-p1-3c.md) for shared addresses, restricted access, recipient follow-up and exports.
 - Record a justified finite evidence policy for withdrawal and privacy files (30–3650 days). Review each hold by record, purpose, supporting claim and expiry. Release it when the reason ends. A hold delays disposal and grants no general access. Check separately any temporary access exception for unfinished delivery, payment, refund, sealing or dispute. Keep immediately erasable accounts, carts and addresses out of the archive.
 - Distinguish the address copy used for delivery from the underlying case. The outbox purge removes the copy 30 days after acceptance or 90 days after the last update for unsent mail. For privacy messages the deadlines are one day after acceptance and seven days after the last update for failed or uncertain delivery. Order anonymisation or restricted archive access can cause earlier erasure. Compare the public notice with `purge_email_outbox()` when these rules change.
 - Review due cases, failed media disposal and the privacy worker. Accounting documents follow their own SQL retention floor from fiscal year-end, extended where required for deferred delivery. The worker rechecks holds and deadlines under lock. Migration 24 restores recovery of missed Factur-X purge jobs after the one-hour cooldown. Check deletion of private files separately from database anonymisation. After a restore, keep traffic closed through [journal replay and file verification](development-setup.md#restore-privacy-erasure-after-a-backup).
