@@ -94,13 +94,13 @@ K1–K3 run on this machine against a local KulaMail mock. No account is needed 
 
     ✅ As the owner, [Configuration → E-mails](http://127.0.0.1:8090/admin/settings/mail) states that demo mode keeps messages local. No connection can be added. Stop the demo with Ctrl+C.
 
-16. **Run the 34 KulaMail database scenarios (terminal).** They use temporary databases. They cover queued SMTP messages at upgrade, sealed PDF digests, the frozen receipt, races, lost leases, key rotation, quota, erased recipients and expired links.
+16. **Run the 35 KulaMail database scenarios (terminal).** They use temporary databases. They cover queued SMTP messages at upgrade, sealed PDF digests, the frozen receipt, races, lost leases, key rotation, quota, erased recipients and expired links.
 
     ```bash
     DATABASE_URL="postgres://gelyan_migrator:${GELYAN_DEV_MIGRATOR_PASSWORD:-gelyan_migrator_dev}@${GELYAN_DEV_PG:-127.0.0.1:5432}/gelyan_dev" RUST_TEST_THREADS=6 cargo test -p gelyan-core --test p1_3a_transactional_emails kulamail
     ```
 
-    ✅ `34 passed`.
+    ✅ `35 passed`.
 
 17. **Run the browser scenarios (terminal, automated Chrome).** They use separate databases and ports.
 
@@ -116,7 +116,7 @@ K1–K3 run on this machine against a local KulaMail mock. No account is needed 
     python3 scripts/check-consumer-rollout.py
     ```
 
-    ✅ The last five lines confirm that an untested connection blocks startup, that the signed callback was verified, that a lost answer followed by a restart left one provider message, that a refused receipt raised an alert and its reminder, and that demo mode called neither KulaMail nor SMTP.
+    ✅ The last six lines confirm that an untested connection blocks startup, that a refused diagnostic test does not block a restart, that the signed callback was verified, that a lost answer followed by a restart left one provider message, that a refused receipt raised an alert and its reminder, and that demo mode called neither KulaMail nor SMTP.
 
 19. **Run the full gate (terminal).**
 
@@ -150,9 +150,9 @@ These scenarios cover the corrections made after the independent review of the p
 
    ✅ The connection is **Active** and the transport is saved.
 
-3. **Recover from a wrong webhook secret (browser).** Choose **Remplacer le secret** and enter `whsec_wrong_paste_000001`. Send a test and reload: **Dernier retour signé et vérifié** reads « Aucun ». The button reads **Créer le webhook dans KulaMail** again, because a pasted secret may belong to another endpoint. Choose it, send a test and reload. Gelyan creates the new endpoint and removes the former one.
+3. **Recover from a wrong webhook secret (browser).** Choose **Remplacer le secret** and enter `whsec_wrong_paste_000001`. Send a test and reload: **Dernier retour signé et vérifié** reads « Aucun ». The button reads **Créer le webhook dans KulaMail** again, because a pasted secret may belong to another endpoint. Choose it, send a test and reload. Then enter `https://www.exemple.org` in **Adresse publique de la boutique (API)**, choose **Réparer le webhook** and **Annuler** in the confirmation. Reload.
 
-   ✅ The public address is still `https://boutique.exemple.org`, and the callback reads « Reçu pour le dernier test. »
+   ✅ After the test, the callback reads « Reçu pour le dernier test. » The confirmation names `https://boutique.exemple.org`, and cancelling keeps that address.
 
 4. **Change the sender without leaving KulaMail (browser).** Enter `nouvelle@exemple.test` in **Adresse d’expédition** and save: the change is refused. Enter the same address in **Nouvel expéditeur à tester**, send a test, then save the sender again.
 
@@ -182,7 +182,7 @@ These scenarios cover the corrections made after the independent review of the p
    DATABASE_URL="postgres://gelyan_migrator:${GELYAN_DEV_MIGRATOR_PASSWORD:-gelyan_migrator_dev}@${GELYAN_DEV_PG:-127.0.0.1:5432}/gelyan_dev" RUST_TEST_THREADS=6 cargo test -p gelyan-core --test p1_3a_transactional_emails kulamail
    ```
 
-   ✅ `34 passed`. They cover the alert reopened by a late refusal, the late outcome of an earlier request, the replay of a bounced message, the old queued receipt, the proof bound to the key, the concurrent retirement and the paused lookups.
+   ✅ `35 passed`. They cover the alert reopened by a late refusal, the late outcome of an earlier request, the replay of a bounced message, the old queued receipt, the proof bound to the key, the concurrent retirement, the paused lookups, the renewed webhook secret and the store kept in service after a refused test.
 
 ## K4 — real provider, not executed
 
