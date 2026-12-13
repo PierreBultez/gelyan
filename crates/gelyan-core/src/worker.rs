@@ -430,6 +430,12 @@ pub struct HousekeepingReport {
     pub erased_email_recipients: u64,
     /// P1.3a: minimal outbox intents deleted 400 days after their last change.
     pub purged_email_intents: u64,
+    /// P1.4a: unverified accounts older than 7 days (none has an order).
+    pub purged_unverified_customers: u64,
+    /// P1.4a: expired account credentials, and used ones after a day.
+    pub purged_customer_tokens: u64,
+    /// P1.4a: throttle rows untouched for 24 hours whose block is over.
+    pub purged_login_throttles: u64,
 }
 
 /// Purge `completed` jobs, expired/revoked `sessions`, aged `webhook_events` (90-day GDPR
@@ -525,7 +531,39 @@ pub async fn purge_housekeeping(
         .await
         .map_err(db_err)?;
 
+    // P1.4a account housekeeping (fixed windows from the spec, not the cart retention).
+    let purged_unverified_customers = sqlx::query(
+        "DELETE FROM customers c
+          WHERE c.email_verified_at IS NULL AND c.anonymized_at IS NULL
+            AND c.created_at < now() - interval '7 days'
+            AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id)",
+    )
+    .execute(pool)
+    .await
+    .map_err(db_err)?
+    .rows_affected();
+    let purged_customer_tokens = sqlx::query(
+        "DELETE FROM customer_tokens
+          WHERE expires_at < now() OR consumed_at < now() - interval '1 day'",
+    )
+    .execute(pool)
+    .await
+    .map_err(db_err)?
+    .rows_affected();
+    let purged_login_throttles = sqlx::query(
+        "DELETE FROM customer_login_throttles
+          WHERE updated_at < now() - interval '24 hours'
+            AND (blocked_until IS NULL OR blocked_until <= now())",
+    )
+    .execute(pool)
+    .await
+    .map_err(db_err)?
+    .rows_affected();
+
     Ok(HousekeepingReport {
+        purged_unverified_customers,
+        purged_customer_tokens,
+        purged_login_throttles,
         purged_jobs,
         purged_sessions,
         purged_webhook_events: u64::try_from(purged_webhook_events_i64).unwrap_or(0),

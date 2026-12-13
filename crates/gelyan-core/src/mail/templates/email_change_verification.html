@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="{{ locale }}">
+<head><meta charset="utf-8"><title>Confirmez votre nouvelle adresse e-mail — {{ shop.name }}</title></head>
+<body style="font-family: sans-serif; color: #1a1a1a; line-height: 1.5;">
+  <p>Bonjour {{ account.display_name }},</p>
+  <p>Vous avez demandé à utiliser l'adresse {{ change.new_email }} pour votre compte {{ shop.name }}.</p>
+  <p><a href="{{ link.url }}">Confirmer ma nouvelle adresse</a> (lien à usage unique, valable jusqu'au {{ link.expires_at_display }}).</p>
+  <p>Tant que vous n'avez pas confirmé, votre ancienne adresse reste celle du compte. Si vous n'êtes pas à l'origine de cette demande, ignorez ce message.</p>
+  <p><a href="{{ shop.origin }}">{{ shop.name }}</a></p>
+</body>
+</html>

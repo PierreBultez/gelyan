@@ -1098,6 +1098,10 @@ pub struct PlaceOrderRequestDto {
     pub terms_version: String,
     /// Client-verified grand total; rejected with `409 urn:gelyan:error:price_changed` on drift.
     pub expected_grand_total: Money,
+    /// Signed-in customers only: save the entered shipping (else billing) address to the
+    /// address book once the order is placed. Ignored for guests.
+    #[serde(default)]
+    pub save_address: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

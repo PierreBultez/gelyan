@@ -114,6 +114,31 @@ where
     }
 }
 
+/// Parse `GELYAN_STOREFRONT_ORIGINS`: comma-separated absolute `http(s)://host[:port]` origins
+/// allowed on state-changing customer requests (P1.4a). Empty: the active stores' `base_url`.
+fn resolve_storefront_origins(raw: Option<String>) -> Result<Vec<String>, GelyanError> {
+    let mut origins = Vec::new();
+    for item in raw
+        .as_deref()
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let Some(origin) = gelyan_api::customer::origin_of(item) else {
+            return Err(GelyanError::Validation {
+                code: "invalid_storefront_origin".to_owned(),
+                message: format!(
+                    "GELYAN_STOREFRONT_ORIGINS entries must be http(s)://host[:port], got '{item}'"
+                ),
+                fields: BTreeMap::new(),
+            });
+        };
+        origins.push(origin);
+    }
+    Ok(origins)
+}
+
 /// Resolve whether the Admin session cookie carries `Secure` (`M3`).
 ///
 /// The documented production topology (`docs/03 §1`) binds `gelyan-server` to `127.0.0.1` behind a
@@ -840,6 +865,14 @@ async fn serve() -> Result<(), GelyanError> {
         |k| std::env::var(k).ok(),
     )?;
 
+    let account_max_per_min = resolve_rate_limit_env(
+        "GELYAN_ACCOUNT_RATE_LIMIT_PER_MIN",
+        default_state_cfg.account_max_per_min,
+        |k| std::env::var(k).ok(),
+    )?;
+    let storefront_origins =
+        resolve_storefront_origins(std::env::var("GELYAN_STOREFRONT_ORIGINS").ok())?;
+
     let worker_heartbeat =
         WorkerHeartbeat::configured(worker_enabled, Duration::from_millis(poll_ms));
     let state = AppState::new(
@@ -856,6 +889,8 @@ async fn serve() -> Result<(), GelyanError> {
             admin_login_max_per_min,
             api_max_per_min,
             callback_max_per_min,
+            account_max_per_min,
+            storefront_origins,
             ..default_state_cfg
         },
     )
@@ -977,6 +1012,22 @@ async fn shutdown_signal() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn storefront_origins_are_validated_and_normalised() {
+        assert_eq!(
+            resolve_storefront_origins(Some(
+                " http://LOCALHOST:4200 , https://shop.example/ ".into()
+            ))
+            .ok(),
+            Some(vec![
+                "http://localhost:4200".to_owned(),
+                "https://shop.example".to_owned()
+            ])
+        );
+        assert_eq!(resolve_storefront_origins(None).ok(), Some(Vec::new()));
+        assert!(resolve_storefront_origins(Some("shop.example".into())).is_err());
+    }
+
     use super::*;
 
     fn code_of(err: GelyanError) -> String {

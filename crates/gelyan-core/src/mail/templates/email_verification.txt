@@ -1,0 +1,8 @@
+Bonjour {{ account.display_name }},
+
+Pour activer votre compte {{ shop.name }}, confirmez votre adresse e-mail avec ce lien à usage unique, valable jusqu'au {{ link.expires_at_display }} :
+{{ link.url }}
+
+Si vous n'avez pas créé de compte, ignorez ce message : le compte non confirmé sera supprimé automatiquement sous 7 jours.
+
+{{ shop.name }} — {{ shop.origin }}

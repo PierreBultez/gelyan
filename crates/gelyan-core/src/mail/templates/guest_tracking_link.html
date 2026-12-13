@@ -1,10 +1,11 @@
 <!doctype html>
 <html lang="{{ locale }}">
-<head><meta charset="utf-8"><title>Suivi de commande {{ order.number }} — {{ shop.name }}</title></head>
+<head><meta charset="utf-8"><title>Suivi de votre commande {{ order.number }} — {{ shop.name }}</title></head>
 <body style="font-family: sans-serif; color: #1a1a1a; line-height: 1.5;">
-  <p>Bonjour,</p>
-  <p>Voici votre <a href="{{ link.url }}">lien personnel et temporaire</a> pour suivre votre commande <strong>{{ order.number }}</strong> sur {{ shop.name }}.</p>
-  <p>Ce lien expire le {{ link.expires_at_display }}.</p>
+  <p>Bonjour {{ buyer.first_name }},</p>
+  <p>Voici votre lien personnel pour suivre votre commande {{ order.number }} sur {{ shop.name }} :</p>
+  <p><a href="{{ link.url }}">Suivre ma commande</a></p>
+  <p>Ce lien est réservé à votre usage : ne le transférez pas. Il reste valable 180 jours après la clôture de votre commande. Vous pouvez en demander un nouveau à tout moment depuis la page de suivi ; l'ancien cesse alors de fonctionner.</p>
   <p><a href="{{ shop.origin }}">{{ shop.name }}</a></p>
 </body>
 </html>

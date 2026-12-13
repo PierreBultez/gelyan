@@ -632,16 +632,22 @@ pub async fn prepare_context(
                 invoice: None,
             })
         }
-        // Contracts defined and tested in P1.3a; live triggers land with P1.3b / P1.4.
-        EmailTemplateId::GuestTrackingLink
-        | EmailTemplateId::PasswordReset
-        | EmailTemplateId::WithdrawalAcknowledgment => {
+        // Defined in P1.3a; its live trigger is the P1.3b withdrawal service.
+        EmailTemplateId::WithdrawalAcknowledgment => {
             Err(PrepareError::Blocked("template_not_live"))
         }
-        // Prepared by `privacy::prepare_privacy_context` (needs the capability key).
+        // Prepared by `privacy::prepare_privacy_context` / `account::prepare_account_context`
+        // (they need the capability keys).
         EmailTemplateId::PrivacyVerification
         | EmailTemplateId::PrivacyExportReady
-        | EmailTemplateId::PrivacyResponse => Err(PrepareError::Blocked("template_not_live")),
+        | EmailTemplateId::PrivacyResponse
+        | EmailTemplateId::GuestTrackingLink
+        | EmailTemplateId::PasswordReset
+        | EmailTemplateId::EmailVerification
+        | EmailTemplateId::AccountExists
+        | EmailTemplateId::EmailChangeVerification
+        | EmailTemplateId::EmailChangeNotice
+        | EmailTemplateId::PasswordChanged => Err(PrepareError::Blocked("template_not_live")),
     }
 }
 
@@ -689,6 +695,9 @@ pub async fn final_eligibility_tx(
 ) -> Result<Option<&'static str>, GelyanError> {
     if EmailTemplateId::parse(&row.template_id).is_some_and(EmailTemplateId::is_privacy) {
         return super::privacy::privacy_final_eligibility_tx(tx, row, recipient).await;
+    }
+    if EmailTemplateId::parse(&row.template_id).is_some_and(EmailTemplateId::is_account) {
+        return super::account::account_final_eligibility_tx(tx, row, recipient).await;
     }
     if row.template_id == EmailTemplateId::WithdrawalAcknowledgment.as_str() {
         let Some((source, _)) = withdrawal_receipt(&mut **tx, row).await.map_err(gdb_err)? else {
@@ -775,24 +784,10 @@ pub fn synthetic_context(template: EmailTemplateId, settings: &MailSettings) -> 
         },
         "locale": settings.locale,
     });
-    let link = |path: &str| {
-        trusted_link(&settings.links_base_url, path)
-            .unwrap_or_else(|_| settings.links_base_url.clone())
-    };
     match template {
-        EmailTemplateId::GuestTrackingLink => {
-            ctx["order"] = json!({ "number": "ORD-2026-000042" });
-            ctx["link"] = json!({
-                "url": link("/suivi-invite#jeton-synthetique"),
-                "expires_at_display": "mardi 20 octobre 2026 à 18:00 (UTC+02:00)",
-            });
-        }
-        EmailTemplateId::PasswordReset => {
-            ctx["account"] = json!({ "display_name": "Léa Martin" });
-            ctx["link"] = json!({
-                "url": link("/compte/reinitialiser#jeton-synthetique"),
-                "expires_at_display": "lundi 19 octobre 2026 à 18:26 (UTC+02:00)",
-            });
+        t if t.is_account() => {
+            let base = ctx.clone();
+            return super::account::synthetic_account_context(t, &base, &settings.links_base_url);
         }
         EmailTemplateId::WithdrawalAcknowledgment => {
             ctx["case"] = json!({

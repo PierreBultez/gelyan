@@ -5,10 +5,12 @@
 
 pub mod admin;
 pub mod admin_catalog;
+pub mod admin_customers;
 pub mod admin_invoicing;
 pub mod admin_kulamail;
 pub mod admin_mail;
 pub mod catalog_dto;
+pub mod customer;
 pub mod dto;
 pub mod error;
 pub mod health;
@@ -80,6 +82,13 @@ pub struct AppState {
     pub session_ttl_hours: i64,
     pub worker_heartbeat: WorkerHeartbeat,
     pub(crate) csv_exports: Arc<tokio::sync::Semaphore>,
+    /// P1.4a customer accounts and guest tracking.
+    pub accounts: gelyan_core::accounts::AccountsService,
+    /// Per-IP limit of the public account endpoints.
+    pub(crate) account_limiter: Arc<IpRateLimiter>,
+    /// Allowed `Origin` values of state-changing customer requests (lower-case
+    /// `scheme://host[:port]`). Empty: the active stores' `base_url` origins.
+    pub(crate) storefront_origins: Arc<Vec<String>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -110,6 +119,11 @@ pub struct AppStateConfig {
     pub api_max_per_min: u32,
     /// Signed provider callbacks accepted per minute and address.
     pub callback_max_per_min: u32,
+    /// Public account requests (sign-in, registration, reset, tracking) per minute and address.
+    pub account_max_per_min: u32,
+    /// Storefront origins allowed on state-changing customer requests
+    /// (`GELYAN_STOREFRONT_ORIGINS`). Empty: the active stores' `base_url` origins.
+    pub storefront_origins: Vec<String>,
 }
 
 impl Default for AppStateConfig {
@@ -125,6 +139,8 @@ impl Default for AppStateConfig {
             admin_login_max_per_min: 20,
             api_max_per_min: 300,
             callback_max_per_min: 600,
+            account_max_per_min: 30,
+            storefront_origins: Vec::new(),
         }
     }
 }
@@ -138,6 +154,8 @@ impl AppState {
         config_service: Arc<ConfigService>,
         cfg: AppStateConfig,
     ) -> Self {
+        let db_for_accounts = db.clone();
+        let accounts_keys = config_service.account_keys();
         Self {
             privacy_db: db.clone(),
             db,
@@ -176,7 +194,25 @@ impl AppState {
             session_ttl_hours: cfg.session_ttl_hours,
             worker_heartbeat: WorkerHeartbeat::configured(false, Duration::ZERO),
             csv_exports: Arc::new(tokio::sync::Semaphore::new(2)),
+            accounts: gelyan_core::accounts::AccountsService::new(db_for_accounts, accounts_keys),
+            account_limiter: Arc::new(IpRateLimiter::new(
+                cfg.account_max_per_min,
+                Duration::from_secs(60),
+            )),
+            storefront_origins: Arc::new(
+                cfg.storefront_origins
+                    .iter()
+                    .filter_map(|o| customer::origin_of(o))
+                    .collect(),
+            ),
         }
+    }
+
+    /// Replace the account service clock (deterministic tests).
+    #[must_use]
+    pub fn with_account_clock(mut self, clock: gelyan_core::accounts::Clock) -> Self {
+        self.accounts = self.accounts.with_clock(clock);
+        self
     }
 
     /// Attach the restricted database login used by the privacy routes.
@@ -327,8 +363,100 @@ fn storefront_routes(state: &AppState) -> Router<AppState> {
         )
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
+            customer::guard_account_cart,
+        ))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
             security::rate_limit_api,
         ))
+        .merge(customer_routes(state))
+}
+
+/// P1.4a customer accounts and guest tracking: small bodies, `Origin` check on every
+/// state-changing request, never cached, never leaking a referrer.
+fn customer_routes(state: &AppState) -> Router<AppState> {
+    use axum::routing::put;
+    let public = Router::new()
+        .route("/customer/registrations", post(customer::post_registration))
+        .route(
+            "/customer/email-verifications",
+            post(customer::post_email_verification),
+        )
+        .route(
+            "/customer/email-verifications/resend",
+            post(customer::post_verification_resend),
+        )
+        .route("/customer/sessions", post(customer::post_login))
+        .route(
+            "/customer/password-resets",
+            post(customer::post_password_reset),
+        )
+        .route(
+            "/customer/password-resets/confirm",
+            post(customer::post_password_reset_confirm),
+        )
+        .route(
+            "/customer/email-change/confirm",
+            post(customer::post_email_change_confirm),
+        )
+        .route(
+            "/order-tracking/lookup",
+            post(customer::post_tracking_lookup),
+        )
+        .route(
+            "/order-tracking/documents/{id}",
+            post(customer::post_tracking_document),
+        )
+        .route("/order-tracking/links", post(customer::post_tracking_link))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            customer::rate_limit_accounts,
+        ));
+    let signed_in = Router::new()
+        .route(
+            "/customer/sessions/current",
+            axum::routing::delete(customer::delete_session),
+        )
+        .route(
+            "/customer/me",
+            get(customer::get_me).patch(customer::patch_me),
+        )
+        .route("/customer/password", post(customer::post_password_change))
+        .route("/customer/email-change", post(customer::post_email_change))
+        .route(
+            "/customer/addresses",
+            get(customer::list_addresses).post(customer::post_address),
+        )
+        .route(
+            "/customer/addresses/{id}",
+            put(customer::put_address).delete(customer::delete_address),
+        )
+        .route(
+            "/customer/addresses/{id}/default",
+            post(customer::post_address_default),
+        )
+        .route("/customer/orders", get(customer::list_orders))
+        .route("/customer/orders/{id}", get(customer::get_order))
+        .route(
+            "/customer/invoices/{id}/pdf",
+            get(customer::get_invoice_pdf),
+        )
+        .route(
+            "/customer/credit-memos/{id}/pdf",
+            get(customer::get_credit_memo_pdf),
+        )
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            security::rate_limit_api,
+        ));
+    public
+        .merge(signed_in)
+        .layer(DefaultBodyLimit::max(16 * 1024))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            customer::require_storefront_origin,
+        ))
+        .layer(middleware::from_fn(customer::customer_response_headers))
 }
 
 /// Privacy intake and capability endpoints: small bodies, their own rate limit, never cached,
@@ -436,6 +564,12 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
         .route(
             "/config/values",
             get(admin::get_config_values).put(admin::put_config_values),
+        )
+        .route("/customers", get(admin_customers::list_customers))
+        .route("/customers/{id}", get(admin_customers::get_customer))
+        .route(
+            "/customers/{id}/actions",
+            post(admin_customers::post_customer_action),
         )
         .route("/orders", get(admin::list_orders))
         .route("/orders/view-counts", get(admin::get_order_view_counts))

@@ -30,7 +30,7 @@ impl MailTemplateVariant {
 }
 
 /// All template base names (without extension), one per message contract.
-pub const TEMPLATE_NAMES: [&str; 9] = [
+pub const TEMPLATE_NAMES: [&str; 14] = [
     "order_confirmation",
     "invoice",
     "shipment_tracking",
@@ -40,6 +40,11 @@ pub const TEMPLATE_NAMES: [&str; 9] = [
     "privacy_verification",
     "privacy_export_ready",
     "privacy_response",
+    "email_verification",
+    "account_exists",
+    "email_change_verification",
+    "email_change_notice",
+    "password_changed",
 ];
 
 macro_rules! template {
@@ -118,6 +123,34 @@ impl MailTemplates {
             ),
             ("privacy_response.txt", template!("privacy_response.txt")),
             ("privacy_response.html", template!("privacy_response.html")),
+            (
+                "email_verification.txt",
+                template!("email_verification.txt"),
+            ),
+            (
+                "email_verification.html",
+                template!("email_verification.html"),
+            ),
+            ("account_exists.txt", template!("account_exists.txt")),
+            ("account_exists.html", template!("account_exists.html")),
+            (
+                "email_change_verification.txt",
+                template!("email_change_verification.txt"),
+            ),
+            (
+                "email_change_verification.html",
+                template!("email_change_verification.html"),
+            ),
+            (
+                "email_change_notice.txt",
+                template!("email_change_notice.txt"),
+            ),
+            (
+                "email_change_notice.html",
+                template!("email_change_notice.html"),
+            ),
+            ("password_changed.txt", template!("password_changed.txt")),
+            ("password_changed.html", template!("password_changed.html")),
         ];
         for (name, source) in sources {
             // `.html` names are auto-escaped by minijinja's default callback.

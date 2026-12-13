@@ -2430,7 +2430,7 @@ fn t14_inactive_contracts_render_every_mandatory_value() {
             "Suivi de votre commande ORD-2026-000042 — Kopang",
             &[
                 "ORD-2026-000042",
-                "https://boutique.kopang.example/suivi-invite#jeton-synthetique",
+                "https://boutique.kopang.example/suivi-commande#t=jeton-synthetique",
                 "mardi 20 octobre 2026 à 18:00 (UTC+02:00)",
             ],
         ),

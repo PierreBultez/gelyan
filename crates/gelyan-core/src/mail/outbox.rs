@@ -46,10 +46,8 @@ pub const EMAIL_JOB_MAX_ATTEMPTS: i32 = 20;
 const RECEIPT_ATTEMPTS: i32 = 80;
 const RECEIPT_JOB_ATTEMPTS: i32 = 100;
 
-/// The six transactional message contracts (spec §4). `withdrawal_acknowledgment` is rendered
-/// and tested now; its live trigger lands with P1.3b. `guest_tracking_link` and
-/// `password_reset` are rendered and tested with the capture transport; live sending waits
-/// for the P1.4 destinations.
+/// The transactional message contracts (P1.3a spec §4, P1.3c privacy messages and the P1.4a
+/// account messages). `guest_tracking_link` and `password_reset` go live with P1.4a.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EmailTemplateId {
@@ -65,10 +63,20 @@ pub enum EmailTemplateId {
     PrivacyExportReady,
     /// P1.3c: frozen extension notice or final response.
     PrivacyResponse,
+    /// P1.4a: address verification link of a new account.
+    EmailVerification,
+    /// P1.4a: someone tried to register an address that already has an account.
+    AccountExists,
+    /// P1.4a: confirmation link sent to the new address of an email change.
+    EmailChangeVerification,
+    /// P1.4a: notice sent to the previous address of an email change.
+    EmailChangeNotice,
+    /// P1.4a: notice that the password was changed or reset.
+    PasswordChanged,
 }
 
 impl EmailTemplateId {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 14] = [
         Self::OrderConfirmation,
         Self::Invoice,
         Self::ShipmentTracking,
@@ -78,6 +86,11 @@ impl EmailTemplateId {
         Self::PrivacyVerification,
         Self::PrivacyExportReady,
         Self::PrivacyResponse,
+        Self::EmailVerification,
+        Self::AccountExists,
+        Self::EmailChangeVerification,
+        Self::EmailChangeNotice,
+        Self::PasswordChanged,
     ];
 
     #[must_use]
@@ -92,6 +105,11 @@ impl EmailTemplateId {
             Self::PrivacyVerification => "privacy_verification",
             Self::PrivacyExportReady => "privacy_export_ready",
             Self::PrivacyResponse => "privacy_response",
+            Self::EmailVerification => "email_verification",
+            Self::AccountExists => "account_exists",
+            Self::EmailChangeVerification => "email_change_verification",
+            Self::EmailChangeNotice => "email_change_notice",
+            Self::PasswordChanged => "password_changed",
         }
     }
 
@@ -105,7 +123,29 @@ impl EmailTemplateId {
     pub const fn is_urgent(self) -> bool {
         matches!(
             self,
-            Self::WithdrawalAcknowledgment | Self::PrivacyVerification | Self::PrivacyExportReady
+            Self::WithdrawalAcknowledgment
+                | Self::PrivacyVerification
+                | Self::PrivacyExportReady
+                | Self::GuestTrackingLink
+                | Self::PasswordReset
+                | Self::EmailVerification
+                | Self::EmailChangeVerification
+        )
+    }
+
+    /// P1.4a account and tracking messages: prepared by `mail::account` (links minted at
+    /// dispatch from the account token key) and never stored with their rendered body.
+    #[must_use]
+    pub const fn is_account(self) -> bool {
+        matches!(
+            self,
+            Self::GuestTrackingLink
+                | Self::PasswordReset
+                | Self::EmailVerification
+                | Self::AccountExists
+                | Self::EmailChangeVerification
+                | Self::EmailChangeNotice
+                | Self::PasswordChanged
         )
     }
 

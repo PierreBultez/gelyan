@@ -1,0 +1,10 @@
+Bonjour {{ account.display_name }},
+
+Quelqu'un a essayé de créer un compte {{ shop.name }} avec votre adresse e-mail. Votre compte existe déjà : aucun nouveau compte n'a été créé.
+
+Pour vous connecter : {{ links.sign_in }}
+Mot de passe oublié ? Demandez un lien de réinitialisation : {{ links.forgot_password }}
+
+Si vous n'êtes pas à l'origine de cette tentative, ignorez ce message : votre compte n'a pas été modifié.
+
+{{ shop.name }} — {{ shop.origin }}

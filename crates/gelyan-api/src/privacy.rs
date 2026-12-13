@@ -1040,8 +1040,25 @@ pub async fn post_privacy_erasure(
     AdminPath(id): AdminPath<Uuid>,
     AdminJson(b): AdminJson<PrivacyRevisionDto>,
 ) -> Result<Json<PrivacyErasureResultDto>, ApiError> {
+    // Throttle rows are keyed by an HMAC of the address, which SQL cannot compute: they are
+    // listed before the erasure and deleted once it succeeded (P1.4a).
+    let throttle_key = state.config_service.account_throttle_key();
+    let subjects = gelyan_core::accounts::throttle::subjects_of_privacy_request(
+        &state.privacy_db,
+        &state.db,
+        &throttle_key,
+        id,
+    )
+    .await
+    .unwrap_or_default();
     let summary =
         handling::execute_erasure(&state.privacy_db, handler(&auth), id, b.revision).await?;
+    if gelyan_core::accounts::throttle::forget(&state.db, &subjects)
+        .await
+        .is_err()
+    {
+        tracing::warn!("login throttle rows of an erased account were not deleted");
+    }
     Ok(Json(PrivacyErasureResultDto { summary }))
 }
 
