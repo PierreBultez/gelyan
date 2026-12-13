@@ -58,7 +58,7 @@ Everything runs on this machine in demo mode: account e-mails are captured, noth
 
 5. **Register in the browser.** Open [http://127.0.0.1:4200/compte/inscription](http://127.0.0.1:4200/compte/inscription). Fill **Prénom** `Léa`, **Nom** `Martin`, **Adresse e-mail** `lea-p14a@example.test` and **Mot de passe** `abc12345`, then **Créer mon compte**. Replace the password with `motdepassesur` and submit again.
 
-   ✅ `abc12345` is refused with « Choisissez au moins 8 caractères mêlant trois types… ». With `motdepassesur` the page says « Merci. Si cette adresse n’a pas encore de compte, vous allez recevoir un lien… ».
+   ✅ `abc12345` is refused under the password field: « Choisissez au moins 8 caractères mêlant trois types… » and « Ce mot de passe est trop courant. » (it is also in the common list). With `motdepassesur` the page says « Merci. Si cette adresse n’a pas encore de compte, vous allez recevoir un lien… ».
 
 6. **Sign-in before confirming.** Open [http://127.0.0.1:4200/compte/connexion](http://127.0.0.1:4200/compte/connexion), enter `lea-p14a@example.test` / `motdepassesur` and **Se connecter**.
 
