@@ -1,6 +1,6 @@
 # Sprint P1.3e — KulaMail delivery and recovery
 
-K1–K3 run on this machine against a local KulaMail mock. No account is needed and no e-mail leaves the machine. **K4, the check against the real provider, has not been executed and blocks production use.** Its prerequisites are in the last section.
+K1–K3 run on this machine against a local KulaMail mock. No account is needed and no e-mail leaves the machine. **K4, the check against the real provider, passed on 13 December 2026.** Its record is in the last section.
 
 1. **Prepare the roles.** From the repository root, with native PostgreSQL 18, Meilisearch CE, system Chrome and the npm dependencies installed, run the provisioning script once. It can be repeated safely and adds the privacy role when the cluster predates P1.3c.
 
@@ -148,7 +148,7 @@ These scenarios cover the corrections made after the independent review of the p
 
 2. **Connect KulaMail (browser).** Open [Configuration → E-mails](http://127.0.0.1:8090/admin/settings/mail) and sign in with `owner@gelyan.local` and `OwnerPassword!2026`. Enter `boutique@exemple.test` in **Adresse d’expédition** and save. Choose **Ajouter une connexion**, enter `ml_live_mock_send` and choose **Vérifier et enregistrer**. Choose **Ajouter une clé à droits étendus** and enter `ml_live_mock_full`. Enter `https://boutique.exemple.org` in **Adresse publique de la boutique (API)** and choose **Créer le webhook dans KulaMail**. Enter `controle@example.test` in **Votre boîte de contrôle** and choose **Envoyer un test**. Choose **Activer la connexion**, confirm, select **KulaMail (API HTTPS)** in **Mode d’envoi** and save.
 
-   ✅ The connection is **Active** and the transport is saved.
+   ✅ The activation asks for confirmation and states that another active connection of the entity would be retired for good. The connection is then **Active** and the transport is saved.
 
 3. **Recover from a wrong webhook secret (browser).** Choose **Remplacer le secret** and enter `whsec_wrong_paste_000001`. Send a test and reload: **Dernier retour signé et vérifié** reads « Aucun ». The button reads **Créer le webhook dans KulaMail** again, because a pasted secret may belong to another endpoint. Choose it, send a test and reload. Then enter `https://www.exemple.org` in **Adresse publique de la boutique (API)**, choose **Réparer le webhook** and **Annuler** in the confirmation. Reload.
 
@@ -184,12 +184,27 @@ These scenarios cover the corrections made after the independent review of the p
 
    ✅ `35 passed`. They cover the alert reopened by a late refusal, the late outcome of an earlier request, the replay of a bounced message, the old queued receipt, the proof bound to the key, the concurrent retirement, the paused lookups, the renewed webhook secret and the store kept in service after a refused test.
 
-## K4 — real provider, not executed
+## K4 — real provider
 
-Nothing above proves that KulaMail itself accepts, signs and delivers as documented. Before production, the merchant must supply and authorise:
+**Passed on 13 December 2026** on commit `3f2d2e9`, with PostgreSQL 18, a KulaMail test space, a KulaMail production space and a verified sending domain. Only synthetic data was used. Gelyan ran locally in closed pre-production. A temporary HTTPS tunnel exposed the callback route alone.
 
-- a KulaMail test space and a production space, each with a sending key and, if wanted, a full-access key;
-- a verified sending domain and an HTTPS address that reaches the webhook route;
-- one control mailbox whose owner agrees to receive the synthetic messages.
+| Check | Space | Result |
+| --- | --- | --- |
+| Key and space checks, webhook creation, test message, signed callback | Both | Passed |
+| Simulated delivery | Test | Delivered |
+| Simulated permanent, temporary and policy rejections | Test | Rejected, each with its own reason |
+| Simulated complaint | Test | Delivered, then reported as unwanted |
+| Simulated delay | Test | Delivered. The delay itself appears after **Vérifier auprès de KulaMail**, because no webhook announces it |
+| Second receipt to the rejected address | Test | Blocked by the provider, no resend |
+| Order confirmation and invoice with its PDF | Test | Accepted and delivered |
+| Withdrawal receipt, order confirmation and invoice to two control mailboxes of different providers | Production | Six messages accepted once, delivered and received |
+| Attachments downloaded from the mailboxes | Production | Two invoices, terms and guarantee notice identical to the stored files (SHA-256). Both invoices pass PDF/A-3b validation |
+| Open and click tracking | Production | Off for every message |
 
-Then, with synthetic data only: connect the test space, send the test and check the callbacks for the provider's simulated delivery, bounce and complaint addresses. With the production space, check separately that the control mailbox receives an intact Factur-X PDF (same SHA-256 as the sealed file) and a withdrawal receipt. Record the date, versions and results without any key or customer data. A test space can still send real copies to the account's members.
+Observations:
+
+- One provider filed one of the two invoices as spam. The other five messages reached the inbox. The sending domain had been verified that same day, the sender name did not match that domain, and the shop link pointed to `localhost`. The cause is not established. Before opening, send an invoice from the real shop to mailboxes of the main providers and check where it lands.
+- A delivered status means that the recipient's server accepted the message. It does not tell the inbox from the spam folder.
+- A retired connection keeps its webhook at the provider. When the same space is connected again, both endpoints receive each event. The status is not affected. Delete the former endpoint in KulaMail once its messages are settled.
+
+A merchant repeats the connection, the test message and one real invoice with their own space before opening. A test space can still send real copies to the account's members.

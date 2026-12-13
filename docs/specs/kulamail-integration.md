@@ -1,6 +1,6 @@
 # KulaMail transactional email integration
 
-**P1.3e contract · implemented on `sprint/p1.3e-kulamail`, K4 outstanding.** The connector sends the [P1.3 transactional messages](withdrawal-privacy-and-transactional-emails.md#4-transactional-mail) and brings delivery events into the Gelyan Admin. The [public provider references](../../sources.md#kulamail-integration) define its external contract.
+**P1.3e contract · implemented on `sprint/p1.3e-kulamail`, K1–K4 passed.** The connector sends the [P1.3 transactional messages](withdrawal-privacy-and-transactional-emails.md#4-transactional-mail) and brings delivery events into the Gelyan Admin. The [public provider references](../../sources.md#kulamail-integration) define its external contract.
 
 ## 1. Merchant setup
 
@@ -50,7 +50,7 @@ The merchant's setup guide documents the [processing agreement](https://kulamail
 | K3 · Recover | Simulate a timeout after acceptance, a quota or suppression failure and a disabled webhook. Verify safe retries, reconciliation without exposing content, an operator alert for a stale withdrawal receipt and deliberate recovery with no duplicated business action. |
 | K4 · Validate the real provider | Use a merchant-authorized KulaMail test space and synthetic addresses for callbacks, with the documented simulated delivery, bounce and complaint outcomes. Verify a separate controlled real mailbox receives a correct PDF and receipt using an approved sending domain. Keep marketing tracking off and record the results without keys or customer data. |
 
-K1–K3 run locally against a provider stub. K4 has not been executed and blocks production use.
+K1–K3 run locally against a provider stub. K4 passed on 13 December 2026 against the real provider ([record](../manual-testing/sprint-p1-3e.md#k4--real-provider)).
 
 KulaMail test spaces can deliver a real test copy to account members. Use the provider’s synthetic recipients for automated tests against a KulaMail test space. The everyday local suite uses a provider stub and simulated callbacks. Live provider verification needs an account, a verified sender and an explicitly approved test mailbox.
 
