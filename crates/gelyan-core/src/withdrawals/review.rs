@@ -34,6 +34,13 @@ pub struct Summary {
     pub review_flags: Vec<String>,
     pub receipt_status: Option<String>,
     pub receipt_transport: Option<String>,
+    /// Combined delivery state of the receipt; the last known one once the message is purged.
+    pub receipt_state: Option<String>,
+    pub receipt_needs_attention: bool,
+    /// Sent through a test space, which only simulates deliveries.
+    pub receipt_simulated: bool,
+    /// A first attempt failed and another one is planned: nothing to decide yet.
+    pub receipt_retrying: bool,
 }
 
 #[derive(sqlx::FromRow, Serialize)]
@@ -71,6 +78,20 @@ pub struct MailEvent {
     pub recorded_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339::option")]
     pub accepted_at: Option<OffsetDateTime>,
+    /// Provider time of a remote outcome.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub occurred_at: Option<OffsetDateTime>,
+    pub failure_code: Option<String>,
+}
+
+/// The receipt reached the customer by another durable channel.
+#[derive(Serialize, sqlx::FromRow)]
+pub struct Handoff {
+    pub actor_name: String,
+    pub channel: String,
+    pub handed_at: OffsetDateTime,
+    pub evidence: String,
+    pub recorded_at: OffsetDateTime,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -93,6 +114,9 @@ pub struct Detail {
     pub credits: Vec<Credit>,
     pub email_id: Option<Uuid>,
     pub email_history: Vec<MailEvent>,
+    pub handoffs: Vec<Handoff>,
+    /// Original text of the receipt frozen when the withdrawal was filed.
+    pub receipt_text: String,
     pub invoice_required: bool,
 }
 
@@ -197,17 +221,19 @@ async fn queue_page(
                     CASE WHEN delivery.withdrawal_id IS NULL THEN ARRAY[]::text[]
                          ELSE ARRAY['shipping_refund_pending'] END AS review_flags,
                 COALESCE(e.status, history.status) AS receipt_status,
-                COALESCE(e.transport_code, history.transport) AS receipt_transport
+                COALESCE(e.transport_code, history.transport) AS receipt_transport,
+                COALESCE(ds.state, history.state) AS receipt_state,
+                COALESCE(ds.needs_attention, FALSE) AS receipt_needs_attention,
+                COALESCE(ds.simulated, history.simulated, FALSE) AS receipt_simulated,
+                COALESCE(e.status IN ('pending', 'in_progress', 'sending') AND e.failure_code IS NOT NULL, FALSE) AS receipt_retrying
          FROM withdrawal_reviews r JOIN withdrawal_requests w ON w.id = r.withdrawal_id
          JOIN stores s ON s.id = r.store_id JOIN channels c ON c.id = s.channel_id
          LEFT JOIN orders o ON o.id = r.order_id
          LEFT JOIN withdrawal_delivery_refund_review delivery ON delivery.withdrawal_id = r.withdrawal_id
          LEFT JOIN email_outbox e ON e.template_id = 'withdrawal_acknowledgment'
              AND e.payload ->> 'withdrawal_id' = w.id::text
-         LEFT JOIN LATERAL (
-             SELECT h.status, h.transport FROM withdrawal_mail_history h WHERE h.withdrawal_id = w.id
-             ORDER BY h.id DESC LIMIT 1
-         ) history ON true
+         LEFT JOIN withdrawal_receipt_history history ON history.withdrawal_id = w.id
+         LEFT JOIN mail_delivery_states ds ON ds.email_id = e.id
          WHERE ($1::uuid IS NULL OR c.id = $1)
            AND ($2::text IS NULL OR r.status = $2)
            AND (NOT $3 OR r.order_id IS NULL)
@@ -219,7 +245,8 @@ async fn queue_page(
                 AND d.informed = f.informed
                WHERE f.order_id = r.order_id
            )))
-           AND (NOT $5 OR e.status IN ('failed', 'uncertain') OR e.failure_code IS NOT NULL)
+           AND (NOT $5 OR ds.needs_attention
+                OR (e.status IN ('pending', 'in_progress', 'sending') AND e.failure_code IS NOT NULL))
            AND ($6::uuid IS NULL OR r.order_id = $6)
          ORDER BY w.confirmed_at DESC, w.id DESC LIMIT 50 OFFSET $7",
     )
@@ -246,16 +273,18 @@ pub async fn detail(pool: &PgPool, id: Uuid, channel: Option<Uuid>) -> Result<De
     let DetailHeader { mut summary, revision, email_id, shipping_refund_pending } = sqlx::query_as(
         "SELECT w.id, w.confirmed_at, r.revision, r.order_id, o.order_number, r.status, r.deadline,
                 r.review_flags, delivery.withdrawal_id IS NOT NULL AS shipping_refund_pending, e.id AS email_id, COALESCE(e.status, history.status) AS receipt_status,
-                COALESCE(e.transport_code, history.transport) AS receipt_transport
+                COALESCE(e.transport_code, history.transport) AS receipt_transport,
+                COALESCE(ds.state, history.state) AS receipt_state,
+                COALESCE(ds.needs_attention, FALSE) AS receipt_needs_attention,
+                COALESCE(ds.simulated, history.simulated, FALSE) AS receipt_simulated,
+                COALESCE(e.status IN ('pending', 'in_progress', 'sending') AND e.failure_code IS NOT NULL, FALSE) AS receipt_retrying
          FROM withdrawal_reviews r JOIN withdrawal_requests w ON w.id = r.withdrawal_id
          JOIN stores s ON s.id = r.store_id LEFT JOIN orders o ON o.id = r.order_id
          LEFT JOIN withdrawal_delivery_refund_review delivery ON delivery.withdrawal_id = r.withdrawal_id
          LEFT JOIN email_outbox e ON e.template_id = 'withdrawal_acknowledgment'
             AND e.payload ->> 'withdrawal_id' = r.withdrawal_id::text
-         LEFT JOIN LATERAL (
-             SELECT h.status, h.transport FROM withdrawal_mail_history h WHERE h.withdrawal_id = r.withdrawal_id
-             ORDER BY h.id DESC LIMIT 1
-         ) history ON true
+         LEFT JOIN withdrawal_receipt_history history ON history.withdrawal_id = w.id
+         LEFT JOIN mail_delivery_states ds ON ds.email_id = e.id
          WHERE r.withdrawal_id = $1 AND ($2::uuid IS NULL OR s.channel_id = $2)",
     ).bind(id).bind(channel).fetch_optional(&mut *tx).await.map_err(db_error)?.ok_or_else(not_found)?;
     if summary.order_id.is_some() && matches!(summary.status.as_str(), "matched" | "approved") {
@@ -305,13 +334,24 @@ pub async fn detail(pool: &PgPool, id: Uuid, channel: Option<Uuid>) -> Result<De
     .await
     .map_err(db_error)?;
     let email_history = sqlx::query_as(
-        "SELECT attempt, status, recorded_at, accepted_at FROM withdrawal_mail_history
+        "SELECT attempt, status, recorded_at, accepted_at, occurred_at, failure_code FROM withdrawal_mail_history
          WHERE withdrawal_id = $1 ORDER BY id",
     )
     .bind(id)
     .fetch_all(&mut *tx)
     .await
     .map_err(db_error)?;
+    let handoffs = sqlx::query_as(
+        "SELECT concat_ws(' ', u.first_name, u.last_name) AS actor_name, h.channel, h.handed_at,
+                h.evidence, h.recorded_at
+         FROM withdrawal_receipt_handoffs h JOIN admin_users u ON u.id = h.actor_id
+         WHERE h.withdrawal_id = $1 ORDER BY h.id",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    let receipt_text = declaration.receipt_text().to_owned();
     let invoice_required = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM orders o WHERE o.id = $1 AND o.total_paid > 0
            AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.order_id = o.id))",
@@ -331,8 +371,57 @@ pub async fn detail(pool: &PgPool, id: Uuid, channel: Option<Uuid>) -> Result<De
         credits,
         email_id,
         email_history,
+        handoffs,
+        receipt_text,
         invoice_required,
     })
+}
+
+/// Record that the receipt was handed over by another durable channel, at its actual date.
+/// The filing time and the delivery history stay as they are.
+pub async fn record_handoff(
+    pool: &PgPool,
+    id: Uuid,
+    channel: Option<Uuid>,
+    actor_id: Uuid,
+    means: &str,
+    handed_at: OffsetDateTime,
+    evidence: &str,
+) -> Result<(), GelyanError> {
+    if !matches!(means, "email" | "post" | "in_person" | "other") {
+        return Err(invalid_field("channel"));
+    }
+    if !bounded(evidence, 2000, true) {
+        return Err(invalid_field("evidence"));
+    }
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    lock(&mut tx, id, channel).await?;
+    // Forms state the handoff to the minute: the filing minute itself is acceptable.
+    let in_range: bool = sqlx::query_scalar(
+        "SELECT $2 BETWEEN date_trunc('minute', confirmed_at) AND now() FROM withdrawal_requests WHERE id = $1",
+    )
+    .bind(id)
+    .bind(handed_at)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_error)?
+    .ok_or_else(not_found)?;
+    if !in_range {
+        return Err(invalid_field("handed_at"));
+    }
+    sqlx::query(
+        "INSERT INTO withdrawal_receipt_handoffs (withdrawal_id, actor_id, channel, handed_at, evidence)
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(id)
+    .bind(actor_id)
+    .bind(means)
+    .bind(handed_at)
+    .bind(evidence.trim())
+    .execute(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    tx.commit().await.map_err(db_error)
 }
 
 pub(crate) async fn lock(

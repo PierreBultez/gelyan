@@ -274,6 +274,38 @@ pub async fn rate_limit_privacy(
     .await
 }
 
+/// How long a callback waits for a free slot. KulaMail repeats one that is refused.
+const CALLBACK_WAIT: Duration = Duration::from_secs(2);
+
+/// Rate and concurrency limits of the public callback route, before any storage access. The answer
+/// says nothing about the address that was called.
+pub async fn limit_callbacks(
+    State(state): State<AppState>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(addr)| *addr);
+    let ip = client_ip_from_request(peer, request.headers(), &state.trusted_proxies)
+        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let wait = match state.callback_limiter.check(ip) {
+        Err(seconds) => Some(seconds),
+        Ok(()) => match tokio::time::timeout(CALLBACK_WAIT, state.callback_slots.acquire()).await {
+            Ok(Ok(_slot)) => return next.run(request).await,
+            _ => Some(CALLBACK_WAIT.as_secs()),
+        },
+    };
+    ApiError::from(GelyanError::TooManyRequests {
+        code: "rate_limited".to_owned(),
+        message: "too many requests; please retry shortly".to_owned(),
+        retry_after_secs: wait,
+    })
+    .with_instance(gelyan_core::mail::kulamail::connection::CALLBACK_PATH.to_owned())
+    .into_response()
+}
+
 /// Privacy responses are never stored by a cache and never leak a referrer.
 pub async fn privacy_response_headers(request: Request<Body>, next: Next) -> Response {
     let mut response = next.run(request).await;

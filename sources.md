@@ -81,6 +81,7 @@ Public documentation, carrier contracts and licence texts reviewed on 12 Decembe
 Public provider references reviewed on 10 December 2026 for the optional P1.3e connector.
 
 - [API authentication, errors and idempotency](https://kulamail.com/docs/api/introduction) and [transactional email endpoint and attachments](https://kulamail.com/docs/api/emails).
+- [Public OpenAPI description](https://api.kulamail.com/openapi.json), used for answer shapes only.
 - [Signed webhooks](https://kulamail.com/docs/api/webhooks) and [test spaces and simulated recipients](https://kulamail.com/docs/api/test-spaces).
 - [SMTP relay](https://kulamail.com/docs/api/smtp), [domain verification and suppressions](https://kulamail.com/docs/api/domains-and-suppressions) and [merchant spaces](https://kulamail.com/docs/api/spaces).
 - [Data processing agreement](https://kulamail.com/legal/dpa) and [subprocessors](https://kulamail.com/legal/subprocessors).

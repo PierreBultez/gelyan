@@ -27,6 +27,7 @@ use sqlx::{Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use super::kulamail::delivery::{DecisionBasis, decide_retry_tx};
 use crate::worker::ClaimedAsyncJob;
 
 /// Canonical worker job type carrying ONLY the delivery-intent identifier.
@@ -205,6 +206,9 @@ pub struct EmailOutboxRow {
     pub transport_code: Option<String>,
     pub relay_id: Option<String>,
     pub accept_relay_change: bool,
+    /// An attempt through a relay other than KulaMail may have been accepted. Survives later
+    /// failures (maintained by the table's trigger).
+    pub outcome_unresolved: bool,
     pub provider_message_id: Option<String>,
     pub failure_category: Option<String>,
     pub failure_code: Option<String>,
@@ -232,7 +236,7 @@ impl EmailOutboxRow {
 const ROW_COLUMNS: &str = "id, message_id, idempotency_key, template_id, template_version, \
      recipient_role, legal_entity_id, channel_id, store_id, payload, status, attempts, \
      attempt_base, max_attempts, run_at, active_job_id, locked_job_id, locked_at, \
-     last_attempt_at, accepted_at, transport_code, relay_id, accept_relay_change, \
+     last_attempt_at, accepted_at, transport_code, relay_id, accept_relay_change, outcome_unresolved, \
      provider_message_id, failure_category, failure_code, smtp_reply_code, created_at, updated_at";
 
 impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for EmailOutboxRow {
@@ -262,6 +266,7 @@ impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for EmailOutboxRow {
             transport_code: row.try_get("transport_code")?,
             relay_id: row.try_get("relay_id")?,
             accept_relay_change: row.try_get("accept_relay_change")?,
+            outcome_unresolved: row.try_get("outcome_unresolved")?,
             provider_message_id: row.try_get("provider_message_id")?,
             failure_category: row.try_get("failure_category")?,
             failure_code: row.try_get("failure_code")?,
@@ -376,6 +381,32 @@ pub async fn enqueue_email_tx(
     .map_err(db_err)?;
 
     Ok(Some(id))
+}
+
+/// Stop a message queued in this transaction before anything leaves. The restored backup cannot
+/// tell whether the same document was already mailed: an operator decides in the Admin queue.
+pub(crate) async fn hold_restored_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    email_id: Uuid,
+) -> Result<(), GelyanError> {
+    // No worker saw this job yet: it belongs to the same transaction.
+    for statement in [
+        "UPDATE async_jobs j SET status = 'completed' FROM email_outbox e
+         WHERE e.id = $1 AND j.id = e.active_job_id AND j.status = 'pending'",
+        "UPDATE email_outbox SET status = 'in_progress', locked_job_id = active_job_id, locked_at = now()
+         WHERE id = $1 AND status = 'pending'",
+        "UPDATE email_outbox SET status = 'failed', failure_category = 'permanent',
+                failure_code = 'restored_from_backup', locked_job_id = NULL, locked_at = NULL,
+                active_job_id = NULL
+         WHERE id = $1 AND status = 'in_progress'",
+    ] {
+        sqlx::query(statement)
+            .bind(email_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(db_err)?;
+    }
+    Ok(())
 }
 
 /// Scope + recipient of a delivery intent (business-event context of the enqueue call).
@@ -525,6 +556,36 @@ pub async fn claim_email_for_job_tx(
     }
     match row.status.as_str() {
         "sent" | "failed" | "uncertain" => Ok(ClaimOutcome::Skip),
+        // A callback may have settled the interrupted attempt already: nothing is sent again.
+        "sending" if super::kulamail::delivery::settle_proved_tx(tx, &row).await? => {
+            Ok(ClaimOutcome::Skip)
+        }
+        "sending" if super::kulamail::delivery::resumable_tx(tx, &row).await? => {
+            // Same request, same idempotency key: the provider returns the first message.
+            for status in ["pending", "in_progress"] {
+                sqlx::query(
+                    "UPDATE email_outbox
+                     SET status = $2, failure_category = 'uncertain',
+                         failure_code = 'worker_interrupted_after_handoff', smtp_reply_code = NULL,
+                         locked_job_id = CASE WHEN $2 = 'in_progress' THEN $3 END,
+                         locked_at = CASE WHEN $2 = 'in_progress' THEN $4 END
+                     WHERE id = $1",
+                )
+                .bind(row.id)
+                .bind(status)
+                .bind(job.id)
+                .bind(job.locked_at)
+                .execute(&mut **tx)
+                .await
+                .map_err(db_err)?;
+            }
+            let row = load_row_tx(tx, email_id)
+                .await?
+                .ok_or_else(|| GelyanError::Internal {
+                    message: "a locked email row disappeared".to_owned(),
+                })?;
+            Ok(ClaimOutcome::Dispatch(Box::new(row)))
+        }
         "sending" => {
             sqlx::query(
                 r#"
@@ -667,6 +728,14 @@ pub enum Settlement {
     Uncertain,
 }
 
+/// What the transport told about an accepted message.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Acceptance {
+    pub provider_message_id: Option<String>,
+    /// Date given by the provider. `None` dates the acceptance from its settlement.
+    pub at: Option<OffsetDateTime>,
+}
+
 /// Record the outcome of the current claim, fenced by the real lease and the row lease copy.
 /// `from` is `in_progress` (preparation outcome) or `sending` (handoff outcome).
 pub async fn settle_tx(
@@ -676,7 +745,7 @@ pub async fn settle_tx(
     from: &str,
     settlement: Settlement,
     diagnostic: Option<Diagnostic>,
-    provider_message_id: Option<&str>,
+    accepted: Option<&Acceptance>,
 ) -> Result<bool, GelyanError> {
     if !job_lease_held_tx(tx, job).await? {
         return Ok(false);
@@ -697,7 +766,7 @@ pub async fn settle_tx(
         r#"
         UPDATE email_outbox
         SET status = $4,
-            accepted_at = CASE WHEN $4 = 'sent' THEN now() ELSE NULL END,
+            accepted_at = CASE WHEN $4 = 'sent' THEN LEAST(COALESCE($11, now()), now()) ELSE NULL END,
             provider_message_id = CASE WHEN $4 = 'sent' THEN $5 ELSE provider_message_id END,
             run_at = CASE WHEN $4 = 'pending' THEN now() + ($6::bigint * interval '1 second') ELSE run_at END,
             failure_category = $7,
@@ -712,15 +781,29 @@ pub async fn settle_tx(
     .bind(job.id)
     .bind(job.locked_at)
     .bind(status)
-    .bind(provider_message_id)
+    .bind(accepted.and_then(|a| a.provider_message_id.as_deref()))
     .bind(backoff)
     .bind(category)
     .bind(code)
     .bind(reply)
     .bind(from)
+    .bind(accepted.and_then(|a| a.at))
     .execute(&mut **tx)
     .await
     .map_err(db_err)?;
+    if let Settlement::Retry { backoff_seconds } = settlement
+        && updated.rows_affected() == 1
+    {
+        // The worker reschedules the job with its own backoff and keeps the later date.
+        sqlx::query(
+            "UPDATE async_jobs SET run_at = now() + ($2::bigint * interval '1 second') WHERE id = $1",
+        )
+        .bind(job.id)
+        .bind(backoff_seconds.max(0))
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
+    }
     Ok(updated.rows_affected() == 1)
 }
 
@@ -731,7 +814,9 @@ pub async fn settle_tx(
 pub async fn reserve_manual_retry_tx(
     tx: &mut Transaction<'_, Postgres>,
     email_id: Uuid,
+    actor_id: Uuid,
     accept_relay_change: bool,
+    basis: Option<DecisionBasis>,
 ) -> Result<Uuid, GelyanError> {
     let Some(row) = load_row_tx(tx, email_id).await? else {
         return Err(GelyanError::NotFound {
@@ -755,6 +840,7 @@ pub async fn reserve_manual_retry_tx(
             });
         }
     }
+    decide_retry_tx(tx, &row, actor_id, accept_relay_change, basis).await?;
     let job_id = next_job_id_tx(tx).await?;
     let inserted = sqlx::query(
         r#"
@@ -792,7 +878,11 @@ pub async fn reserve_manual_retry_tx(
             attempt_base = attempts,
             active_job_id = $2,
             run_at = now(),
-            accept_relay_change = $3
+            accept_relay_change = $3,
+            -- The former diagnostic is settled by this decision: it must not raise a new doubt.
+            failure_category = NULL,
+            failure_code = NULL,
+            smtp_reply_code = NULL
         WHERE id = $1 AND status IN ('failed', 'uncertain')
         "#,
     )

@@ -179,7 +179,7 @@
    lea, hugo = numbers["Léa"], numbers["Hugo"]
    for _ in range(30):
        detail = call("GET", f"/admin/v1/privacy/requests/{rid}")
-       if any(m["kind"] == "export_ready" and m["delivery_status"] == "sent" for m in detail["messages"]):
+       if any(m["kind"] == "export_ready" and m["delivery_status"] == "captured" for m in detail["messages"]):
            break
        time.sleep(1)
    else:
@@ -214,7 +214,7 @@
       python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["summary"]["status"], [(m["kind"], m["delivery_status"]) for m in d["messages"]])'
     ```
 
-    ✅ The page shows **Traitée**, **Effacement exécuté** with the erased counts and **Commandes placées en archive restreinte : 1**, Léa’s order marked « archive restreinte », and **Ce qui reste conservé** with « Commande … · Preuve comptable et contractuelle · jusqu’au … » and the invoice. The terminal prints `fulfilled [('export_ready', 'sent'), ('response', 'sent')]` after the worker hands the answer to the capture transport (rerun after a few seconds if a status is still `pending`).
+    ✅ The page shows **Traitée**, **Effacement exécuté** with the erased counts and **Commandes placées en archive restreinte : 1**, Léa’s order marked « archive restreinte », and **Ce qui reste conservé** with « Commande … · Preuve comptable et contractuelle · jusqu’au … » and the invoice. The terminal prints `fulfilled [('export_ready', 'captured'), ('response', 'captured')]` after the worker hands the answer to the capture transport (rerun after a few seconds if a status is still `waiting`).
 
 11. **Disposal health and the erasure journal (terminal).** Read the indicators, export the journal outside the database and replay it: entries already in effect change nothing.
 

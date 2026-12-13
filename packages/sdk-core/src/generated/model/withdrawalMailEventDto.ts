@@ -10,6 +10,13 @@ export interface WithdrawalMailEventDto {
   /** @nullable */
   accepted_at?: string | null;
   attempt: number;
+  /** @nullable */
+  failure_code?: string | null;
+  /**
+     * Provider time of a remote outcome.
+     * @nullable
+     */
+  occurred_at?: string | null;
   recorded_at: string;
   status: string;
 }

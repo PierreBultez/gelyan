@@ -111,7 +111,7 @@ Perform network I/O after commit. Retry transient failures with bounded backoff 
 
 **Demo and tests.** Select an in-process capture/suppression transport before opening any SMTP connection. Neither real recipients nor SMTP credentials can override demo mode. A captured message is labelled simulated, never marked as externally sent. Use synthetic data for previews, include a real multipart/PDF test against a loopback capture service, and verify zero outbound network attempts in demo. A production transport outage raises an alert while intake continues.
 
-**Provider choice.** Ship the generic encrypted SMTP transport in P1.3a. [P1.3e adds KulaMail](kulamail-integration.md) as an optional API transport, with signed delivery feedback, reconciliation and a guided Admin setup. Keep the queue, templates, recipient checks, proof and sealed PDF logic shared. A provider change cannot automatically re-route a delivery with uncertain acceptance.
+**Provider choice.** Ship the generic encrypted SMTP transport in P1.3a. [P1.3e adds KulaMail](kulamail-integration.md) as an optional API transport, with signed delivery feedback, reconciliation and a guided Admin setup. Keep the queue, templates, recipient checks, proof and sealed PDF logic shared. A provider change cannot automatically re-route a delivery with uncertain acceptance. An operator can record that a receipt reached the customer another way, with its actual date and evidence. The filing time and original receipt stay unchanged.
 
 ## 5. Other storefront obligations in the roadmap
 

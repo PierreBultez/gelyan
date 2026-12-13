@@ -113,7 +113,10 @@ async fn w1_receipt_survives_concurrent_replay_and_transport_outage(pool: PgPool
     );
     run_email_job(&service, &app, email_id).await.unwrap();
     assert_eq!(state(&app, email_id).await.status, "uncertain");
-    retry_email_outbox(&app, email_id, false).await.unwrap();
+    let admin_id = create_test_admin(&pool).await;
+    retry_email_outbox(&app, email_id, admin_id, false, None)
+        .await
+        .unwrap();
     run_email_job(&service, &app, email_id).await.unwrap();
     let state = state(&app, email_id).await;
     assert_eq!(state.status, "sent");

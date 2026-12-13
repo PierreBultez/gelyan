@@ -1,6 +1,6 @@
 import { NgTemplateOutlet } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
-import { Component, computed, inject, input, linkedSignal, signal, viewChildren } from '@angular/core';
+import { Component, computed, inject, input, linkedSignal, signal, viewChild, viewChildren } from '@angular/core';
 import { applyEach, disabled, form, validate } from '@angular/forms/signals';
 import { MatButtonModule } from '@angular/material/button';
 import { RouterLink } from '@angular/router';
@@ -13,6 +13,8 @@ import type { HasUnsavedChanges } from '../core/unsaved-changes.guard';
 import { AdminAlertComponent } from '../ui/admin-alert.component';
 import { AdminIconComponent, type AdminIconName } from '../ui/admin-icon.component';
 import { AdminSaveBarComponent } from '../ui/admin-save-bar.component';
+import { adminProblemCode, translateAdminApiError } from '../core/admin-error';
+import { KulamailSettingsComponent } from './settings/kulamail-settings.component';
 import { SettingsFieldComponent } from './settings/settings-field.component';
 import { SettingsHeaderComponent } from './settings/settings-header.component';
 import { frenchCopy, hydrateEntry, type SettingsEntry, settingsChanged, settingsPayload, SCOPE_NAMES } from './settings/settings-model';
@@ -25,7 +27,7 @@ const PAGES: Readonly<Record<string, { title: string; description: string; icon:
   payments: { title: 'Paiements', description: 'Configurez les moyens de paiement proposés à vos clients.', icon: 'payments' },
   shipping: { title: 'Livraison', description: 'Définissez les modes de livraison et les tarifs proposés à vos clients.', icon: 'shipping' },
   search: { title: 'Recherche', description: 'Configurez la recherche en boutique et suivez son indexation.', icon: 'search' },
-  mail: { title: 'E-mails', description: 'Expéditeur, langue, transport et identifiants SMTP des e-mails transactionnels. En mode démo, aucun envoi externe n’est ouvert.', icon: 'mail' },
+  mail: { title: 'E-mails', description: 'Réglez l’expéditeur de vos e-mails transactionnels et choisissez comment ils partent. En mode démo, aucun envoi externe n’est possible.', icon: 'mail' },
   extensions: { title: 'Extensions', description: 'Gérez les modules installés et ouvrez leurs pages de gestion.', icon: 'extensions' },
 };
 
@@ -35,7 +37,7 @@ function entryKey(entry: SettingsEntry): string {
 
 @Component({
   selector: 'gelyan-admin-settings-page',
-  imports: [AdminAlertComponent, AdminIconComponent, AdminSaveBarComponent, MatButtonModule, NgTemplateOutlet, RouterLink,
+  imports: [AdminAlertComponent, AdminIconComponent, AdminSaveBarComponent, KulamailSettingsComponent, MatButtonModule, NgTemplateOutlet, RouterLink,
     SettingsFieldComponent, SettingsHeaderComponent, SettingsScopeComponent, SettingsServiceStatusComponent, StoreRootSettingsComponent],
   templateUrl: './settings-page.component.html',
 })
@@ -47,6 +49,7 @@ export class SettingsPageComponent implements HasUnsavedChanges {
   protected readonly page = computed(() => PAGES[this.category()] ?? PAGES['extensions']);
   protected readonly selected = computed(() => this.scope.selectedScope());
   protected readonly schema = getAdminConfigSchemaResource();
+  private readonly kulamail = viewChild(KulamailSettingsComponent);
   protected readonly values = getAdminConfigValuesResource(computed(() => {
     const selected = this.selected();
     return { scope_type: selected.scopeType, scope_id: selected.scopeId ?? undefined };
@@ -147,12 +150,14 @@ export class SettingsPageComponent implements HasUnsavedChanges {
         scope_type: selected.scopeType, scope_id: selected.scopeId ?? undefined, updates,
       }));
       this.values.set(result);
+      this.kulamail()?.refresh();
       this.message.set(`Réglages enregistrés · ${selected.label}`);
     } catch (error) {
       if (error instanceof HttpErrorResponse && error.status === 422) {
-        const fields = error.error?.fields;
+        const fields = error.error?.errors;
         if (fields && typeof fields === 'object') this.serverErrors.set(new Set(Object.keys(fields)));
-        this.error.set('Certains réglages ont été refusés. Vérifiez les valeurs saisies, notamment les bornes, les pays et les méthodes de livraison.');
+        const shops = adminProblemCode(error) === 'kulamail_not_ready' ? Object.values(fields ?? {}).flat().join(', ') : '';
+        this.error.set((shops ? `Boutiques concernées : ${shops}. ` : '') + translateAdminApiError(error, 'Certains réglages ont été refusés. Vérifiez les valeurs saisies, notamment les bornes, les pays et les méthodes de livraison.'));
       } else {
         this.error.set('Impossible d’enregistrer les réglages. Réessayez.');
       }

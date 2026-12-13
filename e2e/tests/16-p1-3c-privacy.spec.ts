@@ -160,7 +160,7 @@ for (const viewport of VIEWPORTS) {
     await expect(page.getByRole('button', { name: 'Préparer l’export' })).toBeVisible();
     await page.getByRole('button', { name: 'Exécuter l’effacement' }).click();
     await page.getByRole('button', { name: 'Effacer définitivement' }).click();
-    await expect(page.getByRole('alert')).toContainText('Préparez d’abord l’export');
+    await expect(page.getByRole('alert')).toContainText('La personne doit d’abord recevoir sa copie');
     await page.getByRole('button', { name: 'Préparer l’export' }).click();
     await expect(page.getByText(/Export Accès du/)).toBeVisible();
     await expect.poll(async () => {
@@ -171,7 +171,7 @@ for (const viewport of VIEWPORTS) {
       if (!reply.ok()) return false;
       const { messages } = await reply.json();
       return messages.some((message: { kind: string; delivery_status: string }) =>
-        message.kind === 'export_ready' && message.delivery_status === 'sent');
+        message.kind === 'export_ready' && message.delivery_status === 'captured');
     }).toBe(true);
     const requestUrl = page.url();
     const requestId = requestUrl.split('/').at(-1) ?? '';

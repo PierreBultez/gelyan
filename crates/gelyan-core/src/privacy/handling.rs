@@ -19,7 +19,8 @@ use super::{
     issue_challenge_tx, mark_verified_tx, scope_of_store,
 };
 use crate::mail::{
-    EmailTemplateId, MailTemplateVariant, MailTemplates, render::format_datetime_display,
+    EmailTemplateId, MailTemplateVariant, MailTemplates, kulamail::delivery::DecisionBasis,
+    render::format_datetime_display,
 };
 use crate::withdrawals::bounded;
 
@@ -218,17 +219,41 @@ pub struct NoticeView {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct MessageView {
+    pub id: Uuid,
     pub kind: String,
     pub subject: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
     pub delivery_status: Option<String>,
+    /// Reported by a test space: no real mailbox was reached.
+    pub simulated: bool,
+    /// It did not leave, or perhaps not: [`retry_message`] accepts it. An expired link needs a new
+    /// export instead.
+    pub can_retry: bool,
+}
+
+/// One request made to KulaMail for a message about this person, to name it in an erasure
+/// instruction. For the handler only: the export never contains it.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct ProviderReferenceView {
+    /// Template of the message.
+    pub message: String,
+    pub space_name: String,
+    pub sent_at: OffsetDateTime,
+    /// `None` when KulaMail never gave it: the tracking tag then finds the message, if it exists.
+    pub provider_message_id: Option<String>,
+    pub tracking_tag: Uuid,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RequestDetail {
     pub summary: RequestSummary,
     pub revision: i32,
+    /// The original deadline applies: the notice of the extension was refused, blocked, uncertain,
+    /// late or only simulated, and no other notice given in time is recorded.
+    pub extension_notice_refused: bool,
+    /// The original deadline applies for now: the notice is on its way and may still arrive in time.
+    pub extension_notice_pending: bool,
     pub given_name: Option<String>,
     pub family_name: Option<String>,
     pub reply_email: Option<String>,
@@ -248,6 +273,7 @@ pub struct RequestDetail {
     pub records: Vec<RecordView>,
     pub exports: Vec<ExportView>,
     pub messages: Vec<MessageView>,
+    pub provider_references: Vec<ProviderReferenceView>,
     pub notices: Vec<NoticeView>,
     pub audit: Vec<AuditView>,
 }
@@ -325,22 +351,34 @@ pub async fn get_request(
     })
     .collect::<Result<Vec<_>, GelyanError>>()?;
     let messages = sqlx::query(
-        "SELECT m.kind, m.subject, m.created_at,
-                (SELECT e.status FROM email_outbox e
-                 WHERE e.payload ->> 'privacy_message_id' = m.id::text LIMIT 1) AS delivery_status
-         FROM privacy_messages m WHERE m.request_id = $1 ORDER BY m.created_at",
+        "SELECT m.id, m.kind, m.subject, m.created_at, s.state AS delivery_status,
+                COALESCE(s.simulated, FALSE) AS simulated,
+                COALESCE(e.status IN ('failed', 'uncertain') AND r.recipient_email IS NOT NULL
+                         AND NOT COALESCE(e.failure_code = ANY($2), FALSE)
+                         AND (m.export_id IS NULL OR EXISTS (
+                             SELECT 1 FROM privacy_exports x WHERE x.id = m.export_id AND x.deleted_at IS NULL
+                               AND x.revoked_at IS NULL AND x.expires_at > now())), FALSE) AS can_retry
+         FROM privacy_messages m
+         LEFT JOIN email_outbox e ON e.payload ->> 'privacy_message_id' = m.id::text
+         LEFT JOIN email_outbox_recipients r ON r.email_id = e.id
+         LEFT JOIN mail_delivery_states s ON s.email_id = e.id
+         WHERE m.request_id = $1 ORDER BY m.created_at",
     )
     .bind(id)
+    .bind(crate::mail::kulamail::delivery::ADDRESS_REFUSED.as_slice())
     .fetch_all(&mut *tx)
     .await
     .map_err(db_error)?
     .iter()
     .map(|r| {
         Ok(MessageView {
+            id: r.try_get("id").map_err(db_error)?,
             kind: r.try_get("kind").map_err(db_error)?,
             subject: r.try_get("subject").map_err(db_error)?,
             created_at: r.try_get("created_at").map_err(db_error)?,
             delivery_status: r.try_get("delivery_status").map_err(db_error)?,
+            simulated: r.try_get("simulated").map_err(db_error)?,
+            can_retry: r.try_get("can_retry").map_err(db_error)?,
         })
     })
     .collect::<Result<Vec<_>, GelyanError>>()?;
@@ -383,6 +421,41 @@ pub async fn get_request(
         })
     })
     .collect::<Result<Vec<_>, GelyanError>>()?;
+    // Same messages as the export, plus those of the request itself, one line per request made.
+    let provider_references: Vec<ProviderReferenceView> = sqlx::query_as(
+        "SELECT e.template_id AS message, c.space_name, d.first_attempt_at AS sent_at,
+                d.provider_message_id, d.correlation_id AS tracking_tag
+         FROM email_outbox e JOIN kulamail_deliveries d ON d.email_id = e.id
+         JOIN kulamail_connections c ON c.id = d.connection_id
+         WHERE e.payload ->> 'privacy_request_id' = $1::text
+            OR EXISTS (SELECT 1 FROM privacy_request_records r
+                       WHERE r.request_id = $1 AND r.decision = 'included'
+                         AND ((r.record_type = 'order' AND e.payload ->> 'order_id' = r.record_id::text)
+                           OR (r.record_type = 'withdrawal' AND e.payload ->> 'withdrawal_id' = r.record_id::text)))
+         ORDER BY d.first_attempt_at, d.id",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    // The deadline in force comes from the same function as the list and the reminders.
+    let (extension_notice_refused, extension_notice_pending): (bool, bool) = sqlx::query_as(
+        "SELECT COALESCE(waiting AND NOT on_its_way, FALSE), COALESCE(waiting AND on_its_way, FALSE)
+         FROM (SELECT p.extended_due_at IS NOT NULL AND p.closed_at IS NULL
+                      AND privacy_effective_due_at(p.id, p.response_due_at, p.extended_due_at)
+                          = p.response_due_at AS waiting,
+                      p.response_due_at > now() AND EXISTS (
+                          SELECT 1 FROM privacy_messages m
+                          JOIN email_outbox e ON e.payload ->> 'privacy_message_id' = m.id::text
+                          JOIN mail_delivery_states s ON s.email_id = e.id
+                          WHERE m.request_id = p.id AND m.kind = 'extension'
+                            AND s.state IN ('waiting', 'sending', 'accepted', 'sent', 'delayed')) AS on_its_way
+               FROM privacy_requests p WHERE p.id = $1) notice",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_error)?;
     sqlx::query(
         "INSERT INTO privacy_audit_events (request_id, actor_id, action) VALUES ($1, $2, 'request_viewed')",
     )
@@ -395,6 +468,8 @@ pub async fn get_request(
     Ok(RequestDetail {
         summary,
         revision: row.try_get("revision").map_err(db_error)?,
+        extension_notice_refused,
+        extension_notice_pending,
         given_name: row.try_get("given_name").map_err(db_error)?,
         family_name: row.try_get("family_name").map_err(db_error)?,
         reply_email: row.try_get("reply_email").map_err(db_error)?,
@@ -412,6 +487,7 @@ pub async fn get_request(
         records,
         exports,
         messages,
+        provider_references,
         notices,
         audit,
     })
@@ -916,6 +992,113 @@ pub async fn extend_deadline(
         "deadline_extended",
         None,
         Some(&reason),
+    )
+    .await?;
+    tx.commit().await.map_err(db_error)
+}
+
+/// Record that the extension notice reached the requester another way, at its actual date.
+pub async fn record_extension_handoff(
+    pool: &PgPool,
+    handler: Handler,
+    id: Uuid,
+    revision: i32,
+    channel: &str,
+    handed_at: OffsetDateTime,
+) -> Result<(), GelyanError> {
+    if !["email", "post", "in_person", "other"].contains(&channel) {
+        return Err(invalid("channel"));
+    }
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let locked = lock_request(&mut tx, handler, id, Some(revision)).await?;
+    let notice: Option<(Uuid, bool)> = sqlx::query_as(
+        "SELECT id, $2 BETWEEN date_trunc('minute', created_at) AND now()
+         FROM privacy_messages WHERE request_id = $1 AND kind = 'extension'
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(id)
+    .bind(handed_at)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    let Some((message_id, dated)) = notice.filter(|_| !locked.closed) else {
+        return Err(GelyanError::Conflict {
+            code: "privacy_request_not_ready".to_owned(),
+            message: "an open request with an extension is required".to_owned(),
+        });
+    };
+    if !dated {
+        return Err(GelyanError::Validation {
+            code: "invalid_handoff_date".to_owned(),
+            message: "the notice was handed over between its writing and now".to_owned(),
+            fields: [(
+                "handed_at".to_owned(),
+                vec!["enter the actual date and time".to_owned()],
+            )]
+            .into(),
+        });
+    }
+    sqlx::query(
+        "INSERT INTO privacy_message_handoffs (message_id, actor_id, channel, handed_at)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(message_id)
+    .bind(handler.admin_id)
+    .bind(channel)
+    .bind(handed_at)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    bump(&mut tx, id).await?;
+    audit_tx(
+        &mut tx,
+        Some(id),
+        handler.admin_id,
+        "extension_notice_handed_over",
+        Some(("message", message_id)),
+        None,
+    )
+    .await?;
+    tx.commit().await.map_err(db_error)
+}
+
+/// Send again a message of this case that did not leave, or perhaps not. The handler states that
+/// the former relay or provider never received it: the sales queue never shows these messages.
+pub async fn retry_message(
+    pool: &PgPool,
+    handler: Handler,
+    id: Uuid,
+    revision: i32,
+    message_id: Uuid,
+) -> Result<(), GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    lock_request(&mut tx, handler, id, Some(revision)).await?;
+    let email: Uuid = sqlx::query_scalar(
+        "SELECT e.id FROM privacy_messages m
+         JOIN email_outbox e ON e.payload ->> 'privacy_message_id' = m.id::text
+         JOIN email_outbox_recipients r ON r.email_id = e.id AND r.recipient_email IS NOT NULL
+         WHERE m.id = $1 AND m.request_id = $2",
+    )
+    .bind(message_id)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_error)?
+    .ok_or_else(not_found)?;
+    let basis = crate::mail::kulamail::delivery::latest(&mut tx, email, false)
+        .await?
+        .filter(|request| request.outcome_open)
+        .map(|_| DecisionBasis::NotReceivedByProvider);
+    crate::mail::outbox::reserve_manual_retry_tx(&mut tx, email, handler.admin_id, true, basis)
+        .await?;
+    bump(&mut tx, id).await?;
+    audit_tx(
+        &mut tx,
+        Some(id),
+        handler.admin_id,
+        "message_retried",
+        Some(("message", message_id)),
+        None,
     )
     .await?;
     tx.commit().await.map_err(db_error)

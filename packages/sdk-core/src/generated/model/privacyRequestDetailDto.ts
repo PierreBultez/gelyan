@@ -9,6 +9,7 @@ import type { PrivacyAuditDto } from './privacyAuditDto';
 import type { PrivacyExportDto } from './privacyExportDto';
 import type { PrivacyMessageDto } from './privacyMessageDto';
 import type { PrivacyNoticeDto } from './privacyNoticeDto';
+import type { PrivacyProviderReferenceDto } from './privacyProviderReferenceDto';
 import type { PrivacyRecordDto } from './privacyRecordDto';
 import type { PrivacyRequestDetailDtoErasureSummary } from './privacyRequestDetailDtoErasureSummary';
 import type { PrivacyRequestDetailDtoRetention } from './privacyRequestDetailDtoRetention';
@@ -23,6 +24,13 @@ export interface PrivacyRequestDetailDto {
   /** @nullable */
   erasure_summary?: PrivacyRequestDetailDtoErasureSummary;
   exports: PrivacyExportDto[];
+  /** The original deadline applies for now: the notice is on its way and may still arrive in time. */
+  extension_notice_pending: boolean;
+  /**
+     * The original deadline applies: the extension notice was refused, blocked, uncertain, late or
+     * only simulated, and no other notice given in time is recorded.
+     */
+  extension_notice_refused: boolean;
   /** @nullable */
   extension_reason?: string | null;
   /** @nullable */
@@ -35,6 +43,7 @@ export interface PrivacyRequestDetailDto {
   order_references?: string | null;
   /** @nullable */
   outcome_reason?: string | null;
+  provider_references: PrivacyProviderReferenceDto[];
   records: PrivacyRecordDto[];
   /** @nullable */
   reply_email?: string | null;

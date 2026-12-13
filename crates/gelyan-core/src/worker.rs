@@ -309,7 +309,7 @@ pub async fn fail_job(
         SET status = 'pending',
             locked_at = NULL,
             last_error = $2,
-            run_at = now() + ($3::bigint * interval '1 second')
+            run_at = GREATEST(run_at, now() + ($3::bigint * interval '1 second'))
         WHERE id = $1
           AND status = 'processing'
           AND locked_at = $4
@@ -520,6 +520,10 @@ pub async fn purge_housekeeping(
             .fetch_one(pool)
             .await
             .map_err(db_err)?;
+    sqlx::query("SELECT purge_kulamail_data()")
+        .execute(pool)
+        .await
+        .map_err(db_err)?;
 
     Ok(HousekeepingReport {
         purged_jobs,
@@ -902,10 +906,25 @@ impl AsyncWorker {
                 }
             }
 
+            // Deliveries without a callback are checked with the optional full-access key.
+            if self
+                .handlers
+                .contains_key(crate::mail::kulamail::JOB_TYPE_KULAMAIL_SWEEP)
+                && let Err(err) = crate::mail::kulamail::reconcile::schedule_sweep(
+                    self.privacy_pool.as_ref().unwrap_or(&self.pool),
+                )
+                .await
+            {
+                tracing::error!(error = %err, "KulaMail status check could not be scheduled");
+            }
+
             // Housekeeping roughly once an hour (and on the very first tick).
             let ticks_per_hour =
                 (3_600 / self.config.expiry_sweep_interval.as_secs().max(1)).max(1);
             if ticks.is_multiple_of(ticks_per_hour) {
+                if let Err(err) = crate::mail::health::alert_receipts(&self.pool).await {
+                    tracing::error!(error = %err, "withdrawal receipt check failed");
+                }
                 if let Some(pool) = &self.privacy_pool {
                     match crate::privacy::disposal::run_disposal(
                         pool,

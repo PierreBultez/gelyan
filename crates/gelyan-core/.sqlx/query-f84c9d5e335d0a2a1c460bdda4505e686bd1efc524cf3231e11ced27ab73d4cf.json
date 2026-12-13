@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE async_jobs\n        SET status = 'pending',\n            locked_at = NULL,\n            last_error = $2,\n            run_at = GREATEST(run_at, now() + ($3::bigint * interval '1 second'))\n        WHERE id = $1\n          AND status = 'processing'\n          AND locked_at = $4\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f84c9d5e335d0a2a1c460bdda4505e686bd1efc524cf3231e11ced27ab73d4cf"
+}

@@ -1,0 +1,89 @@
+<section
+  class="space-y-5 rounded-lg border border-line bg-surface p-4 sm:p-5"
+  aria-labelledby="kulamail-heading"
+>
+  <header class="space-y-1">
+    <h2 id="kulamail-heading" class="text-lg font-semibold">Connexion KulaMail</h2>
+    <p class="text-sm text-text-muted">
+      Facultatif. KulaMail envoie vos e-mails par API et signale les livraisons et les rejets. Sans
+      connexion, vos e-mails continuent de partir par SMTP. Vous créez et gérez vous-même votre compte
+      sur <a href="https://kulamail.com" target="_blank" rel="noopener noreferrer" class="text-link underline">kulamail.com<span class="sr-only"> (nouvel onglet)</span></a>.
+    </p>
+  </header>
+
+  @if (overview.error()) {
+    <gelyan-admin-alert family="danger">Impossible de charger les connexions KulaMail.</gelyan-admin-alert>
+    <button matButton="outlined" type="button" (click)="overview.reload()">Réessayer</button>
+  } @else if (data(); as current) {
+    @if (current.demo_mode) {
+      <gelyan-admin-alert family="info" data-testid="kulamail-demo">
+        Mode démo : les e-mails sont capturés sur place et aucun échange avec KulaMail n’est possible.
+      </gelyan-admin-alert>
+    } @else {
+      @for (connection of open(); track connection.id) {
+        <gelyan-kulamail-connection
+          [connection]="connection"
+          [replaced]="replacedBy(connection)"
+          [testSpacesAllowed]="current.test_spaces_allowed"
+          (changed)="overview.reload()" />
+      } @empty {
+        <p class="text-sm">Aucune connexion. Ajoutez un espace KulaMail pour commencer.</p>
+      }
+
+      @if (adding()) {
+        <form [formRoot]="fields" class="grid gap-3 rounded-lg border border-line p-4" aria-label="Nouvelle connexion KulaMail">
+          <mat-form-field appearance="outline">
+            <mat-label>Entité juridique</mat-label>
+            <select matNativeControl [formField]="fields.entity">
+              @for (entity of current.legal_entities; track entity.id) {
+                <option [value]="entity.id">{{ entity.name }}</option>
+              }
+            </select>
+          </mat-form-field>
+          <mat-form-field appearance="outline">
+            <mat-label>Type d’espace</mat-label>
+            <select matNativeControl [formField]="fields.mode">
+              <option value="live">Production</option>
+              <option value="test">Test</option>
+            </select>
+            <mat-hint>Le type doit correspondre à l’espace où la clé a été créée.@if (!current.test_spaces_allowed) { Un espace de test ne pourra pas être activé ici.}</mat-hint>
+          </mat-form-field>
+          <mat-form-field appearance="outline">
+            <mat-label>Clé d’envoi</mat-label>
+            <input matInput type="password" autocomplete="new-password" [formField]="fields.key" data-testid="kulamail-send-key" />
+            <mat-hint>Créez une clé limitée à l’envoi dans cet espace. Elle ne sera plus affichée.</mat-hint>
+            @for (problem of fields.key().errors(); track problem.kind) { <mat-error>{{ problem.message }}</mat-error> }
+          </mat-form-field>
+          @if (error()) { <gelyan-admin-alert family="danger">{{ error() }}</gelyan-admin-alert> }
+          <div class="flex flex-wrap gap-2">
+            <button matButton="filled" type="submit" [disabled]="fields().submitting()">
+              {{ fields().submitting() ? 'Vérification…' : 'Vérifier et enregistrer' }}
+            </button>
+            <button matButton type="button" [disabled]="fields().submitting()" (click)="cancel()">Annuler</button>
+          </div>
+        </form>
+      } @else {
+        <button matButton="outlined" type="button" (click)="start()" data-testid="kulamail-add">Ajouter une connexion</button>
+      }
+    }
+
+    @if (retired().length) {
+      <details>
+        <summary class="cursor-pointer text-sm font-medium">Connexions retirées · {{ retired().length }}</summary>
+        <ul class="mt-2 space-y-1 text-sm">
+          @for (connection of retired(); track connection.id) {
+            <li>
+              {{ connection.space_name }} · {{ connection.mode === 'test' ? 'Test' : 'Production' }} ·
+              {{ connection.legal_entity_name }} · retirée le {{ date(connection.retired_at) }}
+            </li>
+          }
+        </ul>
+        <p class="mt-2 text-sm text-text-muted">
+          Leurs clés sont effacées de Gelyan 30 jours après le retrait. Révoquez-les aussi dans KulaMail.
+        </p>
+      </details>
+    }
+  } @else {
+    <p role="status" class="text-sm text-text-muted">Chargement des connexions…</p>
+  }
+</section>

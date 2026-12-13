@@ -79,8 +79,8 @@ for (const viewport of VIEWPORTS) {
     await expect(page.getByText(address)).toHaveCount(0);
     await page.getByRole('link', { name: receipt.case_reference }).click();
     await expect(page.getByRole('heading', { name: 'Dossier de rétractation' })).toBeVisible();
-    await expect(page.getByText(address)).toBeVisible();
-    await expect(page.getByText('Motif choisi')).toBeVisible();
+    await expect(page.getByText(address, { exact: true })).toBeVisible();
+    await expect(page.getByText('Motif choisi', { exact: true })).toBeVisible();
     await expectNoAxeViolations(page, `examen Admin ${viewport.width}`);
     await page.getByRole('button', { name: 'Noter une tentative' }).click();
     await page.getByLabel('Motif de l’action').fill('Référence inconnue');

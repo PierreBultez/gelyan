@@ -4,7 +4,7 @@
 
 use super::*;
 
-async fn connect_as_privacy(owner: &PgPool) -> PgPool {
+pub(super) async fn connect_as_privacy(owner: &PgPool) -> PgPool {
     sqlx::postgres::PgPoolOptions::new()
         .max_connections(8)
         .after_connect(|conn, _| {
@@ -36,7 +36,7 @@ fn request(rights: &[PrivacyRight], first: &str, last: &str, email: &str) -> Pri
     }
 }
 
-async fn grant(app: &PgPool, admin: Uuid) {
+pub(super) async fn grant(app: &PgPool, admin: Uuid) {
     let email: String = sqlx::query_scalar("SELECT email FROM admin_users WHERE id = $1")
         .bind(admin)
         .fetch_one(app)
@@ -53,7 +53,7 @@ async fn grant(app: &PgPool, admin: Uuid) {
     .expect("grant");
 }
 
-async fn approve_record(
+pub(super) async fn approve_record(
     app: &PgPool,
     handler: Handler,
     request_id: Uuid,
@@ -76,7 +76,7 @@ async fn approve_record(
     .unwrap();
 }
 
-async fn latest_request(pool: &PgPool, email: &str) -> Uuid {
+pub(super) async fn latest_request(pool: &PgPool, email: &str) -> Uuid {
     sqlx::query_scalar(
         "SELECT id FROM privacy_requests WHERE reply_email = $1 ORDER BY received_at DESC, id DESC LIMIT 1",
     )
@@ -86,7 +86,7 @@ async fn latest_request(pool: &PgPool, email: &str) -> Uuid {
     .unwrap()
 }
 
-async fn latest_intent(app: &PgPool, template: &str, request_id: Uuid) -> Uuid {
+pub(super) async fn latest_intent(app: &PgPool, template: &str, request_id: Uuid) -> Uuid {
     sqlx::query_scalar(
         "SELECT id FROM email_outbox WHERE template_id = $1 AND payload ->> 'privacy_request_id' = $2
          ORDER BY created_at DESC, id DESC LIMIT 1",
@@ -121,7 +121,7 @@ async fn deliver_token(
         .to_owned()
 }
 
-async fn revision(app: &PgPool, id: Uuid) -> i32 {
+pub(super) async fn revision(app: &PgPool, id: Uuid) -> i32 {
     sqlx::query_scalar("SELECT revision FROM privacy_requests WHERE id = $1")
         .bind(id)
         .fetch_one(app)
@@ -139,7 +139,7 @@ async fn default_scope(pool: &PgPool) -> (Uuid, Uuid) {
 }
 
 /// Owner-side fixture: an account with an address, an open cart and a session.
-async fn account(pool: &PgPool, email: &str, first: &str, last: &str) -> Uuid {
+pub(super) async fn account(pool: &PgPool, email: &str, first: &str, last: &str) -> Uuid {
     let (channel, store) = default_scope(pool).await;
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO customers (channel_id, group_id, email, password_hash, first_name, last_name, phone)
@@ -301,6 +301,33 @@ async fn g1_shared_address_export_and_erasure_are_isolated(pool: PgPool) {
     .await
     .unwrap();
     let confirmation = intent_of(&app, "order_confirmation", "order_id", lea_order).await;
+    // P1.3e: Léa withdrew, and the receipt was also handed over by post.
+    let withdrawal = gelyan_core::withdrawals::submit(
+        &app,
+        Uuid::new_v4(),
+        gelyan_core::withdrawals::Declaration {
+            given_name: "Léa".into(),
+            family_name: "Martin".into(),
+            submitted_order_reference: "Commande inconnue".into(),
+            receipt_email: SHARED.into(),
+            requested_items: None,
+            reason: None,
+        },
+    )
+    .await
+    .unwrap()
+    .case_reference;
+    gelyan_core::withdrawals::review::record_handoff(
+        &app,
+        withdrawal,
+        None,
+        admin,
+        "post",
+        OffsetDateTime::now_utc(),
+        "Note interne du dossier",
+    )
+    .await
+    .unwrap();
 
     // Intake: the same generic acknowledgment whether or not anything exists.
     let known = submit_request(
@@ -483,6 +510,7 @@ async fn g1_shared_address_export_and_erasure_are_isolated(pool: PgPool) {
     approve_record(&app, h, id, "customer", lea).await;
     approve_record(&app, h, id, "order", lea_order).await;
     approve_record(&app, h, id, "cart", lea_guest_cart).await;
+    approve_record(&app, h, id, "withdrawal", withdrawal).await;
     let err = handling::execute_erasure(&app, h, id, revision(&app, id).await)
         .await
         .unwrap_err();
@@ -521,6 +549,31 @@ async fn g1_shared_address_export_and_erasure_are_isolated(pool: PgPool) {
     let text = String::from_utf8(file.bytes.clone()).unwrap();
     let doc: serde_json::Value = serde_json::from_slice(&file.bytes).unwrap();
     assert_eq!(doc["format_version"], json!(export::FORMAT_VERSION));
+    // P1.3e: the messages of the included records, without identifiers of the provider.
+    let messages = doc["access"]["messages"].as_array().unwrap();
+    let handoffs = doc["access"]["receipt_handoffs"].as_array().unwrap();
+    assert_eq!(handoffs.len(), 1);
+    assert_eq!(handoffs[0]["withdrawal_id"], json!(withdrawal));
+    assert_eq!(handoffs[0]["channel"], "post");
+    assert!(!text.contains("Note interne du dossier"));
+    assert!(
+        messages
+            .iter()
+            .any(|m| m["message"] == "order_confirmation")
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|m| m["message"] == "privacy_verification")
+    );
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| m["message"] == "order_confirmation")
+            .count(),
+        1,
+        "nothing about the other person of this address"
+    );
     assert!(
         doc.get("context").is_some()
             && doc.get("access").is_some()

@@ -26,6 +26,7 @@ import type {
   AdminInvoiceListResponseDto,
   AdminLegalEntityTaxRegimeDto,
   AdminLoginRequestDto,
+  AdminMailCloseRequest,
   AdminMailHealthDto,
   AdminMailOutboxDetailDto,
   AdminMailOutboxListResponseDto,
@@ -92,6 +93,16 @@ import type {
   HealthResponse,
   HoldOrderRequestDto,
   IssueAdminInvoiceRequestDto,
+  KulamailActivateRequest,
+  KulamailConnectRequest,
+  KulamailConnectionDto,
+  KulamailDomainDto,
+  KulamailFullKeyRequest,
+  KulamailOverviewDto,
+  KulamailSendKeyRequest,
+  KulamailTestRequest,
+  KulamailWebhookRequest,
+  KulamailWebhookSecretRequest,
   ListAdminAttachableVariantCandidatesParams,
   ListAdminCreditMemosParams,
   ListAdminInvoicesParams,
@@ -117,11 +128,13 @@ import type {
   PrivacyErasureResultDto,
   PrivacyExportDocumentDto,
   PrivacyExtensionDto,
+  PrivacyExtensionHandoffDto,
   PrivacyGrantDto,
   PrivacyGrantRequestDto,
   PrivacyHoldDto,
   PrivacyHoldRequestDto,
   PrivacyIntakeStoreDto,
+  PrivacyMessageRetryDto,
   PrivacyNoticeRequestDto,
   PrivacyReasonDto,
   PrivacyRecordDecisionDto,
@@ -169,6 +182,7 @@ import type {
   WithdrawalDeclarationDto,
   WithdrawalDetailDto,
   WithdrawalExclusionReasonDto,
+  WithdrawalHandoffRequest,
   WithdrawalMatchRequest,
   WithdrawalReceiptDto,
   WithdrawalSummaryDto
@@ -2451,6 +2465,954 @@ export const getAdminMailHealth = async ( options?: RequestInit): Promise<getAdm
 
 
 
+export type getAdminKulamailResponse200 = {
+  data: KulamailOverviewDto
+  status: 200
+}
+
+export type getAdminKulamailResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type getAdminKulamailResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type getAdminKulamailResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type getAdminKulamailResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type getAdminKulamailResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
+export type getAdminKulamailResponseSuccess = (getAdminKulamailResponse200) & {
+  headers: Headers;
+};
+export type getAdminKulamailResponseError = (getAdminKulamailResponse400 | getAdminKulamailResponse401 | getAdminKulamailResponse403 | getAdminKulamailResponse429 | getAdminKulamailResponse503) & {
+  headers: Headers;
+};
+
+export type getAdminKulamailResponse = (getAdminKulamailResponseSuccess | getAdminKulamailResponseError)
+
+export const getGetAdminKulamailUrl = () => {
+
+
+
+
+  return `/api/admin/v1/mail/kulamail`
+}
+
+export const getAdminKulamail = async ( options?: RequestInit): Promise<getAdminKulamailResponse> => {
+
+  const res = await fetch(getGetAdminKulamailUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getAdminKulamailResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getAdminKulamailResponse
+}
+
+
+
+export type connectAdminKulamailResponse201 = {
+  data: KulamailConnectionDto
+  status: 201
+}
+
+export type connectAdminKulamailResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type connectAdminKulamailResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type connectAdminKulamailResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type connectAdminKulamailResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type connectAdminKulamailResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type connectAdminKulamailResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type connectAdminKulamailResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type connectAdminKulamailResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type connectAdminKulamailResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
+export type connectAdminKulamailResponseSuccess = (connectAdminKulamailResponse201) & {
+  headers: Headers;
+};
+export type connectAdminKulamailResponseError = (connectAdminKulamailResponse400 | connectAdminKulamailResponse401 | connectAdminKulamailResponse403 | connectAdminKulamailResponse409 | connectAdminKulamailResponse413 | connectAdminKulamailResponse415 | connectAdminKulamailResponse422 | connectAdminKulamailResponse429 | connectAdminKulamailResponse503) & {
+  headers: Headers;
+};
+
+export type connectAdminKulamailResponse = (connectAdminKulamailResponseSuccess | connectAdminKulamailResponseError)
+
+export const getConnectAdminKulamailUrl = () => {
+
+
+
+
+  return `/api/admin/v1/mail/kulamail/connections`
+}
+
+export const connectAdminKulamail = async (kulamailConnectRequest: KulamailConnectRequest, options?: RequestInit): Promise<connectAdminKulamailResponse> => {
+
+  const res = await fetch(getConnectAdminKulamailUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(kulamailConnectRequest)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: connectAdminKulamailResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as connectAdminKulamailResponse
+}
+
+
+
+export type activateAdminKulamailResponse200 = {
+  data: KulamailConnectionDto
+  status: 200
+}
+
+export type activateAdminKulamailResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type activateAdminKulamailResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type activateAdminKulamailResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type activateAdminKulamailResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type activateAdminKulamailResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type activateAdminKulamailResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type activateAdminKulamailResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type activateAdminKulamailResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type activateAdminKulamailResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
+export type activateAdminKulamailResponseSuccess = (activateAdminKulamailResponse200) & {
+  headers: Headers;
+};
+export type activateAdminKulamailResponseError = (activateAdminKulamailResponse400 | activateAdminKulamailResponse401 | activateAdminKulamailResponse403 | activateAdminKulamailResponse404 | activateAdminKulamailResponse409 | activateAdminKulamailResponse413 | activateAdminKulamailResponse415 | activateAdminKulamailResponse429 | activateAdminKulamailResponse503) & {
+  headers: Headers;
+};
+
+export type activateAdminKulamailResponse = (activateAdminKulamailResponseSuccess | activateAdminKulamailResponseError)
+
+export const getActivateAdminKulamailUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/mail/kulamail/connections/${id}/activate`
+}
+
+export const activateAdminKulamail = async (id: string,
+    kulamailActivateRequest: KulamailActivateRequest, options?: RequestInit): Promise<activateAdminKulamailResponse> => {
+
+  const res = await fetch(getActivateAdminKulamailUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(kulamailActivateRequest)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: activateAdminKulamailResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as activateAdminKulamailResponse
+}
+
+
+
+export type getAdminKulamailDomainsResponse200 = {
+  data: KulamailDomainDto[]
+  status: 200
+}
+
+export type getAdminKulamailDomainsResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type getAdminKulamailDomainsResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type getAdminKulamailDomainsResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type getAdminKulamailDomainsResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type getAdminKulamailDomainsResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type getAdminKulamailDomainsResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type getAdminKulamailDomainsResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
+export type getAdminKulamailDomainsResponseSuccess = (getAdminKulamailDomainsResponse200) & {
+  headers: Headers;
+};
+export type getAdminKulamailDomainsResponseError = (getAdminKulamailDomainsResponse400 | getAdminKulamailDomainsResponse401 | getAdminKulamailDomainsResponse403 | getAdminKulamailDomainsResponse404 | getAdminKulamailDomainsResponse409 | getAdminKulamailDomainsResponse429 | getAdminKulamailDomainsResponse503) & {
+  headers: Headers;
+};
+
+export type getAdminKulamailDomainsResponse = (getAdminKulamailDomainsResponseSuccess | getAdminKulamailDomainsResponseError)
+
+export const getGetAdminKulamailDomainsUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/mail/kulamail/connections/${id}/domains`
+}
+
+export const getAdminKulamailDomains = async (id: string, options?: RequestInit): Promise<getAdminKulamailDomainsResponse> => {
+
+  const res = await fetch(getGetAdminKulamailDomainsUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getAdminKulamailDomainsResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getAdminKulamailDomainsResponse
+}
+
+
+
+export type verifyAdminKulamailDomainsResponse200 = {
+  data: KulamailDomainDto[]
+  status: 200
+}
+
+export type verifyAdminKulamailDomainsResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type verifyAdminKulamailDomainsResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type verifyAdminKulamailDomainsResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type verifyAdminKulamailDomainsResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type verifyAdminKulamailDomainsResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type verifyAdminKulamailDomainsResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type verifyAdminKulamailDomainsResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type verifyAdminKulamailDomainsResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
+export type verifyAdminKulamailDomainsResponseSuccess = (verifyAdminKulamailDomainsResponse200) & {
+  headers: Headers;
+};
+export type verifyAdminKulamailDomainsResponseError = (verifyAdminKulamailDomainsResponse400 | verifyAdminKulamailDomainsResponse401 | verifyAdminKulamailDomainsResponse403 | verifyAdminKulamailDomainsResponse404 | verifyAdminKulamailDomainsResponse409 | verifyAdminKulamailDomainsResponse413 | verifyAdminKulamailDomainsResponse429 | verifyAdminKulamailDomainsResponse503) & {
+  headers: Headers;
+};
+
+export type verifyAdminKulamailDomainsResponse = (verifyAdminKulamailDomainsResponseSuccess | verifyAdminKulamailDomainsResponseError)
+
+export const getVerifyAdminKulamailDomainsUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/mail/kulamail/connections/${id}/domains/verify`
+}
+
+export const verifyAdminKulamailDomains = async (id: string, options?: RequestInit): Promise<verifyAdminKulamailDomainsResponse> => {
+
+  const res = await fetch(getVerifyAdminKulamailDomainsUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: verifyAdminKulamailDomainsResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as verifyAdminKulamailDomainsResponse
+}
+
+
+
+export type setAdminKulamailFullKeyResponse200 = {
+  data: KulamailConnectionDto
+  status: 200
+}
+
+export type setAdminKulamailFullKeyResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type setAdminKulamailFullKeyResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type setAdminKulamailFullKeyResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type setAdminKulamailFullKeyResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type setAdminKulamailFullKeyResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type setAdminKulamailFullKeyResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type setAdminKulamailFullKeyResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type setAdminKulamailFullKeyResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type setAdminKulamailFullKeyResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type setAdminKulamailFullKeyResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
+export type setAdminKulamailFullKeyResponseSuccess = (setAdminKulamailFullKeyResponse200) & {
+  headers: Headers;
+};
+export type setAdminKulamailFullKeyResponseError = (setAdminKulamailFullKeyResponse400 | setAdminKulamailFullKeyResponse401 | setAdminKulamailFullKeyResponse403 | setAdminKulamailFullKeyResponse404 | setAdminKulamailFullKeyResponse409 | setAdminKulamailFullKeyResponse413 | setAdminKulamailFullKeyResponse415 | setAdminKulamailFullKeyResponse422 | setAdminKulamailFullKeyResponse429 | setAdminKulamailFullKeyResponse503) & {
+  headers: Headers;
+};
+
+export type setAdminKulamailFullKeyResponse = (setAdminKulamailFullKeyResponseSuccess | setAdminKulamailFullKeyResponseError)
+
+export const getSetAdminKulamailFullKeyUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/mail/kulamail/connections/${id}/full-key`
+}
+
+export const setAdminKulamailFullKey = async (id: string,
+    kulamailFullKeyRequest: KulamailFullKeyRequest, options?: RequestInit): Promise<setAdminKulamailFullKeyResponse> => {
+
+  const res = await fetch(getSetAdminKulamailFullKeyUrl(id),
+  {
+    ...options,
+    method: 'PUT',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(kulamailFullKeyRequest)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: setAdminKulamailFullKeyResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as setAdminKulamailFullKeyResponse
+}
+
+
+
+export type retireAdminKulamailResponse204 = {
+  data: void
+  status: 204
+}
+
+export type retireAdminKulamailResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type retireAdminKulamailResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type retireAdminKulamailResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type retireAdminKulamailResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type retireAdminKulamailResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type retireAdminKulamailResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type retireAdminKulamailResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type retireAdminKulamailResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
+export type retireAdminKulamailResponseSuccess = (retireAdminKulamailResponse204) & {
+  headers: Headers;
+};
+export type retireAdminKulamailResponseError = (retireAdminKulamailResponse400 | retireAdminKulamailResponse401 | retireAdminKulamailResponse403 | retireAdminKulamailResponse404 | retireAdminKulamailResponse409 | retireAdminKulamailResponse413 | retireAdminKulamailResponse429 | retireAdminKulamailResponse503) & {
+  headers: Headers;
+};
+
+export type retireAdminKulamailResponse = (retireAdminKulamailResponseSuccess | retireAdminKulamailResponseError)
+
+export const getRetireAdminKulamailUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/mail/kulamail/connections/${id}/retire`
+}
+
+export const retireAdminKulamail = async (id: string, options?: RequestInit): Promise<retireAdminKulamailResponse> => {
+
+  const res = await fetch(getRetireAdminKulamailUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: retireAdminKulamailResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as retireAdminKulamailResponse
+}
+
+
+
+export type replaceAdminKulamailSendKeyResponse200 = {
+  data: KulamailConnectionDto
+  status: 200
+}
+
+export type replaceAdminKulamailSendKeyResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type replaceAdminKulamailSendKeyResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type replaceAdminKulamailSendKeyResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type replaceAdminKulamailSendKeyResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type replaceAdminKulamailSendKeyResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type replaceAdminKulamailSendKeyResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type replaceAdminKulamailSendKeyResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type replaceAdminKulamailSendKeyResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type replaceAdminKulamailSendKeyResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type replaceAdminKulamailSendKeyResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
+export type replaceAdminKulamailSendKeyResponseSuccess = (replaceAdminKulamailSendKeyResponse200) & {
+  headers: Headers;
+};
+export type replaceAdminKulamailSendKeyResponseError = (replaceAdminKulamailSendKeyResponse400 | replaceAdminKulamailSendKeyResponse401 | replaceAdminKulamailSendKeyResponse403 | replaceAdminKulamailSendKeyResponse404 | replaceAdminKulamailSendKeyResponse409 | replaceAdminKulamailSendKeyResponse413 | replaceAdminKulamailSendKeyResponse415 | replaceAdminKulamailSendKeyResponse422 | replaceAdminKulamailSendKeyResponse429 | replaceAdminKulamailSendKeyResponse503) & {
+  headers: Headers;
+};
+
+export type replaceAdminKulamailSendKeyResponse = (replaceAdminKulamailSendKeyResponseSuccess | replaceAdminKulamailSendKeyResponseError)
+
+export const getReplaceAdminKulamailSendKeyUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/mail/kulamail/connections/${id}/send-key`
+}
+
+export const replaceAdminKulamailSendKey = async (id: string,
+    kulamailSendKeyRequest: KulamailSendKeyRequest, options?: RequestInit): Promise<replaceAdminKulamailSendKeyResponse> => {
+
+  const res = await fetch(getReplaceAdminKulamailSendKeyUrl(id),
+  {
+    ...options,
+    method: 'PUT',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(kulamailSendKeyRequest)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: replaceAdminKulamailSendKeyResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as replaceAdminKulamailSendKeyResponse
+}
+
+
+
+export type testAdminKulamailResponse200 = {
+  data: KulamailConnectionDto
+  status: 200
+}
+
+export type testAdminKulamailResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type testAdminKulamailResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type testAdminKulamailResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type testAdminKulamailResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type testAdminKulamailResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type testAdminKulamailResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type testAdminKulamailResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type testAdminKulamailResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type testAdminKulamailResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type testAdminKulamailResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
+export type testAdminKulamailResponseSuccess = (testAdminKulamailResponse200) & {
+  headers: Headers;
+};
+export type testAdminKulamailResponseError = (testAdminKulamailResponse400 | testAdminKulamailResponse401 | testAdminKulamailResponse403 | testAdminKulamailResponse404 | testAdminKulamailResponse409 | testAdminKulamailResponse413 | testAdminKulamailResponse415 | testAdminKulamailResponse422 | testAdminKulamailResponse429 | testAdminKulamailResponse503) & {
+  headers: Headers;
+};
+
+export type testAdminKulamailResponse = (testAdminKulamailResponseSuccess | testAdminKulamailResponseError)
+
+export const getTestAdminKulamailUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/mail/kulamail/connections/${id}/test`
+}
+
+export const testAdminKulamail = async (id: string,
+    kulamailTestRequest: KulamailTestRequest, options?: RequestInit): Promise<testAdminKulamailResponse> => {
+
+  const res = await fetch(getTestAdminKulamailUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(kulamailTestRequest)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: testAdminKulamailResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as testAdminKulamailResponse
+}
+
+
+
+export type registerAdminKulamailWebhookResponse200 = {
+  data: KulamailConnectionDto
+  status: 200
+}
+
+export type registerAdminKulamailWebhookResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type registerAdminKulamailWebhookResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type registerAdminKulamailWebhookResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type registerAdminKulamailWebhookResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type registerAdminKulamailWebhookResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type registerAdminKulamailWebhookResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type registerAdminKulamailWebhookResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type registerAdminKulamailWebhookResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type registerAdminKulamailWebhookResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type registerAdminKulamailWebhookResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
+export type registerAdminKulamailWebhookResponseSuccess = (registerAdminKulamailWebhookResponse200) & {
+  headers: Headers;
+};
+export type registerAdminKulamailWebhookResponseError = (registerAdminKulamailWebhookResponse400 | registerAdminKulamailWebhookResponse401 | registerAdminKulamailWebhookResponse403 | registerAdminKulamailWebhookResponse404 | registerAdminKulamailWebhookResponse409 | registerAdminKulamailWebhookResponse413 | registerAdminKulamailWebhookResponse415 | registerAdminKulamailWebhookResponse422 | registerAdminKulamailWebhookResponse429 | registerAdminKulamailWebhookResponse503) & {
+  headers: Headers;
+};
+
+export type registerAdminKulamailWebhookResponse = (registerAdminKulamailWebhookResponseSuccess | registerAdminKulamailWebhookResponseError)
+
+export const getRegisterAdminKulamailWebhookUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/mail/kulamail/connections/${id}/webhook`
+}
+
+export const registerAdminKulamailWebhook = async (id: string,
+    kulamailWebhookRequest: KulamailWebhookRequest, options?: RequestInit): Promise<registerAdminKulamailWebhookResponse> => {
+
+  const res = await fetch(getRegisterAdminKulamailWebhookUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(kulamailWebhookRequest)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: registerAdminKulamailWebhookResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as registerAdminKulamailWebhookResponse
+}
+
+
+
+export type setAdminKulamailWebhookSecretResponse200 = {
+  data: KulamailConnectionDto
+  status: 200
+}
+
+export type setAdminKulamailWebhookSecretResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type setAdminKulamailWebhookSecretResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type setAdminKulamailWebhookSecretResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type setAdminKulamailWebhookSecretResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type setAdminKulamailWebhookSecretResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type setAdminKulamailWebhookSecretResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type setAdminKulamailWebhookSecretResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type setAdminKulamailWebhookSecretResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type setAdminKulamailWebhookSecretResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type setAdminKulamailWebhookSecretResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
+export type setAdminKulamailWebhookSecretResponseSuccess = (setAdminKulamailWebhookSecretResponse200) & {
+  headers: Headers;
+};
+export type setAdminKulamailWebhookSecretResponseError = (setAdminKulamailWebhookSecretResponse400 | setAdminKulamailWebhookSecretResponse401 | setAdminKulamailWebhookSecretResponse403 | setAdminKulamailWebhookSecretResponse404 | setAdminKulamailWebhookSecretResponse409 | setAdminKulamailWebhookSecretResponse413 | setAdminKulamailWebhookSecretResponse415 | setAdminKulamailWebhookSecretResponse422 | setAdminKulamailWebhookSecretResponse429 | setAdminKulamailWebhookSecretResponse503) & {
+  headers: Headers;
+};
+
+export type setAdminKulamailWebhookSecretResponse = (setAdminKulamailWebhookSecretResponseSuccess | setAdminKulamailWebhookSecretResponseError)
+
+export const getSetAdminKulamailWebhookSecretUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/mail/kulamail/connections/${id}/webhook-secret`
+}
+
+export const setAdminKulamailWebhookSecret = async (id: string,
+    kulamailWebhookSecretRequest: KulamailWebhookSecretRequest, options?: RequestInit): Promise<setAdminKulamailWebhookSecretResponse> => {
+
+  const res = await fetch(getSetAdminKulamailWebhookSecretUrl(id),
+  {
+    ...options,
+    method: 'PUT',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(kulamailWebhookSecretRequest)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: setAdminKulamailWebhookSecretResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as setAdminKulamailWebhookSecretResponse
+}
+
+
+
 export type listAdminMailOutboxResponse200 = {
   data: AdminMailOutboxListResponseDto
   status: 200
@@ -2675,6 +3637,176 @@ export const getAdminMailOutboxItem = async (id: string, options?: RequestInit):
 
   const data: getAdminMailOutboxItemResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as getAdminMailOutboxItemResponse
+}
+
+
+
+export type checkAdminMailOutboxItemResponse200 = {
+  data: AdminMailOutboxDetailDto
+  status: 200
+}
+
+export type checkAdminMailOutboxItemResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type checkAdminMailOutboxItemResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type checkAdminMailOutboxItemResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type checkAdminMailOutboxItemResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type checkAdminMailOutboxItemResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type checkAdminMailOutboxItemResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type checkAdminMailOutboxItemResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type checkAdminMailOutboxItemResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
+export type checkAdminMailOutboxItemResponseSuccess = (checkAdminMailOutboxItemResponse200) & {
+  headers: Headers;
+};
+export type checkAdminMailOutboxItemResponseError = (checkAdminMailOutboxItemResponse400 | checkAdminMailOutboxItemResponse401 | checkAdminMailOutboxItemResponse403 | checkAdminMailOutboxItemResponse404 | checkAdminMailOutboxItemResponse409 | checkAdminMailOutboxItemResponse413 | checkAdminMailOutboxItemResponse429 | checkAdminMailOutboxItemResponse503) & {
+  headers: Headers;
+};
+
+export type checkAdminMailOutboxItemResponse = (checkAdminMailOutboxItemResponseSuccess | checkAdminMailOutboxItemResponseError)
+
+export const getCheckAdminMailOutboxItemUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/mail/outbox/${id}/check`
+}
+
+export const checkAdminMailOutboxItem = async (id: string, options?: RequestInit): Promise<checkAdminMailOutboxItemResponse> => {
+
+  const res = await fetch(getCheckAdminMailOutboxItemUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: checkAdminMailOutboxItemResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as checkAdminMailOutboxItemResponse
+}
+
+
+
+export type closeAdminMailOutboxItemResponse200 = {
+  data: AdminMailOutboxDetailDto
+  status: 200
+}
+
+export type closeAdminMailOutboxItemResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type closeAdminMailOutboxItemResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type closeAdminMailOutboxItemResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type closeAdminMailOutboxItemResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type closeAdminMailOutboxItemResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type closeAdminMailOutboxItemResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type closeAdminMailOutboxItemResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type closeAdminMailOutboxItemResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type closeAdminMailOutboxItemResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type closeAdminMailOutboxItemResponseSuccess = (closeAdminMailOutboxItemResponse200) & {
+  headers: Headers;
+};
+export type closeAdminMailOutboxItemResponseError = (closeAdminMailOutboxItemResponse400 | closeAdminMailOutboxItemResponse401 | closeAdminMailOutboxItemResponse403 | closeAdminMailOutboxItemResponse404 | closeAdminMailOutboxItemResponse409 | closeAdminMailOutboxItemResponse413 | closeAdminMailOutboxItemResponse415 | closeAdminMailOutboxItemResponse422 | closeAdminMailOutboxItemResponse429) & {
+  headers: Headers;
+};
+
+export type closeAdminMailOutboxItemResponse = (closeAdminMailOutboxItemResponseSuccess | closeAdminMailOutboxItemResponseError)
+
+export const getCloseAdminMailOutboxItemUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/mail/outbox/${id}/close`
+}
+
+export const closeAdminMailOutboxItem = async (id: string,
+    adminMailCloseRequest: AdminMailCloseRequest, options?: RequestInit): Promise<closeAdminMailOutboxItemResponse> => {
+
+  const res = await fetch(getCloseAdminMailOutboxItemUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(adminMailCloseRequest)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: closeAdminMailOutboxItemResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as closeAdminMailOutboxItemResponse
 }
 
 
@@ -5911,6 +7043,175 @@ export const extendPrivacyDeadline = async (id: string,
 
   const data: extendPrivacyDeadlineResponse['data'] = body ? JSON.parse(body) : undefined
   return { data, status: res.status, headers: res.headers } as extendPrivacyDeadlineResponse
+}
+
+
+
+export type recordPrivacyExtensionHandoffResponse204 = {
+  data: void
+  status: 204
+}
+
+export type recordPrivacyExtensionHandoffResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type recordPrivacyExtensionHandoffResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type recordPrivacyExtensionHandoffResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type recordPrivacyExtensionHandoffResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type recordPrivacyExtensionHandoffResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type recordPrivacyExtensionHandoffResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type recordPrivacyExtensionHandoffResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type recordPrivacyExtensionHandoffResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type recordPrivacyExtensionHandoffResponseSuccess = (recordPrivacyExtensionHandoffResponse204) & {
+  headers: Headers;
+};
+export type recordPrivacyExtensionHandoffResponseError = (recordPrivacyExtensionHandoffResponse400 | recordPrivacyExtensionHandoffResponse403 | recordPrivacyExtensionHandoffResponse404 | recordPrivacyExtensionHandoffResponse409 | recordPrivacyExtensionHandoffResponse413 | recordPrivacyExtensionHandoffResponse415 | recordPrivacyExtensionHandoffResponse422 | recordPrivacyExtensionHandoffResponse429) & {
+  headers: Headers;
+};
+
+export type recordPrivacyExtensionHandoffResponse = (recordPrivacyExtensionHandoffResponseSuccess | recordPrivacyExtensionHandoffResponseError)
+
+export const getRecordPrivacyExtensionHandoffUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/privacy/requests/${id}/extension-handoff`
+}
+
+export const recordPrivacyExtensionHandoff = async (id: string,
+    privacyExtensionHandoffDto: PrivacyExtensionHandoffDto, options?: RequestInit): Promise<recordPrivacyExtensionHandoffResponse> => {
+
+  const res = await fetch(getRecordPrivacyExtensionHandoffUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(privacyExtensionHandoffDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: recordPrivacyExtensionHandoffResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as recordPrivacyExtensionHandoffResponse
+}
+
+
+
+export type retryPrivacyMessageResponse204 = {
+  data: void
+  status: 204
+}
+
+export type retryPrivacyMessageResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type retryPrivacyMessageResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type retryPrivacyMessageResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type retryPrivacyMessageResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type retryPrivacyMessageResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type retryPrivacyMessageResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type retryPrivacyMessageResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type retryPrivacyMessageResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type retryPrivacyMessageResponseSuccess = (retryPrivacyMessageResponse204) & {
+  headers: Headers;
+};
+export type retryPrivacyMessageResponseError = (retryPrivacyMessageResponse400 | retryPrivacyMessageResponse403 | retryPrivacyMessageResponse404 | retryPrivacyMessageResponse409 | retryPrivacyMessageResponse413 | retryPrivacyMessageResponse415 | retryPrivacyMessageResponse422 | retryPrivacyMessageResponse429) & {
+  headers: Headers;
+};
+
+export type retryPrivacyMessageResponse = (retryPrivacyMessageResponseSuccess | retryPrivacyMessageResponseError)
+
+export const getRetryPrivacyMessageUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/privacy/requests/${id}/messages/retry`
+}
+
+/**
+ * @summary Send again a message of the case that did not leave, once its absence at the provider is checked.
+ */
+export const retryPrivacyMessage = async (id: string,
+    privacyMessageRetryDto: PrivacyMessageRetryDto, options?: RequestInit): Promise<retryPrivacyMessageResponse> => {
+
+  const res = await fetch(getRetryPrivacyMessageUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(privacyMessageRetryDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: retryPrivacyMessageResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as retryPrivacyMessageResponse
 }
 
 
@@ -9181,6 +10482,64 @@ export const matchAdminWithdrawal = async (id: string,
 
   const data: matchAdminWithdrawalResponse['data'] = body ? JSON.parse(body) : undefined
   return { data, status: res.status, headers: res.headers } as matchAdminWithdrawalResponse
+}
+
+
+
+export type recordAdminWithdrawalHandoffResponse204 = {
+  data: void
+  status: 204
+}
+
+export type recordAdminWithdrawalHandoffResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type recordAdminWithdrawalHandoffResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type recordAdminWithdrawalHandoffResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type recordAdminWithdrawalHandoffResponseSuccess = (recordAdminWithdrawalHandoffResponse204) & {
+  headers: Headers;
+};
+export type recordAdminWithdrawalHandoffResponseError = (recordAdminWithdrawalHandoffResponse403 | recordAdminWithdrawalHandoffResponse404 | recordAdminWithdrawalHandoffResponse422) & {
+  headers: Headers;
+};
+
+export type recordAdminWithdrawalHandoffResponse = (recordAdminWithdrawalHandoffResponseSuccess | recordAdminWithdrawalHandoffResponseError)
+
+export const getRecordAdminWithdrawalHandoffUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/withdrawals/${id}/receipt-handoffs`
+}
+
+export const recordAdminWithdrawalHandoff = async (id: string,
+    withdrawalHandoffRequest: WithdrawalHandoffRequest, options?: RequestInit): Promise<recordAdminWithdrawalHandoffResponse> => {
+
+  const res = await fetch(getRecordAdminWithdrawalHandoffUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(withdrawalHandoffRequest)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: recordAdminWithdrawalHandoffResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as recordAdminWithdrawalHandoffResponse
 }
 
 

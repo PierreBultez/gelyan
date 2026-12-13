@@ -314,52 +314,161 @@ export function productTaxClassLabel(code: string, name: string): string {
 }
 
 // ============================================================================
-// P1.3a — File d'envoi des e-mails transactionnels (états « en attente », « envoyé »,
-// « échec », « à vérifier » ; un envoi capturé en démo est libellé « simulation »).
+// P1.3a / P1.3e — E-mails transactionnels. L'état combine trois faits distincts : remise au
+// transport, résultat distant et décision. Aucun état ne prouve une lecture.
 // ============================================================================
 
-/** Delivery states of an e-mail intent (API codes never reach the screen raw). */
-export type AdminMailOutboxStatus =
-  | 'pending'
-  | 'in_progress'
+/** Delivery states of a message (API codes never reach the screen raw). */
+export type AdminMailState =
+  | 'waiting'
   | 'sending'
+  | 'relayed'
+  | 'captured'
+  | 'accepted'
   | 'sent'
+  | 'delayed'
+  | 'delivered'
+  | 'bounced'
+  | 'complained'
+  | 'blocked'
+  | 'cancelled'
   | 'failed'
-  | 'uncertain';
+  | 'to_check';
 
-export const MAIL_OUTBOX_STATUS_LABELS: Readonly<Record<AdminMailOutboxStatus, AdminStatusLabel>> = {
-  pending: { label: 'En attente d’envoi', family: 'todo' },
-  in_progress: { label: 'Préparation en cours', family: 'info' },
-  sending: { label: 'Remise au serveur d’envoi', family: 'info' },
-  sent: { label: 'Envoyé', family: 'done' },
+export const MAIL_STATE_LABELS: Readonly<Record<AdminMailState, AdminStatusLabel>> = {
+  waiting: { label: 'En attente d’envoi', family: 'todo' },
+  sending: { label: 'Remise en cours', family: 'info' },
+  relayed: { label: 'Remis au serveur d’envoi', family: 'done' },
+  captured: { label: 'Simulation (capture, aucun envoi externe)', family: 'neutral' },
+  accepted: { label: 'Accepté par KulaMail', family: 'info' },
+  sent: { label: 'Envoyé par KulaMail', family: 'info' },
+  delayed: { label: 'Livraison retardée', family: 'warn' },
+  delivered: { label: 'Accepté par la messagerie destinataire', family: 'done' },
+  bounced: { label: 'Rejeté par la messagerie', family: 'danger' },
+  complained: { label: 'Signalé comme indésirable', family: 'danger' },
+  blocked: { label: 'Envoi bloqué', family: 'danger' },
+  cancelled: { label: 'Envoi annulé chez KulaMail', family: 'warn' },
   failed: { label: 'Échec d’envoi', family: 'danger' },
-  uncertain: { label: 'À vérifier', family: 'warn' },
+  to_check: { label: 'À vérifier', family: 'warn' },
 };
 
-export const MAIL_OUTBOX_STATUS_OPTIONS: readonly { value: AdminMailOutboxStatus; label: string }[] =
-  (Object.keys(MAIL_OUTBOX_STATUS_LABELS) as AdminMailOutboxStatus[]).map((value) => ({
-    value,
-    label: MAIL_OUTBOX_STATUS_LABELS[value].label,
-  }));
+export const MAIL_STATE_OPTIONS: readonly { value: AdminMailState; label: string }[] = (
+  Object.keys(MAIL_STATE_LABELS) as AdminMailState[]
+).map((value) => ({ value, label: MAIL_STATE_LABELS[value].label }));
 
-export function isMailOutboxStatus(value: string | null | undefined): value is AdminMailOutboxStatus {
-  return !!value && Object.hasOwn(MAIL_OUTBOX_STATUS_LABELS, value);
+export function isMailState(value: string | null | undefined): value is AdminMailState {
+  return !!value && Object.hasOwn(MAIL_STATE_LABELS, value);
 }
 
-/** Libellé quand le transport est la capture (démo / dev) : jamais « envoyé » en externe. */
-export const MAIL_CAPTURE_LABEL: AdminStatusLabel = {
-  label: 'Simulation (capture, aucun envoi externe)',
-  family: 'neutral',
+/** `simulated`: a KulaMail test space reports the same states without delivering anything. */
+export function mailStateLabel(state: string | null | undefined, simulated = false): AdminStatusLabel {
+  const label = lookup(MAIL_STATE_LABELS, state ?? 'waiting');
+  return simulated ? { ...label, label: `${label.label} · simulation` } : label;
+}
+
+/** Motif assaini d'un rejet : seule la nature du refus est conservée. */
+const MAIL_STATE_REASON_LABELS: Readonly<Record<string, string>> = {
+  transient: 'Refus temporaire (boîte pleine ou serveur indisponible)',
+  permanent: 'Refus définitif (adresse ou domaine inexistant)',
+  blocked: 'Refus par la politique du serveur destinataire',
 };
 
+export function mailStateReasonLabel(reason: string | null | undefined): string | null {
+  if (!reason) return null;
+  return MAIL_STATE_REASON_LABELS[reason] ?? 'Motif non précisé';
+}
+
+/** Transport handoff alone, where no remote result is available. */
 export function mailOutboxStatusLabel(
   status: string,
   transportCode: string | null | undefined,
 ): AdminStatusLabel {
-  if (status === 'sent' && transportCode === 'capture') {
-    return MAIL_CAPTURE_LABEL;
+  switch (status) {
+    case 'pending':
+    case 'in_progress':
+      return MAIL_STATE_LABELS.waiting;
+    case 'sent':
+      return transportCode === 'capture'
+        ? MAIL_STATE_LABELS.captured
+        : transportCode === 'kulamail'
+          ? MAIL_STATE_LABELS.accepted
+          : MAIL_STATE_LABELS.relayed;
+    case 'uncertain':
+      return MAIL_STATE_LABELS.to_check;
+    default:
+      return status === 'sending' || status === 'failed' ? MAIL_STATE_LABELS[status] : UNKNOWN;
   }
-  return lookup(MAIL_OUTBOX_STATUS_LABELS, status);
+}
+
+const MAIL_FACT_LABELS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  gelyan: {
+    created: 'Message préparé',
+    captured: 'Simulation locale, aucun envoi externe',
+    relayed: 'Remis au serveur d’envoi',
+    to_check: 'Issue de l’envoi inconnue',
+    failed: 'Échec d’envoi',
+    retry_planned: 'Échec temporaire, nouvelle tentative prévue',
+  },
+  provider: {
+    suppressed: 'Envoi bloqué par KulaMail',
+    failed: 'Échec signalé par KulaMail',
+  },
+  operator: {
+    retry: 'Relance demandée',
+    new_request: 'Nouvel envoi demandé après vérification',
+    close: 'Alerte clôturée',
+    handed_over: 'Remis au client par un autre moyen',
+  },
+};
+
+const MAIL_DECISION_LABELS: Readonly<Record<string, string>> = {
+  not_received_by_provider: 'Absence confirmée dans l’interface KulaMail',
+  confirmed_at_provider: 'Envoi constaté dans l’interface KulaMail',
+  handled_otherwise: 'Traité autrement',
+};
+
+export const RECEIPT_CHANNEL_LABELS: Readonly<Record<string, string>> = {
+  email: 'E-mail envoyé hors Gelyan',
+  post: 'Courrier postal',
+  in_person: 'Remise en main propre',
+  other: 'Autre support durable',
+};
+
+export interface MailFactLabel {
+  readonly label: string;
+  readonly detail: string | null;
+}
+
+/** One line of the delivery history: what happened, according to whom. */
+export function mailFactLabel(fact: {
+  source: string;
+  code: string;
+  detail?: string | null;
+}): MailFactLabel {
+  const label =
+    MAIL_FACT_LABELS[fact.source]?.[fact.code] ??
+    (fact.source === 'provider' && isMailState(fact.code)
+      ? MAIL_STATE_LABELS[fact.code].label
+      : 'Événement consigné');
+  if (!fact.detail) return { label, detail: null };
+  const detail =
+    fact.source === 'gelyan'
+      ? mailFailureCodeLabel(fact.detail)
+      : fact.source === 'provider'
+        ? mailStateReasonLabel(fact.detail)
+        : (MAIL_DECISION_LABELS[fact.detail] ?? RECEIPT_CHANNEL_LABELS[fact.detail] ?? null);
+  return { label, detail };
+}
+
+const MAIL_CHECK_LABELS: Readonly<Record<string, string>> = {
+  found: 'Statut relevé chez KulaMail',
+  no_match: 'Message introuvable chez KulaMail',
+  several_matches: 'Plusieurs messages correspondent : vérification manuelle nécessaire',
+};
+
+export function mailCheckLabel(code: string | null | undefined): string | null {
+  if (!code) return null;
+  return MAIL_CHECK_LABELS[code] ?? mailFailureCodeLabel(code);
 }
 
 export const MAIL_TEMPLATE_LABELS: Readonly<Record<string, string>> = {
@@ -374,11 +483,20 @@ export const MAIL_TEMPLATE_LABELS: Readonly<Record<string, string>> = {
 export const MAIL_TEMPLATE_OPTIONS: readonly { value: string; label: string }[] = Object.entries(
   MAIL_TEMPLATE_LABELS,
 )
-  .filter(([value]) => ['order_confirmation', 'invoice', 'shipment_tracking'].includes(value))
+  .filter(([value]) =>
+    ['order_confirmation', 'invoice', 'shipment_tracking', 'withdrawal_acknowledgment'].includes(value),
+  )
   .map(([value, label]) => ({ value, label }));
 
+/** Absents de la file d’envoi : visibles seulement dans le dossier RGPD. */
+const PRIVACY_TEMPLATE_LABELS: Readonly<Record<string, string>> = {
+  privacy_verification: 'Lien de confirmation RGPD',
+  privacy_export_ready: 'Export RGPD disponible',
+  privacy_response: 'Réponse ou avis RGPD',
+};
+
 export function mailTemplateLabel(code: string): string {
-  return MAIL_TEMPLATE_LABELS[code] ?? 'Message transactionnel';
+  return MAIL_TEMPLATE_LABELS[code] ?? PRIVACY_TEMPLATE_LABELS[code] ?? 'Message transactionnel';
 }
 
 export const MAIL_RECIPIENT_ROLE_LABELS: Readonly<Record<string, string>> = {
@@ -395,6 +513,7 @@ export function mailTransportLabel(code: string | null | undefined): string {
   if (!code) return 'Pas encore choisi';
   if (code === 'capture') return 'Simulation (capture locale)';
   if (code === 'smtp') return 'Serveur SMTP';
+  if (code === 'kulamail') return 'KulaMail (API HTTPS)';
   return 'Module d’envoi installé';
 }
 
@@ -402,6 +521,7 @@ export const MAIL_CONTEXT_KIND_LABELS: Readonly<Record<string, string>> = {
   order: 'Commande',
   invoice: 'Facture',
   shipment: 'Expédition',
+  withdrawal: 'Rétractation',
 };
 
 export function mailContextLabel(context: {
@@ -409,7 +529,8 @@ export function mailContextLabel(context: {
   reference?: string | null;
 }): string {
   const kind = MAIL_CONTEXT_KIND_LABELS[context.kind] ?? 'Document';
-  return context.reference ? `${kind} ${context.reference}` : `${kind} (référence effacée)`;
+  if (context.reference) return `${kind} ${context.reference}`;
+  return context.kind === 'withdrawal' ? kind : `${kind} (référence effacée)`;
 }
 
 export const MAIL_FAILURE_CATEGORY_LABELS: Readonly<Record<string, string>> = {
@@ -423,6 +544,40 @@ export function mailFailureCategoryLabel(code: string | null | undefined): strin
   return MAIL_FAILURE_CATEGORY_LABELS[code] ?? 'Erreur d’envoi';
 }
 
+/** Réponses de KulaMail, partagées par la file d'envoi et les réglages. */
+export const KULAMAIL_CODE_LABELS: Readonly<Record<string, string>> = {
+  kulamail_account_key: 'Cette clé est rattachée au compte. Créez une clé dans un seul espace.',
+  kulamail_account_suspended: 'Compte KulaMail suspendu',
+  kulamail_attachment_refused: 'Pièce jointe refusée par KulaMail',
+  kulamail_attachment_too_large: 'Pièces jointes trop volumineuses pour KulaMail',
+  kulamail_connect_failed: 'Connexion à KulaMail impossible',
+  kulamail_connection_lost: 'Connexion à KulaMail interrompue',
+  kulamail_content_too_large: 'Message trop volumineux pour KulaMail',
+  kulamail_domain_not_verified: 'Domaine d’expédition non vérifié chez KulaMail',
+  kulamail_forbidden: 'Opération refusée par KulaMail',
+  kulamail_full_key_required: 'Cette clé n’a pas les droits étendus.',
+  kulamail_invalid_key: 'Clé KulaMail refusée',
+  kulamail_invalid_recipient: 'Adresse du destinataire refusée par KulaMail',
+  kulamail_invalid_sender: 'Adresse d’expédition refusée par KulaMail',
+  kulamail_mode_mismatch: 'La clé appartient à un espace de l’autre mode (test ou production).',
+  kulamail_not_connected: 'Aucune connexion KulaMail active pour cette boutique',
+  kulamail_not_found: 'Message introuvable chez KulaMail',
+  kulamail_quota_exceeded: 'Quota d’envoi KulaMail épuisé',
+  kulamail_rate_limited: 'KulaMail demande de patienter avant un nouvel envoi',
+  kulamail_rejected: 'Message refusé par KulaMail',
+  kulamail_replay_expired: 'Trop tard pour répéter la même demande sans risque de doublon',
+  kulamail_request_changed: 'Le message a changé depuis la première demande',
+  kulamail_response_mismatch: 'Réponse de KulaMail incohérente avec la demande',
+  kulamail_send_key_too_broad: 'Utilisez une clé limitée à l’envoi pour cet usage.',
+  kulamail_server_error: 'Erreur temporaire de KulaMail',
+  kulamail_space_mismatch: 'Cette clé appartient à un autre espace que la connexion.',
+  kulamail_suppressed: 'Adresse bloquée chez KulaMail',
+  kulamail_timeout: 'KulaMail n’a pas répondu à temps',
+  kulamail_unexpected_status: 'Réponse inattendue de KulaMail',
+  kulamail_unreachable: 'KulaMail n’a pas répondu. Rien n’a été modifié.',
+  kulamail_unreadable_response: 'Réponse de KulaMail illisible',
+};
+
 /** Codes d'échec bornés renvoyés par l'API (jamais de texte libre du serveur SMTP). */
 export const MAIL_FAILURE_CODE_LABELS: Readonly<Record<string, string>> = {
   config_invalid: 'Réglages d’envoi invalides',
@@ -430,6 +585,9 @@ export const MAIL_FAILURE_CODE_LABELS: Readonly<Record<string, string>> = {
   invalid_mail_config: 'Réglages d’envoi invalides',
   transport_unavailable: 'Module d’envoi indisponible',
   route_mismatch: 'Serveur d’envoi modifié pendant l’envoi',
+  restored_from_backup: 'Boutique restaurée depuis une sauvegarde : vérifiez si ce message est déjà parti',
+  database_copy: 'Envoi neutralisé dans cette copie de la base',
+  relay_not_local: 'Envoi externe bloqué : ce serveur utilise le KulaMail simulé',
   relay_changed: 'Serveur d’envoi modifié depuis l’issue incertaine',
   scope_mismatch: 'Boutique incohérente',
   smtp_auth_failed: 'Identifiants SMTP refusés',
@@ -462,6 +620,7 @@ export const MAIL_FAILURE_CODE_LABELS: Readonly<Record<string, string>> = {
   worker_interrupted_after_handoff: 'Envoi interrompu après la remise au serveur',
   invalid_job_payload: 'Tâche d’envoi invalide',
   internal_error: 'Erreur interne',
+  ...KULAMAIL_CODE_LABELS,
 };
 
 export function mailFailureCodeLabel(code: string | null | undefined): string | null {
@@ -621,6 +780,8 @@ export const PRIVACY_AUDIT_LABELS: Readonly<Record<string, string>> = {
   export_downloaded: 'Export téléchargé',
   erasure_executed: 'Effacement exécuté',
   deadline_extended: 'Délai prolongé',
+  extension_notice_handed_over: 'Avis de prolongation remis par un autre moyen',
+  message_retried: 'Message renvoyé',
   recipient_notice_recorded: 'Suivi des destinataires consigné',
   request_closed: 'Demande clôturée',
   archive_read: 'Lecture de l’archive restreinte',

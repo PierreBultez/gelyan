@@ -3,6 +3,8 @@ import {
   formatAdminDateTime,
   formatAdminElapsed,
   formatAdminRelative,
+  parisInstant,
+  parisInstants,
   parisMidnight,
   shiftCalendarDay,
 } from './admin-dates';
@@ -42,5 +44,15 @@ describe('admin-dates (fr-FR, Europe/Paris)', () => {
     expect(formatAdminElapsed('2026-12-07T08:59:48Z', now)).toBe('il y a 12 s');
     expect(formatAdminElapsed('2026-12-07T08:57:00Z', now)).toBe('il y a 3 min');
     expect(formatAdminElapsed('2026-12-07T07:00:00Z', now)).toBe("Aujourd'hui, 08:00");
+  });
+
+  it('reads a typed local time in Paris, including both clock changes', () => {
+    expect(parisInstants('2026-07-14T10:05')).toEqual(['2026-07-14T08:05:00.000Z']);
+    expect(parisInstants('2026-12-02T10:30')).toEqual(['2026-12-02T09:30:00.000Z']);
+    expect(parisInstants('2026-03-29T02:30')).toEqual([]);
+    expect(parisInstants('2026-10-25T02:30')).toEqual(['2026-10-25T00:30:00.000Z', '2026-10-25T01:30:00.000Z']);
+    expect(parisInstant('2026-10-25T02:30', 'second')).toBe('2026-10-25T01:30:00.000Z');
+    expect(parisInstant('2026-12-02T10:30', 'second')).toBe('2026-12-02T09:30:00.000Z');
+    expect(parisInstant('', 'first')).toBeNull();
   });
 });

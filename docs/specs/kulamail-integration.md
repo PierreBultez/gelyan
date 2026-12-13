@@ -1,6 +1,6 @@
 # KulaMail transactional email integration
 
-**P1.3e proposal for review · 10 December 2026.** The connector sends the [P1.3 transactional messages](withdrawal-privacy-and-transactional-emails.md#4-transactional-mail) and brings delivery events into the Gelyan Admin. The [public provider references](../../sources.md#kulamail-integration) define its external contract.
+**P1.3e contract · implemented on `sprint/p1.3e-kulamail`, K1–K4 passed.** The connector sends the [P1.3 transactional messages](withdrawal-privacy-and-transactional-emails.md#4-transactional-mail) and brings delivery events into the Gelyan Admin. The [public provider references](../../sources.md#kulamail-integration) define its external contract.
 
 ## 1. Merchant setup
 
@@ -39,7 +39,7 @@ For a failed statutory receipt, keep the legal filing timestamp and surface the 
 
 ## 4. Privacy and operation
 
-The merchant's setup guide documents the [processing agreement](https://kulamail.com/legal/dpa), [subprocessors](https://kulamail.com/legal/subprocessors), the provider’s stated 30-day transactional content retention and the steps for a data-subject request. Include relevant provider records in verified access or erasure work as appropriate, track any processor action and keep Gelyan's own legal evidence subject to its retention policy. Restrict who can see delivery metadata, and apply the same archive checks to feedback, manual resend and reconciliation. The worker must not submit an expired export link or an archived PDF after access to it is withdrawn. Do not fetch provider message bodies to reconcile delivery and do not sync recipients to a marketing list.
+The merchant's setup guide documents the [processing agreement](https://kulamail.com/legal/dpa), [subprocessors](https://kulamail.com/legal/subprocessors), the provider’s stated 30-day transactional content retention and the steps for a data-subject request ([instruction, answer and exceptions](../consumer-operations.md#erasure-at-the-mail-provider)). Include relevant provider records in verified access or erasure work as appropriate, track any processor action and keep Gelyan's own legal evidence subject to its retention policy. Restrict who can see delivery metadata, and apply the same archive checks to feedback, manual resend and reconciliation. The worker must not submit an expired export link or an archived PDF after access to it is withdrawn. Do not fetch provider message bodies to reconcile delivery and do not sync recipients to a marketing list.
 
 ## 5. Acceptance
 
@@ -50,4 +50,41 @@ The merchant's setup guide documents the [processing agreement](https://kulamail
 | K3 · Recover | Simulate a timeout after acceptance, a quota or suppression failure and a disabled webhook. Verify safe retries, reconciliation without exposing content, an operator alert for a stale withdrawal receipt and deliberate recovery with no duplicated business action. |
 | K4 · Validate the real provider | Use a merchant-authorized KulaMail test space and synthetic addresses for callbacks, with the documented simulated delivery, bounce and complaint outcomes. Verify a separate controlled real mailbox receives a correct PDF and receipt using an approved sending domain. Keep marketing tracking off and record the results without keys or customer data. |
 
+K1–K3 run locally against a provider stub. K4 passed on 13 December 2026 against the real provider ([record](../manual-testing/sprint-p1-3e.md#k4--real-provider)).
+
 KulaMail test spaces can deliver a real test copy to account members. Use the provider’s synthetic recipients for automated tests against a KulaMail test space. The everyday local suite uses a provider stub and simulated callbacks. Live provider verification needs an account, a verified sender and an explicitly approved test mailbox.
+
+## 6. Implementation decisions
+
+Where the public contract leaves a point open, Gelyan takes the state that cannot duplicate or lose a message.
+
+| Subject | Public contract | Gelyan |
+| --- | --- | --- |
+| Idempotency lifetime | No retention period is published for an `Idempotency-Key`. | An unresolved request is repeated byte for byte, with its key, for 24 hours at most. Later it becomes « À vérifier » (`kulamail_replay_expired`). A changed request is never sent under an unresolved key (`kulamail_request_changed`). |
+| Delayed, failed and blocked states | Webhooks cover sent, delivered, bounced, complained, opened and clicked. | `DELAYED`, `FAILED`, `CANCELLED` and `SUPPRESSED` come from the API answer or the status API. Without the optional full-access key a delay stays « Accepté par KulaMail », then is flagged after one hour for a withdrawal receipt. |
+| Order of events | Not guaranteed. | Ranks only go up: accepted, sent, delayed, then a final outcome. Among final outcomes a complaint always stays, otherwise the latest provider time wins. |
+| `Retry-After` | Can reach midnight UTC when the daily limit is spent. | Honoured up to 24 hours. A longer or malformed value falls back to the normal backoff. |
+| Exhausted quota (402) | Refused without processing. | Definite failure with an operator retry. No automatic loop on a commercial limit. |
+| Blocked address | `SUPPRESSED` on the transactional stream means an earlier hard bounce. That suppression is global and cannot be removed. | Treated as a definitive refusal: no retry (`recipient_refused`). The operator records another way of informing the customer. |
+| Replayed answer | A replay returns the first message with its current status. | Any documented status is accepted and its provider id kept. `BOUNCED`, `COMPLAINED`, `FAILED`, `CANCELLED` and `DELIVERED` settle the remote outcome. An undocumented status keeps the id and stays « Accepté par KulaMail ». |
+| Temporary bounce | Reported once the provider gave up. | No resend from Gelyan: a message handed over stays final in the outbox. The operator informs the customer another way and closes the alert. |
+| Several requests for one message | Not covered. | A late outcome of an earlier request counts. A complaint wins, then a delivery, then a refusal, then the newest request with a known state. |
+| Closed alert | Not covered. | The server lists the reasons that the recorded facts allow: « Envoi constaté dans KulaMail » disappears once KulaMail reported a refusal. The operator decides on the revision displayed, and a message that changed since is shown again (`delivery_changed`). The state, the reasons, the revision and the timeline come from one database snapshot. A different refusal learned later opens the alert again. A refused withdrawal receipt is not closed: its handoff is recorded in the case. |
+| Change of transport | Not covered. | A message refused for certain by an SMTP relay may leave through a new one. Once a KulaMail request existed, the route changes only by an operator's decision. A doubt raised by an earlier attempt survives a later failure. |
+| Key refused (401) | The key is invalid or revoked. | Met in a test, whatever its sender, or in a real sending, the key revision proves no sender any more, so that a setting or a restart does not rely on it. Only a test started after the refusal restores it: the late answer of an older test does not. A waiting key refused this way is not promoted. The Admin asks for a new key. |
+| Test space | Messages are simulated, with possible copies to account members. | Activation, selection, startup and sending are refused unless `GELYAN_PREPRODUCTION=true`. Its outcomes are marked « simulation » everywhere, the privacy case and the export included. They prove no delivery: they neither allow an erasure nor extend a deadline. |
+| Proof of a sender | A domain can lose its verification. | The latest conclusive test of the address **with the key in use** decides. A quota or a refused control mailbox does not withdraw a proof. A later refused test blocks choosing this transport or sender again, but a store whose effective transport and sender stay the same blocks no setting, at any scope, and still starts, with an alert in the log. A new key replaces the active one once every sender in use passed a test with it. |
+| Replaced connection | Not covered. | The operator confirms the connection that the activation retires. Another one active meanwhile answers `connection_changed`. A space keeps its legal entity while credentials of a former connection remain. |
+| Webhook secret | Shown once, at creation. | One registration runs at a time, under a three-minute lease. If saving fails, the endpoint just created is removed. A callback verified with a former secret no longer proves the current one: « Nouveau test requis ». A repair always creates a new endpoint, stores its secret, then removes the former ones of this connection: a secret may have been renewed at the provider. An endpoint under another public address is removed only after confirmation, because a copy of the database shares the same callback token. |
+| Status lookups | 20 requests per second and per key, and a daily limit. | 5 per second and 5,000 per day and per key, shared by the sweep, the operators and every connection that ever held that key. Each message is claimed on its own for two minutes, so a stopped worker loses no lookup. A sweep lasts 60 seconds at most, waits on the database included, and starts with the connection that waited longest. The key, the address, the claim and the pause are read again before each request, once its turn came. A refusal, a rate limit or an outage pauses the key that asked and gives the other messages back. A later answer never shortens a longer pause. Another key resumes the lookups. The same key stored again only lifts its refusal. An operator who has to wait is told the longest of the known delays. |
+| Extension of a privacy deadline | Not covered. | An accepted notice may still wait at KulaMail. The extension counts from a delivery by a production space before the original deadline, or from another recorded handoff. A status without a date counts from its reception. Until then the case shows the original deadline. A later refusal restores it, even after the daily purge of the address, as long as the request is open. |
+| Sender name | `Name <address>`, no quoting rule. | Characters that would need quotes are dropped from the name. |
+| Account-wide keys | Accepted by the API. | Refused: a key must belong to one space. A send key with full access is refused too. |
+| Callback flood | Not covered. | Callbacks have their own limit, 600 per minute and per address by default (`GELYAN_CALLBACK_RATE_LIMIT_PER_MIN`), and four verifications at once. Beyond, Gelyan answers 429 and KulaMail retries. |
+| Engagement events | `email.opened` and `email.clicked` exist. | Tracking is disabled in each request. These events are acknowledged and not stored. |
+
+Three facts stay separate in storage and in the Admin. The **transport handoff** is the outbox row (`email_outbox`). The **remote outcome** is derived from provider events (`kulamail_deliveries`, `kulamail_events`). The **operator decision** is a journal (`mail_delivery_decisions`, `withdrawal_receipt_handoffs`). A bounced message therefore remains `sent` in the outbox and reads « Rejeté par la messagerie ».
+
+The health of the queue keeps two facts apart: `status` includes decisions that wait for a person, `sending` describes the transport alone. One rejected address therefore does not announce a slow queue.
+
+`GELYAN_KULAMAIL_TEST_ORIGIN` points the server at a local stub. It accepts loopback addresses only, logs a warning at startup and has no Admin setting. While it is set, SMTP only reaches a literal loopback address too (`relay_not_local`). Leave it unset in production.

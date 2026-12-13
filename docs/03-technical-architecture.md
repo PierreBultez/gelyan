@@ -188,11 +188,18 @@ Gelyan models order lifecycle with **three orthogonal axes** instead of conflati
   5. **Strict Whitelist Header Trigger (`BEFORE UPDATE OR DELETE`)** locks all accounting fields, enforces one-way `NULL → NOT NULL` assignment on `pdf_storage_key` + `pdf_sha256`, and couples `anonymized_at` + `buyer_snapshot = '{"anonymized": true}'::jsonb` strictly after `now() >= retention_until`.
   6. **Unconditional Line Trigger** (`BEFORE UPDATE OR DELETE`) + **`BEFORE TRUNCATE`** statement triggers on all 4 tables.
 
-### 5.4. Withdrawal intake and transactional delivery (planned P1.3)
+### 5.4. Withdrawal intake and transactional delivery (P1.3)
 
 The public filing transaction records the immutable declaration, server time and receipt intent even when the order is unknown. A case handler can later link a verified order and use the P1.2 financial services. The existing outbox owns retries and lease fencing. SMTP runs after commit through `EmailTransport`. A stable message identifier supports reconciliation after an uncertain handoff. Demo mode selects a transport that cannot deliver externally. See the [mail contract and event matrix](specs/withdrawal-privacy-and-transactional-emails.md#4-transactional-mail).
 
 The optional [KulaMail adapter](specs/kulamail-integration.md) uses the same worker and message templates. It submits outside SQL transactions and records a provider message ID. A separate signed callback records delivery feedback and updates a tenant-scoped projection for the Admin.
+
+1. The transaction that starts an attempt stores the connection, space, mode, idempotency key, random correlation ID and keyed request digest. The HTTP call follows the commit.
+2. A lost answer leaves the request open. The worker repeats the same bytes with the same key for up to 24 hours, after checking the recipient's entitlement again. Nothing falls back to SMTP.
+3. `POST /api/webhooks/v1/kulamail/{token}` checks the signature over the raw body before parsing it, commits a minimal event and queues `mail.kulamail_event`. The raw body is dropped.
+4. With the optional full-access key, `mail.kulamail_sweep` looks up silent messages after 15 minutes, then with growing delays. Zero or several matches leave the case open.
+
+The code lives in `gelyan-core::mail::kulamail`. `gelyan-ext` knows only the transport contract, and `gelyan-api` the routes and DTOs. The origin is a constant, redirects are refused and provider error text is never logged.
 
 ---
 

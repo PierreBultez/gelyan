@@ -5,6 +5,7 @@
  * Gelyan open-source e-commerce engine REST API (Storefront, Search, Admin Auth, Multi-Scope Config, Hybrid Catalog, Categories, Omnibus Pricing, Media, and Orders).
  * OpenAPI spec version: 0.1.0
  */
+import type { AdminMailDecisionBasisDto } from './adminMailDecisionBasisDto';
 
 /**
  * Body of `POST /api/admin/v1/mail/outbox/{id}/retry`.
@@ -16,4 +17,5 @@ export interface AdminMailRetryRequest {
      * deliver a duplicate (no transport-side deduplication across relays).
      */
   accept_relay_change?: boolean;
+  basis?: AdminMailDecisionBasisDto | null;
 }

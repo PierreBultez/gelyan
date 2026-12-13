@@ -360,6 +360,7 @@ pub struct ConfigService {
     sections: Arc<Vec<ConfigSectionSchemaWithMetadata>>,
     legacy_sections: Arc<Vec<gelyan_types::ConfigSectionSchema>>,
     validators: Arc<HashMap<String, Arc<dyn GelyanModule>>>,
+    kulamail_test_spaces: bool,
 }
 
 impl std::fmt::Debug for ConfigService {
@@ -386,6 +387,7 @@ impl ConfigService {
             sections: Arc::new(registry.config_sections_with_metadata().to_vec()),
             legacy_sections: Arc::new(registry.config_sections().to_vec()),
             validators: Arc::new(validators),
+            kulamail_test_spaces: false,
         }
     }
 
@@ -416,7 +418,20 @@ impl ConfigService {
             legacy_sections: Arc::new(sections.iter().cloned().map(Into::into).collect()),
             sections: Arc::new(sections),
             validators: Arc::new(HashMap::new()),
+            kulamail_test_spaces: false,
         })
+    }
+
+    /// Let stores send through a KulaMail test space, which simulates deliveries. Only for an
+    /// environment closed to customers (`GELYAN_PREPRODUCTION`).
+    #[must_use]
+    pub const fn with_kulamail_test_spaces(mut self, allowed: bool) -> Self {
+        self.kulamail_test_spaces = allowed;
+        self
+    }
+
+    pub(crate) const fn kulamail_test_spaces(&self) -> bool {
+        self.kulamail_test_spaces
     }
 
     /// Attach module validators invoked inside [`Self::update_values`] before committing (`M13`).
@@ -494,6 +509,11 @@ impl ConfigService {
             });
         }
         Ok(out)
+    }
+
+    /// Key that protects credentials stored outside `config_values`.
+    pub(crate) const fn master_key(&self) -> &MasterKey {
+        &self.master_key
     }
 
     /// Key that signs privacy capability links (verification and export download).
@@ -706,6 +726,14 @@ impl ConfigService {
 
         let mut tx = self.pool.begin().await.map_err(db_err)?;
         let mut touched_modules: BTreeSet<String> = BTreeSet::new();
+        let kulamail_stores = if updates
+            .iter()
+            .any(|item| item.module_id == crate::mail::MAIL_MODULE_ID)
+        {
+            Some(crate::mail::kulamail::connection::stores_in_use_tx(&mut tx).await?)
+        } else {
+            None
+        };
 
         for item in updates {
             touched_modules.insert(item.module_id.clone());
@@ -811,6 +839,14 @@ impl ConfigService {
                     .load_effective_module_values_tx(&mut tx, channel_id, store_id, module_id)
                     .await?;
                 crate::mail::settings::validate_saved_mail_config(&merged)?;
+                if let Some(before) = &kulamail_stores {
+                    crate::mail::kulamail::connection::require_ready_tx(
+                        &mut tx,
+                        before,
+                        self.kulamail_test_spaces,
+                    )
+                    .await?;
+                }
             }
         }
 

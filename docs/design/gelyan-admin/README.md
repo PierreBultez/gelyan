@@ -385,3 +385,12 @@ Screens: [`mockups-p1-1/`](mockups-p1-1/index.html). Behaviour and API stay norm
 ## P1.3d consumer notices
 
 Keep the rapid deterioration switch distinct from withdrawal eligibility. Explain that suppressing a comparison on exempt goods is a Gelyan policy. Under **Ventes → E-mails**, show the number of unconfirmed withdrawal receipts and the oldest age from filing, including during retry backoff. Preserve the separate action for an uncertain handoff.
+
+## P1.3e delivery follow-up
+
+One shared map (`MAIL_STATE_LABELS`) names each state: En attente d’envoi · Remis au serveur d’envoi · Accepté par KulaMail · Envoyé par KulaMail · Accepté par la messagerie destinataire · Livraison retardée · Rejeté par la messagerie · Signalé comme indésirable · Envoi bloqué · À vérifier · Échec d’envoi · Simulation. Never write « livré » or « lu »: nothing proves that the customer read the message.
+
+- `MailDetailComponent` is the only message view, in **Ventes → E-mails**, the order and the withdrawal case. It shows the state, a timeline (Gelyan, KulaMail, staff member), the allowed actions and a closed **Informations techniques** block.
+- A decision that can send a second message opens a confirmation that states what the operator vouches for. A permanent rejection has no retry button.
+- **À traiter** filters the messages that need a decision. `?state=` and `?attention=1` keep the filter in the URL.
+- **Connexion KulaMail** (Configuration → E-mails) keeps « Envoi accepté par KulaMail » apart from « Dernier retour signé et vérifié ». Activation stays disabled until a test is accepted. Secrets are write-only.

@@ -1,0 +1,197 @@
+@let current = connection();
+<article class="space-y-5 rounded-lg border border-line p-4" [attr.aria-labelledby]="'kula-' + current.id">
+  <header class="flex flex-wrap items-center gap-x-3 gap-y-2">
+    <h3 class="min-w-0 break-words font-semibold" [id]="'kula-' + current.id">{{ current.space_name }}</h3>
+    <gelyan-admin-status-badge
+      [label]="current.status === 'active' ? 'Active' : 'Inactive'"
+      [family]="current.status === 'active' ? 'done' : 'neutral'"
+    />
+    <gelyan-admin-status-badge
+      [label]="testMode() ? 'Espace de test' : 'Production'"
+      [family]="testMode() ? 'warn' : 'info'"
+    />
+  </header>
+  <dl class="grid gap-x-8 gap-y-3 text-sm sm:grid-cols-2">
+    <div><dt class="text-text-muted">Entité juridique</dt><dd>{{ current.legal_entity_name }}</dd></div>
+    <div><dt class="text-text-muted">Identifiant de l’espace</dt><dd class="break-all font-mono">{{ current.space_id }}</dd></div>
+    <div>
+      <dt class="text-text-muted">Dernier test</dt>
+      <dd data-testid="kulamail-last-test">
+        @if (current.last_test; as test) {
+          @switch (test.outcome) {
+            @case ('accepted') { Envoi accepté par KulaMail }
+            @case ('refused') { Refusé }
+            @case ('uncertain') { Issue inconnue }
+            @default { En cours }
+          }
+          · {{ date(test.started_at) }}
+          @if (failureLabel(test.failure_code); as reason) { <span class="block">{{ reason }}</span> }
+          <span class="block break-all text-text-muted">Expéditeur : {{ test.sender_email }}</span>
+        } @else { Aucun }
+      </dd>
+    </div>
+    <div>
+      <dt class="text-text-muted">Dernier retour signé et vérifié</dt>
+      <dd data-testid="kulamail-last-callback">
+        {{ date(current.last_callback_at) || 'Aucun' }}
+        @if (current.last_test?.outcome === 'accepted') {
+          <span class="block text-text-muted">
+            @if (!current.last_test?.callback_at) {
+              En attente pour le dernier test.
+            } @else if (current.last_test?.callback_current) {
+              Reçu pour le dernier test.
+            } @else {
+              Nouveau test requis : le webhook ou son secret a changé depuis.
+            }
+          </span>
+        }
+      </dd>
+    </div>
+  </dl>
+
+  <section class="space-y-2" aria-label="Clés">
+    <h4 class="font-semibold">Clés</h4>
+    <p class="text-sm">
+      Clé d’envoi ·
+      @if (current.send_key_refused) {
+        refusée par KulaMail, remplacez-la pour continuer les envois
+      } @else if (current.send_key_waiting_for_test) {
+        {{ current.send_key_ready ? 'nouvelle clé à tester, l’ancienne reste utilisée' : 'à tester' }}
+      } @else { prête }
+    </p>
+    <p class="text-sm">
+      Clé à droits étendus · {{ current.full_key_stored ? 'enregistrée' : 'non fournie (facultative)' }}
+    </p>
+    <div class="flex flex-wrap gap-2">
+      <button matButton="outlined" type="button" [disabled]="busy()" (click)="replaceSendKey()">Remplacer la clé d’envoi</button>
+      <button matButton="outlined" type="button" [disabled]="busy()" (click)="setFullKey()">
+        {{ current.full_key_stored ? 'Remplacer la clé à droits étendus' : 'Ajouter une clé à droits étendus' }}
+      </button>
+      @if (current.full_key_stored) {
+        <button matButton type="button" [disabled]="busy()" (click)="removeFullKey()">Retirer la clé à droits étendus</button>
+      }
+    </div>
+  </section>
+
+  <section class="space-y-2" aria-label="Domaine d’expédition">
+    <h4 class="font-semibold">Domaine d’expédition</h4>
+    @if (current.full_key_stored) {
+      @if (domains(); as list) {
+        <ul class="space-y-2 text-sm">
+          @for (domain of list; track domain.domain) {
+            @let status = domainLabel(domain.status);
+            <li class="flex flex-wrap items-center gap-2">
+              <span class="break-all">{{ domain.domain }}</span>
+              <gelyan-admin-status-badge [label]="status.label" [family]="status.family" />
+            </li>
+          } @empty { <li>Renseignez d’abord l’adresse d’expédition de la boutique.</li> }
+        </ul>
+      }
+      <div class="flex flex-wrap gap-2">
+        <button matButton="outlined" type="button" [disabled]="busy()" (click)="loadDomains(false)">Consulter l’état du domaine</button>
+        @if (domains()?.length) {
+          <button matButton type="button" [disabled]="busy()" (click)="loadDomains(true)">Relancer la vérification DNS</button>
+        }
+      </div>
+    } @else {
+      <p class="text-sm">
+        Ajoutez et vérifiez dans KulaMail le domaine de votre adresse d’expédition (enregistrements DNS).
+        KulaMail refuse les envois depuis un domaine non vérifié.
+      </p>
+    }
+  </section>
+
+  <section class="space-y-3" aria-label="Retours de livraison">
+    <h4 class="font-semibold">Retours de livraison (webhook)</h4>
+    <p class="text-sm">
+      Sans webhook, Gelyan sait seulement que KulaMail a accepté le message.
+      {{ current.webhook_secret_stored ? 'Secret de signature enregistré.' : 'Aucun secret de signature enregistré.' }}
+    </p>
+    <mat-form-field appearance="outline" class="w-full">
+      <mat-label>Adresse publique de la boutique (API)</mat-label>
+      <input matInput type="url" [formField]="originForm.origin" data-testid="kulamail-origin" />
+    </mat-form-field>
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
+      <span class="font-medium">Adresse du webhook</span>
+      <code class="min-w-0 break-all">{{ callbackUrl() }}</code>
+      <button matButton type="button" (click)="copyUrl()">Copier</button>
+    </div>
+    <div class="flex flex-wrap gap-2">
+      @if (current.full_key_stored) {
+        <button matButton="outlined" type="button" [disabled]="busy()" (click)="registerWebhook()">
+          {{ current.webhook_registered ? 'Réparer le webhook' : 'Créer le webhook dans KulaMail' }}
+        </button>
+      } @else {
+        <p class="basis-full text-sm">
+          Créez le webhook dans KulaMail avec cette adresse et les événements transactionnels, puis
+          enregistrez ici son secret.
+        </p>
+      }
+      <button matButton="outlined" type="button" [disabled]="busy()" (click)="setWebhookSecret()">
+        {{ current.webhook_secret_stored ? 'Remplacer le secret' : 'Enregistrer le secret' }}
+      </button>
+    </div>
+  </section>
+
+  <section class="space-y-3" aria-label="Test d’envoi">
+    <h4 class="font-semibold">Test d’envoi</h4>
+    <ul class="space-y-1 text-sm">
+      @for (sender of current.senders; track sender.store_id) {
+        <li>
+          {{ sender.store_name }} · <span class="break-all">{{ sender.sender_email || 'expéditeur à renseigner' }}</span> ·
+          {{ sender.tested ? 'testé' : 'à tester' }}{{ sender.in_use ? ' · utilise KulaMail' : '' }}
+          @if (current.send_key_ready && current.send_key_waiting_for_test) {
+            · {{ sender.tested_with_waiting_key ? 'testé avec la nouvelle clé' : 'à tester avec la nouvelle clé' }}
+          }
+        </li>
+      }
+    </ul>
+    <form [formRoot]="testForm" class="grid gap-3 sm:grid-cols-2">
+      <mat-form-field appearance="outline">
+        <mat-label>Boutique expéditrice</mat-label>
+        <select matNativeControl [formField]="testForm.store">
+          @for (sender of current.senders; track sender.store_id) {
+            <option [value]="sender.store_id">{{ sender.store_name }}</option>
+          }
+        </select>
+      </mat-form-field>
+      <mat-form-field appearance="outline">
+        <mat-label>Nouvel expéditeur à tester (facultatif)</mat-label>
+        <input matInput type="email" autocomplete="off" [formField]="testForm.sender" data-testid="kulamail-test-sender" />
+        <mat-hint>Testez une adresse avant de l’enregistrer. Laissez vide pour tester l’adresse actuelle.</mat-hint>
+        @for (problem of testForm.sender().errors(); track problem.kind) { <mat-error>{{ problem.message }}</mat-error> }
+      </mat-form-field>
+      @if (testMode()) {
+        <p class="self-center text-sm text-text-muted">
+          Le test utilise la boîte simulée de KulaMail. Aucun message réel n’est remis.
+        </p>
+      } @else {
+        <mat-form-field appearance="outline">
+          <mat-label>Votre boîte de contrôle</mat-label>
+          <input matInput type="email" autocomplete="off" [formField]="testForm.recipient" data-testid="kulamail-test-recipient" />
+          <mat-hint>Un vrai message sans donnée client y est envoyé.</mat-hint>
+          @for (problem of testForm.recipient().errors(); track problem.kind) { <mat-error>{{ problem.message }}</mat-error> }
+        </mat-form-field>
+      }
+      <div class="sm:col-span-2">
+        <button matButton="outlined" type="submit" [disabled]="busy()">{{ busy() ? 'Opération en cours…' : 'Envoyer un test' }}</button>
+      </div>
+    </form>
+  </section>
+
+  @if (error()) { <gelyan-admin-alert family="danger">{{ error() }}</gelyan-admin-alert> }
+  <div class="flex flex-wrap gap-2 border-t border-line pt-4">
+    @if (testMode() && !testSpacesAllowed()) {
+      <p class="basis-full text-sm" data-testid="kulamail-test-space">
+        Un espace de test ne remet aucun message à vos clients : il ne peut pas servir une boutique
+        ouverte. Vous pouvez y envoyer des tests, mais pas l’activer.
+      </p>
+    } @else if (current.status === 'draft') {
+      <button matButton="filled" type="button" [disabled]="busy() || !current.send_key_ready" (click)="activate()">Activer la connexion</button>
+      @if (!current.send_key_ready) {
+        <p class="self-center text-sm text-text-muted">Un test accepté est nécessaire avant l’activation.</p>
+      }
+    }
+    <button matButton type="button" [disabled]="busy()" (click)="retire()">Retirer la connexion…</button>
+  </div>
+</article>

@@ -129,9 +129,10 @@ test('Admin: the queue searches privately, shows French labels and no retry on a
 
   await row.getByRole('button', { name: 'Confirmation de commande' }).click();
   const detail = page.locator(`#mail-detail-${emailId}`);
+  await detail.getByText('Informations techniques').click();
   await expect(detail).toContainText(messageId);
   await expect(detail).toContainText('Simulation (capture locale)');
-  await expect(detail).toContainText('Accepté par le serveur d’envoi');
+  await expect(detail).toContainText('Simulation locale, aucun envoi externe');
   await expect(detail).not.toContainText('Prochaine tentative');
   await expect(detail).not.toContainText('order_confirmation');
 });
@@ -147,7 +148,7 @@ test('Admin: a failed delivery is retried once with the same Message-ID', async 
     COMMIT;`);
   const context = await browser.newContext({ storageState, locale: 'fr-FR', timezoneId: 'Europe/Paris' });
   const page = await context.newPage();
-  await page.goto(admin('/mail?status=failed'));
+  await page.goto(admin('/mail?state=failed'));
   await page.getByTestId('mail-queue-search').fill(orderNumber);
   const row = page.getByRole('row').filter({ hasText: `Commande ${orderNumber}` });
   await expect(row).toContainText('Échec d’envoi');

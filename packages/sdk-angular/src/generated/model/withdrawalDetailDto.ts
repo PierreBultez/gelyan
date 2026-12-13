@@ -7,6 +7,7 @@
  */
 import type { WithdrawalActionDto } from './withdrawalActionDto';
 import type { WithdrawalCreditDto } from './withdrawalCreditDto';
+import type { WithdrawalHandoffDto } from './withdrawalHandoffDto';
 import type { WithdrawalLineDecisionDto } from './withdrawalLineDecisionDto';
 import type { WithdrawalMailEventDto } from './withdrawalMailEventDto';
 import type { WithdrawalOrderLineDto } from './withdrawalOrderLineDto';
@@ -20,9 +21,12 @@ export interface WithdrawalDetailDto {
   email_history: WithdrawalMailEventDto[];
   /** @nullable */
   email_id?: string | null;
+  handoffs: WithdrawalHandoffDto[];
   invoice_required: boolean;
   order_lines: WithdrawalOrderLineDto[];
   receipt: WithdrawalReceiptDto;
+  /** Original text of the receipt frozen at the filing. */
+  receipt_text: string;
   revision: number;
   summary: WithdrawalSummaryDto;
 }

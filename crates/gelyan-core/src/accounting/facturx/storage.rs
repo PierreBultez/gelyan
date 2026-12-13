@@ -303,7 +303,7 @@ impl AsyncJobHandler for FacturxRenderHandler {
                 // in the same transaction as the seal and the email intent.
                 let pending = sqlx::query(
                     r#"SELECT i.order_id, o.customer_email, o.channel_id, o.store_id,
-                              o.legal_entity_id, s.base_url AS store_base_url
+                              o.legal_entity_id, s.base_url AS store_base_url, n.held
                        FROM invoice_seal_notifications n
                        JOIN invoices i ON i.id = n.invoice_id
                        JOIN orders o ON o.id = i.order_id
@@ -330,6 +330,11 @@ impl AsyncJobHandler for FacturxRenderHandler {
                         },
                     )
                     .await?;
+                    if let Some(email_id) = email_id
+                        && order.try_get("held").map_err(db_err)?
+                    {
+                        crate::mail::outbox::hold_restored_tx(&mut tx, email_id).await?;
+                    }
                     sqlx::query(
                         "UPDATE invoice_seal_notifications SET consumed_at = now(), email_id = $2
                          WHERE invoice_id = $1 AND consumed_at IS NULL",

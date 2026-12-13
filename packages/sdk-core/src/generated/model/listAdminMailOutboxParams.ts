@@ -16,6 +16,12 @@ export type ListAdminMailOutboxParams = {
   template?: string;
   /** Filter by store. */
   store_id?: string;
+  /** Filter by order. */
+  order_id?: string;
+  /** Filter by the state shown to the operator (`waiting`, `accepted`, `delivered`, …). */
+  state?: string;
+  /** Only the messages that wait for an operator decision. */
+  attention?: boolean;
   /** Page size (1–100, default 25). */
   limit?: number;
   /** Rows to skip (≥ 0). */

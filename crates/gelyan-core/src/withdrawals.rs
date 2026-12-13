@@ -72,6 +72,12 @@ pub(crate) struct FrozenReceipt {
     pub html: String,
 }
 
+impl StoredDeclaration {
+    fn receipt_text(&self) -> &str {
+        &self.durable_receipt_content.0.text
+    }
+}
+
 impl From<StoredDeclaration> for Receipt {
     fn from(row: StoredDeclaration) -> Self {
         Self {

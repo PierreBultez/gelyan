@@ -36,6 +36,14 @@ const DAY_KEY = new Intl.DateTimeFormat('en-CA', {
   month: '2-digit',
   day: '2-digit',
 });
+const PARIS_LOCAL = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: ADMIN_TIME_ZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+});
 const PARIS_OFFSET = new Intl.DateTimeFormat('en', {
   timeZone: ADMIN_TIME_ZONE,
   timeZoneName: 'longOffset',
@@ -75,6 +83,24 @@ export function parisMidnight(day: string): string {
   const offset = PARIS_OFFSET.formatToParts(nominal)
     .find((part) => part.type === 'timeZoneName')?.value.slice(3) || '+00:00';
   return new Date(`${day}T00:00:00${offset}`).toISOString();
+}
+
+/**
+ * Instants written as this local time in Paris (`YYYY-MM-DDTHH:mm`), whatever the browser zone:
+ * none in the hour skipped in spring, two in the hour repeated in autumn (summer time first).
+ */
+export function parisInstants(local: string): string[] {
+  const minute = local.slice(0, 16);
+  return ['+02:00', '+01:00']
+    .map((offset) => new Date(`${minute}:00${offset}`))
+    .filter((date) => !Number.isNaN(date.getTime()) && PARIS_LOCAL.format(date).replace(' ', 'T') === minute)
+    .map((date) => date.toISOString());
+}
+
+/** The instant meant by the operator, who chooses between the two passages of a repeated hour. */
+export function parisInstant(local: string, passage: string): string | null {
+  const instants = parisInstants(local);
+  return (passage === 'second' ? instants[1] : undefined) ?? instants[0] ?? null;
 }
 
 /** « 7 décembre 2026 ». Empty string for missing or invalid input. */

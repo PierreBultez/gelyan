@@ -4,6 +4,7 @@ import { Component, computed, DestroyRef, inject, signal } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { FormField, form, maxLength } from '@angular/forms/signals';
 import { MatButtonModule } from '@angular/material/button';
+import { MatCheckboxModule } from '@angular/material/checkbox';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
 import { MatPaginatorIntl, MatPaginatorModule, type PageEvent } from '@angular/material/paginator';
@@ -24,24 +25,25 @@ import {
   formatAdminElapsed,
   formatAdminRefreshTime,
 } from '../core/admin-dates';
+import { translateAdminApiError } from '../core/admin-error';
 import {
-  type AdminMailOutboxStatus,
-  MAIL_OUTBOX_STATUS_OPTIONS,
+  type AdminMailState,
+  MAIL_STATE_OPTIONS,
   MAIL_TEMPLATE_LABELS,
   MAIL_TEMPLATE_OPTIONS,
-  isMailOutboxStatus,
+  isMailState,
   mailContextLabel,
-  mailFailureCategoryLabel,
   mailFailureCodeLabel,
   mailHealthLabel,
-  mailOutboxStatusLabel,
   mailRecipientRoleLabel,
+  mailStateLabel,
+  mailStateReasonLabel,
   mailTemplateLabel,
-  mailTransportLabel,
 } from '../core/admin-status-labels';
 import { AdminAlertComponent } from '../ui/admin-alert.component';
 import { AdminIconComponent } from '../ui/admin-icon.component';
 import { AdminStatusBadgeComponent } from '../ui/admin-status-badge.component';
+import { MailDetailComponent } from './mail-detail.component';
 
 const REFRESH_INTERVAL = 30_000;
 const PAGE_SIZES = [25, 50, 100] as const;
@@ -49,18 +51,20 @@ const SEARCH_DEBOUNCE_MS = 300;
 
 /** Filtres partageables par l'URL : jamais le terme de recherche (adresse e-mail possible). */
 interface MailFilters {
-  readonly status: AdminMailOutboxStatus | null;
+  readonly state: AdminMailState | null;
+  readonly attention: boolean;
   readonly template: string | null;
   readonly page: number;
   readonly size: number;
 }
 
 function readFilters(query: ParamMap): MailFilters {
-  const status = query.get('status');
+  const state = query.get('state');
   const template = query.get('template');
   const size = Number(query.get('size'));
   return {
-    status: isMailOutboxStatus(status) ? status : null,
+    state: isMailState(state) ? state : null,
+    attention: query.get('attention') === '1',
     template: template && Object.hasOwn(MAIL_TEMPLATE_LABELS, template) ? template : null,
     page: Math.max(0, Math.trunc(Number(query.get('page')) || 0)),
     size: (PAGE_SIZES as readonly number[]).includes(size) ? size : PAGE_SIZES[0],
@@ -90,7 +94,9 @@ function frenchPaginator(): MatPaginatorIntl {
   selector: 'gelyan-admin-mail-queue-page',
   imports: [
     FormField,
+    MailDetailComponent,
     MatButtonModule,
+    MatCheckboxModule,
     MatFormFieldModule,
     MatInputModule,
     MatPaginatorModule,
@@ -130,7 +136,8 @@ export class MailQueuePageComponent {
     const filters = this.filters();
     const q = this.searchTerm();
     return {
-      status: filters.status ?? undefined,
+      state: filters.state ?? undefined,
+      attention: filters.attention || undefined,
       template: filters.template ?? undefined,
       q: q || undefined,
       limit: filters.size,
@@ -162,15 +169,14 @@ export class MailQueuePageComponent {
   protected readonly date = formatAdminDateTime;
   protected readonly stamp = () => formatAdminRefreshTime(this.lastRefresh());
   protected readonly elapsed = () => formatAdminElapsed(this.lastRefresh());
-  protected readonly statusLabel = mailOutboxStatusLabel;
+  protected readonly stateLabel = mailStateLabel;
+  protected readonly reasonLabel = mailStateReasonLabel;
   protected readonly templateLabel = mailTemplateLabel;
-  protected readonly failureCategoryLabel = mailFailureCategoryLabel;
   protected readonly failureCodeLabel = mailFailureCodeLabel;
   protected readonly roleLabel = mailRecipientRoleLabel;
-  protected readonly transportLabel = mailTransportLabel;
   protected readonly contextLabel = mailContextLabel;
   protected readonly healthLabel = mailHealthLabel;
-  protected readonly statusOptions = MAIL_OUTBOX_STATUS_OPTIONS;
+  protected readonly stateOptions = MAIL_STATE_OPTIONS;
   protected readonly templateOptions = MAIL_TEMPLATE_OPTIONS;
   protected readonly pageSizes = PAGE_SIZES;
 
@@ -201,8 +207,12 @@ export class MailQueuePageComponent {
     if (this.filters().page !== 0) void this.changeFilters({ page: 0 });
   }
 
-  protected onStatusChange(value: AdminMailOutboxStatus | ''): void {
-    void this.changeFilters({ status: value || null, page: 0 });
+  protected onStateChange(value: AdminMailState | ''): void {
+    void this.changeFilters({ state: value || null, page: 0 });
+  }
+
+  protected onAttentionChange(attention: boolean): void {
+    void this.changeFilters({ attention, page: 0 });
   }
 
   protected onTemplateChange(value: string): void {
@@ -216,13 +226,13 @@ export class MailQueuePageComponent {
 
   protected hasFilters(): boolean {
     const filters = this.filters();
-    return !!(filters.status || filters.template || this.searchTerm() || this.searchModel().q);
+    return !!(filters.state || filters.attention || filters.template || this.searchTerm() || this.searchModel().q);
   }
 
   protected clearFilters(): void {
     this.searchModel.set({ q: '' });
     this.searchChanges.next('');
-    void this.changeFilters({ status: null, template: null, page: 0 });
+    void this.changeFilters({ state: null, attention: false, template: null, page: 0 });
   }
 
   private async changeFilters(patch: Partial<MailFilters>): Promise<void> {
@@ -230,7 +240,8 @@ export class MailQueuePageComponent {
     await this.router.navigate([], {
       relativeTo: this.route,
       queryParams: {
-        status: next.status,
+        state: next.state,
+        attention: next.attention ? 1 : null,
         template: next.template,
         page: next.page || null,
         size: next.size === PAGE_SIZES[0] ? null : next.size,
@@ -249,8 +260,14 @@ export class MailQueuePageComponent {
     this.selectedId.update((current) => (current === id ? null : id));
   }
 
+  /** One-click retry only when no prior check or confirmation is required. */
   protected canRetry(item: AdminMailOutboxItemDto): boolean {
-    return item.status === 'failed' || item.status === 'uncertain';
+    return (
+      item.needs_attention &&
+      !item.requires_relay_decision &&
+      item.transport_code !== 'kulamail' &&
+      (item.status === 'failed' || item.status === 'uncertain')
+    );
   }
 
   protected oldestDue(seconds: number | null | undefined): string {
@@ -261,13 +278,13 @@ export class MailQueuePageComponent {
       : `${minutes} min`;
   }
 
-  protected async retry(item: AdminMailOutboxItemDto, acceptRelayChange: boolean): Promise<void> {
+  protected async retry(item: AdminMailOutboxItemDto): Promise<void> {
     if (!this.canRetry(item) || this.retrying()) return;
     this.retrying.set(item.id);
     try {
       // Relance sûre : même identifiant de message, aucune action métier rejouée.
       const result = await firstValueFrom(
-        this.api.retryAdminMailOutboxItem(item.id, { accept_relay_change: acceptRelayChange }),
+        this.api.retryAdminMailOutboxItem(item.id, { accept_relay_change: false }),
       );
       const message =
         result.item.status === 'pending'
@@ -275,16 +292,10 @@ export class MailQueuePageComponent {
           : 'Relance non programmée : la file a été mise à jour.';
       this.snackbar.open(message, 'Fermer', { duration: 4000 });
     } catch (error) {
-      const code =
-        error instanceof HttpErrorResponse
-          ? String(error.error?.type ?? '').replace('urn:gelyan:error:', '')
-          : '';
-      const message =
-        code === 'already_sent'
-          ? 'Cet e-mail a déjà été envoyé : aucune relance nécessaire.'
-          : code === 'insufficient_role'
-            ? 'Relance réservée aux administrateurs.'
-            : 'Relance impossible : l’envoi n’est plus dans un état relançable.';
+      const message = translateAdminApiError(
+        error,
+        'Relance impossible : l’envoi n’est plus dans un état relançable.',
+      );
       this.snackbar.open(message, 'Fermer', { duration: 5000 });
     } finally {
       this.retrying.set(null);

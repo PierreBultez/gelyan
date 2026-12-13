@@ -5,6 +5,13 @@ import { MAT_DIALOG_DATA, MatDialogModule, MatDialogRef } from '@angular/materia
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
 
+export interface SettingsSecretDialogData {
+  readonly label: string;
+  readonly action: string;
+  /** What happens once the secret is applied (default: saved with the page). */
+  readonly message?: string;
+}
+
 @Component({
   selector: 'gelyan-settings-secret-dialog',
   imports: [FormField, FormRoot, MatButtonModule, MatDialogModule, MatFormFieldModule, MatInputModule],
@@ -12,7 +19,7 @@ import { MatInputModule } from '@angular/material/input';
     <h2 mat-dialog-title>{{ data.action }} · {{ data.label }}</h2>
     <form [formRoot]="fields">
       <mat-dialog-content class="grid gap-3">
-        <p>Le secret sera enregistré avec les autres modifications de cette page.</p>
+        <p>{{ data.message ?? 'Le secret sera enregistré avec les autres modifications de cette page.' }}</p>
         <mat-form-field appearance="outline">
           <mat-label>Nouveau secret</mat-label>
           <input matInput [type]="revealed() ? 'text' : 'password'" autocomplete="new-password" [formField]="fields.secret" />
@@ -29,7 +36,7 @@ import { MatInputModule } from '@angular/material/input';
   `,
 })
 export class SettingsSecretDialogComponent {
-  protected readonly data = inject<{ label: string; action: string }>(MAT_DIALOG_DATA);
+  protected readonly data = inject<SettingsSecretDialogData>(MAT_DIALOG_DATA);
   private readonly ref = inject(MatDialogRef<SettingsSecretDialogComponent, string>);
   protected readonly revealed = signal(false);
   private readonly model = signal({ secret: '' });

@@ -610,6 +610,10 @@
           (changed)="onPostPaymentChanged()"
         />
 
+        @if (auth.canManageMailQueue()) {
+          <gelyan-admin-order-mails-section [orderId]="order.id" />
+        }
+
         <section
           class="space-y-4 rounded-lg border border-line bg-surface p-4"
           aria-labelledby="order-history-heading"

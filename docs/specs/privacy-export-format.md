@@ -1,4 +1,4 @@
-# Privacy export format — `gelyan.privacy-export` 2.0
+# Privacy export format — `gelyan.privacy-export` 2.1
 
 Implementation reference for the P1.3c export (GDPR Art. 15 access and Art. 20 portability) defined
 in [withdrawal-privacy-and-transactional-emails.md §3](withdrawal-privacy-and-transactional-emails.md).
@@ -23,7 +23,7 @@ The builder is `gelyan_core::privacy::export::build_document`.
 | Key | Presence | Content |
 | --- | --- | --- |
 | `format` | always | `"gelyan.privacy-export"` |
-| `format_version` | always | `"2.0"`. Additive changes bump the minor version. Renames or removals bump the major version. |
+| `format_version` | always | `"2.1"`. Additive changes bump the minor version. Renames or removals bump the major version. |
 | `generated_at` | always | RFC 3339 UTC timestamp. |
 | `scope` | always | `access`, `portability` or `access_and_portability`, from the rights in the request. |
 | `controller` | always | Merchant name, legal entity contact address and store name. |
@@ -47,6 +47,14 @@ included without a handler's decision.
 - `withdrawals`: the original statement and the case status.
 - `carts`: matched active and abandoned baskets with the subject's contact, addresses and lines.
 - `documents`: individually approved invoices and credit memos with their own retention deadlines.
+- `messages` (2.1): transactional messages about the included records. Each has its kind, creation
+  and handoff times, the service used (`SMTP` or `KulaMail`), the handoff state with its date
+  (`state`, `state_at`) and the last delivery status reported by the provider. The latter is `null`
+  when the provider reported nothing, which is always the case with SMTP. `simulated` is `true` when
+  a test space reported that status without delivering anything.
+  Provider identifiers, bounce details and internal decisions are left out.
+- `receipt_handoffs` (2.1): withdrawal receipts handed over by another means, with the case, the
+  channel and the actual date. The handler's free-text evidence is a case note and is left out.
 - `request_submission`: the requester's name, reply address and order references from the filing.
 - Delivery addresses and tracking data are projected only for the subject named on the shipment.
 - Archived (restricted) orders are included when the person is entitled to them; the archive is

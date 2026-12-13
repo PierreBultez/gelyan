@@ -5,17 +5,36 @@
  * Gelyan open-source e-commerce engine REST API (Storefront, Search, Admin Auth, Multi-Scope Config, Hybrid Catalog, Categories, Omnibus Pricing, Media, and Orders).
  * OpenAPI spec version: 0.1.0
  */
+import type { AdminMailActionsDto } from './adminMailActionsDto';
+import type { AdminMailFactDto } from './adminMailFactDto';
 import type { AdminMailOutboxItemDto } from './adminMailOutboxItemDto';
 
 export interface AdminMailOutboxDetailDto {
+  actions: AdminMailActionsDto;
   idempotency_key: string;
   item: AdminMailOutboxItemDto;
+  /**
+     * `found`, `no_match`, `several_matches` or a fixed failure code.
+     * @nullable
+     */
+  last_check_code?: string | null;
+  /** @nullable */
+  last_checked_at?: string | null;
   /** @nullable */
   provider_message_id?: string | null;
+  /**
+     * KulaMail space of the last request.
+     * @nullable
+     */
+  provider_space?: string | null;
+  provider_test_mode: boolean;
   /**
      * Non-secret identity of the relay used by the last attempt.
      * @nullable
      */
   relay_id?: string | null;
+  /** Opaque version of the displayed state, to send back with a close decision. */
+  revision: string;
+  timeline: AdminMailFactDto[];
   updated_at: string;
 }

@@ -96,7 +96,7 @@ describe('Configuration by topic', () => {
     await loading;
   }
 
-  async function start(category: string, values: unknown[] = [], sections = schema.sections) {
+  async function start(category: string, values: unknown[] = [], sections: readonly { module_id: string }[] = schema.sections) {
     const fixture = TestBed.createComponent(SettingsPageComponent);
     fixture.componentRef.setInput('category', category);
     fixture.detectChanges();
@@ -106,6 +106,9 @@ describe('Configuration by topic', () => {
     fixture.detectChanges();
     if (category === 'search' || (category === 'payments' && sections.some((section) => section.module_id === 'gelyan-payment-stripe'))) {
       http.expectOne('/api/admin/v1/dashboard').flush(dashboard);
+    }
+    if (category === 'mail' && canWriteConfig()) {
+      http.expectOne('/api/admin/v1/mail/kulamail').flush({ connections: [], legal_entities: [], demo_mode: false, test_spaces_allowed: false });
     }
     await render(fixture);
     return { fixture, root: fixture.nativeElement as HTMLElement };
@@ -257,6 +260,32 @@ describe('Configuration by topic', () => {
     routes.push({ id: 'loyalty', path: '/loyalty', label: 'Fidélité', route: {} });
     const { root } = await start('extensions');
     expect(root.querySelector('a[href="/loyalty"]')?.textContent?.trim()).toBe('Fidélité');
+  });
+
+  it('names the shops that cannot use KulaMail yet and keeps the unsaved choice', async () => {
+    const mail = [{ module_id: 'core_mail', section_id: 'main', category: 'mail', scope_level: 'store', label: 'E-mails', fields: [
+      { path: 'transport', field_type: 'select', label: 'Transport', options: [{ value: 'smtp', label: 'SMTP' }, { value: 'kulamail', label: 'KulaMail' }] },
+    ] }];
+    const { fixture, root } = await start('mail', [], mail);
+    const select = root.querySelector<HTMLSelectElement>('#cfg-core_mail-transport')!;
+    select.value = 'kulamail';
+    select.dispatchEvent(new Event('input'));
+    select.dispatchEvent(new Event('change'));
+    await render(fixture);
+    click(root, 'Enregistrer');
+    http.expectOne((request) => request.method === 'PUT').flush(
+      { type: 'urn:gelyan:error:kulamail_not_ready', detail: 'raw', errors: { 'core_mail.transport': ['Kopang'] } },
+      { status: 422, statusText: 'x' },
+    );
+    await render(fixture);
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain('Boutiques concernées : Kopang. Activez une connexion');
+    expect(select.value).toBe('kulamail');
+
+    // Once saved, the connections are read again: the stores they serve have changed.
+    click(root, 'Enregistrer');
+    http.expectOne((request) => request.method === 'PUT').flush({ values: [] });
+    await render(fixture);
+    http.expectOne('/api/admin/v1/mail/kulamail').flush({ connections: [], legal_entities: [], demo_mode: false, test_spaces_allowed: false });
   });
 
   it('keeps all controls read-only for an operator', async () => {

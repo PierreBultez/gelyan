@@ -12,6 +12,10 @@ use gelyan_api::{
     ApiModuleExtension, AppState, AppStateConfig, DEFAULT_TRUSTED_PROXIES, TrustedProxies,
 };
 use gelyan_core::accounting::facturx::recover_unsealed_documents;
+use gelyan_core::mail::kulamail::connection::StoreProof;
+use gelyan_core::mail::kulamail::{
+    self, KULAMAIL_TRANSPORT, KulamailClient, KulamailEmailTransport, KulamailService,
+};
 use gelyan_core::mail::{
     ContractDocumentKind, MailJobHandler, MailService, SmtpEmailTransport, SmtpProfileSource,
     WithdrawalDestination, register_contract_document, resolve_mail_settings,
@@ -19,8 +23,8 @@ use gelyan_core::mail::{
 use gelyan_core::{
     AsyncWorker, ConfigService, JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY, JOB_TYPE_EMAIL_DELIVER,
     JOB_TYPE_PAYMENT_EXECUTE_REFUND, JOB_TYPE_STRIPE_EXECUTE_REFUND,
-    JOB_TYPE_STRIPE_EXPIRE_SESSION, LocalMediaStorage, MasterKey, PaymentAnomalyAlertHandler,
-    PaymentExecuteRefundHandler, WorkerConfig, WorkerHeartbeat,
+    JOB_TYPE_STRIPE_EXPIRE_SESSION, KulamailJobHandler, LocalMediaStorage, MasterKey,
+    PaymentAnomalyAlertHandler, PaymentExecuteRefundHandler, WorkerConfig, WorkerHeartbeat,
 };
 use gelyan_ext::{CaptureEmailTransport, EmailTransport, GelyanBuilder};
 use gelyan_payment_bank_transfer::{BANK_TRANSFER_CODE, BankTransferConfig, BankTransferProvider};
@@ -553,6 +557,19 @@ where
     }
 }
 
+/// The official KulaMail origin. `GELYAN_KULAMAIL_TEST_ORIGIN` selects a local stub and only
+/// accepts a literal loopback address, so it can never send a merchant's key elsewhere.
+fn kulamail_client(env: impl Fn(&str) -> Option<String>) -> Result<KulamailClient, GelyanError> {
+    match env("GELYAN_KULAMAIL_TEST_ORIGIN").filter(|origin| !origin.trim().is_empty()) {
+        Some(origin) => {
+            let client = KulamailClient::loopback_stub(&origin)?;
+            tracing::warn!("GELYAN_KULAMAIL_TEST_ORIGIN: KulaMail calls go to a local stub");
+            Ok(client)
+        }
+        None => KulamailClient::official(),
+    }
+}
+
 async fn serve() -> Result<(), GelyanError> {
     let database_url = std::env::var("DATABASE_URL").map_err(|_| GelyanError::Validation {
         code: "missing_database_url".to_owned(),
@@ -653,7 +670,8 @@ async fn serve() -> Result<(), GelyanError> {
     schemas.extend_from_slice(startup_registry.config_sections_with_metadata());
     let config_service = Arc::new(
         ConfigService::new_with_metadata(pool.clone(), master_key, schemas)?
-            .with_validators(startup_registry.modules().to_vec()),
+            .with_validators(startup_registry.modules().to_vec())
+            .with_kulamail_test_spaces(preproduction),
     );
 
     // Wire providers to the live multi-scope ConfigService.
@@ -683,9 +701,26 @@ async fn serve() -> Result<(), GelyanError> {
     let capture_transport: Arc<CaptureEmailTransport> = Arc::new(
         CaptureEmailTransport::result_only(256, Duration::from_secs(3600)),
     );
-    let smtp_transport: Arc<dyn EmailTransport> = Arc::new(SmtpEmailTransport::new(
-        config_service.clone() as Arc<dyn SmtpProfileSource>,
-    ));
+    // A local KulaMail stub means a rehearsal: no message may leave through a real relay either.
+    let rehearsal =
+        env("GELYAN_KULAMAIL_TEST_ORIGIN").is_some_and(|origin| !origin.trim().is_empty());
+    let smtp_transport: Arc<dyn EmailTransport> = Arc::new(
+        SmtpEmailTransport::new(config_service.clone() as Arc<dyn SmtpProfileSource>)
+            .loopback_only(rehearsal),
+    );
+
+    let kulamail_client = kulamail_client(env)?;
+    let kulamail_service = |pool: &sqlx::PgPool| {
+        Arc::new(KulamailService::new(
+            pool.clone(),
+            config_service.clone(),
+            kulamail_client.clone(),
+            demo_mode,
+        ))
+    };
+    // The worker also follows privacy messages, which the ordinary login cannot see.
+    let kulamail_worker = kulamail_service(&privacy_pool);
+    let kulamail_api = kulamail_service(&pool);
 
     let registry = Arc::new(
         first_party_builder(
@@ -697,6 +732,9 @@ async fn serve() -> Result<(), GelyanError> {
         .with_media_storage(media_storage.clone())
         .with_email_transport(capture_transport.clone() as Arc<dyn EmailTransport>)
         .with_email_transport(smtp_transport)
+        .with_email_transport(Arc::new(KulamailEmailTransport::new(
+            kulamail_worker.clone(),
+        )))
         .build()?,
     );
 
@@ -743,15 +781,32 @@ async fn serve() -> Result<(), GelyanError> {
         let scope = Scope::Store(store_id);
         let settings =
             resolve_mail_settings(&pool, config_service.as_ref(), scope, demo_mode).await;
+        let proof = kulamail::connection::store_proof(&pool, store_id).await?;
         match settings.and_then(|settings| mail_service.resolve_transport(&settings)) {
-            Ok(transport) if transport.code() == if demo_mode { "capture" } else { "smtp" } => {
+            // KulaMail resolves to a stored, tested connection: no network call is made here.
+            Ok(transport)
+                if (demo_mode && transport.code() == "capture")
+                    || (!demo_mode && transport.code() == "smtp")
+                    || (!demo_mode
+                        && transport.code() == KULAMAIL_TRANSPORT
+                        && proof != StoreProof::Missing) =>
+            {
+                if transport.code() == KULAMAIL_TRANSPORT && proof == StoreProof::Refused {
+                    tracing::warn!(
+                        target: "gelyan::alert",
+                        %store_id,
+                        "KulaMail refused the latest test of the sender in use"
+                    );
+                }
                 transport
                     .resolve_route(scope)
                     .await
                     .map(|_| ())
-                    .map_err(|_| "configure the scoped SMTP relay")
+                    .map_err(|_| "configure the scoped SMTP relay or a live KulaMail connection (a test space needs GELYAN_PREPRODUCTION=true)")
             }
-            _ => Err("configure the mail sender, public origin and durable SMTP transport"),
+            _ => Err(
+                "configure the mail sender, public origin and a durable transport (SMTP or an active KulaMail connection)",
+            ),
         }
     } else {
         Err("configure an active default store with a trusted public origin")
@@ -779,6 +834,12 @@ async fn serve() -> Result<(), GelyanError> {
         |k| std::env::var(k).ok(),
     )?;
 
+    let callback_max_per_min = resolve_rate_limit_env(
+        "GELYAN_CALLBACK_RATE_LIMIT_PER_MIN",
+        default_state_cfg.callback_max_per_min,
+        |k| std::env::var(k).ok(),
+    )?;
+
     let worker_heartbeat =
         WorkerHeartbeat::configured(worker_enabled, Duration::from_millis(poll_ms));
     let state = AppState::new(
@@ -794,12 +855,14 @@ async fn serve() -> Result<(), GelyanError> {
             cookie_secure,
             admin_login_max_per_min,
             api_max_per_min,
+            callback_max_per_min,
             ..default_state_cfg
         },
     )
     .with_privacy_db(privacy_pool.clone())
     .with_worker_heartbeat(worker_heartbeat.clone())
-    .with_native_withdrawal(native_withdrawal);
+    .with_native_withdrawal(native_withdrawal)
+    .with_kulamail(kulamail_api);
 
     let stripe_webhook_ext = StripeWebhookExtension::new(stripe.clone());
     let extensions: [&dyn ApiModuleExtension; 1] = [&stripe_webhook_ext];
@@ -844,6 +907,7 @@ async fn serve() -> Result<(), GelyanError> {
     };
 
     if worker_enabled {
+        let kulamail_jobs = Arc::new(KulamailJobHandler::new(kulamail_worker));
         let worker = AsyncWorker::new(pool.clone(), worker_cfg, &registry)
             .with_privacy_db(privacy_pool.clone())
             .with_heartbeat(worker_heartbeat)
@@ -872,7 +936,9 @@ async fn serve() -> Result<(), GelyanError> {
             .with_handler(
                 JOB_TYPE_EMAIL_DELIVER,
                 Arc::new(MailJobHandler::new(mail_service)),
-            );
+            )
+            .with_handler(kulamail::JOB_TYPE_KULAMAIL_EVENT, kulamail_jobs.clone())
+            .with_handler(kulamail::JOB_TYPE_KULAMAIL_SWEEP, kulamail_jobs);
         let recovered = recover_unsealed_documents(&pool).await?;
         tracing::info!(recovered, "recovered unsealed Factur-X documents");
         let worker_task = worker.run(shutdown_rx);

@@ -81,6 +81,7 @@
     } @empty {
       @if (category() !== 'store' && category() !== 'extensions') { <p class="text-text-muted">Aucun module à configurer.</p> }
     }
+    @if (category() === 'mail' && canWrite()) { <gelyan-kulamail-settings /> }
     @if (category() === 'extensions') {
       @if (extensionRoutes.length) {
         <section class="rounded-lg border border-line bg-surface p-4">

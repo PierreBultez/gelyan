@@ -1,0 +1,170 @@
+@if (detail(); as current) {
+  @let item = current.item;
+  @let state = stateLabel(item.state, item.simulated);
+  <div class="space-y-4 text-sm" data-testid="mail-detail">
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <gelyan-admin-status-badge [label]="state.label" [family]="state.family" />
+      <span class="text-text-muted">{{ date(item.state_at) }}</span>
+      @if (current.provider_test_mode) {
+        <gelyan-admin-status-badge label="Espace de test" family="neutral" />
+      }
+    </div>
+    @if (reasonLabel(item.state_reason); as reason) { <p>{{ reason }}</p> }
+    @if (item.simulated) {
+      <p class="text-text-muted">
+        Résultat simulé par l’espace de test de KulaMail. Aucun message n’a été remis au destinataire.
+      </p>
+    } @else if (item.state === 'delivered') {
+      <p class="text-text-muted">
+        Le serveur du destinataire a accepté le message. Cela ne prouve ni son classement ni sa lecture.
+      </p>
+    }
+    @if (item.unconfirmed) {
+      <gelyan-admin-alert family="warn">
+        KulaMail a accepté ce message il y a plus d’une heure, sans résultat connu depuis.
+      </gelyan-admin-alert>
+    }
+    @if (item.state === 'blocked') {
+      <p>
+        Cette adresse a déjà été rejetée définitivement. KulaMail n’y envoie plus aucun message, et ce
+        blocage ne peut pas être levé.
+      </p>
+    }
+    @if (item.needs_attention && item.state === 'waiting') {
+      <gelyan-admin-alert family="warn">
+        Cet accusé attend son envoi depuis plus de 15 minutes. Il partira dès que le service d’envoi
+        répondra. Vérifiez l’état des envois.
+      </gelyan-admin-alert>
+    }
+    @if (item.context.withdrawal_id && item.needs_attention && item.state !== 'waiting' && !current.actions.can_retry) {
+      <p data-testid="receipt-advice">
+        Si le client n’a pas reçu cet accusé, remettez-le par un autre moyen durable et consignez cette
+        remise dans <a [routerLink]="['/withdrawals', item.context.withdrawal_id]" class="text-link underline">le dossier de rétractation</a>.
+      </p>
+    } @else if (current.actions.close_bases.length && !current.actions.can_retry) {
+      <p>
+        Gelyan ne renvoie pas ce message. Contactez le client par un autre moyen si l’information est
+        nécessaire, puis clôturez l’alerte.
+      </p>
+    }
+
+    <section aria-label="Chronologie du message">
+      <h3 class="font-semibold">Chronologie</h3>
+      <ol class="mt-2 space-y-2 border-l border-line pl-4" data-testid="mail-timeline">
+        @for (fact of current.timeline; track $index) {
+          @let copy = factLabel(fact);
+          <li>
+            <p class="font-medium">{{ copy.label }}</p>
+            @if (copy.detail) { <p>{{ copy.detail }}</p> }
+            <p class="text-xs text-text-muted">{{ date(fact.at) }} · {{ source(fact) }}</p>
+          </li>
+        }
+      </ol>
+    </section>
+
+    @if (current.actions.check_at_provider) {
+      <gelyan-admin-alert family="info" title="Vérification à faire dans KulaMail">
+        Recherchez ce message dans l’espace KulaMail
+        @if (current.provider_message_id) {
+          avec l’identifiant <span class="break-all font-mono">{{ current.provider_message_id }}</span>.
+        } @else {
+          à la date de la tentative. Ne relancez pas le message avant d’avoir confirmé son absence.
+        }
+        La clé à droits étendus permet de faire cette vérification depuis Gelyan.
+      </gelyan-admin-alert>
+    }
+    @if (current.last_checked_at) {
+      <p class="text-text-muted">
+        Dernière vérification le {{ date(current.last_checked_at) }} ·
+        {{ checkLabel(current.last_check_code) }}
+      </p>
+    }
+    @if (item.requires_relay_decision && current.actions.can_retry) {
+      <p data-testid="mail-relay-decision">{{ relayQuestion(current) }}</p>
+    }
+
+    <div class="flex flex-wrap gap-2">
+      @if (current.actions.can_check) {
+        <button matButton="outlined" type="button" [disabled]="busy()" (click)="check()">
+          Vérifier auprès de KulaMail
+        </button>
+      }
+      @if (current.actions.can_retry) {
+        <button
+          matButton="outlined"
+          type="button"
+          [disabled]="busy()"
+          (click)="retry(current)"
+          data-testid="mail-detail-retry"
+        >
+          Relancer…
+        </button>
+      }
+      @for (basis of current.actions.close_bases; track basis) {
+        <button matButton type="button" [disabled]="busy()" (click)="close(current, basis)">
+          {{ closeLabels[basis] }}
+        </button>
+      }
+    </div>
+    @if (error()) { <gelyan-admin-alert family="danger">{{ error() }}</gelyan-admin-alert> }
+
+    <details>
+      <summary class="cursor-pointer font-medium">Informations techniques</summary>
+      <dl class="mt-2 grid gap-x-8 gap-y-2 sm:grid-cols-2">
+        <div>
+          <dt class="text-xs text-text-muted">Document</dt>
+          <dd>
+            @if (item.context.order_id; as orderId) {
+              <a [routerLink]="['/orders', orderId]" class="text-link underline">{{ contextLabel(item.context) }}</a>
+            } @else if (item.context.withdrawal_id) {
+              <a [routerLink]="['/withdrawals', item.context.withdrawal_id]" class="text-link underline">{{ contextLabel(item.context) }}</a>
+            } @else {
+              {{ contextLabel(item.context) }}
+            }
+          </dd>
+        </div>
+        <div>
+          <dt class="text-xs text-text-muted">Transport</dt>
+          <dd>{{ transportLabel(item.transport_code) }}</dd>
+        </div>
+        <div>
+          <dt class="text-xs text-text-muted">Version du modèle</dt>
+          <dd>{{ item.template_version }}</dd>
+        </div>
+        <div>
+          <dt class="text-xs text-text-muted">Identifiant de message (stable)</dt>
+          <dd class="break-all font-mono">{{ item.message_id }}</dd>
+        </div>
+        @if (current.provider_message_id) {
+          <div>
+            <dt class="text-xs text-text-muted">Identifiant chez le prestataire</dt>
+            <dd class="break-all font-mono">{{ current.provider_message_id }}</dd>
+          </div>
+        }
+        @if (current.provider_space) {
+          <div>
+            <dt class="text-xs text-text-muted">Espace KulaMail</dt>
+            <dd class="break-all">{{ current.provider_space }}</dd>
+          </div>
+        }
+        @if (item.smtp_reply_code) {
+          <div>
+            <dt class="text-xs text-text-muted">{{ item.transport_code === 'kulamail' ? 'Réponse HTTP de KulaMail' : 'Réponse SMTP' }}</dt>
+            <dd>{{ item.smtp_reply_code }}</dd>
+          </div>
+        }
+        @if (item.status === 'pending' && item.next_attempt_at) {
+          <div>
+            <dt class="text-xs text-text-muted">Prochaine tentative</dt>
+            <dd>{{ date(item.next_attempt_at) }}</dd>
+          </div>
+        }
+      </dl>
+    </details>
+  </div>
+} @else if (resource.error()) {
+  <gelyan-admin-alert family="danger">Impossible de charger le suivi de ce message.</gelyan-admin-alert>
+  <button matButton type="button" (click)="resource.reload()">Réessayer</button>
+} @else {
+  <p role="status" class="text-sm text-text-muted">Chargement du suivi…</p>
+}

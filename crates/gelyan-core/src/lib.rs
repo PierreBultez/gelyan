@@ -122,10 +122,10 @@ pub use invoicing::{
 };
 pub use mail::{
     CONTRACT_INFO_VERSION, EmailOutboxDetail, EmailOutboxFilter, EmailOutboxListItem,
-    EmailOutboxListResponse, JOB_TYPE_EMAIL_DELIVER, MailHealth, MailHealthStatus, MailJobHandler,
-    MailService, WITHDRAWAL_FORM_VERSION, WithdrawalDestination, core_mail_config_section,
-    core_mail_config_section_with_metadata, get_email_outbox_detail, list_email_outbox,
-    mail_delivery_health, retry_email_outbox,
+    EmailOutboxListResponse, JOB_TYPE_EMAIL_DELIVER, KulamailJobHandler, MailHealth,
+    MailHealthStatus, MailJobHandler, MailService, WITHDRAWAL_FORM_VERSION, WithdrawalDestination,
+    core_mail_config_section, core_mail_config_section_with_metadata, get_email_outbox_detail,
+    list_email_outbox, mail_delivery_health, retry_email_outbox,
 };
 pub use media::{
     ALLOWED_MEDIA_ROLES, DEFAULT_AVIF_QUALITY, DEFAULT_AVIF_SPEED, DEFAULT_MAX_OUTPUT_EDGE,

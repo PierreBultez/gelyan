@@ -518,12 +518,32 @@ pub struct PrivacyExportDto {
 
 #[derive(Serialize, ToSchema)]
 pub struct PrivacyMessageDto {
+    pub id: Uuid,
     pub kind: String,
     pub subject: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
     #[schema(value_type = String, format = DateTime)]
     pub created_at: OffsetDateTime,
+    /// Same values as the `state` of a message in the e-mail queue.
     pub delivery_status: Option<String>,
+    /// Reported by a KulaMail test space: no real mailbox was reached.
+    pub simulated: bool,
+    /// The message did not leave, or perhaps not, and can be sent again from this case.
+    pub can_retry: bool,
+}
+
+/// One request made to KulaMail about this person. Reserved for an erasure instruction.
+#[derive(Serialize, ToSchema)]
+pub struct PrivacyProviderReferenceDto {
+    /// Same values as the `template_id` of a message in the e-mail queue.
+    pub message: String,
+    pub space_name: String,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String, format = DateTime)]
+    pub sent_at: OffsetDateTime,
+    /// Absent when KulaMail never gave it. The tracking tag then finds the message.
+    pub provider_message_id: Option<String>,
+    pub tracking_tag: Uuid,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -551,6 +571,11 @@ pub struct PrivacyAuditDto {
 pub struct PrivacyRequestDetailDto {
     pub summary: PrivacyRequestSummaryDto,
     pub revision: i32,
+    /// The original deadline applies: the extension notice was refused, blocked, uncertain, late or
+    /// only simulated, and no other notice given in time is recorded.
+    pub extension_notice_refused: bool,
+    /// The original deadline applies for now: the notice is on its way and may still arrive in time.
+    pub extension_notice_pending: bool,
     pub given_name: Option<String>,
     pub family_name: Option<String>,
     pub reply_email: Option<String>,
@@ -575,6 +600,7 @@ pub struct PrivacyRequestDetailDto {
     pub records: Vec<PrivacyRecordDto>,
     pub exports: Vec<PrivacyExportDto>,
     pub messages: Vec<PrivacyMessageDto>,
+    pub provider_references: Vec<PrivacyProviderReferenceDto>,
     pub notices: Vec<PrivacyNoticeDto>,
     pub audit: Vec<PrivacyAuditDto>,
 }
@@ -584,6 +610,8 @@ impl From<handling::RequestDetail> for PrivacyRequestDetailDto {
         Self {
             summary: d.summary.into(),
             revision: d.revision,
+            extension_notice_refused: d.extension_notice_refused,
+            extension_notice_pending: d.extension_notice_pending,
             given_name: d.given_name,
             family_name: d.family_name,
             reply_email: d.reply_email,
@@ -633,10 +661,24 @@ impl From<handling::RequestDetail> for PrivacyRequestDetailDto {
                 .messages
                 .into_iter()
                 .map(|m| PrivacyMessageDto {
+                    id: m.id,
                     kind: m.kind,
                     subject: m.subject,
                     created_at: m.created_at,
                     delivery_status: m.delivery_status,
+                    simulated: m.simulated,
+                    can_retry: m.can_retry,
+                })
+                .collect(),
+            provider_references: d
+                .provider_references
+                .into_iter()
+                .map(|r| PrivacyProviderReferenceDto {
+                    message: r.message,
+                    space_name: r.space_name,
+                    sent_at: r.sent_at,
+                    provider_message_id: r.provider_message_id,
+                    tracking_tag: r.tracking_tag,
                 })
                 .collect(),
             notices: d
@@ -762,6 +804,27 @@ pub struct PrivacyErasureResultDto {
     pub summary: Value,
 }
 
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrivacyExtensionHandoffDto {
+    pub revision: i32,
+    /// `email` | `post` | `in_person` | `other`.
+    pub channel: String,
+    /// When the requester was really informed, between the writing of the notice and now.
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String, format = DateTime)]
+    pub handed_at: OffsetDateTime,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrivacyMessageRetryDto {
+    pub revision: i32,
+    pub message_id: Uuid,
+    /// The handler checked that the relay or KulaMail never received this message. Required.
+    pub confirmed_not_received: bool,
+}
+
 macro_rules! admin_action {
     ($(#[$meta:meta])* $name:ident, $path:literal, $op:literal, $body:ty, |$state:ident, $h:ident, $id:ident, $b:ident| $call:expr) => {
         $(#[$meta])*
@@ -850,6 +913,23 @@ admin_action!(
     )
 );
 admin_action!(
+    /// Send again a message of the case that did not leave, once its absence at the provider is checked.
+    post_privacy_message_retry,
+    "/api/admin/v1/privacy/requests/{id}/messages/retry",
+    "retryPrivacyMessage",
+    PrivacyMessageRetryDto,
+    |state, h, id, b| async {
+        if !b.confirmed_not_received {
+            return Err(gelyan_types::GelyanError::Conflict {
+                code: "provider_outcome_unresolved".to_owned(),
+                message: "check that the message was never received before sending it again"
+                    .to_owned(),
+            });
+        }
+        handling::retry_message(&state.privacy_db, h, id, b.revision, b.message_id).await
+    }
+);
+admin_action!(
     post_privacy_extension,
     "/api/admin/v1/privacy/requests/{id}/extension",
     "extendPrivacyDeadline",
@@ -861,6 +941,20 @@ admin_action!(
         b.revision,
         b.months,
         &b.reason
+    )
+);
+admin_action!(
+    post_privacy_extension_handoff,
+    "/api/admin/v1/privacy/requests/{id}/extension-handoff",
+    "recordPrivacyExtensionHandoff",
+    PrivacyExtensionHandoffDto,
+    |state, h, id, b| handling::record_extension_handoff(
+        &state.privacy_db,
+        h,
+        id,
+        b.revision,
+        &b.channel,
+        b.handed_at
     )
 );
 admin_action!(

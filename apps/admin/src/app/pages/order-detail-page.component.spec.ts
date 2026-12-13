@@ -53,6 +53,7 @@ function fakeAuth(role: string) {
     admin: signal({ role_code: role }),
     canWriteConfig: signal(privileged),
     canWritePayments: signal(privileged),
+    canManageMailQueue: signal(false),
     canWriteCatalogSchema: signal(privileged),
   };
 }

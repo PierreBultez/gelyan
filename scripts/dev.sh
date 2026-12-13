@@ -6,6 +6,8 @@
 #   npm run dev -- --no-build   # skip the Rust/Angular builds (reuse target/ and dist/)
 #   npm run dev -- --stripe-mock  # also start the local Stripe API mock (e2e/support/stripe-mock.mjs)
 #                                 # and enable Stripe with fake sk_test_ keys (never a live key)
+#   npm run dev -- --kulamail-mock  # also start the local KulaMail mock and leave demo mode for
+#                                 # closed pre-production: no checkout, no external e-mail
 #
 # On first run (or with --fresh) the database is created, migrated, filled with the demo
 # fixture, indexed in Meilisearch CE, and seeded with two Admin accounts. Ctrl+C stops everything.
@@ -20,6 +22,7 @@
 #   GELYAN_DEV_MIGRATOR_PASSWORD / GELYAN_DEV_APP_PASSWORD
 #   GELYAN_DEV_SWEEP_SECS    unpaid-order expiration sweep      (5)
 #   GELYAN_DEV_STRIPE_MOCK_PORT  local Stripe mock port (--stripe-mock) (12111)
+#   GELYAN_DEV_KULAMAIL_MOCK_PORT  local KulaMail mock port (--kulamail-mock) (12112)
 #   GELYAN_DEV_STATE_DIR     media + Meilisearch data directory    (.gelyan-dev)
 #   GELYAN_DEV_API_RATE_LIMIT_PER_MIN         override API req/min per IP (unset = 300)
 #   GELYAN_DEV_ADMIN_LOGIN_RATE_LIMIT_PER_MIN override admin login req/min (unset = 20)
@@ -35,17 +38,19 @@ fi
 FRESH=false
 BUILD=true
 STRIPE_MOCK=false
+KULAMAIL_MOCK=false
 for arg in "$@"; do
   case "$arg" in
     --fresh) FRESH=true ;;
     --no-build) BUILD=false ;;
     --stripe-mock) STRIPE_MOCK=true ;;
+    --kulamail-mock) KULAMAIL_MOCK=true ;;
     -h | --help)
-      sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
-      echo "Unknown option: $arg (use --fresh, --no-build, --stripe-mock or --help)" >&2
+      echo "Unknown option: $arg (use --fresh, --no-build, --stripe-mock, --kulamail-mock or --help)" >&2
       exit 2
       ;;
   esac
@@ -61,6 +66,7 @@ APP_PW="${GELYAN_DEV_APP_PASSWORD:-gelyan_app_dev}"
 PRIVACY_PW="${GELYAN_DEV_PRIVACY_PASSWORD:-gelyan_privacy_dev}"
 SWEEP_SECS="${GELYAN_DEV_SWEEP_SECS:-5}"
 STRIPE_MOCK_PORT="${GELYAN_DEV_STRIPE_MOCK_PORT:-12111}"
+KULAMAIL_MOCK_PORT="${GELYAN_DEV_KULAMAIL_MOCK_PORT:-12112}"
 # Fake, test-mode-shaped secrets understood only by the local mock (no Stripe account involved).
 STRIPE_MOCK_SECRET_KEY="sk_test_gelyan_local_mock"
 STRIPE_MOCK_PUBLISHABLE_KEY="pk_test_gelyan_local_mock"
@@ -76,6 +82,7 @@ DEV_SEARCH_KEY="${GELYAN_DEV_SEARCH_KEY:-gelyan_dev_meilisearch_master_key_32cha
 DEV_STATE_DIR="${GELYAN_DEV_STATE_DIR:-.gelyan-dev}"
 MEDIA_DIR="${DEV_STATE_DIR}/media"
 MEILI_DATA_DIR="${DEV_STATE_DIR}/meilisearch"
+KULAMAIL_STATE_FILE="${DEV_STATE_DIR}/kulamail-mock.json"
 OWNER_EMAIL="owner@gelyan.local"
 OWNER_PASSWORD='OwnerPassword!2026'
 OPS_EMAIL="ops@gelyan.local"
@@ -111,6 +118,7 @@ psql "${MIG_ROOT}/postgres" -Atqc 'SELECT 1' >/dev/null 2>&1 ||
   fail "cannot connect as gelyan_migrator on ${PG}. Run once: sudo -u postgres psql -f scripts/provision-postgres-dev.sql"
 CHECK_PORTS=("$API_PORT" "$STORE_PORT")
 $STRIPE_MOCK && CHECK_PORTS+=("$STRIPE_MOCK_PORT")
+$KULAMAIL_MOCK && CHECK_PORTS+=("$KULAMAIL_MOCK_PORT")
 for port in "${CHECK_PORTS[@]}"; do
   port_in_use "$port" && fail "port ${port} is already in use (stop that process or override GELYAN_DEV_API_PORT / GELYAN_DEV_STORE_PORT)"
 done
@@ -139,7 +147,7 @@ if $FRESH; then
     psql "${MIG_ROOT}/postgres" -qc "DROP DATABASE ${DB} WITH (FORCE)"
     db_exists=""
   fi
-  rm -rf "$MEILI_DATA_DIR" "$MEDIA_DIR"
+  rm -rf "$MEILI_DATA_DIR" "$MEDIA_DIR" "$KULAMAIL_STATE_FILE"
 fi
 mkdir -p "$MEDIA_DIR"
 
@@ -230,6 +238,23 @@ if $STRIPE_MOCK; then
   )
 fi
 
+MODE_ENV=("GELYAN_DEMO_MODE=true")
+if $KULAMAIL_MOCK; then
+  run_prefixed kula 34 env \
+    KULAMAIL_MOCK_PORT="$KULAMAIL_MOCK_PORT" \
+    KULAMAIL_MOCK_CALLBACK_ORIGIN="http://127.0.0.1:${API_PORT}" \
+    KULAMAIL_MOCK_STATE_FILE="$KULAMAIL_STATE_FILE" \
+    node e2e/support/kulamail-mock.mjs
+  # Demo mode never leaves local capture. Pre-production keeps checkout closed instead.
+  MODE_ENV=(
+    "GELYAN_DEMO_MODE=false"
+    "GELYAN_PREPRODUCTION=true"
+    "GELYAN_COOKIE_SECURE=false"
+    "GELYAN_BANK_TRANSFER_ENABLED=false"
+    "GELYAN_KULAMAIL_TEST_ORIGIN=http://127.0.0.1:${KULAMAIL_MOCK_PORT}"
+  )
+fi
+
 RATE_LIMIT_ENV=()
 if [[ -n "${GELYAN_DEV_API_RATE_LIMIT_PER_MIN:-}" ]]; then
   RATE_LIMIT_ENV+=("GELYAN_API_RATE_LIMIT_PER_MIN=${GELYAN_DEV_API_RATE_LIMIT_PER_MIN}")
@@ -242,7 +267,7 @@ run_prefixed api 36 env \
   DATABASE_URL="$APP_URL" \
   GELYAN_PRIVACY_DATABASE_URL="$PRIVACY_URL" \
   GELYAN_MASTER_KEY="$DEV_MASTER_KEY" \
-  GELYAN_DEMO_MODE=true \
+  "${MODE_ENV[@]}" \
   GELYAN_BIND_ADDR="127.0.0.1:${API_PORT}" \
   GELYAN_ADMIN_STATIC_DIR=dist/admin/browser \
   GELYAN_MEDIA_DIR="$MEDIA_DIR" \
@@ -288,6 +313,9 @@ else
 fi
 if $STRIPE_MOCK; then
   echo "  Stripe mock  http://127.0.0.1:${STRIPE_MOCK_PORT} (local fake Checkout page, signed webhooks, sk_test_ only)"
+fi
+if $KULAMAIL_MOCK; then
+  echo "  KulaMail     http://127.0.0.1:${KULAMAIL_MOCK_PORT}/__state (local mock, keys ml_live_mock_send / ml_live_mock_full)"
 fi
 cat <<EOF
   Database     psql "${MIG_URL}"

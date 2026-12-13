@@ -29,7 +29,7 @@ use crate::mail::EmailTemplateId;
 /// First path segment of every privacy object (never served by the public media route).
 pub const PRIVACY_STORAGE_PREFIX: &str = "privacy";
 /// Version of the documented export format (`docs/specs/privacy-export-format.md`).
-pub const FORMAT_VERSION: &str = "2.0";
+pub const FORMAT_VERSION: &str = "2.1";
 
 fn not_ready(message: &str) -> GelyanError {
     GelyanError::Conflict {
@@ -85,9 +85,10 @@ pub fn portable_subset(data: &Value) -> Value {
     })
 }
 
-/// Art. 15(1)(a)–(h) and 15(2) context, stated in plain French for the requester.
+/// Art. 15(1)(a)–(h) and 15(2) context, stated in plain French for the requester. `transfers` is
+/// the statement published by the merchant: the choice of a provider proves no transfer by itself.
 #[must_use]
-pub fn article_15_context(controller_name: &str) -> Value {
+pub fn article_15_context(controller_name: &str, transfers: Option<&str>) -> Value {
     json!({
         "controller": controller_name,
         "purposes": [
@@ -118,12 +119,20 @@ pub fn article_15_context(controller_name: &str) -> Value {
         ],
         "source": "Les données proviennent de vous (compte, commande, formulaires) ou sont produites par la boutique lors de l'exécution de vos commandes (statuts, numéros, factures).",
         "automated_decisions": "Aucune décision fondée exclusivement sur un traitement automatisé, y compris le profilage, ne vous concerne.",
-        "transfers": "Aucun transfert hors de l'Union européenne n'est réalisé par la boutique elle-même ; le prestataire de paiement peut en réaliser dans le cadre de ses propres garanties."
+        "transfers": transfers.map(str::trim).filter(|text| !text.is_empty()).unwrap_or(
+            "La boutique n'a pas publié d'information sur d'éventuels transferts hors de l'Union européenne. Demandez-lui s'il y en a, avec leurs garanties, au contact indiqué ci-dessus.")
     })
 }
 
 fn fmt(ts: OffsetDateTime) -> String {
     ts.format(&Rfc3339).unwrap_or_default()
+}
+
+/// Who answers the request, and the transfers that this merchant declares.
+#[derive(Debug, Clone, Copy)]
+pub struct Controller<'a> {
+    pub identity: &'a Value,
+    pub transfers: Option<&'a str>,
 }
 
 /// Build the export document (pure: covered by unit tests).
@@ -134,16 +143,16 @@ pub fn build_document(
     rights: &[String],
     received_at: OffsetDateTime,
     generated_at: OffsetDateTime,
-    controller: &Value,
+    controller: &Controller<'_>,
     data: &Value,
 ) -> Value {
-    let name = controller["name"].as_str().unwrap_or("");
+    let name = controller.identity["name"].as_str().unwrap_or("");
     let mut doc = json!({
         "format": "gelyan.privacy-export",
         "format_version": FORMAT_VERSION,
         "generated_at": fmt(generated_at),
         "scope": scope,
-        "controller": controller,
+        "controller": controller.identity,
         "request": {
             "reference": request_id,
             "rights": rights,
@@ -152,7 +161,7 @@ pub fn build_document(
         "notice": "Ce fichier contient vos données personnelles. Conservez-le en lieu sûr.",
     });
     if scope != "portability" {
-        doc["context"] = article_15_context(name);
+        doc["context"] = article_15_context(name, controller.transfers);
         doc["access"] = data.clone();
     }
     if scope != "access" {
@@ -198,20 +207,34 @@ pub async fn prepare_export(
             message: "a copy is already available for download".to_owned(),
         });
     }
-    let data: Value = sqlx::query_scalar("SELECT privacy_subject_data($1, $2)")
+    let mut data: Value = sqlx::query_scalar("SELECT privacy_subject_data($1, $2)")
         .bind(id)
         .bind(handler.admin_id)
         .fetch_one(&mut *tx)
         .await
         .map_err(db_error)?;
-    let (received_at, now, name, contact, legal_name): (
+    data["messages"] = sqlx::query_scalar("SELECT privacy_subject_messages($1, $2)")
+        .bind(id)
+        .bind(handler.admin_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_error)?;
+    data["receipt_handoffs"] = sqlx::query_scalar("SELECT privacy_subject_handoffs($1, $2)")
+        .bind(id)
+        .bind(handler.admin_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_error)?;
+    let (received_at, now, name, contact, legal_name, transfers): (
         OffsetDateTime,
         OffsetDateTime,
         String,
         String,
         String,
+        Option<String>,
     ) = sqlx::query_as(
-        "SELECT p.received_at, statement_timestamp(), s.name, le.contact_email, le.legal_name
+        "SELECT p.received_at, statement_timestamp(), s.name, le.contact_email, le.legal_name,
+                    le.privacy_transfers
              FROM privacy_requests p JOIN stores s ON s.id = p.store_id
              JOIN legal_entities le ON le.id = p.legal_entity_id WHERE p.id = $1",
     )
@@ -226,7 +249,10 @@ pub async fn prepare_export(
         &locked.rights,
         received_at,
         now,
-        &controller,
+        &Controller {
+            identity: &controller,
+            transfers: transfers.as_deref(),
+        },
         &data,
     );
     let bytes = serde_json::to_vec_pretty(&doc).map_err(|_| GelyanError::Internal {
@@ -469,10 +495,24 @@ mod tests {
             &rights,
             now,
             now,
-            &json!({"name": "Kopang"}),
+            &Controller {
+                identity: &json!({"name": "Kopang"}),
+                transfers: Some("Support technique au Canada, décision d'adéquation."),
+            },
             &sample(),
         );
-        assert!(access.get("context").is_some());
+        assert_eq!(
+            access["context"]["transfers"],
+            "Support technique au Canada, décision d'adéquation."
+        );
+        // Without a statement of the merchant, none is invented.
+        let unstated = article_15_context("Kopang", Some("  "));
+        assert!(
+            unstated["transfers"]
+                .as_str()
+                .unwrap()
+                .contains("pas publié")
+        );
         assert!(access.get("portability").is_none());
         assert_eq!(access["access"]["orders"][0]["archived"], json!(true));
 
@@ -482,10 +522,13 @@ mod tests {
             &rights,
             now,
             now,
-            &json!({"name": "Kopang"}),
+            &Controller {
+                identity: &json!({"name": "Kopang"}),
+                transfers: Some("Support technique au Canada, décision d'adéquation."),
+            },
             &sample(),
         );
-        assert!(port.get("access").is_none());
+        assert!(port.get("access").is_none() && port.get("context").is_none());
         let order = &port["portability"]["orders"][0];
         assert!(
             order.get("grand_total").is_none(),
@@ -505,7 +548,10 @@ mod tests {
             &[],
             now,
             now,
-            &json!({"name": "K"}),
+            &Controller {
+                identity: &json!({"name": "K"}),
+                transfers: None,
+            },
             &sample(),
         );
         let text = doc.to_string();

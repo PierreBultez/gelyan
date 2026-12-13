@@ -7,10 +7,18 @@
  */
 
 export interface PrivacyMessageDto {
+  /** The message did not leave, or perhaps not, and can be sent again from this case. */
+  can_retry: boolean;
   created_at: string;
-  /** @nullable */
+  /**
+     * Same values as the `state` of a message in the e-mail queue.
+     * @nullable
+     */
   delivery_status?: string | null;
+  id: string;
   kind: string;
+  /** Reported by a KulaMail test space: no real mailbox was reached. */
+  simulated: boolean;
   /** @nullable */
   subject?: string | null;
 }

@@ -407,9 +407,7 @@ impl EmailTransport for SpyTransport {
             std::future::pending::<()>().await;
         }
         let outcome = self.outcomes.lock().unwrap().pop_front().unwrap_or(Ok(()));
-        outcome.map(|()| EmailSendReceipt {
-            provider_message_id: None,
-        })
+        outcome.map(|()| EmailSendReceipt::accepted(None))
     }
 }
 
@@ -1922,6 +1920,7 @@ async fn t9_manual_retry_is_atomic_and_bounded(pool: PgPool) {
         .await
         .expect("demo install");
     let app = connect_as_gelyan_app(&pool).await;
+    let admin_id = create_test_admin(&pool).await;
     register_terms(&app, "v1.0-fr", TERMS_V1).await;
     let (order_id, _n, _t) = place_bank_order(&app, "retry@example.invalid", "v1.0-fr").await;
     let email_id = intent_of(&app, "order_confirmation", "order_id", order_id).await;
@@ -1938,7 +1937,7 @@ async fn t9_manual_retry_is_atomic_and_bounded(pool: PgPool) {
         None,
     ));
 
-    let in_flight = retry_email_outbox(&app, email_id, false).await;
+    let in_flight = retry_email_outbox(&app, email_id, admin_id, false, None).await;
     assert!(
         matches!(in_flight, Err(GelyanError::Conflict { ref code, .. }) if code == "not_retryable"),
         "a pending intent is not retryable"
@@ -1965,8 +1964,8 @@ async fn t9_manual_retry_is_atomic_and_bounded(pool: PgPool) {
 
     // Two concurrent Admin retries: exactly one reservation, one new job.
     let (a, b) = tokio::join!(
-        retry_email_outbox(&app, email_id, false),
-        retry_email_outbox(&app, email_id, false)
+        retry_email_outbox(&app, email_id, admin_id, false, None),
+        retry_email_outbox(&app, email_id, admin_id, false, None)
     );
     let oks = [&a, &b].iter().filter(|r| r.is_ok()).count();
     assert_eq!(oks, 1, "{a:?} / {b:?}");
@@ -1996,7 +1995,7 @@ async fn t9_manual_retry_is_atomic_and_bounded(pool: PgPool) {
         sent[0].1.message_id, sent[1].1.message_id,
         "same stable message id"
     );
-    let again = retry_email_outbox(&app, email_id, false).await;
+    let again = retry_email_outbox(&app, email_id, admin_id, false, None).await;
     assert!(matches!(again, Err(GelyanError::Conflict { ref code, .. }) if code == "already_sent"));
     let orders: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM orders")
         .fetch_one(&app)
@@ -2015,6 +2014,7 @@ async fn t10_relay_change_after_uncertain_outcome_requires_a_decision(pool: PgPo
         .await
         .expect("demo install");
     let app = connect_as_gelyan_app(&pool).await;
+    let admin_id = create_test_admin(&pool).await;
     register_terms(&app, "v1.0-fr", TERMS_V1).await;
     let (order_id, _n, _t) = place_bank_order(&app, "relay@example.invalid", "v1.0-fr").await;
     let email_id = intent_of(&app, "order_confirmation", "order_id", order_id).await;
@@ -2041,7 +2041,7 @@ async fn t10_relay_change_after_uncertain_outcome_requires_a_decision(pool: PgPo
 
     // The operator changes the relay and retries without deciding: nothing is sent.
     spy.set_relay("smtp:global:relay-b.example:587:starttls");
-    retry_email_outbox(&app, email_id, false)
+    retry_email_outbox(&app, email_id, admin_id, false, None)
         .await
         .expect("retry reserved");
     run_email_job(&service, &app, email_id)
@@ -2071,7 +2071,7 @@ async fn t10_relay_change_after_uncertain_outcome_requires_a_decision(pool: PgPo
     );
 
     // Explicit decision: the new relay is used.
-    retry_email_outbox(&app, email_id, true)
+    retry_email_outbox(&app, email_id, admin_id, true, None)
         .await
         .expect("retry with decision");
     run_email_job(&service, &app, email_id).await.expect("sent");
@@ -2494,3 +2494,6 @@ mod withdrawal_acceptance;
 
 #[path = "privacy_acceptance/mod.rs"]
 mod privacy_acceptance;
+
+#[path = "kulamail_acceptance/mod.rs"]
+mod kulamail_acceptance;
