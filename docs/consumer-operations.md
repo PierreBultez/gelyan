@@ -46,7 +46,7 @@ Messages already queued for SMTP and never attempted leave through the selected 
 | --- | --- |
 | Rotate the send key | Store the new key. The previous one keeps sending until every store that uses KulaMail passed a test with the new one. Then revoke the old key in KulaMail. |
 | Rotate the webhook secret | Replace it in KulaMail, then in Gelyan. Callbacks signed with the other value are refused in the meantime, and KulaMail retries them for about 33 hours. |
-| Webhook disabled by KulaMail | It stops after repeated failures. Restore the public route, then use **Réparer le webhook** or enable it in KulaMail. The repair replaces the endpoint and its secret. After a change of public address, Gelyan asks before removing the former one. |
+| Webhook disabled by KulaMail | It stops after repeated failures. Restore the public route, then use **Réparer le webhook** or enable it in KulaMail. The repair replaces the endpoint and its secret. After a change of public address, Gelyan asks before removing the former one: check in KulaMail which address it is. |
 | Quota exhausted | Messages stop in **Échec d’envoi**. Raise the limit in KulaMail, then retry them from the queue. |
 | Return to SMTP | Select SMTP and save, then retire the connection. Resolve open requests first. Gelyan deletes the stored keys 30 days after retirement. Revoke them in KulaMail too. |
 | Copy of the production database | Give the copy another KulaMail space, or remove its keys before opening it. It shares the callback token of production: confirming the replacement of the webhook address there would cut production feedback. |

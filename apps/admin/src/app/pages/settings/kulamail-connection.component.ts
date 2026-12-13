@@ -176,7 +176,8 @@ export class KulamailConnectionComponent {
       refused &&
       (await this.confirm.confirm({
         title: 'Remplacer l’ancienne adresse ?',
-        message: `Un webhook existe déjà pour ${this.connection().callback_origin ?? 'une autre adresse'}. Il sera supprimé de KulaMail. Si une autre installation de la boutique l’utilise, elle ne recevra plus ses retours.`,
+        message:
+          'Un webhook de cette connexion existe dans KulaMail sous une autre adresse que celle saisie. Il sera supprimé. Vérifiez d’abord cette adresse dans KulaMail : si une autre installation de la boutique l’utilise, elle ne recevra plus ses retours.',
         confirmLabel: 'Remplacer l’adresse',
         destructive: true,
       }))

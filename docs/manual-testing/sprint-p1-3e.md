@@ -152,7 +152,7 @@ These scenarios cover the corrections made after the independent review of the p
 
 3. **Recover from a wrong webhook secret (browser).** Choose **Remplacer le secret** and enter `whsec_wrong_paste_000001`. Send a test and reload: **Dernier retour signé et vérifié** reads « Aucun ». The button reads **Créer le webhook dans KulaMail** again, because a pasted secret may belong to another endpoint. Choose it, send a test and reload. Then enter `https://www.exemple.org` in **Adresse publique de la boutique (API)**, choose **Réparer le webhook** and **Annuler** in the confirmation. Reload.
 
-   ✅ After the test, the callback reads « Reçu pour le dernier test. » The confirmation names `https://boutique.exemple.org`, and cancelling keeps that address.
+   ✅ After the test, the callback reads « Reçu pour le dernier test. » The confirmation asks to check the other address in KulaMail first, and cancelling keeps `https://boutique.exemple.org`.
 
 4. **Change the sender without leaving KulaMail (browser).** Enter `nouvelle@exemple.test` in **Adresse d’expédition** and save: the change is refused. Enter the same address in **Nouvel expéditeur à tester**, send a test, then save the sender again.
 

@@ -203,7 +203,7 @@ describe('KulamailSettingsComponent (P1.3e)', () => {
     await settle();
     http.expectOne(URL).flush(overview([{ ...CONNECTION, full_key_stored: true, callback_origin: 'https://boutique.example' }]));
     await settle();
-    expect(confirm.mock.lastCall?.[0].message).toContain('https://boutique.example');
+    expect(confirm.mock.lastCall?.[0].message).toContain('une autre adresse que celle saisie');
     const confirmed = http.expectOne(`${URL}/connections/k1/webhook`);
     expect(confirmed.request.body.replace_address).toBe(true);
     confirmed.flush(CONNECTION);
