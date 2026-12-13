@@ -1,10 +1,10 @@
-import { Component, ElementRef, afterNextRender, inject, signal } from '@angular/core';
+import { Component, DestroyRef, ElementRef, afterNextRender, inject, signal } from '@angular/core';
 import { FormField, FormRoot, email, form, maxLength, required } from '@angular/forms/signals';
 import { RouterLink } from '@angular/router';
 import { type CustomerDocumentDto, type CustomerOrderDetailDto, GelyanAPIService } from '@gelyan/sdk-angular';
 import { firstValueFrom } from 'rxjs';
 
-import { saveBlob, takeLinkToken } from '../../core/account-text';
+import { onLinkToken, saveBlob } from '../../core/account-text';
 import { problemOf } from '../../core/problem';
 import { SeoService } from '../../core/seo.service';
 import { FieldComponent, describedBy } from '../../ui/field.component';
@@ -100,10 +100,16 @@ export class TrackingPageComponent {
 
   constructor() {
     inject(SeoService).setPage({ title: 'Suivre ma commande', noindex: true });
-    afterNextRender(() => {
-      this.token = takeLinkToken();
-      if (this.token) void this.lookup(this.token);
-    });
+    const destroyRef = inject(DestroyRef);
+    afterNextRender(() =>
+      onLinkToken(destroyRef, (token) => {
+        this.token = token;
+        if (token) {
+          this.sent.set(false);
+          void this.lookup(token);
+        }
+      }),
+    );
   }
 
   private focus(id: string): void {

@@ -1,11 +1,11 @@
-import { Component, ElementRef, afterNextRender, inject, signal } from '@angular/core';
+import { Component, DestroyRef, ElementRef, afterNextRender, inject, signal } from '@angular/core';
 import { FormField, FormRoot, email, form, maxLength, minLength, required } from '@angular/forms/signals';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { GelyanAPIService, type SignedInDto } from '@gelyan/sdk-angular';
 import { type Observable, firstValueFrom } from 'rxjs';
 
 import { AccountService } from '../../core/account.service';
-import { PASSWORD_HINT, policyMessage, takeLinkToken } from '../../core/account-text';
+import { PASSWORD_HINT, onLinkToken, policyMessage } from '../../core/account-text';
 import { problemOf } from '../../core/problem';
 import { SeoService } from '../../core/seo.service';
 import { describedBy, FieldComponent } from '../../ui/field.component';
@@ -356,10 +356,13 @@ abstract class LinkPage extends AccountForm {
   constructor(title: string) {
     super();
     inject(SeoService).setPage({ title, noindex: true });
-    afterNextRender(() => {
-      this.token = takeLinkToken();
-      if (!this.token) this.link.set('missing');
-    });
+    const destroyRef = inject(DestroyRef);
+    afterNextRender(() =>
+      onLinkToken(destroyRef, (token) => {
+        this.token = token;
+        this.link.set(token ? 'idle' : 'missing');
+      }),
+    );
   }
 
   protected linkError(err: unknown, conflict?: string): string {

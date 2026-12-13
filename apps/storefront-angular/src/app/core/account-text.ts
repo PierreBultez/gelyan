@@ -1,3 +1,4 @@
+import { type DestroyRef } from '@angular/core';
 import { type Address } from '@gelyan/sdk-angular';
 
 /**
@@ -75,6 +76,20 @@ export function takeLinkToken(): string | null {
   const params = new URLSearchParams(fragment.slice(1));
   const token = params.get('t')?.trim();
   return token && token.length <= 128 ? token : null;
+}
+
+/**
+ * Read the link token once rendered, and again whenever a new `#t=` fragment is opened on the
+ * same page (a fragment change is a same-document navigation: the component is not recreated).
+ */
+export function onLinkToken(destroyRef: DestroyRef, handle: (token: string | null) => void): void {
+  if (typeof window === 'undefined') return;
+  handle(takeLinkToken());
+  const listener = () => {
+    if (window.location.hash) handle(takeLinkToken());
+  };
+  window.addEventListener('hashchange', listener);
+  destroyRef.onDestroy(() => window.removeEventListener('hashchange', listener));
 }
 
 /** French copy of the password rules (`password_policy_violation.rules`). */
