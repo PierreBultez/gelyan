@@ -44,6 +44,10 @@ const DOMAIN_LABELS: Readonly<Record<string, AdminStatusLabel>> = {
 })
 export class KulamailConnectionComponent {
   readonly connection = input.required<KulamailConnectionDto>();
+  /** Active connection of the same legal entity, retired by an activation of this one. */
+  readonly replaced = input<KulamailConnectionDto | null>(null);
+  /** False for a shop open to customers. */
+  readonly testSpacesAllowed = input(false);
   readonly changed = output<void>();
 
   private readonly api = inject(GelyanAPIService);
@@ -71,13 +75,20 @@ export class KulamailConnectionComponent {
     () => `${this.originModel().origin.trim().replace(/\/+$/, '')}${this.connection().callback_path}`,
   );
 
-  private readonly testModel = linkedSignal<string, { store: string; sender: string; recipient: string }>({
-    source: () => this.connection().senders[0]?.store_id ?? '',
-    computation: (store, previous) => ({
-      store,
-      sender: previous?.value.sender ?? '',
-      recipient: previous?.value.recipient ?? '',
-    }),
+  private readonly testModel = linkedSignal<
+    KulamailConnectionDto['senders'],
+    { store: string; sender: string; recipient: string }
+  >({
+    source: () => this.connection().senders,
+    computation: (senders, previous) => {
+      const kept = senders.some((sender) => sender.store_id === previous?.value.store);
+      return {
+        store: kept ? previous!.value.store : (senders[0]?.store_id ?? ''),
+        // A sender typed for a store that is gone must not be tested for another one.
+        sender: kept ? previous!.value.sender : '',
+        recipient: previous?.value.recipient ?? '',
+      };
+    },
   });
   protected readonly testForm = form(
     this.testModel,
@@ -206,20 +217,33 @@ export class KulamailConnectionComponent {
 
   protected async activate(): Promise<void> {
     const test = this.testMode();
+    const replaced = this.replaced();
+    const moved = this.connection().senders.filter((sender) => sender.in_use).map((sender) => sender.store_name).join(', ');
+    const effect = moved
+      ? `Effet immédiat : les boutiques déjà sous KulaMail (${moved}) enverront leurs prochains messages par « ${this.connection().space_name} ». Les autres gardent leur transport actuel.`
+      : 'Les boutiques restent sur leur transport actuel jusqu’à ce que vous choisissiez KulaMail dans les réglages.';
     if (
       await this.confirm.confirm({
         title: test ? 'Activer un espace de test ?' : 'Activer cette connexion ?',
         message:
           (test
             ? 'Un espace de test ne remet pas les messages à vos clients. Ne l’utilisez jamais pour une boutique ouverte. '
-            : 'Les boutiques restent sur leur transport actuel jusqu’à ce que vous choisissiez KulaMail dans les réglages. ') +
-          'Si une autre connexion de cette entité est active, elle est retirée définitivement : pour la réutiliser, vous devrez l’ajouter de nouveau avec ses clés.',
+            : '') +
+          effect +
+          (replaced
+            ? ` La connexion active « ${replaced.space_name} » est retirée définitivement : pour la réutiliser, vous devrez l’ajouter de nouveau avec ses clés.`
+            : ''),
         confirmLabel: 'Activer',
       })
     ) {
       await this.run(
-        () => this.api.activateAdminKulamail(this.connection().id, { accept_test_mode: test }),
-        'Connexion active. Choisissez KulaMail comme transport pour l’utiliser.',
+        () => this.api.activateAdminKulamail(this.connection().id, {
+          accept_test_mode: test,
+          replaces: replaced?.id ?? null,
+        }),
+        moved
+          ? 'Connexion active. Les boutiques déjà sous KulaMail l’utilisent dès maintenant.'
+          : 'Connexion active. Choisissez KulaMail comme transport pour l’utiliser.',
       );
     }
   }

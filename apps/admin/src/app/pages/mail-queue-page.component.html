@@ -31,12 +31,12 @@
         {{ h.unconfirmed_receipts }}.
       </gelyan-admin-alert>
     }
-    @if (h.status !== 'ok') {
+    @if (h.sending !== 'ok') {
       <gelyan-admin-alert
-        [family]="h.status === 'outage' ? 'danger' : 'warn'"
+        [family]="h.sending === 'outage' ? 'danger' : 'warn'"
         data-testid="mail-health-alert"
       >
-        <strong>{{ healthLabel(h.status).label }}.</strong>
+        <strong>{{ healthLabel(h.sending).label }}.</strong>
         @if (h.oldest_due_seconds != null) {
           Le plus ancien e-mail attend depuis {{ oldestDue(h.oldest_due_seconds) }}.
         }
@@ -137,7 +137,7 @@
             </thead>
             <tbody class="divide-y divide-line">
               @for (item of list.items; track item.id) {
-                @let state = stateLabel(item.state);
+                @let state = stateLabel(item.state, item.simulated);
                 <tr>
                   <td class="whitespace-nowrap px-3 py-2">{{ date(item.created_at) }}</td>
                   <td class="px-3 py-2">
@@ -193,7 +193,7 @@
                 @if (selectedId() === item.id) {
                   <tr class="bg-surface-2" [id]="'mail-detail-' + item.id">
                     <td colspan="6" class="p-4">
-                      <gelyan-admin-mail-detail [id]="item.id" (changed)="refresh()" />
+                      <gelyan-admin-mail-detail [id]="item.id" [row]="item" (changed)="refresh()" />
                     </td>
                   </tr>
                 }

@@ -36,7 +36,13 @@
         {{ date(current.last_callback_at) || 'Aucun' }}
         @if (current.last_test?.outcome === 'accepted') {
           <span class="block text-text-muted">
-            {{ current.last_test?.callback_at ? 'Reçu pour le dernier test.' : 'En attente pour le dernier test.' }}
+            @if (!current.last_test?.callback_at) {
+              En attente pour le dernier test.
+            } @else if (current.last_test?.callback_current) {
+              Reçu pour le dernier test.
+            } @else {
+              Nouveau test requis : le webhook ou son secret a changé depuis.
+            }
           </span>
         }
       </dd>
@@ -47,7 +53,9 @@
     <h4 class="font-semibold">Clés</h4>
     <p class="text-sm">
       Clé d’envoi ·
-      @if (current.send_key_waiting_for_test) {
+      @if (current.send_key_refused) {
+        refusée par KulaMail, remplacez-la pour continuer les envois
+      } @else if (current.send_key_waiting_for_test) {
         {{ current.send_key_ready ? 'nouvelle clé à tester, l’ancienne reste utilisée' : 'à tester' }}
       } @else { prête }
     </p>
@@ -173,7 +181,12 @@
 
   @if (error()) { <gelyan-admin-alert family="danger">{{ error() }}</gelyan-admin-alert> }
   <div class="flex flex-wrap gap-2 border-t border-line pt-4">
-    @if (current.status === 'draft') {
+    @if (testMode() && !testSpacesAllowed()) {
+      <p class="basis-full text-sm" data-testid="kulamail-test-space">
+        Un espace de test ne remet aucun message à vos clients : il ne peut pas servir une boutique
+        ouverte. Vous pouvez y envoyer des tests, mais pas l’activer.
+      </p>
+    } @else if (current.status === 'draft') {
       <button matButton="filled" type="button" [disabled]="busy() || !current.send_key_ready" (click)="activate()">Activer la connexion</button>
       @if (!current.send_key_ready) {
         <p class="self-center text-sm text-text-muted">Un test accepté est nécessaire avant l’activation.</p>

@@ -21,6 +21,7 @@ const CONNECTION = {
   callback_path: '/api/webhooks/v1/kulamail/opaque',
   send_key_ready: false,
   send_key_waiting_for_test: true,
+  send_key_refused: false,
   full_key_stored: false,
   webhook_registered: false,
   callback_origin: null as string | null,
@@ -33,6 +34,7 @@ const CONNECTION = {
 const overview = (connections: object[], demo_mode = false) => ({
   connections,
   demo_mode,
+  test_spaces_allowed: true,
   legal_entities: [{ id: 'e1', name: 'Kopang SAS' }],
 });
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -131,6 +133,7 @@ describe('KulamailSettingsComponent (P1.3e)', () => {
         sender_email: 'a@example.test',
         started_at: '2026-12-10T10:00:00Z',
         callback_at: null,
+        callback_current: false,
         failure_code: null,
       },
     };
@@ -144,7 +147,7 @@ describe('KulamailSettingsComponent (P1.3e)', () => {
     first.button('Activer la connexion')!.click();
     await first.settle();
     const activate = http.expectOne(`${URL}/connections/k1/activate`);
-    expect(activate.request.body).toEqual({ accept_test_mode: false });
+    expect(activate.request.body).toEqual({ accept_test_mode: false, replaces: null });
     activate.flush({ type: 'urn:gelyan:error:sender_not_tested' }, { status: 409, statusText: 'x' });
     await first.settle();
     http.expectOne(URL).flush(overview([tested]));
@@ -226,12 +229,88 @@ describe('KulamailSettingsComponent (P1.3e)', () => {
     http.expectOne(URL).flush(overview([CONNECTION]));
   });
 
-  it.each(['live', 'test'])('warns that activating a %s space retires the active connection for good', async (mode) => {
+  it('promises no change of transport for a first activation', async () => {
     confirm.mockResolvedValue(false);
-    const { button, settle } = await create(overview([{ ...CONNECTION, mode, send_key_ready: true }]));
+    const { button, settle } = await create(overview([{ ...CONNECTION, send_key_ready: true }]));
     button('Activer la connexion')!.click();
     await settle();
-    expect(confirm.mock.lastCall?.[0].message).toContain('elle est retirée définitivement');
+    const { message } = confirm.mock.lastCall![0];
+    expect(message).toContain('restent sur leur transport actuel');
+    expect(message).not.toContain('retirée');
+  });
+
+  it('names the replaced connection and the shops that move at once', async () => {
+    const senders = [
+      { ...CONNECTION.senders[0], in_use: true },
+      { ...CONNECTION.senders[0], store_id: 's2', store_name: 'Atelier', in_use: false },
+    ];
+    const active = { ...CONNECTION, id: 'k0', space_name: 'Ancien espace', status: 'active', senders };
+    const other = { ...active, id: 'k9', space_name: 'Autre société', legal_entity_id: 'e2' };
+    const draft = { ...CONNECTION, send_key_ready: true, senders };
+    const { button, settle } = await create(overview([other, active, draft]));
+    button('Activer la connexion')!.click();
+    await settle();
+    const { message } = confirm.mock.lastCall![0];
+    expect(message).toContain('« Ancien espace » est retirée définitivement');
+    expect(message).toContain('Effet immédiat : les boutiques déjà sous KulaMail (Kopang)');
+    expect(message).not.toMatch(/Autre société|Atelier/);
+    const request = http.expectOne(`${URL}/connections/k1/activate`);
+    expect(request.request.body).toEqual({ accept_test_mode: false, replaces: 'k0' });
+    request.flush({ ...draft, status: 'active' });
+    await settle();
+    http.expectOne(URL).flush(overview([{ ...draft, status: 'active' }]));
+  });
+
+  it('does not offer a test space to a shop open to customers', async () => {
+    const { host, button } = await create({
+      ...overview([{ ...CONNECTION, mode: 'test', send_key_ready: true }]),
+      test_spaces_allowed: false,
+    });
+    expect(button('Activer la connexion')).toBeUndefined();
+    expect(host.querySelector('[data-testid="kulamail-test-space"]')?.textContent).toContain('ne remet aucun message');
+  });
+
+  it('asks for a new test once the webhook changed, and reports a refused key', async () => {
+    const { host } = await create(
+      overview([
+        {
+          ...CONNECTION,
+          send_key_ready: true,
+          send_key_refused: true,
+          last_test: {
+            outcome: 'accepted', sender_email: 'a@example.test', started_at: '2026-12-10T10:00:00Z',
+            callback_at: '2026-12-10T10:01:00Z', callback_current: false, failure_code: null,
+          },
+        },
+      ]),
+    );
+    const callback = host.querySelector('[data-testid="kulamail-last-callback"]')?.textContent;
+    expect(callback).toContain('Nouveau test requis');
+    expect(callback).not.toContain('Reçu pour le dernier test');
+    expect(host.textContent).toContain('refusée par KulaMail');
+  });
+
+  it('keeps the chosen store of a test through a refresh, and drops it once it is gone', async () => {
+    const senders = [CONNECTION.senders[0], { ...CONNECTION.senders[0], store_id: 's2', store_name: 'Atelier' }];
+    const { host, button, fill, settle } = await create(overview([{ ...CONNECTION, full_key_stored: true, senders }]));
+    const store = () => Array.from(host.querySelectorAll('select')).find((s) => s.textContent?.includes('Kopang'))!;
+    store().value = 's2';
+    store().dispatchEvent(new Event('input'));
+    store().dispatchEvent(new Event('change'));
+    fill('kulamail-test-sender', 'atelier@example.test');
+    const refresh = async (next: object[]) => {
+      button('Retirer la clé à droits étendus')!.click();
+      await settle();
+      http.expectOne(`${URL}/connections/k1/full-key`).flush(CONNECTION);
+      await settle();
+      http.expectOne(URL).flush(overview([{ ...CONNECTION, full_key_stored: true, senders: next }]));
+      await settle();
+    };
+    const sender = () => host.querySelector<HTMLInputElement>('[data-testid="kulamail-test-sender"]')!.value;
+    await refresh([...senders].reverse());
+    expect([store().value, sender()]).toEqual(['s2', 'atelier@example.test']);
+    await refresh([senders[0]]);
+    expect([store().value, sender()]).toEqual(['s1', '']);
   });
 
   it('lists a retired connection while its keys are still stored', async () => {

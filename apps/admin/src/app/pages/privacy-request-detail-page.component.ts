@@ -5,18 +5,19 @@ import { RouterLink } from '@angular/router';
 import { GelyanAPIService, getPrivacyRequestResource, type PrivacyRecordDto } from '@gelyan/sdk-angular';
 import { firstValueFrom } from 'rxjs';
 
-import { formatAdminDate, formatAdminDateTime } from '../core/admin-dates';
+import { formatAdminDate, formatAdminDateTime, parisInstant, parisInstants } from '../core/admin-dates';
 import { translateAdminApiError } from '../core/admin-error';
 import {
   ARCHIVE_EXCEPTION_PURPOSE_LABELS, PRIVACY_BASIS_LABELS, PRIVACY_EXPORT_SCOPE_LABELS, PRIVACY_MESSAGE_LABELS,
   PRIVACY_NOTICE_LABELS, PRIVACY_ORIGIN_LABELS, PRIVACY_OUTCOME_LABELS, PRIVACY_RECORD_TYPE_LABELS,
-  RETENTION_GROUND_LABELS, mailStateLabel, privacyAuditLabel, privacyDecisionLabel, privacyIdentityLabel,
+  RECEIPT_CHANNEL_LABELS, RETENTION_GROUND_LABELS, mailStateLabel, privacyAuditLabel, privacyDecisionLabel, privacyIdentityLabel,
   privacyRightsLabel, privacyStatusLabel,
 } from '../core/admin-status-labels';
 import { ConfirmActionService } from '../core/confirm-action.service';
+import { AdminAlertComponent } from '../ui/admin-alert.component';
 import { AdminStatusBadgeComponent } from '../ui/admin-status-badge.component';
 
-type Mode = 'verify' | 'verifyReply' | 'decide' | 'link' | 'extend' | 'notice' | 'close';
+type Mode = 'verify' | 'verifyReply' | 'decide' | 'link' | 'extend' | 'handoff' | 'notice' | 'close';
 
 interface RetentionItem {
   order_number?: string; number?: string; case_reference?: string; kind?: string;
@@ -32,7 +33,7 @@ const ERASURE_LABELS: Readonly<Record<string, string>> = {
 
 @Component({
   selector: 'gelyan-admin-privacy-request-detail',
-  imports: [RouterLink, MatButtonModule, FormRoot, FormField, AdminStatusBadgeComponent],
+  imports: [RouterLink, MatButtonModule, FormRoot, FormField, AdminAlertComponent, AdminStatusBadgeComponent],
   template: `
     <section class="space-y-4" aria-labelledby="privacy-detail-title">
       <a class="inline-flex min-h-11 items-center text-link underline" routerLink="/privacy">Demandes RGPD</a>
@@ -84,6 +85,12 @@ const ERASURE_LABELS: Readonly<Record<string, string>> = {
         @if (open()) {
           <section class="space-y-3 rounded-lg border border-line bg-surface p-4" aria-labelledby="actions-title">
             <h2 id="actions-title" class="font-semibold">Actions</h2>
+            @if (current.extension_notice_refused) {
+              <gelyan-admin-alert family="danger" title="L’avis de prolongation n’est pas parvenu à la personne" data-testid="extension-refused">
+                Le délai initial s’applique tant qu’elle n’est pas informée. Prévenez-la par un autre moyen
+                avant ce délai, puis consignez la remise.
+              </gelyan-admin-alert>
+            }
             <div class="flex flex-wrap gap-2">
               @if (summary.status === 'received') {
                 <button mat-stroked-button type="button" [disabled]="busy()" (click)="resend()">Renvoyer le lien de confirmation</button>
@@ -101,6 +108,9 @@ const ERASURE_LABELS: Readonly<Record<string, string>> = {
                   <button mat-stroked-button type="button" [disabled]="busy()" (click)="erase()">Exécuter l’effacement</button>
                 }
                 <button mat-stroked-button type="button" (click)="choose('notice')">Consigner le suivi d’un destinataire</button>
+              }
+              @if (current.extension_notice_refused) {
+                <button mat-stroked-button type="button" (click)="choose('handoff')">Consigner la remise de l’avis</button>
               }
               @if (!summary.extended) {
                 <button mat-stroked-button type="button" (click)="choose('extend')">Prolonger le délai</button>
@@ -145,6 +155,21 @@ const ERASURE_LABELS: Readonly<Record<string, string>> = {
                       </select></label>
                     <label class="grid gap-1">Motif (complexité ou nombre de demandes)
                       <textarea class="rounded-md border border-line p-2" rows="3" [formField]="fields.text"></textarea></label>
+                  }
+                  @case ('handoff') {
+                    <label class="grid gap-1">Moyen de remise
+                      <select class="rounded-md border border-line bg-surface p-2" [formField]="fields.choice">
+                        @for (option of channelOptions; track option[0]) { <option [value]="option[0]">{{ option[1] }}</option> }
+                      </select></label>
+                    <label class="grid gap-1">Date et heure réelles de la remise (heure de Paris)
+                      <input type="datetime-local" class="rounded-md border border-line p-2" [formField]="fields.reference" /></label>
+                    @if (repeatedHour()) {
+                      <label class="grid gap-1">Cette heure a eu lieu deux fois (passage à l’heure d’hiver)
+                        <select class="rounded-md border border-line bg-surface p-2" [formField]="fields.passage">
+                          <option value="first">Premier passage, heure d’été</option>
+                          <option value="second">Second passage, heure d’hiver</option>
+                        </select></label>
+                    }
                   }
                   @case ('notice') {
                     <label class="grid gap-1">Destinataire<input class="rounded-md border border-line p-2" [formField]="fields.reference" /></label>
@@ -294,7 +319,10 @@ export class PrivacyRequestDetailPageComponent {
   protected readonly busy = signal(false);
   protected readonly error = signal('');
   protected readonly message = signal('');
-  protected readonly model = signal({ text: '', choice: '', reference: '' });
+  protected readonly model = signal({ text: '', choice: '', reference: '', passage: 'first' });
+  protected readonly repeatedHour = computed(() =>
+    this.mode() === 'handoff' && parisInstants(this.model().reference).length > 1);
+  protected readonly channelOptions = Object.entries(RECEIPT_CHANNEL_LABELS);
   protected readonly fields = form(this.model, (path) => {
     maxLength(path.text, 4000);
     maxLength(path.reference, 254);
@@ -308,9 +336,9 @@ export class PrivacyRequestDetailPageComponent {
 
   protected choose(mode: Mode | null) {
     const defaults: Partial<Record<Mode, string>> = {
-      link: 'order', extend: '2', notice: 'notified', close: this.defaultOutcome(),
+      link: 'order', extend: '2', handoff: 'post', notice: 'notified', close: this.defaultOutcome(),
     };
-    this.model.set({ text: '', choice: mode ? defaults[mode] ?? '' : '', reference: '' });
+    this.model.set({ text: '', choice: mode ? defaults[mode] ?? '' : '', reference: '', passage: 'first' });
     this.mode.set(mode);
     this.error.set('');
     this.message.set('');
@@ -329,8 +357,20 @@ export class PrivacyRequestDetailPageComponent {
   private async submit() {
     const current = this.request();
     const mode = this.mode();
-    const { text, choice, reference } = this.model();
+    const { text, choice, reference, passage } = this.model();
     if (!current || !mode) return;
+    if (mode === 'handoff') {
+      const handed_at = parisInstant(reference, passage);
+      if (!handed_at) {
+        this.error.set(reference
+          ? 'Cette heure n’existe pas à Paris ce jour-là (passage à l’heure d’été).'
+          : 'Indiquez la date et l’heure de la remise.');
+        return;
+      }
+      return this.run(() => this.api.recordPrivacyExtensionHandoff(this.id(), {
+        revision: current.revision, channel: choice, handed_at,
+      }));
+    }
     if (!text.trim() || ((mode === 'link' || mode === 'notice') && !reference.trim())) {
       this.error.set('Renseignez tous les champs de l’action.');
       return;

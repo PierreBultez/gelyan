@@ -31,7 +31,7 @@ import { MailDetailComponent } from './mail-detail.component';
       } @else if (mails.hasValue()) {
         <ul class="divide-y divide-line border-t border-line">
           @for (item of mails.value().items; track item.id) {
-            @let state = stateLabel(item.state);
+            @let state = stateLabel(item.state, item.simulated);
             <li class="space-y-3 p-4">
               <div class="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
                 <button
@@ -47,7 +47,7 @@ import { MailDetailComponent } from './mail-detail.component';
                 @if (item.needs_attention) { <strong>À traiter</strong> }
               </div>
               @if (selected() === item.id) {
-                <gelyan-admin-mail-detail [id]="item.id" (changed)="mails.reload()" />
+                <gelyan-admin-mail-detail [id]="item.id" [row]="item" (changed)="mails.reload()" />
               }
             </li>
           } @empty {

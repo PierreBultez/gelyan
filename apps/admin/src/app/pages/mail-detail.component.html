@@ -1,6 +1,6 @@
 @if (detail(); as current) {
   @let item = current.item;
-  @let state = stateLabel(item.state);
+  @let state = stateLabel(item.state, item.simulated);
   <div class="space-y-4 text-sm" data-testid="mail-detail">
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
       <gelyan-admin-status-badge [label]="state.label" [family]="state.family" />
@@ -10,7 +10,11 @@
       }
     </div>
     @if (reasonLabel(item.state_reason); as reason) { <p>{{ reason }}</p> }
-    @if (item.state === 'delivered') {
+    @if (item.simulated) {
+      <p class="text-text-muted">
+        Résultat simulé par l’espace de test de KulaMail. Aucun message n’a été remis au destinataire.
+      </p>
+    } @else if (item.state === 'delivered') {
       <p class="text-text-muted">
         Le serveur du destinataire a accepté le message. Cela ne prouve ni son classement ni sa lecture.
       </p>
@@ -32,7 +36,12 @@
         répondra. Vérifiez l’état des envois.
       </gelyan-admin-alert>
     }
-    @if (current.actions.can_close && !current.actions.can_retry) {
+    @if (item.context.withdrawal_id && item.needs_attention && item.state !== 'waiting' && !current.actions.can_retry) {
+      <p data-testid="receipt-advice">
+        Si le client n’a pas reçu cet accusé, remettez-le par un autre moyen durable et consignez cette
+        remise dans <a [routerLink]="['/withdrawals', item.context.withdrawal_id]" class="text-link underline">le dossier de rétractation</a>.
+      </p>
+    } @else if (current.actions.close_bases.length && !current.actions.can_retry) {
       <p>
         Gelyan ne renvoie pas ce message. Contactez le client par un autre moyen si l’information est
         nécessaire, puis clôturez l’alerte.
@@ -71,10 +80,7 @@
       </p>
     }
     @if (item.requires_relay_decision && current.actions.can_retry) {
-      <p data-testid="mail-relay-decision">
-        Le moyen d’envoi a changé depuis la tentative à l’issue incertaine. Le client a peut-être déjà
-        reçu cet e-mail : le relancer peut produire un doublon.
-      </p>
+      <p data-testid="mail-relay-decision">{{ relayQuestion(current) }}</p>
     }
 
     <div class="flex flex-wrap gap-2">
@@ -94,14 +100,9 @@
           Relancer…
         </button>
       }
-      @if (current.actions.can_close) {
-        @if (item.transport_code === 'kulamail') {
-          <button matButton type="button" [disabled]="busy()" (click)="close('confirmed_at_provider')">
-            Envoi constaté dans KulaMail…
-          </button>
-        }
-        <button matButton type="button" [disabled]="busy()" (click)="close('handled_otherwise')">
-          Traité autrement…
+      @for (basis of current.actions.close_bases; track basis) {
+        <button matButton type="button" [disabled]="busy()" (click)="close(current, basis)">
+          {{ closeLabels[basis] }}
         </button>
       }
     </div>
@@ -148,7 +149,7 @@
         }
         @if (item.smtp_reply_code) {
           <div>
-            <dt class="text-xs text-text-muted">Réponse SMTP</dt>
+            <dt class="text-xs text-text-muted">{{ item.transport_code === 'kulamail' ? 'Réponse HTTP de KulaMail' : 'Réponse SMTP' }}</dt>
             <dd>{{ item.smtp_reply_code }}</dd>
           </div>
         }

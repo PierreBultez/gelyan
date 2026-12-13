@@ -108,7 +108,7 @@ describe('Configuration by topic', () => {
       http.expectOne('/api/admin/v1/dashboard').flush(dashboard);
     }
     if (category === 'mail' && canWriteConfig()) {
-      http.expectOne('/api/admin/v1/mail/kulamail').flush({ connections: [], legal_entities: [], demo_mode: false });
+      http.expectOne('/api/admin/v1/mail/kulamail').flush({ connections: [], legal_entities: [], demo_mode: false, test_spaces_allowed: false });
     }
     await render(fixture);
     return { fixture, root: fixture.nativeElement as HTMLElement };
@@ -280,6 +280,12 @@ describe('Configuration by topic', () => {
     await render(fixture);
     expect(root.querySelector('[role="alert"]')?.textContent).toContain('Boutiques concernées : Kopang. Activez une connexion');
     expect(select.value).toBe('kulamail');
+
+    // Once saved, the connections are read again: the stores they serve have changed.
+    click(root, 'Enregistrer');
+    http.expectOne((request) => request.method === 'PUT').flush({ values: [] });
+    await render(fixture);
+    http.expectOne('/api/admin/v1/mail/kulamail').flush({ connections: [], legal_entities: [], demo_mode: false, test_spaces_allowed: false });
   });
 
   it('keeps all controls read-only for an operator', async () => {

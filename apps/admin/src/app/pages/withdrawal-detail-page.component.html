@@ -190,7 +190,7 @@
       @if (current.email_id; as emailId) {
         <gelyan-admin-mail-detail [id]="emailId" (changed)="resource.reload()" />
       } @else {
-        <p>{{ mailLabel(summary.receipt_state).label }}</p>
+        <p>{{ mailLabel(summary.receipt_state, summary.receipt_simulated).label }}</p>
       }
 
       <details>
@@ -226,13 +226,22 @@
             </select>
           </mat-form-field>
           <mat-form-field appearance="outline">
-            <mat-label>Date et heure réelles de la remise</mat-label>
+            <mat-label>Date et heure réelles de la remise (heure de Paris)</mat-label>
             <input matInput type="datetime-local" [formField]="handoff.handedAt" />
-            <mat-hint>Heure de cet appareil, entre le dépôt de la déclaration et maintenant.</mat-hint>
+            <mat-hint>Entre le dépôt de la déclaration et maintenant.</mat-hint>
             @for (problem of handoff.handedAt().errors(); track problem.kind) {
               <mat-error>{{ problem.message }}</mat-error>
             }
           </mat-form-field>
+          @if (repeatedHour()) {
+            <mat-form-field appearance="outline">
+              <mat-label>Cette heure a eu lieu deux fois (passage à l’heure d’hiver)</mat-label>
+              <select matNativeControl [formField]="handoff.passage" data-testid="handoff-passage">
+                <option value="first">Premier passage, heure d’été</option>
+                <option value="second">Second passage, heure d’hiver</option>
+              </select>
+            </mat-form-field>
+          }
           <mat-form-field appearance="outline">
             <mat-label>Preuve conservée</mat-label>
             <textarea matInput [formField]="handoff.evidence"></textarea>

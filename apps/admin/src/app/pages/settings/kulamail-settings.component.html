@@ -21,7 +21,11 @@
       </gelyan-admin-alert>
     } @else {
       @for (connection of open(); track connection.id) {
-        <gelyan-kulamail-connection [connection]="connection" (changed)="overview.reload()" />
+        <gelyan-kulamail-connection
+          [connection]="connection"
+          [replaced]="replacedBy(connection)"
+          [testSpacesAllowed]="current.test_spaces_allowed"
+          (changed)="overview.reload()" />
       } @empty {
         <p class="text-sm">Aucune connexion. Ajoutez un espace KulaMail pour commencer.</p>
       }
@@ -42,7 +46,7 @@
               <option value="live">Production</option>
               <option value="test">Test</option>
             </select>
-            <mat-hint>Le type doit correspondre à l’espace où la clé a été créée.</mat-hint>
+            <mat-hint>Le type doit correspondre à l’espace où la clé a été créée.@if (!current.test_spaces_allowed) { Un espace de test ne pourra pas être activé ici.}</mat-hint>
           </mat-form-field>
           <mat-form-field appearance="outline">
             <mat-label>Clé d’envoi</mat-label>

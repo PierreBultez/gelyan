@@ -360,8 +360,10 @@ export function isMailState(value: string | null | undefined): value is AdminMai
   return !!value && Object.hasOwn(MAIL_STATE_LABELS, value);
 }
 
-export function mailStateLabel(state: string | null | undefined): AdminStatusLabel {
-  return lookup(MAIL_STATE_LABELS, state ?? 'waiting');
+/** `simulated`: a KulaMail test space reports the same states without delivering anything. */
+export function mailStateLabel(state: string | null | undefined, simulated = false): AdminStatusLabel {
+  const label = lookup(MAIL_STATE_LABELS, state ?? 'waiting');
+  return simulated ? { ...label, label: `${label.label} · simulation` } : label;
 }
 
 /** Motif assaini d'un rejet : seule la nature du refus est conservée. */
@@ -576,6 +578,9 @@ export const MAIL_FAILURE_CODE_LABELS: Readonly<Record<string, string>> = {
   invalid_mail_config: 'Réglages d’envoi invalides',
   transport_unavailable: 'Module d’envoi indisponible',
   route_mismatch: 'Serveur d’envoi modifié pendant l’envoi',
+  restored_from_backup: 'Boutique restaurée depuis une sauvegarde : vérifiez si ce message est déjà parti',
+  database_copy: 'Envoi neutralisé dans cette copie de la base',
+  relay_not_local: 'Envoi externe bloqué : ce serveur utilise le KulaMail simulé',
   relay_changed: 'Serveur d’envoi modifié depuis l’issue incertaine',
   scope_mismatch: 'Boutique incohérente',
   smtp_auth_failed: 'Identifiants SMTP refusés',
@@ -768,6 +773,7 @@ export const PRIVACY_AUDIT_LABELS: Readonly<Record<string, string>> = {
   export_downloaded: 'Export téléchargé',
   erasure_executed: 'Effacement exécuté',
   deadline_extended: 'Délai prolongé',
+  extension_notice_handed_over: 'Avis de prolongation remis par un autre moyen',
   recipient_notice_recorded: 'Suivi des destinataires consigné',
   request_closed: 'Demande clôturée',
   archive_read: 'Lecture de l’archive restreinte',

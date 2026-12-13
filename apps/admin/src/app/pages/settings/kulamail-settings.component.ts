@@ -3,7 +3,7 @@ import { FormField, FormRoot, form, required } from '@angular/forms/signals';
 import { MatButtonModule } from '@angular/material/button';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
-import { GelyanAPIService, type KulamailModeDto, getAdminKulamailResource } from '@gelyan/sdk-angular';
+import { GelyanAPIService, type KulamailConnectionDto, type KulamailModeDto, getAdminKulamailResource } from '@gelyan/sdk-angular';
 import { firstValueFrom } from 'rxjs';
 
 import { formatAdminDateTime } from '../../core/admin-dates';
@@ -53,6 +53,23 @@ export class KulamailSettingsComponent {
     },
     { submission: { action: async () => this.connect() } },
   );
+
+  /** The saved mail settings decide which stores and senders each connection serves. */
+  refresh(): void {
+    this.overview.reload();
+  }
+
+  /** Activating `connection` retires this one. */
+  protected replacedBy(connection: KulamailConnectionDto): KulamailConnectionDto | null {
+    return (
+      this.open().find(
+        (other) =>
+          other.status === 'active' &&
+          other.id !== connection.id &&
+          other.legal_entity_id === connection.legal_entity_id,
+      ) ?? null
+    );
+  }
 
   protected start(): void {
     this.error.set('');

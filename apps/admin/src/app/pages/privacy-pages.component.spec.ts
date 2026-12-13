@@ -96,4 +96,36 @@ describe('Privacy Admin pages (P1.3c)', () => {
     }
     expect(Object.keys(PRIVACY_AUDIT_LABELS)).toContain('verified_by_email_link');
   });
+
+  it('announces a refused extension notice and records how the person was informed', async () => {
+    const fixture = TestBed.createComponent(PrivacyRequestDetailPageComponent);
+    fixture.componentRef.setInput('id', 'req-1');
+    fixture.detectChanges();
+    const detail = {
+      summary: { ...SUMMARY, extended: true }, revision: 4, extension_notice_refused: true, reply_verified: true,
+      records: [], exports: [], messages: [], notices: [], audit: [], retention: {},
+    };
+    http.expectOne(`${LIST}/req-1`).flush(detail);
+    await tick();
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-testid="extension-refused"]')?.textContent).toContain('Le délai initial s’applique');
+    const button = (label: string) => Array.from(el.querySelectorAll('button')).find((b) => b.textContent?.includes(label))!;
+    button('Consigner la remise de l’avis').click();
+    fixture.detectChanges();
+    const date = el.querySelector<HTMLInputElement>('input[type="datetime-local"]')!;
+    date.value = '2026-12-12T10:30';
+    date.dispatchEvent(new Event('input'));
+    button('Enregistrer').click();
+    await tick();
+    const sent = http.expectOne(`${LIST}/req-1/extension-handoff`);
+    expect(sent.request.body).toEqual({ revision: 4, channel: 'post', handed_at: '2026-12-12T09:30:00.000Z' });
+    sent.flush(null);
+    await tick();
+    fixture.detectChanges();
+    http.expectOne(`${LIST}/req-1`).flush({ ...detail, extension_notice_refused: false });
+    await tick();
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="extension-refused"]')).toBeNull();
+  });
 });

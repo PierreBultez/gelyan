@@ -60,10 +60,12 @@ import { mailStateLabel, WITHDRAWAL_REVIEW_LABELS, WITHDRAWAL_STATUS_LABELS, wit
                     <p>Échéance indicative le {{ date(item.deadline) }}</p>
                   }
                   <p class="text-sm text-text-muted">
-                    Accusé · {{ mailLabel(item.receipt_state).label }}
+                    Accusé · {{ mailLabel(item.receipt_state, item.receipt_simulated).label }}
                   </p>
                   @if (item.receipt_needs_attention) {
                     <p class="text-sm font-semibold">Accusé à traiter</p>
+                  } @else if (item.receipt_retrying) {
+                    <p class="text-sm">Nouvel essai d’envoi automatique prévu</p>
                   }
                 </div>
               </li>

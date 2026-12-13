@@ -1,10 +1,11 @@
-import { Component, computed, inject, input, output, signal } from '@angular/core';
+import { Component, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { RouterLink } from '@angular/router';
 import {
   type AdminMailDecisionBasisDto,
   type AdminMailOutboxDetailDto,
+  type AdminMailOutboxItemDto,
   GelyanAPIService,
   getAdminMailOutboxItemResource,
 } from '@gelyan/sdk-angular';
@@ -24,6 +25,18 @@ import { ConfirmActionService } from '../core/confirm-action.service';
 import { AdminAlertComponent } from '../ui/admin-alert.component';
 import { AdminStatusBadgeComponent } from '../ui/admin-status-badge.component';
 
+const CLOSE_LABELS: Readonly<Record<AdminMailDecisionBasisDto, string>> = {
+  confirmed_at_provider: 'Envoi constaté dans KulaMail…',
+  not_received_by_provider: 'Absence constatée dans KulaMail…',
+  handled_otherwise: 'Traité autrement…',
+};
+
+/** What the operator sees of a message: a change of one of these facts makes the detail stale. */
+const facts = (item: AdminMailOutboxItemDto): string =>
+  JSON.stringify([
+    item.status, item.state, item.state_at, item.state_reason, item.attempts, item.needs_attention, item.unconfirmed,
+  ]);
+
 const SOURCES: Readonly<Record<string, string>> = { gelyan: 'Gelyan', provider: 'KulaMail' };
 
 /**
@@ -37,6 +50,8 @@ const SOURCES: Readonly<Record<string, string>> = { gelyan: 'Gelyan', provider: 
 })
 export class MailDetailComponent {
   readonly id = input.required<string>();
+  /** Row of the host list, refreshed on its own: the detail follows it. */
+  readonly row = input<AdminMailOutboxItemDto | null>(null);
   readonly changed = output<void>();
 
   private readonly api = inject(GelyanAPIService);
@@ -49,6 +64,7 @@ export class MailDetailComponent {
   protected readonly busy = signal(false);
   protected readonly error = signal('');
 
+  protected readonly closeLabels = CLOSE_LABELS;
   protected readonly date = formatAdminDateTime;
   protected readonly stateLabel = mailStateLabel;
   protected readonly reasonLabel = mailStateReasonLabel;
@@ -56,6 +72,16 @@ export class MailDetailComponent {
   protected readonly checkLabel = mailCheckLabel;
   protected readonly contextLabel = mailContextLabel;
   protected readonly transportLabel = mailTransportLabel;
+
+  constructor() {
+    effect(() => {
+      const row = this.row();
+      untracked(() => {
+        const shown = this.detail();
+        if (row && shown && !this.busy() && facts(row) !== facts(shown.item)) this.resource.reload();
+      });
+    });
+  }
 
   /** For a host that changed the case the message belongs to. */
   refresh(): void {
@@ -80,7 +106,7 @@ export class MailDetailComponent {
       basis === 'not_received_by_provider'
         ? 'Confirmez-vous avoir vérifié dans KulaMail que ce message n’a pas été accepté ? S’il l’a été, le client le recevra deux fois.'
         : changeRelay
-          ? 'Le client a peut-être déjà reçu cet e-mail. La relance par le nouveau serveur peut produire un doublon.'
+          ? this.relayQuestion(detail)
           : null;
     if (
       question &&
@@ -102,7 +128,14 @@ export class MailDetailComponent {
     );
   }
 
-  protected async close(basis: AdminMailDecisionBasisDto): Promise<void> {
+  protected relayQuestion(detail: AdminMailOutboxDetailDto): string {
+    return detail.item.status === 'uncertain'
+      ? 'Le moyen d’envoi a changé depuis la tentative à l’issue incertaine. Le client a peut-être déjà reçu cet e-mail : le relancer peut produire un doublon.'
+      : 'Le moyen d’envoi a changé depuis la première demande, qui a été refusée. La relance utilisera le nouveau.';
+  }
+
+  /** The decision carries the state on screen: the server refuses it if the message changed since. */
+  protected async close(detail: AdminMailOutboxDetailDto, basis: AdminMailDecisionBasisDto): Promise<void> {
     const confirmed = await this.confirm.confirm({
       title: 'Clôturer l’alerte ?',
       message:
@@ -113,7 +146,7 @@ export class MailDetailComponent {
     });
     if (confirmed) {
       await this.run(
-        () => this.api.closeAdminMailOutboxItem(this.id(), { basis }),
+        () => this.api.closeAdminMailOutboxItem(this.id(), { basis, revision: detail.revision }),
         () => 'Alerte clôturée. La décision figure dans la chronologie.',
       );
     }

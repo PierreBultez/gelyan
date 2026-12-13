@@ -1,6 +1,6 @@
 import { NgTemplateOutlet } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
-import { Component, computed, inject, input, linkedSignal, signal, viewChildren } from '@angular/core';
+import { Component, computed, inject, input, linkedSignal, signal, viewChild, viewChildren } from '@angular/core';
 import { applyEach, disabled, form, validate } from '@angular/forms/signals';
 import { MatButtonModule } from '@angular/material/button';
 import { RouterLink } from '@angular/router';
@@ -49,6 +49,7 @@ export class SettingsPageComponent implements HasUnsavedChanges {
   protected readonly page = computed(() => PAGES[this.category()] ?? PAGES['extensions']);
   protected readonly selected = computed(() => this.scope.selectedScope());
   protected readonly schema = getAdminConfigSchemaResource();
+  private readonly kulamail = viewChild(KulamailSettingsComponent);
   protected readonly values = getAdminConfigValuesResource(computed(() => {
     const selected = this.selected();
     return { scope_type: selected.scopeType, scope_id: selected.scopeId ?? undefined };
@@ -149,6 +150,7 @@ export class SettingsPageComponent implements HasUnsavedChanges {
         scope_type: selected.scopeType, scope_id: selected.scopeId ?? undefined, updates,
       }));
       this.values.set(result);
+      this.kulamail()?.refresh();
       this.message.set(`Réglages enregistrés · ${selected.label}`);
     } catch (error) {
       if (error instanceof HttpErrorResponse && error.status === 422) {

@@ -37,9 +37,10 @@ const FILE = {
 };
 const MAIL_URL = '/api/admin/v1/mail/outbox/mail-1';
 const MAIL = {
+  revision: 'r1',
   item: { id: 'mail-1', status: 'sent', state: 'bounced', context: { kind: 'withdrawal' } },
   timeline: [] as object[],
-  actions: {},
+  actions: { close_bases: [] as string[] },
 };
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -95,7 +96,7 @@ describe('WithdrawalDetailPageComponent — receipt (P1.3e)', () => {
     const request = http.expectOne(`${URL}/receipt-handoffs`);
     expect(request.request.body).toEqual({
       channel: 'post',
-      handed_at: new Date('2026-12-02T10:30').toISOString(),
+      handed_at: '2026-12-02T09:30:00.000Z',
       evidence: 'Recommandé 1A 000',
     });
     request.flush(null);
@@ -123,5 +124,88 @@ describe('WithdrawalDetailPageComponent — receipt (P1.3e)', () => {
     expect(host.textContent).toContain('2 décembre 2026');
     expect(host.textContent).toContain('Camille Admin');
     expect(host.textContent).not.toContain('L’accusé demande une intervention');
+  });
+
+  async function open(file: object) {
+    const fixture = TestBed.createComponent(WithdrawalDetailPageComponent);
+    fixture.componentRef.setInput('id', 'case-1');
+    fixture.detectChanges();
+    const settle = async () => {
+      await tick();
+      fixture.detectChanges();
+    };
+    http.expectOne(URL).flush(file);
+    await settle();
+    http.expectOne(MAIL_URL).flush({ ...MAIL, actions: { close_bases: [], can_check: true } });
+    await settle();
+    const host = fixture.nativeElement as HTMLElement;
+    const button = (label: string) =>
+      Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes(label))!;
+    const type = (field: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string) => {
+      field.value = value;
+      field.dispatchEvent(new Event('input'));
+      field.dispatchEvent(new Event('change'));
+    };
+    return { host, button, type, settle };
+  }
+
+  it.each([200, 409])('keeps a typed decision when the receipt is checked (%s)', async (status) => {
+    const { host, button, type, settle } = await open(FILE);
+    button('Rapprocher une commande').click();
+    await settle();
+    const typed = () => Array.from(host.querySelectorAll<HTMLTextAreaElement>('form textarea'));
+    type(host.querySelector<HTMLInputElement>('form input')!, 'ORD-1');
+    type(typed()[0], 'Motif en cours');
+    type(typed()[1], 'Nom et adresse identiques');
+    button('Vérifier auprès de KulaMail').click();
+    const check = http.expectOne(`${MAIL_URL}/check`);
+    if (status === 200) check.flush(MAIL);
+    else check.flush({ type: 'urn:gelyan:error:checks_busy' }, { status, statusText: 'x' });
+    await settle();
+    http.match(MAIL_URL).forEach((request) => request.flush(MAIL));
+    http.expectOne(URL).flush({ ...FILE, revision: 2 });
+    await settle();
+    expect(typed()[0].value).toBe('Motif en cours');
+
+    // Another change of the case is announced before anything is recorded.
+    button('Enregistrer dans le dossier').click();
+    await settle();
+    http.expectNone(`${URL}/match`);
+    expect(host.textContent).toContain('Le dossier a changé pendant votre saisie');
+    button('Enregistrer dans le dossier').click();
+    await settle();
+    const saved = http.expectOne((request) => request.method === 'POST' && request.url.startsWith(URL));
+    expect(saved.request.body.revision).toBe(2);
+    saved.flush(null);
+    await settle();
+    http.expectOne(URL).flush({ ...FILE, revision: 3 });
+    await settle();
+    button('Rapprocher une commande').click();
+    await settle();
+    expect(typed()[0].value).toBe('');
+  });
+
+  it('refuses the skipped hour and asks which passage of a repeated hour is meant', async () => {
+    const { host, button, type, settle } = await open({ ...FILE, summary: { ...FILE.summary, confirmed_at: '2026-03-01T09:00:00Z' } });
+    button('Consigner une remise par un autre moyen').click();
+    await settle();
+    const date = host.querySelector<HTMLInputElement>('input[type="datetime-local"]')!;
+    type(date, '2026-03-29T02:30');
+    type(host.querySelector('form textarea')!, 'Recommandé');
+    button('Consigner la remise').click();
+    await settle();
+    expect(host.textContent).toContain('n’existe pas à Paris');
+    expect(host.querySelector('[data-testid="handoff-passage"]')).toBeNull();
+    type(date, '2026-10-25T02:30');
+    await settle();
+    type(host.querySelector<HTMLSelectElement>('[data-testid="handoff-passage"]')!, 'second');
+    button('Consigner la remise').click();
+    await settle();
+    const request = http.expectOne(`${URL}/receipt-handoffs`);
+    expect(request.request.body.handed_at).toBe('2026-10-25T01:30:00.000Z');
+    request.flush(null);
+    await settle();
+    http.expectOne(URL).flush(FILE);
+    http.expectOne(MAIL_URL).flush(MAIL);
   });
 });

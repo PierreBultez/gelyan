@@ -11,7 +11,7 @@ const URL = '/api/admin/v1/mail/outbox/mail-1';
 const ACTIONS = {
   can_retry: false,
   required_basis: null as string | null,
-  can_close: false,
+  close_bases: [] as string[],
   can_check: false,
   check_at_provider: false,
 };
@@ -23,6 +23,8 @@ const ITEM = {
   state_at: '2026-12-10T16:00:00Z',
   needs_attention: false,
   unconfirmed: false,
+  simulated: false,
+  attempts: 1,
   requires_relay_decision: false,
   transport_code: 'kulamail',
   template_version: 'v1',
@@ -30,6 +32,7 @@ const ITEM = {
   context: { kind: 'withdrawal', reference: null, withdrawal_id: 'case-1' },
 };
 const DETAIL = {
+  revision: 'r1',
   item: ITEM,
   provider_message_id: 'msg_1',
   provider_space: 'space_live',
@@ -94,15 +97,19 @@ describe('MailDetailComponent (P1.3e)', () => {
   it('never offers to resend a definitive rejection, only to close the alert', async () => {
     const { host, button, fixture } = await create({
       ...DETAIL,
-      item: { ...ITEM, state: 'bounced', state_reason: 'permanent', needs_attention: true },
-      actions: { ...ACTIONS, can_close: true },
+      item: {
+        ...ITEM, state: 'bounced', state_reason: 'permanent', needs_attention: true,
+        context: { kind: 'order', reference: null, order_id: 'order-1' },
+      },
+      actions: { ...ACTIONS, close_bases: ['handled_otherwise'] },
     });
     expect(host.textContent).toContain('Gelyan ne renvoie pas ce message');
     expect(button('Relancer')).toBeUndefined();
+    expect(button('Envoi constaté')).toBeUndefined();
     button('Traité autrement')!.click();
     await tick();
     const req = http.expectOne(`${URL}/close`);
-    expect(req.request.body).toEqual({ basis: 'handled_otherwise' });
+    expect(req.request.body).toEqual({ basis: 'handled_otherwise', revision: 'r1' });
     req.flush({ ...DETAIL, item: { ...ITEM, state: 'bounced' } });
     await tick();
     fixture.detectChanges();
@@ -113,7 +120,7 @@ describe('MailDetailComponent (P1.3e)', () => {
     const { host } = await create({
       ...DETAIL,
       item: { ...ITEM, status: 'failed', state: 'blocked', needs_attention: true },
-      actions: { ...ACTIONS, can_close: true },
+      actions: { ...ACTIONS, close_bases: ['handled_otherwise'] },
     });
     expect(host.textContent).toContain('ne peut pas être levé');
     expect(host.querySelector('[data-testid="mail-detail-retry"]')).toBeNull();
@@ -171,5 +178,68 @@ describe('MailDetailComponent (P1.3e)', () => {
     fixture.detectChanges();
     expect(host.querySelector('[role="alert"]')?.textContent).toContain('L’adresse a été effacée');
     expect(host.textContent).not.toContain('raw english');
+  });
+
+  it('shows the new state when the message changed before the decision', async () => {
+    const { host, button, fixture } = await create({
+      ...DETAIL,
+      item: { ...ITEM, unconfirmed: true, needs_attention: true },
+      actions: { ...ACTIONS, close_bases: ['confirmed_at_provider', 'handled_otherwise'] },
+    });
+    button('Envoi constaté dans KulaMail')!.click();
+    await tick();
+    http.expectOne(`${URL}/close`).flush({ type: 'urn:gelyan:error:delivery_changed' }, { status: 409, statusText: 'x' });
+    await tick();
+    fixture.detectChanges();
+    http.expectOne(URL).flush({
+      ...DETAIL,
+      revision: 'r2',
+      item: { ...ITEM, state: 'bounced', needs_attention: true },
+      actions: { ...ACTIONS, close_bases: ['handled_otherwise'] },
+    });
+    await tick();
+    fixture.detectChanges();
+    expect(host.textContent).toContain('L’état du message a changé');
+    expect(button('Envoi constaté')).toBeUndefined();
+    button('Traité autrement')!.click();
+    await tick();
+    const second = http.expectOne(`${URL}/close`);
+    expect(second.request.body.revision).toBe('r2');
+    second.flush(DETAIL);
+    await tick();
+  });
+
+  it('follows the row of the host list, without a request when nothing changed', async () => {
+    const { host, fixture } = await create(DETAIL);
+    fixture.componentRef.setInput('row', { ...ITEM });
+    fixture.detectChanges();
+    http.expectNone(URL);
+    fixture.componentRef.setInput('row', { ...ITEM, state: 'delivered', state_at: '2026-12-10T16:01:00Z' });
+    fixture.detectChanges();
+    expect(host.querySelector('[data-testid="mail-timeline"]')).not.toBeNull();
+    await tick();
+    http.expectOne(URL).flush({ ...DETAIL, item: { ...ITEM, state: 'delivered', state_at: '2026-12-10T16:01:00Z' } });
+    await tick();
+    fixture.detectChanges();
+    expect(host.textContent).toContain('Le serveur du destinataire a accepté');
+  });
+
+  it.each([true, false])('claims a delivery only when it is real (simulated: %s)', async (simulated) => {
+    const { host } = await create({ ...DETAIL, item: { ...ITEM, state: 'delivered', simulated } });
+    expect(host.textContent?.includes('Le serveur du destinataire a accepté')).toBe(!simulated);
+    expect(host.textContent?.includes('Aucun message n’a été remis')).toBe(simulated);
+    expect(host.textContent?.includes('· simulation')).toBe(simulated);
+  });
+
+  it.each([['kulamail', 'Réponse HTTP de KulaMail'], ['smtp', 'Réponse SMTP']])('names the protocol of a %s refusal', async (transport_code, label) => {
+    const { host } = await create({ ...DETAIL, item: { ...ITEM, transport_code, smtp_reply_code: 402 } });
+    expect(Array.from(host.querySelectorAll('dt')).map((dt) => dt.textContent?.trim())).toContain(label);
+  });
+
+  it('sends a refused receipt to its case instead of an alert to close', async () => {
+    const { host, button } = await create({ ...DETAIL, item: { ...ITEM, state: 'bounced', needs_attention: true } });
+    expect(host.querySelector('[data-testid="receipt-advice"] a')?.getAttribute('href')).toBe('/withdrawals/case-1');
+    expect(host.textContent).not.toContain('clôturez l’alerte');
+    expect(button('Traité autrement')).toBeUndefined();
   });
 });

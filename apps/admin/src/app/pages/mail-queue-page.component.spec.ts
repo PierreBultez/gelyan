@@ -105,6 +105,7 @@ const LIST = {
 
 const HEALTH_OK = {
   status: 'ok',
+  sending: 'ok',
   failed_count: 0,
   uncertain_count: 2,
   rejected_count: 0,
@@ -290,6 +291,7 @@ describe('MailQueuePageComponent', () => {
     const fixture = await create({
       ...HEALTH_OK,
       status: 'outage',
+      sending: 'outage',
       oldest_due_seconds: 1_200,
       recent_transport_failures: 4,
     });
@@ -298,5 +300,12 @@ describe('MailQueuePageComponent', () => {
     expect(banner?.textContent).toContain('20 min');
     expect(banner?.textContent).toContain('4 échec(s)');
     expect(text(fixture)).not.toContain('outage');
+  });
+
+  it('does not report a slow queue when only a decision is waiting', async () => {
+    const fixture = await create({ ...HEALTH_OK, status: 'degraded', rejected_count: 1 });
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('[data-testid="mail-health-alert"]')).toBeNull();
+    expect(root.querySelector('[data-testid="mail-health-decisions"]')?.textContent).toContain('1 message(s) refusé(s)');
   });
 });
