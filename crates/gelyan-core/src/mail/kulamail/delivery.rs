@@ -348,6 +348,7 @@ pub(crate) async fn record_answer_tx(
             provider_message_id: id.to_owned(),
             correlation_id: Some(d.correlation_id),
             occurred_at,
+            dated: status == RemoteStatus::Accepted,
         };
         if let Some(event_id) = record_event_tx(tx, &event).await? {
             link_and_apply_tx(tx, event_id).await?;
@@ -462,12 +463,11 @@ impl DecisionBasis {
 
 /// The provider will never send to this address: KulaMail blocks a transactional message only
 /// after a hard bounce, and that suppression cannot be removed.
+pub const ADDRESS_REFUSED: [&str; 2] = ["kulamail_invalid_recipient", "kulamail_suppressed"];
+
 #[must_use]
 pub fn address_refused(failure_code: &str) -> bool {
-    matches!(
-        failure_code,
-        "kulamail_invalid_recipient" | "kulamail_suppressed"
-    )
+    ADDRESS_REFUSED.contains(&failure_code)
 }
 
 /// Confirmation an operator must give before this message can be sent again, if any.

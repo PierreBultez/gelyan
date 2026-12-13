@@ -8,7 +8,7 @@ use gelyan_types::Scope;
 use uuid::Uuid;
 
 use super::client::{CallError, CallOutcome, PreparedSend};
-use super::connection::{TEST_SPACE_REFUSED, active_for_store, refuses_key};
+use super::connection::{TEST_SPACE_REFUSED, active_for_store, record_refused_key, refuses_key};
 use super::{KULAMAIL_TRANSPORT, KulamailService, Mode};
 
 /// Connection selected for one attempt. The key stays in memory.
@@ -48,14 +48,8 @@ impl KulamailEmailTransport {
     /// A key refused during a real sending proves no sender any more, as in a test. The answer
     /// itself matters more: a failure here is logged and never hides it.
     async fn refuse_key(&self, bound: &BoundRoute) {
-        if let Err(err) = sqlx::query(
-            "UPDATE kulamail_connections SET refused_key_revision = $2
-             WHERE id = $1 AND send_key_revision = $2 AND status <> 'retired'",
-        )
-        .bind(bound.connection_id)
-        .bind(bound.key_revision)
-        .execute(&self.service.pool)
-        .await
+        if let Err(err) =
+            record_refused_key(&self.service.pool, bound.connection_id, bound.key_revision).await
         {
             tracing::error!(connection_id = %bound.connection_id, error = %err,
                 "the refused KulaMail key could not be recorded");

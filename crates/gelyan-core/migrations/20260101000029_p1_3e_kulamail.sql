@@ -13,6 +13,20 @@
 -- ----------------------------------------------------------------------------
 -- 1. Connections
 -- ----------------------------------------------------------------------------
+-- Limits and pauses of one full-access key, known by a keyed fingerprint. They follow the key and
+-- not the connection: the provider counts per key, and the same key can serve a retired connection
+-- and its successor.
+CREATE TABLE kulamail_lookup_budgets (
+    key_fingerprint         TEXT PRIMARY KEY CHECK (key_fingerprint ~ '^[0-9a-f]{64}$'),
+    last_lookup_at          TIMESTAMPTZ NULL,
+    lookups_this_second     INTEGER NOT NULL DEFAULT 0 CHECK (lookups_this_second >= 0),
+    lookups_today           INTEGER NOT NULL DEFAULT 0 CHECK (lookups_today >= 0),
+    -- Rate limit or outage. Only time lifts it.
+    paused_until            TIMESTAMPTZ NULL,
+    -- The key was refused. Lifted too when the provider accepts that key again.
+    refused_until           TIMESTAMPTZ NULL
+);
+
 CREATE TABLE kulamail_connections (
     id                      UUID PRIMARY KEY DEFAULT uuidv7(),
     legal_entity_id         UUID NOT NULL REFERENCES legal_entities(id) ON DELETE RESTRICT,
@@ -29,27 +43,26 @@ CREATE TABLE kulamail_connections (
     candidate_key           BYTEA NULL,
     candidate_key_revision  INTEGER NULL CHECK (candidate_key_revision > 0),
     full_key                BYTEA NULL,
+    full_key_fingerprint    TEXT NULL REFERENCES kulamail_lookup_budgets(key_fingerprint) ON DELETE RESTRICT,
     webhook_secret          BYTEA NULL,
     callback_origin         TEXT NULL CHECK (length(callback_origin) <= 300),
     provider_endpoint_id    TEXT NULL CHECK (provider_endpoint_id ~ '^[A-Za-z0-9_-]{1,100}$'),
     last_callback_at        TIMESTAMPTZ NULL,
     -- The provider refused this revision of the sending key: none of its tests proves a sender.
+    -- Only a test started after the refusal lifts it.
     refused_key_revision    INTEGER NULL CHECK (refused_key_revision > 0),
+    key_refused_at          TIMESTAMPTZ NULL,
     -- A callback received before this date was verified with a former secret.
     webhook_changed_at      TIMESTAMPTZ NULL,
     -- One webhook registration at a time. A stopped one gives way after this date.
     webhook_lease           UUID NULL,
     webhook_lease_until     TIMESTAMPTZ NULL,
-    checks_paused_until     TIMESTAMPTZ NULL,
-    -- Status lookups already spent with the full key, whoever asked for them.
-    last_lookup_at          TIMESTAMPTZ NULL,
-    lookups_this_second     INTEGER NOT NULL DEFAULT 0 CHECK (lookups_this_second >= 0),
-    lookups_today           INTEGER NOT NULL DEFAULT 0 CHECK (lookups_today >= 0),
     created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
     activated_at            TIMESTAMPTZ NULL,
     retired_at              TIMESTAMPTZ NULL,
     CONSTRAINT kulamail_candidate_pair CHECK ((candidate_key IS NULL) = (candidate_key_revision IS NULL)),
+    CONSTRAINT kulamail_full_key_pair CHECK ((full_key IS NULL) = (full_key_fingerprint IS NULL)),
     CONSTRAINT kulamail_active_has_key CHECK (status <> 'active' OR (send_key IS NOT NULL AND activated_at IS NOT NULL)),
     CONSTRAINT kulamail_retired_has_date CHECK ((status = 'retired') = (retired_at IS NOT NULL))
 );
@@ -118,18 +131,32 @@ CREATE TABLE kulamail_connection_audit (
 );
 CREATE INDEX idx_kulamail_audit ON kulamail_connection_audit (connection_id, id DESC);
 
--- The latest conclusive test of a sender with one key decides. A refusal that concerns the
--- recipient, the quota or the network says nothing about the sender.
+-- What a test says about the sender or the key. NULL when it says nothing: a refusal that concerns
+-- the recipient, the quota or the network.
+CREATE FUNCTION kulamail_test_verdict(p_outcome TEXT, p_code TEXT) RETURNS TEXT
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT CASE WHEN p_outcome = 'accepted' THEN 'accepted'
+                WHEN p_outcome = 'refused' AND p_code IN
+                     ('kulamail_invalid_key', 'kulamail_forbidden', 'kulamail_account_suspended') THEN 'key_refused'
+                WHEN p_outcome = 'refused' AND p_code IN
+                     ('kulamail_domain_not_verified', 'kulamail_invalid_sender') THEN 'sender_refused' END;
+$$;
+
+-- The latest conclusive test of a sender with one key decides, in the order the tests started.
+-- A refused key proves no sender, whichever sender met the refusal.
 CREATE FUNCTION kulamail_sender_proved(p_connection UUID, p_revision INTEGER, p_sender TEXT) RETURNS BOOLEAN
 LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $$
     SELECT NOT EXISTS (SELECT 1 FROM kulamail_connections c
                        WHERE c.id = p_connection AND c.refused_key_revision = p_revision)
        AND COALESCE((
-        SELECT t.outcome = 'accepted' FROM kulamail_sender_tests t
+        SELECT kulamail_test_verdict(t.outcome, t.failure_code) = 'accepted' FROM kulamail_sender_tests t
         WHERE t.connection_id = p_connection AND t.key_revision = p_revision AND t.sender_email = p_sender
-          AND (t.outcome = 'accepted' OR (t.outcome = 'refused' AND t.failure_code IN (
-              'kulamail_domain_not_verified', 'kulamail_invalid_sender', 'kulamail_invalid_key',
-              'kulamail_forbidden', 'kulamail_account_suspended')))
+          AND kulamail_test_verdict(t.outcome, t.failure_code) IS NOT NULL
+        ORDER BY t.id DESC LIMIT 1), FALSE)
+       AND COALESCE((
+        SELECT kulamail_test_verdict(t.outcome, t.failure_code) = 'accepted' FROM kulamail_sender_tests t
+        WHERE t.connection_id = p_connection AND t.key_revision = p_revision
+          AND kulamail_test_verdict(t.outcome, t.failure_code) IN ('accepted', 'key_refused')
         ORDER BY t.id DESC LIMIT 1), FALSE);
 $$;
 
@@ -266,6 +293,8 @@ CREATE TABLE kulamail_events (
     provider_message_id TEXT NOT NULL CHECK (provider_message_id ~ '^[A-Za-z0-9_-]{1,100}$'),
     correlation_id      UUID NULL,
     occurred_at         TIMESTAMPTZ NOT NULL,
+    -- FALSE when the provider gave the stage without its date: it is then proved at `received_at`.
+    dated               BOOLEAN NOT NULL DEFAULT TRUE,
     received_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
     delivery_id         UUID NULL REFERENCES kulamail_deliveries(id) ON DELETE CASCADE,
     test_id             UUID NULL REFERENCES kulamail_sender_tests(id) ON DELETE CASCADE,
@@ -499,6 +528,20 @@ CREATE TRIGGER trg_stop_erased_kulamail_delivery AFTER UPDATE OF recipient_email
     FOR EACH ROW WHEN (OLD.recipient_email IS NOT NULL AND NEW.recipient_email IS NULL)
     EXECUTE FUNCTION stop_erased_kulamail_delivery();
 
+-- Does a late event still matter? The housekeeping erases the address of a privacy message after one
+-- day, while its request stays open: a refusal must still restore the original deadline. No address
+-- and no lookup comes back. A disposed or closed request is over.
+CREATE FUNCTION kulamail_outcome_followed(p_delivery UUID) RETURNS BOOLEAN
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+    SELECT d.request_digest IS NOT NULL OR EXISTS (
+        SELECT 1 FROM email_outbox e JOIN privacy_requests p ON p.id::text = e.payload ->> 'privacy_request_id'
+        WHERE e.id = d.email_id AND left(e.template_id, 8) = 'privacy_'
+          AND p.closed_at IS NULL AND p.disposed_at IS NULL)
+    FROM kulamail_deliveries d WHERE d.id = p_delivery;
+$$;
+REVOKE ALL ON FUNCTION kulamail_outcome_followed(UUID) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION kulamail_outcome_followed(UUID) TO gelyan_app;
+
 -- Remote outcome of a message across its requests. A request declared lost can still answer
 -- late: a proved outcome wins over a later request that proved nothing.
 CREATE VIEW kulamail_outcomes WITH (security_invoker = true) AS
@@ -544,18 +587,24 @@ CREATE TRIGGER trg_privacy_message_handoff_guard BEFORE INSERT OR UPDATE ON priv
 REVOKE ALL ON privacy_message_handoffs FROM gelyan_app;
 GRANT SELECT, INSERT ON privacy_message_handoffs TO gelyan_privacy;
 
--- An extension only counts when its notice reached the requester in time. A notice refused
--- afterwards restores the original deadline.
+-- An extension only counts when its notice reached the requester in time. SMTP proves nothing after
+-- its acceptance. KulaMail does, so a message it still holds is not a notice yet: a real delivery
+-- dated before the original deadline is needed, and a later refusal withdraws it.
 CREATE OR REPLACE FUNCTION privacy_effective_due_at(p_request UUID, p_original TIMESTAMPTZ, p_extended TIMESTAMPTZ)
 RETURNS TIMESTAMPTZ
 LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $$
     SELECT CASE WHEN p_extended IS NOT NULL AND EXISTS (
         SELECT 1 FROM privacy_messages m
         WHERE m.request_id = p_request AND m.kind = 'extension' AND (
-            EXISTS (SELECT 1 FROM email_outbox e LEFT JOIN kulamail_outcomes d ON d.email_id = e.id
+            EXISTS (SELECT 1 FROM email_outbox e
                     WHERE e.payload ->> 'privacy_message_id' = m.id::text AND e.status = 'sent'
-                      AND e.accepted_at <= p_original
-                      AND COALESCE(d.remote_status, '') NOT IN ('bounced', 'suppressed', 'failed', 'cancelled'))
+                      AND CASE WHEN e.transport_code IS DISTINCT FROM 'kulamail' THEN e.accepted_at <= p_original
+                          ELSE EXISTS (
+                              SELECT 1 FROM kulamail_deliveries d JOIN kulamail_events n ON n.delivery_id = d.id
+                              WHERE d.email_id = e.id AND d.mode = 'live'
+                                AND d.remote_status IN ('delivered', 'complained')
+                                AND n.event_type IN ('delivered', 'complained')
+                                AND CASE WHEN n.dated THEN n.occurred_at ELSE n.received_at END <= p_original) END)
             OR EXISTS (SELECT 1 FROM privacy_message_handoffs h
                        WHERE h.message_id = m.id AND h.handed_at <= p_original))
     ) THEN p_extended ELSE p_original END;
@@ -563,7 +612,8 @@ $$;
 
 -- Erasure cannot be undone. KulaMail reports what happened after it accepted the link, so its
 -- acceptance alone is not enough: the link must have reached the mail server of the requester,
--- or the copy must have been downloaded. SMTP has no later outcome to wait for.
+-- or the copy must have been downloaded. SMTP has no later outcome to wait for. A test space only
+-- simulates a delivery: it allows nothing that cannot be undone.
 CREATE OR REPLACE FUNCTION privacy_export_remitted(p_request_id UUID) RETURNS BOOLEAN
 LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $$
     SELECT EXISTS (
@@ -571,11 +621,13 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $$
         WHERE x.request_id = p_request_id AND x.ready_at IS NOT NULL AND x.revoked_at IS NULL
           AND (x.first_downloaded_at IS NOT NULL OR (
               x.deleted_at IS NULL AND x.expires_at > statement_timestamp() AND EXISTS (
-                  SELECT 1 FROM email_outbox e LEFT JOIN kulamail_outcomes d ON d.email_id = e.id
+                  SELECT 1 FROM email_outbox e
                   WHERE e.template_id = 'privacy_export_ready' AND e.status = 'sent'
                     AND e.payload ->> 'export_id' = x.id::text
                     AND (e.transport_code IS DISTINCT FROM 'kulamail'
-                         OR d.remote_status IN ('delivered', 'complained'))
+                         OR EXISTS (SELECT 1 FROM kulamail_deliveries d
+                                    WHERE d.email_id = e.id AND d.mode = 'live'
+                                      AND d.remote_status IN ('delivered', 'complained')))
               )
           ))
     );
@@ -584,9 +636,9 @@ $$;
 -- ----------------------------------------------------------------------------
 -- 6. Access, export and retention
 -- ----------------------------------------------------------------------------
-REVOKE ALL ON kulamail_connections, kulamail_sender_tests, kulamail_connection_audit, kulamail_deliveries,
+REVOKE ALL ON kulamail_lookup_budgets, kulamail_connections, kulamail_sender_tests, kulamail_connection_audit, kulamail_deliveries,
     kulamail_events, mail_delivery_decisions, withdrawal_receipt_handoffs FROM gelyan_app;
-GRANT SELECT, INSERT, UPDATE ON kulamail_connections, kulamail_sender_tests, kulamail_deliveries TO gelyan_app;
+GRANT SELECT, INSERT, UPDATE ON kulamail_lookup_budgets, kulamail_connections, kulamail_sender_tests, kulamail_deliveries TO gelyan_app;
 GRANT SELECT, INSERT ON kulamail_connection_audit, kulamail_events, mail_delivery_decisions,
     withdrawal_receipt_handoffs TO gelyan_app;
 GRANT UPDATE (delivery_id, test_id) ON kulamail_events TO gelyan_app;
@@ -675,7 +727,7 @@ BEGIN
         SELECT jsonb_agg(jsonb_build_object(
             'message', e.template_id, 'created_at', e.created_at, 'handed_over_at', e.accepted_at,
             'sent_through', CASE e.transport_code WHEN 'kulamail' THEN 'KulaMail' WHEN 'smtp' THEN 'SMTP' END,
-            'state', s.state, 'state_at', s.state_at,
+            'state', s.state, 'state_at', s.state_at, 'simulated', s.simulated,
             'delivery_status', d.remote_status, 'delivery_status_at', d.remote_at) ORDER BY e.created_at)
         FROM email_outbox e
         JOIN mail_delivery_states s ON s.email_id = e.id
@@ -722,19 +774,25 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp 
 BEGIN
     DELETE FROM kulamail_events WHERE delivery_id IS NULL AND test_id IS NULL
         AND received_at < now() - interval '7 days';
-    -- Only a proof that an open connection still relies on outlives the window.
+    -- An open connection keeps, for each sender, its last accepted test and the refusal that came
+    -- after it: an expired refusal must not bring an older proof back.
     DELETE FROM kulamail_sender_tests t WHERE t.started_at < now() - interval '400 days'
         AND (NOT EXISTS (SELECT 1 FROM kulamail_connections c
                          WHERE c.id = t.connection_id AND c.status <> 'retired'
                            AND t.key_revision IN (c.send_key_revision, c.candidate_key_revision))
-             OR t.outcome <> 'accepted'
+             OR kulamail_test_verdict(t.outcome, t.failure_code) IS NULL
              OR EXISTS (SELECT 1 FROM kulamail_sender_tests n WHERE n.connection_id = t.connection_id
-                        AND n.sender_email = t.sender_email AND n.key_revision = t.key_revision
-                        AND n.outcome = 'accepted' AND n.id > t.id));
+                        AND n.sender_email = t.sender_email AND n.key_revision = t.key_revision AND n.id > t.id
+                        AND kulamail_test_verdict(n.outcome, n.failure_code)
+                            IN ('accepted', kulamail_test_verdict(t.outcome, t.failure_code))));
     UPDATE kulamail_connections SET send_key = NULL, candidate_key = NULL, candidate_key_revision = NULL,
-        full_key = NULL, webhook_secret = NULL
+        full_key = NULL, full_key_fingerprint = NULL, webhook_secret = NULL
     WHERE status = 'retired' AND retired_at < now() - interval '30 days'
       AND COALESCE(send_key, candidate_key, full_key, webhook_secret) IS NOT NULL;
+    -- A key removed today keeps its daily budget in case it comes back.
+    DELETE FROM kulamail_lookup_budgets b
+    WHERE NOT EXISTS (SELECT 1 FROM kulamail_connections c WHERE c.full_key_fingerprint = b.key_fingerprint)
+      AND COALESCE(GREATEST(b.last_lookup_at, b.paused_until, b.refused_until), '-infinity') < now() - interval '2 days';
 END;
 $$;
 REVOKE ALL ON FUNCTION purge_kulamail_data() FROM PUBLIC;

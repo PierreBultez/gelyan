@@ -1226,23 +1226,27 @@ pub async fn list_email_outbox(
     Ok(EmailOutboxListResponse { items, total })
 }
 
-/// Fetch one row for the Admin detail view.
+/// Fetch one row for the Admin detail view. One snapshot for the state, its revision, the possible
+/// decisions and the timeline: a decision must not cover a fact that the page does not show.
 pub async fn get_email_outbox_detail(
     pool: &PgPool,
     id: Uuid,
 ) -> Result<EmailOutboxDetail, GelyanError> {
+    let mut conn = pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .await
+        .map_err(db_err)?;
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "{LIST_SELECT} WHERE e.id = $1 AND left(e.template_id, 8) <> 'privacy_'"
     )))
     .bind(id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(db_err)?
     .ok_or_else(|| GelyanError::NotFound {
         resource: format!("email_outbox {id}"),
     })?;
     let item = item_from_row(&row)?;
-    let mut conn = pool.acquire().await.map_err(db_err)?;
     let request = delivery::latest(&mut conn, id, false).await?;
     type ProviderRow = (String, bool, bool, Option<OffsetDateTime>, Option<String>);
     let provider: Option<ProviderRow> = sqlx::query_as(
@@ -1274,6 +1278,7 @@ pub async fn get_email_outbox_detail(
         .fetch_all(&mut *conn)
         .await
         .map_err(db_err)?;
+    conn.commit().await.map_err(db_err)?;
     let retryable = matches!(item.status.as_str(), "failed" | "uncertain")
         && !item
             .failure_code

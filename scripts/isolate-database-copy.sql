@@ -37,8 +37,10 @@ ALTER TABLE kulamail_connections DISABLE TRIGGER USER;
 UPDATE kulamail_connections
 SET status = 'retired', retired_at = COALESCE(retired_at, now()), endpoint_token = gen_random_uuid(),
     send_key = NULL, candidate_key = NULL, candidate_key_revision = NULL, full_key = NULL,
+    full_key_fingerprint = NULL,
     webhook_secret = NULL, callback_origin = NULL, provider_endpoint_id = NULL;
 ALTER TABLE kulamail_connections ENABLE TRIGGER USER;
+DELETE FROM kulamail_lookup_budgets;
 ALTER TABLE kulamail_deliveries DISABLE TRIGGER USER;
 UPDATE kulamail_deliveries SET next_check_at = NULL WHERE next_check_at IS NOT NULL;
 ALTER TABLE kulamail_deliveries ENABLE TRIGGER USER;

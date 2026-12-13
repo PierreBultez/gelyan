@@ -675,6 +675,20 @@ impl KulamailService {
         self.connection(id).await
     }
 
+    /// Recognise a full-access key without keeping it readable. A plain hash would let the stored
+    /// value confirm a guess.
+    fn key_fingerprint(&self, key: &str) -> String {
+        use hmac::{Hmac, KeyInit, Mac};
+        let secret = self
+            .config
+            .master_key()
+            .derive_key("gelyan/kulamail-full-key/v1");
+        let mut mac = <Hmac<sha2::Sha256> as KeyInit>::new_from_slice(&secret)
+            .unwrap_or_else(|_| unreachable!("HMAC accepts keys of any length"));
+        mac.update(key.as_bytes());
+        hex::encode(mac.finalize().into_bytes())
+    }
+
     /// Store or remove the optional full-access key. The worker never sends with it.
     pub async fn set_full_key(
         &self,
@@ -683,15 +697,18 @@ impl KulamailService {
         key: Option<&str>,
     ) -> Result<ConnectionView, GelyanError> {
         let row = self.load_open(id).await?;
-        let sealed = match key {
+        let (sealed, fingerprint) = match key {
             Some(key) => {
                 self.require_network()?;
                 let key = clean_key(key)?;
                 let (_, space) = self.identify(key, Permission::Full).await?;
                 require_same_space(&row, &space)?;
-                Some(seal(&self.config, id, SecretField::FullKey, key)?)
+                (
+                    Some(seal(&self.config, id, SecretField::FullKey, key)?),
+                    Some(self.key_fingerprint(key)),
+                )
             }
-            None => None,
+            None => (None, None),
         };
         let action = if sealed.is_some() {
             "full_key_replaced"
@@ -700,12 +717,25 @@ impl KulamailService {
         };
         let mut tx = self.pool.begin().await.map_err(db)?;
         let replaced = sealed.is_some();
+        // A key stored again keeps what it already spent. The provider just accepted it, so only a
+        // former refusal is lifted.
+        if let Some(fingerprint) = &fingerprint {
+            sqlx::query(
+                "INSERT INTO kulamail_lookup_budgets (key_fingerprint) VALUES ($1)
+                 ON CONFLICT (key_fingerprint) DO UPDATE SET refused_until = NULL",
+            )
+            .bind(fingerprint)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        }
         let updated = sqlx::query(
-            "UPDATE kulamail_connections SET full_key = $2, checks_paused_until = NULL
+            "UPDATE kulamail_connections SET full_key = $2, full_key_fingerprint = $3
              WHERE id = $1 AND status <> 'retired'",
         )
         .bind(id)
         .bind(sealed)
+        .bind(fingerprint)
         .execute(&mut *tx)
         .await
         .map_err(db)?;
@@ -829,19 +859,20 @@ impl KulamailService {
         let space = match self.identify(&key, Permission::Sending).await {
             Ok((_, space)) => space,
             Err(err) => {
-                if !candidate
-                    && matches!(&err, GelyanError::Conflict { code, .. } if refuses_key(code))
+                if let GelyanError::Conflict { code, .. } = &err
+                    && refuses_key(code)
                 {
-                    self.refuse_key(actor_id, id, revision).await?;
+                    self.refuse_key(actor_id, id, revision, &sender_email, code)
+                        .await?;
                 }
                 return Err(err);
             }
         };
         require_same_space(&row, &space)?;
 
-        let (test_id, correlation_id): (Uuid, Uuid) = sqlx::query_as(
+        let (test_id, correlation_id, started_at): (Uuid, Uuid, OffsetDateTime) = sqlx::query_as(
             "INSERT INTO kulamail_sender_tests (connection_id, key_revision, sender_email)
-             VALUES ($1, $2, $3) RETURNING id, correlation_id",
+             VALUES ($1, $2, $3) RETURNING id, correlation_id, started_at",
         )
         .bind(id)
         .bind(revision)
@@ -902,17 +933,21 @@ impl KulamailService {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-        if !candidate && (outcome == "accepted" || code.is_some_and(refuses_key)) {
+        // Whatever the key became meanwhile, this answer only speaks for the key it used. An answer
+        // to a test started before the refusal does not lift that refusal.
+        if outcome == "accepted" {
             sqlx::query(
-                "UPDATE kulamail_connections SET refused_key_revision = $3
-                 WHERE id = $1 AND send_key_revision = $2",
+                "UPDATE kulamail_connections SET refused_key_revision = NULL, key_refused_at = NULL
+                 WHERE id = $1 AND refused_key_revision = $2 AND key_refused_at < $3",
             )
             .bind(id)
             .bind(revision)
-            .bind((outcome != "accepted").then_some(revision))
+            .bind(started_at)
             .execute(&mut *tx)
             .await
             .map_err(db)?;
+        } else if code.is_some_and(refuses_key) {
+            record_refused_key(&mut *tx, id, revision).await?;
         }
         if outcome == "accepted" && candidate {
             // Promote only the key that was tested: a newer candidate keeps waiting. A key in use
@@ -922,12 +957,14 @@ impl KulamailService {
                  SET send_key = candidate_key, send_key_revision = candidate_key_revision,
                      candidate_key = NULL, candidate_key_revision = NULL
                  WHERE id = $1 AND candidate_key_revision = $2 AND status <> 'retired'
+                   AND kulamail_sender_proved(c.id, $2, $3)
                    AND (status = 'draft' OR NOT EXISTS (
                         SELECT 1 FROM kulamail_stores s WHERE s.legal_entity_id = c.legal_entity_id
                           AND NOT COALESCE(kulamail_sender_proved(c.id, $2, s.sender_email), FALSE)))",
             )
             .bind(id)
             .bind(revision)
+            .bind(&sender_email)
             .execute(&mut *tx)
             .await
             .map_err(db)?;
@@ -937,20 +974,32 @@ impl KulamailService {
         self.connection(id).await
     }
 
-    /// The provider refused the key in use: its former tests prove nothing any more. Stores
-    /// already in service keep their transport and are reported.
-    async fn refuse_key(&self, actor_id: Uuid, id: Uuid, revision: i32) -> Result<(), GelyanError> {
+    /// The provider refused the key before the test message left: its former tests prove nothing any
+    /// more, nor do those still running. Stores already in service keep their transport and are
+    /// reported.
+    async fn refuse_key(
+        &self,
+        actor_id: Uuid,
+        id: Uuid,
+        revision: i32,
+        sender_email: &str,
+        code: &str,
+    ) -> Result<(), GelyanError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         lock_activation_tx(&mut tx).await?;
         sqlx::query(
-            "UPDATE kulamail_connections SET refused_key_revision = $2
-             WHERE id = $1 AND send_key_revision = $2 AND status <> 'retired'",
+            "INSERT INTO kulamail_sender_tests
+                (connection_id, key_revision, sender_email, outcome, failure_code, finished_at)
+             VALUES ($1, $2, $3, 'refused', $4, now())",
         )
         .bind(id)
         .bind(revision)
+        .bind(sender_email)
+        .bind(code)
         .execute(&mut *tx)
         .await
         .map_err(db)?;
+        record_refused_key(&mut *tx, id, revision).await?;
         audit(&mut tx, id, actor_id, "tested").await?;
         tx.commit().await.map_err(db)
     }
@@ -1295,6 +1344,24 @@ pub(super) fn refuses_key(code: &str) -> bool {
         code,
         "kulamail_invalid_key" | "kulamail_forbidden" | "kulamail_account_suspended"
     )
+}
+
+/// Keep the refusal of the key in use, with its date. A waiting key has its refused test instead.
+pub(super) async fn record_refused_key<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    id: Uuid,
+    revision: i32,
+) -> Result<(), GelyanError> {
+    sqlx::query(
+        "UPDATE kulamail_connections SET refused_key_revision = $2, key_refused_at = clock_timestamp()
+         WHERE id = $1 AND send_key_revision = $2 AND status <> 'retired'",
+    )
+    .bind(id)
+    .bind(revision)
+    .execute(executor)
+    .await
+    .map_err(db)?;
+    Ok(())
 }
 
 /// The connection was retired or replaced while the provider was answering.

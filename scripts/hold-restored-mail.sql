@@ -26,10 +26,22 @@ UPDATE email_outbox
 SET status = CASE WHEN status = 'sending' THEN 'uncertain' ELSE 'failed' END,
     failure_category = CASE WHEN status = 'sending' THEN 'uncertain' ELSE 'permanent' END,
     failure_code = 'restored_from_backup',
+    -- The triggers are off: an SMTP handoff cut by the backup stays in doubt, so that a retry never
+    -- moves it to another provider by itself. A former agreement to move does not cover that doubt.
+    outcome_unresolved = outcome_unresolved OR (status = 'sending' AND transport_code IS DISTINCT FROM 'kulamail'),
+    accept_relay_change = FALSE,
     locked_job_id = NULL, locked_at = NULL, active_job_id = NULL, updated_at = now()
 WHERE status IN ('pending', 'in_progress', 'sending');
 ALTER TABLE email_outbox ENABLE TRIGGER USER;
 COMMIT;
-SELECT (SELECT count(*) FROM email_outbox WHERE failure_code = 'restored_from_backup') AS held_messages,
+SELECT (SELECT count(*) FROM email_outbox WHERE failure_code = 'restored_from_backup'
+               AND left(template_id, 8) <> 'privacy_') AS held_messages,
+       (SELECT count(*) FROM email_outbox WHERE failure_code = 'restored_from_backup'
+               AND left(template_id, 8) = 'privacy_') AS held_privacy_messages,
        (SELECT count(*) FROM invoice_seal_notifications WHERE held AND consumed_at IS NULL) AS held_invoices,
        (SELECT count(*) FROM async_jobs WHERE queue = 'restored') AS held_refunds;
+-- Privacy messages never appear in the sales queue. Give these case references to the authorised
+-- privacy handler: each message is decided in its own case.
+SELECT DISTINCT payload ->> 'privacy_request_id' AS privacy_case, template_id, created_at
+FROM email_outbox WHERE failure_code = 'restored_from_backup' AND left(template_id, 8) = 'privacy_'
+ORDER BY created_at;

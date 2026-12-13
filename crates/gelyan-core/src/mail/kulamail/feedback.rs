@@ -85,6 +85,8 @@ pub(crate) struct ProviderEvent {
     pub provider_message_id: String,
     pub correlation_id: Option<Uuid>,
     pub occurred_at: OffsetDateTime,
+    /// The provider gave that date for this stage. Otherwise it only orders the events.
+    pub dated: bool,
 }
 
 /// Bounce type of the provider as a fixed reason.
@@ -235,6 +237,7 @@ impl KulamailService {
                     .get(CORRELATION_TAG)
                     .and_then(|tag| Uuid::parse_str(tag).ok()),
                 occurred_at: envelope.created_at,
+                dated: true,
             };
             if let Some(event_id) = record_event_tx(&mut tx, &event).await? {
                 sqlx::query(
@@ -271,8 +274,8 @@ pub(crate) async fn record_event_tx(
     sqlx::query_scalar(
         "INSERT INTO kulamail_events
             (connection_id, source, dedupe_key, event_type, reason, provider_message_id,
-             correlation_id, occurred_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             correlation_id, occurred_at, dated)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          ON CONFLICT (connection_id, dedupe_key) DO NOTHING RETURNING id",
     )
     .bind(event.connection_id)
@@ -283,6 +286,7 @@ pub(crate) async fn record_event_tx(
     .bind(&event.provider_message_id)
     .bind(event.correlation_id)
     .bind(event.occurred_at)
+    .bind(event.dated)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)
@@ -348,15 +352,18 @@ pub(crate) async fn link_and_apply_tx(
     let Some(email) = crate::mail::outbox::load_row_tx(tx, email_id).await? else {
         return Ok(());
     };
-    // Checked under the lock: once the address is erased the message is no longer followed. The
-    // event stays unlinked and is purged with the others.
-    let followed: bool = sqlx::query_scalar(
-        "SELECT request_digest IS NOT NULL FROM kulamail_deliveries WHERE id = $1 FOR UPDATE",
-    )
-    .bind(delivery_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db)?;
+    // Checked under the lock: once the address is erased the message is no longer followed, unless
+    // it belongs to an open privacy request. The event stays unlinked and is purged with the others.
+    sqlx::query("SELECT id FROM kulamail_deliveries WHERE id = $1 FOR UPDATE")
+        .bind(delivery_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    let followed: bool = sqlx::query_scalar("SELECT kulamail_outcome_followed($1)")
+        .bind(delivery_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
     if !followed {
         return Ok(());
     }
