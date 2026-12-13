@@ -8,7 +8,7 @@
 
 export * from './accountAcknowledgementDto';
 export * from './accountEmailDto';
-export * from './accountTokenDto';
+export * from './accountLinkConfirmationDto';
 export * from './addCartItemRequestDto';
 export * from './addCartItemRequestDtoCustomOptions';
 export * from './addOrderCommentRequestDto';
@@ -199,7 +199,6 @@ export * from './customerTrackDto';
 export * from './disposalHealthDto';
 export * from './disposalHealthDtoCounts';
 export * from './emailChangeDto';
-export * from './emailVerificationDto';
 export * from './exportAdminOrdersCsvParams';
 export * from './fileAssistedPrivacyRequestParams';
 export * from './fulfillmentStatus';

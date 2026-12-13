@@ -445,34 +445,14 @@ impl AccountsService {
         client: &ClientInfo,
     ) -> Result<SignedIn, AccountError> {
         let now = self.now();
-        let id = self
-            .keys
-            .tokens
-            .open(TokenPurpose::EmailVerification, raw_token)
-            .ok_or(AccountError::TokenInvalid)?;
-        let pending: Option<(String, String)> = sqlx::query_as(
-            "SELECT c.email, c.password_hash FROM customer_tokens t JOIN customers c ON c.id = t.customer_id
-              WHERE t.id = $1 AND t.token_hash = $2 AND t.purpose = 'email_verification'
-                AND t.consumed_at IS NULL AND t.expires_at > $3
-                AND c.is_active AND c.anonymized_at IS NULL AND c.channel_id = $4",
+        self.check_link_password(
+            scope,
+            TokenPurpose::EmailVerification,
+            raw_token,
+            password,
+            now,
         )
-        .bind(id)
-        .bind(super::tokens::digest(raw_token))
-        .bind(now)
-        .bind(scope.channel_id)
-        .fetch_optional(&self.pool)
         .await?;
-        let (email, hash) = pending.ok_or(AccountError::TokenInvalid)?;
-        let subject = self.login_subject(scope.channel_id, &email);
-        if let Some(retry_after_secs) = throttle::reserve(&self.pool, &subject, now).await? {
-            return Err(AccountError::TooManyAttempts { retry_after_secs });
-        }
-        if password.chars().count() > password_policy::MAX_PASSWORD_CHARS
-            || !verify_password_off_runtime(password, &hash).await?
-        {
-            return Err(AccountError::InvalidCredentials);
-        }
-        throttle::clear(&self.pool, &subject).await?;
         let mut tx = self.pool.begin().await?;
         let Some((customer_id, _, order_id)) = consume_token_tx(
             self,
@@ -518,6 +498,50 @@ impl AccountsService {
             session_id,
             customer_id,
         })
+    }
+
+    /// Before a link that opens a session is consumed: the link must be live for this channel and
+    /// the account password must match, under the login throttle. A wrong password leaves the
+    /// link usable.
+    async fn check_link_password(
+        &self,
+        scope: &StoreScope,
+        purpose: TokenPurpose,
+        raw_token: &str,
+        password: &str,
+        now: OffsetDateTime,
+    ) -> Result<(), AccountError> {
+        let db_purpose = purpose.db_purpose().ok_or(AccountError::TokenInvalid)?;
+        let id = self
+            .keys
+            .tokens
+            .open(purpose, raw_token)
+            .ok_or(AccountError::TokenInvalid)?;
+        let pending: Option<(String, String)> = sqlx::query_as(
+            "SELECT c.email, c.password_hash FROM customer_tokens t JOIN customers c ON c.id = t.customer_id
+              WHERE t.id = $1 AND t.token_hash = $2 AND t.purpose = $5
+                AND t.consumed_at IS NULL AND t.expires_at > $3
+                AND c.is_active AND c.anonymized_at IS NULL AND c.channel_id = $4",
+        )
+        .bind(id)
+        .bind(super::tokens::digest(raw_token))
+        .bind(now)
+        .bind(scope.channel_id)
+        .bind(db_purpose)
+        .fetch_optional(&self.pool)
+        .await?;
+        let (email, hash) = pending.ok_or(AccountError::TokenInvalid)?;
+        let subject = self.login_subject(scope.channel_id, &email);
+        if let Some(retry_after_secs) = throttle::reserve(&self.pool, &subject, now).await? {
+            return Err(AccountError::TooManyAttempts { retry_after_secs });
+        }
+        if password.chars().count() > password_policy::MAX_PASSWORD_CHARS
+            || !verify_password_off_runtime(password, &hash).await?
+        {
+            return Err(AccountError::InvalidCredentials);
+        }
+        throttle::clear(&self.pool, &subject).await?;
+        Ok(())
     }
 
     /// `POST /customer/email-verifications/resend`: generic, silent quota.
@@ -680,6 +704,25 @@ impl AccountsService {
         self.send_reset(scope, &email, now).await
     }
 
+    /// Admin « renvoyer la confirmation »: a fresh verification link to an unverified account.
+    pub(crate) async fn send_verification_to(
+        &self,
+        scope: &StoreScope,
+        email: &str,
+        now: OffsetDateTime,
+    ) -> Result<(), AccountError> {
+        let mut tx = self.pool.begin().await?;
+        if let Some(account) = find_account(&mut *tx, scope.channel_id, email).await?
+            && account.is_active
+            && account.email_verified_at.is_none()
+        {
+            self.send_verification_tx(&mut tx, scope, &account, now)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Send the right link to an address, if it has an active account (also used by the Admin).
     pub(crate) async fn send_reset(
         &self,
@@ -778,6 +821,19 @@ impl AccountsService {
         .execute(&mut *tx)
         .await?;
         revoke_all(&mut *tx, customer_id, None, now).await?;
+        // A reset proves the mailbox: the order of a pending confirmation-page offer is attached
+        // as the verification link would have done, before that link is removed.
+        sqlx::query(
+            "UPDATE orders o SET customer_id = $1, is_guest_order = FALSE, updated_at = now()
+               FROM customer_tokens t, customers c
+              WHERE t.customer_id = $1 AND t.purpose = 'email_verification'
+                AND t.consumed_at IS NULL AND t.order_id = o.id AND c.id = $1
+                AND o.customer_id IS NULL AND LOWER(o.customer_email) = LOWER(c.email)
+                AND o.restricted_at IS NULL AND o.anonymized_at IS NULL",
+        )
+        .bind(customer_id)
+        .execute(&mut *tx)
+        .await?;
         sqlx::query(
             "DELETE FROM customer_tokens WHERE customer_id = $1
                 AND purpose IN ('password_reset', 'email_verification') AND consumed_at IS NULL",
@@ -958,13 +1014,19 @@ impl AccountsService {
 
     /// `POST /customer/email-change/confirm`: switch the address if it is still free in the
     /// channel; every session is revoked and a fresh one opened for this browser.
+    ///
+    /// The account password is required: a link sent to an address that someone else attached to
+    /// their own account must never sign the mailbox holder into that account.
     pub async fn confirm_email_change(
         &self,
         scope: &StoreScope,
         raw_token: &str,
+        password: &str,
         client: &ClientInfo,
     ) -> Result<SignedIn, AccountError> {
         let now = self.now();
+        self.check_link_password(scope, TokenPurpose::EmailChange, raw_token, password, now)
+            .await?;
         let mut tx = self.pool.begin().await?;
         let Some((customer_id, Some(new_email), _)) =
             consume_token_tx(self, &mut tx, TokenPurpose::EmailChange, raw_token, now).await?

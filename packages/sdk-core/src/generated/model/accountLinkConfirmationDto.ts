@@ -7,10 +7,10 @@
  */
 
 /**
- * Address confirmation: the link credential and the account password (spec §11: the link
- * alone never signs anyone into an account whose password they did not choose).
+ * Address or email-change confirmation: the link credential and the account password (spec §11:
+ * a link alone never signs anyone into an account whose password they did not choose).
  */
-export interface EmailVerificationDto {
+export interface AccountLinkConfirmationDto {
   password: string;
   token: string;
 }

@@ -447,33 +447,53 @@ export class VerifyEmailPageComponent extends LinkPage {
 
 @Component({
   selector: 'gelyan-confirm-email-change-page',
-  imports: [RouterLink],
+  imports: [FormRoot, FormField, RouterLink, FieldComponent],
   template: `
     <section class="kp-section kp-stack mx-auto max-w-[32rem] gap-5" aria-labelledby="confirm-email-title">
       <h1 id="confirm-email-title" class="kp-h1">Confirmer ma nouvelle adresse</h1>
       @if (link() === 'missing') {
         ${EXPIRED_EMAIL}
       } @else {
-        <p>Confirmez pour utiliser cette adresse e-mail sur votre compte. Vos autres sessions seront fermées.</p>
-        ${ERROR_LINE}
-        <button class="kp-btn kp-btn--primary self-start" type="button" [disabled]="busy()" (click)="confirm()">
-          Confirmer ma nouvelle adresse
-        </button>
+        <form class="kp-stack gap-4" [formRoot]="confirmation" novalidate>
+          <p>Saisissez le mot de passe de votre compte pour utiliser cette adresse e-mail. Vos autres sessions seront fermées.</p>
+          ${ERROR_LINE}
+          <kp-field label="Mot de passe" for="email-change-password"
+                    [error]="announced() && confirmation.password().invalid() ? 'Indiquez votre mot de passe.' : null">
+            <input id="email-change-password" class="kp-input w-full" type="password" autocomplete="current-password"
+                   [formField]="confirmation.password"
+                   [attr.aria-invalid]="announced() && confirmation.password().invalid() ? 'true' : null"
+                   [attr.aria-describedby]="describedBy('email-change-password', false, announced() && confirmation.password().invalid() ? 'x' : null)" />
+          </kp-field>
+          <button class="kp-btn kp-btn--primary self-start" type="submit" [disabled]="busy()">Confirmer ma nouvelle adresse</button>
+        </form>
+        <p class="kp-sm">Vous n’avez pas demandé ce changement ? Ignorez ce lien : rien ne change sans le mot de passe du compte.</p>
       }
     </section>
   `,
 })
 export class ConfirmEmailChangePageComponent extends LinkPage {
+  protected readonly model = signal({ password: '' });
+  protected readonly confirmation = form(this.model, (v) => {
+    required(v.password);
+  }, {
+    submission: { action: async () => this.confirm(), onInvalid: () => this.invalid() },
+  });
+
   constructor() {
     super('Confirmer ma nouvelle adresse');
   }
 
-  protected async confirm(): Promise<void> {
+  private async confirm(): Promise<void> {
     const token = this.token;
     if (!token) return;
     await this.guard(
-      () => this.signIn(this.api.confirmCustomerEmailChange({ token }, undefined, { transferCache: false }), '/compte/informations'),
-      (err) => this.linkError(err, 'Cette adresse est déjà utilisée par un autre compte. Votre adresse actuelle reste inchangée.'),
+      () => this.signIn(
+        this.api.confirmCustomerEmailChange({ token, password: this.model().password }, undefined, { transferCache: false }),
+        '/compte/informations',
+      ),
+      (err) => problemOf(err)?.code === 'invalid_credentials'
+        ? 'Mot de passe incorrect. Le lien reste valable : réessayez.'
+        : this.linkError(err, 'Cette adresse est déjà utilisée par un autre compte. Votre adresse actuelle reste inchangée.'),
     );
   }
 }

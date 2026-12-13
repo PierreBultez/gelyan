@@ -26,7 +26,7 @@ import type {
 import type {
   AccountAcknowledgementDto,
   AccountEmailDto,
-  AccountTokenDto,
+  AccountLinkConfirmationDto,
   AddCartItemRequestDto,
   AddOrderCommentRequestDto,
   AddressDefaultDto,
@@ -111,7 +111,6 @@ import type {
   CustomerProfileDto,
   DisposalHealthDto,
   EmailChangeDto,
-  EmailVerificationDto,
   ExportAdminOrdersCsvParams,
   FileAssistedPrivacyRequestParams,
   GenerateVariantsRequestDto,
@@ -6490,21 +6489,21 @@ return immediately recalculated VAT / DOM / export totals.
 /**
  * @summary Confirm the new address with its link; every session is revoked and a fresh one opened.
  */
- confirmCustomerEmailChange<TData = SignedInDto>(accountTokenDto: AccountTokenDto,
+ confirmCustomerEmailChange<TData = SignedInDto>(accountLinkConfirmationDto: AccountLinkConfirmationDto,
     params?: ConfirmCustomerEmailChangeParams, options?: HttpClientBodyOptions): Observable<TData>;
- confirmCustomerEmailChange<TData = SignedInDto>(accountTokenDto: AccountTokenDto,
+ confirmCustomerEmailChange<TData = SignedInDto>(accountLinkConfirmationDto: AccountLinkConfirmationDto,
     params?: ConfirmCustomerEmailChangeParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
- confirmCustomerEmailChange<TData = SignedInDto>(accountTokenDto: AccountTokenDto,
+ confirmCustomerEmailChange<TData = SignedInDto>(accountLinkConfirmationDto: AccountLinkConfirmationDto,
     params?: ConfirmCustomerEmailChangeParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
   confirmCustomerEmailChange<TData = SignedInDto>(
-    accountTokenDto: AccountTokenDto,
+    accountLinkConfirmationDto: AccountLinkConfirmationDto,
     params?: ConfirmCustomerEmailChangeParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
     const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
 
     if (options?.observe === 'events') {
       return this.http.post<TData>(
       `/api/store/v1/customer/email-change/confirm`,
-      accountTokenDto,{
+      accountLinkConfirmationDto,{
     ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'events',
         params: filteredParams,}
@@ -6514,7 +6513,7 @@ return immediately recalculated VAT / DOM / export totals.
     if (options?.observe === 'response') {
       return this.http.post<TData>(
       `/api/store/v1/customer/email-change/confirm`,
-      accountTokenDto,{
+      accountLinkConfirmationDto,{
     ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'response',
         params: filteredParams,}
@@ -6523,7 +6522,7 @@ return immediately recalculated VAT / DOM / export totals.
 
     return this.http.post<TData>(
       `/api/store/v1/customer/email-change/confirm`,
-      accountTokenDto,{
+      accountLinkConfirmationDto,{
     ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
         params: filteredParams,}
@@ -6533,21 +6532,21 @@ return immediately recalculated VAT / DOM / export totals.
 /**
  * @summary Confirm the address with the link of the verification message; opens a session.
  */
- verifyCustomerEmail<TData = SignedInDto>(emailVerificationDto: EmailVerificationDto,
+ verifyCustomerEmail<TData = SignedInDto>(accountLinkConfirmationDto: AccountLinkConfirmationDto,
     params?: VerifyCustomerEmailParams, options?: HttpClientBodyOptions): Observable<TData>;
- verifyCustomerEmail<TData = SignedInDto>(emailVerificationDto: EmailVerificationDto,
+ verifyCustomerEmail<TData = SignedInDto>(accountLinkConfirmationDto: AccountLinkConfirmationDto,
     params?: VerifyCustomerEmailParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
- verifyCustomerEmail<TData = SignedInDto>(emailVerificationDto: EmailVerificationDto,
+ verifyCustomerEmail<TData = SignedInDto>(accountLinkConfirmationDto: AccountLinkConfirmationDto,
     params?: VerifyCustomerEmailParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
   verifyCustomerEmail<TData = SignedInDto>(
-    emailVerificationDto: EmailVerificationDto,
+    accountLinkConfirmationDto: AccountLinkConfirmationDto,
     params?: VerifyCustomerEmailParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
     const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
 
     if (options?.observe === 'events') {
       return this.http.post<TData>(
       `/api/store/v1/customer/email-verifications`,
-      emailVerificationDto,{
+      accountLinkConfirmationDto,{
     ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'events',
         params: filteredParams,}
@@ -6557,7 +6556,7 @@ return immediately recalculated VAT / DOM / export totals.
     if (options?.observe === 'response') {
       return this.http.post<TData>(
       `/api/store/v1/customer/email-verifications`,
-      emailVerificationDto,{
+      accountLinkConfirmationDto,{
     ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'response',
         params: filteredParams,}
@@ -6566,7 +6565,7 @@ return immediately recalculated VAT / DOM / export totals.
 
     return this.http.post<TData>(
       `/api/store/v1/customer/email-verifications`,
-      emailVerificationDto,{
+      accountLinkConfirmationDto,{
     ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
         params: filteredParams,}

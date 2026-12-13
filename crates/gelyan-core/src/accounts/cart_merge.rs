@@ -424,7 +424,6 @@ pub async fn merge_at_sign_in(
     })
 }
 
-/// Whether a cart token designates an account's cart, and which account.
 /// Store of the browser's live guest cart, when that store belongs to `channel_id`. Used at
 /// logout: a cart filled while signed in stays with the account (spec §4).
 pub async fn guest_cart_store(
@@ -464,6 +463,7 @@ pub async fn cart_channel(pool: &PgPool, token: &str) -> Result<Option<Uuid>, Ge
     .map_err(db_err)
 }
 
+/// Whether a cart token designates an account's cart, and which account.
 pub async fn cart_owner(pool: &PgPool, token: &str) -> Result<Option<Uuid>, GelyanError> {
     let token = token.trim();
     if token.is_empty() || token.len() > 128 {

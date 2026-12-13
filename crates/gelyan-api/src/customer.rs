@@ -409,16 +409,10 @@ fn accepted() -> Response {
         .into_response()
 }
 
-/// A single-use link credential read from the URL fragment.
+/// Address or email-change confirmation: the link credential and the account password (spec §11:
+/// a link alone never signs anyone into an account whose password they did not choose).
 #[derive(Debug, Deserialize, ToSchema)]
-pub struct AccountTokenDto {
-    pub token: String,
-}
-
-/// Address confirmation: the link credential and the account password (spec §11: the link
-/// alone never signs anyone into an account whose password they did not choose).
-#[derive(Debug, Deserialize, ToSchema)]
-pub struct EmailVerificationDto {
+pub struct AccountLinkConfirmationDto {
     pub token: String,
     pub password: String,
 }
@@ -892,7 +886,7 @@ pub async fn post_registration(
 #[utoipa::path(
     post, path = "/api/store/v1/customer/email-verifications", operation_id = "verifyCustomerEmail", tag = "customer",
     params(CustomerStoreQuery),
-    request_body = EmailVerificationDto,
+    request_body = AccountLinkConfirmationDto,
     responses(
         (status = 200, description = "Verified and signed in (sets the session cookie)", body = SignedInDto),
         (status = 400, description = "urn:gelyan:error:token_invalid", body = ProblemDetails, content_type = "application/problem+json"),
@@ -906,7 +900,7 @@ pub async fn post_email_verification(
     OptionalPeerAddr(connect): OptionalPeerAddr,
     Query(q): Query<CustomerStoreQuery>,
     headers: HeaderMap,
-    Json(b): Json<EmailVerificationDto>,
+    Json(b): Json<AccountLinkConfirmationDto>,
 ) -> Result<Response, ApiError> {
     let instance = "/api/store/v1/customer/email-verifications";
     let scope = scope(&state, q.store.as_deref(), instance).await?;
@@ -1198,10 +1192,12 @@ pub async fn post_email_change(
 #[utoipa::path(
     post, path = "/api/store/v1/customer/email-change/confirm", operation_id = "confirmCustomerEmailChange", tag = "customer",
     params(CustomerStoreQuery),
-    request_body = AccountTokenDto,
+    request_body = AccountLinkConfirmationDto,
     responses(
         (status = 200, description = "Address changed and signed in (sets the session cookie)", body = SignedInDto),
         (status = 400, description = "urn:gelyan:error:token_invalid", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 401, description = "urn:gelyan:error:invalid_credentials (wrong password; the link stays usable)", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 429, description = "urn:gelyan:error:too_many_attempts", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "urn:gelyan:error:origin_not_allowed", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "urn:gelyan:error:email_change_conflict", body = ProblemDetails, content_type = "application/problem+json"),
     )
@@ -1211,14 +1207,14 @@ pub async fn post_email_change_confirm(
     OptionalPeerAddr(connect): OptionalPeerAddr,
     Query(q): Query<CustomerStoreQuery>,
     headers: HeaderMap,
-    Json(b): Json<AccountTokenDto>,
+    Json(b): Json<AccountLinkConfirmationDto>,
 ) -> Result<Response, ApiError> {
     let instance = "/api/store/v1/customer/email-change/confirm";
     let scope = scope(&state, q.store.as_deref(), instance).await?;
     let client = client_info(&state, connect, &headers);
     let signed = state
         .accounts
-        .confirm_email_change(&scope, &b.token, &client)
+        .confirm_email_change(&scope, &b.token, &b.password, &client)
         .await
         .map_err(|e| account_problem(e, instance))?;
     signed_in_response(&state, &scope, signed, &headers, instance).await

@@ -805,9 +805,20 @@ async fn a4_email_change_confirms_and_embargoes_reset(pool: PgPool) {
         c.svc.profile(id).await.expect("p").email,
         "old@example.test"
     );
+    // The link alone does nothing: the account password is required, the link survives.
+    assert!(matches!(
+        c.svc
+            .confirm_email_change(&c.scope, &link, "not-the-password-1", &client())
+            .await,
+        Err(AccountError::InvalidCredentials)
+    ));
+    assert_eq!(
+        c.svc.profile(id).await.expect("p").email,
+        "old@example.test"
+    );
     let after = c
         .svc
-        .confirm_email_change(&c.scope, &link, &client())
+        .confirm_email_change(&c.scope, &link, PASSWORD, &client())
         .await
         .expect("confirm");
     assert_eq!(
@@ -870,7 +881,9 @@ async fn a4_email_change_to_a_taken_address_conflicts_at_confirmation(pool: PgPo
         .expect("link");
     verified_account(&c, "two@example.test").await;
     assert!(matches!(
-        c.svc.confirm_email_change(&c.scope, &link, &client()).await,
+        c.svc
+            .confirm_email_change(&c.scope, &link, PASSWORD, &client())
+            .await,
         Err(AccountError::EmailChangeConflict)
     ));
     assert_eq!(
@@ -1454,4 +1467,77 @@ async fn a1_confirmation_offer_attaches_once_and_tracking_follows_the_order(pool
     .await
     .expect("count");
     assert_eq!(open, 0);
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn f_admin_resend_sends_a_verification_link_not_a_reset(pool: PgPool) {
+    let c = ctx(&pool).await;
+    c.svc
+        .register(&c.scope, &registration("pending@example.test"))
+        .await
+        .expect("register");
+    let id = customer_id_of(&c.app, "pending@example.test").await;
+    let first = open_token(&c, id, TokenPurpose::EmailVerification)
+        .await
+        .expect("first link");
+    let admin = AdminActor {
+        admin_id: Uuid::now_v7(),
+        display_name: "Admin".to_owned(),
+        role_code: "admin".to_owned(),
+    };
+    c.svc
+        .admin_customer_action(&admin, id, AdminCustomerAction::ResendVerification)
+        .await
+        .expect("resend");
+    let second = open_token(&c, id, TokenPurpose::EmailVerification)
+        .await
+        .expect("a new verification link");
+    assert_ne!(first, second, "the previous link is replaced");
+    assert!(
+        open_token(&c, id, TokenPurpose::PasswordReset)
+            .await
+            .is_none(),
+        "no reset link"
+    );
+    assert_eq!(outbox_count(&c.app, "email_verification", id).await, 2);
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn a1_reset_of_an_unverified_offer_account_keeps_the_order(pool: PgPool) {
+    let c = ctx_demo(&pool).await;
+    let product = first_physical_product(&c.app).await;
+    let guest = CheckoutAccount {
+        customer_id: None,
+        tracking_key: Some(c.svc.keys().tokens.clone()),
+    };
+    let placed = place_full(
+        &c.app,
+        guest_cart(&c.app, product, 1).await,
+        "noe@example.test",
+        &guest,
+    )
+    .await;
+    let mut offer = registration("noe@example.test");
+    offer.order_id = Some(placed.order_id);
+    offer.order_token = Some(placed.tracking_token.clone());
+    c.svc.register(&c.scope, &offer).await.expect("register");
+    let id = customer_id_of(&c.app, "noe@example.test").await;
+    // The buyer forgets the password before confirming: the reset confirms the address.
+    c.svc
+        .request_password_reset(&c.scope, "noe@example.test", None)
+        .await
+        .expect("generic answer");
+    let reset = open_token(&c, id, TokenPurpose::PasswordReset)
+        .await
+        .expect("reset link");
+    c.svc
+        .confirm_password_reset(&c.scope, &reset, "Granit-Rose-Choisi-2026", &client())
+        .await
+        .expect("reset");
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT customer_id FROM orders WHERE id = $1")
+        .bind(placed.order_id)
+        .fetch_one(&c.app)
+        .await
+        .expect("order");
+    assert_eq!(owner, Some(id), "the offered order follows the account");
 }

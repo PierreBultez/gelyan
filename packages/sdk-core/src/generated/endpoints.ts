@@ -8,7 +8,7 @@
 import type {
   AccountAcknowledgementDto,
   AccountEmailDto,
-  AccountTokenDto,
+  AccountLinkConfirmationDto,
   AddCartItemRequestDto,
   AddOrderCommentRequestDto,
   AddressDefaultDto,
@@ -93,7 +93,6 @@ import type {
   CustomerProfileDto,
   DisposalHealthDto,
   EmailChangeDto,
-  EmailVerificationDto,
   ExportAdminOrdersCsvParams,
   FileAssistedPrivacyRequestParams,
   GenerateVariantsRequestDto,
@@ -11697,6 +11696,11 @@ export type confirmCustomerEmailChangeResponse400 = {
   status: 400
 }
 
+export type confirmCustomerEmailChangeResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
 export type confirmCustomerEmailChangeResponse403 = {
   data: ProblemDetails
   status: 403
@@ -11707,10 +11711,15 @@ export type confirmCustomerEmailChangeResponse409 = {
   status: 409
 }
 
+export type confirmCustomerEmailChangeResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
 export type confirmCustomerEmailChangeResponseSuccess = (confirmCustomerEmailChangeResponse200) & {
   headers: Headers;
 };
-export type confirmCustomerEmailChangeResponseError = (confirmCustomerEmailChangeResponse400 | confirmCustomerEmailChangeResponse403 | confirmCustomerEmailChangeResponse409) & {
+export type confirmCustomerEmailChangeResponseError = (confirmCustomerEmailChangeResponse400 | confirmCustomerEmailChangeResponse401 | confirmCustomerEmailChangeResponse403 | confirmCustomerEmailChangeResponse409 | confirmCustomerEmailChangeResponse429) & {
   headers: Headers;
 };
 
@@ -11734,7 +11743,7 @@ export const getConfirmCustomerEmailChangeUrl = (params?: ConfirmCustomerEmailCh
 /**
  * @summary Confirm the new address with its link; every session is revoked and a fresh one opened.
  */
-export const confirmCustomerEmailChange = async (accountTokenDto: AccountTokenDto,
+export const confirmCustomerEmailChange = async (accountLinkConfirmationDto: AccountLinkConfirmationDto,
     params?: ConfirmCustomerEmailChangeParams, options?: RequestInit): Promise<confirmCustomerEmailChangeResponse> => {
 
   const res = await fetch(getConfirmCustomerEmailChangeUrl(params),
@@ -11742,7 +11751,7 @@ export const confirmCustomerEmailChange = async (accountTokenDto: AccountTokenDt
     ...options,
     method: 'POST',
     headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
-    body: JSON.stringify(accountTokenDto)
+    body: JSON.stringify(accountLinkConfirmationDto)
   }
 )
 
@@ -11807,7 +11816,7 @@ export const getVerifyCustomerEmailUrl = (params?: VerifyCustomerEmailParams,) =
 /**
  * @summary Confirm the address with the link of the verification message; opens a session.
  */
-export const verifyCustomerEmail = async (emailVerificationDto: EmailVerificationDto,
+export const verifyCustomerEmail = async (accountLinkConfirmationDto: AccountLinkConfirmationDto,
     params?: VerifyCustomerEmailParams, options?: RequestInit): Promise<verifyCustomerEmailResponse> => {
 
   const res = await fetch(getVerifyCustomerEmailUrl(params),
@@ -11815,7 +11824,7 @@ export const verifyCustomerEmail = async (emailVerificationDto: EmailVerificatio
     ...options,
     method: 'POST',
     headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
-    body: JSON.stringify(emailVerificationDto)
+    body: JSON.stringify(accountLinkConfirmationDto)
   }
 )
 

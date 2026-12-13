@@ -372,7 +372,11 @@ impl AccountsService {
                 }
                 let scope = channel_scope(&self.pool, channel_id).await?;
                 // The link always goes to the registered address only.
-                self.send_reset(&scope, &email, now).await?;
+                if action == AdminCustomerAction::ResendVerification {
+                    self.send_verification_to(&scope, &email, now).await?;
+                } else {
+                    self.send_reset(&scope, &email, now).await?;
+                }
             }
             AdminCustomerAction::Deactivate => {
                 let mut tx = self.pool.begin().await?;

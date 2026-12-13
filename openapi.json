@@ -20312,7 +20312,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AccountTokenDto"
+                "$ref": "#/components/schemas/AccountLinkConfirmationDto"
               }
             }
           },
@@ -20339,6 +20339,16 @@
               }
             }
           },
+          "401": {
+            "description": "urn:gelyan:error:invalid_credentials (wrong password; the link stays usable)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
           "403": {
             "description": "urn:gelyan:error:origin_not_allowed",
             "content": {
@@ -20351,6 +20361,16 @@
           },
           "409": {
             "description": "urn:gelyan:error:email_change_conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "urn:gelyan:error:too_many_attempts",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -20387,7 +20407,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/EmailVerificationDto"
+                "$ref": "#/components/schemas/AccountLinkConfirmationDto"
               }
             }
           },
@@ -22039,13 +22059,17 @@
           }
         }
       },
-      "AccountTokenDto": {
+      "AccountLinkConfirmationDto": {
         "type": "object",
-        "description": "A single-use link credential read from the URL fragment.",
+        "description": "Address or email-change confirmation: the link credential and the account password (spec §11:\na link alone never signs anyone into an account whose password they did not choose).",
         "required": [
-          "token"
+          "token",
+          "password"
         ],
         "properties": {
+          "password": {
+            "type": "string"
+          },
           "token": {
             "type": "string"
           }
@@ -29125,22 +29149,6 @@
             "format": "password"
           },
           "new_email": {
-            "type": "string"
-          }
-        }
-      },
-      "EmailVerificationDto": {
-        "type": "object",
-        "description": "Address confirmation: the link credential and the account password (spec §11: the link\nalone never signs anyone into an account whose password they did not choose).",
-        "required": [
-          "token",
-          "password"
-        ],
-        "properties": {
-          "password": {
-            "type": "string"
-          },
-          "token": {
             "type": "string"
           }
         }
