@@ -11741,7 +11741,8 @@ export const getConfirmCustomerEmailChangeUrl = (params?: ConfirmCustomerEmailCh
 }
 
 /**
- * @summary Confirm the new address with its link; every session is revoked and a fresh one opened.
+ * @summary Confirm the new address with its link and the account password; every session is revoked
+and a fresh one opened.
  */
 export const confirmCustomerEmailChange = async (accountLinkConfirmationDto: AccountLinkConfirmationDto,
     params?: ConfirmCustomerEmailChangeParams, options?: RequestInit): Promise<confirmCustomerEmailChangeResponse> => {
@@ -11814,7 +11815,8 @@ export const getVerifyCustomerEmailUrl = (params?: VerifyCustomerEmailParams,) =
 }
 
 /**
- * @summary Confirm the address with the link of the verification message; opens a session.
+ * @summary Confirm the address with the link of the verification message and the account password;
+opens a session.
  */
 export const verifyCustomerEmail = async (accountLinkConfirmationDto: AccountLinkConfirmationDto,
     params?: VerifyCustomerEmailParams, options?: RequestInit): Promise<verifyCustomerEmailResponse> => {

@@ -216,4 +216,4 @@ The counter-review found that an e-mail change link still signed in without the 
 
 3. **Automated checks.** Run the three commands of round 1, scenario 6.
 
-   ✅ All green. `p1_4a_customer_accounts` also runs `f_admin_resend_sends_a_verification_link_not_a_reset` and `a1_reset_of_an_unverified_offer_account_keeps_the_order`, and `a4_email_change_confirms_and_embargoes_reset` checks the wrong-password case.
+   ✅ All green. `p1_4a_customer_accounts` also runs `f_admin_resend_sends_a_verification_link_not_a_reset` and `a1_reset_of_an_unverified_offer_account_keeps_the_order`, and `a4_email_change_confirms_and_embargoes_reset` checks the wrong-password case. The Playwright journey `19-p1-4a-accounts.spec.ts` also confirms an e-mail change in the browser (wrong, then right password, axe-clean page) at 375 and 1280 px.

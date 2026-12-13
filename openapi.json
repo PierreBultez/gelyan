@@ -20292,7 +20292,7 @@
         "tags": [
           "customer"
         ],
-        "summary": "Confirm the new address with its link; every session is revoked and a fresh one opened.",
+        "summary": "Confirm the new address with its link and the account password; every session is revoked\nand a fresh one opened.",
         "operationId": "confirmCustomerEmailChange",
         "parameters": [
           {
@@ -20387,7 +20387,7 @@
         "tags": [
           "customer"
         ],
-        "summary": "Confirm the address with the link of the verification message; opens a session.",
+        "summary": "Confirm the address with the link of the verification message and the account password;\nopens a session.",
         "operationId": "verifyCustomerEmail",
         "parameters": [
           {

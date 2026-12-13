@@ -167,6 +167,25 @@ for (const viewport of VIEWPORTS) {
     await expect(page.getByRole('heading', { level: 1, name: 'Mes informations' })).toBeVisible();
     await expectNoAxeViolations(page, `informations ${viewport.width}`);
 
+    // E-mail change: the link alone changes nothing, the account password is required.
+    const newEmail = `nouvelle-${email}`;
+    await page.locator('#em-new').fill(newEmail);
+    await page.locator('#em-password').fill(PASSWORD);
+    await page.getByRole('button', { name: 'Changer mon adresse e-mail' }).click();
+    await expect(page.getByText('Un changement d’adresse attend votre confirmation')).toBeVisible();
+    const changeId = sql(`SELECT t.id FROM customer_tokens t JOIN customers c ON c.id = t.customer_id
+                          WHERE lower(c.email) = lower('${email}') AND t.purpose = 'email_change' AND t.consumed_at IS NULL`);
+    await page.goto(`/compte/confirmer-email#t=${link('email_change', changeId)}`);
+    await expect(page.getByRole('heading', { level: 1, name: 'Confirmer ma nouvelle adresse' })).toBeVisible();
+    await expectNoAxeViolations(page, `confirmer e-mail ${viewport.width}`);
+    await page.locator('#email-change-password').fill('pas-le-bon-1');
+    await page.getByRole('button', { name: 'Confirmer ma nouvelle adresse' }).click();
+    await expect(page.locator('#account-error')).toContainText('Mot de passe incorrect');
+    await page.locator('#email-change-password').fill(PASSWORD);
+    await page.getByRole('button', { name: 'Confirmer ma nouvelle adresse' }).click();
+    await expect(page).toHaveURL(/\/compte\/informations$/);
+    await expect(page.getByText(newEmail, { exact: true })).toBeVisible();
+
     // A cart started after the signed-in checkout (a plain browser cart) is kept at logout.
     await addToCart(page, 'hoodie-essentiel-kopang-noir');
 
@@ -180,8 +199,8 @@ for (const viewport of VIEWPORTS) {
     await page.goto('/compte/commandes');
     await expect(page).toHaveURL(/\/compte\/connexion\?retour=/);
 
-    // Signing in again brings that cart back.
-    await page.locator('#signin-email').fill(email);
+    // Signing in again (with the new address) brings that cart back.
+    await page.locator('#signin-email').fill(newEmail);
     await page.locator('#signin-password').fill(PASSWORD);
     await page.getByRole('button', { name: 'Se connecter' }).click();
     await expect(page).toHaveURL(/\/compte\/commandes$/);

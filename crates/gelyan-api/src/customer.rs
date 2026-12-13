@@ -882,7 +882,8 @@ pub async fn post_registration(
     Ok(accepted())
 }
 
-/// Confirm the address with the link of the verification message; opens a session.
+/// Confirm the address with the link of the verification message and the account password;
+/// opens a session.
 #[utoipa::path(
     post, path = "/api/store/v1/customer/email-verifications", operation_id = "verifyCustomerEmail", tag = "customer",
     params(CustomerStoreQuery),
@@ -1188,7 +1189,8 @@ pub async fn post_email_change(
     Ok(accepted())
 }
 
-/// Confirm the new address with its link; every session is revoked and a fresh one opened.
+/// Confirm the new address with its link and the account password; every session is revoked
+/// and a fresh one opened.
 #[utoipa::path(
     post, path = "/api/store/v1/customer/email-change/confirm", operation_id = "confirmCustomerEmailChange", tag = "customer",
     params(CustomerStoreQuery),

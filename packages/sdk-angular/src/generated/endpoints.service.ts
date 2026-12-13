@@ -6487,7 +6487,8 @@ return immediately recalculated VAT / DOM / export totals.
   }
 
 /**
- * @summary Confirm the new address with its link; every session is revoked and a fresh one opened.
+ * @summary Confirm the new address with its link and the account password; every session is revoked
+and a fresh one opened.
  */
  confirmCustomerEmailChange<TData = SignedInDto>(accountLinkConfirmationDto: AccountLinkConfirmationDto,
     params?: ConfirmCustomerEmailChangeParams, options?: HttpClientBodyOptions): Observable<TData>;
@@ -6530,7 +6531,8 @@ return immediately recalculated VAT / DOM / export totals.
   }
 
 /**
- * @summary Confirm the address with the link of the verification message; opens a session.
+ * @summary Confirm the address with the link of the verification message and the account password;
+opens a session.
  */
  verifyCustomerEmail<TData = SignedInDto>(accountLinkConfirmationDto: AccountLinkConfirmationDto,
     params?: VerifyCustomerEmailParams, options?: HttpClientBodyOptions): Observable<TData>;
