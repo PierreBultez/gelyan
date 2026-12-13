@@ -301,6 +301,33 @@ async fn g1_shared_address_export_and_erasure_are_isolated(pool: PgPool) {
     .await
     .unwrap();
     let confirmation = intent_of(&app, "order_confirmation", "order_id", lea_order).await;
+    // P1.3e: Léa withdrew, and the receipt was also handed over by post.
+    let withdrawal = gelyan_core::withdrawals::submit(
+        &app,
+        Uuid::new_v4(),
+        gelyan_core::withdrawals::Declaration {
+            given_name: "Léa".into(),
+            family_name: "Martin".into(),
+            submitted_order_reference: "Commande inconnue".into(),
+            receipt_email: SHARED.into(),
+            requested_items: None,
+            reason: None,
+        },
+    )
+    .await
+    .unwrap()
+    .case_reference;
+    gelyan_core::withdrawals::review::record_handoff(
+        &app,
+        withdrawal,
+        None,
+        admin,
+        "post",
+        OffsetDateTime::now_utc(),
+        "Note interne du dossier",
+    )
+    .await
+    .unwrap();
 
     // Intake: the same generic acknowledgment whether or not anything exists.
     let known = submit_request(
@@ -483,6 +510,7 @@ async fn g1_shared_address_export_and_erasure_are_isolated(pool: PgPool) {
     approve_record(&app, h, id, "customer", lea).await;
     approve_record(&app, h, id, "order", lea_order).await;
     approve_record(&app, h, id, "cart", lea_guest_cart).await;
+    approve_record(&app, h, id, "withdrawal", withdrawal).await;
     let err = handling::execute_erasure(&app, h, id, revision(&app, id).await)
         .await
         .unwrap_err();
@@ -523,6 +551,11 @@ async fn g1_shared_address_export_and_erasure_are_isolated(pool: PgPool) {
     assert_eq!(doc["format_version"], json!(export::FORMAT_VERSION));
     // P1.3e: the messages of the included records, without identifiers of the provider.
     let messages = doc["access"]["messages"].as_array().unwrap();
+    let handoffs = doc["access"]["receipt_handoffs"].as_array().unwrap();
+    assert_eq!(handoffs.len(), 1);
+    assert_eq!(handoffs[0]["withdrawal_id"], json!(withdrawal));
+    assert_eq!(handoffs[0]["channel"], "post");
+    assert!(!text.contains("Note interne du dossier"));
     assert!(
         messages
             .iter()

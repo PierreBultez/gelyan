@@ -369,7 +369,12 @@ pub(crate) async fn link_and_apply_tx(
     .map_err(db)?;
     let status: String = sqlx::query_scalar(
         "UPDATE kulamail_deliveries d
-         SET remote_status = s.event_type, remote_reason = s.reason, remote_at = s.occurred_at,
+         SET remote_status = s.event_type,
+             -- A replayed answer reports a bounce without its reason; another event may know it.
+             remote_reason = COALESCE(s.reason, (
+                 SELECT r.reason FROM kulamail_events r WHERE r.delivery_id = $1
+                   AND r.event_type = s.event_type AND r.reason IS NOT NULL
+                 ORDER BY r.occurred_at DESC LIMIT 1)), remote_at = s.occurred_at,
              next_check_at = CASE WHEN s.rank >= 4 THEN NULL ELSE d.next_check_at END
          FROM (
              SELECT event_type, reason, occurred_at, kulamail_status_rank(event_type) AS rank

@@ -3198,6 +3198,24 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The KulaMail integration is not started",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3290,7 +3308,7 @@
             }
           },
           "403": {
-            "description": "urn:gelyan:error:csrf_header_missing or urn:gelyan:error:insufficient_role",
+            "description": "Insufficient role",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -3380,19 +3398,31 @@
             }
           },
           "429": {
-            "description": "Request rate limit exceeded",
+            "description": "KulaMail asked to slow down. See `Retry-After`",
             "headers": {
               "Cache-Control": {
                 "schema": {
                   "type": "string"
                 },
                 "description": "no-store"
-              },
-              "Retry-After": {
+              }
+            },
+            "content": {
+              "application/problem+json": {
                 "schema": {
-                  "type": "integer"
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The KulaMail integration is not started",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
                 },
-                "description": "Seconds until retry"
+                "description": "no-store"
               }
             },
             "content": {
@@ -3503,7 +3533,7 @@
             }
           },
           "403": {
-            "description": "urn:gelyan:error:csrf_header_missing or urn:gelyan:error:insufficient_role",
+            "description": "Insufficient role",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -3606,6 +3636,24 @@
                   "type": "integer"
                 },
                 "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The KulaMail integration is not started",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
               }
             },
             "content": {
@@ -3754,19 +3802,31 @@
             }
           },
           "429": {
-            "description": "Request rate limit exceeded",
+            "description": "KulaMail asked to slow down. See `Retry-After`",
             "headers": {
               "Cache-Control": {
                 "schema": {
                   "type": "string"
                 },
                 "description": "no-store"
-              },
-              "Retry-After": {
+              }
+            },
+            "content": {
+              "application/problem+json": {
                 "schema": {
-                  "type": "integer"
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The KulaMail integration is not started",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
                 },
-                "description": "Seconds until retry"
+                "description": "no-store"
               }
             },
             "content": {
@@ -3870,7 +3930,7 @@
             }
           },
           "403": {
-            "description": "urn:gelyan:error:csrf_header_missing or urn:gelyan:error:insufficient_role",
+            "description": "Insufficient role",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -3942,19 +4002,31 @@
             }
           },
           "429": {
-            "description": "Request rate limit exceeded",
+            "description": "KulaMail asked to slow down. See `Retry-After`",
             "headers": {
               "Cache-Control": {
                 "schema": {
                   "type": "string"
                 },
                 "description": "no-store"
-              },
-              "Retry-After": {
+              }
+            },
+            "content": {
+              "application/problem+json": {
                 "schema": {
-                  "type": "integer"
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The KulaMail integration is not started",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
                 },
-                "description": "Seconds until retry"
+                "description": "no-store"
               }
             },
             "content": {
@@ -4065,7 +4137,7 @@
             }
           },
           "403": {
-            "description": "urn:gelyan:error:csrf_header_missing or urn:gelyan:error:insufficient_role",
+            "description": "Insufficient role",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -4173,19 +4245,31 @@
             }
           },
           "429": {
-            "description": "Request rate limit exceeded",
+            "description": "KulaMail asked to slow down. See `Retry-After`",
             "headers": {
               "Cache-Control": {
                 "schema": {
                   "type": "string"
                 },
                 "description": "no-store"
-              },
-              "Retry-After": {
+              }
+            },
+            "content": {
+              "application/problem+json": {
                 "schema": {
-                  "type": "integer"
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The KulaMail integration is not started",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
                 },
-                "description": "Seconds until retry"
+                "description": "no-store"
               }
             },
             "content": {
@@ -4279,7 +4363,7 @@
             }
           },
           "403": {
-            "description": "urn:gelyan:error:csrf_header_missing or urn:gelyan:error:insufficient_role",
+            "description": "Insufficient role",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -4364,6 +4448,24 @@
                   "type": "integer"
                 },
                 "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The KulaMail integration is not started",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
               }
             },
             "content": {
@@ -4474,7 +4576,7 @@
             }
           },
           "403": {
-            "description": "urn:gelyan:error:csrf_header_missing or urn:gelyan:error:insufficient_role",
+            "description": "Insufficient role",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -4582,19 +4684,31 @@
             }
           },
           "429": {
-            "description": "Request rate limit exceeded",
+            "description": "KulaMail asked to slow down. See `Retry-After`",
             "headers": {
               "Cache-Control": {
                 "schema": {
                   "type": "string"
                 },
                 "description": "no-store"
-              },
-              "Retry-After": {
+              }
+            },
+            "content": {
+              "application/problem+json": {
                 "schema": {
-                  "type": "integer"
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The KulaMail integration is not started",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
                 },
-                "description": "Seconds until retry"
+                "description": "no-store"
               }
             },
             "content": {
@@ -4705,7 +4819,7 @@
             }
           },
           "403": {
-            "description": "urn:gelyan:error:csrf_header_missing or urn:gelyan:error:insufficient_role",
+            "description": "Insufficient role",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -4813,19 +4927,31 @@
             }
           },
           "429": {
-            "description": "Request rate limit exceeded",
+            "description": "KulaMail asked to slow down. See `Retry-After`",
             "headers": {
               "Cache-Control": {
                 "schema": {
                   "type": "string"
                 },
                 "description": "no-store"
-              },
-              "Retry-After": {
+              }
+            },
+            "content": {
+              "application/problem+json": {
                 "schema": {
-                  "type": "integer"
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The KulaMail integration is not started",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
                 },
-                "description": "Seconds until retry"
+                "description": "no-store"
               }
             },
             "content": {
@@ -4936,7 +5062,7 @@
             }
           },
           "403": {
-            "description": "urn:gelyan:error:csrf_header_missing or urn:gelyan:error:insufficient_role",
+            "description": "Insufficient role",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -5044,19 +5170,31 @@
             }
           },
           "429": {
-            "description": "Request rate limit exceeded",
+            "description": "KulaMail asked to slow down. See `Retry-After`",
             "headers": {
               "Cache-Control": {
                 "schema": {
                   "type": "string"
                 },
                 "description": "no-store"
-              },
-              "Retry-After": {
+              }
+            },
+            "content": {
+              "application/problem+json": {
                 "schema": {
-                  "type": "integer"
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The KulaMail integration is not started",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
                 },
-                "description": "Seconds until retry"
+                "description": "no-store"
               }
             },
             "content": {
@@ -5167,7 +5305,7 @@
             }
           },
           "403": {
-            "description": "urn:gelyan:error:csrf_header_missing or urn:gelyan:error:insufficient_role",
+            "description": "Insufficient role",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -5288,6 +5426,24 @@
                   "type": "integer"
                 },
                 "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The KulaMail integration is not started",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
               }
             },
             "content": {
@@ -5926,7 +6082,7 @@
             }
           },
           "403": {
-            "description": "urn:gelyan:error:csrf_header_missing or urn:gelyan:error:insufficient_role",
+            "description": "Insufficient role",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -5998,19 +6154,31 @@
             }
           },
           "429": {
-            "description": "Request rate limit exceeded",
+            "description": "Checked less than a minute ago, or KulaMail asked to slow down. See `Retry-After`",
             "headers": {
               "Cache-Control": {
                 "schema": {
                   "type": "string"
                 },
                 "description": "no-store"
-              },
-              "Retry-After": {
+              }
+            },
+            "content": {
+              "application/problem+json": {
                 "schema": {
-                  "type": "integer"
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The KulaMail integration is not started",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
                 },
-                "description": "Seconds until retry"
+                "description": "no-store"
               }
             },
             "content": {
@@ -6122,7 +6290,7 @@
             }
           },
           "403": {
-            "description": "urn:gelyan:error:csrf_header_missing or urn:gelyan:error:insufficient_role",
+            "description": "Insufficient role",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -6392,7 +6560,7 @@
             }
           },
           "409": {
-            "description": "Already sent, not retryable (in flight or concurrent retry), address refused, or a confirmation is required first (`provider_outcome_unresolved`, `suppression_must_be_lifted`)",
+            "description": "Already sent, not retryable (in flight or concurrent retry), address refused or blocked (`recipient_refused`), or a confirmation is required first (`provider_outcome_unresolved`)",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -21606,7 +21774,6 @@
         "description": "Fact an operator established before deciding.",
         "enum": [
           "not_received_by_provider",
-          "suppression_lifted",
           "confirmed_at_provider",
           "handled_otherwise"
         ]
@@ -26408,6 +26575,13 @@
             ],
             "format": "date-time"
           },
+          "callback_origin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Public address given when Gelyan registered the endpoint."
+          },
           "callback_path": {
             "type": "string",
             "description": "Path to append to the public address of the API."
@@ -26445,6 +26619,14 @@
           },
           "mode": {
             "$ref": "#/components/schemas/KulamailModeDto"
+          },
+          "retired_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "A retired connection stays listed until its keys are erased, 30 days later."
           },
           "send_key_ready": {
             "type": "boolean"
@@ -26576,6 +26758,7 @@
           "store_id",
           "store_name",
           "tested",
+          "tested_with_waiting_key",
           "in_use"
         ],
         "properties": {
@@ -26598,7 +26781,11 @@
           },
           "tested": {
             "type": "boolean",
-            "description": "KulaMail accepted a test from this exact address."
+            "description": "KulaMail accepted the latest test of this exact address with the key in use."
+          },
+          "tested_with_waiting_key": {
+            "type": "boolean",
+            "description": "Same proof with the new key that waits to replace it."
           }
         }
       },
@@ -26649,6 +26836,13 @@
               "null"
             ],
             "description": "Mailbox controlled by the merchant, required in live mode and never stored."
+          },
+          "sender_email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Sender address to prove before saving it. Omit it to test the saved one."
           },
           "store_id": {
             "type": "string",

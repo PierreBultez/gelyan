@@ -855,14 +855,29 @@ impl std::fmt::Display for EmailTransportError {
 
 impl std::error::Error for EmailTransportError {}
 
+/// What the provider says about a message it holds. An idempotent replay can return a message
+/// whose outcome is already known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmailReceiptOutcome {
+    #[default]
+    Accepted,
+    /// Recorded but never sent: the address is on the provider's suppression list.
+    Suppressed,
+    Delivered,
+    Bounced,
+    Complained,
+    Failed,
+    Cancelled,
+}
+
 /// Receipt returned when the transport accepted the message for delivery.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailSendReceipt {
     /// Provider-side message id when the transport exposes one (SMTP: none; KulaMail P1.3e: yes).
     pub provider_message_id: Option<String>,
-    /// The provider recorded the message but blocked it (address on its suppression list).
     #[serde(default)]
-    pub suppressed: bool,
+    pub outcome: EmailReceiptOutcome,
     /// Provider time of the acceptance, when it reports one.
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub accepted_at: Option<time::OffsetDateTime>,
@@ -874,7 +889,7 @@ impl EmailSendReceipt {
     pub const fn accepted(provider_message_id: Option<String>) -> Self {
         Self {
             provider_message_id,
-            suppressed: false,
+            outcome: EmailReceiptOutcome::Accepted,
             accepted_at: None,
         }
     }

@@ -1,7 +1,7 @@
 use super::*;
 use gelyan_core::mail::alert_receipts;
 use gelyan_core::mail::kulamail::delivery::DecisionBasis::{
-    ConfirmedAtProvider, NotReceivedByProvider, SuppressionLifted,
+    ConfirmedAtProvider, NotReceivedByProvider,
 };
 
 fn to(shop: &Shop, address: &str) -> Vec<Message> {
@@ -72,10 +72,6 @@ async fn k3_an_unresolved_request_waits_for_a_decision(pool: PgPool) {
     // No blind resend, neither here nor through SMTP.
     assert_eq!(
         code_of(shop.decide(email, false, None).await),
-        "provider_outcome_unresolved"
-    );
-    assert_eq!(
-        code_of(shop.decide(email, false, Some(SuppressionLifted)).await),
         "provider_outcome_unresolved"
     );
     shop.choose(CONFIG_MAIL_TRANSPORT, "smtp").await.unwrap();
@@ -252,7 +248,7 @@ async fn k3_refusals_are_told_apart(pool: PgPool) {
     assert_eq!(shop.smtp.sends(), 0, "no SMTP fallback");
 }
 
-/// A blocked address is shown as blocked, and a new request needs its own confirmation.
+/// A hard-bounced address stays blocked at the provider: no retry, another way is recorded.
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn k3_a_blocked_receipt_is_handled_by_a_person(pool: PgPool) {
     let shop = shop_on_smtp(&pool, None).await.connect().await;
@@ -263,10 +259,10 @@ async fn k3_a_blocked_receipt_is_handled_by_a_person(pool: PgPool) {
     assert_eq!(detail.item.state, "blocked");
     assert_eq!(detail.item.context.kind, "withdrawal");
     assert_eq!(detail.item.context.withdrawal_id, Some(case));
-    assert_eq!(detail.actions.required_basis, Some(SuppressionLifted));
+    assert!(!detail.actions.can_retry && detail.actions.can_close);
     assert_eq!(
         code_of(shop.decide(email, false, None).await),
-        "suppression_must_be_lifted"
+        "recipient_refused"
     );
     let file = review::detail(&shop.app, case, None).await.unwrap();
     assert!(file.summary.receipt_needs_attention);

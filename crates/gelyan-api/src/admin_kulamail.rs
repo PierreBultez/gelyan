@@ -56,8 +56,10 @@ pub struct KulamailSenderDto {
     pub store_id: Uuid,
     pub store_name: String,
     pub sender_email: Option<String>,
-    /// KulaMail accepted a test from this exact address.
+    /// KulaMail accepted the latest test of this exact address with the key in use.
     pub tested: bool,
+    /// Same proof with the new key that waits to replace it.
+    pub tested_with_waiting_key: bool,
     /// This store currently sends through KulaMail.
     pub in_use: bool,
 }
@@ -94,10 +96,15 @@ pub struct KulamailConnectionDto {
     pub webhook_secret_stored: bool,
     /// Gelyan created the endpoint with the full-access key.
     pub webhook_registered: bool,
+    /// Public address given when Gelyan registered the endpoint.
+    pub callback_origin: Option<String>,
     #[schema(value_type = Option<String>, format = DateTime)]
     pub last_callback_at: Option<String>,
     #[schema(value_type = Option<String>, format = DateTime)]
     pub activated_at: Option<String>,
+    /// A retired connection stays listed until its keys are erased, 30 days later.
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub retired_at: Option<String>,
     pub last_test: Option<KulamailTestDto>,
     pub senders: Vec<KulamailSenderDto>,
 }
@@ -160,6 +167,8 @@ pub struct KulamailWebhookRequest {
 #[serde(deny_unknown_fields)]
 pub struct KulamailTestRequest {
     pub store_id: Uuid,
+    /// Sender address to prove before saving it. Omit it to test the saved one.
+    pub sender_email: Option<String>,
     /// Mailbox controlled by the merchant, required in live mode and never stored.
     pub recipient: Option<String>,
 }
@@ -186,6 +195,7 @@ impl From<SenderState> for KulamailSenderDto {
             store_name: v.store_name,
             sender_email: v.sender_email,
             tested: v.tested,
+            tested_with_waiting_key: v.tested_with_waiting_key,
             in_use: v.in_use,
         }
     }
@@ -222,8 +232,10 @@ impl From<ConnectionView> for KulamailConnectionDto {
             full_key_stored: v.full_key_stored,
             webhook_secret_stored: v.webhook_secret_stored,
             webhook_registered: v.webhook_registered,
+            callback_origin: v.callback_origin,
             last_callback_at: v.last_callback_at.map(format_rfc3339),
             activated_at: v.activated_at.map(format_rfc3339),
+            retired_at: v.retired_at.map(format_rfc3339),
             last_test: v.last_test.map(Into::into),
             senders: v.senders.into_iter().map(Into::into).collect(),
         }
@@ -294,6 +306,7 @@ fn settings_service(
         (status = 200, description = "Connections and legal entities, without credentials", body = KulamailOverviewDto),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "Insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "The KulaMail integration is not started", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
 pub async fn get_kulamail(
@@ -310,8 +323,11 @@ pub async fn get_kulamail(
     responses(
         (status = 201, description = "Draft connection created after checking the key and its space", body = KulamailConnectionDto),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "Key refused, wrong mode or permission, space already connected, provider unreachable or demo mode", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Not a KulaMail key", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 429, description = "KulaMail asked to slow down. See `Retry-After`", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "The KulaMail integration is not started", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
 pub async fn post_connection(
@@ -337,9 +353,12 @@ pub async fn post_connection(
     responses(
         (status = 200, description = "New key stored; the current one sends until a test proves it", body = KulamailConnectionDto),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Unknown connection", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "Key refused or from another space", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Not a KulaMail key", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 429, description = "KulaMail asked to slow down. See `Retry-After`", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "The KulaMail integration is not started", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
 pub async fn put_send_key(
@@ -360,9 +379,12 @@ pub async fn put_send_key(
     responses(
         (status = 200, description = "Full-access key stored or removed", body = KulamailConnectionDto),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Unknown connection", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "Key refused or from another space", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Not a KulaMail key", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 429, description = "KulaMail asked to slow down. See `Retry-After`", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "The KulaMail integration is not started", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
 pub async fn put_full_key(
@@ -386,9 +408,11 @@ pub async fn put_full_key(
     responses(
         (status = 200, description = "Signing secret stored", body = KulamailConnectionDto),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Unknown connection", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "Retired connection", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Not a signing secret", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "The KulaMail integration is not started", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
 pub async fn put_webhook_secret(
@@ -412,9 +436,12 @@ pub async fn put_webhook_secret(
     responses(
         (status = 200, description = "Callback endpoint created or repaired in the space", body = KulamailConnectionDto),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Unknown connection", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "Full-access key required, or refused by the provider", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "The address is not a public https:// origin", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 429, description = "KulaMail asked to slow down. See `Retry-After`", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "The KulaMail integration is not started", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
 pub async fn post_webhook(
@@ -441,6 +468,8 @@ pub async fn post_webhook(
         (status = 403, description = "Insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Unknown connection", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "Full-access key required, or refused by the provider", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 429, description = "KulaMail asked to slow down. See `Retry-After`", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "The KulaMail integration is not started", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
 pub async fn get_domains(
@@ -458,8 +487,11 @@ pub async fn get_domains(
     responses(
         (status = 200, description = "State after asking the provider to check the DNS records", body = [KulamailDomainDto]),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Unknown connection", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "Full-access key required, or refused by the provider", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 429, description = "KulaMail asked to slow down. See `Retry-After`", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "The KulaMail integration is not started", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
 pub async fn post_verify_domains(
@@ -477,9 +509,12 @@ pub async fn post_verify_domains(
     responses(
         (status = 200, description = "Test finished; read `last_test.outcome`", body = KulamailConnectionDto),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Unknown connection", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "Key refused, wrong space, provider unreachable or demo mode", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Store outside the entity, invalid sender or missing recipient", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 429, description = "KulaMail asked to slow down. See `Retry-After`", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "The KulaMail integration is not started", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
 pub async fn post_test(
@@ -491,7 +526,13 @@ pub async fn post_test(
     let (service, actor) = settings_service(&state, &auth)?;
     Ok(Json(
         service
-            .test(actor, id, body.store_id, body.recipient.as_deref())
+            .test(
+                actor,
+                id,
+                body.store_id,
+                body.sender_email.as_deref(),
+                body.recipient.as_deref(),
+            )
             .await?
             .into(),
     ))
@@ -503,8 +544,10 @@ pub async fn post_test(
     responses(
         (status = 200, description = "Connection active; the previous one of this entity is retired", body = KulamailConnectionDto),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Unknown connection", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "Not tested, a sender in use is not tested, or test mode not confirmed", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "The KulaMail integration is not started", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
 pub async fn post_activate(
@@ -528,8 +571,10 @@ pub async fn post_activate(
     responses(
         (status = 204, description = "Connection retired"),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Unknown connection", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "A store still sends through this connection", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "The KulaMail integration is not started", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
 pub async fn post_retire(
@@ -548,8 +593,11 @@ pub async fn post_retire(
     responses(
         (status = 200, description = "State after the lookup", body = AdminMailOutboxDetailDto),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Not found, or never sent through KulaMail", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "Full-access key required, address erased or demo mode", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 429, description = "Checked less than a minute ago, or KulaMail asked to slow down. See `Retry-After`", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "The KulaMail integration is not started", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
 pub async fn post_check_message(
@@ -572,6 +620,7 @@ pub async fn post_check_message(
     responses(
         (status = 200, description = "Decision recorded; the delivery facts are unchanged", body = AdminMailOutboxDetailDto),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Not found", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "This message does not wait for a decision", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "This reason does not close a message", body = ProblemDetails, content_type = "application/problem+json"),
@@ -589,7 +638,8 @@ pub async fn post_close_message(
     Ok(Json(get_email_outbox_detail(&state.db, id).await?.into()))
 }
 
-/// Signed provider callback. The answer is sent after the event is committed.
+/// Signed provider callback. The answer is sent after the event is committed. Like the Stripe
+/// webhook, this route follows the provider's contract and stays out of the OpenAPI document.
 pub async fn post_callback(
     State(state): State<AppState>,
     Path(token): Path<String>,

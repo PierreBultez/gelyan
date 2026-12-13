@@ -97,16 +97,29 @@ CREATE TABLE kulamail_connection_audit (
 );
 CREATE INDEX idx_kulamail_audit ON kulamail_connection_audit (connection_id, id DESC);
 
+-- The latest conclusive test of a sender with one key decides. A refusal that concerns the
+-- recipient, the quota or the network says nothing about the sender.
+CREATE FUNCTION kulamail_sender_proved(p_connection UUID, p_revision INTEGER, p_sender TEXT) RETURNS BOOLEAN
+LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $$
+    SELECT COALESCE((
+        SELECT t.outcome = 'accepted' FROM kulamail_sender_tests t
+        WHERE t.connection_id = p_connection AND t.key_revision = p_revision AND t.sender_email = p_sender
+          AND (t.outcome = 'accepted' OR (t.outcome = 'refused' AND t.failure_code IN (
+              'kulamail_domain_not_verified', 'kulamail_invalid_sender', 'kulamail_invalid_key',
+              'kulamail_forbidden', 'kulamail_account_suspended')))
+        ORDER BY t.id DESC LIMIT 1), FALSE);
+$$;
+
 -- Every store whose effective transport is KulaMail, with the proof it needs: an active
--- connection of its legal entity and an accepted test for its effective sender. Saving the
+-- connection of its legal entity and an accepted test of its effective sender with the key in use. Saving the
 -- settings, activating and retiring a connection all check this one view.
 CREATE VIEW kulamail_stores WITH (security_invoker = true) AS
 SELECT s.id AS store_id, s.name AS store_name, s.channel_id, ch.legal_entity_id,
        lower(btrim(sender.value)) AS sender_email,
        EXISTS (
-           SELECT 1 FROM kulamail_connections k JOIN kulamail_sender_tests t ON t.connection_id = k.id
+           SELECT 1 FROM kulamail_connections k
            WHERE k.legal_entity_id = ch.legal_entity_id AND k.status = 'active'
-             AND t.outcome = 'accepted' AND t.sender_email = lower(btrim(sender.value))) AS ready
+             AND kulamail_sender_proved(k.id, k.send_key_revision, lower(btrim(sender.value)))) AS ready
 FROM stores s
 JOIN channels ch ON ch.id = s.channel_id
 CROSS JOIN LATERAL (
@@ -259,12 +272,13 @@ CREATE TABLE mail_delivery_decisions (
     actor_id        UUID NOT NULL REFERENCES admin_users(id) ON DELETE RESTRICT,
     kind            TEXT NOT NULL CHECK (kind IN ('retry', 'new_request', 'close')),
     basis           TEXT NULL CHECK (basis IN (
-                        'not_received_by_provider', 'suppression_lifted',
-                        'confirmed_at_provider', 'handled_otherwise')),
+                        'not_received_by_provider', 'confirmed_at_provider', 'handled_otherwise')),
     relay_change    BOOLEAN NOT NULL DEFAULT FALSE,
+    -- Remote outcome the operator knew. A close never covers a refusal learned later.
+    seen_status     TEXT NULL CHECK (seen_status IS NULL OR kulamail_status_rank(seen_status) > 0),
     recorded_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     CHECK ((kind = 'retry' AND basis IS NULL)
-        OR (kind = 'new_request' AND basis IS NOT NULL AND basis IN ('not_received_by_provider', 'suppression_lifted'))
+        OR (kind = 'new_request' AND basis IS NOT NULL AND basis = 'not_received_by_provider')
         OR (kind = 'close' AND basis IS NOT NULL AND basis IN ('confirmed_at_provider', 'handled_otherwise')))
 );
 CREATE INDEX idx_mail_decisions_email ON mail_delivery_decisions (email_id, id);
@@ -424,6 +438,7 @@ GRANT SELECT, INSERT ON kulamail_connection_audit, kulamail_events, mail_deliver
     withdrawal_receipt_handoffs TO gelyan_app;
 GRANT UPDATE (delivery_id, test_id) ON kulamail_events TO gelyan_app;
 GRANT SELECT ON kulamail_stores TO gelyan_app;
+GRANT EXECUTE ON FUNCTION kulamail_sender_proved(UUID, INTEGER, TEXT) TO gelyan_app;
 
 -- Delivery facts follow the visibility of their outbox row (privacy mail stays private).
 ALTER TABLE kulamail_deliveries ENABLE ROW LEVEL SECURITY;
@@ -438,6 +453,19 @@ CREATE POLICY mail_visible_decisions ON mail_delivery_decisions TO gelyan_app
     USING (EXISTS (SELECT 1 FROM email_outbox e WHERE e.id = email_id));
 CREATE POLICY withdrawal_runtime_scope ON withdrawal_receipt_handoffs FOR ALL TO gelyan_app
     USING (privacy_withdrawal_open(withdrawal_id)) WITH CHECK (privacy_withdrawal_open(withdrawal_id));
+
+-- Remote outcome of a message across its requests. A request declared lost can still answer
+-- late: a proved outcome wins over a later request that proved nothing.
+CREATE VIEW kulamail_outcomes WITH (security_invoker = true) AS
+SELECT DISTINCT ON (email_id) email_id, remote_status, remote_reason, remote_at
+FROM kulamail_deliveries
+ORDER BY email_id,
+         (remote_status IS NOT DISTINCT FROM 'complained') DESC,
+         (remote_status IS NOT DISTINCT FROM 'delivered') DESC,
+         (COALESCE(remote_status, '') IN ('bounced', 'suppressed', 'failed', 'cancelled')) DESC,
+         (remote_status IS NOT NULL) DESC,
+         generation DESC;
+GRANT SELECT ON kulamail_outcomes TO gelyan_app;
 
 -- One readable state per message. It combines the handoff, the remote outcome and the
 -- operator's decision without merging them in storage. The Admin list, the details and the
@@ -461,16 +489,18 @@ SELECT e.id AS email_id,
            e.status IN ('failed', 'uncertain')
            OR (e.status = 'sent'
                AND COALESCE(d.remote_status, '') IN ('bounced', 'complained', 'suppressed', 'failed', 'cancelled'))
-           OR (x.unconfirmed AND e.template_id = 'withdrawal_acknowledgment')) AS needs_attention
+           OR (e.template_id = 'withdrawal_acknowledgment' AND (x.unconfirmed
+               OR (e.status IN ('pending', 'in_progress', 'sending')
+                   AND e.created_at < now() - interval '15 minutes')))) AS needs_attention
 FROM email_outbox e
-LEFT JOIN LATERAL (
-    SELECT remote_status, remote_reason, remote_at FROM kulamail_deliveries
-    WHERE email_id = e.id ORDER BY generation DESC LIMIT 1) d ON TRUE
+LEFT JOIN kulamail_outcomes d ON d.email_id = e.id
 CROSS JOIN LATERAL (
     SELECT e.status = 'sent' AND e.transport_code = 'kulamail'
                AND COALESCE(d.remote_status, 'accepted') IN ('accepted', 'sent', 'delayed')
                AND e.accepted_at < now() - interval '1 hour' AS unconfirmed,
-           COALESCE((SELECT m.kind = 'close' FROM mail_delivery_decisions m
+           COALESCE((SELECT m.kind = 'close' AND (m.seen_status IS NOT DISTINCT FROM d.remote_status
+                         OR COALESCE(d.remote_status, '') NOT IN
+                            ('bounced', 'complained', 'suppressed', 'failed', 'cancelled')) FROM mail_delivery_decisions m
                      WHERE m.email_id = e.id ORDER BY m.id DESC LIMIT 1), FALSE) AS closed,
            e.template_id = 'withdrawal_acknowledgment' AND EXISTS (
                SELECT 1 FROM withdrawal_receipt_handoffs h
@@ -494,8 +524,7 @@ BEGIN
             'sent_through', CASE e.transport_code WHEN 'kulamail' THEN 'KulaMail' WHEN 'smtp' THEN 'SMTP' END,
             'delivery_status', d.remote_status, 'delivery_status_at', d.remote_at) ORDER BY e.created_at)
         FROM email_outbox e
-        LEFT JOIN LATERAL (SELECT remote_status, remote_at FROM kulamail_deliveries
-                           WHERE email_id = e.id ORDER BY generation DESC LIMIT 1) d ON TRUE
+        LEFT JOIN kulamail_outcomes d ON d.email_id = e.id
         WHERE e.payload ->> 'privacy_request_id' = req.id::text
            OR EXISTS (SELECT 1 FROM privacy_request_records r
                       WHERE r.request_id = req.id AND r.decision = 'included'
@@ -506,6 +535,29 @@ END;
 $$;
 REVOKE ALL ON FUNCTION privacy_subject_messages(UUID, UUID) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION privacy_subject_messages(UUID, UUID) TO gelyan_privacy;
+
+-- Receipts handed over by another means. The free-text evidence is the handler's own note and
+-- stays out, like the other case notes.
+CREATE FUNCTION privacy_subject_handoffs(p_request_id UUID, p_actor UUID) RETURNS JSONB
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    req privacy_requests%ROWTYPE;
+BEGIN
+    SELECT * INTO req FROM privacy_requests WHERE id = p_request_id;
+    IF NOT FOUND OR req.status <> 'verified' OR NOT privacy_handler_can(p_actor, req.channel_id) THEN
+        RAISE EXCEPTION 'request unavailable' USING ERRCODE = '42501';
+    END IF;
+    RETURN COALESCE((
+        SELECT jsonb_agg(jsonb_build_object('withdrawal_id', h.withdrawal_id, 'channel', h.channel,
+                                            'handed_over_at', h.handed_at) ORDER BY h.handed_at, h.id)
+        FROM withdrawal_receipt_handoffs h JOIN privacy_request_records r
+          ON r.record_type = 'withdrawal' AND r.record_id = h.withdrawal_id
+        WHERE r.request_id = req.id AND r.decision = 'included'
+    ), '[]'::jsonb);
+END;
+$$;
+REVOKE ALL ON FUNCTION privacy_subject_handoffs(UUID, UUID) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION privacy_subject_handoffs(UUID, UUID) TO gelyan_privacy;
 
 -- Fixed windows. Deliveries, linked events and decisions go with their outbox row (400 days).
 -- Callbacks about messages Gelyan did not send are dropped after a week, which covers the

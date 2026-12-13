@@ -50,6 +50,8 @@ included without a handler's decision.
 - `messages` (2.1): transactional messages about the included records. Each has its kind, creation
   and handoff times, the service used (`SMTP` or `KulaMail`) and the last known delivery status.
   Provider identifiers, bounce details and internal decisions are left out.
+- `receipt_handoffs` (2.1): withdrawal receipts handed over by another means, with the case, the
+  channel and the actual date. The handler's free-text evidence is a case note and is left out.
 - `request_submission`: the requester's name, reply address and order references from the filing.
 - Delivery addresses and tracking data are projected only for the subject named on the shipment.
 - Archived (restricted) orders are included when the person is entitled to them; the archive is

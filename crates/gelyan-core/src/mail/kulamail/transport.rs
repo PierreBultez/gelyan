@@ -82,7 +82,7 @@ impl EmailTransport for KulamailEmailTransport {
         {
             Ok(accepted) => Ok(EmailSendReceipt {
                 provider_message_id: Some(accepted.id),
-                suppressed: accepted.suppressed,
+                outcome: accepted.outcome,
                 accepted_at: Some(accepted.created_at),
             }),
             Err(err) => Err(transport_error(err)),

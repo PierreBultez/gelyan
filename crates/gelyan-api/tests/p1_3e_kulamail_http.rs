@@ -478,7 +478,7 @@ async fn kulamail_settings_feedback_and_decisions(owner: PgPool) {
         .call(
             Method::POST,
             &format!("{item}/close"),
-            Some(json!({"basis": "suppression_lifted"})),
+            Some(json!({"basis": "not_received_by_provider"})),
         )
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -525,14 +525,15 @@ async fn kulamail_settings_feedback_and_decisions(owner: PgPool) {
             .contains(&case.to_string())
     );
 
-    // A blocked address: the confirmation is required, then recorded.
+    // A blocked address stays blocked: no retry, only another way to inform the customer.
     stub.script(SendAnswer::Suppress);
     let (_, blocked) = declare(&pool, "bloquee@example.invalid").await;
     deliver(&pool, &mail, blocked).await;
     let item = format!("/api/admin/v1/mail/outbox/{blocked}");
     let (_, detail) = admin.call(Method::GET, &item, None).await;
     assert_eq!(detail["item"]["state"], "blocked");
-    assert_eq!(detail["actions"]["required_basis"], "suppression_lifted");
+    assert_eq!(detail["actions"]["can_retry"], false);
+    assert_eq!(detail["actions"]["can_close"], true);
     let (status, problem) = admin
         .call(Method::POST, &format!("{item}/retry"), Some(json!({})))
         .await;
@@ -540,19 +541,8 @@ async fn kulamail_settings_feedback_and_decisions(owner: PgPool) {
         (status, problem["type"].as_str()),
         (
             StatusCode::CONFLICT,
-            Some("urn:gelyan:error:suppression_must_be_lifted")
+            Some("urn:gelyan:error:recipient_refused")
         )
-    );
-    let (status, detail) = admin
-        .call(
-            Method::POST,
-            &format!("{item}/retry"),
-            Some(json!({"basis": "suppression_lifted"})),
-        )
-        .await;
-    assert_eq!(
-        (status, &detail["item"]["state"]),
-        (StatusCode::OK, &json!("waiting"))
     );
 
     // The status lookup works once the optional key is stored.
@@ -563,7 +553,6 @@ async fn kulamail_settings_feedback_and_decisions(owner: PgPool) {
         (status, &view["full_key_stored"]),
         (StatusCode::OK, &json!(true))
     );
-    deliver(&pool, &mail, blocked).await;
     let (status, detail) = admin
         .call(Method::POST, &format!("{item}/check"), None)
         .await;

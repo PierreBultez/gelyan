@@ -6,7 +6,9 @@
 //!
 //! Lock order everywhere: outbox row, then delivery row.
 
-use gelyan_ext::{EmailFailureCategory, EmailRoute, EmailSendReceipt, EmailTransportError};
+use gelyan_ext::{
+    EmailFailureCategory, EmailReceiptOutcome, EmailRoute, EmailSendReceipt, EmailTransportError,
+};
 use gelyan_types::GelyanError;
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
@@ -237,10 +239,18 @@ pub(crate) async fn settle_answer_tx(
                 replayable: false,
             });
         }
-        let kind = if receipt.suppressed {
-            RemoteStatus::Suppressed
-        } else {
-            RemoteStatus::Accepted
+        let accepted_at = receipt.accepted_at.unwrap_or_else(OffsetDateTime::now_utc);
+        // The answer dates the acceptance only. A later outcome is known as of now.
+        let (kind, occurred_at) = match receipt.outcome {
+            EmailReceiptOutcome::Accepted => (RemoteStatus::Accepted, accepted_at),
+            EmailReceiptOutcome::Suppressed => (RemoteStatus::Suppressed, accepted_at),
+            EmailReceiptOutcome::Delivered => (RemoteStatus::Delivered, OffsetDateTime::now_utc()),
+            EmailReceiptOutcome::Bounced => (RemoteStatus::Bounced, OffsetDateTime::now_utc()),
+            EmailReceiptOutcome::Complained => {
+                (RemoteStatus::Complained, OffsetDateTime::now_utc())
+            }
+            EmailReceiptOutcome::Failed => (RemoteStatus::Failed, OffsetDateTime::now_utc()),
+            EmailReceiptOutcome::Cancelled => (RemoteStatus::Cancelled, OffsetDateTime::now_utc()),
         };
         let event = ProviderEvent {
             connection_id: d.connection_id,
@@ -250,7 +260,7 @@ pub(crate) async fn settle_answer_tx(
             reason: None,
             provider_message_id: id.to_owned(),
             correlation_id: Some(d.correlation_id),
-            occurred_at: receipt.accepted_at.unwrap_or_else(OffsetDateTime::now_utc),
+            occurred_at,
         };
         if let Some(event_id) = record_event_tx(tx, &event).await? {
             link_and_apply_tx(tx, event_id).await?;
@@ -320,8 +330,6 @@ async fn link_waiting_tx(
 pub enum DecisionBasis {
     /// Checked at the provider: the earlier request was never received.
     NotReceivedByProvider,
-    /// The address left the provider's suppression list.
-    SuppressionLifted,
     /// Checked at the provider: the message was sent.
     ConfirmedAtProvider,
     /// The customer was informed another way.
@@ -333,11 +341,20 @@ impl DecisionBasis {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::NotReceivedByProvider => "not_received_by_provider",
-            Self::SuppressionLifted => "suppression_lifted",
             Self::ConfirmedAtProvider => "confirmed_at_provider",
             Self::HandledOtherwise => "handled_otherwise",
         }
     }
+}
+
+/// The provider will never send to this address: KulaMail blocks a transactional message only
+/// after a hard bounce, and that suppression cannot be removed.
+#[must_use]
+pub fn address_refused(failure_code: &str) -> bool {
+    matches!(
+        failure_code,
+        "kulamail_invalid_recipient" | "kulamail_suppressed"
+    )
 }
 
 /// Confirmation an operator must give before this message can be sent again, if any.
@@ -348,9 +365,6 @@ pub fn needed_basis(
     failure_code: Option<&str>,
     new_request: bool,
 ) -> Option<DecisionBasis> {
-    if d.remote_status.as_deref() == Some("suppressed") {
-        return Some(DecisionBasis::SuppressionLifted);
-    }
     let same_request_possible = d.replayable(OffsetDateTime::now_utc())
         && !matches!(
             failure_code,
@@ -369,7 +383,7 @@ pub(crate) async fn decide_retry_tx(
     accept_relay_change: bool,
     basis: Option<DecisionBasis>,
 ) -> Result<(), GelyanError> {
-    if row.failure_code.as_deref() == Some("kulamail_invalid_recipient") {
+    if row.failure_code.as_deref().is_some_and(address_refused) {
         return Err(conflict(
             "recipient_refused",
             "the provider refused this address; hand the document over another way",
@@ -393,10 +407,7 @@ pub(crate) async fn decide_retry_tx(
         && basis != Some(needed)
     {
         return Err(conflict(
-            match needed {
-                DecisionBasis::SuppressionLifted => "suppression_must_be_lifted",
-                _ => "provider_outcome_unresolved",
-            },
+            "provider_outcome_unresolved",
             "check the message at the provider and confirm the outcome before sending it again",
         ));
     }
@@ -434,8 +445,9 @@ async fn record_decision_tx(
     relay_change: bool,
 ) -> Result<(), GelyanError> {
     sqlx::query(
-        "INSERT INTO mail_delivery_decisions (email_id, actor_id, kind, basis, relay_change)
-         VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO mail_delivery_decisions (email_id, actor_id, kind, basis, relay_change, seen_status)
+         VALUES ($1, $2, $3, $4, $5,
+                 (SELECT remote_status FROM kulamail_outcomes WHERE email_id = $1))",
     )
     .bind(email_id)
     .bind(actor_id)
@@ -477,7 +489,8 @@ pub async fn close_email(
             .fetch_one(&mut *tx)
             .await
             .map_err(db)?;
-    if !needs_attention {
+    // A late message that is still queued needs attention, but it will be sent: not closable.
+    if !needs_attention || !matches!(row.status.as_str(), "failed" | "uncertain" | "sent") {
         return Err(conflict(
             "not_closable",
             "this message does not need a decision",

@@ -1225,7 +1225,10 @@ pub async fn get_email_outbox_detail(
         .await
         .map_err(db_err)?;
     let retryable = matches!(item.status.as_str(), "failed" | "uncertain")
-        && item.failure_code.as_deref() != Some("kulamail_invalid_recipient")
+        && !item
+            .failure_code
+            .as_deref()
+            .is_some_and(delivery::address_refused)
         && item.recipient_email.is_some();
     let followed = request.as_ref().is_some_and(|d| d.request_digest.is_some());
     let has_key = provider.as_ref().is_some_and(|(_, _, key, ..)| *key);
@@ -1235,7 +1238,8 @@ pub async fn get_email_outbox_detail(
             .as_ref()
             .filter(|_| retryable)
             .and_then(|d| delivery::needed_basis(d, item.failure_code.as_deref(), false)),
-        can_close: item.needs_attention,
+        can_close: item.needs_attention
+            && matches!(item.status.as_str(), "failed" | "uncertain" | "sent"),
         can_check: followed && has_key,
         check_at_provider: followed
             && !has_key

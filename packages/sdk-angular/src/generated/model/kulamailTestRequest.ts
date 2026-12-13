@@ -12,5 +12,10 @@ export interface KulamailTestRequest {
      * @nullable
      */
   recipient?: string | null;
+  /**
+     * Sender address to prove before saving it. Omit it to test the saved one.
+     * @nullable
+     */
+  sender_email?: string | null;
   store_id: string;
 }

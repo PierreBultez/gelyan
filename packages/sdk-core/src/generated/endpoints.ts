@@ -2488,10 +2488,15 @@ export type getAdminKulamailResponse429 = {
   status: 429
 }
 
+export type getAdminKulamailResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
 export type getAdminKulamailResponseSuccess = (getAdminKulamailResponse200) & {
   headers: Headers;
 };
-export type getAdminKulamailResponseError = (getAdminKulamailResponse400 | getAdminKulamailResponse401 | getAdminKulamailResponse403 | getAdminKulamailResponse429) & {
+export type getAdminKulamailResponseError = (getAdminKulamailResponse400 | getAdminKulamailResponse401 | getAdminKulamailResponse403 | getAdminKulamailResponse429 | getAdminKulamailResponse503) & {
   headers: Headers;
 };
 
@@ -2570,10 +2575,15 @@ export type connectAdminKulamailResponse429 = {
   status: 429
 }
 
+export type connectAdminKulamailResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
 export type connectAdminKulamailResponseSuccess = (connectAdminKulamailResponse201) & {
   headers: Headers;
 };
-export type connectAdminKulamailResponseError = (connectAdminKulamailResponse400 | connectAdminKulamailResponse401 | connectAdminKulamailResponse403 | connectAdminKulamailResponse409 | connectAdminKulamailResponse413 | connectAdminKulamailResponse415 | connectAdminKulamailResponse422 | connectAdminKulamailResponse429) & {
+export type connectAdminKulamailResponseError = (connectAdminKulamailResponse400 | connectAdminKulamailResponse401 | connectAdminKulamailResponse403 | connectAdminKulamailResponse409 | connectAdminKulamailResponse413 | connectAdminKulamailResponse415 | connectAdminKulamailResponse422 | connectAdminKulamailResponse429 | connectAdminKulamailResponse503) & {
   headers: Headers;
 };
 
@@ -2652,10 +2662,15 @@ export type activateAdminKulamailResponse429 = {
   status: 429
 }
 
+export type activateAdminKulamailResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
 export type activateAdminKulamailResponseSuccess = (activateAdminKulamailResponse200) & {
   headers: Headers;
 };
-export type activateAdminKulamailResponseError = (activateAdminKulamailResponse400 | activateAdminKulamailResponse401 | activateAdminKulamailResponse403 | activateAdminKulamailResponse404 | activateAdminKulamailResponse409 | activateAdminKulamailResponse413 | activateAdminKulamailResponse415 | activateAdminKulamailResponse429) & {
+export type activateAdminKulamailResponseError = (activateAdminKulamailResponse400 | activateAdminKulamailResponse401 | activateAdminKulamailResponse403 | activateAdminKulamailResponse404 | activateAdminKulamailResponse409 | activateAdminKulamailResponse413 | activateAdminKulamailResponse415 | activateAdminKulamailResponse429 | activateAdminKulamailResponse503) & {
   headers: Headers;
 };
 
@@ -2725,10 +2740,15 @@ export type getAdminKulamailDomainsResponse429 = {
   status: 429
 }
 
+export type getAdminKulamailDomainsResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
 export type getAdminKulamailDomainsResponseSuccess = (getAdminKulamailDomainsResponse200) & {
   headers: Headers;
 };
-export type getAdminKulamailDomainsResponseError = (getAdminKulamailDomainsResponse400 | getAdminKulamailDomainsResponse401 | getAdminKulamailDomainsResponse403 | getAdminKulamailDomainsResponse404 | getAdminKulamailDomainsResponse409 | getAdminKulamailDomainsResponse429) & {
+export type getAdminKulamailDomainsResponseError = (getAdminKulamailDomainsResponse400 | getAdminKulamailDomainsResponse401 | getAdminKulamailDomainsResponse403 | getAdminKulamailDomainsResponse404 | getAdminKulamailDomainsResponse409 | getAdminKulamailDomainsResponse429 | getAdminKulamailDomainsResponse503) & {
   headers: Headers;
 };
 
@@ -2802,10 +2822,15 @@ export type verifyAdminKulamailDomainsResponse429 = {
   status: 429
 }
 
+export type verifyAdminKulamailDomainsResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
 export type verifyAdminKulamailDomainsResponseSuccess = (verifyAdminKulamailDomainsResponse200) & {
   headers: Headers;
 };
-export type verifyAdminKulamailDomainsResponseError = (verifyAdminKulamailDomainsResponse400 | verifyAdminKulamailDomainsResponse401 | verifyAdminKulamailDomainsResponse403 | verifyAdminKulamailDomainsResponse404 | verifyAdminKulamailDomainsResponse409 | verifyAdminKulamailDomainsResponse413 | verifyAdminKulamailDomainsResponse429) & {
+export type verifyAdminKulamailDomainsResponseError = (verifyAdminKulamailDomainsResponse400 | verifyAdminKulamailDomainsResponse401 | verifyAdminKulamailDomainsResponse403 | verifyAdminKulamailDomainsResponse404 | verifyAdminKulamailDomainsResponse409 | verifyAdminKulamailDomainsResponse413 | verifyAdminKulamailDomainsResponse429 | verifyAdminKulamailDomainsResponse503) & {
   headers: Headers;
 };
 
@@ -2889,10 +2914,15 @@ export type setAdminKulamailFullKeyResponse429 = {
   status: 429
 }
 
+export type setAdminKulamailFullKeyResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
 export type setAdminKulamailFullKeyResponseSuccess = (setAdminKulamailFullKeyResponse200) & {
   headers: Headers;
 };
-export type setAdminKulamailFullKeyResponseError = (setAdminKulamailFullKeyResponse400 | setAdminKulamailFullKeyResponse401 | setAdminKulamailFullKeyResponse403 | setAdminKulamailFullKeyResponse404 | setAdminKulamailFullKeyResponse409 | setAdminKulamailFullKeyResponse413 | setAdminKulamailFullKeyResponse415 | setAdminKulamailFullKeyResponse422 | setAdminKulamailFullKeyResponse429) & {
+export type setAdminKulamailFullKeyResponseError = (setAdminKulamailFullKeyResponse400 | setAdminKulamailFullKeyResponse401 | setAdminKulamailFullKeyResponse403 | setAdminKulamailFullKeyResponse404 | setAdminKulamailFullKeyResponse409 | setAdminKulamailFullKeyResponse413 | setAdminKulamailFullKeyResponse415 | setAdminKulamailFullKeyResponse422 | setAdminKulamailFullKeyResponse429 | setAdminKulamailFullKeyResponse503) & {
   headers: Headers;
 };
 
@@ -2967,10 +2997,15 @@ export type retireAdminKulamailResponse429 = {
   status: 429
 }
 
+export type retireAdminKulamailResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
 export type retireAdminKulamailResponseSuccess = (retireAdminKulamailResponse204) & {
   headers: Headers;
 };
-export type retireAdminKulamailResponseError = (retireAdminKulamailResponse400 | retireAdminKulamailResponse401 | retireAdminKulamailResponse403 | retireAdminKulamailResponse404 | retireAdminKulamailResponse409 | retireAdminKulamailResponse413 | retireAdminKulamailResponse429) & {
+export type retireAdminKulamailResponseError = (retireAdminKulamailResponse400 | retireAdminKulamailResponse401 | retireAdminKulamailResponse403 | retireAdminKulamailResponse404 | retireAdminKulamailResponse409 | retireAdminKulamailResponse413 | retireAdminKulamailResponse429 | retireAdminKulamailResponse503) & {
   headers: Headers;
 };
 
@@ -3054,10 +3089,15 @@ export type replaceAdminKulamailSendKeyResponse429 = {
   status: 429
 }
 
+export type replaceAdminKulamailSendKeyResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
 export type replaceAdminKulamailSendKeyResponseSuccess = (replaceAdminKulamailSendKeyResponse200) & {
   headers: Headers;
 };
-export type replaceAdminKulamailSendKeyResponseError = (replaceAdminKulamailSendKeyResponse400 | replaceAdminKulamailSendKeyResponse401 | replaceAdminKulamailSendKeyResponse403 | replaceAdminKulamailSendKeyResponse404 | replaceAdminKulamailSendKeyResponse409 | replaceAdminKulamailSendKeyResponse413 | replaceAdminKulamailSendKeyResponse415 | replaceAdminKulamailSendKeyResponse422 | replaceAdminKulamailSendKeyResponse429) & {
+export type replaceAdminKulamailSendKeyResponseError = (replaceAdminKulamailSendKeyResponse400 | replaceAdminKulamailSendKeyResponse401 | replaceAdminKulamailSendKeyResponse403 | replaceAdminKulamailSendKeyResponse404 | replaceAdminKulamailSendKeyResponse409 | replaceAdminKulamailSendKeyResponse413 | replaceAdminKulamailSendKeyResponse415 | replaceAdminKulamailSendKeyResponse422 | replaceAdminKulamailSendKeyResponse429 | replaceAdminKulamailSendKeyResponse503) & {
   headers: Headers;
 };
 
@@ -3142,10 +3182,15 @@ export type testAdminKulamailResponse429 = {
   status: 429
 }
 
+export type testAdminKulamailResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
 export type testAdminKulamailResponseSuccess = (testAdminKulamailResponse200) & {
   headers: Headers;
 };
-export type testAdminKulamailResponseError = (testAdminKulamailResponse400 | testAdminKulamailResponse401 | testAdminKulamailResponse403 | testAdminKulamailResponse404 | testAdminKulamailResponse409 | testAdminKulamailResponse413 | testAdminKulamailResponse415 | testAdminKulamailResponse422 | testAdminKulamailResponse429) & {
+export type testAdminKulamailResponseError = (testAdminKulamailResponse400 | testAdminKulamailResponse401 | testAdminKulamailResponse403 | testAdminKulamailResponse404 | testAdminKulamailResponse409 | testAdminKulamailResponse413 | testAdminKulamailResponse415 | testAdminKulamailResponse422 | testAdminKulamailResponse429 | testAdminKulamailResponse503) & {
   headers: Headers;
 };
 
@@ -3230,10 +3275,15 @@ export type registerAdminKulamailWebhookResponse429 = {
   status: 429
 }
 
+export type registerAdminKulamailWebhookResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
 export type registerAdminKulamailWebhookResponseSuccess = (registerAdminKulamailWebhookResponse200) & {
   headers: Headers;
 };
-export type registerAdminKulamailWebhookResponseError = (registerAdminKulamailWebhookResponse400 | registerAdminKulamailWebhookResponse401 | registerAdminKulamailWebhookResponse403 | registerAdminKulamailWebhookResponse404 | registerAdminKulamailWebhookResponse409 | registerAdminKulamailWebhookResponse413 | registerAdminKulamailWebhookResponse415 | registerAdminKulamailWebhookResponse422 | registerAdminKulamailWebhookResponse429) & {
+export type registerAdminKulamailWebhookResponseError = (registerAdminKulamailWebhookResponse400 | registerAdminKulamailWebhookResponse401 | registerAdminKulamailWebhookResponse403 | registerAdminKulamailWebhookResponse404 | registerAdminKulamailWebhookResponse409 | registerAdminKulamailWebhookResponse413 | registerAdminKulamailWebhookResponse415 | registerAdminKulamailWebhookResponse422 | registerAdminKulamailWebhookResponse429 | registerAdminKulamailWebhookResponse503) & {
   headers: Headers;
 };
 
@@ -3318,10 +3368,15 @@ export type setAdminKulamailWebhookSecretResponse429 = {
   status: 429
 }
 
+export type setAdminKulamailWebhookSecretResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
 export type setAdminKulamailWebhookSecretResponseSuccess = (setAdminKulamailWebhookSecretResponse200) & {
   headers: Headers;
 };
-export type setAdminKulamailWebhookSecretResponseError = (setAdminKulamailWebhookSecretResponse400 | setAdminKulamailWebhookSecretResponse401 | setAdminKulamailWebhookSecretResponse403 | setAdminKulamailWebhookSecretResponse404 | setAdminKulamailWebhookSecretResponse409 | setAdminKulamailWebhookSecretResponse413 | setAdminKulamailWebhookSecretResponse415 | setAdminKulamailWebhookSecretResponse422 | setAdminKulamailWebhookSecretResponse429) & {
+export type setAdminKulamailWebhookSecretResponseError = (setAdminKulamailWebhookSecretResponse400 | setAdminKulamailWebhookSecretResponse401 | setAdminKulamailWebhookSecretResponse403 | setAdminKulamailWebhookSecretResponse404 | setAdminKulamailWebhookSecretResponse409 | setAdminKulamailWebhookSecretResponse413 | setAdminKulamailWebhookSecretResponse415 | setAdminKulamailWebhookSecretResponse422 | setAdminKulamailWebhookSecretResponse429 | setAdminKulamailWebhookSecretResponse503) & {
   headers: Headers;
 };
 
@@ -3624,10 +3679,15 @@ export type checkAdminMailOutboxItemResponse429 = {
   status: 429
 }
 
+export type checkAdminMailOutboxItemResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
 export type checkAdminMailOutboxItemResponseSuccess = (checkAdminMailOutboxItemResponse200) & {
   headers: Headers;
 };
-export type checkAdminMailOutboxItemResponseError = (checkAdminMailOutboxItemResponse400 | checkAdminMailOutboxItemResponse401 | checkAdminMailOutboxItemResponse403 | checkAdminMailOutboxItemResponse404 | checkAdminMailOutboxItemResponse409 | checkAdminMailOutboxItemResponse413 | checkAdminMailOutboxItemResponse429) & {
+export type checkAdminMailOutboxItemResponseError = (checkAdminMailOutboxItemResponse400 | checkAdminMailOutboxItemResponse401 | checkAdminMailOutboxItemResponse403 | checkAdminMailOutboxItemResponse404 | checkAdminMailOutboxItemResponse409 | checkAdminMailOutboxItemResponse413 | checkAdminMailOutboxItemResponse429 | checkAdminMailOutboxItemResponse503) & {
   headers: Headers;
 };
 

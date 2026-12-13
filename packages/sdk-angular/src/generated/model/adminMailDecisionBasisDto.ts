@@ -14,7 +14,6 @@ export type AdminMailDecisionBasisDto = typeof AdminMailDecisionBasisDto[keyof t
 
 export const AdminMailDecisionBasisDto = {
   not_received_by_provider: 'not_received_by_provider',
-  suppression_lifted: 'suppression_lifted',
   confirmed_at_provider: 'confirmed_at_provider',
   handled_otherwise: 'handled_otherwise',
 } as const;

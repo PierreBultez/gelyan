@@ -116,6 +116,7 @@ impl Shop {
                 self.admin,
                 self.connection,
                 self.store,
+                None,
                 Some("controle@example.invalid"),
             )
             .await
@@ -292,3 +293,131 @@ async fn age(pool: &PgPool, email: Uuid, interval: &str) {
 mod k1_connection;
 mod k2_feedback;
 mod k3_recovery;
+mod review_fixes;
+
+/// Review R01: closing a message covers what was known then, not a refusal learned later.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn k2_a_refusal_after_a_close_reopens_the_alert(pool: PgPool) {
+    use gelyan_core::mail::health::alert_receipts;
+    let shop = shop_on_smtp(&pool, None).await.connect().await;
+    for lost in [true, false] {
+        let address = format!("clos-{lost}@example.invalid");
+        let (_, email) = shop.receipt(&address).await;
+        if lost {
+            shop.stub.script(SendAnswer::AcceptThenLose);
+            let _ = shop.run(email).await;
+            age(&pool, email, "25 hours").await;
+        }
+        shop.run(email).await.unwrap();
+        if !lost {
+            age(&pool, email, "2 hours").await;
+        }
+        assert_eq!(alert_receipts(&shop.app).await.unwrap(), 1);
+        let close = || {
+            close_email(
+                &shop.app,
+                email,
+                shop.admin,
+                DecisionBasis::ConfirmedAtProvider,
+            )
+        };
+        close().await.unwrap();
+        assert_eq!(alert_receipts(&shop.app).await.unwrap(), 0);
+
+        let message = shop.stub.message_to(&address);
+        for (event, kind, reason) in [
+            ("bounced", "email.bounced", Some("HARD")),
+            ("complained", "email.complained", None),
+        ] {
+            let now = OffsetDateTime::now_utc();
+            shop.notify(&format!("evt-{lost}-{event}"), kind, &message, now, reason)
+                .await;
+            let shown = shop.shown(email).await;
+            assert_eq!(shown.item.state, event);
+            assert!(shown.item.needs_attention && shown.actions.can_close);
+            assert_eq!(alert_receipts(&shop.app).await.unwrap(), 1);
+            close().await.unwrap();
+            assert_eq!(alert_receipts(&shop.app).await.unwrap(), 0);
+        }
+    }
+}
+
+/// Review R02: a late outcome of an earlier request is shown, whatever the new request gave.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn k3_a_late_outcome_of_an_earlier_request_is_shown(pool: PgPool) {
+    let shop = shop_on_smtp(&pool, None).await.connect().await;
+    for (refused, kind, state) in [
+        (true, "bounced", "bounced"),
+        (false, "bounced", "bounced"),
+        (true, "delivered", "delivered"),
+        (false, "delivered", "delivered"),
+    ] {
+        let address = format!("tardif-{refused}-{kind}@example.invalid");
+        let (_, email) = shop.receipt(&address).await;
+        shop.stub.script(SendAnswer::AcceptThenLose);
+        let _ = shop.run(email).await;
+        let first = shop.stub.message_to(&address);
+        age(&pool, email, "25 hours").await;
+        shop.run(email).await.unwrap();
+        shop.decide(email, false, Some(DecisionBasis::NotReceivedByProvider))
+            .await
+            .unwrap();
+        if refused {
+            shop.stub.script(SendAnswer::Refuse {
+                status: 402,
+                code: "quota_exceeded",
+                retry_after: None,
+            });
+        }
+        shop.run(email).await.unwrap();
+        shop.notify(
+            &format!("evt-{refused}-{kind}"),
+            &format!("email.{kind}"),
+            &first,
+            OffsetDateTime::now_utc(),
+            (kind == "bounced").then_some("HARD"),
+        )
+        .await;
+        let shown = shop.shown(email).await;
+        assert_eq!(shown.item.state, state, "{address}");
+        assert_eq!(shown.item.needs_attention, kind == "bounced", "{address}");
+    }
+}
+
+/// Review R10: a receipt still queued after 15 minutes is in the periodic alert, and cannot be
+/// closed because it will still be sent.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn k3_an_old_queued_receipt_is_alerted(pool: PgPool) {
+    let shop = shop_on_smtp(&pool, None).await.connect().await;
+    let (_, email) = shop.receipt("attente@example.invalid").await;
+    shop.stub.script(SendAnswer::Refuse {
+        status: 429,
+        code: "daily_limit_exceeded",
+        retry_after: Some("80000"),
+    });
+    let _ = shop.run(email).await;
+    let alerts = || gelyan_core::mail::health::alert_receipts(&shop.app);
+    assert_eq!(alerts().await.unwrap(), 0);
+    let mut tx = pool.begin().await.unwrap();
+    for sql in [
+        "ALTER TABLE email_outbox DISABLE TRIGGER USER",
+        "UPDATE email_outbox SET created_at = created_at - interval '2 hours'",
+        "ALTER TABLE email_outbox ENABLE TRIGGER USER",
+    ] {
+        sqlx::query(sql).execute(&mut *tx).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    assert_eq!(alerts().await.unwrap(), 1);
+    let shown = shop.shown(email).await;
+    assert!(shown.item.needs_attention && !shown.actions.can_close);
+    assert!(
+        close_email(
+            &shop.app,
+            email,
+            shop.admin,
+            DecisionBasis::HandledOtherwise
+        )
+        .await
+        .is_err()
+    );
+}

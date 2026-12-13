@@ -86,11 +86,17 @@ struct State {
     webhooks: Vec<Value>,
     /// Answer every request other than a send with this status.
     failing: Option<(u16, Option<&'static str>)>,
+    /// Secret of the last created webhook.
+    webhook_secret: String,
+    refuse_next_webhook: bool,
+    /// Requests received when the answers were last held.
+    held_from: usize,
 }
 
 pub struct Stub {
     pub origin: String,
     state: Arc<Mutex<State>>,
+    gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Stub {
@@ -99,15 +105,21 @@ impl Stub {
         let origin = format!("http://{}", listener.local_addr().expect("address"));
         let state = Arc::new(Mutex::new(State::default()));
         let shared = state.clone();
+        let gate = Arc::new(tokio::sync::Mutex::new(()));
+        let held = gate.clone();
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                let state = shared.clone();
+                let (state, gate) = (shared.clone(), held.clone());
                 tokio::spawn(async move {
-                    let _ = serve(stream, state).await;
+                    let _ = serve(stream, state, gate).await;
                 });
             }
         });
-        Self { origin, state }
+        Self {
+            origin,
+            state,
+            gate,
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -150,6 +162,35 @@ impl Stub {
 
     pub fn set_domains(&self, domains: Vec<Value>) {
         self.lock().domains = domains;
+    }
+
+    /// Hold every answer until the guard is dropped.
+    pub fn hold(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        let guard = self.gate.clone().try_lock_owned().expect("not held");
+        let mut state = self.lock();
+        state.held_from = state.requests.len();
+        guard
+    }
+
+    /// Wait until a request is held.
+    pub async fn held(&self) {
+        loop {
+            {
+                let state = self.lock();
+                if state.requests.len() > state.held_from {
+                    return;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    pub fn webhook_secret(&self) -> String {
+        self.lock().webhook_secret.clone()
+    }
+
+    pub fn refuse_webhook_creation(&self) {
+        self.lock().refuse_next_webhook = true;
     }
 
     pub fn webhooks(&self) -> Vec<Value> {
@@ -303,7 +344,11 @@ fn error(status: u16, code: &str) -> Option<Answer> {
     )
 }
 
-async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>) -> std::io::Result<()> {
+async fn serve(
+    mut stream: TcpStream,
+    state: Arc<Mutex<State>>,
+    gate: Arc<tokio::sync::Mutex<()>>,
+) -> std::io::Result<()> {
     let Some(request) = read_request(&mut stream).await? else {
         return Ok(());
     };
@@ -316,6 +361,7 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>) -> std::io::Resu
         };
         (handle(&mut state, &request), delay)
     };
+    drop(gate.lock().await);
     if let Some(delay) = delay {
         tokio::time::sleep(delay).await;
     }
@@ -399,7 +445,11 @@ fn handle(state: &mut State, request: &Request) -> Option<Answer> {
             answer(200, domain.clone())
         }
         ("GET", "/v1/webhooks") => answer(200, json!(state.webhooks)),
+        ("POST", "/v1/webhooks") if std::mem::take(&mut state.refuse_next_webhook) => {
+            error(400, "invalid_url")
+        }
         ("POST", "/v1/webhooks") => {
+            state.webhook_secret = format!("whsec_{}", Uuid::new_v4().simple());
             let endpoint = json!({
                 "id": format!("wh_{}", Uuid::new_v4().simple()), "url": request.json()["url"],
                 "eventTypes": request.json()["eventTypes"], "enabled": true,
@@ -407,7 +457,7 @@ fn handle(state: &mut State, request: &Request) -> Option<Answer> {
             state.webhooks.push(endpoint.clone());
             answer(
                 201,
-                json!({"endpoint": endpoint, "secret": format!("whsec_{}", Uuid::new_v4().simple())}),
+                json!({"endpoint": endpoint, "secret": state.webhook_secret}),
             )
         }
         ("PATCH", path) if path.starts_with("/v1/webhooks/") => {
@@ -449,9 +499,8 @@ fn send(state: &mut State, key: &Key, request: &Request) -> Option<Answer> {
     let replay_key = request.idempotency_key.clone().map(|k| (space.clone(), k));
     if let Some(id) = replay_key.as_ref().and_then(|k| state.replays.get(k)) {
         let message = &state.messages[id];
-        if message.body != request.body {
-            return error(409, "idempotency_conflict");
-        }
+        // The contract documents no conflict: a replay always returns the first message. Tests
+        // compare the bodies themselves.
         let mut reply = accepted(200, message)?;
         reply
             .headers

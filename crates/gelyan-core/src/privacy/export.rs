@@ -210,6 +210,12 @@ pub async fn prepare_export(
         .fetch_one(&mut *tx)
         .await
         .map_err(db_error)?;
+    data["receipt_handoffs"] = sqlx::query_scalar("SELECT privacy_subject_handoffs($1, $2)")
+        .bind(id)
+        .bind(handler.admin_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_error)?;
     let (received_at, now, name, contact, legal_name): (
         OffsetDateTime,
         OffsetDateTime,

@@ -198,7 +198,7 @@ pub async fn get_mail_outbox_item(
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "Missing X-Gelyan-Client anti-CSRF header or insufficient role (requires admin or super_admin)", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Not found", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 409, description = "Already sent, not retryable (in flight or concurrent retry), address refused, or a confirmation is required first (`provider_outcome_unresolved`, `suppression_must_be_lifted`)", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Already sent, not retryable (in flight or concurrent retry), address refused or blocked (`recipient_refused`), or a confirmation is required first (`provider_outcome_unresolved`)", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 400, description = "Malformed delivery intent id or JSON body", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 415, description = "Body is not application/json", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Unknown body field", body = ProblemDetails, content_type = "application/problem+json"),

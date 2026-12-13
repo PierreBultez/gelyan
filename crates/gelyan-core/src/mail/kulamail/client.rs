@@ -7,7 +7,7 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use gelyan_ext::EmailMessage;
+use gelyan_ext::{EmailMessage, EmailReceiptOutcome};
 use gelyan_types::GelyanError;
 use reqwest::{Method, RequestBuilder, StatusCode, header, redirect};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -94,7 +94,7 @@ pub struct Identity {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Accepted {
     pub id: String,
-    pub suppressed: bool,
+    pub outcome: EmailReceiptOutcome,
     pub created_at: OffsetDateTime,
 }
 
@@ -222,8 +222,7 @@ impl PreparedSend {
             return Err("kulamail_attachment_refused");
         }
         let body = serde_json::to_vec(&Body {
-            // The API documents `Name <address>`, without header quoting.
-            from: message.from.replace('"', ""),
+            from: plain_from(&message.from),
             to: &message.to,
             reply_to: message.reply_to.as_deref(),
             subject: &message.subject,
@@ -358,19 +357,24 @@ impl KulamailClient {
                 "kulamail_response_mismatch",
             ));
         }
-        let suppressed = match response.status.as_str() {
-            "SUPPRESSED" => true,
-            "QUEUED" | "SENDING" | "SENT" | "DELIVERED" => false,
+        let outcome = match response.status.as_str() {
+            "SUPPRESSED" => EmailReceiptOutcome::Suppressed,
+            "DELIVERED" => EmailReceiptOutcome::Delivered,
+            "BOUNCED" => EmailReceiptOutcome::Bounced,
+            "COMPLAINED" => EmailReceiptOutcome::Complained,
+            "FAILED" => EmailReceiptOutcome::Failed,
+            "CANCELLED" => EmailReceiptOutcome::Cancelled,
+            "QUEUED" | "SENDING" | "SENT" => EmailReceiptOutcome::Accepted,
+            // The id proves the provider holds the message. Dropping it would invite a duplicate;
+            // callbacks or the unconfirmed alert settle the rest.
             _ => {
-                return Err(CallError::new(
-                    CallOutcome::Unknown,
-                    "kulamail_unexpected_status",
-                ));
+                tracing::warn!("KulaMail returned an undocumented message status");
+                EmailReceiptOutcome::Accepted
             }
         };
         Ok(Accepted {
             id: response.id,
-            suppressed,
+            outcome,
             created_at: response.created_at,
         })
     }
@@ -462,6 +466,33 @@ impl KulamailClient {
         execute(self.request(Method::DELETE, &format!("/webhooks/{id}"), key))
             .await
             .map(|_| ())
+    }
+}
+
+/// The API documents `Name <address>` without any quoting rule, so characters that would need
+/// quotes are dropped from the name instead of making the address ambiguous.
+fn plain_from(from: &str) -> String {
+    let Some((name, address)) = from.rsplit_once('<') else {
+        return from.to_owned();
+    };
+    let name: String = name
+        .chars()
+        .map(|c| {
+            if matches!(
+                c,
+                '"' | '\\' | ',' | ';' | ':' | '<' | '>' | '@' | '(' | ')' | '[' | ']'
+            ) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() {
+        address.trim_end_matches('>').to_owned()
+    } else {
+        format!("{name} <{address}")
     }
 }
 
@@ -577,6 +608,18 @@ mod tests {
             assert!(KulamailClient::loopback_stub(refused).is_err(), "{refused}");
         }
         assert!(KulamailClient::official().expect("client").is_official());
+    }
+
+    #[test]
+    fn a_sender_name_never_makes_the_address_ambiguous() {
+        for (from, expected) in [
+            ("\"Dupont, Fils\" <a@b.test>", "Dupont Fils <a@b.test>"),
+            ("\"Léa; L'Atelier\" <a@b.test>", "Léa L'Atelier <a@b.test>"),
+            ("\",\" <a@b.test>", "a@b.test"),
+            ("a@b.test", "a@b.test"),
+        ] {
+            assert_eq!(plain_from(from), expected);
+        }
     }
 
     #[test]

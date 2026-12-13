@@ -71,8 +71,6 @@ pub struct AdminMailRetryRequest {
 pub enum AdminMailDecisionBasisDto {
     /// The earlier request was never received by the provider.
     NotReceivedByProvider,
-    /// The address left the provider's suppression list.
-    SuppressionLifted,
     /// The provider shows that the message was sent.
     ConfirmedAtProvider,
     /// The customer was informed another way.
@@ -83,7 +81,6 @@ impl From<AdminMailDecisionBasisDto> for DecisionBasis {
     fn from(v: AdminMailDecisionBasisDto) -> Self {
         match v {
             AdminMailDecisionBasisDto::NotReceivedByProvider => Self::NotReceivedByProvider,
-            AdminMailDecisionBasisDto::SuppressionLifted => Self::SuppressionLifted,
             AdminMailDecisionBasisDto::ConfirmedAtProvider => Self::ConfirmedAtProvider,
             AdminMailDecisionBasisDto::HandledOtherwise => Self::HandledOtherwise,
         }
@@ -94,7 +91,6 @@ impl From<DecisionBasis> for AdminMailDecisionBasisDto {
     fn from(v: DecisionBasis) -> Self {
         match v {
             DecisionBasis::NotReceivedByProvider => Self::NotReceivedByProvider,
-            DecisionBasis::SuppressionLifted => Self::SuppressionLifted,
             DecisionBasis::ConfirmedAtProvider => Self::ConfirmedAtProvider,
             DecisionBasis::HandledOtherwise => Self::HandledOtherwise,
         }

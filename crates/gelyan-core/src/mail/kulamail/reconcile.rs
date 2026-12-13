@@ -18,6 +18,12 @@ use super::{KulamailService, conflict, db};
 const BATCH_PER_CONNECTION: i64 = 10;
 /// Minimum delay between two manual checks of one message.
 const MANUAL_INTERVAL_SECONDS: i64 = 60;
+/// The sweep shares the worker with the deliveries, so a slow provider must not hold it.
+const SWEEP_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
+/// Pause of a connection whose provider times out or fails.
+const OUTAGE_PAUSE_SECONDS: i64 = 300;
+/// KulaMail keeps transactional messages for 30 days.
+const FOLLOWED_FOR: &str = "30 days";
 
 #[derive(sqlx::FromRow)]
 struct Due {
@@ -26,6 +32,9 @@ struct Due {
     correlation_id: Uuid,
     provider_message_id: Option<String>,
     full_key: Vec<u8>,
+    /// Schedule before this claim, put back when the provider was not consulted.
+    #[sqlx(default)]
+    was_due_at: Option<OffsetDateTime>,
 }
 
 /// Queue one status sweep when a lookup is due and none is already waiting.
@@ -42,6 +51,25 @@ pub(crate) async fn schedule_sweep(pool: &sqlx::PgPool) -> Result<(), GelyanErro
     )
     .bind(super::JOB_TYPE_KULAMAIL_SWEEP)
     .execute(pool)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
+/// A new full-access key follows again the messages an unusable key left without outcome.
+pub(crate) async fn resume_checks_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    connection_id: Uuid,
+) -> Result<(), GelyanError> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE kulamail_deliveries SET checks = 0, next_check_at = now()
+         WHERE connection_id = $1 AND next_check_at IS NULL AND request_digest IS NOT NULL
+           AND NOT abandoned AND (outcome_open OR provider_message_id IS NOT NULL)
+           AND kulamail_status_rank(remote_status) < 4
+           AND first_attempt_at > now() - interval '{FOLLOWED_FOR}'"
+    )))
+    .bind(connection_id)
+    .execute(&mut **tx)
     .await
     .map_err(db)?;
     Ok(())
@@ -72,24 +100,54 @@ impl KulamailService {
                      WHEN 3 THEN now() + interval '48 hours' ELSE NULL END
              FROM claimed, kulamail_connections c
              WHERE d.id = claimed.id AND c.id = d.connection_id
-             RETURNING d.id, d.connection_id, d.correlation_id, d.provider_message_id, c.full_key",
+             RETURNING d.id, d.connection_id, d.correlation_id, d.provider_message_id, c.full_key,
+                       OLD.next_check_at AS was_due_at",
         )
         .bind(BATCH_PER_CONNECTION)
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
+        let started = std::time::Instant::now();
         let mut checked = 0;
         let mut paused = Vec::new();
         for item in due {
-            if paused.contains(&item.connection_id) {
+            if paused.contains(&item.connection_id) || started.elapsed() >= SWEEP_BUDGET {
+                self.release(&item).await?;
                 continue;
             }
-            if self.check(&item).await? == Checked::Paused {
-                paused.push(item.connection_id);
+            match self.check(&item).await {
+                Ok(Checked::Done) => checked += 1,
+                Ok(Checked::Outage) => {
+                    checked += 1;
+                    paused.push(item.connection_id);
+                }
+                Ok(Checked::Refused) => {
+                    self.release(&item).await?;
+                    paused.push(item.connection_id);
+                }
+                // One unreadable row or key must not drop the rest of the batch.
+                Err(err) => {
+                    tracing::error!(delivery_id = %item.id, error = %err,
+                        "KulaMail status lookup failed");
+                }
             }
-            checked += 1;
         }
         Ok(checked)
+    }
+
+    /// Give back a claim that consulted nothing, unless an outcome arrived meanwhile.
+    async fn release(&self, item: &Due) -> Result<(), GelyanError> {
+        sqlx::query(
+            "UPDATE kulamail_deliveries SET checks = GREATEST(checks - 1, 0), next_check_at = $2
+             WHERE id = $1 AND request_digest IS NOT NULL AND NOT abandoned
+               AND kulamail_status_rank(remote_status) < 4",
+        )
+        .bind(item.id)
+        .bind(item.was_due_at)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(())
     }
 
     /// Check one message now, at an operator's request.
@@ -237,13 +295,18 @@ impl KulamailService {
         Ok(())
     }
 
-    /// A refused key or a rate limit concerns the whole connection: pause its lookups.
+    /// A refused key, a rate limit or an outage concerns the whole connection: pause its lookups.
     async fn failed(&self, item: &Due, err: CallError) -> Result<Checked, GelyanError> {
         self.note(item.id, err.code).await?;
-        let pause = match err.status {
-            Some(429) => i64::from(err.retry_after_seconds.unwrap_or(60)),
-            Some(401..=403) => 3_600,
-            _ => return Ok(Checked::Done),
+        let (pause, checked) = match err.status {
+            Some(429) => (
+                i64::from(err.retry_after_seconds.unwrap_or(60)),
+                Checked::Refused,
+            ),
+            Some(401..=403) => (3_600, Checked::Refused),
+            // The lookup counts: a message that always fails must not hold back the others.
+            None | Some(500..) => (OUTAGE_PAUSE_SECONDS, Checked::Outage),
+            Some(_) => return Ok(Checked::Done),
         };
         sqlx::query(
             "UPDATE kulamail_connections
@@ -257,14 +320,17 @@ impl KulamailService {
         .map_err(db)?;
         tracing::warn!(connection_id = %item.connection_id, code = err.code,
             "KulaMail status lookups paused");
-        Ok(Checked::Paused)
+        Ok(checked)
     }
 }
 
 #[derive(PartialEq, Eq)]
 enum Checked {
     Done,
-    Paused,
+    /// The provider refused to answer for this connection.
+    Refused,
+    /// The provider was consulted and did not answer.
+    Outage,
 }
 
 /// Every stage the status API proves, with the provider's own time.

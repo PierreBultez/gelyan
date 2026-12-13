@@ -16,6 +16,8 @@ export interface KulamailSenderDto {
   sender_email?: string | null;
   store_id: string;
   store_name: string;
-  /** KulaMail accepted a test from this exact address. */
+  /** KulaMail accepted the latest test of this exact address with the key in use. */
   tested: boolean;
+  /** Same proof with the new key that waits to replace it. */
+  tested_with_waiting_key: boolean;
 }

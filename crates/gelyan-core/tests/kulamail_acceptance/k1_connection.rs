@@ -58,7 +58,7 @@ async fn k1_only_a_tested_connection_can_be_selected(pool: PgPool) {
 
     // The provider refuses an unverified domain: the connection stays a draft.
     shop.stub.script(SendAnswer::Refuse {
-        status: 403,
+        status: 400,
         code: "domain_not_verified",
         retry_after: None,
     });
@@ -196,7 +196,7 @@ async fn k1_key_rotation_keeps_the_working_key(pool: PgPool) {
 
     // A test that fails keeps the current key.
     shop.stub.script(SendAnswer::Refuse {
-        status: 403,
+        status: 400,
         code: "domain_not_verified",
         retry_after: None,
     });
@@ -250,7 +250,13 @@ async fn k1_connections_are_isolated_by_entity(pool: PgPool) {
     assert_eq!(
         code_of(
             shop.kula
-                .test(shop.admin, second.id, shop.store, Some("a@example.invalid"))
+                .test(
+                    shop.admin,
+                    second.id,
+                    shop.store,
+                    None,
+                    Some("a@example.invalid")
+                )
                 .await
         ),
         "store_outside_entity"
@@ -335,7 +341,12 @@ async fn k1_full_key_manages_domain_and_webhook_only(pool: PgPool) {
             "email.complained"
         ])
     );
-    // Repairing keeps the endpoint and its secret.
+    // Once a callback proved the secret, repairing keeps the endpoint and its secret.
+    sqlx::query("UPDATE kulamail_connections SET last_callback_at = now() WHERE id = $1")
+        .bind(id)
+        .execute(&shop.app)
+        .await
+        .unwrap();
     kula.register_webhook(admin, id, ORIGIN).await.unwrap();
     assert_eq!(shop.stub.webhooks()[0]["id"], endpoints[0]["id"]);
     // Without the secret, the endpoint is replaced and never duplicated.
@@ -471,7 +482,7 @@ async fn k1_demo_mode_never_reaches_the_provider(pool: PgPool) {
         code_of(demo.replace_send_key(admin, id, SEND_KEY).await),
         code_of(demo.set_full_key(admin, id, Some(FULL_KEY)).await),
         code_of(
-            demo.test(admin, id, shop.store, Some("a@example.invalid"))
+            demo.test(admin, id, shop.store, None, Some("a@example.invalid"))
                 .await,
         ),
         code_of(demo.activate(admin, id, true).await),

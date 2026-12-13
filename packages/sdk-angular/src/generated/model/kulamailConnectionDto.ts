@@ -15,6 +15,11 @@ import type { KulamailTestDto } from './kulamailTestDto';
 export interface KulamailConnectionDto {
   /** @nullable */
   activated_at?: string | null;
+  /**
+     * Public address given when Gelyan registered the endpoint.
+     * @nullable
+     */
+  callback_origin?: string | null;
   /** Path to append to the public address of the API. */
   callback_path: string;
   full_key_stored: boolean;
@@ -25,6 +30,11 @@ export interface KulamailConnectionDto {
   legal_entity_id: string;
   legal_entity_name: string;
   mode: KulamailModeDto;
+  /**
+     * A retired connection stays listed until its keys are erased, 30 days later.
+     * @nullable
+     */
+  retired_at?: string | null;
   send_key_ready: boolean;
   send_key_waiting_for_test: boolean;
   senders: KulamailSenderDto[];

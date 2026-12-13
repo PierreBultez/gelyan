@@ -143,7 +143,8 @@ pub async fn mail_delivery_health(pool: &PgPool) -> Result<MailHealth, GelyanErr
 }
 
 /// Remind the operator of withdrawal receipts without a proved outcome: refused, blocked,
-/// uncertain, or accepted by the provider more than an hour ago and silent since. Returns their
+/// uncertain, queued for more than 15 minutes, or accepted by the provider more than an hour ago
+/// and silent since. Returns their
 /// number. The log carries counts only.
 pub async fn alert_receipts(pool: &PgPool) -> Result<i64, GelyanError> {
     let (count, oldest_seconds): (i64, Option<i64>) = sqlx::query_as(

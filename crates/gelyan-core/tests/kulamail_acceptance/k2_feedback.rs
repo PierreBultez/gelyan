@@ -476,6 +476,7 @@ async fn k2_sql_invariants(pool: PgPool) {
         "DELETE FROM mail_delivery_decisions",
         "UPDATE mail_delivery_decisions SET kind = 'retry'",
         "SELECT privacy_subject_messages(uuidv7(), uuidv7())",
+        "SELECT privacy_subject_handoffs(uuidv7(), uuidv7())",
     ] {
         let refused = sqlx::query(sqlx::AssertSqlSafe(sql))
             .execute(&shop.app)
