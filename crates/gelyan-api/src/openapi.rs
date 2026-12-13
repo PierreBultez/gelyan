@@ -350,6 +350,7 @@ impl utoipa::Modify for AdminHttpContract {
         crate::privacy::post_privacy_export,
         crate::privacy::post_privacy_erasure,
         crate::privacy::post_privacy_extension_handoff,
+        crate::privacy::post_privacy_message_retry,
         crate::privacy::post_privacy_notice,
         crate::privacy::post_privacy_close,
         crate::privacy::post_archive_lookup,

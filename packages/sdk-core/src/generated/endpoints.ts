@@ -134,6 +134,7 @@ import type {
   PrivacyHoldDto,
   PrivacyHoldRequestDto,
   PrivacyIntakeStoreDto,
+  PrivacyMessageRetryDto,
   PrivacyNoticeRequestDto,
   PrivacyReasonDto,
   PrivacyRecordDecisionDto,
@@ -7125,6 +7126,92 @@ export const recordPrivacyExtensionHandoff = async (id: string,
 
   const data: recordPrivacyExtensionHandoffResponse['data'] = body ? JSON.parse(body) : undefined
   return { data, status: res.status, headers: res.headers } as recordPrivacyExtensionHandoffResponse
+}
+
+
+
+export type retryPrivacyMessageResponse204 = {
+  data: void
+  status: 204
+}
+
+export type retryPrivacyMessageResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type retryPrivacyMessageResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type retryPrivacyMessageResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type retryPrivacyMessageResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type retryPrivacyMessageResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type retryPrivacyMessageResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type retryPrivacyMessageResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type retryPrivacyMessageResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type retryPrivacyMessageResponseSuccess = (retryPrivacyMessageResponse204) & {
+  headers: Headers;
+};
+export type retryPrivacyMessageResponseError = (retryPrivacyMessageResponse400 | retryPrivacyMessageResponse403 | retryPrivacyMessageResponse404 | retryPrivacyMessageResponse409 | retryPrivacyMessageResponse413 | retryPrivacyMessageResponse415 | retryPrivacyMessageResponse422 | retryPrivacyMessageResponse429) & {
+  headers: Headers;
+};
+
+export type retryPrivacyMessageResponse = (retryPrivacyMessageResponseSuccess | retryPrivacyMessageResponseError)
+
+export const getRetryPrivacyMessageUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/privacy/requests/${id}/messages/retry`
+}
+
+/**
+ * @summary Send again a message of the case that did not leave, once its absence at the provider is checked.
+ */
+export const retryPrivacyMessage = async (id: string,
+    privacyMessageRetryDto: PrivacyMessageRetryDto, options?: RequestInit): Promise<retryPrivacyMessageResponse> => {
+
+  const res = await fetch(getRetryPrivacyMessageUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(privacyMessageRetryDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: retryPrivacyMessageResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as retryPrivacyMessageResponse
 }
 
 

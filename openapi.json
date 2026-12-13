@@ -13313,6 +13313,214 @@
         ]
       }
     },
+    "/api/admin/v1/privacy/requests/{id}/messages/retry": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Send again a message of the case that did not leave, once its absence at the provider is checked.",
+        "operationId": "retryPrivacyMessage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Request id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Gelyan-Client",
+            "in": "header",
+            "description": "Client identifier required for Admin mutations",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivacyMessageRetryDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing CSRF header or insufficient role",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown request or no grant for its channel",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale revision or state does not allow the action",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the allowed size",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Expected application/json",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid field",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
     "/api/admin/v1/privacy/requests/{id}/recipient-notices": {
       "post": {
         "tags": [
@@ -28145,10 +28353,17 @@
       "PrivacyMessageDto": {
         "type": "object",
         "required": [
+          "id",
           "kind",
-          "created_at"
+          "created_at",
+          "simulated",
+          "can_retry"
         ],
         "properties": {
+          "can_retry": {
+            "type": "boolean",
+            "description": "The message did not leave, or perhaps not, and can be sent again from this case."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -28160,8 +28375,16 @@
             ],
             "description": "Same values as the `state` of a message in the e-mail queue."
           },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
           "kind": {
             "type": "string"
+          },
+          "simulated": {
+            "type": "boolean",
+            "description": "Reported by a KulaMail test space: no real mailbox was reached."
           },
           "subject": {
             "type": [
@@ -28170,6 +28393,29 @@
             ]
           }
         }
+      },
+      "PrivacyMessageRetryDto": {
+        "type": "object",
+        "required": [
+          "revision",
+          "message_id",
+          "confirmed_not_received"
+        ],
+        "properties": {
+          "confirmed_not_received": {
+            "type": "boolean",
+            "description": "The handler checked that the relay or KulaMail never received this message. Required."
+          },
+          "message_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
       },
       "PrivacyNoticeDto": {
         "type": "object",
@@ -28217,6 +28463,40 @@
           }
         },
         "additionalProperties": false
+      },
+      "PrivacyProviderReferenceDto": {
+        "type": "object",
+        "description": "One request made to KulaMail about this person. Reserved for an erasure instruction.",
+        "required": [
+          "message",
+          "space_name",
+          "sent_at",
+          "tracking_tag"
+        ],
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Same values as the `template_id` of a message in the e-mail queue."
+          },
+          "provider_message_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent when KulaMail never gave it. The tracking tag then finds the message."
+          },
+          "sent_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "space_name": {
+            "type": "string"
+          },
+          "tracking_tag": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
       },
       "PrivacyReasonDto": {
         "type": "object",
@@ -28350,11 +28630,13 @@
           "summary",
           "revision",
           "extension_notice_refused",
+          "extension_notice_pending",
           "reply_verified",
           "retention",
           "records",
           "exports",
           "messages",
+          "provider_references",
           "notices",
           "audit"
         ],
@@ -28390,9 +28672,13 @@
               "$ref": "#/components/schemas/PrivacyExportDto"
             }
           },
+          "extension_notice_pending": {
+            "type": "boolean",
+            "description": "The original deadline applies for now: the notice is on its way and may still arrive in time."
+          },
           "extension_notice_refused": {
             "type": "boolean",
-            "description": "The extension notice was refused, blocked or is uncertain, and no other notice given in\ntime is recorded: the original deadline applies."
+            "description": "The original deadline applies: the extension notice was refused, blocked, uncertain, late or\nonly simulated, and no other notice given in time is recorded."
           },
           "extension_reason": {
             "type": [
@@ -28435,6 +28721,12 @@
               "string",
               "null"
             ]
+          },
+          "provider_references": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrivacyProviderReferenceDto"
+            }
           },
           "records": {
             "type": "array",

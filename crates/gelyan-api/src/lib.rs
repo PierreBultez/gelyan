@@ -524,6 +524,10 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
             post(privacy::post_privacy_erasure),
         )
         .route(
+            "/privacy/requests/{id}/messages/retry",
+            post(privacy::post_privacy_message_retry),
+        )
+        .route(
             "/privacy/requests/{id}/extension-handoff",
             post(privacy::post_privacy_extension_handoff),
         )

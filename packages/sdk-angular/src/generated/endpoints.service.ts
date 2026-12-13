@@ -152,6 +152,7 @@ import type {
   PrivacyHoldDto,
   PrivacyHoldRequestDto,
   PrivacyIntakeStoreDto,
+  PrivacyMessageRetryDto,
   PrivacyNoticeRequestDto,
   PrivacyReasonDto,
   PrivacyRecordDecisionDto,
@@ -3873,6 +3874,47 @@ permanently failed refunds), newest first, with the install-wide count of open a
     );
   }
 
+/**
+ * @summary Send again a message of the case that did not leave, once its absence at the provider is checked.
+ */
+ retryPrivacyMessage<TData = void>(id: string,
+    privacyMessageRetryDto: PrivacyMessageRetryDto, options?: HttpClientBodyOptions): Observable<TData>;
+ retryPrivacyMessage<TData = void>(id: string,
+    privacyMessageRetryDto: PrivacyMessageRetryDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ retryPrivacyMessage<TData = void>(id: string,
+    privacyMessageRetryDto: PrivacyMessageRetryDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  retryPrivacyMessage<TData = void>(
+    id: string,
+    privacyMessageRetryDto: PrivacyMessageRetryDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/messages/retry`,
+      privacyMessageRetryDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/messages/retry`,
+      privacyMessageRetryDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/privacy/requests/${id}/messages/retry`,
+      privacyMessageRetryDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
  recordPrivacyRecipientNotice<TData = void>(id: string,
     privacyNoticeRequestDto: PrivacyNoticeRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
  recordPrivacyRecipientNotice<TData = void>(id: string,
@@ -6451,6 +6493,7 @@ export type ExecutePrivacyErasureClientResult = NonNullable<PrivacyErasureResult
 export type PreparePrivacyExportClientResult = NonNullable<PrivacyCreatedDto>
 export type ExtendPrivacyDeadlineClientResult = NonNullable<void>
 export type RecordPrivacyExtensionHandoffClientResult = NonNullable<void>
+export type RetryPrivacyMessageClientResult = NonNullable<void>
 export type RecordPrivacyRecipientNoticeClientResult = NonNullable<void>
 export type LinkPrivacyRecordClientResult = NonNullable<void>
 export type DecidePrivacyRecordClientResult = NonNullable<void>
