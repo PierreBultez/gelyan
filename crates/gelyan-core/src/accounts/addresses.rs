@@ -169,6 +169,54 @@ async fn lock_customer_tx(
     Ok(())
 }
 
+/// Insert a cleaned address under the customer lock (`address_limit_reached` beyond 20). The
+/// first address becomes the default for both uses.
+async fn insert_address_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    customer_id: Uuid,
+    a: &Address,
+    flags: DefaultFlags,
+) -> Result<Uuid, AccountError> {
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM customer_addresses WHERE customer_id = $1")
+            .bind(customer_id)
+            .fetch_one(&mut **tx)
+            .await?;
+    if count >= MAX_ADDRESSES {
+        return Err(AccountError::AddressLimitReached);
+    }
+    let flags = DefaultFlags {
+        billing: flags.billing || count == 0,
+        shipping: flags.shipping || count == 0,
+    };
+    let id = Uuid::now_v7();
+    clear_defaults_tx(tx, customer_id, flags, id).await?;
+    sqlx::query(
+        "INSERT INTO customer_addresses (id, customer_id, first_name, last_name, company,
+             street_line1, street_line2, city, region, postcode, country_code, phone,
+             is_default_bill, is_default_ship)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+    )
+    .bind(id)
+    .bind(customer_id)
+    .bind(&a.first_name)
+    .bind(&a.last_name)
+    .bind(&a.company)
+    .bind(&a.street_line1)
+    .bind(&a.street_line2)
+    .bind(&a.city)
+    .bind(&a.region)
+    .bind(&a.postcode)
+    .bind(&a.country_code)
+    .bind(&a.phone)
+    .bind(flags.billing)
+    .bind(flags.shipping)
+    .execute(&mut **tx)
+    .await
+    .map_err(country_error)?;
+    Ok(id)
+}
+
 impl AccountsService {
     /// The customer's addresses, defaults first.
     pub async fn list_addresses(
@@ -218,49 +266,14 @@ impl AccountsService {
         let a = clean_address(input)?;
         let mut tx = self.pool.begin().await?;
         lock_customer_tx(&mut tx, customer_id).await?;
-        let count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM customer_addresses WHERE customer_id = $1")
-                .bind(customer_id)
-                .fetch_one(&mut *tx)
-                .await?;
-        if count >= MAX_ADDRESSES {
-            return Err(AccountError::AddressLimitReached);
-        }
-        let flags = DefaultFlags {
-            billing: flags.billing || count == 0,
-            shipping: flags.shipping || count == 0,
-        };
-        let id = Uuid::now_v7();
-        clear_defaults_tx(&mut tx, customer_id, flags, id).await?;
-        sqlx::query(
-            "INSERT INTO customer_addresses (id, customer_id, first_name, last_name, company,
-                 street_line1, street_line2, city, region, postcode, country_code, phone,
-                 is_default_bill, is_default_ship)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
-        )
-        .bind(id)
-        .bind(customer_id)
-        .bind(&a.first_name)
-        .bind(&a.last_name)
-        .bind(&a.company)
-        .bind(&a.street_line1)
-        .bind(&a.street_line2)
-        .bind(&a.city)
-        .bind(&a.region)
-        .bind(&a.postcode)
-        .bind(&a.country_code)
-        .bind(&a.phone)
-        .bind(flags.billing)
-        .bind(flags.shipping)
-        .execute(&mut *tx)
-        .await
-        .map_err(country_error)?;
+        let id = insert_address_tx(&mut tx, customer_id, &a, flags).await?;
         tx.commit().await?;
         self.get_address(customer_id, id).await
     }
 
-    /// Replace an address; `flags` only ever set a default (clearing one is done by setting
-    /// another address as default).
+    /// Replace an address, default flags included: a full update honours an unticked flag
+    /// (the customer then has no default of that kind until they pick one). The partial
+    /// [`set_default_address`](Self::set_default_address) action only ever adds a default.
     pub async fn update_address(
         &self,
         customer_id: Uuid,
@@ -276,8 +289,7 @@ impl AccountsService {
             "UPDATE customer_addresses SET first_name = $3, last_name = $4, company = $5,
                     street_line1 = $6, street_line2 = $7, city = $8, region = $9, postcode = $10,
                     country_code = $11, phone = $12,
-                    is_default_bill = is_default_bill OR $13,
-                    is_default_ship = is_default_ship OR $14, updated_at = now()
+                    is_default_bill = $13, is_default_ship = $14, updated_at = now()
               WHERE id = $1 AND customer_id = $2",
         )
         .bind(address_id)
@@ -368,8 +380,10 @@ impl AccountsService {
         Ok(())
     }
 
-    /// Save a checkout address when the signed-in customer asked for it, unless an identical
-    /// address is already in the book or the book is full (checkout never fails for this).
+    /// Save a checkout address when the signed-in customer asked for it, unless the very same
+    /// address (every field, compared trimmed and case-insensitively) is already in the book or
+    /// the book is full (checkout never fails for this). The look-up and the insert run under
+    /// the customer lock, so two checkouts cannot save the same address twice.
     pub async fn save_checkout_address(
         &self,
         customer_id: Uuid,
@@ -378,27 +392,42 @@ impl AccountsService {
         let Ok(a) = clean_address(input) else {
             return Ok(None);
         };
+        let mut tx = self.pool.begin().await?;
+        lock_customer_tx(&mut tx, customer_id).await?;
         let existing: Option<Uuid> = sqlx::query_scalar(
             "SELECT id FROM customer_addresses
-              WHERE customer_id = $1 AND LOWER(street_line1) = LOWER($2)
-                AND postcode = $3 AND country_code = $4 AND LOWER(last_name) = LOWER($5)
-              LIMIT 1",
+              WHERE customer_id = $1
+                AND LOWER(first_name) = LOWER($2) AND LOWER(last_name) = LOWER($3)
+                AND LOWER(COALESCE(company, '')) = LOWER(COALESCE($4, ''))
+                AND LOWER(street_line1) = LOWER($5)
+                AND LOWER(COALESCE(street_line2, '')) = LOWER(COALESCE($6, ''))
+                AND LOWER(city) = LOWER($7)
+                AND LOWER(COALESCE(region, '')) = LOWER(COALESCE($8, ''))
+                AND UPPER(postcode) = UPPER($9) AND country_code = $10
+                AND COALESCE(phone, '') = COALESCE($11, '')
+              ORDER BY created_at, id LIMIT 1",
         )
         .bind(customer_id)
+        .bind(&a.first_name)
+        .bind(&a.last_name)
+        .bind(&a.company)
         .bind(&a.street_line1)
+        .bind(&a.street_line2)
+        .bind(&a.city)
+        .bind(&a.region)
         .bind(&a.postcode)
         .bind(&a.country_code)
-        .bind(&a.last_name)
-        .fetch_optional(&self.pool)
+        .bind(&a.phone)
+        .fetch_optional(&mut *tx)
         .await?;
         if existing.is_some() {
             return Ok(existing);
         }
-        match self
-            .create_address(customer_id, &a, DefaultFlags::default())
-            .await
-        {
-            Ok(saved) => Ok(Some(saved.id)),
+        match insert_address_tx(&mut tx, customer_id, &a, DefaultFlags::default()).await {
+            Ok(id) => {
+                tx.commit().await?;
+                Ok(Some(id))
+            }
             Err(AccountError::AddressLimitReached | AccountError::Validation { .. }) => Ok(None),
             Err(err) => Err(err),
         }

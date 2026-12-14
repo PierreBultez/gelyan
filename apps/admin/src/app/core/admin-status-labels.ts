@@ -478,15 +478,17 @@ export const MAIL_TEMPLATE_LABELS: Readonly<Record<string, string>> = {
   guest_tracking_link: 'Lien de suivi invité',
   password_reset: 'Réinitialisation du mot de passe',
   withdrawal_acknowledgment: 'Accusé de rétractation',
+  email_verification: 'Confirmation de l’adresse du compte',
+  account_exists: 'Avis « compte déjà existant »',
+  email_change_verification: 'Confirmation de la nouvelle adresse e-mail',
+  email_change_notice: 'Avis de changement d’adresse (ancienne adresse)',
+  password_changed: 'Avis de mot de passe modifié',
 };
 
+/** Every message the queue shows can be filtered (privacy messages stay in the RGPD file). */
 export const MAIL_TEMPLATE_OPTIONS: readonly { value: string; label: string }[] = Object.entries(
   MAIL_TEMPLATE_LABELS,
-)
-  .filter(([value]) =>
-    ['order_confirmation', 'invoice', 'shipment_tracking', 'withdrawal_acknowledgment'].includes(value),
-  )
-  .map(([value, label]) => ({ value, label }));
+).map(([value, label]) => ({ value, label }));
 
 /** Absents de la file d’envoi : visibles seulement dans le dossier RGPD. */
 const PRIVACY_TEMPLATE_LABELS: Readonly<Record<string, string>> = {
@@ -614,6 +616,12 @@ export const MAIL_FAILURE_CODE_LABELS: Readonly<Record<string, string>> = {
   pdf_not_ready: 'PDF pas encore scellé',
   entitlement_revoked: 'Destinataire plus autorisé (données effacées)',
   recipient_mismatch: 'Destinataire différent de la commande',
+  recipient_erased: 'Adresse du destinataire effacée',
+  link_expired: 'Lien expiré, utilisé ou remplacé : plus rien à envoyer',
+  source_missing: 'Compte ou commande introuvable (effacé ou archivé)',
+  key_rotated: 'Lien émis avec une ancienne clé maître : le client doit en demander un nouveau',
+  invalid_payload: 'Message incomplet',
+  link_invalid: 'Adresse de la boutique invalide pour le lien',
   render_failed: 'Mise en forme du message impossible',
   retries_exhausted: 'Nombre maximal de tentatives atteint',
   lease_budget_exhausted: 'Tentatives interrompues trop souvent',

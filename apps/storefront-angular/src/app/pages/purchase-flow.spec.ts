@@ -673,6 +673,24 @@ describe('OrderConfirmationPageComponent', () => {
     expect(stored.paymentReturned).toBe(true);
   });
 
+  it('keeps the account offer proof after the Stripe return and never puts the address in the URL', () => {
+    const el = open({ order: 'ORD-2026-000042', payment: 'stripe_success' }, snapshot());
+    const stored = JSON.parse(sessionStorage.getItem(SNAPSHOT_KEY)!);
+    expect(stored.trackingToken).toBe('');
+    expect(stored.accountOfferToken).toBe('trk-secret');
+    const link = el.querySelector<HTMLAnchorElement>('[data-testid=account-offer] a')!;
+    expect(link.getAttribute('href')).toBe('/compte/inscription');
+    const router = TestBed.inject(Router);
+    const go = vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true);
+    link.click();
+    expect(go).toHaveBeenCalledTimes(1);
+    expect(go.mock.calls[0]![1]?.state).toEqual({
+      email: 'erik@example.test',
+      orderId: 'order-1',
+      orderToken: 'trk-secret',
+    });
+  });
+
   it('never shows another order snapshot than the one in the URL', () => {
     const el = open({ order: 'ORD-2026-999999', payment: 'stripe_success' }, snapshot());
     expect(el.textContent).not.toContain('Erik');

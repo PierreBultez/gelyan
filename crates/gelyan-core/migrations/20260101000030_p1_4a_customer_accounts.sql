@@ -22,7 +22,12 @@ ALTER TABLE customers
     ADD COLUMN email_verified_at   TIMESTAMPTZ NULL,
     ADD COLUMN password_changed_at TIMESTAMPTZ NULL,
     ADD COLUMN last_login_at       TIMESTAMPTZ NULL,
-    ADD COLUMN email_changed_at    TIMESTAMPTZ NULL;
+    ADD COLUMN email_changed_at    TIMESTAMPTZ NULL,
+    -- Guest order proven at registration from the confirmation page (spec §5, §11): attached
+    -- once the address is verified. Kept on the account, not on the 24-hour verification link,
+    -- so a new link or a reset after housekeeping still attaches it; cleared on attachment,
+    -- verification or erasure, and gone with an unverified account purged after 7 days.
+    ADD COLUMN pending_order_id    UUID NULL REFERENCES orders(id) ON DELETE SET NULL;
 
 -- Carry-over rule (spec §8, §11): before P1.4a no storefront path could create an account, so
 -- an existing row was created or imported by an operator, who vouched for its address. Every
@@ -47,21 +52,20 @@ CREATE TABLE customer_tokens (
     id           UUID PRIMARY KEY DEFAULT uuidv7(),
     customer_id  UUID NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
     purpose      TEXT NOT NULL CHECK (purpose IN ('email_verification', 'password_reset', 'email_change')),
-    token_hash   BYTEA NOT NULL UNIQUE CHECK (octet_length(token_hash) = 32),
+    token_hash   BYTEA NOT NULL UNIQUE
+                 CONSTRAINT customer_tokens_hash_is_sha256 CHECK (octet_length(token_hash) = 32),
     target_email TEXT NULL,
-    order_id     UUID NULL REFERENCES orders(id) ON DELETE SET NULL,
     expires_at   TIMESTAMPTZ NOT NULL,
     consumed_at  TIMESTAMPTZ NULL,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CHECK ((purpose = 'email_change') = (target_email IS NOT NULL)),
-    CHECK (order_id IS NULL OR purpose = 'email_verification'),
-    CHECK (expires_at > created_at)
+    CONSTRAINT customer_tokens_target_only_for_email_change
+        CHECK ((purpose = 'email_change') = (target_email IS NOT NULL)),
+    CONSTRAINT customer_tokens_expiry_after_creation CHECK (expires_at > created_at)
 );
 
 CREATE UNIQUE INDEX idx_customer_tokens_one_open
     ON customer_tokens (customer_id, purpose) WHERE consumed_at IS NULL;
 CREATE INDEX idx_customer_tokens_expires ON customer_tokens (expires_at);
-CREATE INDEX idx_customer_tokens_order ON customer_tokens (order_id) WHERE order_id IS NOT NULL;
 REVOKE TRUNCATE, REFERENCES, TRIGGER ON customer_tokens FROM gelyan_app;
 
 -- ============================================================================
@@ -187,22 +191,24 @@ DO $$
 DECLARE
     n BIGINT;
 BEGIN
-    -- Keep the most recently updated default of each kind; clear the flag on the others.
+    -- Keep the most recently updated default of each kind; clear the flag on the others. Both
+    -- rankings are taken from the original `updated_at` values in one statement: clearing one
+    -- flag first would move `updated_at` and skew the second ranking.
     WITH ranked AS (
-        SELECT id, row_number() OVER (PARTITION BY customer_id ORDER BY updated_at DESC, id DESC) AS rn
-        FROM customer_addresses WHERE is_default_bill)
-    UPDATE customer_addresses a SET is_default_bill = FALSE, updated_at = now()
-      FROM ranked r WHERE r.id = a.id AND r.rn > 1;
+        SELECT id,
+               CASE WHEN is_default_bill THEN row_number() OVER (
+                   PARTITION BY customer_id, is_default_bill ORDER BY updated_at DESC, id DESC) END AS bill_rn,
+               CASE WHEN is_default_ship THEN row_number() OVER (
+                   PARTITION BY customer_id, is_default_ship ORDER BY updated_at DESC, id DESC) END AS ship_rn
+        FROM customer_addresses WHERE is_default_bill OR is_default_ship)
+    UPDATE customer_addresses a
+       SET is_default_bill = a.is_default_bill AND COALESCE(r.bill_rn, 1) = 1,
+           is_default_ship = a.is_default_ship AND COALESCE(r.ship_rn, 1) = 1,
+           updated_at = now()
+      FROM ranked r
+     WHERE r.id = a.id AND (r.bill_rn > 1 OR r.ship_rn > 1);
     GET DIAGNOSTICS n = ROW_COUNT;
-    IF n > 0 THEN RAISE NOTICE 'P1.4a: cleared % duplicate default billing flags', n; END IF;
-
-    WITH ranked AS (
-        SELECT id, row_number() OVER (PARTITION BY customer_id ORDER BY updated_at DESC, id DESC) AS rn
-        FROM customer_addresses WHERE is_default_ship)
-    UPDATE customer_addresses a SET is_default_ship = FALSE, updated_at = now()
-      FROM ranked r WHERE r.id = a.id AND r.rn > 1;
-    GET DIAGNOSTICS n = ROW_COUNT;
-    IF n > 0 THEN RAISE NOTICE 'P1.4a: cleared % duplicate default shipping flags', n; END IF;
+    IF n > 0 THEN RAISE NOTICE 'P1.4a: cleared duplicate default address flags on % rows', n; END IF;
 
     -- Keep the most recently updated active cart per customer and store; the others become
     -- `abandoned` and fall under the existing cart housekeeping.
@@ -263,7 +269,7 @@ BEGIN
            first_name = 'ERASED', last_name = 'ERASED', phone = NULL, company_name = NULL,
            siren = NULL, vat_number = NULL, is_active = FALSE,
            email_verified_at = NULL, password_changed_at = NULL, last_login_at = NULL,
-           email_changed_at = NULL,
+           email_changed_at = NULL, pending_order_id = NULL,
            anonymized_at = transaction_timestamp(), updated_at = transaction_timestamp()
      WHERE id = p_customer AND anonymized_at IS NULL;
     changed := changed OR FOUND;
@@ -500,3 +506,78 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $$
     END;
 $$;
 REVOKE ALL ON FUNCTION privacy_replay_satisfied(text, uuid) FROM PUBLIC;
+
+-- ============================================================================
+-- Access export (GDPR art. 15): account messages and account activity (P1.4a)
+-- ============================================================================
+
+-- Account messages (verification, reset, address change, password notices) carry the account
+-- in `customer_id`: an included account brings its messages, like an included order does.
+-- Only metadata is projected (template, dates, delivery state); never a recipient, a link or a
+-- token.
+CREATE OR REPLACE FUNCTION privacy_subject_messages(p_request_id UUID, p_actor UUID) RETURNS JSONB
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    req privacy_requests%ROWTYPE;
+BEGIN
+    SELECT * INTO req FROM privacy_requests WHERE id = p_request_id;
+    IF NOT FOUND OR req.status <> 'verified' OR NOT privacy_handler_can(p_actor, req.channel_id) THEN
+        RAISE EXCEPTION 'request unavailable' USING ERRCODE = '42501';
+    END IF;
+    RETURN COALESCE((
+        SELECT jsonb_agg(jsonb_build_object(
+            'message', e.template_id, 'created_at', e.created_at, 'handed_over_at', e.accepted_at,
+            'sent_through', CASE e.transport_code WHEN 'kulamail' THEN 'KulaMail' WHEN 'smtp' THEN 'SMTP' END,
+            'state', s.state, 'state_at', s.state_at, 'simulated', s.simulated,
+            'delivery_status', d.remote_status, 'delivery_status_at', d.remote_at) ORDER BY e.created_at)
+        FROM email_outbox e
+        JOIN mail_delivery_states s ON s.email_id = e.id
+        LEFT JOIN kulamail_outcomes d ON d.email_id = e.id
+        WHERE e.payload ->> 'privacy_request_id' = req.id::text
+           OR EXISTS (SELECT 1 FROM privacy_request_records r
+                      WHERE r.request_id = req.id AND r.decision = 'included'
+                        AND ((r.record_type = 'order' AND e.payload ->> 'order_id' = r.record_id::text)
+                          OR (r.record_type = 'withdrawal' AND e.payload ->> 'withdrawal_id' = r.record_id::text)
+                          OR (r.record_type = 'customer' AND e.payload ->> 'customer_id' = r.record_id::text)))
+    ), '[]'::jsonb);
+END;
+$$;
+
+-- Account activity of the included accounts: address confirmation, last login, password and
+-- address changes, and the sessions still open (start, last activity, expiry, device as sent by
+-- the browser). Session identifiers, token hashes and IP addresses stay out (security data of
+-- the shop; the IP is not kept as a personal record of the customer). Access only: none of it
+-- is data the person provided, so it is not part of portability.
+CREATE FUNCTION privacy_subject_account_activity(p_request_id UUID, p_actor UUID) RETURNS JSONB
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    req privacy_requests%ROWTYPE;
+BEGIN
+    SELECT * INTO req FROM privacy_requests WHERE id = p_request_id;
+    IF NOT FOUND OR req.status <> 'verified' OR NOT privacy_handler_can(p_actor, req.channel_id) THEN
+        RAISE EXCEPTION 'request unavailable' USING ERRCODE = '42501';
+    END IF;
+    RETURN COALESCE((
+        SELECT jsonb_agg(jsonb_build_object(
+            'email', c.email,
+            'created_at', c.created_at,
+            'email_verified_at', c.email_verified_at,
+            'last_login_at', c.last_login_at,
+            'password_changed_at', c.password_changed_at,
+            'email_changed_at', c.email_changed_at,
+            'active', c.is_active,
+            'open_sessions', COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                'started_at', se.created_at, 'last_seen_at', se.last_seen_at,
+                'expires_at', se.expires_at, 'device', se.user_agent) ORDER BY se.created_at)
+                FROM sessions se
+                WHERE se.subject_type = 'customer' AND se.subject_id = c.id
+                  AND se.revoked_at IS NULL AND se.expires_at > statement_timestamp()), '[]'::jsonb))
+            ORDER BY c.created_at, c.id)
+        FROM privacy_request_records r JOIN customers c ON c.id = r.record_id
+        WHERE r.request_id = req.id AND r.record_type = 'customer' AND r.decision = 'included'
+          AND c.anonymized_at IS NULL
+    ), '[]'::jsonb);
+END;
+$$;
+REVOKE ALL ON FUNCTION privacy_subject_account_activity(UUID, UUID) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION privacy_subject_account_activity(UUID, UUID) TO gelyan_privacy;

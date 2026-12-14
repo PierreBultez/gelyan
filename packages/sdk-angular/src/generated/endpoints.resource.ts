@@ -50,6 +50,7 @@ import type {
   ExportAdminOrdersCsvParams,
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
+  GetAdminCustomerParams,
   GetAdminOrderViewCountsParams,
   GetAdminProductParams,
   GetAdminProductViewCountsParams,
@@ -419,12 +420,23 @@ export function listAdminCustomersResource(params?: Signal<ListAdminCustomersPar
  * @remarks httpResource is available in Angular 19.2 and later.
  */
 export function getAdminCustomerResource(id: Signal<string | undefined>,
+    params: Signal<GetAdminCustomerParams | undefined> | undefined,
   options: OrvalHttpResourceOptions<AdminCustomerDetailDto, unknown> & { defaultValue: NoInfer<AdminCustomerDetailDto> }): HttpResourceRef<AdminCustomerDetailDto>;
 export function getAdminCustomerResource(id: Signal<string | undefined>,
+    params?: Signal<GetAdminCustomerParams | undefined>,
   options?: OrvalHttpResourceOptions<AdminCustomerDetailDto, unknown>): HttpResourceRef<AdminCustomerDetailDto | undefined>;
 export function getAdminCustomerResource(id: Signal<string | undefined>,
+    params?: Signal<GetAdminCustomerParams | undefined>,
   options?: OrvalHttpResourceOptions<AdminCustomerDetailDto, unknown>): HttpResourceRef<AdminCustomerDetailDto | undefined> {
-  return httpResource<AdminCustomerDetailDto>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/customers/${id()}`, options)), options);
+  return httpResource<AdminCustomerDetailDto>(() => {
+    if (id() === undefined) return undefined;
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/customers/${id()}`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
 }
 
 /**

@@ -26,6 +26,7 @@ import type {
   AdminCreditMemoListResponseDto,
   AdminCreditMemoRefundDto,
   AdminCustomerActionDto,
+  AdminCustomerActionResultDto,
   AdminCustomerDetailDto,
   AdminCustomerPageDto,
   AdminDashboardDto,
@@ -99,6 +100,7 @@ import type {
   GenerateVariantsResponseDto,
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
+  GetAdminCustomerParams,
   GetAdminOrderViewCountsParams,
   GetAdminProductParams,
   GetAdminProductViewCountsParams,
@@ -189,6 +191,7 @@ import type {
   SetStoreRootCategoryRequestDto,
   ShipmentTrackInputDto,
   SignedInDto,
+  SignedOutDto,
   StorefrontBootstrapDto,
   StorefrontSearchResponseDto,
   StorefrontTermsDto,
@@ -2173,20 +2176,29 @@ export type getAdminCustomerResponseError = (getAdminCustomerResponse401 | getAd
 
 export type getAdminCustomerResponse = (getAdminCustomerResponseSuccess | getAdminCustomerResponseError)
 
-export const getGetAdminCustomerUrl = (id: string,) => {
+export const getGetAdminCustomerUrl = (id: string,
+    params?: GetAdminCustomerParams,) => {
+  const normalizedParams = new URLSearchParams();
 
+  Object.entries(params || {}).forEach(([key, value]) => {
 
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
 
+  const stringifiedParams = normalizedParams.toString();
 
-  return `/api/admin/v1/customers/${id}`
+  return stringifiedParams.length > 0 ? `/api/admin/v1/customers/${id}?${stringifiedParams}` : `/api/admin/v1/customers/${id}`
 }
 
 /**
  * @summary Open a customer.
  */
-export const getAdminCustomer = async (id: string, options?: RequestInit): Promise<getAdminCustomerResponse> => {
+export const getAdminCustomer = async (id: string,
+    params?: GetAdminCustomerParams, options?: RequestInit): Promise<getAdminCustomerResponse> => {
 
-  const res = await fetch(getGetAdminCustomerUrl(id),
+  const res = await fetch(getGetAdminCustomerUrl(id,params),
   {
     ...options,
     method: 'GET'
@@ -2204,9 +2216,9 @@ export const getAdminCustomer = async (id: string, options?: RequestInit): Promi
 
 
 
-export type postAdminCustomerActionResponse204 = {
-  data: void
-  status: 204
+export type postAdminCustomerActionResponse200 = {
+  data: AdminCustomerActionResultDto
+  status: 200
 }
 
 export type postAdminCustomerActionResponse401 = {
@@ -2229,7 +2241,7 @@ export type postAdminCustomerActionResponse422 = {
   status: 422
 }
 
-export type postAdminCustomerActionResponseSuccess = (postAdminCustomerActionResponse204) & {
+export type postAdminCustomerActionResponseSuccess = (postAdminCustomerActionResponse200) & {
   headers: Headers;
 };
 export type postAdminCustomerActionResponseError = (postAdminCustomerActionResponse401 | postAdminCustomerActionResponse403 | postAdminCustomerActionResponse404 | postAdminCustomerActionResponse422) & {
@@ -2264,7 +2276,7 @@ export const postAdminCustomerAction = async (id: string,
 
   const body = [204, 205, 304].includes(res.status) ? null : await res.text();
 
-  const data: postAdminCustomerActionResponse['data'] = body ? JSON.parse(body) : undefined
+  const data: postAdminCustomerActionResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as postAdminCustomerActionResponse
 }
 
@@ -12513,9 +12525,9 @@ export const loginCustomer = async (loginRequestDto: LoginRequestDto,
 
 
 
-export type logoutCustomerResponse204 = {
-  data: void
-  status: 204
+export type logoutCustomerResponse200 = {
+  data: SignedOutDto
+  status: 200
 }
 
 export type logoutCustomerResponse403 = {
@@ -12523,7 +12535,7 @@ export type logoutCustomerResponse403 = {
   status: 403
 }
 
-export type logoutCustomerResponseSuccess = (logoutCustomerResponse204) & {
+export type logoutCustomerResponseSuccess = (logoutCustomerResponse200) & {
   headers: Headers;
 };
 export type logoutCustomerResponseError = (logoutCustomerResponse403) & {
@@ -12557,7 +12569,7 @@ export const logoutCustomer = async ( options?: RequestInit): Promise<logoutCust
 
   const body = [204, 205, 304].includes(res.status) ? null : await res.text();
 
-  const data: logoutCustomerResponse['data'] = body ? JSON.parse(body) : undefined
+  const data: logoutCustomerResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as logoutCustomerResponse
 }
 

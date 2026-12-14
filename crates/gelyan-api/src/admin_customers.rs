@@ -6,10 +6,9 @@
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::StatusCode;
 use gelyan_core::accounts::admin::{
-    ADMIN_PAGE_SIZE, AdminActor, AdminCustomerAction, AdminCustomerDetail, AdminCustomerSummary,
-    CustomerListFilter, can_manage_customers,
+    ADMIN_PAGE_SIZE, AdminActionOutcome, AdminActor, AdminCustomerAction, AdminCustomerDetail,
+    AdminCustomerSummary, CUSTOMER_ORDERS_PAGE_SIZE, CustomerListFilter, can_manage_customers,
 };
 use gelyan_types::{GelyanError, ProblemDetails};
 use serde::{Deserialize, Serialize};
@@ -110,12 +109,30 @@ pub struct AdminCustomerDetailDto {
     pub password_changed_at: Option<String>,
     pub active_session_count: i64,
     pub addresses: Vec<SavedAddressDto>,
+    /// One page of orders, newest first.
     pub orders: Vec<AdminCustomerOrderDto>,
+    /// Orders of the account (all pages).
+    pub orders_total: i64,
+    /// 1-based page of `orders`.
+    pub orders_page: i64,
+    pub orders_page_size: i64,
     pub can_manage: bool,
 }
 
+#[derive(Debug, Deserialize, IntoParams)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+pub struct AdminCustomerDetailQuery {
+    /// 1-based page of the customer's orders (50 per page).
+    pub orders_page: Option<i64>,
+}
+
 fn detail_dto(d: AdminCustomerDetail, can_manage: bool) -> AdminCustomerDetailDto {
+    let orders_total = d.summary.order_count;
     AdminCustomerDetailDto {
+        orders_total,
+        orders_page: d.orders_page,
+        orders_page_size: CUSTOMER_ORDERS_PAGE_SIZE,
         customer: d.summary.into(),
         phone: d.phone,
         company_name: d.company_name,
@@ -189,7 +206,7 @@ pub async fn list_customers(
 /// Open a customer.
 #[utoipa::path(
     get, path = "/api/admin/v1/customers/{id}", operation_id = "getAdminCustomer", tag = "admin",
-    params(("id" = Uuid, Path, description = "Customer id")),
+    params(("id" = Uuid, Path, description = "Customer id"), AdminCustomerDetailQuery),
     responses(
         (status = 200, description = "Customer detail", body = AdminCustomerDetailDto),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
@@ -200,14 +217,26 @@ pub async fn get_customer(
     State(state): State<AppState>,
     auth: AuthenticatedAdmin,
     AdminPath(id): AdminPath<Uuid>,
+    AdminQuery(q): AdminQuery<AdminCustomerDetailQuery>,
 ) -> Result<Json<AdminCustomerDetailDto>, ApiError> {
     let role = auth.session.admin.role_code.as_str();
     state
         .accounts
-        .admin_customer_detail(role, id)
+        .admin_customer_detail(role, id, q.orders_page.unwrap_or(1))
         .await
         .map(|d| Json(detail_dto(d, can_manage_customers(role))))
         .map_err(|e| account_problem(e, &format!("/api/admin/v1/customers/{id}")))
+}
+
+/// Outcome of an Admin account action.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AdminCustomerActionResultDto {
+    /// `done`, or `reset_embargoed` when the reset link is suspended after an email change
+    /// (nothing was sent).
+    pub outcome: String,
+    /// End of the suspension, for `reset_embargoed`.
+    #[schema(format = DateTime)]
+    pub reset_available_at: Option<String>,
 }
 
 /// Run an account action (customer-data permission; logged with the actor).
@@ -216,7 +245,7 @@ pub async fn get_customer(
     params(("id" = Uuid, Path, description = "Customer id")),
     request_body = AdminCustomerActionDto,
     responses(
-        (status = 204, description = "Done"),
+        (status = 200, description = "Done, or nothing sent because the reset is suspended", body = AdminCustomerActionResultDto),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "urn:gelyan:error:insufficient_role", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Unknown or erased customer", body = ProblemDetails, content_type = "application/problem+json"),
@@ -228,7 +257,7 @@ pub async fn post_customer_action(
     auth: AuthenticatedAdmin,
     AdminPath(id): AdminPath<Uuid>,
     AdminJson(body): AdminJson<AdminCustomerActionDto>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Json<AdminCustomerActionResultDto>, ApiError> {
     let instance = format!("/api/admin/v1/customers/{id}/actions");
     let admin = &auth.session.admin;
     if !can_manage_customers(&admin.role_code) {
@@ -266,6 +295,17 @@ pub async fn post_customer_action(
         .accounts
         .admin_customer_action(&actor, id, action)
         .await
-        .map(|()| StatusCode::NO_CONTENT)
+        .map(|outcome| {
+            Json(match outcome {
+                AdminActionOutcome::Done => AdminCustomerActionResultDto {
+                    outcome: "done".to_owned(),
+                    reset_available_at: None,
+                },
+                AdminActionOutcome::ResetEmbargoed { until } => AdminCustomerActionResultDto {
+                    outcome: "reset_embargoed".to_owned(),
+                    reset_available_at: Some(rfc3339(until)),
+                },
+            })
+        })
         .map_err(|e| account_problem(e, &instance))
 }

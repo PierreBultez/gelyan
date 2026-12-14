@@ -26,13 +26,34 @@ pub const LINKS_PER_IP_PER_HOUR: i32 = 20;
 
 /// Create the tracking link of a guest order and queue its message, inside the caller's
 /// transaction (`PlaceOrder` phase 1, or a renewal). Older links of the order are revoked.
+///
+/// The deadline is a business date, not the request date: a renewal inherits the deadline the
+/// settlement gave the previous link (settlement + 180 days), so asking again never extends it.
+/// An order settled before any link existed (historical order) starts its 180 days at the
+/// renewal. Once the settled deadline has passed, no link is issued and `None` is returned.
 pub async fn issue_tracking_link_tx(
     tx: &mut Transaction<'_, Postgres>,
     key: &AccountTokenKey,
     scope: &StoreScope,
     order_id: Uuid,
     recipient_email: &str,
-) -> Result<Uuid, AccountError> {
+) -> Result<Option<Uuid>, AccountError> {
+    // (settled, deadline of the latest link, deadline already passed)
+    let (settled, deadline, expired): (bool, Option<time::OffsetDateTime>, bool) = sqlx::query_as(
+        "SELECT settled, deadline, deadline IS NOT NULL AND deadline <= transaction_timestamp()
+           FROM (SELECT (o.order_status IN ('completed', 'canceled')
+                         OR o.fulfillment_status IN ('delivered', 'returned')) AS settled,
+                        (SELECT t.expires_at FROM order_tracking_tokens t
+                          WHERE t.order_id = o.id
+                          ORDER BY t.created_at DESC, t.id DESC LIMIT 1) AS deadline
+                   FROM orders o WHERE o.id = $1) s",
+    )
+    .bind(order_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if settled && expired {
+        return Ok(None);
+    }
     sqlx::query(
         "UPDATE order_tracking_tokens SET revoked_at = transaction_timestamp()
           WHERE order_id = $1 AND revoked_at IS NULL",
@@ -42,22 +63,29 @@ pub async fn issue_tracking_link_tx(
     .await?;
     let id = Uuid::now_v7();
     let token = key.issue(TokenPurpose::OrderTracking, id);
-    // An order already settled gives the new link its 180 days at once.
+    let expires_at = match (settled, deadline) {
+        (true, Some(deadline)) => Some(deadline),
+        (true, None) => Some(
+            sqlx::query_scalar::<_, time::OffsetDateTime>(
+                "SELECT transaction_timestamp() + interval '180 days'",
+            )
+            .fetch_one(&mut **tx)
+            .await?,
+        ),
+        (false, _) => None,
+    };
     sqlx::query(
         "INSERT INTO order_tracking_tokens (id, order_id, token_hash, expires_at)
-         SELECT $1, o.id, $3,
-                CASE WHEN o.order_status IN ('completed', 'canceled')
-                       OR o.fulfillment_status IN ('delivered', 'returned')
-                     THEN transaction_timestamp() + interval '180 days' END
-           FROM orders o WHERE o.id = $2",
+         VALUES ($1, $2, $3, $4)",
     )
     .bind(id)
     .bind(order_id)
     .bind(token.digest())
+    .bind(expires_at)
     .execute(&mut **tx)
     .await?;
     enqueue_tracking_link_tx(tx, scope, recipient_email, order_id, id).await?;
-    Ok(id)
+    Ok(Some(id))
 }
 
 impl AccountsService {
@@ -88,9 +116,12 @@ impl AccountsService {
         raw_token: &str,
     ) -> Result<CustomerOrderDetail, AccountError> {
         let order = self.tracked_order(raw_token).await?;
-        load_order_detail(&self.pool, order)
+        let detail = load_order_detail(&self.pool, order)
             .await?
-            .ok_or(AccountError::TrackingLinkInvalid)
+            .ok_or(AccountError::TrackingLinkInvalid)?;
+        // Audit trail of guest access: the order id only, never the link or the address.
+        tracing::info!(target: "gelyan::audit", order_id = %order, "order opened with a tracking link");
+        Ok(detail)
     }
 
     /// `POST /order-tracking/documents/{id}`.
@@ -175,9 +206,17 @@ impl AccountsService {
                     legal_entity_id,
                     origin,
                 };
-                issue_tracking_link_tx(&mut tx, &self.keys.tokens, &scope, order_id, &order_email)
-                    .await?;
-                tracing::info!(target: "gelyan::audit", %order_id, "guest tracking link renewed");
+                let issued = issue_tracking_link_tx(
+                    &mut tx,
+                    &self.keys.tokens,
+                    &scope,
+                    order_id,
+                    &order_email,
+                )
+                .await?;
+                if issued.is_some() {
+                    tracing::info!(target: "gelyan::audit", %order_id, "guest tracking link renewed");
+                }
             }
         }
         tx.commit().await?;

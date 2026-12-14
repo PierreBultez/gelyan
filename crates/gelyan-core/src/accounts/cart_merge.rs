@@ -64,6 +64,9 @@ pub enum CartAdjustmentKind {
 pub struct MergeOutcome {
     /// New browser token of the account's cart, if the account now has one in this store.
     pub cart_token: Option<String>,
+    /// The recalculated cart. `None` when there is no cart, or when the lines were merged and
+    /// kept with the account but the recalculation failed (the next read or sign-in
+    /// recalculates it).
     pub cart: Option<CartView>,
     pub adjustments: Vec<CartAdjustment>,
 }
@@ -204,8 +207,12 @@ pub async fn merge_at_sign_in(
     let own = customer_cart_tx(&mut tx, customer_id, store_id).await?;
 
     let mut adjustments = Vec::new();
-    let mut prices_before: HashMap<Uuid, Decimal> = HashMap::new();
+    // Every unit price a line showed before sign-in: a line common to both carts showed one in
+    // each, and a change from either is announced (once).
+    let mut prices_before: HashMap<Uuid, Vec<Decimal>> = HashMap::new();
     let mut reset_shipping = false;
+    // Whether the resulting cart had a delivery method before the merge.
+    let had_shipping: bool;
 
     let target = match (own, guest) {
         (None, None) => {
@@ -216,16 +223,18 @@ pub async fn merge_at_sign_in(
                 adjustments,
             });
         }
-        (Some((own_id, _)), None) => {
+        (Some((own_id, own_ship)), None) => {
             for l in lines_tx(&mut tx, own_id).await? {
-                prices_before.insert(l.id, l.unit_price);
+                prices_before.entry(l.id).or_default().push(l.unit_price);
             }
+            had_shipping = own_ship;
             own_id
         }
-        (None, Some((guest_id, _))) => {
+        (None, Some((guest_id, guest_ship))) => {
             for l in lines_tx(&mut tx, guest_id).await? {
-                prices_before.insert(l.id, l.unit_price);
+                prices_before.entry(l.id).or_default().push(l.unit_price);
             }
+            had_shipping = guest_ship;
             sqlx::query("UPDATE carts SET customer_id = $2, updated_at = now() WHERE id = $1")
                 .bind(guest_id)
                 .bind(customer_id)
@@ -237,7 +246,7 @@ pub async fn merge_at_sign_in(
         (Some((own_id, own_ship)), Some((guest_id, guest_ship))) => {
             let own_lines = lines_tx(&mut tx, own_id).await?;
             for l in &own_lines {
-                prices_before.insert(l.id, l.unit_price);
+                prices_before.entry(l.id).or_default().push(l.unit_price);
             }
             let guest_lines: Vec<(Uuid, Uuid, Decimal, Decimal, Vec<u8>)> = sqlx::query_as(
                 "SELECT id, product_id, qty, unit_price_incl_tax, custom_options_hash
@@ -273,6 +282,8 @@ pub async fn merge_at_sign_in(
                         .execute(&mut *tx)
                         .await
                         .map_err(db_err)?;
+                        // The guest line goes, but the price the shopper saw on it counts.
+                        prices_before.entry(own_item).or_default().push(unit_price);
                         if merged < total
                             && let Some(line) = own_lines.iter().find(|l| l.id == own_item)
                         {
@@ -295,7 +306,7 @@ pub async fn merge_at_sign_in(
                         .execute(&mut *tx)
                         .await
                         .map_err(db_err)?;
-                        prices_before.insert(item_id, unit_price);
+                        prices_before.entry(item_id).or_default().push(unit_price);
                     }
                 }
             }
@@ -317,6 +328,7 @@ pub async fn merge_at_sign_in(
             .await
             .map_err(db_err)?;
             reset_shipping = own_ship || guest_ship;
+            had_shipping = reset_shipping;
             own_id
         }
     };
@@ -391,8 +403,12 @@ pub async fn merge_at_sign_in(
     } else {
         ShippingResolution::Unchanged
     };
-    let (cart, _) = recalculate_cart_tx(
-        &mut tx,
+    // The merged lines and the attachment to the account are durable even when the
+    // recalculation fails: it runs in a savepoint, and on failure the cart is kept as merged
+    // (the next read or sign-in recalculates it) instead of losing the shopper's cart.
+    let mut savepoint = sqlx::Connection::begin(&mut *tx).await.map_err(db_err)?;
+    let recalculated = recalculate_cart_tx(
+        &mut savepoint,
         target,
         None,
         None,
@@ -402,24 +418,50 @@ pub async fn merge_at_sign_in(
         &resolution,
         cart_hooks,
     )
-    .await?;
+    .await;
+    let cart = match recalculated {
+        Ok((cart, _)) => {
+            savepoint.commit().await.map_err(db_err)?;
+            Some(cart)
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "cart recalculation after a merge failed; the merged cart is kept");
+            savepoint.rollback().await.map_err(db_err)?;
+            None
+        }
+    };
 
-    for item in &cart.items {
-        if let Some(before) = prices_before.get(&item.id)
-            && *before != Decimal::ZERO
-            && *before != item.unit_price_incl_tax.amount
-        {
-            adjustments.push(adj(
-                CartAdjustmentKind::PriceChanged,
-                item.product_id,
-                &item.product_name,
-            ));
+    if let Some(cart) = &cart {
+        // The recalculation may drop the delivery method on its own (last physical line
+        // removed): announce it once, like a reset made by the merge.
+        if had_shipping && !reset_shipping && cart.shipping_method_code.is_none() {
+            adjustments.push(CartAdjustment {
+                kind: CartAdjustmentKind::ShippingMethodReset,
+                product_id: None,
+                product_name: None,
+                previous_qty: None,
+                new_qty: None,
+            });
+        }
+        for item in &cart.items {
+            let now = item.unit_price_incl_tax.amount;
+            if prices_before.get(&item.id).is_some_and(|before| {
+                before
+                    .iter()
+                    .any(|price| *price != Decimal::ZERO && *price != now)
+            }) {
+                adjustments.push(adj(
+                    CartAdjustmentKind::PriceChanged,
+                    item.product_id,
+                    &item.product_name,
+                ));
+            }
         }
     }
     tx.commit().await.map_err(db_err)?;
     Ok(MergeOutcome {
         cart_token: Some(token),
-        cart: Some(cart),
+        cart,
         adjustments,
     })
 }

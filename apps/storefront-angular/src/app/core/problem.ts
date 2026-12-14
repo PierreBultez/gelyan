@@ -76,6 +76,26 @@ const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
   network_error: 'Connexion au serveur impossible. Vérifiez votre connexion, puis réessayez.',
 };
 
+/**
+ * Problem of a failed file download. Blob endpoints (invoice and credit-note PDFs) receive their
+ * `application/problem+json` error body as a `Blob` too: decode it, then read it like any other
+ * error. A non-JSON body gives `null` (or `network_error` for a transport failure).
+ */
+export async function problemOfDownload(err: unknown): Promise<Problem | null> {
+  if (err instanceof HttpErrorResponse && err.error instanceof Blob) {
+    let body: unknown = null;
+    try {
+      body = JSON.parse(await err.error.text());
+    } catch {
+      body = null;
+    }
+    return problemOf(
+      new HttpErrorResponse({ error: body, status: err.status, statusText: err.statusText, headers: err.headers, url: err.url ?? undefined }),
+    );
+  }
+  return problemOf(err);
+}
+
 /** French message for an error: known problem code, else the given fallback. */
 export function problemMessage(err: unknown, fallback: string): string {
   const problem = problemOf(err);

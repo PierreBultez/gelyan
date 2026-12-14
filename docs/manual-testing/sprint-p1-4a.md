@@ -1,6 +1,6 @@
 # Sprint P1.4a — Customer accounts and guest order tracking
 
-Everything runs on this machine in demo mode: account e-mails are captured, nothing leaves the machine. Links normally read from an e-mail are rebuilt by a small command from the token row and the demo key, as the automated tests do. Use the storefront on `http://127.0.0.1:4200` and the Admin on `http://127.0.0.1:8090/admin/` (port 8080 is not used).
+Everything runs on this machine in demo mode: account e-mails are captured, nothing leaves the machine. The demo server also drops each e-mail as a text file in `.gelyan-dev/mail/`, and a small command prints the link of the latest e-mail of a given kind sent to an address. Use the storefront on `http://127.0.0.1:4200` and the Admin on `http://127.0.0.1:8090/admin/` (port 8080 is not used).
 
 1. **Prepare the roles.** From the repository root, with native PostgreSQL 18, Meilisearch CE and the npm dependencies installed, run the provisioning script once. It can be repeated safely.
 
@@ -18,29 +18,22 @@ Everything runs on this machine in demo mode: account e-mails are captured, noth
 
    ✅ The summary lists the storefront at `http://127.0.0.1:4200/` and the Admin at `http://127.0.0.1:8090/admin/`.
 
-3. **Install the link helper (terminal).** It prints the link the latest e-mail of a given kind would contain, for an address or an order number.
+3. **Install the link helper (terminal).** It prints the link of the latest e-mail of a given kind sent to an address, read from the files the demo server drops in `.gelyan-dev/mail/`.
 
    ```bash
    cat > /tmp/gelyan-p14a-link.py <<'PY'
-   import base64, hashlib, hmac, subprocess, sys, uuid
-   kind, who = sys.argv[1], sys.argv[2].replace("'", "''")
-   import os
-   db = f"postgres://gelyan_migrator:{os.environ.get('GELYAN_DEV_MIGRATOR_PASSWORD', 'gelyan_migrator_dev')}@{os.environ.get('GELYAN_DEV_PG', '127.0.0.1:5432')}/gelyan_dev"
-   if kind == "suivi":
-       sql = f"SELECT t.id FROM order_tracking_tokens t JOIN orders o ON o.id=t.order_id WHERE o.order_number='{who}' AND t.revoked_at IS NULL ORDER BY t.created_at DESC LIMIT 1"
-       tag, page = 0x44, "suivi-commande"
-   else:
-       purpose, tag, page = {"verification": ("email_verification", 0x41, "compte/verification"),
-                             "reinitialisation": ("password_reset", 0x42, "compte/reinitialiser"),
-                             "nouvelle-adresse": ("email_change", 0x43, "compte/confirmer-email")}[kind]
-       sql = f"SELECT t.id FROM customer_tokens t JOIN customers c ON c.id=t.customer_id WHERE (lower(c.email)=lower('{who}') OR lower(t.target_email)=lower('{who}')) AND t.purpose='{purpose}' AND t.consumed_at IS NULL"
-   row = subprocess.check_output(["psql", db, "-Atqc", sql], text=True).strip()
-   if not row:
-       sys.exit("no open link")
-   key = hmac.new(bytes.fromhex("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"), b"gelyan/account-token/v1", hashlib.sha256).digest()
-   data = bytes([tag]) + uuid.UUID(row).bytes
-   token = base64.urlsafe_b64encode(data + hmac.new(key, data, hashlib.sha256).digest()).rstrip(b"=").decode()
-   print(f"http://127.0.0.1:4200/{page}#t={token}")
+   import pathlib, re, sys
+   kind, who = sys.argv[1], sys.argv[2].lower()
+   path = {"verification": "/compte/verification", "reinitialisation": "/compte/reinitialiser",
+           "nouvelle-adresse": "/compte/confirmer-email", "suivi": "/suivi-commande"}[kind]
+   found = None
+   for f in sorted(pathlib.Path(".gelyan-dev/mail").glob("*.txt"), key=lambda f: f.stat().st_mtime):
+       text = f.read_text()
+       to = re.search(r"^To: (.*)$", text, re.M)
+       link = re.search(re.escape(path) + r"#t=[A-Za-z0-9_-]+", text)
+       if to and to.group(1).strip().lower() == who and link:
+           found = link.group(0)
+   print(f"http://127.0.0.1:4200{found}" if found else "no link sent")
    PY
    echo ready
    ```
@@ -101,7 +94,7 @@ Everything runs on this machine in demo mode: account e-mails are captured, noth
     python3 /tmp/gelyan-p14a-link.py reinitialisation lea-nouvelle@example.test
     ```
 
-    ✅ « Mes informations » shows the new address after confirmation. The reset request still answers `202`, but the helper prints `no open link`: no reset link is issued for 72 hours after an e-mail change.
+    ✅ « Mes informations » shows the new address after confirmation. The reset request still answers `202`, but the helper prints `no link sent`: no reset link is issued for 72 hours after an e-mail change.
 
 13. **Logout keeps the cart with the account.** Add any product to the cart, open [http://127.0.0.1:4200/compte](http://127.0.0.1:4200/compte) and choose **Se déconnecter**. Open [http://127.0.0.1:4200/cart](http://127.0.0.1:4200/cart), then [http://127.0.0.1:4200/compte/commandes](http://127.0.0.1:4200/compte/commandes).
 
@@ -114,12 +107,12 @@ Everything runs on this machine in demo mode: account e-mails are captured, noth
     curl -sS -D - -o /dev/null -X POST http://127.0.0.1:8090/api/store/v1/customer/sessions -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:4200' -d '{"email":"personne-p14a@example.test","password":"mauvais-mot"}' | grep -i -E '^HTTP|retry-after'
     ```
 
-    ✅ The first line prints `401 401 401 401 401 429` for an address that has no account at all. The second call answers `429` with a `retry-after` of about 60 seconds.
+    ✅ The first line prints `401 401 401 401 401 429` for an address that has no account at all. The second call answers `429` with a `retry-after` of about 120 seconds (the first delay is 2 minutes).
 
-15. **Guest order and tracking page.** In a private window, add the hoodie to the cart, check out as a guest with `invite-p14a@example.test` (any French address), **Colis suivi France**, **Virement bancaire**. Note the order number shown on the confirmation page (`ORD-…`), then run, with that number:
+15. **Guest order and tracking page.** In a private window, add the hoodie to the cart, check out as a guest with `invite-p14a@example.test` (any French address), **Colis suivi France**, **Virement bancaire**. Note the order number shown on the confirmation page (`ORD-…`), then print the tracking link of the confirmation e-mail:
 
     ```bash
-    python3 /tmp/gelyan-p14a-link.py suivi ORD-2026-000002
+    python3 /tmp/gelyan-p14a-link.py suivi invite-p14a@example.test
     ```
 
     Open the printed link in the private window. Then open [http://127.0.0.1:4200/suivi-commande#t=faux](http://127.0.0.1:4200/suivi-commande#t=faux), fill the order number and `quelqu-un@example.test` and choose **Recevoir un lien de suivi**.
@@ -128,11 +121,13 @@ Everything runs on this machine in demo mode: account e-mails are captured, noth
 
 16. **Admin « Clients ».** Sign in at [http://127.0.0.1:8090/admin/](http://127.0.0.1:8090/admin/) with `owner@gelyan.local` / `OwnerPassword!2026`. Open **Clients & contenu → Clients**, search `lea`, open Léa Martin, then choose **Déconnecter partout** and confirm. Sign out and sign in again as `ops@gelyan.local` / `OperatorPassword!2026` (operator) and reopen **Clients**.
 
-    ✅ The owner sees the full address, the order, the saved address and five possible actions, each behind a confirmation that explains its effect. After **Déconnecter partout**, « Toutes les sessions sont fermées. » and **Sessions ouvertes** reads `0`. The operator sees masked addresses (`l•••@example.test`) and no action button.
+    ✅ The owner sees the full address, the order and the saved address. Léa's account is active and confirmed, so three actions show: **Envoyer un lien de réinitialisation**, **Déconnecter partout** and **Désactiver le compte** (once deactivated, **Réactiver le compte** replaces them). **Renvoyer la confirmation d’adresse** shows only on an unconfirmed account, instead of the reset. Each action asks for a confirmation that explains its effect. After **Déconnecter partout**, « Toutes les sessions sont fermées. » and **Sessions ouvertes** reads `0`. The operator sees masked addresses (`l•••@example.test`) and no action button.
 
-17. **Automated checks.**
+17. **Automated checks.** `check-all.sh` needs a database URL as `gelyan_migrator`; use a disposable `gelyan_check` database, never `gelyan_dev`. Stop the stack of step 2 first (Ctrl+C): the E2E run starts its own on other ports.
 
     ```bash
+    export DATABASE_URL="postgres://gelyan_migrator:${GELYAN_DEV_MIGRATOR_PASSWORD:-gelyan_migrator_dev}@127.0.0.1:5432/gelyan_check"
+    psql "${DATABASE_URL%/gelyan_check}/postgres" -qc 'DROP DATABASE IF EXISTS gelyan_check' -c 'CREATE DATABASE gelyan_check'
     ./scripts/check-all.sh
     npm run test:apps
     npm run test:e2e -- e2e/tests/19-p1-4a-accounts.spec.ts
@@ -181,15 +176,9 @@ The independent review found seven issues; all are fixed (see spec §11). Run st
 
    ✅ The operator gets no result. The owner gets the account.
 
-6. **Automated checks.**
+6. **Automated checks.** Run the commands of step 17.
 
-   ```bash
-   ./scripts/check-all.sh
-   npm run test:apps
-   npm run test:e2e -- e2e/tests/19-p1-4a-accounts.spec.ts
-   ```
-
-   ✅ All three finish green. `p1_4a_customer_accounts` now also runs `a2_pre_registered_address_cannot_be_taken_over`, `a3_parallel_guesses_are_each_counted`, `a5_expired_account_cart_does_not_block_the_merge` and `a5_cart_started_while_signed_in_is_kept_at_logout`.
+   ✅ All finish green. `p1_4a_customer_accounts` now also runs `a2_pre_registered_address_cannot_be_taken_over`, `a3_parallel_guesses_are_each_counted`, `a5_expired_account_cart_does_not_block_the_merge` and `a5_cart_started_while_signed_in_is_kept_at_logout`.
 
 ## Retest after fix (review round 2)
 
@@ -212,8 +201,95 @@ The counter-review found that an e-mail change link still signed in without the 
    python3 /tmp/gelyan-p14a-link.py reinitialisation attente-p14a@example.test
    ```
 
-   ✅ The first command prints a `…/compte/verification#t=…` link; the second prints `no open link`.
+   ✅ The first command prints a `…/compte/verification#t=…` link; the second prints `no link sent`.
 
-3. **Automated checks.** Run the three commands of round 1, scenario 6.
+3. **Automated checks.** Run the commands of step 17.
 
    ✅ All green. `p1_4a_customer_accounts` also runs `f_admin_resend_sends_a_verification_link_not_a_reset` and `a1_reset_of_an_unverified_offer_account_keeps_the_order`, and `a4_email_change_confirms_and_embargoes_reset` checks the wrong-password case. The Playwright journey `19-p1-4a-accounts.spec.ts` also confirms an e-mail change in the browser (wrong, then right password, axe-clean page) at 375 and 1280 px.
+
+## Retest after fix (review round 3)
+
+The third review listed 60 findings (P14A-001…060); all are fixed. These scenarios cover what a person can see. Run them in order, from the repository root, after stopping any running stack.
+
+1. **Start a fresh stack that also writes its logs to a file.** Keep this terminal open and use a second one for the other commands.
+
+   ```bash
+   GELYAN_DEV_LOG_FILE=.gelyan-dev/services.log npm run dev -- --fresh
+   ```
+
+   ✅ The summary lists the storefront at `http://127.0.0.1:4200/` and the Admin at `http://127.0.0.1:8090/admin/`.
+
+2. **Install the link helper (second terminal).** Run the command of step 3 above (it now reads the e-mails the demo server drops in `.gelyan-dev/mail/`).
+
+   ✅ `ready` is printed.
+
+3. **The e-mail really carries the link (terminal).**
+
+   ```bash
+   curl -sS -o /dev/null -w "%{http_code}\n" -X POST http://127.0.0.1:8090/api/store/v1/customer/registrations -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:4200' -d '{"email":"attente3-p14a@example.test","password":"Kopang12","first_name":"Paul","last_name":"Attente"}'
+   sleep 6; python3 /tmp/gelyan-p14a-link.py verification attente3-p14a@example.test
+   ```
+
+   ✅ `202`, then a `http://127.0.0.1:4200/compte/verification#t=…` link read from the file of that e-mail.
+
+4. **The first delay is longer than one minute (terminal).**
+
+   ```bash
+   for i in 1 2 3 4 5 6; do curl -sS -o /dev/null -w "%{http_code} " -X POST http://127.0.0.1:8090/api/store/v1/customer/sessions -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:4200' -d '{"email":"personne3-p14a@example.test","password":"mauvais-mot"}'; done; echo
+   curl -sS -D - -o /dev/null -X POST http://127.0.0.1:8090/api/store/v1/customer/sessions -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:4200' -d '{"email":"personne3-p14a@example.test","password":"mauvais-mot"}' | grep -i retry-after
+   ```
+
+   ✅ `401 401 401 401 401 429`, then `retry-after` between 61 and 120.
+
+5. **Live password checklist (browser).** Open [http://127.0.0.1:4200/compte/inscription](http://127.0.0.1:4200/compte/inscription), type `Moreau` in **Nom**, `ines3-p14a@example.test` in **Adresse e-mail**, then `ines3abc` in **Mot de passe**. Replace it with `Ines3-p14a!`, then with `Granit-Rose-2026`.
+
+   ✅ Under the field, three rules show their state: « compter au moins 8 caractères avec trois types… », « compter 128 caractères au plus » and « ne pas contenir votre adresse e-mail ». With `ines3abc` only the strength rule is not met. With `Ines3-p14a!` only the e-mail rule is not met (the password holds the part before `@`, case ignored). With `Granit-Rose-2026` all three are met, and the note says that very common passwords are refused when sent.
+
+6. **Account offer without anything in the address bar (browser).** In a private window, add [the hoodie](http://127.0.0.1:4200/p/hoodie-essentiel-kopang-noir) to the cart and check out as a guest with `offre3-p14a@example.test` (any French address), **Colis suivi France**, **Virement bancaire**. On the confirmation page choose **Créer un compte**.
+
+   ✅ The address bar reads exactly `http://127.0.0.1:4200/compte/inscription`, with no order or e-mail parameter, and **Adresse e-mail** is already filled with `offre3-p14a@example.test`.
+
+7. **The offered order joins the account (browser, terminal, browser).** Finish the registration with `Granit-Rose-2026`, then print the link:
+
+   ```bash
+   sleep 6; python3 /tmp/gelyan-p14a-link.py verification offre3-p14a@example.test
+   ```
+
+   Open it in the same private window, enter `Granit-Rose-2026` and choose **Confirmer mon adresse**, then open [Mes commandes](http://127.0.0.1:4200/compte/commandes).
+
+   ✅ The guest order appears in the account.
+
+8. **Admin actions follow the account state (Admin).** Sign in at [http://127.0.0.1:8090/admin/](http://127.0.0.1:8090/admin/) as `owner@gelyan.local` / `OwnerPassword!2026`, open **Clients & contenu → Clients**, then the account `attente3-p14a@example.test`, then `offre3-p14a@example.test`.
+
+   ✅ The unconfirmed account offers **Renvoyer la confirmation d’adresse** and no reset. The confirmed one offers **Envoyer un lien de réinitialisation** and no resend.
+
+9. **A reset during the e-mail-change embargo says that nothing was sent (browser, terminal, Admin).** Signed in as `offre3-p14a@example.test` in the private window, in [Mes informations](http://127.0.0.1:4200/compte/informations) change the address to `offre3b-p14a@example.test` with `Granit-Rose-2026`, then:
+
+   ```bash
+   sleep 6; python3 /tmp/gelyan-p14a-link.py nouvelle-adresse offre3b-p14a@example.test
+   ```
+
+   Open the link, confirm with `Granit-Rose-2026`. In the Admin, reload that customer, choose **Envoyer un lien de réinitialisation** and confirm.
+
+   ✅ The Admin says « Aucun lien envoyé : l’adresse e-mail vient de changer, la réinitialisation est suspendue jusqu’au … », with a French date three days later, and not « Lien de réinitialisation envoyé. ».
+
+10. **The tracking link stays out of the logs (terminal, browser, terminal).**
+
+    ```bash
+    sleep 6; python3 /tmp/gelyan-p14a-link.py suivi offre3-p14a@example.test
+    ```
+
+    Open the printed link in a new private window, then:
+
+    ```bash
+    LINK=$(python3 /tmp/gelyan-p14a-link.py suivi offre3-p14a@example.test)
+    grep -c "order opened with a tracking link" .gelyan-dev/services.log
+    grep -cF "${LINK#*#t=}" .gelyan-dev/services.log
+    grep -c "#t=" .gelyan-dev/services.log
+    ```
+
+    ✅ The page shows the order. The first `grep` prints at least `1` (the audit line, with the order id only); the two others print `0`.
+
+11. **Automated checks.** Stop the stack (Ctrl+C in the first terminal), then run the commands of step 17.
+
+    ✅ All finish green. The new tests include, among others: `e_renewal_keeps_the_settlement_deadline`, `a3_daily_cap_is_persisted_and_ends_with_the_window`, `a1_concurrent_resends_leave_one_open_link`, `migration_repairs_double_defaults_on_original_dates`, `mail_notices_follow_the_account_state`, `f_admin_reset_states_and_embargo`, `f_admin_detail_pages_the_orders` (51st order on page 2), `p14a_account_copy_and_erasure_end_to_end` (P1.3c copy 2.2 and erasure), `customer_and_tracking_downloads_serve_the_sealed_bytes` (SHA-256 of the served PDF), the extended response-parity check in `p1_4a_accounts_http`, the shared password vectors in Rust and Vitest, and a Playwright journey that reads every link from the dropped e-mails, downloads the invoice from the keyboard alone, passes axe on the reset pages, and checks the API and SSR logs.

@@ -1,5 +1,5 @@
-import { Component, ElementRef, afterNextRender, computed, inject, input, signal } from '@angular/core';
-import { FormField, FormRoot, email, form, maxLength, minLength, required } from '@angular/forms/signals';
+import { Component, ElementRef, afterNextRender, computed, effect, inject, input, signal } from '@angular/core';
+import { FormField, FormRoot, email, form, maxLength, minLength, required, validate } from '@angular/forms/signals';
 import { Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import {
   type CustomerDocumentDto,
@@ -11,12 +11,17 @@ import {
 import { firstValueFrom } from 'rxjs';
 
 import { AccountService } from '../../core/account.service';
-import { PASSWORD_HINT, addressLine, orderStatusLabel, policyMessage, saveBlob } from '../../core/account-text';
+import { addressLine, downloadErrorMessage, orderStatusLabel, policyMessage, saveBlob } from '../../core/account-text';
 import { formatDateFr } from '../../core/format';
-import { problemOf } from '../../core/problem';
+import { problemOf, problemOfDownload } from '../../core/problem';
 import { SeoService } from '../../core/seo.service';
+import { localViolations } from '../../core/password-policy';
 import { FieldComponent, describedBy } from '../../ui/field.component';
+import { PasswordChecklistComponent } from '../../ui/password-checklist.component';
 import { OrderDetailViewComponent } from './order-detail-view.component';
+
+/** Read state of a customer-area list: a failure is never shown as an empty account. */
+type LoadState = 'loading' | 'ready' | 'error';
 
 const AREA_LINKS = [
   { path: '/compte', label: 'Tableau de bord', exact: true },
@@ -27,16 +32,22 @@ const AREA_LINKS = [
 ];
 
 /**
- * Customer area shell: browser-only (the SSR shell is generic), redirects to the sign-in page
- * when there is no session, and announces cart changes made at sign-in in a polite live region.
+ * Customer area shell: browser-only (the SSR shell is generic), revalidates the session on entry
+ * and redirects to the sign-in page as soon as it is over (here or in another tab). Cart changes
+ * made at sign-in are announced by the app shell (`kp-cart-notice`).
  */
 @Component({
   selector: 'gelyan-account-area',
   imports: [RouterOutlet, RouterLink, RouterLinkActive],
   template: `
     <div class="kp-section mx-auto grid max-w-[72rem] gap-8 lg:grid-cols-[14rem_1fr]">
-      <p class="sr-only" aria-live="polite" data-testid="cart-adjustments">{{ account.cartNotice() }}</p>
-      @if (account.customer(); as me) {
+      @if (logoutFailed()) {
+        <div id="logout-error" class="kp-alert kp-alert--warning kp-stack gap-3 lg:col-span-2" role="alert" tabindex="-1" data-testid="logout-error">
+          <p>La déconnexion n’a pas pu être confirmée : votre session est peut-être encore ouverte sur cet appareil.
+            Vérifiez votre connexion, puis réessayez.</p>
+          <button class="kp-btn kp-btn--primary self-start" type="button" (click)="logout()" [disabled]="loggingOut()">Réessayer la déconnexion</button>
+        </div>
+      } @else if (account.customer(); as me) {
         <nav aria-label="Mon compte" class="kp-stack gap-1">
           <p class="kp-strong">Bonjour {{ me.first_name }}</p>
           @for (link of links; track link.path) {
@@ -44,18 +55,17 @@ const AREA_LINKS = [
                [routerLinkActiveOptions]="{ exact: link.exact }"
                [attr.aria-current]="rla.isActive ? 'page' : null">{{ link.label }}</a>
           }
-          <button class="kp-btn kp-btn--ghost mt-3 self-start" type="button" (click)="logout()" data-testid="logout">
+          <button class="kp-btn kp-btn--ghost mt-3 self-start" type="button" (click)="logout()" [disabled]="loggingOut()" data-testid="logout">
             Se déconnecter
           </button>
         </nav>
         <div>
-          @if (account.cartNotice()) {
-            <div class="kp-alert mb-4" data-testid="cart-adjustments-visible">
-              <p>{{ account.cartNotice() }}</p>
-              <a class="kp-link" routerLink="/cart">Voir mon panier</a>
-            </div>
-          }
           <router-outlet />
+        </div>
+      } @else if (unavailable()) {
+        <div class="kp-alert kp-alert--warning kp-stack gap-3 lg:col-span-2" role="alert" data-testid="account-unavailable">
+          <p>Votre compte est momentanément indisponible. Réessayez dans un instant.</p>
+          <button class="kp-btn kp-btn--secondary self-start" type="button" (click)="check()">Réessayer</button>
         </div>
       } @else {
         <p role="status" class="lg:col-span-2">Chargement de votre compte…</p>
@@ -67,20 +77,57 @@ export class AccountAreaComponent {
   protected readonly account = inject(AccountService);
   private readonly router = inject(Router);
   protected readonly links = AREA_LINKS;
+  protected readonly logoutFailed = signal(false);
+  protected readonly loggingOut = signal(false);
+  protected readonly unavailable = signal(false);
+  private checked = false;
 
   constructor() {
     inject(SeoService).setPage({ title: 'Mon compte', noindex: true });
-    afterNextRender(async () => {
-      const me = await this.account.refresh();
-      if (!me) {
-        await this.router.navigate(['/compte/connexion'], { queryParams: { retour: this.router.url } });
+    afterNextRender(() => this.check());
+    // Session over (expiry, sign-out in another tab, erasure): leave the account pages.
+    effect(() => {
+      if (this.checked && this.account.customer() === null && !this.loggingOut()) {
+        void this.toSignIn();
       }
     });
   }
 
+  /** Revalidate the session on entry; a transient failure is not a sign-out. */
+  protected async check(): Promise<void> {
+    this.unavailable.set(false);
+    const me = await this.account.refresh(true);
+    this.checked = true;
+    if (me === null) {
+      await this.toSignIn();
+    } else if (me === undefined) {
+      this.unavailable.set(true);
+    }
+  }
+
+  private async toSignIn(): Promise<void> {
+    await this.router.navigate(['/compte/connexion'], { queryParams: { retour: this.router.url } });
+  }
+
+  /**
+   * Leave only once the server confirmed the sign-out. Otherwise hide the account data, say the
+   * session may still be open and offer to try again.
+   */
   protected async logout(): Promise<void> {
-    await this.account.logout().catch(() => null);
-    await this.router.navigateByUrl('/');
+    if (this.loggingOut()) return;
+    this.loggingOut.set(true);
+    try {
+      const result = await this.account.logout();
+      if (result === 'signed_out') {
+        this.logoutFailed.set(false);
+        await this.router.navigateByUrl('/');
+      } else {
+        this.logoutFailed.set(true);
+        requestAnimationFrame(() => document.getElementById('logout-error')?.focus());
+      }
+    } finally {
+      this.loggingOut.set(false);
+    }
   }
 }
 
@@ -96,7 +143,14 @@ export class AccountAreaComponent {
       <h1 id="dashboard-title" class="kp-h1">Mon compte</h1>
       <section class="kp-stack gap-3" aria-labelledby="dashboard-orders">
         <h2 id="dashboard-orders" class="kp-h2">Dernières commandes</h2>
-        @if (orders().length === 0) {
+        @if (ordersState() === 'loading') {
+          <p role="status">Chargement de vos commandes…</p>
+        } @else if (ordersState() === 'error') {
+          <div class="kp-alert kp-alert--warning kp-stack gap-2" role="alert" data-testid="dashboard-orders-error">
+            <p>Vos commandes n’ont pas pu être chargées.</p>
+            <button class="kp-btn kp-btn--secondary self-start" type="button" (click)="load()">Réessayer</button>
+          </div>
+        } @else if (orders().length === 0) {
           <p>Vous n’avez pas encore commandé avec ce compte.</p>
         } @else {
           <ul class="kp-stack gap-2">
@@ -110,14 +164,23 @@ export class AccountAreaComponent {
       </section>
       <section class="kp-stack gap-3" aria-labelledby="dashboard-addresses">
         <h2 id="dashboard-addresses" class="kp-h2">Adresses par défaut</h2>
-        @if (defaultShipping(); as a) {
-          <p>Livraison : {{ line(a.address) }}</p>
-        }
-        @if (defaultBilling(); as a) {
-          <p>Facturation : {{ line(a.address) }}</p>
-        }
-        @if (!defaultShipping() && !defaultBilling()) {
-          <p>Aucune adresse enregistrée.</p>
+        @if (addressesState() === 'loading') {
+          <p role="status">Chargement de vos adresses…</p>
+        } @else if (addressesState() === 'error') {
+          <div class="kp-alert kp-alert--warning kp-stack gap-2" role="alert" data-testid="dashboard-addresses-error">
+            <p>Vos adresses n’ont pas pu être chargées.</p>
+            <button class="kp-btn kp-btn--secondary self-start" type="button" (click)="load()">Réessayer</button>
+          </div>
+        } @else {
+          @if (defaultShipping(); as a) {
+            <p>Livraison : {{ line(a.address) }}</p>
+          }
+          @if (defaultBilling(); as a) {
+            <p>Facturation : {{ line(a.address) }}</p>
+          }
+          @if (!defaultShipping() && !defaultBilling()) {
+            <p>Aucune adresse enregistrée.</p>
+          }
         }
         <a class="kp-link" routerLink="/compte/adresses">Gérer mes adresses</a>
       </section>
@@ -131,20 +194,37 @@ export class AccountDashboardComponent {
   private readonly api = inject(GelyanAPIService);
   protected readonly orders = signal<CustomerOrderSummaryDto[]>([]);
   protected readonly addresses = signal<SavedAddressDto[]>([]);
+  protected readonly ordersState = signal<LoadState>('loading');
+  protected readonly addressesState = signal<LoadState>('loading');
   protected readonly defaultShipping = computed(() => this.addresses().find((a) => a.is_default_shipping));
   protected readonly defaultBilling = computed(() => this.addresses().find((a) => a.is_default_billing));
   protected readonly status = orderStatusLabel;
   protected readonly line = addressLine;
 
   constructor() {
-    afterNextRender(async () => {
-      const [orders, addresses] = await Promise.all([
-        firstValueFrom(this.api.listCustomerOrders({ page: 1 })).catch(() => null),
-        firstValueFrom(this.api.listCustomerAddresses()).catch(() => []),
-      ]);
-      this.orders.set(orders?.orders.slice(0, 3) ?? []);
-      this.addresses.set(addresses);
-    });
+    afterNextRender(() => this.load());
+  }
+
+  /** A failed read is shown as such, never as an empty account. */
+  protected async load(): Promise<void> {
+    this.ordersState.set('loading');
+    this.addressesState.set('loading');
+    await Promise.all([
+      firstValueFrom(this.api.listCustomerOrders({ page: 1 })).then(
+        (page) => {
+          this.orders.set(page.orders.slice(0, 3));
+          this.ordersState.set('ready');
+        },
+        () => this.ordersState.set('error'),
+      ),
+      firstValueFrom(this.api.listCustomerAddresses()).then(
+        (list) => {
+          this.addresses.set(list);
+          this.addressesState.set('ready');
+        },
+        () => this.addressesState.set('error'),
+      ),
+    ]);
   }
 
   protected date(iso: string): string {
@@ -163,7 +243,14 @@ export class AccountDashboardComponent {
   template: `
     <section class="kp-stack gap-5" aria-labelledby="orders-title">
       <h1 id="orders-title" class="kp-h1">Mes commandes</h1>
-      @if (loaded() && orders().length === 0) {
+      @if (state() === 'error') {
+        <div class="kp-alert kp-alert--warning kp-stack gap-2" role="alert" data-testid="orders-error">
+          <p>Vos commandes n’ont pas pu être chargées.</p>
+          <button class="kp-btn kp-btn--secondary self-start" type="button" (click)="go(page())">Réessayer</button>
+        </div>
+      } @else if (state() === 'loading') {
+        <p role="status">Chargement de vos commandes…</p>
+      } @else if (orders().length === 0) {
         <p>Vous n’avez pas encore commandé avec ce compte.</p>
         <p class="kp-sm">Une commande passée sans compte se suit avec le lien reçu par e-mail.
           <a class="kp-link" routerLink="/suivi-commande">Suivre une commande</a></p>
@@ -196,7 +283,7 @@ export class AccountDashboardComponent {
 export class AccountOrdersComponent {
   private readonly api = inject(GelyanAPIService);
   protected readonly orders = signal<CustomerOrderSummaryDto[]>([]);
-  protected readonly loaded = signal(false);
+  protected readonly state = signal<LoadState>('loading');
   protected readonly page = signal(1);
   protected readonly pages = signal(1);
   protected readonly status = orderStatusLabel;
@@ -205,13 +292,20 @@ export class AccountOrdersComponent {
     afterNextRender(() => this.go(1));
   }
 
+  /** Load one page; a failure shows an error with a retry of that page, never the previous one. */
   protected async go(page: number): Promise<void> {
-    const result = await firstValueFrom(this.api.listCustomerOrders({ page })).catch(() => null);
-    if (!result) return;
-    this.orders.set(result.orders);
-    this.page.set(result.page);
-    this.pages.set(Math.max(1, Math.ceil(result.total / result.page_size)));
-    this.loaded.set(true);
+    this.state.set('loading');
+    this.page.set(page);
+    try {
+      const result = await firstValueFrom(this.api.listCustomerOrders({ page }));
+      this.orders.set(result.orders);
+      this.page.set(result.page);
+      this.pages.set(Math.max(1, Math.ceil(result.total / result.page_size)));
+      this.state.set('ready');
+    } catch {
+      this.orders.set([]);
+      this.state.set('error');
+    }
   }
 
   protected date(iso: string): string {
@@ -230,6 +324,11 @@ export class AccountOrdersComponent {
         <gelyan-order-detail-view [order]="o" (download)="download($event)" />
       } @else if (missing()) {
         <p role="alert">Cette commande est introuvable.</p>
+      } @else if (loadFailed()) {
+        <div class="kp-alert kp-alert--warning kp-stack gap-2" role="alert" data-testid="order-error">
+          <p>Cette commande n’a pas pu être chargée.</p>
+          <button class="kp-btn kp-btn--secondary self-start" type="button" (click)="load()">Réessayer</button>
+        </div>
       }
       @if (error()) { <p class="kp-error" role="alert">{{ error() }}</p> }
     </section>
@@ -240,16 +339,23 @@ export class AccountOrderComponent {
   readonly id = input.required<string>();
   protected readonly order = signal<CustomerOrderDetailDto | null>(null);
   protected readonly missing = signal(false);
+  protected readonly loadFailed = signal(false);
   protected readonly error = signal('');
 
   constructor() {
-    afterNextRender(async () => {
-      try {
-        this.order.set(await firstValueFrom(this.api.getCustomerOrder(this.id())));
-      } catch {
-        this.missing.set(true);
-      }
-    });
+    afterNextRender(() => this.load());
+  }
+
+  protected async load(): Promise<void> {
+    this.missing.set(false);
+    this.loadFailed.set(false);
+    try {
+      this.order.set(await firstValueFrom(this.api.getCustomerOrder(this.id())));
+    } catch (err) {
+      // 404 is the only answer for an order that is not this customer's (spec §5).
+      if (problemOf(err)?.status === 404) this.missing.set(true);
+      else this.loadFailed.set(true);
+    }
   }
 
   protected async download(doc: CustomerDocumentDto): Promise<void> {
@@ -260,9 +366,7 @@ export class AccountOrderComponent {
         : this.api.downloadCustomerInvoicePdf(doc.id));
       saveBlob(blob, `${doc.number}.pdf`);
     } catch (err) {
-      this.error.set(problemOf(err)?.code === 'pdf_not_ready'
-        ? 'Le document est en cours de préparation. Réessayez dans quelques minutes.'
-        : 'Le téléchargement n’a pas abouti. Réessayez dans un instant.');
+      this.error.set(downloadErrorMessage(await problemOfDownload(err)));
     }
   }
 }
@@ -273,7 +377,7 @@ export class AccountOrderComponent {
 
 const EMPTY_ADDRESS = {
   first_name: '', last_name: '', company: '', street_line1: '', street_line2: '',
-  postcode: '', city: '', country_code: 'FR', phone: '',
+  postcode: '', city: '', region: '', country_code: 'FR', phone: '',
   is_default_billing: false, is_default_shipping: false,
 };
 
@@ -284,7 +388,17 @@ const EMPTY_ADDRESS = {
     <section class="kp-stack gap-5" aria-labelledby="addresses-title">
       <h1 id="addresses-title" class="kp-h1">Mes adresses</h1>
       <p id="addresses-status" class="sr-only" role="status">{{ status() }}</p>
-      @if (addresses().length === 0) {
+      @if (actionError()) {
+        <p id="addresses-action-error" class="kp-error" role="alert" tabindex="-1" data-testid="addresses-action-error">{{ actionError() }}</p>
+      }
+      @if (listState() === 'loading') {
+        <p role="status">Chargement de vos adresses…</p>
+      } @else if (listState() === 'error') {
+        <div class="kp-alert kp-alert--warning kp-stack gap-2" role="alert" data-testid="addresses-error">
+          <p>Vos adresses n’ont pas pu être chargées.</p>
+          <button class="kp-btn kp-btn--secondary self-start" type="button" (click)="load()">Réessayer</button>
+        </div>
+      } @else if (addresses().length === 0) {
         <p>Aucune adresse enregistrée.</p>
       }
       <ul class="grid gap-4 sm:grid-cols-2">
@@ -306,7 +420,7 @@ const EMPTY_ADDRESS = {
           </li>
         }
       </ul>
-      @if (!editing() && addresses().length < 20) {
+      @if (!editing() && listState() === 'ready' && addresses().length < 20) {
         <button class="kp-btn kp-btn--primary self-start" type="button" (click)="edit(null)">Ajouter une adresse</button>
       }
       @if (editing()) {
@@ -348,6 +462,9 @@ const EMPTY_ADDRESS = {
                      [attr.aria-describedby]="describedBy('addr-city', false, err('city', 'x'))" />
             </kp-field>
           </div>
+          <kp-field label="Région, État ou province" for="addr-region" [optional]="true">
+            <input id="addr-region" class="kp-input w-full" autocomplete="address-level1" [formField]="addressForm.region" />
+          </kp-field>
           <kp-field label="Pays (code à deux lettres, par exemple FR)" for="addr-country" [error]="err('country_code', 'Indiquez un code pays à deux lettres.')">
             <input id="addr-country" class="kp-input w-24" autocomplete="country" [formField]="addressForm.country_code"
                    [attr.aria-invalid]="err('country_code', 'x') ? 'true' : null"
@@ -378,7 +495,9 @@ export class AccountAddressesComponent {
   protected readonly announced = signal(false);
   protected readonly busy = signal(false);
   protected readonly error = signal('');
+  protected readonly actionError = signal('');
   protected readonly status = signal('');
+  protected readonly listState = signal<LoadState>('loading');
   protected readonly model = signal({ ...EMPTY_ADDRESS });
   protected readonly addressForm = form(this.model, (v) => {
     for (const f of [v.first_name, v.last_name, v.street_line1, v.postcode, v.city, v.country_code]) required(f);
@@ -404,8 +523,14 @@ export class AccountAddressesComponent {
     return this.announced() && this.addressForm[field]().invalid() ? message : null;
   }
 
-  private async load(): Promise<void> {
-    this.addresses.set(await firstValueFrom(this.api.listCustomerAddresses()).catch(() => []));
+  protected async load(): Promise<void> {
+    try {
+      this.addresses.set(await firstValueFrom(this.api.listCustomerAddresses()));
+      this.listState.set('ready');
+    } catch {
+      // Keep what is on screen after a mutation; a first failed read shows the error state.
+      if (this.listState() !== 'ready') this.listState.set('error');
+    }
   }
 
   private focus(id: string): void {
@@ -419,7 +544,8 @@ export class AccountAddressesComponent {
     this.model.set(a ? {
       first_name: a.address.first_name, last_name: a.address.last_name, company: a.address.company ?? '',
       street_line1: a.address.street_line1, street_line2: a.address.street_line2 ?? '',
-      postcode: a.address.postcode, city: a.address.city, country_code: a.address.country_code,
+      postcode: a.address.postcode, city: a.address.city, region: a.address.region ?? '',
+      country_code: a.address.country_code,
       phone: a.address.phone ?? '',
       is_default_billing: a.is_default_billing, is_default_shipping: a.is_default_shipping,
     } : { ...EMPTY_ADDRESS });
@@ -439,7 +565,8 @@ export class AccountAddressesComponent {
       address: {
         first_name: m.first_name, last_name: m.last_name, company: m.company.trim() || null,
         street_line1: m.street_line1, street_line2: m.street_line2.trim() || null,
-        postcode: m.postcode, city: m.city, country_code: m.country_code.trim().toUpperCase(),
+        postcode: m.postcode, city: m.city, region: m.region.trim() || null,
+        country_code: m.country_code.trim().toUpperCase(),
         phone: m.phone.trim() || null,
       },
       is_default_billing: m.is_default_billing,
@@ -465,16 +592,39 @@ export class AccountAddressesComponent {
   }
 
   protected async makeDefault(a: SavedAddressDto): Promise<void> {
-    await firstValueFrom(this.api.setCustomerDefaultAddress(a.id, { billing: true, shipping: true })).catch(() => null);
-    this.status.set('Adresse par défaut mise à jour.');
-    await this.load();
+    await this.mutate(
+      () => firstValueFrom(this.api.setCustomerDefaultAddress(a.id, { billing: true, shipping: true })),
+      'Adresse par défaut mise à jour.',
+      'L’adresse par défaut n’a pas été modifiée. Réessayez dans un instant.',
+    );
   }
 
   protected async remove(a: SavedAddressDto): Promise<void> {
     if (!confirm(`Supprimer l’adresse ${addressLine(a.address)} ?`)) return;
-    await firstValueFrom(this.api.deleteCustomerAddress(a.id)).catch(() => null);
-    this.status.set('Adresse supprimée.');
-    await this.load();
+    await this.mutate(
+      () => firstValueFrom(this.api.deleteCustomerAddress(a.id)),
+      'Adresse supprimée.',
+      'L’adresse n’a pas été supprimée. Réessayez dans un instant.',
+    );
+  }
+
+  /** Announce a success only once the server confirmed it; on failure keep the list and say so. */
+  private async mutate(run: () => Promise<unknown>, done: string, failed: string): Promise<void> {
+    if (this.busy()) return;
+    this.busy.set(true);
+    this.status.set('');
+    this.actionError.set('');
+    try {
+      await run();
+      this.status.set(done);
+      await this.load();
+    } catch (err) {
+      this.actionError.set(problemOf(err)?.status === 404 ? 'Cette adresse n’existe plus. La liste a été mise à jour.' : failed);
+      if (problemOf(err)?.status === 404) await this.load();
+      this.focus('addresses-action-error');
+    } finally {
+      this.busy.set(false);
+    }
   }
 }
 
@@ -484,7 +634,7 @@ export class AccountAddressesComponent {
 
 @Component({
   selector: 'gelyan-account-profile',
-  imports: [FormRoot, FormField, FieldComponent],
+  imports: [FormRoot, FormField, FieldComponent, PasswordChecklistComponent],
   template: `
     <div class="kp-stack gap-8">
       <h1 class="kp-h1">Mes informations</h1>
@@ -513,8 +663,9 @@ export class AccountAddressesComponent {
         <kp-field label="Mot de passe actuel" for="pw-current">
           <input id="pw-current" class="kp-input w-full" type="password" autocomplete="current-password" [formField]="passwordForm.current" />
         </kp-field>
-        <kp-field label="Nouveau mot de passe" for="pw-new" [hint]="passwordHint">
+        <kp-field label="Nouveau mot de passe" for="pw-new">
           <input id="pw-new" class="kp-input w-full" type="password" autocomplete="new-password" aria-describedby="pw-new-hint" [formField]="passwordForm.next" />
+          <kp-password-checklist for="pw-new" [password]="password().next" [email]="account.customer()?.email ?? null" />
         </kp-field>
         <p class="kp-sm">Vos autres sessions ouvertes seront fermées.</p>
         <button class="kp-btn kp-btn--primary self-start" type="submit">Changer mon mot de passe</button>
@@ -542,7 +693,6 @@ export class AccountAddressesComponent {
 export class AccountProfileComponent {
   private readonly api = inject(GelyanAPIService);
   protected readonly account = inject(AccountService);
-  protected readonly passwordHint = PASSWORD_HINT;
   protected readonly status = signal('');
   protected readonly profileError = signal('');
   protected readonly passwordError = signal('');
@@ -558,8 +708,16 @@ export class AccountProfileComponent {
   protected readonly passwordForm = form(this.password, (v) => {
     required(v.current);
     required(v.next);
-    minLength(v.next, 8);
-  }, { submission: { action: async () => this.changePassword(), onInvalid: () => this.passwordError.set(policyMessage(['too_weak'])) } });
+    validate(v.next, ({ value }) =>
+      localViolations(value(), this.account.customer()?.email).length > 0 ? { kind: 'password_policy' } : undefined);
+  }, {
+    submission: {
+      action: async () => this.changePassword(),
+      onInvalid: () => this.passwordError.set(this.password().current
+        ? policyMessage(localViolations(this.password().next, this.account.customer()?.email))
+        : 'Indiquez votre mot de passe actuel.'),
+    },
+  });
 
   protected readonly emailModel = signal({ email: '', password: '' });
   protected readonly emailForm = form(this.emailModel, (v) => {

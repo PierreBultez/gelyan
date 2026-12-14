@@ -972,11 +972,19 @@ pub async fn post_login(
     signed_in_response(&state, &scope, signed, &headers, instance).await
 }
 
+/// Result of a sign-out.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SignedOutDto {
+    /// `false` only when the browser held a cart started while signed in and it could not be
+    /// kept with the account (the session is closed anyway). The storefront then says so.
+    pub cart_kept: bool,
+}
+
 /// Sign out: the session ends, the cart stays with the account, the browser starts without one.
 #[utoipa::path(
     delete, path = "/api/store/v1/customer/sessions/current", operation_id = "logoutCustomer", tag = "customer",
     responses(
-        (status = 204, description = "Signed out (clears the session cookie)"),
+        (status = 200, description = "Signed out (clears the session cookie)", body = SignedOutDto),
         (status = 403, description = "urn:gelyan:error:origin_not_allowed", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
@@ -985,24 +993,33 @@ pub async fn delete_session(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let instance = "/api/store/v1/customer/sessions/current";
+    let mut cart_kept = true;
     if let Some(token) = customer_cookie(&headers) {
         // A cart started while signed in is a guest cart of this browser: keep it with the
-        // account before the browser forgets its token (spec §4). Best effort.
+        // account before the browser forgets its token (spec §4). The merge keeps the lines
+        // even if the recalculation fails; any other failure is reported, never hidden, and
+        // the session is closed anyway.
         if let (Ok(Some(session)), Some(cart_token)) = (
             state.accounts.verify_session(&token).await,
             headers.get(CART_TOKEN_HEADER).and_then(|v| v.to_str().ok()),
-        ) && let Ok(Some(store_id)) =
-            guest_cart_store(&state.db, cart_token, session.channel_id).await
-            && let Err(err) = merge_at_sign_in(
-                &state.db,
-                session.customer_id,
-                store_id,
-                Some(cart_token),
-                state.registry.cart_hooks(),
-            )
-            .await
-        {
-            tracing::warn!(error = %err, "cart merge at logout failed");
+        ) {
+            let kept = match guest_cart_store(&state.db, cart_token, session.channel_id).await {
+                Ok(None) => Ok(()),
+                Ok(Some(store_id)) => merge_at_sign_in(
+                    &state.db,
+                    session.customer_id,
+                    store_id,
+                    Some(cart_token),
+                    state.registry.cart_hooks(),
+                )
+                .await
+                .map(|_| ()),
+                Err(err) => Err(err),
+            };
+            if let Err(err) = kept {
+                tracing::warn!(error = %err, "cart could not be kept with the account at logout");
+                cart_kept = false;
+            }
         }
         state
             .accounts
@@ -1010,7 +1027,7 @@ pub async fn delete_session(
             .await
             .map_err(|e| account_problem(e, instance))?;
     }
-    let mut response = StatusCode::NO_CONTENT.into_response();
+    let mut response = (StatusCode::OK, Json(SignedOutDto { cart_kept })).into_response();
     response
         .headers_mut()
         .insert(header::SET_COOKIE, clear_cookie());

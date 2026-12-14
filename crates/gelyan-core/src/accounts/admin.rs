@@ -33,6 +33,8 @@ pub struct CustomerListFilter {
 
 /// Customers per Admin page.
 pub const ADMIN_PAGE_SIZE: i64 = 25;
+/// Orders shown per page on a customer's detail, newest first.
+pub const CUSTOMER_ORDERS_PAGE_SIZE: i64 = 50;
 
 /// One row of the Admin list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -79,7 +81,20 @@ pub struct AdminCustomerDetail {
     pub active_session_count: i64,
     /// Addresses are shown only with the customer-data permission.
     pub addresses: Vec<SavedAddress>,
+    /// One page of [`CUSTOMER_ORDERS_PAGE_SIZE`] orders, newest first; the total is
+    /// `summary.order_count`.
     pub orders: Vec<AdminCustomerOrder>,
+    pub orders_page: i64,
+}
+
+/// Outcome of an Admin account action shown to the operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdminActionOutcome {
+    Done,
+    /// The reset link is suspended after an email change; nothing was sent.
+    ResetEmbargoed {
+        until: OffsetDateTime,
+    },
 }
 
 /// Admin account actions.
@@ -231,7 +246,9 @@ impl AccountsService {
         &self,
         role_code: &str,
         customer_id: Uuid,
+        orders_page: i64,
     ) -> Result<AdminCustomerDetail, AccountError> {
+        let orders_page = orders_page.clamp(1, 100_000);
         let row: Option<SummaryRow> = sqlx::query_as(concat!(summary_select!(), " AND c.id = $1"))
             .bind(customer_id)
             .fetch_optional(&self.pool)
@@ -288,9 +305,11 @@ impl AccountsService {
                    FROM orders o JOIN currencies cur ON cur.code = o.currency_code
                    JOIN stores s ON s.id = o.store_id
                   WHERE o.customer_id = $1
-                  ORDER BY o.created_at DESC, o.id DESC LIMIT 50",
+                  ORDER BY o.created_at DESC, o.id DESC LIMIT $2 OFFSET $3",
         )
         .bind(customer_id)
+        .bind(CUSTOMER_ORDERS_PAGE_SIZE)
+        .bind((orders_page - 1) * CUSTOMER_ORDERS_PAGE_SIZE)
         .fetch_all(&self.pool)
         .await?;
         let orders = orders
@@ -334,6 +353,7 @@ impl AccountsService {
             active_session_count: sessions,
             addresses,
             orders,
+            orders_page,
         })
     }
 
@@ -344,7 +364,7 @@ impl AccountsService {
         actor: &AdminActor,
         customer_id: Uuid,
         action: AdminCustomerAction,
-    ) -> Result<(), AccountError> {
+    ) -> Result<AdminActionOutcome, AccountError> {
         if !can_manage_customers(&actor.role_code) {
             return Err(AccountError::Internal(
                 gelyan_types::GelyanError::Forbidden {
@@ -359,11 +379,15 @@ impl AccountsService {
         .bind(customer_id)
         .fetch_optional(&self.pool)
         .await?;
-        let (channel_id, email, _is_active, verified) = account.ok_or(AccountError::NotFound)?;
+        let (channel_id, email, is_active, verified) = account.ok_or(AccountError::NotFound)?;
         let now = self.now();
+        let mut outcome = AdminActionOutcome::Done;
         match action {
             AdminCustomerAction::SendPasswordReset | AdminCustomerAction::ResendVerification => {
-                if (action == AdminCustomerAction::ResendVerification) != verified.is_none() {
+                // Reset: verified and active accounts only. Resend: unverified active accounts.
+                if !is_active
+                    || (action == AdminCustomerAction::ResendVerification) != verified.is_none()
+                {
                     return Err(AccountError::field(
                         "customer_action_not_applicable",
                         "action",
@@ -374,8 +398,10 @@ impl AccountsService {
                 // The link always goes to the registered address only.
                 if action == AdminCustomerAction::ResendVerification {
                     self.send_verification_to(&scope, &email, now).await?;
-                } else {
-                    self.send_reset(&scope, &email, now).await?;
+                } else if let super::lifecycle::ResetOutcome::Embargoed { until } =
+                    self.send_reset(&scope, &email, now).await?
+                {
+                    outcome = AdminActionOutcome::ResetEmbargoed { until };
                 }
             }
             AdminCustomerAction::Deactivate => {
@@ -413,9 +439,10 @@ impl AccountsService {
             actor = %actor.display_name,
             %customer_id,
             action = action.as_str(),
+            embargoed = matches!(outcome, AdminActionOutcome::ResetEmbargoed { .. }),
             "admin customer action"
         );
-        Ok(())
+        Ok(outcome)
     }
 }
 

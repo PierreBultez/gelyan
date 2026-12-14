@@ -532,33 +532,18 @@ pub async fn purge_housekeeping(
         .map_err(db_err)?;
 
     // P1.4a account housekeeping (fixed windows from the spec, not the cart retention).
-    let purged_unverified_customers = sqlx::query(
-        "DELETE FROM customers c
-          WHERE c.email_verified_at IS NULL AND c.anonymized_at IS NULL
-            AND c.created_at < now() - interval '7 days'
-            AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id)",
-    )
-    .execute(pool)
-    .await
-    .map_err(db_err)?
-    .rows_affected();
-    let purged_customer_tokens = sqlx::query(
-        "DELETE FROM customer_tokens
-          WHERE expires_at < now() OR consumed_at < now() - interval '1 day'",
-    )
-    .execute(pool)
-    .await
-    .map_err(db_err)?
-    .rows_affected();
-    let purged_login_throttles = sqlx::query(
-        "DELETE FROM customer_login_throttles
-          WHERE updated_at < now() - interval '24 hours'
-            AND (blocked_until IS NULL OR blocked_until <= now())",
-    )
-    .execute(pool)
-    .await
-    .map_err(db_err)?
-    .rows_affected();
+    let crate::accounts::AccountPurge {
+        purged_unverified_customers,
+        purged_customer_tokens,
+        purged_login_throttles,
+    } = crate::accounts::purge_account_data(pool, time::OffsetDateTime::now_utc())
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, "account housekeeping failed");
+            GelyanError::Internal {
+                message: "account housekeeping failed".to_owned(),
+            }
+        })?;
 
     Ok(HousekeepingReport {
         purged_unverified_customers,

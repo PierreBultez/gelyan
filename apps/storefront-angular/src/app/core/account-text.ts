@@ -1,6 +1,8 @@
 import { type DestroyRef } from '@angular/core';
 import { type Address } from '@gelyan/sdk-angular';
 
+import { type Problem } from './problem';
+
 /**
  * Shared copy and helpers of the customer area and guest tracking (P1.4a).
  * Statuses arrive as codes and go through this single label map; money is never formatted here
@@ -95,7 +97,7 @@ export function onLinkToken(destroyRef: DestroyRef, handle: (token: string | nul
 /** French copy of the password rules (`password_policy_violation.rules`). */
 const POLICY_RULES: Readonly<Record<string, string>> = {
   too_weak:
-    'Choisissez au moins 8 caractères mêlant trois types parmi majuscules, minuscules, chiffres et caractères spéciaux, ou une phrase d’au moins 12 lettres.',
+    'Choisissez au moins 8 caractères mêlant trois types parmi minuscules, majuscules, chiffres et caractères spéciaux, ou une phrase plus longue (par exemple 11 lettres minuscules).',
   too_long: 'Choisissez un mot de passe de 128 caractères au plus.',
   common_password: 'Ce mot de passe est trop courant. Choisissez-en un autre.',
   contains_email: 'Votre mot de passe ne doit pas contenir votre adresse e-mail.',
@@ -107,9 +109,16 @@ export function policyMessage(rules: unknown): string {
   return messages.length > 0 ? messages.join(' ') : POLICY_RULES['too_weak']!;
 }
 
-/** Hint shown under every new-password field. */
-export const PASSWORD_HINT =
-  'Au moins 8 caractères mêlant trois types parmi majuscules, minuscules, chiffres et caractères spéciaux, ou une phrase d’au moins 12 lettres. Évitez les mots de passe courants.';
+/** French message for a failed invoice or credit-note download (problem already decoded). */
+export function downloadErrorMessage(problem: Problem | null): string {
+  if (problem?.code === 'pdf_not_ready') {
+    return 'Le document est en cours de préparation. Réessayez dans quelques minutes.';
+  }
+  if (problem?.code === 'network_error') {
+    return 'Connexion au serveur impossible. Vérifiez votre connexion, puis réessayez.';
+  }
+  return 'Le téléchargement n’a pas abouti. Réessayez dans un instant.';
+}
 
 /** Download a PDF blob under its document number. */
 export function saveBlob(blob: Blob, filename: string): void {

@@ -9,6 +9,8 @@
 //! - A6: nothing logged at any level (spans, events, SQL) carries an address, a password, a
 //!   token or a cookie.
 
+mod shipping_fixture;
+
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
@@ -27,6 +29,7 @@ const ORIGIN: &str = "http://localhost:4200";
 const EMAIL: &str = "camille.http@example.test";
 const PASSWORD: &str = "Kopang-Granit-2026";
 const ADMIN_PASSWORD: &str = "AccountsAdmin!2026";
+const GUEST_EMAIL: &str = "guest.parity@example.test";
 
 // ----------------------------------------------------------------------------
 // Log capture (A6)
@@ -192,6 +195,87 @@ async fn open_link(
     .await
     .expect("open link");
     keys.tokens.issue(purpose, id).expose().to_owned()
+}
+
+/// A guest order of `GUEST_EMAIL` (unpaid bank transfer) with its tracking link.
+async fn guest_order(pool: &PgPool, keys: &AccountKeys) -> String {
+    use gelyan_core::orders::CheckoutAccount;
+    let carriers: Vec<Arc<dyn gelyan_ext::ShippingCarrier>> =
+        vec![Arc::new(shipping_fixture::TestShipping)];
+    let product: Uuid = sqlx::query_scalar(
+        "SELECT p.id FROM products p JOIN inventory_items ii ON ii.product_id = p.id
+          WHERE p.status = 'active' AND p.product_type = 'simple'
+            AND ii.quantity - ii.reserved_qty >= 5 ORDER BY p.id LIMIT 1",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("product");
+    let token = gelyan_core::add_cart_item(
+        pool,
+        None,
+        None,
+        product,
+        rust_decimal::Decimal::ONE,
+        json!({}),
+    )
+    .await
+    .expect("cart")
+    .cart_token
+    .expect("token");
+    gelyan_core::update_cart_destination(pool, Some(&token), None, "FR", Some("75004"))
+        .await
+        .expect("destination");
+    let cart = gelyan_core::select_cart_shipping_method(
+        pool,
+        &token,
+        "test_shipping",
+        "standard",
+        &carriers,
+        &[],
+    )
+    .await
+    .expect("shipping");
+    let address = gelyan_types::Address {
+        first_name: "Gaël".to_owned(),
+        last_name: "Invité".to_owned(),
+        company: None,
+        street_line1: "3 rue du Port".to_owned(),
+        street_line2: None,
+        city: "Brest".to_owned(),
+        region: None,
+        postcode: "29200".to_owned(),
+        country_code: "FR".to_owned(),
+        phone: None,
+    };
+    gelyan_core::orders::place_order_for_storefront(
+        pool,
+        &gelyan_core::PlaceOrderInput {
+            cart_token: token,
+            customer_email: GUEST_EMAIL.to_owned(),
+            customer_first_name: "Gaël".to_owned(),
+            customer_last_name: "Invité".to_owned(),
+            billing_address: address.clone(),
+            shipping_address: Some(address),
+            buyer_company_name: None,
+            buyer_siren: None,
+            buyer_vat_number: None,
+            payment_provider_code: "bank_transfer".to_owned(),
+            terms_accepted: true,
+            terms_version: "v1.0-fr".to_owned(),
+            expected_grand_total: cart.cart.grand_total,
+        },
+        &BankTransferProvider::demo(),
+        &carriers,
+        None,
+        &[],
+        &CheckoutAccount {
+            customer_id: None,
+            tracking_key: Some(keys.tokens.clone()),
+        },
+    )
+    .await
+    .expect("guest order")
+    .order_number
 }
 
 async fn admin_login(app: &axum::Router, email: &str) -> String {
@@ -431,7 +515,8 @@ async fn customer_http_contract_and_quiet_logs(owner: PgPool) {
         Call::new(Method::DELETE, "/api/store/v1/customer/sessions/current").cookie(&login_session),
     )
     .await;
-    assert_eq!(out.status, StatusCode::NO_CONTENT);
+    assert_eq!(out.status, StatusCode::OK);
+    assert_eq!(out.body["cart_kept"], true);
     assert!(out.cookie().expect("clear").contains("Max-Age=0"));
     let gone = send(
         &app,
@@ -440,11 +525,41 @@ async fn customer_http_contract_and_quiet_logs(owner: PgPool) {
     .await;
     assert_eq!(gone.status, StatusCode::UNAUTHORIZED);
 
-    // --- Generic answers ----------------------------------------------------
-    for (uri, body) in [
+    // --- Generic answers (P14A-054) --------------------------------------------
+    // Every public request answers the same whatever exists: compare the status, the body and
+    // the headers a client could read, then check that only the matching cases queued a message.
+    let pending = send(
+        &app,
+        Call::new(Method::POST, "/api/store/v1/customer/registrations").json(json!({
+            "email": "pending.http@example.test", "password": PASSWORD,
+            "first_name": "Paul", "last_name": "Attente"
+        })),
+    )
+    .await;
+    assert_eq!(pending.status, StatusCode::ACCEPTED);
+    let guest_order = guest_order(&pool, &keys).await;
+    let queued = |template: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM email_outbox WHERE template_id = $1")
+                .bind(template)
+                .fetch_one(&pool)
+                .await
+                .expect("outbox")
+        }
+    };
+    let (resets_before, links_before) = (
+        queued("password_reset").await,
+        queued("guest_tracking_link").await,
+    );
+    let cases = [
         (
             "/api/store/v1/customer/password-resets",
             json!({"email": EMAIL}),
+        ),
+        (
+            "/api/store/v1/customer/password-resets",
+            json!({"email": "pending.http@example.test"}),
         ),
         (
             "/api/store/v1/customer/password-resets",
@@ -452,13 +567,60 @@ async fn customer_http_contract_and_quiet_logs(owner: PgPool) {
         ),
         (
             "/api/store/v1/order-tracking/links",
-            json!({"order_number": "ORD-0000-000000", "email": EMAIL}),
+            json!({"order_number": guest_order.as_str(), "email": GUEST_EMAIL}),
         ),
-    ] {
+        (
+            "/api/store/v1/order-tracking/links",
+            json!({"order_number": guest_order.as_str(), "email": EMAIL}),
+        ),
+        (
+            "/api/store/v1/order-tracking/links",
+            json!({"order_number": "ORD-0000-000000", "email": GUEST_EMAIL}),
+        ),
+    ];
+    let mut reference: Option<(StatusCode, Value, Vec<Option<String>>)> = None;
+    for (uri, body) in cases {
         let r = send(&app, Call::new(Method::POST, uri).json(body)).await;
+        let headers = [
+            header::CACHE_CONTROL,
+            header::CONTENT_TYPE,
+            header::REFERRER_POLICY,
+            header::SET_COOKIE,
+            header::RETRY_AFTER,
+        ]
+        .iter()
+        .map(|h| {
+            r.headers
+                .get(h)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        })
+        .collect::<Vec<_>>();
         assert_eq!(r.status, StatusCode::ACCEPTED, "{uri}");
-        assert_eq!(r.body, json!({"status": "accepted"}));
+        assert_eq!(r.body, json!({"status": "accepted"}), "{uri}");
+        assert_eq!(headers[3], None, "{uri}: no cookie");
+        match &reference {
+            None => reference = Some((r.status, r.body.clone(), headers)),
+            Some((status, body, seen)) => {
+                assert_eq!(
+                    (&r.status, &r.body, &headers),
+                    (status, body, seen),
+                    "{uri}"
+                );
+            }
+        }
     }
+    assert_eq!(
+        queued("password_reset").await - resets_before,
+        2,
+        "both existing accounts get a reset link (spec §11), the unknown address nothing"
+    );
+    assert_eq!(
+        queued("guest_tracking_link").await - links_before,
+        1,
+        "only the order's own address gets a tracking link"
+    );
+
     let lookup = send(
         &app,
         Call::new(Method::POST, "/api/store/v1/order-tracking/lookup")
@@ -468,6 +630,29 @@ async fn customer_http_contract_and_quiet_logs(owner: PgPool) {
     assert_eq!(lookup.status, StatusCode::NOT_FOUND);
     assert_eq!(lookup.code(), "tracking_link_invalid");
     assert_private(&lookup);
+    // The nominal path too (A6): a real link opens the order and stays out of the logs.
+    let link_id: Uuid = sqlx::query_scalar(
+        "SELECT t.id FROM order_tracking_tokens t JOIN orders o ON o.id = t.order_id
+          WHERE o.order_number = $1 AND t.revoked_at IS NULL",
+    )
+    .bind(&guest_order)
+    .fetch_one(&pool)
+    .await
+    .expect("tracking link");
+    let tracking = keys
+        .tokens
+        .issue(TokenPurpose::OrderTracking, link_id)
+        .expose()
+        .to_owned();
+    let tracked = send(
+        &app,
+        Call::new(Method::POST, "/api/store/v1/order-tracking/lookup")
+            .json(json!({ "token": tracking })),
+    )
+    .await;
+    assert_eq!(tracked.status, StatusCode::OK);
+    assert_eq!(tracked.body["order_number"], json!(guest_order));
+    assert_private(&tracked);
 
     // --- Throttle -----------------------------------------------------------
     for _ in 0..5 {
@@ -492,7 +677,7 @@ async fn customer_http_contract_and_quiet_logs(owner: PgPool) {
         .expect("retry")
         .parse()
         .expect("seconds");
-    assert!((1..=60).contains(&retry));
+    assert!((61..=120).contains(&retry));
 
     // --- Admin « Clients » ----------------------------------------------------
     let ops = admin_login(&app, "ops-accounts@gelyan.local").await;
@@ -541,7 +726,11 @@ async fn customer_http_contract_and_quiet_logs(owner: PgPool) {
             .json(json!({"action": "revoke_sessions"})),
     )
     .await;
-    assert_eq!(done.status, StatusCode::NO_CONTENT);
+    assert_eq!(done.status, StatusCode::OK);
+    assert_eq!(
+        done.body,
+        json!({"outcome": "done", "reset_available_at": null})
+    );
     let me = send(
         &app,
         Call::new(Method::GET, "/api/store/v1/customer/me").cookie(&session),
@@ -573,6 +762,9 @@ async fn customer_http_contract_and_quiet_logs(owner: PgPool) {
         login_value,
         guest_token.as_str(),
         account_cart.as_str(),
+        tracking.as_str(),
+        GUEST_EMAIL,
+        "pending.http@example.test",
         "ops-accounts@gelyan.local",
     ] {
         assert!(!secret.is_empty());

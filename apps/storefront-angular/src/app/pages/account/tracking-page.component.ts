@@ -4,8 +4,8 @@ import { RouterLink } from '@angular/router';
 import { type CustomerDocumentDto, type CustomerOrderDetailDto, GelyanAPIService } from '@gelyan/sdk-angular';
 import { firstValueFrom } from 'rxjs';
 
-import { onLinkToken, saveBlob } from '../../core/account-text';
-import { problemOf } from '../../core/problem';
+import { downloadErrorMessage, onLinkToken, saveBlob } from '../../core/account-text';
+import { problemOf, problemOfDownload } from '../../core/problem';
 import { SeoService } from '../../core/seo.service';
 import { FieldComponent, describedBy } from '../../ui/field.component';
 import { OrderDetailViewComponent } from './order-detail-view.component';
@@ -24,6 +24,12 @@ import { OrderDetailViewComponent } from './order-detail-view.component';
       <h1 id="tracking-title" class="kp-h1">Suivre ma commande</h1>
       @switch (state()) {
         @case ('loading') { <p role="status">Chargement de votre commande…</p> }
+        @case ('unavailable') {
+          <div id="tracking-unavailable" class="kp-alert kp-alert--warning kp-stack gap-3" role="alert" tabindex="-1" data-testid="tracking-unavailable">
+            <p>Le suivi de commande est momentanément indisponible. Votre lien reste valable : réessayez dans un instant.</p>
+            <button class="kp-btn kp-btn--secondary self-start" type="button" (click)="retry()">Réessayer</button>
+          </div>
+        }
         @case ('order') {
           @if (order(); as o) {
             <gelyan-order-detail-view [order]="o" (download)="download($event)" />
@@ -72,14 +78,19 @@ export class TrackingPageComponent {
   private readonly api = inject(GelyanAPIService);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   protected readonly describedBy = describedBy;
-  protected readonly state = signal<'form' | 'loading' | 'order' | 'invalid'>('form');
+  protected readonly state = signal<'form' | 'loading' | 'order' | 'invalid' | 'unavailable'>('form');
   protected readonly order = signal<CustomerOrderDetailDto | null>(null);
   protected readonly sent = signal(false);
   protected readonly busy = signal(false);
   protected readonly announced = signal(false);
   protected readonly error = signal('');
   protected readonly downloadError = signal('');
+  /** Last link opened (kept in memory for a retry after a transient failure). */
   private token: string | null = null;
+  /** Token of the order on screen: downloads always match the order shown. */
+  private shownToken: string | null = null;
+  /** Each look-up gets a generation; a slower answer to an older link is ignored. */
+  private generation = 0;
 
   protected readonly model = signal({ order_number: '', email: '' });
   protected readonly request = form(this.model, (v) => {
@@ -117,15 +128,35 @@ export class TrackingPageComponent {
   }
 
   private async lookup(token: string): Promise<void> {
+    const generation = ++this.generation;
     this.state.set('loading');
+    this.order.set(null);
+    this.shownToken = null;
+    this.downloadError.set('');
     try {
-      this.order.set(await firstValueFrom(this.api.lookupTrackedOrder({ token }, { transferCache: false })));
+      const order = await firstValueFrom(this.api.lookupTrackedOrder({ token }, { transferCache: false }));
+      if (generation !== this.generation) return;
+      this.order.set(order);
+      this.shownToken = token;
       this.state.set('order');
-    } catch {
-      this.token = null;
-      this.state.set('invalid');
-      this.focus('tracking-invalid');
+    } catch (err) {
+      if (generation !== this.generation) return;
+      const problem = problemOf(err);
+      if (problem?.code === 'tracking_link_invalid' || problem?.status === 404) {
+        // The server's answer for a wrong, expired or revoked link: offer a new one.
+        this.token = null;
+        this.state.set('invalid');
+        this.focus('tracking-invalid');
+      } else {
+        // Network or server failure: the link may still be valid, keep it for a retry.
+        this.state.set('unavailable');
+        this.focus('tracking-unavailable');
+      }
     }
+  }
+
+  protected retry(): void {
+    if (this.token) void this.lookup(this.token);
   }
 
   private async ask(): Promise<void> {
@@ -148,16 +179,14 @@ export class TrackingPageComponent {
   }
 
   protected async download(doc: CustomerDocumentDto): Promise<void> {
-    const token = this.token;
+    const token = this.shownToken;
     if (!token) return;
     this.downloadError.set('');
     try {
       const blob = await firstValueFrom(this.api.downloadTrackedOrderDocument(doc.id, { token, kind: doc.kind }));
       saveBlob(blob, `${doc.number}.pdf`);
     } catch (err) {
-      this.downloadError.set(problemOf(err)?.code === 'pdf_not_ready'
-        ? 'Le document est en cours de préparation. Réessayez dans quelques minutes.'
-        : 'Le téléchargement n’a pas abouti. Réessayez dans un instant.');
+      this.downloadError.set(downloadErrorMessage(await problemOfDownload(err)));
     }
   }
 }

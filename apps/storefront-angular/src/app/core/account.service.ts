@@ -1,5 +1,5 @@
-import { isPlatformBrowser } from '@angular/common';
-import { PLATFORM_ID, Service, computed, inject, signal } from '@angular/core';
+import { DOCUMENT, isPlatformBrowser } from '@angular/common';
+import { DestroyRef, PLATFORM_ID, Service, computed, inject, signal } from '@angular/core';
 import {
   type CartAdjustmentDto,
   type CustomerProfileDto,
@@ -11,9 +11,13 @@ import { firstValueFrom } from 'rxjs';
 import { clearStoredCartToken, writeStoredCartToken } from './api-origin';
 import { CartStateService } from './cart-state.service';
 import { formatQtyLabel } from './account-text';
+import { problemOf } from './problem';
 
-/** `undefined` = not checked yet, `null` = signed out. */
+/** `undefined` = not known (not checked yet, or the check failed), `null` = signed out. */
 export type AccountState = CustomerProfileDto | null | undefined;
+
+/** Outcome of a sign-out request. */
+export type LogoutResult = 'signed_out' | 'failed';
 
 /**
  * The signed-in customer (P1.4a). The session lives in the `__Host-gelyan_customer` HttpOnly
@@ -31,23 +35,57 @@ export class AccountService {
 
   readonly customer = this.stateSignal.asReadonly();
   readonly signedIn = computed(() => !!this.stateSignal());
-  /** Cart changes made at sign-in, announced once in a polite live region. */
+  /**
+   * Cart changes made at sign-in (or a cart that could not be kept at sign-out), shown once by
+   * the app shell in a polite live region, wherever the customer lands.
+   */
   readonly cartNotice = this.noticeSignal.asReadonly();
 
-  /** Ask the server once per page load (or again after a sign-in / sign-out). */
+  constructor() {
+    if (!this.isBrowser) return;
+    // Back to this tab: the session may have ended elsewhere (other tab, expiry, erasure).
+    const doc = inject(DOCUMENT);
+    const onVisible = () => {
+      if (doc.visibilityState === 'visible' && this.stateSignal() !== undefined) {
+        void this.refresh(true);
+      }
+    };
+    doc.addEventListener('visibilitychange', onVisible);
+    inject(DestroyRef).onDestroy(() => doc.removeEventListener('visibilitychange', onVisible));
+  }
+
+  /**
+   * Ask the server once per page load, or again with `force` (sign-in, sign-out, entering the
+   * account, returning to the tab). Only a `401` means signed out; a network or server failure
+   * keeps the last known state (`undefined` if none) and is retried on the next call.
+   */
   async refresh(force = false): Promise<AccountState> {
     if (!this.isBrowser) return undefined;
     if (!force && this.stateSignal() !== undefined) return this.stateSignal();
-    if (!force && this.pending) return this.pending;
+    if (this.pending) return this.pending;
     this.pending = firstValueFrom(this.api.getCustomerProfile({ transferCache: false }))
-      .then((me) => me as CustomerProfileDto | null)
-      .catch(() => null)
-      .then((me) => {
-        this.stateSignal.set(me);
+      .then(
+        (me) => {
+          this.stateSignal.set(me);
+          return me as AccountState;
+        },
+        (err: unknown) => {
+          if (problemOf(err)?.status === 401) {
+            this.stateSignal.set(null);
+            return null;
+          }
+          return this.stateSignal();
+        },
+      )
+      .finally(() => {
         this.pending = null;
-        return me;
       });
     return this.pending;
+  }
+
+  /** A customer request answered `401`: the session is over. */
+  sessionEnded(): void {
+    this.stateSignal.set(null);
   }
 
   setCustomer(customer: CustomerProfileDto): void {
@@ -74,19 +112,30 @@ export class AccountService {
     this.noticeSignal.set('');
   }
 
-  /** The cart stays with the account; this browser starts without one. */
-  async logout(): Promise<void> {
+  /**
+   * The cart stays with the account; this browser starts without one. Nothing is cleared until
+   * the server confirmed the sign-out: on a network or server failure the session may still be
+   * open, so the caller says so and offers to try again (the cart token is kept meanwhile).
+   */
+  async logout(): Promise<LogoutResult> {
+    let cartKept = true;
     try {
-      await firstValueFrom(this.api.logoutCustomer());
-    } finally {
-      clearStoredCartToken();
-      this.stateSignal.set(null);
-      try {
-        await this.cart.loadCart();
-      } catch {
-        // Nothing to show: the cart is empty for this browser.
-      }
+      cartKept = (await firstValueFrom(this.api.logoutCustomer())).cart_kept;
+    } catch (err) {
+      // `401`: no session left on the server, which is what was asked.
+      if (problemOf(err)?.status !== 401) return 'failed';
     }
+    clearStoredCartToken();
+    this.stateSignal.set(null);
+    this.noticeSignal.set(
+      cartKept ? '' : 'Votre panier n’a pas pu être conservé dans votre compte. Ajoutez de nouveau vos articles après connexion.',
+    );
+    try {
+      await this.cart.loadCart();
+    } catch {
+      // Nothing to show: the cart is empty for this browser.
+    }
+    return 'signed_out';
   }
 }
 

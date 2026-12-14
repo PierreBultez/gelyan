@@ -1,5 +1,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+mod demo_mail_drop;
+
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -726,6 +728,25 @@ async fn serve() -> Result<(), GelyanError> {
     let capture_transport: Arc<CaptureEmailTransport> = Arc::new(
         CaptureEmailTransport::result_only(256, Duration::from_secs(3600)),
     );
+    // Demo stacks may also drop each message as a text file (GELYAN_DEMO_MAIL_DIR) so testers
+    // read the real links; never outside demo mode.
+    let demo_capture: Arc<dyn EmailTransport> = match env("GELYAN_DEMO_MAIL_DIR")
+        .map(|d| d.trim().to_owned())
+        .filter(|d| !d.is_empty())
+    {
+        Some(dir) if demo_mode => {
+            tracing::info!("demo mail drop enabled");
+            Arc::new(demo_mail_drop::DemoMailDrop::new(
+                capture_transport.clone(),
+                PathBuf::from(dir),
+            ))
+        }
+        Some(_) => {
+            tracing::warn!("GELYAN_DEMO_MAIL_DIR is ignored outside demo mode");
+            capture_transport.clone()
+        }
+        None => capture_transport.clone(),
+    };
     // A local KulaMail stub means a rehearsal: no message may leave through a real relay either.
     let rehearsal =
         env("GELYAN_KULAMAIL_TEST_ORIGIN").is_some_and(|origin| !origin.trim().is_empty());
@@ -755,7 +776,7 @@ async fn serve() -> Result<(), GelyanError> {
             meilisearch,
         )
         .with_media_storage(media_storage.clone())
-        .with_email_transport(capture_transport.clone() as Arc<dyn EmailTransport>)
+        .with_email_transport(demo_capture)
         .with_email_transport(smtp_transport)
         .with_email_transport(Arc::new(KulamailEmailTransport::new(
             kulamail_worker.clone(),

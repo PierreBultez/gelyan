@@ -17,6 +17,7 @@ import {
 import { flushBootstrap, settle } from '../../testing/fixtures';
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+import { RegisterPageComponent, ResetPasswordPageComponent, SignInPageComponent } from './auth-pages.component';
 import { TrackingPageComponent } from './tracking-page.component';
 
 function setup() {
@@ -151,7 +152,7 @@ describe('AccountService', () => {
     const logoutReq = http.expectOne((r) => r.method === 'DELETE' && r.url === '/api/store/v1/customer/sessions/current');
     // The server keeps the browser's cart with the account before the token is forgotten.
     expect(logoutReq.request.headers.get('X-Cart-Token')).toBe('account-token');
-    logoutReq.flush(null, { status: 204, statusText: 'No Content' });
+    logoutReq.flush({ cart_kept: true });
     await Promise.resolve();
     await Promise.resolve();
     const cartReq = http.match('/api/store/v1/cart');
@@ -159,8 +160,9 @@ describe('AccountService', () => {
       expect(r.request.headers.has('X-Cart-Token')).toBe(false);
       r.flush({ cart_token: 'fresh', cart: null });
     }
-    await done;
+    expect(await done).toBe('signed_out');
     expect(account.customer()).toBeNull();
+    expect(account.cartNotice()).toBe('');
   });
 
   it('sends the guest cart token on sign-in so the server can merge it', () => {
@@ -216,5 +218,115 @@ describe('TrackingPageComponent', () => {
     req.flush({ status: 'accepted' }, { status: 202, statusText: 'Accepted' });
     await settle(fixture);
     expect(el.querySelector('[data-testid=tracking-sent]')?.textContent).toContain('Si ces informations correspondent');
+  });
+});
+
+describe('password forms', () => {
+  function type(el: HTMLElement, selector: string, value: string): void {
+    const input = el.querySelector<HTMLInputElement>(selector)!;
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+  }
+
+  it('registration: prefilled from the navigation state, never from the URL, with a live checklist', async () => {
+    const http = setup();
+    history.replaceState(
+      { email: 'erik@example.test', orderId: 'order-1', orderToken: 'offer-proof' },
+      '',
+      '/compte/inscription',
+    );
+    const fixture = TestBed.createComponent(RegisterPageComponent);
+    fixture.detectChanges();
+    await tick();
+    flushBootstrap(http);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector<HTMLInputElement>('#reg-email')!.value).toBe('erik@example.test');
+    expect(location.search).toBe('');
+    expect(el.querySelector('#reg-password')!.getAttribute('aria-describedby')).toBe('reg-password-hint');
+
+    // Six non-ASCII letters pass the 50-bit branch: no local « 8 characters » refusal.
+    type(el, '#reg-first', 'Erik');
+    type(el, '#reg-last', 'Lund');
+    type(el, '#reg-password', 'éàüöçñ');
+    fixture.detectChanges();
+    expect(el.querySelector('[data-rule=strength]')!.getAttribute('data-met')).toBe('true');
+    el.querySelector<HTMLFormElement>('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await tick();
+    const req = http.expectOne('/api/store/v1/customer/registrations');
+    expect(req.request.body).toMatchObject({
+      email: 'erik@example.test',
+      password: 'éàüöçñ',
+      order_id: 'order-1',
+      order_token: 'offer-proof',
+    });
+    req.flush(null, { status: 202, statusText: 'Accepted' });
+    await settle(fixture);
+  });
+
+  it('registration: a 129-character password is refused locally as too long', async () => {
+    const http = setup();
+    const fixture = TestBed.createComponent(RegisterPageComponent);
+    fixture.detectChanges();
+    await tick();
+    flushBootstrap(http);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    type(el, '#reg-first', 'Erik');
+    type(el, '#reg-last', 'Lund');
+    type(el, '#reg-email', 'erik@example.test');
+    type(el, '#reg-password', 'Aa1!' + 'x'.repeat(125));
+    el.querySelector<HTMLFormElement>('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle(fixture);
+    http.expectNone('/api/store/v1/customer/registrations');
+    expect(el.querySelector('#reg-password-error')?.textContent).toContain('128 caractères au plus');
+  });
+
+  it('reset: the checklist follows the typing', async () => {
+    const http = setup();
+    history.replaceState(null, '', '/compte/reinitialiser#t=reset-token');
+    const fixture = TestBed.createComponent(ResetPasswordPageComponent);
+    fixture.detectChanges();
+    await tick();
+    flushBootstrap(http);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-rule=strength]')!.getAttribute('data-met')).toBe('false');
+    type(el, '#reset-password', 'Kopang12');
+    fixture.detectChanges();
+    expect(el.querySelector('[data-rule=strength]')!.getAttribute('data-met')).toBe('true');
+  });
+
+  it('sign-in: the resend reports a failed request and confirms only once accepted', async () => {
+    const http = setup();
+    const fixture = TestBed.createComponent(SignInPageComponent);
+    fixture.detectChanges();
+    await tick();
+    flushBootstrap(http);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    type(el, '#signin-email', 'pending@example.test');
+    type(el, '#signin-password', 'Kopang-Granit-2026');
+    el.querySelector<HTMLFormElement>('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await tick();
+    http.expectOne('/api/store/v1/customer/sessions').flush(
+      { type: 'urn:gelyan:error:email_not_verified', status: 403 },
+      { status: 403, statusText: 'Forbidden' },
+    );
+    await settle(fixture);
+    const resend = () =>
+      Array.from(el.querySelectorAll('button')).find((b) => b.textContent?.includes('Renvoyer le lien'))!;
+    resend().click();
+    await tick();
+    http.expectOne('/api/store/v1/customer/email-verifications/resend').error(new ProgressEvent('error'), { status: 0 });
+    await settle(fixture);
+    expect(el.querySelector('[data-testid=resend-error]')?.textContent).toContain('n’a pas pu être envoyée');
+    expect(el.querySelector('[data-testid=resend-status]')?.textContent?.trim()).toBe('');
+    resend().click();
+    await tick();
+    http.expectOne('/api/store/v1/customer/email-verifications/resend').flush(null, { status: 202, statusText: 'Accepted' });
+    await settle(fixture);
+    expect(el.querySelector('[data-testid=resend-error]')).toBeNull();
+    expect(el.querySelector('[data-testid=resend-status]')?.textContent).toContain('un nouveau lien vient d’être envoyé');
   });
 });

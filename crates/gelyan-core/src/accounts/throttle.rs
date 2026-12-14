@@ -12,8 +12,9 @@ use super::{AccountError, ThrottleSubject};
 
 /// Consecutive failures allowed before each further attempt is delayed.
 pub const FAILURES_BEFORE_DELAY: i32 = 5;
-/// First delay, doubled at each further failure.
-pub const FIRST_DELAY: Duration = Duration::minutes(1);
+/// First delay, doubled at each further failure. Strictly above one minute, the example
+/// threshold of CNIL 2022-100 §43 (acceptance A2).
+pub const FIRST_DELAY: Duration = Duration::minutes(2);
 /// Longest delay.
 pub const MAX_DELAY: Duration = Duration::hours(1);
 /// Failed attempts allowed in one window.
@@ -300,12 +301,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn delays_double_from_one_minute_to_one_hour() {
+    fn delays_double_from_two_minutes_to_one_hour() {
         assert_eq!(delay_after(4), None);
-        assert_eq!(delay_after(5), Some(Duration::minutes(1)));
-        assert_eq!(delay_after(6), Some(Duration::minutes(2)));
-        assert_eq!(delay_after(10), Some(Duration::minutes(32)));
-        assert_eq!(delay_after(11), Some(Duration::hours(1)));
+        assert!(delay_after(5).is_some_and(|d| d > Duration::minutes(1)));
+        assert_eq!(delay_after(5), Some(Duration::minutes(2)));
+        assert_eq!(delay_after(6), Some(Duration::minutes(4)));
+        assert_eq!(delay_after(9), Some(Duration::minutes(32)));
+        assert_eq!(delay_after(10), Some(Duration::hours(1)));
         assert_eq!(delay_after(24), Some(Duration::hours(1)));
         assert_eq!(delay_after(i32::MAX), Some(Duration::hours(1)));
     }
@@ -322,7 +324,7 @@ mod tests {
         }
         let s = state.unwrap_or_else(|| unreachable!());
         assert_eq!(s.failures, 25);
-        // Delays of 1+2+…+32 minutes then 1 h add up to about 15 h: the 25th failure falls inside
+        // Delays of 2+4+…+32 minutes then 1 h add up to about 16 h: the 25th failure falls inside
         // the 24 h window, and the cap then blocks until the window ends.
         assert!(now > t0 + Duration::hours(15));
         assert_eq!(s.blocked_until, Some(t0 + WINDOW));

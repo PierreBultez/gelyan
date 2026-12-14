@@ -29,7 +29,7 @@ use crate::mail::EmailTemplateId;
 /// First path segment of every privacy object (never served by the public media route).
 pub const PRIVACY_STORAGE_PREFIX: &str = "privacy";
 /// Version of the documented export format (`docs/specs/privacy-export-format.md`).
-pub const FORMAT_VERSION: &str = "2.1";
+pub const FORMAT_VERSION: &str = "2.2";
 
 fn not_ready(message: &str) -> GelyanError {
     GelyanError::Conflict {
@@ -219,6 +219,13 @@ pub async fn prepare_export(
         .fetch_one(&mut *tx)
         .await
         .map_err(db_error)?;
+    data["account_activity"] =
+        sqlx::query_scalar("SELECT privacy_subject_account_activity($1, $2)")
+            .bind(id)
+            .bind(handler.admin_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
     data["receipt_handoffs"] = sqlx::query_scalar("SELECT privacy_subject_handoffs($1, $2)")
         .bind(id)
         .bind(handler.admin_id)

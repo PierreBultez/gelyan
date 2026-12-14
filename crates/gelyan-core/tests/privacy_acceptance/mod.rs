@@ -585,8 +585,10 @@ async fn g1_shared_address_export_and_erasure_are_isolated(pool: PgPool) {
         "the other household member's order never appears"
     );
     assert!(!text.contains("Hugo"));
+    // The copy may say when the password changed (`password_changed_at`), never the password.
     for secret in [
-        "password",
+        "password_hash",
+        "\"password\"",
         "argon2",
         "token_hash",
         "provider_transaction_id",
@@ -1735,4 +1737,290 @@ async fn l2_worker_completes_the_entire_privacy_sweep(pool: PgPool) {
     disposal::run_disposal(&runtime, None, disposal::DisposalConfig::default())
         .await
         .unwrap();
+}
+
+// ============================================================================
+// P1.4a — account messages and activity in the access copy; erasure ends tracking
+// (review PR #58: P14A-027, P14A-028, P14A-055)
+// ============================================================================
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn p14a_account_copy_and_erasure_end_to_end(pool: PgPool) {
+    use gelyan_core::accounts::lifecycle::RegistrationInput;
+    use gelyan_core::accounts::sessions::ClientInfo;
+    use gelyan_core::accounts::{AccountError, AccountsService, TokenPurpose, resolve_store_scope};
+
+    const EMAIL: &str = "compte@example.invalid";
+    const PASSWORD: &str = "Kopang-Granit-2026";
+    gelyan_core::install_demo_data(&pool).await.unwrap();
+    let app = connect_as_privacy(&pool).await;
+    let runtime = connect_as_gelyan_app(&pool).await;
+    register_terms(&app, "v1.0-fr", TERMS_V1).await;
+    let admin = create_test_admin(&pool).await;
+    grant(&app, admin).await;
+    let h = Handler { admin_id: admin };
+    let media_dir = std::env::temp_dir().join(format!("gelyan-privacy-p14a-{}", Uuid::now_v7()));
+    let storage: Arc<dyn MediaStorage> = Arc::new(LocalMediaStorage::new(media_dir.clone()));
+    let spy = SpyTransport::new("smtp", "smtp:global:relay.example:587:starttls");
+    let config = mail_config(&app, "smtp").await;
+    let key = config.privacy_capability_key();
+    let service = Arc::new(service_with(
+        &app,
+        config.clone(),
+        vec![spy.clone()],
+        false,
+        Some(storage.clone()),
+    ));
+
+    // A verified account that signed in, and a guest order of the same person with its link.
+    let accounts = AccountsService::new(runtime.clone(), config.account_keys());
+    let scope = resolve_store_scope(&runtime, None).await.unwrap();
+    accounts
+        .register(
+            &scope,
+            &RegistrationInput {
+                email: EMAIL.to_owned(),
+                password: PASSWORD.to_owned(),
+                first_name: "Léa".to_owned(),
+                last_name: "Martin".to_owned(),
+                company_name: None,
+                siren: None,
+                vat_number: None,
+                order_id: None,
+                order_token: None,
+            },
+        )
+        .await
+        .unwrap();
+    let customer: Uuid = sqlx::query_scalar("SELECT id FROM customers WHERE email = $1")
+        .bind(EMAIL)
+        .fetch_one(&runtime)
+        .await
+        .unwrap();
+    let token_row: Uuid =
+        sqlx::query_scalar("SELECT id FROM customer_tokens WHERE customer_id = $1")
+            .bind(customer)
+            .fetch_one(&runtime)
+            .await
+            .unwrap();
+    let link = accounts
+        .keys()
+        .tokens
+        .issue(TokenPurpose::EmailVerification, token_row);
+    let client = ClientInfo {
+        ip: None,
+        user_agent: Some("Navigateur de test".to_owned()),
+    };
+    accounts
+        .verify_email(&scope, link.expose(), PASSWORD, &client)
+        .await
+        .unwrap();
+    let (order, number, _) = place_named_order(&app, EMAIL, "Léa", "Martin").await;
+    accounts
+        .request_tracking_link(&scope, &number, EMAIL, None)
+        .await
+        .unwrap();
+    let link_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM order_tracking_tokens WHERE order_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(order)
+    .fetch_one(&runtime)
+    .await
+    .unwrap();
+    let tracking = accounts
+        .keys()
+        .tokens
+        .issue(TokenPurpose::OrderTracking, link_id);
+    accounts.tracking_lookup(tracking.expose()).await.unwrap();
+
+    // A second account, not included, has its own messages.
+    accounts
+        .register(
+            &scope,
+            &RegistrationInput {
+                email: "autre-compte@example.invalid".to_owned(),
+                password: PASSWORD.to_owned(),
+                first_name: "Hugo".to_owned(),
+                last_name: "Bernard".to_owned(),
+                company_name: None,
+                siren: None,
+                vat_number: None,
+                order_id: None,
+                order_token: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    // Access + erasure request, verified, records reviewed.
+    submit_request(
+        &app,
+        request(
+            &[PrivacyRight::Access, PrivacyRight::Erasure],
+            "Léa",
+            "Martin",
+            EMAIL,
+        ),
+    )
+    .await
+    .unwrap();
+    let id = latest_request(&pool, EMAIL).await;
+    let token = deliver_token(
+        &service,
+        &spy,
+        &app,
+        "privacy_verification",
+        id,
+        "/confidentialite/verification",
+    )
+    .await;
+    confirm_verification(&app, &key, &token).await.unwrap();
+    let detail = handling::get_request(&app, h, id).await.unwrap();
+    for record in &detail.records {
+        if record.decision == "pending" {
+            approve_record(&app, h, id, &record.record_type, record.record_id).await;
+        }
+    }
+    assert!(detail.records.iter().any(|r| r.record_id == customer));
+    assert!(detail.records.iter().any(|r| r.record_id == order));
+
+    export::prepare_export(&app, storage.as_ref(), h, id, revision(&app, id).await)
+        .await
+        .unwrap();
+    let dl = deliver_token(
+        &service,
+        &spy,
+        &app,
+        "privacy_export_ready",
+        id,
+        "/confidentialite/telechargement",
+    )
+    .await;
+    let file = export::download_export(&app, storage.as_ref(), &key, &dl)
+        .await
+        .unwrap();
+    let text = String::from_utf8(file.bytes.clone()).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&file.bytes).unwrap();
+    assert_eq!(doc["format_version"], json!("2.2"));
+    // P14A-027: the account's own messages are listed (metadata only).
+    let messages = doc["access"]["messages"].as_array().unwrap();
+    let verification: Vec<_> = messages
+        .iter()
+        .filter(|m| m["message"] == "email_verification")
+        .collect();
+    assert_eq!(verification.len(), 1, "only the included account's message");
+    assert!(
+        messages
+            .iter()
+            .any(|m| m["message"] == "guest_tracking_link")
+    );
+    // P14A-028: account activity, access only.
+    let activity = doc["access"]["account_activity"].as_array().unwrap();
+    assert_eq!(activity.len(), 1);
+    assert_eq!(activity[0]["email"], EMAIL);
+    for date in ["created_at", "email_verified_at", "last_login_at"] {
+        assert!(activity[0][date].is_string(), "{date}");
+    }
+    assert!(activity[0]["password_changed_at"].is_null());
+    let sessions = activity[0]["open_sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["device"], "Navigateur de test");
+    assert!(doc.get("portability").is_none());
+    let portable = export::portable_subset(&doc["access"]);
+    assert!(portable.get("account_activity").is_none());
+    for secret in [
+        "autre-compte",
+        "Hugo",
+        "token_hash",
+        "argon2",
+        "#t=",
+        link.expose(),
+        tracking.expose(),
+    ] {
+        assert!(!text.contains(secret), "{secret} leaked into the export");
+    }
+
+    // P14A-021: the throttle rows of the included account are found and deleted, never those
+    // of another person (the API does this before and after the erasure).
+    for address in [EMAIL, "autre-compte@example.invalid"] {
+        let _ = accounts
+            .login(&scope, address, "not-the-password", &client)
+            .await;
+    }
+    let throttles = || async {
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM customer_login_throttles")
+            .fetch_one(&runtime)
+            .await
+            .unwrap()
+    };
+    // Léa: her login and tracking-link counters; Hugo: his login counter.
+    assert_eq!(throttles().await, 3);
+    let subjects = gelyan_core::accounts::throttle::subjects_of_privacy_request(
+        &app,
+        &runtime,
+        &config.account_throttle_key(),
+        id,
+    )
+    .await
+    .unwrap();
+    assert!(!subjects.is_empty());
+    assert_eq!(
+        gelyan_core::accounts::throttle::forget(&runtime, &subjects)
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(throttles().await, 1, "the other person's counter stays");
+    assert_eq!(
+        gelyan_core::accounts::throttle::forget(&runtime, &subjects)
+            .await
+            .unwrap(),
+        0,
+        "idempotent"
+    );
+
+    // P14A-055: erasure through the P1.3c routine ends tracking and the account.
+    handling::execute_erasure(&app, h, id, revision(&app, id).await)
+        .await
+        .unwrap();
+    assert!(matches!(
+        accounts.tracking_lookup(tracking.expose()).await,
+        Err(AccountError::TrackingLinkInvalid)
+    ));
+    assert!(matches!(
+        accounts.login(&scope, EMAIL, PASSWORD, &client).await,
+        Err(AccountError::InvalidCredentials)
+    ));
+    let (restricted, owner): (bool, Option<Uuid>) =
+        sqlx::query_as("SELECT restricted_at IS NOT NULL, customer_id FROM orders WHERE id = $1")
+            .bind(order)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(restricted, "the order is kept in the restricted archive");
+    assert_eq!(owner, None);
+    assert_eq!(
+        visible(
+            &runtime,
+            "SELECT COUNT(*) FROM customer_tokens WHERE customer_id = $1",
+            customer
+        )
+        .await,
+        0
+    );
+    // A new request for a new link is silent and sends nothing for an archived order.
+    accounts
+        .request_tracking_link(&scope, &number, EMAIL, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        visible(
+            &runtime,
+            "SELECT COUNT(*) FROM order_tracking_tokens WHERE order_id = $1 AND revoked_at IS NULL",
+            order
+        )
+        .await,
+        0
+    );
+    let _ = std::fs::remove_dir_all(media_dir);
 }

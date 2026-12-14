@@ -1,11 +1,13 @@
 import { execFileSync } from 'node:child_process';
-import { createHmac } from 'node:crypto';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { type Page, expect as baseExpect, test } from '@playwright/test';
 
 import {
   E2E,
   VIEWPORTS,
   addToCart,
+  adminApi,
   adminTest,
   choose,
   dismissCookieNotice,
@@ -20,8 +22,9 @@ import {
  * Max-Age and works on loopback HTTP, the guest cart is merged, the address book feeds the
  * checkout, logout leaves the cart with the account, a guest follows an order by fragment link,
  * and the Admin « Clients » screen confirms every account action. axe WCAG 2.1 AA at 375 and
- * 1280 px. Links are rebuilt from the token row id with the disposable stack's fixed demo key
- * (the Rust suite tests the links the mail renderer produces).
+ * 1280 px. Every link is read from the message the shop sent: the demo stack drops each e-mail as
+ * a text file in `.gelyan-e2e/mail`, and appends every service log line to
+ * `.gelyan-e2e/services.log`, which must carry none of the links (A6).
  */
 test.describe.configure({ timeout: 180_000 });
 test.use({ actionTimeout: 20_000 });
@@ -35,22 +38,54 @@ function sql(query: string): string {
   return execFileSync('psql', [db, '-v', 'ON_ERROR_STOP=1', '-qAtc', query], { encoding: 'utf8' }).trim();
 }
 
-const TAGS = { email_verification: 0x41, password_reset: 0x42, email_change: 0x43, order_tracking: 0x44 } as const;
+const STATE_DIR = resolve(__dirname, '../../.gelyan-e2e');
 
-/** `base64url(tag || uuid || HMAC(key, tag || uuid))`, key derived from the demo master key. */
-function link(purpose: keyof typeof TAGS, id: string): string {
-  expect(id).toMatch(/^[\da-f-]{36}$/);
-  const demoKey = Buffer.from('00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff', 'hex');
-  const key = createHmac('sha256', demoKey).update('gelyan/account-token/v1').digest();
-  const data = Buffer.concat([Buffer.from([TAGS[purpose]]), Buffer.from(id.replaceAll('-', ''), 'hex')]);
-  return Buffer.concat([data, createHmac('sha256', key).update(data).digest()]).toString('base64url');
+/**
+ * The newest link to `path` in a message sent to `to`, as `path#t=<token>` (the host of the
+ * link is the shop's configured address; the test follows it on the E2E storefront).
+ */
+async function mailedLink(to: string, path: string, after = 0): Promise<string> {
+  const dir = resolve(STATE_DIR, 'mail');
+  const pattern = new RegExp(`${path.replaceAll('/', '\\/')}#t=([A-Za-z0-9_-]+)`);
+  let found = '';
+  await expect
+    .poll(() => {
+      let newest = 0;
+      for (const name of readdirSync(dir, { withFileTypes: true }).filter((f) => f.isFile())) {
+        const file = resolve(dir, name.name);
+        const at = statSync(file).mtimeMs;
+        if (at < after || at < newest) continue;
+        const text = readFileSync(file, 'utf8');
+        const recipient = /^To: (.*)$/m.exec(text)?.[1]?.trim().toLowerCase();
+        const match = pattern.exec(text);
+        if (recipient === to.toLowerCase() && match) {
+          newest = at;
+          found = `${path}#t=${match[1]}`;
+        }
+      }
+      return found;
+    }, { message: `a message to ${to} with a ${path} link` })
+    .not.toBe('');
+  return found;
 }
 
-function openToken(email: string, purpose: 'email_verification' | 'password_reset'): string {
-  const literal = email.replaceAll("'", "''");
-  return sql(`SELECT t.id FROM customer_tokens t JOIN customers c ON c.id = t.customer_id
-              WHERE lower(c.email) = lower('${literal}') AND t.purpose = '${purpose}' AND t.consumed_at IS NULL`);
+/**
+ * The service logs (API + SSR) hold a line of each process and none of the given secrets. The SSR
+ * proxy logs no request (only start-up and failures); the API audit line is the witness.
+ */
+function expectQuietLogs(secrets: string[], witness: string): void {
+  const logs = readFileSync(resolve(STATE_DIR, 'services.log'), 'utf8');
+  expect(logs.includes('[api] '), 'API log captured').toBe(true);
+  expect(logs.includes('[store] '), 'SSR log captured').toBe(true);
+  expect(logs.includes(witness), 'the request reached the API log').toBe(true);
+  for (const secret of secrets) {
+    expect(secret.length).toBeGreaterThan(10);
+    // Never print the secret itself in a failure message.
+    expect(logs.includes(secret), `a log line carries a secret (${secret.length} chars)`).toBe(false);
+  }
 }
+
+const tokenOf = (link: string) => link.slice(link.indexOf('#t=') + 3);
 
 async function register(page: Page, email: string): Promise<void> {
   await page.goto('/compte/inscription');
@@ -95,7 +130,8 @@ for (const viewport of VIEWPORTS) {
     page.on('request', (r) => {
       if (r.method() === 'POST' && r.url().endsWith('/customer/email-verifications')) posts++;
     });
-    await page.goto(`/compte/verification#t=${link('email_verification', openToken(email, 'email_verification'))}`);
+    const verification = await mailedLink(email, '/compte/verification');
+    await page.goto(verification);
     await expect(page.getByRole('heading', { level: 1, name: 'Confirmer mon adresse e-mail' })).toBeVisible();
     await expect.poll(() => new URL(page.url()).hash).toBe('');
     expect(posts).toBe(0);
@@ -162,10 +198,65 @@ for (const viewport of VIEWPORTS) {
     await expect(page.getByTestId('order-status')).toHaveText('En attente de paiement');
     await expectNoAxeViolations(page, `détail commande ${viewport.width}`);
 
+    // Once paid, the sealed invoice is downloaded from the keyboard alone.
+    const api = await adminApi();
+    try {
+      const found = await (await api.get(`/api/admin/v1/orders?q=${orderNumber}`)).json();
+      const orderId = found.items.find((o: { order_number: string }) => o.order_number === orderNumber).id;
+      const order = await (await api.get(`/api/admin/v1/orders/${orderId}`)).json();
+      const paid = await api.post(`/api/admin/v1/orders/${orderId}/confirm-bank-transfer`, {
+        data: { received_amount: order.grand_total, bank_reference: `VIR-E2E-${viewport.width}` },
+      });
+      await expect(paid).toBeOK();
+    } finally {
+      await api.dispose();
+    }
+    const downloadButton = page.getByRole('button', { name: /^Télécharger Facture/ });
+    await expect
+      .poll(async () => {
+        await page.reload();
+        await expect(page.getByTestId('order-number')).toHaveText(orderNumber);
+        return downloadButton.count();
+      }, { timeout: 60_000, message: 'the invoice is sealed and offered' })
+      .toBe(1);
+    await page.locator('body').click({ position: { x: 1, y: 1 } });
+    let reached = false;
+    for (let i = 0; i < 80 && !reached; i++) {
+      await page.keyboard.press('Tab');
+      reached = await downloadButton.evaluate((b) => b === document.activeElement);
+    }
+    expect(reached, 'the download button is reachable with Tab').toBe(true);
+    const download = page.waitForEvent('download');
+    await page.keyboard.press('Enter');
+    const pdf = await download;
+    expect(pdf.suggestedFilename()).toMatch(/\.pdf$/);
+    const bytes = readFileSync((await pdf.path())!);
+    expect(bytes.subarray(0, 5).toString('latin1')).toBe('%PDF-');
+
     // Profile page.
     await page.goto('/compte/informations');
     await expect(page.getByRole('heading', { level: 1, name: 'Mes informations' })).toBeVisible();
     await expectNoAxeViolations(page, `informations ${viewport.width}`);
+
+    // Forgotten password, in another browser: the request page and the mailed reset link.
+    const guest = await context.browser()!.newContext({ viewport, locale: 'fr-FR' });
+    const forgot = await guest.newPage();
+    await dismissCookieNotice(forgot);
+    await forgot.goto('/compte/mot-de-passe-oublie');
+    await expect(forgot.getByRole('heading', { level: 1 })).toBeVisible();
+    await expectNoAxeViolations(forgot, `mot de passe oublié ${viewport.width}`);
+    const asked = Date.now();
+    await forgot.locator('#forgot-email').fill(email);
+    await forgot.getByRole('button', { name: 'Recevoir un lien' }).click();
+    await expect(forgot.getByTestId('forgot-done')).toBeVisible();
+    await expectNoAxeViolations(forgot, `demande envoyée ${viewport.width}`);
+    await forgot.goto(await mailedLink(email, '/compte/reinitialiser', asked - 1000));
+    await expect(forgot.getByRole('heading', { level: 1 })).toBeVisible();
+    await expect.poll(() => new URL(forgot.url()).hash).toBe('');
+    await forgot.locator('#reset-password').fill('court');
+    await expect(forgot.getByTestId('password-checklist')).toBeVisible();
+    await expectNoAxeViolations(forgot, `réinitialisation ${viewport.width}`);
+    await guest.close();
 
     // E-mail change: the link alone changes nothing, the account password is required.
     const newEmail = `nouvelle-${email}`;
@@ -173,9 +264,8 @@ for (const viewport of VIEWPORTS) {
     await page.locator('#em-password').fill(PASSWORD);
     await page.getByRole('button', { name: 'Changer mon adresse e-mail' }).click();
     await expect(page.getByText('Un changement d’adresse attend votre confirmation')).toBeVisible();
-    const changeId = sql(`SELECT t.id FROM customer_tokens t JOIN customers c ON c.id = t.customer_id
-                          WHERE lower(c.email) = lower('${email}') AND t.purpose = 'email_change' AND t.consumed_at IS NULL`);
-    await page.goto(`/compte/confirmer-email#t=${link('email_change', changeId)}`);
+    const change = await mailedLink(newEmail, '/compte/confirmer-email');
+    await page.goto(change);
     await expect(page.getByRole('heading', { level: 1, name: 'Confirmer ma nouvelle adresse' })).toBeVisible();
     await expectNoAxeViolations(page, `confirmer e-mail ${viewport.width}`);
     await page.locator('#email-change-password').fill('pas-le-bon-1');
@@ -206,6 +296,9 @@ for (const viewport of VIEWPORTS) {
     await expect(page).toHaveURL(/\/compte\/commandes$/);
     await page.goto('/cart');
     await expect(page.getByTestId('cart-line').first()).toContainText('Hoodie');
+
+    // A6: neither process logged a link the shop sent.
+    expectQuietLogs([tokenOf(verification), tokenOf(change)], '/api/store/v1/customer/email-verifications');
   });
 
   test(`Guest order tracking at ${viewport.width}px`, async ({ page }) => {
@@ -224,8 +317,7 @@ for (const viewport of VIEWPORTS) {
     await expect(page.getByTestId('account-offer')).toBeVisible();
     await expectNoAxeViolations(page, `offre de compte ${viewport.width}`);
 
-    const tokenId = sql(`SELECT t.id FROM order_tracking_tokens t JOIN orders o ON o.id = t.order_id
-                         WHERE o.order_number = '${orderNumber}' AND t.revoked_at IS NULL`);
+    const tracking = await mailedLink(email, '/suivi-commande');
     let lookups = 0;
     page.on('request', (r) => {
       if (r.url().includes('/order-tracking/lookup')) {
@@ -234,7 +326,7 @@ for (const viewport of VIEWPORTS) {
         expect(r.url()).not.toContain('#');
       }
     });
-    await page.goto(`/suivi-commande#t=${link('order_tracking', tokenId)}`);
+    await page.goto(tracking);
     await expect(page.getByTestId('order-number')).toHaveText(orderNumber);
     await expect.poll(() => new URL(page.url()).hash).toBe('');
     expect(lookups).toBe(1);
@@ -248,6 +340,9 @@ for (const viewport of VIEWPORTS) {
     await page.getByRole('button', { name: 'Recevoir un lien de suivi' }).click();
     await expect(page.getByTestId('tracking-sent')).toContainText('Si ces informations correspondent');
     await expectNoAxeViolations(page, `nouveau lien ${viewport.width}`);
+
+    // A6 on both processes: the lookup went through the SSR proxy to the API, no log has the link.
+    expectQuietLogs([tokenOf(tracking)], 'order opened with a tracking link');
   });
 }
 

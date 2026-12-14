@@ -47,8 +47,8 @@ const ORDER_NUMBER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/;
           <p>Retrouvez cette commande, ses factures et vos adresses dans un espace client. Nous enverrons un lien
              de confirmation à {{ order.customerEmail }} ; la commande sera rattachée au compte une fois l’adresse confirmée.</p>
           <a class="kp-btn kp-btn--secondary self-start" routerLink="/compte/inscription"
-             [queryParams]="{ email: order.customerEmail }"
-             [state]="{ orderId: order.orderId, orderToken: order.trackingToken || null }">Créer mon compte</a>
+             [state]="{ email: order.customerEmail, orderId: order.orderId,
+                        orderToken: order.accountOfferToken || order.trackingToken || null }">Créer mon compte</a>
         </section>
       }
 

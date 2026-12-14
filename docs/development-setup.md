@@ -43,6 +43,11 @@ npm run dev -- --fresh --stripe-mock  # also start the local Stripe API mock (12
 - Without `--kulamail-mock`, dev runs in demo mode and captures e-mails in-process (« Simulation »):
   no SMTP connection is ever opened, whatever the mail settings say. The queue is at `/admin/mail` (roles `admin` and
   `super_admin` only).
+  Each captured e-mail is also written as a text file (recipient, subject, plain-text body) under
+  `.gelyan-dev/mail/`, so the links of account and tracking e-mails can be opened locally
+  (`GELYAN_DEMO_MAIL_DIR`, honoured in demo mode only). `--fresh` empties it.
+- `GELYAN_DEV_LOG_FILE=<path>` also appends every service log line (`[api]`, `[store]`, …) to that
+  file; the E2E run uses `.gelyan-e2e/services.log` to check that no secret is logged.
 
 - It uses its own database `gelyan_dev` (created on first run with the enriched demo fixture and two
   Admin accounts printed at startup: `super_admin` and `operator`), local dev media under

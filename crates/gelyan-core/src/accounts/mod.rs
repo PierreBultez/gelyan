@@ -333,3 +333,51 @@ mod tests {
         assert_eq!(clock.now(), t0 + Duration::hours(2));
     }
 }
+
+/// Rows removed by one pass of the account housekeeping.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AccountPurge {
+    pub purged_unverified_customers: u64,
+    pub purged_customer_tokens: u64,
+    pub purged_login_throttles: u64,
+}
+
+/// Account housekeeping as of `now` (spec §3, §8): unverified accounts older than
+/// [`UNVERIFIED_ACCOUNT_TTL`] without orders, credentials expired or used for a day, and
+/// throttle rows idle for 24 hours. The worker passes the wall clock; tests pass a fixed one.
+pub async fn purge_account_data(
+    pool: &sqlx::PgPool,
+    now: time::OffsetDateTime,
+) -> Result<AccountPurge, sqlx::Error> {
+    let purged_unverified_customers = sqlx::query(
+        "DELETE FROM customers c
+          WHERE c.email_verified_at IS NULL AND c.anonymized_at IS NULL
+            AND c.created_at < $1
+            AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id)",
+    )
+    .bind(now - UNVERIFIED_ACCOUNT_TTL)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    let purged_customer_tokens = sqlx::query(
+        "DELETE FROM customer_tokens WHERE expires_at < $1 OR consumed_at < $1 - interval '1 day'",
+    )
+    .bind(now)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    let purged_login_throttles = sqlx::query(
+        "DELETE FROM customer_login_throttles
+          WHERE updated_at < $1 - interval '24 hours'
+            AND (blocked_until IS NULL OR blocked_until <= $1)",
+    )
+    .bind(now)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(AccountPurge {
+        purged_unverified_customers,
+        purged_customer_tokens,
+        purged_login_throttles,
+    })
+}

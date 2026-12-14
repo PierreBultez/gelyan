@@ -1040,8 +1040,11 @@ pub async fn post_privacy_erasure(
     AdminPath(id): AdminPath<Uuid>,
     AdminJson(b): AdminJson<PrivacyRevisionDto>,
 ) -> Result<Json<PrivacyErasureResultDto>, ApiError> {
-    // Throttle rows are keyed by an HMAC of the address, which SQL cannot compute: they are
-    // listed before the erasure and deleted once it succeeded (P1.4a).
+    // Throttle rows are keyed by an HMAC of the address, which SQL cannot compute. They are
+    // listed and deleted *before* the erasure: if either step fails nothing is erased and the
+    // operator retries (both are idempotent). They are deleted once more after the erasure for
+    // attempts made in between; a failure there only leaves rows that hold no address and that
+    // housekeeping removes after 24 idle hours (P1.4a, spec §8).
     let throttle_key = state.config_service.account_throttle_key();
     let subjects = gelyan_core::accounts::throttle::subjects_of_privacy_request(
         &state.privacy_db,
@@ -1050,14 +1053,20 @@ pub async fn post_privacy_erasure(
         id,
     )
     .await
-    .unwrap_or_default();
+    .map_err(gelyan_core::accounts::AccountError::into_gelyan)?;
+    gelyan_core::accounts::throttle::forget(&state.db, &subjects)
+        .await
+        .map_err(gelyan_core::accounts::AccountError::into_gelyan)?;
     let summary =
         handling::execute_erasure(&state.privacy_db, handler(&auth), id, b.revision).await?;
     if gelyan_core::accounts::throttle::forget(&state.db, &subjects)
         .await
         .is_err()
     {
-        tracing::warn!("login throttle rows of an erased account were not deleted");
+        tracing::warn!(
+            request_id = %id,
+            "late login throttle rows of an erased account were left to housekeeping"
+        );
     }
     Ok(Json(PrivacyErasureResultDto { summary }))
 }

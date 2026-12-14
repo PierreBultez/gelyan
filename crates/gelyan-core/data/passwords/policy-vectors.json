@@ -1,0 +1,119 @@
+{
+  "_comment": "Shared conformance vectors of the customer password policy (spec §2). Rules exclude common_password, which only the server decides. Read by password_policy.rs tests and the storefront password-policy.spec.ts.",
+  "vectors": [
+    {
+      "note": "8 characters, 3 classes",
+      "password": "Kopang12",
+      "rules": []
+    },
+    {
+      "note": "13 lower-case letters (about 61 bits)",
+      "password": "motdepassesur",
+      "rules": []
+    },
+    {
+      "note": "11 lower-case letters reach 50 bits",
+      "password": "qhzrkvmlpxw",
+      "rules": []
+    },
+    {
+      "note": "10 lower-case letters do not",
+      "password": "qhzrkvmlpx",
+      "rules": [
+        "too_weak"
+      ]
+    },
+    {
+      "note": "2 classes, about 41 bits (also common, server only)",
+      "password": "abc12345",
+      "rules": [
+        "too_weak"
+      ]
+    },
+    {
+      "note": "16 digits",
+      "password": "8402917365018294",
+      "rules": []
+    },
+    {
+      "note": "15 digits",
+      "password": "840291736501829",
+      "rules": [
+        "too_weak"
+      ]
+    },
+    {
+      "note": "6 non-ASCII letters of the basic plane (about 59.8 bits)",
+      "password": "éàüöçñ",
+      "rules": []
+    },
+    {
+      "note": "5 non-ASCII letters",
+      "password": "éàüöç",
+      "rules": [
+        "too_weak"
+      ]
+    },
+    {
+      "note": "100 characters, 30 outside the basic plane (130 UTF-16 units)",
+      "password": "Aa1!xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "rules": []
+    },
+    {
+      "note": "128 characters, 30 outside the basic plane",
+      "password": "Aa1!xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "rules": []
+    },
+    {
+      "note": "129 characters",
+      "password": "Aa1!xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "rules": [
+        "too_long"
+      ]
+    },
+    {
+      "note": "local part",
+      "password": "Lea.Martin-2026",
+      "email": "lea.martin@example.invalid",
+      "rules": [
+        "contains_email"
+      ]
+    },
+    {
+      "note": "local part with its tag",
+      "password": "Jojo+Shop-2026",
+      "email": "jojo+shop@example.invalid",
+      "rules": [
+        "contains_email"
+      ]
+    },
+    {
+      "note": "local part before the tag",
+      "password": "Martin-Promo-99",
+      "email": "martin+promo@example.invalid",
+      "rules": [
+        "contains_email"
+      ]
+    },
+    {
+      "note": "three-letter local part is searched",
+      "password": "Abc-Kopang12",
+      "email": "abc@example.invalid",
+      "rules": [
+        "contains_email"
+      ]
+    },
+    {
+      "note": "two-letter local part is not",
+      "password": "Abc-Kopang12",
+      "email": "ab@example.invalid",
+      "rules": []
+    },
+    {
+      "note": "one-letter local part is not",
+      "password": "Kopang12",
+      "email": "k@example.invalid",
+      "rules": []
+    }
+  ]
+}

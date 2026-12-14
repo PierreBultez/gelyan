@@ -168,8 +168,10 @@ export class CustomersPageComponent {
             <h2 id="customer-actions-title" class="text-lg font-semibold">Actions sur le compte</h2>
             <div class="flex flex-wrap gap-2">
               @if (c.is_active) {
-                <button mat-stroked-button type="button" [disabled]="busy()" (click)="run('send_password_reset')">{{ copy.send_password_reset.label }}</button>
-                @if (!c.is_verified) {
+                <!-- A reset only applies to a confirmed address; an unconfirmed one gets its link again. -->
+                @if (c.is_verified) {
+                  <button mat-stroked-button type="button" [disabled]="busy()" (click)="run('send_password_reset')">{{ copy.send_password_reset.label }}</button>
+                } @else {
                   <button mat-stroked-button type="button" [disabled]="busy()" (click)="run('resend_verification')">{{ copy.resend_verification.label }}</button>
                 }
                 <button mat-stroked-button type="button" [disabled]="busy() || d.active_session_count === 0" (click)="run('revoke_sessions')">{{ copy.revoke_sessions.label }}</button>
@@ -186,6 +188,12 @@ export class CustomersPageComponent {
 
         <section class="space-y-3" aria-labelledby="customer-orders-title">
           <h2 id="customer-orders-title" class="text-lg font-semibold">Commandes</h2>
+          @if (d.orders_total > d.orders_page_size) {
+            <p class="text-sm text-text-muted" data-testid="customer-orders-range">
+              Commandes {{ (d.orders_page - 1) * d.orders_page_size + 1 }} à
+              {{ (d.orders_page - 1) * d.orders_page_size + d.orders.length }} sur {{ d.orders_total }}, des plus récentes aux plus anciennes.
+            </p>
+          }
           @if (d.orders.length) {
             <ul class="divide-y divide-line rounded-lg border border-line bg-surface">
               @for (o of d.orders; track o.id) {
@@ -198,6 +206,12 @@ export class CustomersPageComponent {
                 </li>
               }
             </ul>
+            @if (d.orders_total > d.orders_page_size) {
+              <nav class="flex flex-wrap gap-2" aria-label="Pages des commandes du client">
+                <button mat-stroked-button type="button" [disabled]="d.orders_page <= 1" (click)="ordersPage.set(d.orders_page - 1)">Commandes plus récentes</button>
+                <button mat-stroked-button type="button" [disabled]="d.orders_page * d.orders_page_size >= d.orders_total" (click)="ordersPage.set(d.orders_page + 1)">Commandes plus anciennes</button>
+              </nav>
+            }
           } @else {
             <p>Aucune commande rattachée à ce compte.</p>
           }
@@ -236,7 +250,8 @@ export class CustomerDetailPageComponent {
   private readonly api = inject(GelyanAPIService);
   private readonly confirmAction = inject(ConfirmActionService);
   private readonly snackbar = inject(MatSnackBar);
-  protected readonly detail = getAdminCustomerResource(this.id);
+  protected readonly ordersPage = signal(1);
+  protected readonly detail = getAdminCustomerResource(this.id, computed(() => ({ orders_page: this.ordersPage() })));
   protected readonly busy = signal(false);
   protected readonly copy = CUSTOMER_ACTION_COPY;
   protected readonly accountLabel = customerAccountLabel;
@@ -255,8 +270,12 @@ export class CustomerDetailPageComponent {
     if (!confirmed) return;
     this.busy.set(true);
     try {
-      await firstValueFrom(this.api.postAdminCustomerAction(this.id(), { action }));
-      this.snackbar.open(copy.done, 'Fermer', { duration: 5000, politeness: 'polite' });
+      const result = await firstValueFrom(this.api.postAdminCustomerAction(this.id(), { action }));
+      // Nothing is sent while the reset is suspended after an address change: say so.
+      const message = result.outcome === 'reset_embargoed'
+        ? `Aucun lien envoyé : l’adresse e-mail vient de changer, la réinitialisation est suspendue jusqu’au ${formatAdminDateTime(result.reset_available_at ?? null)}.`
+        : copy.done;
+      this.snackbar.open(message, 'Fermer', { duration: result.outcome === 'reset_embargoed' ? 10000 : 5000, politeness: 'polite' });
       this.detail.reload();
     } catch (err) {
       this.snackbar.open(translateAdminApiError(err, 'L’action n’a pas abouti. Réessayez.'), 'Fermer', {

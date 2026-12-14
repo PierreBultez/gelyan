@@ -533,6 +533,11 @@ export class CheckoutPageComponent implements OnInit {
   private readonly accountApi = inject(GelyanAPIService);
   protected readonly savedAddresses = signal<SavedAddressDto[]>([]);
   protected readonly pickedAddress = signal<string | null>(null);
+  /**
+   * Saved-address fields the checkout form has no input for (recipient company, region): sent
+   * with the order while the picked address is in use, dropped when another one is chosen.
+   */
+  private readonly pickedExtras = signal<{ company: string | null; region: string | null }>({ company: null, region: null });
   protected readonly saveAddress = signal(false);
   protected readonly savedLine = savedAddressLine;
   private readonly router = inject(Router);
@@ -841,42 +846,61 @@ export class CheckoutPageComponent implements OnInit {
   }
 
   ngOnInit(): void {
-    void this.loadAccount();
+    let cartAligned: Promise<unknown>;
     if (this.queryParams().get('retry_order')) {
-      return; // Stripe cancel return: nothing to load, the snapshot drives the screen
-    }
-    const existing = this.cartState.cart();
-    if (existing) {
+      cartAligned = Promise.resolve(); // Stripe cancel return: the snapshot drives the screen
+    } else if (this.cartState.cart()) {
       // Synchronously, before the first change detection runs the destination effect.
-      void this.initFrom(existing);
-      return;
+      void this.initFrom(this.cartState.cart()!);
+      cartAligned = Promise.resolve();
+    } else {
+      cartAligned = this.cartState
+        .loadCart()
+        .then((cart) => {
+          void this.initFrom(cart);
+        })
+        .catch((err: unknown) => {
+          this.initialized.set(true);
+          this.pageError.set(problemMessage(err, 'Impossible de charger votre panier. Réessayez.'));
+        });
     }
-    void this.cartState
-      .loadCart()
-      .then((cart) => this.initFrom(cart))
-      .catch((err: unknown) => {
-        this.initialized.set(true);
-        this.pageError.set(problemMessage(err, 'Impossible de charger votre panier. Réessayez.'));
-      });
+    void this.loadAccount(cartAligned);
   }
 
-  /** Signed-in customer: account address for the order, saved addresses on offer (P1.4a). */
-  private async loadAccount(): Promise<void> {
+  /**
+   * Signed-in customer: account address for the order, saved addresses on offer (P1.4a). The
+   * default address is applied only once the form is aligned on the cart (`cartAligned`): in
+   * the other order, the cart's saved destination would overwrite the country and postcode of
+   * the picked address and leave a composite address. The destination effect then syncs the
+   * rates once for the picked address.
+   */
+  private async loadAccount(cartAligned: Promise<unknown>): Promise<void> {
     const me = await this.account.refresh();
     if (!me) return;
     this.model.update((prev) => ({ ...prev, email: me.email }));
-    const addresses = await firstValueFrom(this.accountApi.listCustomerAddresses()).catch(() => []);
+    const [addresses] = await Promise.all([
+      firstValueFrom(this.accountApi.listCustomerAddresses()).catch(() => [] as SavedAddressDto[]),
+      cartAligned,
+    ]);
     this.savedAddresses.set(addresses);
-    const preferred = addresses.find((a) => a.is_default_shipping) ?? addresses[0];
-    const blank = !this.model().street1.trim();
+    // A cart without shipping uses the form for the billing address only.
+    const needsShipping = this.cartState.cart()?.requires_shipping !== false;
+    const preferred =
+      addresses.find((a) => (needsShipping ? a.is_default_shipping : a.is_default_billing)) ?? addresses[0];
+    const m = this.model();
+    const blank = !m.street1.trim() && !m.city.trim() && !m.firstName.trim() && !m.lastName.trim();
     if (preferred && blank) this.useSavedAddress(preferred.id);
   }
 
   protected useSavedAddress(id: string): void {
     const saved = this.savedAddresses().find((a) => a.id === id);
     this.pickedAddress.set(saved ? saved.id : null);
-    if (!saved) return;
+    if (!saved) {
+      this.pickedExtras.set({ company: null, region: null });
+      return;
+    }
     const a = saved.address;
+    this.pickedExtras.set({ company: a.company?.trim() || null, region: a.region?.trim() || null });
     this.model.update((prev) => ({
       ...prev,
       firstName: a.first_name,
@@ -886,7 +910,8 @@ export class CheckoutPageComponent implements OnInit {
       postcode: a.postcode,
       city: a.city,
       countryCode: a.country_code,
-      phone: a.phone ?? prev.phone,
+      // The previous recipient's number never follows another address.
+      phone: a.phone ?? '',
     }));
   }
 
@@ -1068,20 +1093,27 @@ export class CheckoutPageComponent implements OnInit {
     const v = this.model();
     const company = v.isCompany ? v.companyName.trim() : '';
     const countryName = (code: string) => this.countries().find((c) => c.code === code)?.name_fr ?? code;
+    // A picked saved address keeps its recipient company (delivery at a workplace) and region,
+    // whatever the buyer's own tax status. The billing address only ever names the buyer's
+    // company: a private buyer is never invoiced as a business.
+    const extras = this.pickedAddress() ? this.pickedExtras() : { company: null, region: null };
     const address = {
       first_name: v.firstName.trim(),
       last_name: v.lastName.trim(),
-      company: company || undefined,
+      company: (cart.requires_shipping ? extras.company || company : company) || undefined,
       street_line1: v.street1.trim(),
       street_line2: v.street2.trim() || undefined,
       city: v.city.trim(),
+      region: extras.region || undefined,
       postcode: v.postcode.trim(),
       country_code: v.countryCode.trim().toUpperCase(),
       phone: v.phone.trim() || undefined,
     };
     const billing =
-      !cart.requires_shipping || v.billingSame
+      !cart.requires_shipping
         ? address
+        : v.billingSame
+        ? { ...address, company: company || undefined }
         : {
             first_name: v.billingFirstName.trim(),
             last_name: v.billingLastName.trim(),
@@ -1089,6 +1121,7 @@ export class CheckoutPageComponent implements OnInit {
             street_line1: v.billingStreet1.trim(),
             street_line2: v.billingStreet2.trim() || undefined,
             city: v.billingCity.trim(),
+            region: undefined,
             postcode: v.billingPostcode.trim(),
             country_code: v.billingCountryCode.trim().toUpperCase(),
             phone: v.phone.trim() || undefined,

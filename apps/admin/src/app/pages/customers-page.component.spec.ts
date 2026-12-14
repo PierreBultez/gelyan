@@ -76,22 +76,29 @@ describe('« Clients » (P1.4a)', () => {
     expect(host.textContent).toContain('Aucun client pour cette recherche.');
   });
 
-  const detail = (canManage: boolean) => ({
+  const detail = (canManage: boolean, overrides: Record<string, unknown> = {}) => ({
     customer: summary({ email: 'alice@example.test', email_masked: !canManage }),
     active_session_count: 1,
+    orders_total: 1,
+    orders_page: 1,
+    orders_page_size: 50,
     addresses: [],
     orders: [{ id: 'o-1', order_number: 'ORD-2026-000042', created_at: '2026-11-03T10:00:00Z', order_status: 'confirmed', grand_total_display: '95,80 €' }],
     can_manage: canManage,
     email_verified_at: '2026-11-02T10:05:00Z',
     last_login_at: null,
+    ...overrides,
   });
 
-  async function openDetail(canManage: boolean) {
+  const detailRequest = (page = 1) =>
+    http.expectOne((r) => r.url === '/api/admin/v1/customers/c-1' && r.params.get('orders_page') === String(page));
+
+  async function openDetail(canManage: boolean, overrides: Record<string, unknown> = {}) {
     const fixture = TestBed.createComponent(CustomerDetailPageComponent);
     fixture.componentRef.setInput('id', 'c-1');
     fixture.detectChanges();
     await tick();
-    http.expectOne('/api/admin/v1/customers/c-1').flush(detail(canManage));
+    detailRequest().flush(detail(canManage, overrides));
     await settle(fixture);
     return { fixture, host: fixture.nativeElement as HTMLElement };
   }
@@ -119,10 +126,59 @@ describe('« Clients » (P1.4a)', () => {
     await settle(fixture);
     const req = http.expectOne('/api/admin/v1/customers/c-1/actions');
     expect(req.request.body).toEqual({ action: 'revoke_sessions' });
-    req.flush(null, { status: 204, statusText: 'No Content' });
+    req.flush({ outcome: 'done', reset_available_at: null });
     await settle(fixture);
-    http.expectOne('/api/admin/v1/customers/c-1').flush({ ...detail(true), active_session_count: 0 });
+    detailRequest().flush({ ...detail(true), active_session_count: 0 });
     await settle(fixture);
     expect(button(host, 'Déconnecter partout')!.disabled).toBe(true);
+  });
+
+  it('offers the reset to a confirmed account and the resend to an unconfirmed one, never both', async () => {
+    const { host } = await openDetail(true);
+    expect(button(host, 'Envoyer un lien de réinitialisation')).toBeDefined();
+    expect(button(host, 'Renvoyer la confirmation')).toBeUndefined();
+  });
+
+  it('an unconfirmed account gets the resend only', async () => {
+    const { host } = await openDetail(true, {
+      customer: summary({ email: 'alice@example.test', email_masked: false, is_verified: false }),
+    });
+    expect(button(host, 'Envoyer un lien de réinitialisation')).toBeUndefined();
+    expect(button(host, 'Renvoyer la confirmation')).toBeDefined();
+  });
+
+  it('says that nothing was sent while the reset is suspended', async () => {
+    const { fixture, host } = await openDetail(true);
+    confirm.mockResolvedValueOnce(true);
+    button(host, 'Envoyer un lien de réinitialisation')!.click();
+    await settle(fixture);
+    http.expectOne('/api/admin/v1/customers/c-1/actions').flush({
+      outcome: 'reset_embargoed',
+      reset_available_at: '2026-11-05T10:00:00Z',
+    });
+    await settle(fixture);
+    detailRequest().flush(detail(true));
+    await settle(fixture);
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('Aucun lien envoyé');
+    expect(text).toContain('5 novembre 2026');
+    expect(text).not.toContain('Lien de réinitialisation envoyé.');
+    expect(text).not.toContain('2026-11-05T');
+  });
+
+  it('pages the orders beyond the first fifty', async () => {
+    const { fixture, host } = await openDetail(false, { orders_total: 51 });
+    expect(host.querySelector('[data-testid=customer-orders-range]')?.textContent).toContain('sur 51');
+    button(host, 'Commandes plus anciennes')!.click();
+    await settle(fixture);
+    detailRequest(2).flush(detail(false, {
+      orders_total: 51,
+      orders_page: 2,
+      orders: [{ id: 'o-51', order_number: 'ORD-2026-000001', created_at: '2026-01-03T10:00:00Z', order_status: 'confirmed', grand_total_display: '10,00 €' }],
+    }));
+    await settle(fixture);
+    expect(host.textContent).toContain('ORD-2026-000001');
+    expect(host.querySelector('[data-testid=customer-orders-range]')?.textContent).toMatch(/51\s+à\s+51 sur 51/);
+    expect(button(host, 'Commandes plus anciennes')!.disabled).toBe(true);
   });
 });

@@ -2462,6 +2462,16 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "orders_page",
+            "in": "query",
+            "description": "1-based page of the customer's orders (50 per page).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
           }
         ],
         "responses": {
@@ -2528,8 +2538,15 @@
           "required": true
         },
         "responses": {
-          "204": {
-            "description": "Done"
+          "200": {
+            "description": "Done, or nothing sent because the reset is suspended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminCustomerActionResultDto"
+                }
+              }
+            }
           },
           "401": {
             "description": "Authentication required",
@@ -21141,8 +21158,15 @@
         "summary": "Sign out: the session ends, the cart stays with the account, the browser starts without one.",
         "operationId": "logoutCustomer",
         "responses": {
-          "204": {
-            "description": "Signed out (clears the session cookie)"
+          "200": {
+            "description": "Signed out (clears the session cookie)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedOutDto"
+                }
+              }
+            }
           },
           "403": {
             "description": "urn:gelyan:error:origin_not_allowed",
@@ -23141,6 +23165,27 @@
         },
         "additionalProperties": false
       },
+      "AdminCustomerActionResultDto": {
+        "type": "object",
+        "description": "Outcome of an Admin account action.",
+        "required": [
+          "outcome"
+        ],
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "description": "`done`, or `reset_embargoed` when the reset link is suspended after an email change\n(nothing was sent)."
+          },
+          "reset_available_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "End of the suspension, for `reset_embargoed`."
+          }
+        }
+      },
       "AdminCustomerDetailDto": {
         "type": "object",
         "description": "Customer detail.",
@@ -23149,6 +23194,9 @@
           "active_session_count",
           "addresses",
           "orders",
+          "orders_total",
+          "orders_page",
+          "orders_page_size",
           "can_manage"
         ],
         "properties": {
@@ -23192,7 +23240,22 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/AdminCustomerOrderDto"
-            }
+            },
+            "description": "One page of orders, newest first."
+          },
+          "orders_page": {
+            "type": "integer",
+            "format": "int64",
+            "description": "1-based page of `orders`."
+          },
+          "orders_page_size": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "orders_total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Orders of the account (all pages)."
           },
           "password_changed_at": {
             "type": [
@@ -32316,6 +32379,19 @@
           },
           "customer": {
             "$ref": "#/components/schemas/CustomerProfileDto"
+          }
+        }
+      },
+      "SignedOutDto": {
+        "type": "object",
+        "description": "Result of a sign-out.",
+        "required": [
+          "cart_kept"
+        ],
+        "properties": {
+          "cart_kept": {
+            "type": "boolean",
+            "description": "`false` only when the browser held a cart started while signed in and it could not be\nkept with the account (the session is closed anyway). The storefront then says so."
           }
         }
       },

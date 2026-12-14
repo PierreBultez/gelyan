@@ -52,6 +52,17 @@ pub struct RegistrationInput {
     pub order_token: Option<String>,
 }
 
+/// What a password-reset request did. The public endpoint hides it; the Admin shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResetOutcome {
+    /// A link was queued to the registered address.
+    Queued,
+    /// Within 72 hours of an email change: nothing is sent until `until` (spec §3).
+    Embargoed { until: OffsetDateTime },
+    /// Unknown or deactivated account: nothing is sent.
+    Skipped,
+}
+
 /// Editable profile.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ProfilePatch {
@@ -189,6 +200,20 @@ fn business_ids(
     Ok((siren, vat))
 }
 
+/// Lock the account row before reading or replacing its credentials. Every writer of
+/// `customer_tokens` takes this lock first (issue, consume, revoke), so two concurrent requests
+/// for one account are serialised in the same order and never race on the one-open-link index.
+pub(crate) async fn lock_account_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    customer_id: Uuid,
+) -> Result<(), AccountError> {
+    sqlx::query("SELECT id FROM customers WHERE id = $1 FOR UPDATE")
+        .bind(customer_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 /// Replace the open credential of `purpose` with a new one (spec §8: issuing deletes the
 /// previous one in the same transaction). Returns its id.
 pub(crate) async fn issue_customer_token_tx(
@@ -197,12 +222,12 @@ pub(crate) async fn issue_customer_token_tx(
     customer_id: Uuid,
     purpose: TokenPurpose,
     target_email: Option<&str>,
-    order_id: Option<Uuid>,
     now: OffsetDateTime,
 ) -> Result<Uuid, AccountError> {
     let Some(db_purpose) = purpose.db_purpose() else {
         return Err(AccountError::TokenInvalid);
     };
+    lock_account_tx(tx, customer_id).await?;
     let ttl = match purpose {
         TokenPurpose::EmailVerification => EMAIL_VERIFICATION_TTL,
         TokenPurpose::PasswordReset => PASSWORD_RESET_TTL,
@@ -218,16 +243,15 @@ pub(crate) async fn issue_customer_token_tx(
     let id = Uuid::now_v7();
     let token = svc.keys.tokens.issue(purpose, id);
     sqlx::query(
-        "INSERT INTO customer_tokens (id, customer_id, purpose, token_hash, target_email, order_id,
+        "INSERT INTO customer_tokens (id, customer_id, purpose, token_hash, target_email,
                                       expires_at, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(id)
     .bind(customer_id)
     .bind(db_purpose)
     .bind(token.digest())
     .bind(target_email)
-    .bind(order_id)
     .bind(now + ttl)
     .bind(now)
     .execute(&mut **tx)
@@ -236,23 +260,33 @@ pub(crate) async fn issue_customer_token_tx(
 }
 
 /// Lock and consume an open credential. `None` for every failure reason (spec §9: one code).
+/// The account row is locked first, like every other credential writer.
 async fn consume_token_tx(
     svc: &AccountsService,
     tx: &mut Transaction<'_, Postgres>,
     purpose: TokenPurpose,
     raw: &str,
     now: OffsetDateTime,
-) -> Result<Option<(Uuid, Option<String>, Option<Uuid>)>, AccountError> {
+) -> Result<Option<(Uuid, Option<String>)>, AccountError> {
     let Some(id) = svc.keys.tokens.open(purpose, raw) else {
         return Ok(None);
     };
-    let row: Option<(Uuid, Option<String>, Option<Uuid>)> = sqlx::query_as(
+    let owner: Option<Uuid> =
+        sqlx::query_scalar("SELECT customer_id FROM customer_tokens WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    let Some(owner) = owner else {
+        return Ok(None);
+    };
+    lock_account_tx(tx, owner).await?;
+    let row: Option<(Uuid, Option<String>)> = sqlx::query_as(
         "UPDATE customer_tokens t SET consumed_at = $4
            FROM customers c
           WHERE t.id = $1 AND t.token_hash = $2 AND t.purpose = $3
             AND t.consumed_at IS NULL AND t.expires_at > $4
             AND c.id = t.customer_id AND c.anonymized_at IS NULL
-          RETURNING t.customer_id, t.target_email, t.order_id",
+          RETURNING t.customer_id, t.target_email",
     )
     .bind(id)
     .bind(super::tokens::digest(raw))
@@ -261,6 +295,31 @@ async fn consume_token_tx(
     .fetch_optional(&mut **tx)
     .await?;
     Ok(row)
+}
+
+/// Attach the guest order proven at registration (confirmation-page offer) once the mailbox is
+/// proven, and forget the pending link. The order must still be a guest order of that very
+/// address and outside the restricted archive.
+async fn attach_pending_order_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    customer_id: Uuid,
+) -> Result<(), AccountError> {
+    sqlx::query(
+        "UPDATE orders o SET customer_id = c.id, is_guest_order = FALSE, updated_at = now()
+           FROM customers c
+          WHERE c.id = $1 AND o.id = c.pending_order_id
+            AND o.customer_id IS NULL AND LOWER(o.customer_email) = LOWER(c.email)
+            AND o.channel_id = c.channel_id
+            AND o.restricted_at IS NULL AND o.anonymized_at IS NULL",
+    )
+    .bind(customer_id)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query("UPDATE customers SET pending_order_id = NULL WHERE id = $1")
+        .bind(customer_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 async fn mark_login_tx(
@@ -358,9 +417,10 @@ impl AccountsService {
         let order_id = self.provable_order(&mut tx, scope, input, &email).await?;
         let customer_id: Uuid = sqlx::query_scalar(
             "INSERT INTO customers (channel_id, group_id, email, password_hash, first_name, last_name,
-                                    company_name, siren, vat_number, created_at, updated_at)
+                                    company_name, siren, vat_number, pending_order_id,
+                                    created_at, updated_at)
              VALUES ($1, (SELECT id FROM customer_groups WHERE code = 'general'), $2, $3, $4, $5,
-                     $6, $7, $8, $9, $9)
+                     $6, $7, $8, $9, $10, $10)
              RETURNING id",
         )
         .bind(scope.channel_id)
@@ -371,6 +431,7 @@ impl AccountsService {
         .bind(&company)
         .bind(&siren)
         .bind(&vat)
+        .bind(order_id)
         .bind(now)
         .fetch_one(&mut *tx)
         .await?;
@@ -380,7 +441,6 @@ impl AccountsService {
             customer_id,
             TokenPurpose::EmailVerification,
             None,
-            order_id,
             now,
         )
         .await?;
@@ -454,7 +514,7 @@ impl AccountsService {
         )
         .await?;
         let mut tx = self.pool.begin().await?;
-        let Some((customer_id, _, order_id)) = consume_token_tx(
+        let Some((customer_id, _)) = consume_token_tx(
             self,
             &mut tx,
             TokenPurpose::EmailVerification,
@@ -474,21 +534,10 @@ impl AccountsService {
         .bind(now)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some(email) = email else {
+        if email.is_none() {
             return Err(AccountError::TokenInvalid);
-        };
-        if let Some(order_id) = order_id {
-            sqlx::query(
-                "UPDATE orders SET customer_id = $2, is_guest_order = FALSE, updated_at = now()
-                  WHERE id = $1 AND customer_id IS NULL AND LOWER(customer_email) = LOWER($3)
-                    AND restricted_at IS NULL AND anonymized_at IS NULL",
-            )
-            .bind(order_id)
-            .bind(customer_id)
-            .bind(&email)
-            .execute(&mut *tx)
-            .await?;
         }
+        attach_pending_order_tx(&mut tx, customer_id).await?;
         mark_login_tx(&mut tx, customer_id, now).await?;
         let (token, session_id) = open_session_tx(&mut tx, customer_id, client, now).await?;
         tx.commit().await?;
@@ -577,22 +626,14 @@ impl AccountsService {
         account: &AccountRow,
         now: OffsetDateTime,
     ) -> Result<(), AccountError> {
-        // Keep the confirmation-page order of the previous link, if any.
-        let order_id: Option<Uuid> = sqlx::query_scalar(
-            "SELECT order_id FROM customer_tokens
-              WHERE customer_id = $1 AND purpose = 'email_verification' AND consumed_at IS NULL",
-        )
-        .bind(account.id)
-        .fetch_optional(&mut **tx)
-        .await?
-        .flatten();
+        // The confirmation-page order stays on the account (`pending_order_id`), whatever
+        // happened to earlier links.
         let token_id = issue_customer_token_tx(
             self,
             tx,
             account.id,
             TokenPurpose::EmailVerification,
             None,
-            order_id,
             now,
         )
         .await?;
@@ -701,7 +742,8 @@ impl AccountsService {
             return Ok(());
         }
         let now = self.now();
-        self.send_reset(scope, &email, now).await
+        // The public answer never tells whether a link left (no enumeration, spec §3).
+        self.send_reset(scope, &email, now).await.map(|_| ())
     }
 
     /// Admin « renvoyer la confirmation »: a fresh verification link to an unverified account.
@@ -729,30 +771,29 @@ impl AccountsService {
         scope: &StoreScope,
         email: &str,
         now: OffsetDateTime,
-    ) -> Result<(), AccountError> {
+    ) -> Result<ResetOutcome, AccountError> {
         let mut tx = self.pool.begin().await?;
         let Some(account) = find_account(&mut *tx, scope.channel_id, email).await? else {
-            return Ok(());
+            return Ok(ResetOutcome::Skipped);
         };
         if !account.is_active {
-            return Ok(());
+            return Ok(ResetOutcome::Skipped);
         }
         // An unverified account gets a real reset link too: using it proves the mailbox, sets a
         // password chosen by its holder and confirms the address (spec §11, pre-registration).
-        if account.email_verified_at.is_some()
-            && account
-                .email_changed_at
-                .is_some_and(|changed| now < changed + EMAIL_CHANGE_RESET_EMBARGO)
+        if let Some(until) = account
+            .email_changed_at
+            .map(|changed| changed + EMAIL_CHANGE_RESET_EMBARGO)
+            .filter(|until| account.email_verified_at.is_some() && now < *until)
         {
             tracing::info!(target: "gelyan::audit", customer_id = %account.id, "password reset embargoed after email change");
-            return Ok(());
+            return Ok(ResetOutcome::Embargoed { until });
         }
         let token_id = issue_customer_token_tx(
             self,
             &mut tx,
             account.id,
             TokenPurpose::PasswordReset,
-            None,
             None,
             now,
         )
@@ -770,7 +811,7 @@ impl AccountsService {
         )
         .await?;
         tx.commit().await?;
-        Ok(())
+        Ok(ResetOutcome::Queued)
     }
 
     /// `POST /customer/password-resets/confirm`.
@@ -805,7 +846,7 @@ impl AccountsService {
         let hash = hash_password_off_runtime(new_password).await?;
 
         let mut tx = self.pool.begin().await?;
-        let Some((customer_id, _, _)) =
+        let Some((customer_id, _)) =
             consume_token_tx(self, &mut tx, TokenPurpose::PasswordReset, raw_token, now).await?
         else {
             return Err(AccountError::TokenInvalid);
@@ -822,18 +863,8 @@ impl AccountsService {
         .await?;
         revoke_all(&mut *tx, customer_id, None, now).await?;
         // A reset proves the mailbox: the order of a pending confirmation-page offer is attached
-        // as the verification link would have done, before that link is removed.
-        sqlx::query(
-            "UPDATE orders o SET customer_id = $1, is_guest_order = FALSE, updated_at = now()
-               FROM customer_tokens t, customers c
-              WHERE t.customer_id = $1 AND t.purpose = 'email_verification'
-                AND t.consumed_at IS NULL AND t.order_id = o.id AND c.id = $1
-                AND o.customer_id IS NULL AND LOWER(o.customer_email) = LOWER(c.email)
-                AND o.restricted_at IS NULL AND o.anonymized_at IS NULL",
-        )
-        .bind(customer_id)
-        .execute(&mut *tx)
-        .await?;
+        // as the verification link would have done (even if that link was already purged).
+        attach_pending_order_tx(&mut tx, customer_id).await?;
         sqlx::query(
             "DELETE FROM customer_tokens WHERE customer_id = $1
                 AND purpose IN ('password_reset', 'email_verification') AND consumed_at IS NULL",
@@ -981,7 +1012,6 @@ impl AccountsService {
             session.customer_id,
             TokenPurpose::EmailChange,
             Some(&new_email),
-            None,
             now,
         )
         .await?;
@@ -1028,7 +1058,7 @@ impl AccountsService {
         self.check_link_password(scope, TokenPurpose::EmailChange, raw_token, password, now)
             .await?;
         let mut tx = self.pool.begin().await?;
-        let Some((customer_id, Some(new_email), _)) =
+        let Some((customer_id, Some(new_email))) =
             consume_token_tx(self, &mut tx, TokenPurpose::EmailChange, raw_token, now).await?
         else {
             return Err(AccountError::TokenInvalid);

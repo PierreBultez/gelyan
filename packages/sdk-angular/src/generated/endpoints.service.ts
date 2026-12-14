@@ -44,6 +44,7 @@ import type {
   AdminCreditMemoListResponseDto,
   AdminCreditMemoRefundDto,
   AdminCustomerActionDto,
+  AdminCustomerActionResultDto,
   AdminCustomerDetailDto,
   AdminCustomerPageDto,
   AdminDashboardDto,
@@ -117,6 +118,7 @@ import type {
   GenerateVariantsResponseDto,
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
+  GetAdminCustomerParams,
   GetAdminOrderViewCountsParams,
   GetAdminProductParams,
   GetAdminProductViewCountsParams,
@@ -206,6 +208,7 @@ import type {
   SetStoreRootCategoryRequestDto,
   ShipmentTrackInputDto,
   SignedInDto,
+  SignedOutDto,
   StorefrontBootstrapDto,
   StorefrontSearchResponseDto,
   StorefrontTermsDto,
@@ -1482,47 +1485,53 @@ paths, and generates automatic 301 redirects for the category and all descendant
 /**
  * @summary Open a customer.
  */
- getAdminCustomer<TData = AdminCustomerDetailDto>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
- getAdminCustomer<TData = AdminCustomerDetailDto>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
- getAdminCustomer<TData = AdminCustomerDetailDto>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+ getAdminCustomer<TData = AdminCustomerDetailDto>(id: string,
+    params?: GetAdminCustomerParams, options?: HttpClientBodyOptions): Observable<TData>;
+ getAdminCustomer<TData = AdminCustomerDetailDto>(id: string,
+    params?: GetAdminCustomerParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getAdminCustomer<TData = AdminCustomerDetailDto>(id: string,
+    params?: GetAdminCustomerParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
   getAdminCustomer<TData = AdminCustomerDetailDto>(
-    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    id: string,
+    params?: GetAdminCustomerParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
     if (options?.observe === 'events') {
       return this.http.get<TData>(
       `/api/admin/v1/customers/${id}`,{
-        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'events',
-      }
+        params: filteredParams,}
     );
     }
 
     if (options?.observe === 'response') {
       return this.http.get<TData>(
       `/api/admin/v1/customers/${id}`,{
-        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'response',
-      }
+        params: filteredParams,}
     );
     }
 
     return this.http.get<TData>(
       `/api/admin/v1/customers/${id}`,{
-        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
-      }
+        params: filteredParams,}
     );
   }
 
 /**
  * @summary Run an account action (customer-data permission; logged with the actor).
  */
- postAdminCustomerAction<TData = void>(id: string,
+ postAdminCustomerAction<TData = AdminCustomerActionResultDto>(id: string,
     adminCustomerActionDto: AdminCustomerActionDto, options?: HttpClientBodyOptions): Observable<TData>;
- postAdminCustomerAction<TData = void>(id: string,
+ postAdminCustomerAction<TData = AdminCustomerActionResultDto>(id: string,
     adminCustomerActionDto: AdminCustomerActionDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
- postAdminCustomerAction<TData = void>(id: string,
+ postAdminCustomerAction<TData = AdminCustomerActionResultDto>(id: string,
     adminCustomerActionDto: AdminCustomerActionDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
-  postAdminCustomerAction<TData = void>(
+  postAdminCustomerAction<TData = AdminCustomerActionResultDto>(
     id: string,
     adminCustomerActionDto: AdminCustomerActionDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
     if (options?.observe === 'events') {
@@ -7010,10 +7019,10 @@ opens a session.
 /**
  * @summary Sign out: the session ends, the cart stays with the account, the browser starts without one.
  */
- logoutCustomer<TData = void>( options?: HttpClientBodyOptions): Observable<TData>;
- logoutCustomer<TData = void>( options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
- logoutCustomer<TData = void>( options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
-  logoutCustomer<TData = void>(
+ logoutCustomer<TData = SignedOutDto>( options?: HttpClientBodyOptions): Observable<TData>;
+ logoutCustomer<TData = SignedOutDto>( options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ logoutCustomer<TData = SignedOutDto>( options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  logoutCustomer<TData = SignedOutDto>(
      options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
     if (options?.observe === 'events') {
       return this.http.delete<TData>(
@@ -7513,7 +7522,7 @@ export type GetAdminCreditMemoClientResult = NonNullable<AdminCreditMemoDetailDt
 export type DownloadAdminCreditMemoPdfClientResult = NonNullable<Blob>
 export type ListAdminCustomersClientResult = NonNullable<AdminCustomerPageDto>
 export type GetAdminCustomerClientResult = NonNullable<AdminCustomerDetailDto>
-export type PostAdminCustomerActionClientResult = NonNullable<void>
+export type PostAdminCustomerActionClientResult = NonNullable<AdminCustomerActionResultDto>
 export type GetAdminDashboardClientResult = NonNullable<AdminDashboardDto>
 export type ListAdminInvoicesClientResult = NonNullable<AdminInvoiceListResponseDto>
 export type GetAdminInvoiceClientResult = NonNullable<AdminInvoiceDetailDto>
@@ -7659,7 +7668,7 @@ export type RequestCustomerPasswordResetClientResult = NonNullable<AccountAcknow
 export type ConfirmCustomerPasswordResetClientResult = NonNullable<SignedInDto>
 export type RegisterCustomerClientResult = NonNullable<AccountAcknowledgementDto>
 export type LoginCustomerClientResult = NonNullable<SignedInDto>
-export type LogoutCustomerClientResult = NonNullable<void>
+export type LogoutCustomerClientResult = NonNullable<SignedOutDto>
 export type DownloadTrackedOrderDocumentClientResult = NonNullable<Blob>
 export type RequestTrackingLinkClientResult = NonNullable<AccountAcknowledgementDto>
 export type LookupTrackedOrderClientResult = NonNullable<CustomerOrderDetailDto>

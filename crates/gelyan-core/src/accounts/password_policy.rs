@@ -314,6 +314,31 @@ mod tests {
         assert!(common_password_count() > 49_000);
     }
 
+    /// Shared vectors with the storefront checklist (`password-policy.spec.ts`).
+    #[test]
+    fn shared_conformance_vectors() {
+        let doc: serde_json::Value =
+            serde_json::from_str(include_str!("../../data/passwords/policy-vectors.json")).unwrap();
+        let vectors = doc["vectors"].as_array().unwrap();
+        assert!(vectors.len() >= 15);
+        for v in vectors {
+            let password = v["password"].as_str().unwrap();
+            let email = v["email"].as_str();
+            let got: Vec<&str> = evaluate(password, email)
+                .into_iter()
+                .filter(|r| *r != PolicyViolation::CommonPassword)
+                .map(PolicyViolation::as_str)
+                .collect();
+            let want: Vec<&str> = v["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r.as_str().unwrap())
+                .collect();
+            assert_eq!(got, want, "{}", v["note"]);
+        }
+    }
+
     proptest! {
         /// The common list is checked whatever the letter case.
         #[test]

@@ -1,14 +1,16 @@
 import { Component, DestroyRef, ElementRef, afterNextRender, inject, signal } from '@angular/core';
-import { FormField, FormRoot, email, form, maxLength, minLength, required } from '@angular/forms/signals';
+import { FormField, FormRoot, email, form, maxLength, required, validate } from '@angular/forms/signals';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { GelyanAPIService, type SignedInDto } from '@gelyan/sdk-angular';
 import { type Observable, firstValueFrom } from 'rxjs';
 
 import { AccountService } from '../../core/account.service';
-import { PASSWORD_HINT, onLinkToken, policyMessage } from '../../core/account-text';
+import { onLinkToken, policyMessage } from '../../core/account-text';
+import { localViolations } from '../../core/password-policy';
 import { problemOf } from '../../core/problem';
 import { SeoService } from '../../core/seo.service';
 import { describedBy, FieldComponent } from '../../ui/field.component';
+import { PasswordChecklistComponent } from '../../ui/password-checklist.component';
 
 /** Where to go after signing in: only our own account, cart and checkout pages. */
 export function safeReturn(raw: string | null | undefined): string {
@@ -92,8 +94,13 @@ const ERROR_LINE = `
         @if (unverified()) {
           <div class="kp-stack gap-2" data-testid="signin-unverified">
             <p>Confirmez d’abord votre adresse e-mail avec le lien que nous vous avons envoyé.</p>
-            <button class="kp-btn kp-btn--secondary self-start" type="button" (click)="resend()">Renvoyer le lien</button>
-            @if (resent()) { <p role="status">Si un compte attend une confirmation, un nouveau lien vient d’être envoyé.</p> }
+            <button class="kp-btn kp-btn--secondary self-start" type="button" [disabled]="resending()" (click)="resend()">Renvoyer le lien</button>
+            <p role="status" data-testid="resend-status">
+              @if (resent() === 'sent') { Si un compte attend une confirmation, un nouveau lien vient d’être envoyé. }
+            </p>
+            @if (resent() === 'failed') {
+              <p class="kp-error" role="alert" data-testid="resend-error">La demande n’a pas pu être envoyée. Vérifiez votre connexion, puis réessayez.</p>
+            }
           </div>
         }
         <kp-field label="Adresse e-mail" for="signin-email"
@@ -121,7 +128,8 @@ const ERROR_LINE = `
 export class SignInPageComponent extends AccountForm {
   protected readonly model = signal({ email: '', password: '' });
   protected readonly unverified = signal(false);
-  protected readonly resent = signal(false);
+  protected readonly resent = signal<'idle' | 'sent' | 'failed'>('idle');
+  protected readonly resending = signal(false);
   protected readonly signin = form(this.model, (v) => {
     required(v.email);
     email(v.email);
@@ -155,8 +163,18 @@ export class SignInPageComponent extends AccountForm {
   }
 
   protected async resend(): Promise<void> {
-    await firstValueFrom(this.api.resendCustomerVerification({ email: this.model().email })).catch(() => null);
-    this.resent.set(true);
+    // Generic message only once the shop accepted the request (202): a transport failure or an
+    // error is reported so the customer does not wait for a link that will not come.
+    this.resending.set(true);
+    this.resent.set('idle');
+    try {
+      await firstValueFrom(this.api.resendCustomerVerification({ email: this.model().email }));
+      this.resent.set('sent');
+    } catch {
+      this.resent.set('failed');
+    } finally {
+      this.resending.set(false);
+    }
   }
 }
 
@@ -166,7 +184,7 @@ export class SignInPageComponent extends AccountForm {
 
 @Component({
   selector: 'gelyan-register-page',
-  imports: [FormRoot, FormField, RouterLink, FieldComponent],
+  imports: [FormRoot, FormField, RouterLink, FieldComponent, PasswordChecklistComponent],
   template: `
     <section class="kp-section kp-stack mx-auto max-w-[36rem] gap-5" aria-labelledby="register-title">
       <h1 id="register-title" class="kp-h1">Créer un compte</h1>
@@ -200,11 +218,12 @@ export class SignInPageComponent extends AccountForm {
                    [attr.aria-invalid]="announced() && register.email().invalid() ? 'true' : null"
                    [attr.aria-describedby]="describedBy('reg-email', false, announced() && register.email().invalid() ? 'x' : null)" />
           </kp-field>
-          <kp-field label="Mot de passe" for="reg-password" [hint]="passwordHint" [error]="passwordError()">
+          <kp-field label="Mot de passe" for="reg-password" [error]="passwordError()">
             <input id="reg-password" class="kp-input w-full" type="password" autocomplete="new-password"
                    [formField]="register.password"
                    [attr.aria-invalid]="passwordError() ? 'true' : null"
                    [attr.aria-describedby]="describedBy('reg-password', true, passwordError())" />
+            <kp-password-checklist for="reg-password" [password]="model().password" [email]="model().email || null" />
           </kp-field>
           <kp-field label="Société" for="reg-company" [optional]="true">
             <input id="reg-company" class="kp-input w-full" autocomplete="organization" [formField]="register.company_name" />
@@ -221,7 +240,6 @@ export class SignInPageComponent extends AccountForm {
   `,
 })
 export class RegisterPageComponent extends AccountForm {
-  protected readonly passwordHint = PASSWORD_HINT;
   protected readonly policyError = signal<string | null>(null);
   protected readonly done = signal(false);
   protected readonly model = signal({
@@ -235,8 +253,8 @@ export class RegisterPageComponent extends AccountForm {
     required(v.email);
     email(v.email);
     required(v.password);
-    minLength(v.password, 8);
-    maxLength(v.password, 128);
+    validate(v.password, ({ value, valueOf }) =>
+      localViolations(value(), valueOf(v.email)).length > 0 ? { kind: 'password_policy' } : undefined);
     maxLength(v.company_name, 200);
   }, {
     submission: { action: async () => this.submit(), onInvalid: () => this.invalid() },
@@ -245,20 +263,21 @@ export class RegisterPageComponent extends AccountForm {
   constructor() {
     super();
     inject(SeoService).setPage({ title: 'Créer un compte', noindex: true });
-    const params = this.route.snapshot.queryParamMap;
-    const prefill = params.get('email');
-    if (prefill) this.model.update((m) => ({ ...m, email: prefill }));
+    // The confirmation page passes the address in the navigation state, never in the URL.
+    const prefill = offerState()?.email;
+    if (typeof prefill === 'string' && prefill) this.model.update((m) => ({ ...m, email: prefill }));
   }
 
   protected passwordError(): string | null {
     if (this.policyError()) return this.policyError();
-    return this.announced() && this.register.password().invalid() ? policyMessage(['too_weak']) : null;
+    const m = this.model();
+    return this.announced() && this.register.password().invalid() ? policyMessage(localViolations(m.password, m.email)) : null;
   }
 
   private async submit(): Promise<void> {
     this.policyError.set(null);
     const m = this.model();
-    const offer = history.state as { orderId?: string; orderToken?: string } | null;
+    const offer = offerState();
     await this.guard(
       async () => {
         await firstValueFrom(this.api.registerCustomer({
@@ -285,6 +304,18 @@ export class RegisterPageComponent extends AccountForm {
       },
     );
   }
+}
+
+/** Account offer carried by the confirmation page in `history.state` (absent on the server). */
+interface OfferState {
+  email?: string;
+  orderId?: string;
+  orderToken?: string;
+}
+
+function offerState(): OfferState | null {
+  if (typeof history === 'undefined' || !history.state || typeof history.state !== 'object') return null;
+  return history.state as OfferState;
 }
 
 // ---------------------------------------------------------------------------
@@ -500,7 +531,7 @@ export class ConfirmEmailChangePageComponent extends LinkPage {
 
 @Component({
   selector: 'gelyan-reset-password-page',
-  imports: [FormRoot, FormField, RouterLink, FieldComponent],
+  imports: [FormRoot, FormField, RouterLink, FieldComponent, PasswordChecklistComponent],
   template: `
     <section class="kp-section kp-stack mx-auto max-w-[32rem] gap-5" aria-labelledby="reset-title">
       <h1 id="reset-title" class="kp-h1">Choisir un nouveau mot de passe</h1>
@@ -509,11 +540,12 @@ export class ConfirmEmailChangePageComponent extends LinkPage {
       } @else {
         <form class="kp-stack gap-4" [formRoot]="reset" novalidate>
           ${ERROR_LINE}
-          <kp-field label="Nouveau mot de passe" for="reset-password" [hint]="passwordHint" [error]="passwordError()">
+          <kp-field label="Nouveau mot de passe" for="reset-password" [error]="passwordError()">
             <input id="reset-password" class="kp-input w-full" type="password" autocomplete="new-password"
                    [formField]="reset.password"
                    [attr.aria-invalid]="passwordError() ? 'true' : null"
                    [attr.aria-describedby]="describedBy('reset-password', true, passwordError())" />
+            <kp-password-checklist for="reset-password" [password]="model().password" />
           </kp-field>
           <p class="kp-sm">Toutes vos sessions ouvertes seront fermées.</p>
           <button class="kp-btn kp-btn--primary self-start" type="submit" [disabled]="busy()">Enregistrer</button>
@@ -523,13 +555,11 @@ export class ConfirmEmailChangePageComponent extends LinkPage {
   `,
 })
 export class ResetPasswordPageComponent extends LinkPage {
-  protected readonly passwordHint = PASSWORD_HINT;
   protected readonly policyError = signal<string | null>(null);
   protected readonly model = signal({ password: '' });
   protected readonly reset = form(this.model, (v) => {
     required(v.password);
-    minLength(v.password, 8);
-    maxLength(v.password, 128);
+    validate(v.password, ({ value }) => localViolations(value()).length > 0 ? { kind: 'password_policy' } : undefined);
   }, {
     submission: { action: async () => this.submit(), onInvalid: () => this.invalid() },
   });
@@ -540,7 +570,7 @@ export class ResetPasswordPageComponent extends LinkPage {
 
   protected passwordError(): string | null {
     if (this.policyError()) return this.policyError();
-    return this.announced() && this.reset.password().invalid() ? policyMessage(['too_weak']) : null;
+    return this.announced() && this.reset.password().invalid() ? policyMessage(localViolations(this.model().password)) : null;
   }
 
   private async submit(): Promise<void> {

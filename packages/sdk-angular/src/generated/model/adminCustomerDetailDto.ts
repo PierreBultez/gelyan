@@ -23,7 +23,13 @@ export interface AdminCustomerDetailDto {
   email_verified_at?: string | null;
   /** @nullable */
   last_login_at?: string | null;
+  /** One page of orders, newest first. */
   orders: AdminCustomerOrderDto[];
+  /** 1-based page of `orders`. */
+  orders_page: number;
+  orders_page_size: number;
+  /** Orders of the account (all pages). */
+  orders_total: number;
   /** @nullable */
   password_changed_at?: string | null;
   /** @nullable */

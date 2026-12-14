@@ -4,6 +4,12 @@
 //! the server key ([`AccountTokenKey`]): neither the outbox, the job nor a log holds a usable
 //! credential. Each message is blocked as soon as its credential is consumed, replaced, expired
 //! or revoked, the account erased, or the order archived.
+//!
+//! **Key rotation.** A link minted with another key than the one its row was issued with would
+//! never open: the minted token's digest is compared with the stored hash and a mismatch blocks
+//! the message (`key_rotated`) instead of delivering a dead link. Rotating `GELYAN_MASTER_KEY`
+//! therefore invalidates every open account and tracking link; customers request new ones
+//! (docs/consumer-operations.md, « Rotation de la clé maître »).
 
 use gelyan_types::GelyanError;
 use serde_json::{Value as JsonValue, json};
@@ -31,6 +37,7 @@ struct Holder {
     first_name: String,
     last_name: String,
     timezone: String,
+    email_changed_at: Option<OffsetDateTime>,
 }
 
 async fn load_holder<'e>(
@@ -38,7 +45,7 @@ async fn load_holder<'e>(
     row: &EmailOutboxRow,
 ) -> Result<Option<Holder>, sqlx::Error> {
     let Some(r) = sqlx::query(
-        "SELECT c.email, c.first_name, c.last_name, le.timezone
+        "SELECT c.email, c.first_name, c.last_name, le.timezone, c.email_changed_at
            FROM customers c JOIN channels ch ON ch.id = c.channel_id
            JOIN legal_entities le ON le.id = ch.legal_entity_id
           WHERE c.id = $1 AND c.channel_id = $2 AND c.anonymized_at IS NULL",
@@ -55,17 +62,18 @@ async fn load_holder<'e>(
         first_name: r.try_get("first_name")?,
         last_name: r.try_get("last_name")?,
         timezone: r.try_get("timezone")?,
+        email_changed_at: r.try_get("email_changed_at")?,
     }))
 }
 
-/// An open customer credential: `(expires_at, target_email)`.
+/// An open customer credential: `(expires_at, target_email, token_hash)`.
 async fn open_token<'e>(
     db: impl sqlx::PgExecutor<'e>,
     row: &EmailOutboxRow,
     purpose: &str,
-) -> Result<Option<(OffsetDateTime, Option<String>)>, sqlx::Error> {
+) -> Result<Option<(OffsetDateTime, Option<String>, Vec<u8>)>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT expires_at, target_email FROM customer_tokens
+        "SELECT expires_at, target_email, token_hash FROM customer_tokens
           WHERE id = $1 AND customer_id = $2 AND purpose = $3
             AND consumed_at IS NULL AND expires_at > statement_timestamp()",
     )
@@ -80,6 +88,7 @@ struct TrackingSource {
     order_number: String,
     customer_email: String,
     first_name: String,
+    token_hash: Vec<u8>,
 }
 
 async fn load_tracking<'e>(
@@ -87,7 +96,7 @@ async fn load_tracking<'e>(
     row: &EmailOutboxRow,
 ) -> Result<Option<TrackingSource>, sqlx::Error> {
     let Some(r) = sqlx::query(
-        "SELECT o.order_number, o.customer_email, o.customer_first_name
+        "SELECT o.order_number, o.customer_email, o.customer_first_name, t.token_hash
            FROM order_tracking_tokens t
            JOIN orders o ON o.id = t.order_id
           WHERE t.id = $1 AND t.order_id = $2 AND o.channel_id = $3
@@ -107,6 +116,7 @@ async fn load_tracking<'e>(
         order_number: r.try_get("order_number")?,
         customer_email: r.try_get("customer_email")?,
         first_name: r.try_get("customer_first_name")?,
+        token_hash: r.try_get("token_hash")?,
     }))
 }
 
@@ -159,6 +169,9 @@ pub async fn prepare_account_context(
             .payload_uuid("order_tracking_token_id")
             .ok_or(PrepareError::Blocked("invalid_payload"))?;
         let token = key.issue(TokenPurpose::OrderTracking, token_id);
+        if token.digest() != source.token_hash {
+            return Err(PrepareError::Blocked("key_rotated"));
+        }
         ctx["order"] = json!({ "number": source.order_number });
         ctx["buyer"] = json!({ "first_name": source.first_name });
         ctx["link"] = json!({ "url": link(format!("{TRACKING_PATH}#t={}", token.expose()))? });
@@ -188,7 +201,7 @@ pub async fn prepare_account_context(
         | EmailTemplateId::EmailChangeVerification => {
             let (purpose, db_purpose) =
                 token_purpose(template).ok_or(PrepareError::Failed("unknown_template"))?;
-            let (expires, target) = open_token(pool, row, db_purpose)
+            let (expires, target, stored_hash) = open_token(pool, row, db_purpose)
                 .await
                 .map_err(db_err)?
                 .ok_or(PrepareError::Blocked("link_expired"))?;
@@ -204,6 +217,9 @@ pub async fn prepare_account_context(
                 .payload_uuid("customer_token_id")
                 .ok_or(PrepareError::Blocked("invalid_payload"))?;
             let token = key.issue(purpose, token_id);
+            if token.digest() != stored_hash {
+                return Err(PrepareError::Blocked("key_rotated"));
+            }
             let path = match purpose {
                 TokenPurpose::EmailVerification => VERIFY_EMAIL_PATH,
                 TokenPurpose::PasswordReset => RESET_PASSWORD_PATH,
@@ -233,15 +249,27 @@ pub async fn prepare_account_context(
                 return Err(PrepareError::Blocked("recipient_mismatch"));
             }
             let at = row.created_at;
+            // Within 72 hours of an email change no reset link can be sent (spec §3): the
+            // notice then points to the shop instead of a path that would have no effect.
+            let reset_available = holder
+                .email_changed_at
+                .map(|changed| changed + crate::accounts::EMAIL_CHANGE_RESET_EMBARGO)
+                .filter(|until| *until > at);
             ctx["change"] = json!({
                 "at_display": format_datetime_display(at, &holder.timezone),
+                "reset_embargoed": reset_available.is_some(),
+                "reset_available_display": reset_available
+                    .map(|until| format_datetime_display(until, &holder.timezone)),
             });
             ctx["links"] = json!({ "forgot_password": link(FORGOT_PASSWORD_PATH.to_owned())? });
             holder.email.clone()
         }
         EmailTemplateId::EmailChangeNotice => {
             // Goes to the address the account had when the change was requested, which the
-            // private recipient copy recorded; the new address is never disclosed in full.
+            // private recipient copy recorded; the new address is never disclosed in full. The
+            // credential row is short-lived (purged a day after use or expiry): when it is gone
+            // the notice is still sent, without naming the new address, as long as the account
+            // exists (an erased account blocks it above, `source_missing`).
             let target: Option<String> = sqlx::query_scalar(
                 "SELECT target_email FROM customer_tokens WHERE id = $1 AND customer_id = $2",
             )
@@ -251,9 +279,8 @@ pub async fn prepare_account_context(
             .await
             .map_err(db_err)?
             .flatten();
-            let target = target.ok_or(PrepareError::Blocked("source_missing"))?;
             ctx["change"] = json!({
-                "new_email_masked": crate::privacy::handling::mask_email(&target),
+                "new_email_masked": target.as_deref().map(crate::privacy::handling::mask_email),
                 "requested_at_display": format_datetime_display(row.created_at, &holder.timezone),
             });
             copy.trim().to_owned()
@@ -296,7 +323,7 @@ pub async fn account_final_eligibility_tx(
         return Ok(Some("source_missing"));
     };
     if let Some((purpose, db_purpose)) = token_purpose(template) {
-        let Some((_, target)) = open_token(&mut **tx, row, db_purpose)
+        let Some((_, target, _)) = open_token(&mut **tx, row, db_purpose)
             .await
             .map_err(gdb_err)?
         else {
@@ -361,7 +388,11 @@ pub fn synthetic_account_context(
             });
         }
         EmailTemplateId::PasswordChanged => {
-            ctx["change"] = json!({ "at_display": expires });
+            ctx["change"] = json!({
+                "at_display": expires,
+                "reset_embargoed": false,
+                "reset_available_display": null,
+            });
             ctx["links"] = json!({ "forgot_password": link(FORGOT_PASSWORD_PATH) });
         }
         EmailTemplateId::EmailChangeNotice => {
