@@ -245,11 +245,13 @@ impl MondialRelayConfig {
     }
 
     /// Effective maximum parcel weight in grams for a given method (`relay` or `relay_xl`).
+    /// When `max_weight_grams` is left at or above the 25 kg standard default, `relay_xl` (24L)
+    /// may quote up to 30 kg; an explicit merchant cap below 25 kg caps both methods.
     #[must_use]
     pub fn effective_max_weight_grams(&self, method_code: &str) -> i64 {
         let configured = self.max_weight_grams.clamp(1, MAX_ALLOWED_WEIGHT_GRAMS);
         match method_code {
-            METHOD_RELAY_XL => configured.max(MAX_ALLOWED_WEIGHT_GRAMS),
+            METHOD_RELAY_XL if configured >= DEFAULT_MAX_WEIGHT_GRAMS => MAX_ALLOWED_WEIGHT_GRAMS,
             _ => configured,
         }
     }

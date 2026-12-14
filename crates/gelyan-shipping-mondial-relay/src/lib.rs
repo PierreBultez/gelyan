@@ -970,6 +970,22 @@ mod tests {
         assert_eq!(quotes.len(), 1);
         assert_eq!(quotes[0].method_code, METHOD_RELAY_XL);
         assert_eq!(quotes[0].amount.amount, Decimal::new(2290, 2));
+
+        // 4. MR-16: An explicit merchant cap below 25 000 g caps relay_xl as well
+        let capped_cfg = MondialRelayConfig {
+            enabled: true,
+            enseigne: Some("BDTEST13".to_owned()),
+            private_key: Some("TestAPI1key".to_owned()),
+            relay_enabled: true,
+            relay_xl_enabled: true,
+            max_weight_grams: 10_000,
+            ..MondialRelayConfig::default()
+        };
+        assert_eq!(capped_cfg.effective_max_weight_grams(METHOD_RELAY), 10_000);
+        assert_eq!(
+            capped_cfg.effective_max_weight_grams(METHOD_RELAY_XL),
+            10_000
+        );
     }
 
     proptest! {

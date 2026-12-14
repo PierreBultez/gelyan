@@ -209,7 +209,7 @@ export function validatePickupPostcode(countryCode: string, rawPostcode: string)
                       [checked]="isPointChecked(point)"
                       [disabled]="selecting()"
                       (change)="stagePoint(point)"
-                      (keydown.enter)="confirmSelection()"
+                      (keydown.enter)="onEnterConfirm($event)"
                     />
                     <span class="kp-check__box"></span>
                     <span class="kp-strong">{{ point.name }}</span>
@@ -398,6 +398,11 @@ export class PickupPointPickerComponent {
   protected stagePoint(point: PickupPointSearchItemDto): void {
     this.stagedPointId.set(point.id);
     this.searchError.set(null);
+  }
+
+  protected onEnterConfirm(event: Event): void {
+    event.preventDefault();
+    void this.confirmSelection();
   }
 
   protected async confirmSelection(): Promise<void> {

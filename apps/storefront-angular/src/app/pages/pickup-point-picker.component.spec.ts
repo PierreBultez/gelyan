@@ -195,6 +195,35 @@ describe('PickupPointPickerComponent (P1.4b)', () => {
     expect(fixture.nativeElement.querySelectorAll('[data-testid="pickup-point-card"]').length).toBe(0);
   });
 
+  it('prevents default form submission when pressing Enter on a staged radio (MR-14)', async () => {
+    const search = vi.fn(async (): Promise<PickupPointSearchResponseDto> => ({
+      carrier_code: 'mondial_relay',
+      method_code: 'relay',
+      country_code: 'FR',
+      postcode: '75011',
+      points: [POINT_1, POINT_2],
+    }));
+    const selectShipping = vi.fn(async () => ({ pickup_point_snapshot: SNAP_2 }) as unknown as CartDto);
+    const fixture = setup(search, selectShipping);
+
+    (fixture.nativeElement.querySelector('[data-testid="pickup-search-btn"]') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const radio2 = fixture.nativeElement.querySelectorAll('input[type="radio"]')[1] as HTMLInputElement;
+    radio2.click();
+    fixture.detectChanges();
+
+    const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    radio2.dispatchEvent(enterEvent);
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(enterEvent.defaultPrevented).toBe(true);
+    expect(selectShipping).toHaveBeenCalledTimes(1);
+    expect(selectShipping).toHaveBeenCalledWith('mondial_relay', 'relay', 'FR-075112', 'FR');
+  });
+
   it('displays temporary unavailability alert on 503 and rate-limit alert on 429', async () => {
     const search = vi
       .fn<(params: SearchPickupPointsParams) => Promise<PickupPointSearchResponseDto>>()

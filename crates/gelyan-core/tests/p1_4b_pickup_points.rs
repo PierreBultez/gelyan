@@ -520,31 +520,26 @@ async fn migration_31_constraints_and_immutability_triggers(migrator_pool: PgPoo
         "premature nullification of shipment snapshot must be blocked: {err_ship_null}"
     );
 
-    // MR-02: pg_temp.orders shadowing attack MUST NOT bypass trg_shipments_pickup_snapshot_immutability!
+    // MR-02 + MR-15: pg_temp.orders shadowing attack MUST NOT bypass trg_shipments_pickup_snapshot_immutability!
     {
         let mut conn = pool.acquire().await.unwrap();
-        let _ = sqlx::query(
-            "CREATE TEMP TABLE orders (id UUID, anonymized_at TIMESTAMPTZ) ON COMMIT DROP",
-        )
-        .execute(&mut *conn)
-        .await;
-        // Even if TEMP creation succeeds on the connection, trigger must read public.orders!
-        let shadow_err = sqlx::query(
-            r#"
-            DO $$
-            BEGIN
-                CREATE TEMP TABLE IF NOT EXISTS orders (id UUID, anonymized_at TIMESTAMPTZ);
-                DELETE FROM pg_temp.orders;
-                INSERT INTO pg_temp.orders VALUES ($1, now());
-            EXCEPTION WHEN insufficient_privilege THEN
-                NULL;
-            END $$;
-            "#,
-        )
-        .bind(order_out.order_id)
-        .execute(&mut *conn)
-        .await;
-        let _ = shadow_err;
+        sqlx::query("CREATE TEMP TABLE orders (id UUID, anonymized_at TIMESTAMPTZ)")
+            .execute(&mut *conn)
+            .await
+            .expect("create pg_temp.orders shadow table on session connection");
+        sqlx::query("INSERT INTO pg_temp.orders (id, anonymized_at) VALUES ($1, now())")
+            .bind(order_out.order_id)
+            .execute(&mut *conn)
+            .await
+            .expect("insert fake anonymized row into pg_temp.orders");
+        let shadow_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pg_temp.orders")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(
+            shadow_count, 1,
+            "pg_temp.orders must actually hold the fake anonymized row before testing the trigger"
+        );
         let err_shadow_bypass =
             sqlx::query("UPDATE shipments SET pickup_point_snapshot = NULL WHERE id = $1")
                 .bind(shipment.id)
@@ -555,6 +550,10 @@ async fn migration_31_constraints_and_immutability_triggers(migrator_pool: PgPoo
             err_shadow_bypass.to_string().contains("immutable"),
             "pg_temp.orders shadowing must never bypass shipment immutability: {err_shadow_bypass}"
         );
+        sqlx::query("DROP TABLE pg_temp.orders")
+            .execute(&mut *conn)
+            .await
+            .expect("cleanup pg_temp.orders");
     }
 
     // Post-retention GDPR anonymization on the order succeeds and cascades pickup_point_snapshot = NULL to shipments!

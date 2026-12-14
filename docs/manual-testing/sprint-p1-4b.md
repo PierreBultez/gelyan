@@ -131,16 +131,16 @@ Everything runs locally on native PostgreSQL 18, native Meilisearch CE, and the 
 
 ---
 
-## Retest after fix (independent review round 1 — `MR-01`..`MR-13`)
+## Retest after fix (independent review rounds 1 & 2 — `MR-01`..`MR-16`)
 
-Only the scenarios impacted by the independent review fixes need re-checking when re-verifying after the review commit:
+Only the scenarios impacted by the independent review fixes need re-checking when re-verifying after the review commits:
 
-1. **Keyboard navigation & live status region (`MR-07`, `MR-08` — browser).** On [http://127.0.0.1:4200/checkout](http://127.0.0.1:4200/checkout), select **Point Relais Mondial Relay**, search `75011`, focus the first radio button, press `ArrowDown` twice to highlight **ATELIER ROQUETTE COLIS**, and click **Valider ce point relais** (or press `Enter`).
-   - ✅ Zero `PUT /api/store/v1/cart/shipping` requests are sent while pressing `ArrowDown`, the list stays open, clicking **Valider ce point relais** sends 1 `PUT`, and `[data-testid="pickup-live-status"]` stays mounted and announces `Point relais sélectionné : ATELIER ROQUETTE COLIS.`.
+1. **Keyboard navigation, `Enter` confirmation & live status region (`MR-07`, `MR-08`, `MR-14` — browser).** On [http://127.0.0.1:4200/checkout](http://127.0.0.1:4200/checkout), select **Point Relais Mondial Relay**, search `75011`, focus the first radio button, press `ArrowDown` twice to highlight **ATELIER ROQUETTE COLIS**, and press `Enter` directly on the radio (or click **Valider ce point relais**).
+   - ✅ Zero `PUT /api/store/v1/cart/shipping` requests are sent while pressing `ArrowDown`, the list stays open, pressing `Enter` prevents outer checkout form submission (`defaultPrevented === true`) and sends only 1 `PUT`, and `[data-testid="pickup-live-status"]` stays mounted and announces `Point relais sélectionné : ATELIER ROQUETTE COLIS.`.
 2. **Factur-X pick-up point invoice (`MR-06` — terminal).** Run the normative Factur-X validation gate (now including `06-pickup-point-delivery`):
    ```bash
    ./scripts/check-facturx.sh
    ```
    - ✅ All 6 fixtures pass (`06-pickup-point-delivery: PASS (PDF/A-3b, XSD and EN 16931 Schematron)`), with `<ram:ShipToTradeParty><ram:Name>LIBRAIRIE VOLTAIRE RELAIS</ram:Name>` embedded in `factur-x.xml` and rendered under « Livraison (Point relais) » in the PDF.
 3. **Admin carrier status & shipment carrier override (`MR-03`, `MR-11` — browser).** In Admin **Paramètres → Livraison**, verify the Mondial Relay connection test reports `Connexion réussie (1 point(s) relais trouvé(s) lors du test de connexion).` with carrier-agnostic wording; on a paid relay order, creating a manual shipment overridden to `Colissimo` succeeds cleanly without HTTP 500.
-4. **Migration 31 hardening, PlaceOrder TOCTOU & weight-band cache isolation (`MR-01`, `MR-02`, `MR-04`, `MR-05`, `MR-09`, `MR-10`, `MR-13` — terminal).** Covered end-to-end by `./scripts/check-all.sh` (`p1_4b_pickup_points`, `p1_4b_pickup_http`, `gelyan-shipping-mondial-relay` unit tests, Vitest, and `20-p1-4b-mondial-relay.spec.ts`).
+4. **Migration 31 `pg_temp.orders` shadow test, PlaceOrder TOCTOU, weight-band cache isolation & `relay_xl` cap (`MR-01`, `MR-02`, `MR-04`, `MR-05`, `MR-09`, `MR-10`, `MR-13`, `MR-15`, `MR-16` — terminal).** Covered end-to-end by `./scripts/check-all.sh` (`p1_4b_pickup_points`, `p1_4b_pickup_http`, `gelyan-shipping-mondial-relay` unit tests, Vitest, and `20-p1-4b-mondial-relay.spec.ts`).
