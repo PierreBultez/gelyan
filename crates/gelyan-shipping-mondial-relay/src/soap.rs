@@ -998,8 +998,11 @@ pub fn detect_wheelchair_access(info: &str, loc1: &str, loc2: &str) -> Option<bo
                 'ô' | 'ö' | 'Ô' | 'Ö' => 'O',
                 'ù' | 'û' | 'ü' | 'Ù' | 'Û' | 'Ü' => 'U',
                 'ç' | 'Ç' => 'C',
-                ',' | ';' | '.' | '/' | '|' | '(' | ')' | '\n' | '\r' => '|',
-                '-' | '\'' | '’' | ':' | '!' | '?' => ' ',
+                // Parenthesised remarks stay with their statement (« Accès PMR (non) »).
+                ',' | ';' | '.' | '/' | '|' | '\n' | '\r' => '|',
+                '-' | '\'' | '’' | ':' | '!' | '(' | ')' | '[' | ']' => ' ',
+                // Kept so questions (« Accessible PMR ? ») can be told apart below.
+                '?' => '?',
                 other => other.to_ascii_uppercase(),
             })
             .collect()
@@ -1052,6 +1055,10 @@ pub fn detect_wheelchair_access(info: &str, loc1: &str, loc2: &str) -> Option<bo
                 || words.iter().any(|w| NEGATING_WORDS.contains(w))
             {
                 return Some(false);
+            }
+            // A question is never an affirmation: no badge from it.
+            if statement.contains('?') {
+                continue;
             }
             let bare = statement.strip_suffix(" OUI").unwrap_or(statement);
             if POSITIVE.contains(&bare) {

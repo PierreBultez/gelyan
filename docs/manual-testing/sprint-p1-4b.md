@@ -318,3 +318,14 @@ One self-contained list. Steps 3 to 13 reuse the stack started in step 2; storef
 7. **Cleanup.** Stop `npm run dev` with `Ctrl+C` in terminal 1.
 
    ✅ All dev processes stop.
+
+## Retest after fix (counter-review of `505c154` — `P14B-012`)
+
+1. **Automated gate (terminal 1).** Run `./scripts/check-all.sh`.
+
+   ✅ Exit code `0`.
+2. **Parentheses and questions never show the PMR badge (terminal 1).**
+   ```bash
+   cargo test -p gelyan-shipping-mondial-relay p14b_012
+   ```
+   ✅ `1 passed`. The test now also covers « Accès PMR (non) » and « Accès PMR (indisponible) » (`false`, no badge), « Accès PMR (limité) », « Accessible PMR ? » and « Accessible PMR? oui » (unknown, no badge), and « Accessible PMR (oui) » (badge).

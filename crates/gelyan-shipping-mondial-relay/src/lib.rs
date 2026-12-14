@@ -1284,6 +1284,13 @@ mod tests {
         assert_eq!(pmr("Non-accessible PMR", "", ""), Some(false));
         assert_eq!(pmr("Accès PMR limité", "", ""), None);
         assert_eq!(pmr("Accessible PMR", "Accès PMR : non", ""), Some(false));
+        // Counter-review of 505c154: parentheses and question marks never flip the meaning.
+        assert_eq!(pmr("Accès PMR (non)", "", ""), Some(false));
+        assert_eq!(pmr("Accès PMR (indisponible)", "", ""), Some(false));
+        assert_eq!(pmr("Accès PMR (limité)", "", ""), None);
+        assert_eq!(pmr("Accessible PMR ?", "", ""), None);
+        assert_eq!(pmr("Accessible PMR? oui", "", ""), None);
+        assert_eq!(pmr("Accessible PMR (oui)", "", ""), Some(true));
         assert_eq!(pmr("", "", ""), None);
         let today = date!(2026 - 12 - 14);
         let Wsi4Outcome::Points(pts) = parse_wsi4_response(
