@@ -7,6 +7,7 @@
 //! Strictly zero Axum / HTTP framework dependencies.
 
 pub mod accounting;
+pub mod accounts;
 pub mod attributes;
 pub mod auth;
 pub mod cart;

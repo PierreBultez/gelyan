@@ -32,6 +32,11 @@ export interface PlaceOrderRequestDto {
   expected_grand_total: Money;
   /** Payment provider code (`"bank_transfer"` or `"stripe"`). */
   payment_provider_code: string;
+  /**
+     * Signed-in customers only: save the entered shipping (else billing) address to the
+     * address book once the order is placed. Ignored for guests.
+     */
+  save_address?: boolean;
   shipping_address?: Address | null;
   /**
      * Optional shipping carrier override (defaults to the carrier selected on the cart).

@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="{{ locale }}">
+<head><meta charset="utf-8"><title>Demande de changement d'adresse e-mail — {{ shop.name }}</title></head>
+<body style="font-family: sans-serif; color: #1a1a1a; line-height: 1.5;">
+  <p>Bonjour {{ account.display_name }},</p>
+  <p>Le {{ change.requested_at_display }}, une demande a été faite pour remplacer l'adresse e-mail de votre compte {{ shop.name }}{% if change.new_email_masked %} par {{ change.new_email_masked }}{% endif %}. Le changement n'aura lieu que si la nouvelle adresse est confirmée.</p>
+  <p>Si vous n'êtes pas à l'origine de cette demande, contactez-nous sans attendre à <a href="mailto:{{ shop.contact_email }}">{{ shop.contact_email }}</a> ({{ seller.legal_name }}, {{ seller.address }}). Par sécurité, la réinitialisation du mot de passe est suspendue pendant 72 heures après un changement d'adresse.</p>
+  <p><a href="{{ shop.origin }}">{{ shop.name }}</a></p>
+</body>
+</html>

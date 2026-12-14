@@ -74,6 +74,18 @@ export const routes: Routes = [
     loadComponent: () => import('./pages/withdrawal-detail-page.component').then(m => m.WithdrawalDetailPageComponent),
   },
   {
+    path: 'customers',
+    title: 'Clients · Gelyan Admin',
+    canActivate: [adminAuthGuard],
+    loadComponent: () => import('./pages/customers-page.component').then(m => m.CustomersPageComponent),
+  },
+  {
+    path: 'customers/:id',
+    title: 'Fiche client · Gelyan Admin',
+    canActivate: [adminAuthGuard],
+    loadComponent: () => import('./pages/customers-page.component').then(m => m.CustomerDetailPageComponent),
+  },
+  {
     path: 'privacy',
     title: 'Demandes RGPD · Gelyan Admin',
     canActivate: [adminAuthGuard],

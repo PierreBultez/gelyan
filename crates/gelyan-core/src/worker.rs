@@ -430,6 +430,12 @@ pub struct HousekeepingReport {
     pub erased_email_recipients: u64,
     /// P1.3a: minimal outbox intents deleted 400 days after their last change.
     pub purged_email_intents: u64,
+    /// P1.4a: unverified accounts older than 7 days (none has an order).
+    pub purged_unverified_customers: u64,
+    /// P1.4a: expired account credentials, and used ones after a day.
+    pub purged_customer_tokens: u64,
+    /// P1.4a: throttle rows untouched for 24 hours whose block is over.
+    pub purged_login_throttles: u64,
 }
 
 /// Purge `completed` jobs, expired/revoked `sessions`, aged `webhook_events` (90-day GDPR
@@ -525,7 +531,24 @@ pub async fn purge_housekeeping(
         .await
         .map_err(db_err)?;
 
+    // P1.4a account housekeeping (fixed windows from the spec, not the cart retention).
+    let crate::accounts::AccountPurge {
+        purged_unverified_customers,
+        purged_customer_tokens,
+        purged_login_throttles,
+    } = crate::accounts::purge_account_data(pool, time::OffsetDateTime::now_utc())
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, "account housekeeping failed");
+            GelyanError::Internal {
+                message: "account housekeeping failed".to_owned(),
+            }
+        })?;
+
     Ok(HousekeepingReport {
+        purged_unverified_customers,
+        purged_customer_tokens,
+        purged_login_throttles,
         purged_jobs,
         purged_sessions,
         purged_webhook_events: u64::try_from(purged_webhook_events_i64).unwrap_or(0),

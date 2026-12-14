@@ -7,6 +7,7 @@ import { filter, map } from 'rxjs';
 import { readStoredCartToken } from './core/api-origin';
 import { CartStateService } from './core/cart-state.service';
 import { StoreContextService } from './core/store-context.service';
+import { CartNoticeComponent } from './layout/cart-notice.component';
 import { CookieBannerComponent } from './layout/cookie-banner.component';
 import { DemoBannerComponent } from './layout/demo-banner.component';
 import { SiteFooterComponent } from './layout/site-footer.component';
@@ -20,6 +21,7 @@ import { SiteHeaderComponent } from './layout/site-header.component';
     SiteHeaderComponent,
     SiteFooterComponent,
     CookieBannerComponent,
+    CartNoticeComponent,
   ],
   template: `
     <a class="kp-skip" href="#contenu">Aller au contenu</a>
@@ -28,6 +30,7 @@ import { SiteHeaderComponent } from './layout/site-header.component';
     }
     <kp-site-header [mode]="checkoutChrome() ? 'checkout' : 'full'" />
     <main id="contenu" tabindex="-1" class="kp-container pt-4 pb-12 lg:pt-6 outline-none">
+      <kp-cart-notice />
       <router-outlet />
     </main>
     <kp-site-footer [compact]="checkoutChrome()" />

@@ -119,8 +119,39 @@ pub struct CreateAdminInput {
     pub role_code: String,
 }
 
+/// The single source of the `Argon2id` cost parameters (OWASP baseline: m = 19 MiB, t = 2,
+/// p = 1). Changing them makes [`needs_rehash`] upgrade stored hashes at the next sign-in.
+pub const ARGON2_M_COST_KIB: u32 = 19_456;
+/// See [`ARGON2_M_COST_KIB`].
+pub const ARGON2_T_COST: u32 = 2;
+/// See [`ARGON2_M_COST_KIB`].
+pub const ARGON2_P_COST: u32 = 1;
+
+fn argon2_params() -> Params {
+    Params::new(ARGON2_M_COST_KIB, ARGON2_T_COST, ARGON2_P_COST, None)
+        .unwrap_or_else(|_| Params::default())
+}
+
 fn argon2_hasher() -> Argon2<'static> {
-    Argon2::new(Algorithm::Argon2id, Version::V0x13, Params::default())
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, argon2_params())
+}
+
+/// Whether a stored hash was produced with other parameters (or another algorithm) and should
+/// be replaced after a successful verification.
+#[must_use]
+pub fn needs_rehash(phc_hash: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(phc_hash) else {
+        return true;
+    };
+    if parsed.algorithm.as_str() != "argon2id" || parsed.version != Some(0x13) {
+        return true;
+    }
+    let Ok(params) = Params::try_from(&parsed) else {
+        return true;
+    };
+    params.m_cost() != ARGON2_M_COST_KIB
+        || params.t_cost() != ARGON2_T_COST
+        || params.p_cost() != ARGON2_P_COST
 }
 
 /// Hash a plaintext password with `Argon2id` and a 128-bit CSPRNG salt.
@@ -151,7 +182,7 @@ pub fn verify_password(password: &str, phc_hash: &str) -> bool {
 
 /// Dummy PHC hash verified when an email is unknown so login response timing does not
 /// reveal whether an Admin account exists.
-const DUMMY_ARGON2ID_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+pub(crate) const DUMMY_ARGON2ID_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 /// Create a new Admin user with validated email, role, and `Argon2id` password hash.
 ///
@@ -282,6 +313,22 @@ pub async fn verify_password_off_runtime(
         .map_err(|err| GelyanError::Internal {
             message: format!("Argon2id verification task failed: {err}"),
         })
+}
+
+/// Hash a password on the blocking thread pool, bounded by the same semaphore as verification.
+pub async fn hash_password_off_runtime(password: &str) -> Result<String, GelyanError> {
+    let _permit = argon2_permits()
+        .acquire()
+        .await
+        .map_err(|_| GelyanError::Internal {
+            message: "Argon2id hashing semaphore closed".to_owned(),
+        })?;
+    let password = password.to_owned();
+    tokio::task::spawn_blocking(move || hash_password(&password))
+        .await
+        .map_err(|err| GelyanError::Internal {
+            message: format!("Argon2id hashing task failed: {err}"),
+        })?
 }
 
 fn invalid_credentials() -> GelyanError {

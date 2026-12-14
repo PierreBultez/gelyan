@@ -1,5 +1,8 @@
 import { type Routes } from '@angular/router';
 
+const authPages = () => import('./pages/account/auth-pages.component');
+const areaPages = () => import('./pages/account/account-area.component');
+
 const legal = (title: string) => ({
   loadComponent: () => import('./pages/legal-page.component').then((m) => m.LegalPageComponent),
   data: { title },
@@ -60,6 +63,29 @@ export const routes: Routes = [
     path: 'confidentialite/telechargement',
     loadComponent: () =>
       import('./pages/privacy-capability-page.component').then((m) => m.PrivacyDownloadPageComponent),
+  },
+  { path: 'compte/connexion', loadComponent: () => authPages().then((m) => m.SignInPageComponent) },
+  { path: 'compte/inscription', loadComponent: () => authPages().then((m) => m.RegisterPageComponent) },
+  { path: 'compte/mot-de-passe-oublie', loadComponent: () => authPages().then((m) => m.ForgotPasswordPageComponent) },
+  { path: 'compte/reinitialiser', loadComponent: () => authPages().then((m) => m.ResetPasswordPageComponent) },
+  { path: 'compte/verification', loadComponent: () => authPages().then((m) => m.VerifyEmailPageComponent) },
+  { path: 'compte/confirmer-email', loadComponent: () => authPages().then((m) => m.ConfirmEmailChangePageComponent) },
+  {
+    path: 'compte',
+    loadComponent: () => areaPages().then((m) => m.AccountAreaComponent),
+    children: [
+      { path: '', loadComponent: () => areaPages().then((m) => m.AccountDashboardComponent) },
+      { path: 'commandes', loadComponent: () => areaPages().then((m) => m.AccountOrdersComponent) },
+      { path: 'commandes/:id', loadComponent: () => areaPages().then((m) => m.AccountOrderComponent) },
+      { path: 'adresses', loadComponent: () => areaPages().then((m) => m.AccountAddressesComponent) },
+      { path: 'informations', loadComponent: () => areaPages().then((m) => m.AccountProfileComponent) },
+      { path: 'confidentialite', loadComponent: () => areaPages().then((m) => m.AccountPrivacyComponent) },
+    ],
+  },
+  {
+    path: 'suivi-commande',
+    loadComponent: () =>
+      import('./pages/account/tracking-page.component').then((m) => m.TrackingPageComponent),
   },
   { path: 'legal/mentions-legales', ...legal('Mentions légales') },
   { path: 'legal/cgv', ...legal('Conditions générales de vente') },

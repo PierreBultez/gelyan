@@ -43,6 +43,11 @@ npm run dev -- --fresh --stripe-mock  # also start the local Stripe API mock (12
 - Without `--kulamail-mock`, dev runs in demo mode and captures e-mails in-process (« Simulation »):
   no SMTP connection is ever opened, whatever the mail settings say. The queue is at `/admin/mail` (roles `admin` and
   `super_admin` only).
+  Each captured e-mail is also written as a text file (recipient, subject, plain-text body) under
+  `.gelyan-dev/mail/`, so the links of account and tracking e-mails can be opened locally
+  (`GELYAN_DEMO_MAIL_DIR`, honoured in demo mode only). `--fresh` empties it.
+- `GELYAN_DEV_LOG_FILE=<path>` also appends every service log line (`[api]`, `[store]`, …) to that
+  file; the E2E run uses `.gelyan-e2e/services.log` to check that no secret is logged.
 
 - It uses its own database `gelyan_dev` (created on first run with the enriched demo fixture and two
   Admin accounts printed at startup: `super_admin` and `operator`), local dev media under
@@ -226,6 +231,7 @@ GELYAN_ADMIN_PASSWORD="ChangeMeStrongPassword!2026" \
    > - All `/api/admin/v1/*` mutations require the `X-Gelyan-Client` anti-CSRF header, authenticated endpoints require the `HttpOnly; SameSite=Lax` PostgreSQL session cookie, failed-login lockouts are scoped per `(account, client_ip)` (`admin_login_lockouts`), and `X-Forwarded-For` is honored **only** when the peer IP matches `GELYAN_TRUSTED_PROXIES`.
    > - Payment confirmation (`confirm-bank-transfer`) and refund settlement (`late-wire-refund`, `mark-succeeded`) require `admin` or `super_admin` (`PAYMENT_WRITE_ROLES`); `operator` handles day-to-day catalog & non-financial order actions.
    > - Keep `GELYAN_WORKER_ENABLED=true` for native withdrawal. External deployments can run a separate worker.
+   > - **Customer accounts (P1.4a)**: state-changing `/api/store/v1/customer/*` and tracking requests must carry an `Origin` listed in `GELYAN_STOREFRONT_ORIGINS` (default: the active stores' `base_url`, which `npm run dev` sets to `http://127.0.0.1:4200`; the script also allows `http://localhost:4200`). In a manual start, add `GELYAN_STOREFRONT_ORIGINS=http://127.0.0.1:4200,http://localhost:4200`. The `__Host-gelyan_customer` cookie is always `Secure`: browsers treat `localhost` and `127.0.0.1` as secure contexts and keep it over plain HTTP (checked in Chrome by `e2e/tests/19-p1-4a-accounts.spec.ts`); any other host needs HTTPS.
 4. **Start the Angular v22 SSR Storefront** (`http://127.0.0.1:4200`, proxies `/api/store/v1/*` to `127.0.0.1:8080` and blocks `/api/admin/*`):
    ```bash
    # Dev server with /api proxy:

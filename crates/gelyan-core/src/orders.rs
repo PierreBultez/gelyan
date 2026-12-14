@@ -691,6 +691,7 @@ pub async fn place_order(
         false,
         None,
         None,
+        &CheckoutAccount::default(),
     )
     .await
 }
@@ -712,6 +713,7 @@ pub async fn place_order_with_hooks(
         false,
         None,
         None,
+        &CheckoutAccount::default(),
     )
     .await
 }
@@ -736,6 +738,42 @@ pub async fn place_order_with_services(
         true,
         None,
         None,
+        &CheckoutAccount::default(),
+    )
+    .await
+}
+
+/// Who places a storefront order (P1.4a).
+#[derive(Debug, Clone, Default)]
+pub struct CheckoutAccount {
+    /// The signed-in customer (session checked by the caller). `None` for a guest checkout.
+    pub customer_id: Option<Uuid>,
+    /// Key of the guest tracking links. When set, a guest order gets its tracking link and the
+    /// `guest_tracking_link` message in the `PlaceOrder` transaction.
+    pub tracking_key: Option<crate::accounts::AccountTokenKey>,
+}
+
+/// Storefront checkout: [`place_order_with_services`] for a signed-in customer or a guest.
+pub async fn place_order_for_storefront(
+    pool: &PgPool,
+    input: &PlaceOrderInput,
+    payment_provider: &dyn PaymentProvider,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    explicit_shipping: Option<(&str, &str)>,
+    checkout_hooks: &[Arc<dyn CheckoutHook>],
+    account: &CheckoutAccount,
+) -> Result<PlaceOrderOutput, GelyanError> {
+    place_order_inner(
+        pool,
+        input,
+        payment_provider,
+        shipping_carriers,
+        explicit_shipping,
+        checkout_hooks,
+        true,
+        None,
+        None,
+        account,
     )
     .await
 }
@@ -758,6 +796,7 @@ pub async fn place_order_with_phase2_clock(
         false,
         None,
         Some(phase2_clock_override),
+        &CheckoutAccount::default(),
     )
     .await
 }
@@ -779,6 +818,7 @@ async fn place_order_at(
         false,
         Some(eval_now),
         None,
+        &CheckoutAccount::default(),
     )
     .await
 }
@@ -820,6 +860,7 @@ async fn place_order_inner(
     require_shipping_method: bool,
     clock_override: Option<OffsetDateTime>,
     phase2_clock_override: Option<OffsetDateTime>,
+    account: &CheckoutAccount,
 ) -> Result<PlaceOrderOutput, GelyanError> {
     validate_place_order_input(input, payment_provider)?;
 
@@ -902,6 +943,19 @@ async fn place_order_inner(
 
     // 1. Lock Cart FOR UPDATE
     let cart_id = lock_active_cart_by_token(&mut tx, &token_hash).await?;
+
+    // P1.4a: an account's cart is only ever checked out by that account's session.
+    let cart_owner: Option<Uuid> =
+        sqlx::query_scalar("SELECT customer_id FROM carts WHERE id = $1")
+            .bind(cart_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+    if cart_owner.is_some() && cart_owner != account.customer_id {
+        return Err(GelyanError::NotFound {
+            resource: "cart".to_owned(),
+        });
+    }
 
     let locked_requires_shipping = sqlx::query_scalar!(
         r#"SELECT cart_has_physical_items($1) AS "requires_shipping!""#,
@@ -1516,6 +1570,32 @@ async fn place_order_inner(
         },
     )
     .await?;
+
+    // (g3) P1.4a: a signed-in customer's order belongs to the account; a guest order gets its
+    // tracking link (hash only) and the link message, in the same transaction.
+    if let Some(customer_id) = account.customer_id {
+        sqlx::query("UPDATE orders SET customer_id = $2, is_guest_order = FALSE WHERE id = $1")
+            .bind(order_id)
+            .bind(customer_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+    } else if let Some(key) = &account.tracking_key {
+        crate::accounts::tracking::issue_tracking_link_tx(
+            &mut tx,
+            key,
+            &crate::accounts::StoreScope {
+                store_id: ctx.store_id,
+                channel_id: ctx.channel_id,
+                legal_entity_id: ctx.legal_entity_id,
+                origin: ctx.store_base_url.clone(),
+            },
+            order_id,
+            input.customer_email.trim(),
+        )
+        .await
+        .map_err(crate::accounts::AccountError::into_gelyan)?;
+    }
 
     tx.commit().await.map_err(db_err)?;
 

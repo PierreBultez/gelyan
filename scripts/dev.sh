@@ -24,6 +24,8 @@
 #   GELYAN_DEV_STRIPE_MOCK_PORT  local Stripe mock port (--stripe-mock) (12111)
 #   GELYAN_DEV_KULAMAIL_MOCK_PORT  local KulaMail mock port (--kulamail-mock) (12112)
 #   GELYAN_DEV_STATE_DIR     media + Meilisearch data directory    (.gelyan-dev)
+#                            demo e-mails are also dropped as text files in <state dir>/mail
+#   GELYAN_DEV_LOG_FILE      also append every service log line to this file (unset = no file)
 #   GELYAN_DEV_API_RATE_LIMIT_PER_MIN         override API req/min per IP (unset = 300)
 #   GELYAN_DEV_ADMIN_LOGIN_RATE_LIMIT_PER_MIN override admin login req/min (unset = 20)
 set -euo pipefail
@@ -83,6 +85,7 @@ DEV_STATE_DIR="${GELYAN_DEV_STATE_DIR:-.gelyan-dev}"
 MEDIA_DIR="${DEV_STATE_DIR}/media"
 MEILI_DATA_DIR="${DEV_STATE_DIR}/meilisearch"
 KULAMAIL_STATE_FILE="${DEV_STATE_DIR}/kulamail-mock.json"
+MAIL_DROP_DIR="${DEV_STATE_DIR}/mail"
 OWNER_EMAIL="owner@gelyan.local"
 OWNER_PASSWORD='OwnerPassword!2026'
 OPS_EMAIL="ops@gelyan.local"
@@ -147,7 +150,7 @@ if $FRESH; then
     psql "${MIG_ROOT}/postgres" -qc "DROP DATABASE ${DB} WITH (FORCE)"
     db_exists=""
   fi
-  rm -rf "$MEILI_DATA_DIR" "$MEDIA_DIR" "$KULAMAIL_STATE_FILE"
+  rm -rf "$MEILI_DATA_DIR" "$MEDIA_DIR" "$KULAMAIL_STATE_FILE" "$MAIL_DROP_DIR"
 fi
 mkdir -p "$MEDIA_DIR"
 
@@ -185,11 +188,19 @@ trap cleanup INT TERM EXIT
 run_prefixed() {
   local label="$1" color="$2"
   shift 2
-  "$@" > >(sed -u "s/^/\x1b[${color}m[${label}]\x1b[0m /") 2>&1 &
+  if [[ -n "${GELYAN_DEV_LOG_FILE:-}" ]]; then
+    "$@" > >(sed -u "s/^/[${label}] /" | tee -a "$GELYAN_DEV_LOG_FILE" | sed -u "s/^\[${label}\] /\x1b[${color}m[${label}]\x1b[0m /") 2>&1 &
+  else
+    "$@" > >(sed -u "s/^/\x1b[${color}m[${label}]\x1b[0m /") 2>&1 &
+  fi
   PIDS+=("$!")
 }
 
 step "Starting services"
+if [[ -n "${GELYAN_DEV_LOG_FILE:-}" ]]; then
+  mkdir -p "$(dirname "$GELYAN_DEV_LOG_FILE")"
+  : >"$GELYAN_DEV_LOG_FILE"
+fi
 MEILI_ENV=()
 if $HAS_MEILISEARCH; then
   mkdir -p "$MEILI_DATA_DIR"
@@ -238,7 +249,8 @@ if $STRIPE_MOCK; then
   )
 fi
 
-MODE_ENV=("GELYAN_DEMO_MODE=true")
+# Demo e-mails are dropped as text files so the links they carry can be opened locally.
+MODE_ENV=("GELYAN_DEMO_MODE=true" "GELYAN_DEMO_MAIL_DIR=${MAIL_DROP_DIR}")
 if $KULAMAIL_MOCK; then
   run_prefixed kula 34 env \
     KULAMAIL_MOCK_PORT="$KULAMAIL_MOCK_PORT" \
@@ -267,6 +279,7 @@ run_prefixed api 36 env \
   DATABASE_URL="$APP_URL" \
   GELYAN_PRIVACY_DATABASE_URL="$PRIVACY_URL" \
   GELYAN_MASTER_KEY="$DEV_MASTER_KEY" \
+  GELYAN_STOREFRONT_ORIGINS="http://127.0.0.1:${STORE_PORT},http://localhost:${STORE_PORT}" \
   "${MODE_ENV[@]}" \
   GELYAN_BIND_ADDR="127.0.0.1:${API_PORT}" \
   GELYAN_ADMIN_STATIC_DIR=dist/admin/browser \

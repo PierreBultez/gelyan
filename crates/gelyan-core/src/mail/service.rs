@@ -325,6 +325,16 @@ impl MailService {
                 &key,
             )
             .await
+        } else if template.is_some_and(EmailTemplateId::is_account) {
+            let key = self.config.account_token_key();
+            super::account::prepare_account_context(
+                &self.pool,
+                &settings,
+                row,
+                recipient_copy.as_deref(),
+                &key,
+            )
+            .await
         } else {
             prepare_context(
                 &self.pool,
@@ -805,6 +815,15 @@ fn subject_for(template: EmailTemplateId, ctx: &serde_json::Value) -> String {
         EmailTemplateId::PrivacyExportReady => {
             format!("Votre copie de données personnelles est prête — {shop}")
         }
+        EmailTemplateId::EmailVerification => format!("Confirmez votre adresse e-mail — {shop}"),
+        EmailTemplateId::AccountExists => format!("Votre compte existe déjà — {shop}"),
+        EmailTemplateId::EmailChangeVerification => {
+            format!("Confirmez votre nouvelle adresse e-mail — {shop}")
+        }
+        EmailTemplateId::EmailChangeNotice => {
+            format!("Demande de changement d'adresse e-mail — {shop}")
+        }
+        EmailTemplateId::PasswordChanged => format!("Votre mot de passe a été modifié — {shop}"),
         EmailTemplateId::PrivacyResponse => {
             if ctx.get("kind").and_then(|k| k.as_str()) == Some("extension") {
                 format!("Prolongation du délai de réponse à votre demande — {shop}")

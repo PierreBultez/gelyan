@@ -16,6 +16,8 @@ import type {
   AdminConfigValuesResponseDto,
   AdminCreditMemoDetailDto,
   AdminCreditMemoListResponseDto,
+  AdminCustomerDetailDto,
+  AdminCustomerPageDto,
   AdminDashboardDto,
   AdminInvoiceDetailDto,
   AdminInvoiceListResponseDto,
@@ -41,10 +43,14 @@ import type {
   AttachableVariantCandidatesResponseDto,
   CartResponseDto,
   CartShippingRatesResponseDto,
+  CustomerOrderDetailDto,
+  CustomerOrdersPageDto,
+  CustomerProfileDto,
   DisposalHealthDto,
   ExportAdminOrdersCsvParams,
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
+  GetAdminCustomerParams,
   GetAdminOrderViewCountsParams,
   GetAdminProductParams,
   GetAdminProductViewCountsParams,
@@ -55,6 +61,7 @@ import type {
   KulamailOverviewDto,
   ListAdminAttachableVariantCandidatesParams,
   ListAdminCreditMemosParams,
+  ListAdminCustomersParams,
   ListAdminInvoicesParams,
   ListAdminMailOutboxParams,
   ListAdminOrdersParams,
@@ -63,6 +70,7 @@ import type {
   ListAdminTaxClassesParams,
   ListAdminTaxRulesParams,
   ListAdminWithdrawalsParams,
+  ListCustomerOrdersParams,
   ListPrivacyRequestsParams,
   PrivacyAccessDto,
   PrivacyGrantDto,
@@ -73,10 +81,12 @@ import type {
   ResolveRouteResponseDto,
   ResolveStorefrontPathParams,
   RetentionPolicyDto,
+  SavedAddressDto,
   SearchStorefrontProductsParams,
   StorefrontBootstrapDto,
   StorefrontSearchResponseDto,
   StorefrontTermsDto,
+  TrackingLookupDto,
   WithdrawalDetailDto,
   WithdrawalExclusionReasonDto,
   WithdrawalSummaryDto
@@ -385,6 +395,48 @@ export function downloadAdminCreditMemoPdfResource(id: Signal<string | undefined
 export function downloadAdminCreditMemoPdfResource(id: Signal<string | undefined>,
   options?: OrvalHttpResourceOptions<Blob, Blob>): HttpResourceRef<Blob | undefined> {
   return httpResource.blob<Blob>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/credit-memos/${id()}/pdf`, options)), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function listAdminCustomersResource(params: Signal<ListAdminCustomersParams | undefined> | undefined,
+  options: OrvalHttpResourceOptions<AdminCustomerPageDto, unknown> & { defaultValue: NoInfer<AdminCustomerPageDto> }): HttpResourceRef<AdminCustomerPageDto>;
+export function listAdminCustomersResource(params?: Signal<ListAdminCustomersParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminCustomerPageDto, unknown>): HttpResourceRef<AdminCustomerPageDto | undefined>;
+export function listAdminCustomersResource(params?: Signal<ListAdminCustomersParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminCustomerPageDto, unknown>): HttpResourceRef<AdminCustomerPageDto | undefined> {
+  return httpResource<AdminCustomerPageDto>(() => {
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/customers`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function getAdminCustomerResource(id: Signal<string | undefined>,
+    params: Signal<GetAdminCustomerParams | undefined> | undefined,
+  options: OrvalHttpResourceOptions<AdminCustomerDetailDto, unknown> & { defaultValue: NoInfer<AdminCustomerDetailDto> }): HttpResourceRef<AdminCustomerDetailDto>;
+export function getAdminCustomerResource(id: Signal<string | undefined>,
+    params?: Signal<GetAdminCustomerParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminCustomerDetailDto, unknown>): HttpResourceRef<AdminCustomerDetailDto | undefined>;
+export function getAdminCustomerResource(id: Signal<string | undefined>,
+    params?: Signal<GetAdminCustomerParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminCustomerDetailDto, unknown>): HttpResourceRef<AdminCustomerDetailDto | undefined> {
+  return httpResource<AdminCustomerDetailDto>(() => {
+    if (id() === undefined) return undefined;
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/customers/${id()}`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
 }
 
 /**
@@ -971,6 +1023,99 @@ export function getCartShippingRatesResource(options?: OrvalHttpResourceOptions<
 /**
  * @remarks httpResource is available in Angular 19.2 and later.
  */
+export function listCustomerAddressesResource(options: OrvalHttpResourceOptions<SavedAddressDto[], unknown> & { defaultValue: NoInfer<SavedAddressDto[]> }): HttpResourceRef<SavedAddressDto[]>;
+export function listCustomerAddressesResource(options?: OrvalHttpResourceOptions<SavedAddressDto[], unknown>): HttpResourceRef<SavedAddressDto[] | undefined>;
+export function listCustomerAddressesResource(options?: OrvalHttpResourceOptions<SavedAddressDto[], unknown>): HttpResourceRef<SavedAddressDto[] | undefined> {
+  return httpResource<SavedAddressDto[]>(() => applyOrvalRequestExtension(`/api/store/v1/customer/addresses`, options), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function downloadCustomerCreditMemoPdfResource(id: Signal<string | undefined>,
+  options: OrvalHttpResourceOptions<Blob, Blob> & { defaultValue: NoInfer<Blob> }): HttpResourceRef<Blob>;
+export function downloadCustomerCreditMemoPdfResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<Blob, Blob>): HttpResourceRef<Blob | undefined>;
+export function downloadCustomerCreditMemoPdfResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<Blob, Blob>): HttpResourceRef<Blob | undefined> {
+  return httpResource.blob<Blob>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/store/v1/customer/credit-memos/${id()}/pdf`, options)), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function downloadCustomerInvoicePdfResource(id: Signal<string | undefined>,
+  options: OrvalHttpResourceOptions<Blob, Blob> & { defaultValue: NoInfer<Blob> }): HttpResourceRef<Blob>;
+export function downloadCustomerInvoicePdfResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<Blob, Blob>): HttpResourceRef<Blob | undefined>;
+export function downloadCustomerInvoicePdfResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<Blob, Blob>): HttpResourceRef<Blob | undefined> {
+  return httpResource.blob<Blob>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/store/v1/customer/invoices/${id()}/pdf`, options)), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function getCustomerProfileResource(options: OrvalHttpResourceOptions<CustomerProfileDto, unknown> & { defaultValue: NoInfer<CustomerProfileDto> }): HttpResourceRef<CustomerProfileDto>;
+export function getCustomerProfileResource(options?: OrvalHttpResourceOptions<CustomerProfileDto, unknown>): HttpResourceRef<CustomerProfileDto | undefined>;
+export function getCustomerProfileResource(options?: OrvalHttpResourceOptions<CustomerProfileDto, unknown>): HttpResourceRef<CustomerProfileDto | undefined> {
+  return httpResource<CustomerProfileDto>(() => applyOrvalRequestExtension(`/api/store/v1/customer/me`, options), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function listCustomerOrdersResource(params: Signal<ListCustomerOrdersParams | undefined> | undefined,
+  options: OrvalHttpResourceOptions<CustomerOrdersPageDto, unknown> & { defaultValue: NoInfer<CustomerOrdersPageDto> }): HttpResourceRef<CustomerOrdersPageDto>;
+export function listCustomerOrdersResource(params?: Signal<ListCustomerOrdersParams | undefined>,
+  options?: OrvalHttpResourceOptions<CustomerOrdersPageDto, unknown>): HttpResourceRef<CustomerOrdersPageDto | undefined>;
+export function listCustomerOrdersResource(params?: Signal<ListCustomerOrdersParams | undefined>,
+  options?: OrvalHttpResourceOptions<CustomerOrdersPageDto, unknown>): HttpResourceRef<CustomerOrdersPageDto | undefined> {
+  return httpResource<CustomerOrdersPageDto>(() => {
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/store/v1/customer/orders`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function getCustomerOrderResource(id: Signal<string | undefined>,
+  options: OrvalHttpResourceOptions<CustomerOrderDetailDto, unknown> & { defaultValue: NoInfer<CustomerOrderDetailDto> }): HttpResourceRef<CustomerOrderDetailDto>;
+export function getCustomerOrderResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<CustomerOrderDetailDto, unknown>): HttpResourceRef<CustomerOrderDetailDto | undefined>;
+export function getCustomerOrderResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<CustomerOrderDetailDto, unknown>): HttpResourceRef<CustomerOrderDetailDto | undefined> {
+  return httpResource<CustomerOrderDetailDto>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/store/v1/customer/orders/${id()}`, options)), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function lookupTrackedOrderResource(trackingLookupDto: Signal<TrackingLookupDto | undefined>,
+  options: OrvalHttpResourceOptions<CustomerOrderDetailDto, unknown> & { defaultValue: NoInfer<CustomerOrderDetailDto> }): HttpResourceRef<CustomerOrderDetailDto>;
+export function lookupTrackedOrderResource(trackingLookupDto: Signal<TrackingLookupDto | undefined>,
+  options?: OrvalHttpResourceOptions<CustomerOrderDetailDto, unknown>): HttpResourceRef<CustomerOrderDetailDto | undefined>;
+export function lookupTrackedOrderResource(trackingLookupDto: Signal<TrackingLookupDto | undefined>,
+  options?: OrvalHttpResourceOptions<CustomerOrderDetailDto, unknown>): HttpResourceRef<CustomerOrderDetailDto | undefined> {
+  return httpResource<CustomerOrderDetailDto>(() => {
+    if (trackingLookupDto() === undefined) return undefined;
+    const request = ({
+      url: `/api/store/v1/order-tracking/lookup`,
+      method: 'POST',
+      body: trackingLookupDto()
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
 export function resolveStorefrontPathResource(params: Signal<ResolveStorefrontPathParams | undefined>,
   options: OrvalHttpResourceOptions<ResolveRouteResponseDto, unknown> & { defaultValue: NoInfer<ResolveRouteResponseDto> }): HttpResourceRef<ResolveRouteResponseDto>;
 export function resolveStorefrontPathResource(params: Signal<ResolveStorefrontPathParams | undefined>,
@@ -1035,6 +1180,8 @@ export type GetAdminConfigValuesResourceResult = NonNullable<AdminConfigValuesRe
 export type ListAdminCreditMemosResourceResult = NonNullable<AdminCreditMemoListResponseDto>
 export type GetAdminCreditMemoResourceResult = NonNullable<AdminCreditMemoDetailDto>
 export type DownloadAdminCreditMemoPdfResourceResult = NonNullable<Blob>
+export type ListAdminCustomersResourceResult = NonNullable<AdminCustomerPageDto>
+export type GetAdminCustomerResourceResult = NonNullable<AdminCustomerDetailDto>
 export type GetAdminDashboardResourceResult = NonNullable<AdminDashboardDto>
 export type ListAdminInvoicesResourceResult = NonNullable<AdminInvoiceListResponseDto>
 export type GetAdminInvoiceResourceResult = NonNullable<AdminInvoiceDetailDto>
@@ -1076,6 +1223,13 @@ export type GetAdminWithdrawalResourceResult = NonNullable<WithdrawalDetailDto>
 export type GetStorefrontBootstrapResourceResult = NonNullable<StorefrontBootstrapDto>
 export type GetCartResourceResult = NonNullable<CartResponseDto>
 export type GetCartShippingRatesResourceResult = NonNullable<CartShippingRatesResponseDto>
+export type ListCustomerAddressesResourceResult = NonNullable<SavedAddressDto[]>
+export type DownloadCustomerCreditMemoPdfResourceResult = NonNullable<Blob>
+export type DownloadCustomerInvoicePdfResourceResult = NonNullable<Blob>
+export type GetCustomerProfileResourceResult = NonNullable<CustomerProfileDto>
+export type ListCustomerOrdersResourceResult = NonNullable<CustomerOrdersPageDto>
+export type GetCustomerOrderResourceResult = NonNullable<CustomerOrderDetailDto>
+export type LookupTrackedOrderResourceResult = NonNullable<CustomerOrderDetailDto>
 export type ResolveStorefrontPathResourceResult = NonNullable<ResolveRouteResponseDto>
 export type SearchStorefrontProductsResourceResult = NonNullable<StorefrontSearchResponseDto>
 export type GetStorefrontTermsResourceResult = NonNullable<StorefrontTermsDto>

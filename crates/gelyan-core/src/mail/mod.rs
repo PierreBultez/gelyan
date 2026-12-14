@@ -12,6 +12,7 @@
 //!   existing lease fencing; a possibly-accepted handoff becomes « à vérifier » (`uncertain`)
 //!   and is never automatically resent — the business action is never repeated.
 
+pub mod account;
 pub mod contract;
 pub mod health;
 pub mod kulamail;

@@ -63,6 +63,11 @@ export interface OrderSnapshot {
   billingAddressLine?: string | null;
   /** Set on the Stripe success return: the webhook settles the payment, no retry is offered. */
   paymentReturned?: boolean;
+  /**
+   * Proof for the confirmation page's account offer only (the server checks it against this
+   * order, its address and its channel). Kept when the Stripe return drops `trackingToken`.
+   */
+  accountOfferToken?: string;
 }
 
 /** Order snapshots are dropped 14 days after placement (bank transfer deadline + margin). */
@@ -221,7 +226,16 @@ export class CartStateService {
   });
 
   async loadCart(): Promise<CartDto> {
-    return this.mutate(() => this.api.getCart());
+    try {
+      return await this.mutate(() => this.api.getCart());
+    } catch (err) {
+      // An account's cart answers 404 once its session is gone (P1.4a): start a fresh cart.
+      if (this.isBrowser && problemOf(err)?.status === 404) {
+        clearStoredCartToken();
+        return this.mutate(() => this.api.getCart());
+      }
+      throw err;
+    }
   }
 
   async addItem(productId: string, qty: number): Promise<CartDto> {
@@ -343,14 +357,20 @@ export class CartStateService {
 
   /**
    * Stripe success return for this order: the webhook settles the payment, so the snapshot keeps
-   * the summary but drops the guest tracking token (no retry can be needed any more).
+   * the summary but drops the payment-retry token (no retry can be needed any more). The account
+   * offer keeps its own copy, so the order can still be attached to a new account.
    */
   markPaymentReturned(orderNumber: string): void {
     const current = this.lastOrderSignal();
     if (!current || current.orderNumber !== orderNumber || current.paymentReturned) {
       return;
     }
-    this.storeSnapshot({ ...current, paymentReturned: true, trackingToken: '' });
+    this.storeSnapshot({
+      ...current,
+      paymentReturned: true,
+      accountOfferToken: current.accountOfferToken || current.trackingToken,
+      trackingToken: '',
+    });
   }
 
   private storeSnapshot(snapshot: OrderSnapshot): void {

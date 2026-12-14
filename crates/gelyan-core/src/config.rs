@@ -523,6 +523,24 @@ impl ConfigService {
         )
     }
 
+    /// Key that signs account and guest-tracking links (P1.4a).
+    pub fn account_token_key(&self) -> crate::accounts::AccountTokenKey {
+        crate::accounts::AccountTokenKey::new(self.master_key.derive_key("gelyan/account-token/v1"))
+    }
+
+    /// Key of the login throttle subjects and silent request quotas (P1.4a).
+    pub fn account_throttle_key(&self) -> crate::accounts::ThrottleKey {
+        crate::accounts::ThrottleKey::new(self.master_key.derive_key("gelyan/login-throttle/v1"))
+    }
+
+    /// Both account keys.
+    pub fn account_keys(&self) -> crate::accounts::AccountKeys {
+        crate::accounts::AccountKeys {
+            tokens: self.account_token_key(),
+            throttle: self.account_throttle_key(),
+        }
+    }
+
     /// All registered declarative configuration sections.
     #[must_use]
     pub fn schemas(&self) -> &[gelyan_types::ConfigSectionSchema] {

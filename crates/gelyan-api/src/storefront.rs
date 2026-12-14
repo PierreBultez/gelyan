@@ -14,9 +14,9 @@ use axum::response::{IntoResponse, Response};
 use gelyan_core::{
     CreatePaymentAttemptInput, PlaceOrderInput, add_cart_item_with_services,
     create_order_payment_attempt, get_guest_cart_with_services, get_storefront_bootstrap,
-    place_order_with_services, quote_cart_shipping_rates, remove_cart_item_with_services,
-    resolve_storefront_path_page, search_storefront_products, select_cart_shipping_method,
-    update_cart_destination_with_services, update_cart_item_with_services,
+    quote_cart_shipping_rates, remove_cart_item_with_services, resolve_storefront_path_page,
+    search_storefront_products, select_cart_shipping_method, update_cart_destination_with_services,
+    update_cart_item_with_services,
 };
 use gelyan_ext::{NoopSearchEngine, SearchEngine};
 use gelyan_types::{GelyanError, ProblemDetails};
@@ -643,10 +643,23 @@ pub async fn delete_cart_item(
 )]
 pub async fn post_place_order(
     State(state): State<AppState>,
+    crate::customer::OptionalCustomer(customer): crate::customer::OptionalCustomer,
     headers: HeaderMap,
     Json(body): Json<PlaceOrderRequestDto>,
 ) -> Result<(StatusCode, Json<PlaceOrderResponseDto>), ApiError> {
     let token = require_cart_token(&headers)?;
+    // An account belongs to one channel: a session of another channel orders as a guest.
+    let customer = match customer {
+        Some(c) => {
+            let channel = gelyan_core::accounts::cart_merge::cart_channel(&state.db, token)
+                .await
+                .map_err(|err| {
+                    ApiError::from(err).with_instance("/api/store/v1/checkout/place-order")
+                })?;
+            (channel == Some(c.channel_id)).then_some(c)
+        }
+        None => None,
+    };
 
     // A closed pre-production storefront cannot be bypassed with a fabricated version.
     let expected = state.terms_version.as_deref().ok_or_else(|| {
@@ -690,9 +703,18 @@ pub async fn post_place_order(
             .with_instance("/api/store/v1/checkout/place-order")
         })?;
 
+    // A signed-in customer orders with the account's verified address (spec §3).
+    let customer_email = customer
+        .as_ref()
+        .map_or(body.customer_email, |c| c.email.clone());
+    let saved_address = (customer.is_some() && body.save_address).then(|| {
+        body.shipping_address
+            .clone()
+            .unwrap_or_else(|| body.billing_address.clone())
+    });
     let input = PlaceOrderInput {
         cart_token: token.to_owned(),
-        customer_email: body.customer_email,
+        customer_email,
         customer_first_name: body.customer_first_name,
         customer_last_name: body.customer_last_name,
         billing_address: body.billing_address,
@@ -737,16 +759,35 @@ pub async fn post_place_order(
     };
 
     let carriers = state.registry.shipping_carriers_vec();
-    let output = place_order_with_services(
+    let account = gelyan_core::orders::CheckoutAccount {
+        customer_id: customer.as_ref().map(|c| c.customer_id),
+        tracking_key: customer
+            .is_none()
+            .then(|| state.config_service.account_token_key()),
+    };
+    let output = gelyan_core::orders::place_order_for_storefront(
         &state.db,
         &input,
         payment_provider.as_ref(),
         &carriers,
         explicit_shipping,
         state.registry.checkout_hooks(),
+        &account,
     )
     .await
     .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/checkout/place-order"))?;
+
+    if let (Some(c), Some(address)) = (customer.as_ref(), saved_address.as_ref()) {
+        // The order is placed: a failed save never turns it into an error.
+        if state
+            .accounts
+            .save_checkout_address(c.customer_id, address)
+            .await
+            .is_err()
+        {
+            tracing::warn!("checkout address was not saved to the address book");
+        }
+    }
 
     Ok((StatusCode::CREATED, Json(output.into())))
 }

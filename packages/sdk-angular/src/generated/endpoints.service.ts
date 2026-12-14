@@ -24,8 +24,12 @@ import type {
 } from 'rxjs';
 
 import type {
+  AccountAcknowledgementDto,
+  AccountEmailDto,
+  AccountLinkConfirmationDto,
   AddCartItemRequestDto,
   AddOrderCommentRequestDto,
+  AddressDefaultDto,
   AdminAttributeDefinitionDto,
   AdminAttributeListResponseDto,
   AdminAttributeOptionDto,
@@ -39,6 +43,10 @@ import type {
   AdminCreditMemoDetailDto,
   AdminCreditMemoListResponseDto,
   AdminCreditMemoRefundDto,
+  AdminCustomerActionDto,
+  AdminCustomerActionResultDto,
+  AdminCustomerDetailDto,
+  AdminCustomerPageDto,
   AdminDashboardDto,
   AdminInvoiceDetailDto,
   AdminInvoiceListResponseDto,
@@ -83,7 +91,10 @@ import type {
   CancelOrderRequestDto,
   CartResponseDto,
   CartShippingRatesResponseDto,
+  ChangeCustomerPasswordParams,
   ConfirmBankTransferRequestDto,
+  ConfirmCustomerEmailChangeParams,
+  ConfirmCustomerPasswordResetParams,
   ConfirmPaymentRefundRequestDto,
   CreateAdminAttributeOptionRequestDto,
   CreateAdminAttributeRequestDto,
@@ -96,13 +107,18 @@ import type {
   CreateAdminShipmentRequestDto,
   CreateAdminTaxRuleRequestDto,
   CreatePaymentAttemptRequestDto,
+  CustomerOrderDetailDto,
+  CustomerOrdersPageDto,
+  CustomerProfileDto,
   DisposalHealthDto,
+  EmailChangeDto,
   ExportAdminOrdersCsvParams,
   FileAssistedPrivacyRequestParams,
   GenerateVariantsRequestDto,
   GenerateVariantsResponseDto,
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
+  GetAdminCustomerParams,
   GetAdminOrderViewCountsParams,
   GetAdminProductParams,
   GetAdminProductViewCountsParams,
@@ -123,6 +139,7 @@ import type {
   KulamailWebhookSecretRequest,
   ListAdminAttachableVariantCandidatesParams,
   ListAdminCreditMemosParams,
+  ListAdminCustomersParams,
   ListAdminInvoicesParams,
   ListAdminMailOutboxParams,
   ListAdminOrdersParams,
@@ -131,9 +148,14 @@ import type {
   ListAdminTaxClassesParams,
   ListAdminTaxRulesParams,
   ListAdminWithdrawalsParams,
+  ListCustomerOrdersParams,
   ListPrivacyRequestsParams,
+  LoginCustomerParams,
+  LoginRequestDto,
   MarkPaymentRefundSucceededRequestDto,
   MoveAdminCategoryRequestDto,
+  PasswordChangeDto,
+  PasswordResetConfirmDto,
   PaymentAttemptResponseDto,
   PlaceOrderRequestDto,
   PlaceOrderResponseDto,
@@ -163,12 +185,21 @@ import type {
   PrivacyRevisionDto,
   PrivacyVerificationResultDto,
   ProductMediaDto,
+  ProfilePatchDto,
   RecordLateWireRefundRequestDto,
+  RegisterCustomerParams,
+  RegistrationRequestDto,
   ReorderAdminProductMediaRequestDto,
+  RequestCustomerEmailChangeParams,
+  RequestCustomerPasswordResetParams,
+  RequestTrackingLinkParams,
+  ResendCustomerVerificationParams,
   ResolveRouteResponseDto,
   ResolveStorefrontPathParams,
   RetentionPolicyDto,
   RetentionPolicyUpdateDto,
+  SavedAddressDto,
+  SavedAddressInputDto,
   ScheduleTaxRateChangeRequestDto,
   ScheduledTaxRateChangeResponseDto,
   SearchStorefrontProductsParams,
@@ -176,9 +207,14 @@ import type {
   SetProductVariantAxesRequestDto,
   SetStoreRootCategoryRequestDto,
   ShipmentTrackInputDto,
+  SignedInDto,
+  SignedOutDto,
   StorefrontBootstrapDto,
   StorefrontSearchResponseDto,
   StorefrontTermsDto,
+  TrackingDocumentDto,
+  TrackingLinkRequestDto,
+  TrackingLookupDto,
   TransitionAdminShipmentRequestDto,
   TransitionOrderAxesRequestDto,
   UpdateAdminAttributeOptionRequestDto,
@@ -194,6 +230,7 @@ import type {
   UpdateLegalEntityTaxRegimeRequestDto,
   UploadAdminProductMediaFormDto,
   UploadSwatchImageFormDto,
+  VerifyCustomerEmailParams,
   WithdrawalCompleteRequest,
   WithdrawalDecisionRequest,
   WithdrawalDeclarationDto,
@@ -1407,6 +1444,123 @@ paths, and generates automatic 301 redirects for the category and all descendant
     ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',}
     ) as Observable<Blob>;
+  }
+
+/**
+ * @summary List customers.
+ */
+ listAdminCustomers<TData = AdminCustomerPageDto>(params?: ListAdminCustomersParams, options?: HttpClientBodyOptions): Observable<TData>;
+ listAdminCustomers<TData = AdminCustomerPageDto>(params?: ListAdminCustomersParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listAdminCustomers<TData = AdminCustomerPageDto>(params?: ListAdminCustomersParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listAdminCustomers<TData = AdminCustomerPageDto>(
+    params?: ListAdminCustomersParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/customers`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/customers`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/customers`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary Open a customer.
+ */
+ getAdminCustomer<TData = AdminCustomerDetailDto>(id: string,
+    params?: GetAdminCustomerParams, options?: HttpClientBodyOptions): Observable<TData>;
+ getAdminCustomer<TData = AdminCustomerDetailDto>(id: string,
+    params?: GetAdminCustomerParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getAdminCustomer<TData = AdminCustomerDetailDto>(id: string,
+    params?: GetAdminCustomerParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getAdminCustomer<TData = AdminCustomerDetailDto>(
+    id: string,
+    params?: GetAdminCustomerParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/customers/${id}`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/customers/${id}`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/customers/${id}`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary Run an account action (customer-data permission; logged with the actor).
+ */
+ postAdminCustomerAction<TData = AdminCustomerActionResultDto>(id: string,
+    adminCustomerActionDto: AdminCustomerActionDto, options?: HttpClientBodyOptions): Observable<TData>;
+ postAdminCustomerAction<TData = AdminCustomerActionResultDto>(id: string,
+    adminCustomerActionDto: AdminCustomerActionDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ postAdminCustomerAction<TData = AdminCustomerActionResultDto>(id: string,
+    adminCustomerActionDto: AdminCustomerActionDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  postAdminCustomerAction<TData = AdminCustomerActionResultDto>(
+    id: string,
+    adminCustomerActionDto: AdminCustomerActionDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/customers/${id}/actions`,
+      adminCustomerActionDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/customers/${id}/actions`,
+      adminCustomerActionDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/customers/${id}/actions`,
+      adminCustomerActionDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
   }
 
 /**
@@ -6078,6 +6232,946 @@ return immediately recalculated VAT / DOM / export totals.
   }
 
 /**
+ * @summary The address book.
+ */
+ listCustomerAddresses<TData = SavedAddressDto[]>( options?: HttpClientBodyOptions): Observable<TData>;
+ listCustomerAddresses<TData = SavedAddressDto[]>( options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listCustomerAddresses<TData = SavedAddressDto[]>( options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listCustomerAddresses<TData = SavedAddressDto[]>(
+     options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/store/v1/customer/addresses`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/store/v1/customer/addresses`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/store/v1/customer/addresses`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Add an address.
+ */
+ createCustomerAddress<TData = SavedAddressDto>(savedAddressInputDto: SavedAddressInputDto, options?: HttpClientBodyOptions): Observable<TData>;
+ createCustomerAddress<TData = SavedAddressDto>(savedAddressInputDto: SavedAddressInputDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ createCustomerAddress<TData = SavedAddressDto>(savedAddressInputDto: SavedAddressInputDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  createCustomerAddress<TData = SavedAddressDto>(
+    savedAddressInputDto: SavedAddressInputDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/store/v1/customer/addresses`,
+      savedAddressInputDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/store/v1/customer/addresses`,
+      savedAddressInputDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/store/v1/customer/addresses`,
+      savedAddressInputDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Replace an address.
+ */
+ updateCustomerAddress<TData = SavedAddressDto>(id: string,
+    savedAddressInputDto: SavedAddressInputDto, options?: HttpClientBodyOptions): Observable<TData>;
+ updateCustomerAddress<TData = SavedAddressDto>(id: string,
+    savedAddressInputDto: SavedAddressInputDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ updateCustomerAddress<TData = SavedAddressDto>(id: string,
+    savedAddressInputDto: SavedAddressInputDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  updateCustomerAddress<TData = SavedAddressDto>(
+    id: string,
+    savedAddressInputDto: SavedAddressInputDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.put<TData>(
+      `/api/store/v1/customer/addresses/${id}`,
+      savedAddressInputDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.put<TData>(
+      `/api/store/v1/customer/addresses/${id}`,
+      savedAddressInputDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.put<TData>(
+      `/api/store/v1/customer/addresses/${id}`,
+      savedAddressInputDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Delete an address (a removed default passes to the most recent address).
+ */
+ deleteCustomerAddress<TData = void>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ deleteCustomerAddress<TData = void>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ deleteCustomerAddress<TData = void>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  deleteCustomerAddress<TData = void>(
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.delete<TData>(
+      `/api/store/v1/customer/addresses/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.delete<TData>(
+      `/api/store/v1/customer/addresses/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.delete<TData>(
+      `/api/store/v1/customer/addresses/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Make an address the default billing and/or shipping address.
+ */
+ setCustomerDefaultAddress<TData = SavedAddressDto>(id: string,
+    addressDefaultDto: AddressDefaultDto, options?: HttpClientBodyOptions): Observable<TData>;
+ setCustomerDefaultAddress<TData = SavedAddressDto>(id: string,
+    addressDefaultDto: AddressDefaultDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ setCustomerDefaultAddress<TData = SavedAddressDto>(id: string,
+    addressDefaultDto: AddressDefaultDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  setCustomerDefaultAddress<TData = SavedAddressDto>(
+    id: string,
+    addressDefaultDto: AddressDefaultDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/store/v1/customer/addresses/${id}/default`,
+      addressDefaultDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/store/v1/customer/addresses/${id}/default`,
+      addressDefaultDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/store/v1/customer/addresses/${id}/default`,
+      addressDefaultDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary A sealed credit note of one of the customer's orders.
+ */
+ downloadCustomerCreditMemoPdf(id: string, options?: HttpClientBodyOptions): Observable<Blob>;
+ downloadCustomerCreditMemoPdf(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<Blob>>;
+ downloadCustomerCreditMemoPdf(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<Blob>>;
+  downloadCustomerCreditMemoPdf(
+    id: string, options?: HttpClientObserveOptions): Observable<Blob | HttpEvent<Blob> | AngularHttpResponse<Blob>> {
+    if (options?.observe === 'events') {
+      return this.http.get(
+      `/api/store/v1/customer/credit-memos/${id}/pdf`,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',}
+    ) as Observable<HttpEvent<Blob>>;
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get(
+      `/api/store/v1/customer/credit-memos/${id}/pdf`,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',}
+    ) as Observable<AngularHttpResponse<Blob>>;
+    }
+
+    return this.http.get(
+      `/api/store/v1/customer/credit-memos/${id}/pdf`,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',}
+    ) as Observable<Blob>;
+  }
+
+/**
+ * @summary Request an email change (current password required).
+ */
+ requestCustomerEmailChange<TData = AccountAcknowledgementDto>(emailChangeDto: EmailChangeDto,
+    params?: RequestCustomerEmailChangeParams, options?: HttpClientBodyOptions): Observable<TData>;
+ requestCustomerEmailChange<TData = AccountAcknowledgementDto>(emailChangeDto: EmailChangeDto,
+    params?: RequestCustomerEmailChangeParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ requestCustomerEmailChange<TData = AccountAcknowledgementDto>(emailChangeDto: EmailChangeDto,
+    params?: RequestCustomerEmailChangeParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  requestCustomerEmailChange<TData = AccountAcknowledgementDto>(
+    emailChangeDto: EmailChangeDto,
+    params?: RequestCustomerEmailChangeParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/store/v1/customer/email-change`,
+      emailChangeDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/store/v1/customer/email-change`,
+      emailChangeDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/store/v1/customer/email-change`,
+      emailChangeDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary Confirm the new address with its link and the account password; every session is revoked
+and a fresh one opened.
+ */
+ confirmCustomerEmailChange<TData = SignedInDto>(accountLinkConfirmationDto: AccountLinkConfirmationDto,
+    params?: ConfirmCustomerEmailChangeParams, options?: HttpClientBodyOptions): Observable<TData>;
+ confirmCustomerEmailChange<TData = SignedInDto>(accountLinkConfirmationDto: AccountLinkConfirmationDto,
+    params?: ConfirmCustomerEmailChangeParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ confirmCustomerEmailChange<TData = SignedInDto>(accountLinkConfirmationDto: AccountLinkConfirmationDto,
+    params?: ConfirmCustomerEmailChangeParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  confirmCustomerEmailChange<TData = SignedInDto>(
+    accountLinkConfirmationDto: AccountLinkConfirmationDto,
+    params?: ConfirmCustomerEmailChangeParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/store/v1/customer/email-change/confirm`,
+      accountLinkConfirmationDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/store/v1/customer/email-change/confirm`,
+      accountLinkConfirmationDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/store/v1/customer/email-change/confirm`,
+      accountLinkConfirmationDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary Confirm the address with the link of the verification message and the account password;
+opens a session.
+ */
+ verifyCustomerEmail<TData = SignedInDto>(accountLinkConfirmationDto: AccountLinkConfirmationDto,
+    params?: VerifyCustomerEmailParams, options?: HttpClientBodyOptions): Observable<TData>;
+ verifyCustomerEmail<TData = SignedInDto>(accountLinkConfirmationDto: AccountLinkConfirmationDto,
+    params?: VerifyCustomerEmailParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ verifyCustomerEmail<TData = SignedInDto>(accountLinkConfirmationDto: AccountLinkConfirmationDto,
+    params?: VerifyCustomerEmailParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  verifyCustomerEmail<TData = SignedInDto>(
+    accountLinkConfirmationDto: AccountLinkConfirmationDto,
+    params?: VerifyCustomerEmailParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/store/v1/customer/email-verifications`,
+      accountLinkConfirmationDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/store/v1/customer/email-verifications`,
+      accountLinkConfirmationDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/store/v1/customer/email-verifications`,
+      accountLinkConfirmationDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary Send a new verification link (always `202`).
+ */
+ resendCustomerVerification<TData = AccountAcknowledgementDto>(accountEmailDto: AccountEmailDto,
+    params?: ResendCustomerVerificationParams, options?: HttpClientBodyOptions): Observable<TData>;
+ resendCustomerVerification<TData = AccountAcknowledgementDto>(accountEmailDto: AccountEmailDto,
+    params?: ResendCustomerVerificationParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ resendCustomerVerification<TData = AccountAcknowledgementDto>(accountEmailDto: AccountEmailDto,
+    params?: ResendCustomerVerificationParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  resendCustomerVerification<TData = AccountAcknowledgementDto>(
+    accountEmailDto: AccountEmailDto,
+    params?: ResendCustomerVerificationParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/store/v1/customer/email-verifications/resend`,
+      accountEmailDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/store/v1/customer/email-verifications/resend`,
+      accountEmailDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/store/v1/customer/email-verifications/resend`,
+      accountEmailDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary A sealed invoice of one of the customer's orders.
+ */
+ downloadCustomerInvoicePdf(id: string, options?: HttpClientBodyOptions): Observable<Blob>;
+ downloadCustomerInvoicePdf(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<Blob>>;
+ downloadCustomerInvoicePdf(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<Blob>>;
+  downloadCustomerInvoicePdf(
+    id: string, options?: HttpClientObserveOptions): Observable<Blob | HttpEvent<Blob> | AngularHttpResponse<Blob>> {
+    if (options?.observe === 'events') {
+      return this.http.get(
+      `/api/store/v1/customer/invoices/${id}/pdf`,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',}
+    ) as Observable<HttpEvent<Blob>>;
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get(
+      `/api/store/v1/customer/invoices/${id}/pdf`,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',}
+    ) as Observable<AngularHttpResponse<Blob>>;
+    }
+
+    return this.http.get(
+      `/api/store/v1/customer/invoices/${id}/pdf`,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',}
+    ) as Observable<Blob>;
+  }
+
+/**
+ * @summary The signed-in customer's profile.
+ */
+ getCustomerProfile<TData = CustomerProfileDto>( options?: HttpClientBodyOptions): Observable<TData>;
+ getCustomerProfile<TData = CustomerProfileDto>( options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getCustomerProfile<TData = CustomerProfileDto>( options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getCustomerProfile<TData = CustomerProfileDto>(
+     options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/store/v1/customer/me`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/store/v1/customer/me`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/store/v1/customer/me`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Update the profile (order snapshots are never rewritten).
+ */
+ updateCustomerProfile<TData = CustomerProfileDto>(profilePatchDto: ProfilePatchDto, options?: HttpClientBodyOptions): Observable<TData>;
+ updateCustomerProfile<TData = CustomerProfileDto>(profilePatchDto: ProfilePatchDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ updateCustomerProfile<TData = CustomerProfileDto>(profilePatchDto: ProfilePatchDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  updateCustomerProfile<TData = CustomerProfileDto>(
+    profilePatchDto: ProfilePatchDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.patch<TData>(
+      `/api/store/v1/customer/me`,
+      profilePatchDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.patch<TData>(
+      `/api/store/v1/customer/me`,
+      profilePatchDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.patch<TData>(
+      `/api/store/v1/customer/me`,
+      profilePatchDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary « Mes commandes ».
+ */
+ listCustomerOrders<TData = CustomerOrdersPageDto>(params?: ListCustomerOrdersParams, options?: HttpClientBodyOptions): Observable<TData>;
+ listCustomerOrders<TData = CustomerOrdersPageDto>(params?: ListCustomerOrdersParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listCustomerOrders<TData = CustomerOrdersPageDto>(params?: ListCustomerOrdersParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listCustomerOrders<TData = CustomerOrdersPageDto>(
+    params?: ListCustomerOrdersParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/store/v1/customer/orders`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/store/v1/customer/orders`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/store/v1/customer/orders`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary One order of the customer (`404` for anything else, archived orders included).
+ */
+ getCustomerOrder<TData = CustomerOrderDetailDto>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ getCustomerOrder<TData = CustomerOrderDetailDto>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getCustomerOrder<TData = CustomerOrderDetailDto>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getCustomerOrder<TData = CustomerOrderDetailDto>(
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/store/v1/customer/orders/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/store/v1/customer/orders/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/store/v1/customer/orders/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Change the password (current password required; other sessions are revoked).
+ */
+ changeCustomerPassword<TData = void>(passwordChangeDto: PasswordChangeDto,
+    params?: ChangeCustomerPasswordParams, options?: HttpClientBodyOptions): Observable<TData>;
+ changeCustomerPassword<TData = void>(passwordChangeDto: PasswordChangeDto,
+    params?: ChangeCustomerPasswordParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ changeCustomerPassword<TData = void>(passwordChangeDto: PasswordChangeDto,
+    params?: ChangeCustomerPasswordParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  changeCustomerPassword<TData = void>(
+    passwordChangeDto: PasswordChangeDto,
+    params?: ChangeCustomerPasswordParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/store/v1/customer/password`,
+      passwordChangeDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/store/v1/customer/password`,
+      passwordChangeDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/store/v1/customer/password`,
+      passwordChangeDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary Request a password reset link (always `202`, CNIL §56).
+ */
+ requestCustomerPasswordReset<TData = AccountAcknowledgementDto>(accountEmailDto: AccountEmailDto,
+    params?: RequestCustomerPasswordResetParams, options?: HttpClientBodyOptions): Observable<TData>;
+ requestCustomerPasswordReset<TData = AccountAcknowledgementDto>(accountEmailDto: AccountEmailDto,
+    params?: RequestCustomerPasswordResetParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ requestCustomerPasswordReset<TData = AccountAcknowledgementDto>(accountEmailDto: AccountEmailDto,
+    params?: RequestCustomerPasswordResetParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  requestCustomerPasswordReset<TData = AccountAcknowledgementDto>(
+    accountEmailDto: AccountEmailDto,
+    params?: RequestCustomerPasswordResetParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/store/v1/customer/password-resets`,
+      accountEmailDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/store/v1/customer/password-resets`,
+      accountEmailDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/store/v1/customer/password-resets`,
+      accountEmailDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary Choose a new password with the reset link; revokes every session and opens a fresh one.
+ */
+ confirmCustomerPasswordReset<TData = SignedInDto>(passwordResetConfirmDto: PasswordResetConfirmDto,
+    params?: ConfirmCustomerPasswordResetParams, options?: HttpClientBodyOptions): Observable<TData>;
+ confirmCustomerPasswordReset<TData = SignedInDto>(passwordResetConfirmDto: PasswordResetConfirmDto,
+    params?: ConfirmCustomerPasswordResetParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ confirmCustomerPasswordReset<TData = SignedInDto>(passwordResetConfirmDto: PasswordResetConfirmDto,
+    params?: ConfirmCustomerPasswordResetParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  confirmCustomerPasswordReset<TData = SignedInDto>(
+    passwordResetConfirmDto: PasswordResetConfirmDto,
+    params?: ConfirmCustomerPasswordResetParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/store/v1/customer/password-resets/confirm`,
+      passwordResetConfirmDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/store/v1/customer/password-resets/confirm`,
+      passwordResetConfirmDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/store/v1/customer/password-resets/confirm`,
+      passwordResetConfirmDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary Create an account (always `202`, whatever the address).
+ */
+ registerCustomer<TData = AccountAcknowledgementDto>(registrationRequestDto: RegistrationRequestDto,
+    params?: RegisterCustomerParams, options?: HttpClientBodyOptions): Observable<TData>;
+ registerCustomer<TData = AccountAcknowledgementDto>(registrationRequestDto: RegistrationRequestDto,
+    params?: RegisterCustomerParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ registerCustomer<TData = AccountAcknowledgementDto>(registrationRequestDto: RegistrationRequestDto,
+    params?: RegisterCustomerParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  registerCustomer<TData = AccountAcknowledgementDto>(
+    registrationRequestDto: RegistrationRequestDto,
+    params?: RegisterCustomerParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/store/v1/customer/registrations`,
+      registrationRequestDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/store/v1/customer/registrations`,
+      registrationRequestDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/store/v1/customer/registrations`,
+      registrationRequestDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary Sign in; merges the browser's guest cart into the account's cart.
+ */
+ loginCustomer<TData = SignedInDto>(loginRequestDto: LoginRequestDto,
+    params?: LoginCustomerParams, options?: HttpClientBodyOptions): Observable<TData>;
+ loginCustomer<TData = SignedInDto>(loginRequestDto: LoginRequestDto,
+    params?: LoginCustomerParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ loginCustomer<TData = SignedInDto>(loginRequestDto: LoginRequestDto,
+    params?: LoginCustomerParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  loginCustomer<TData = SignedInDto>(
+    loginRequestDto: LoginRequestDto,
+    params?: LoginCustomerParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/store/v1/customer/sessions`,
+      loginRequestDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/store/v1/customer/sessions`,
+      loginRequestDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/store/v1/customer/sessions`,
+      loginRequestDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary Sign out: the session ends, the cart stays with the account, the browser starts without one.
+ */
+ logoutCustomer<TData = SignedOutDto>( options?: HttpClientBodyOptions): Observable<TData>;
+ logoutCustomer<TData = SignedOutDto>( options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ logoutCustomer<TData = SignedOutDto>( options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  logoutCustomer<TData = SignedOutDto>(
+     options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.delete<TData>(
+      `/api/store/v1/customer/sessions/current`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.delete<TData>(
+      `/api/store/v1/customer/sessions/current`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.delete<TData>(
+      `/api/store/v1/customer/sessions/current`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Download a sealed document with the tracking link.
+ */
+ downloadTrackedOrderDocument(id: string,
+    trackingDocumentDto: TrackingDocumentDto, options?: HttpClientBodyOptions): Observable<Blob>;
+ downloadTrackedOrderDocument(id: string,
+    trackingDocumentDto: TrackingDocumentDto, options?: HttpClientEventOptions): Observable<HttpEvent<Blob>>;
+ downloadTrackedOrderDocument(id: string,
+    trackingDocumentDto: TrackingDocumentDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<Blob>>;
+  downloadTrackedOrderDocument(
+    id: string,
+    trackingDocumentDto: TrackingDocumentDto, options?: HttpClientObserveOptions): Observable<Blob | HttpEvent<Blob> | AngularHttpResponse<Blob>> {
+    if (options?.observe === 'events') {
+      return this.http.post(
+      `/api/store/v1/order-tracking/documents/${id}`,
+      trackingDocumentDto,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',}
+    ) as Observable<HttpEvent<Blob>>;
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post(
+      `/api/store/v1/order-tracking/documents/${id}`,
+      trackingDocumentDto,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',}
+    ) as Observable<AngularHttpResponse<Blob>>;
+    }
+
+    return this.http.post(
+      `/api/store/v1/order-tracking/documents/${id}`,
+      trackingDocumentDto,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',}
+    ) as Observable<Blob>;
+  }
+
+/**
+ * @summary Ask for a new tracking link (always `202`; the link goes to the order's own address).
+ */
+ requestTrackingLink<TData = AccountAcknowledgementDto>(trackingLinkRequestDto: TrackingLinkRequestDto,
+    params?: RequestTrackingLinkParams, options?: HttpClientBodyOptions): Observable<TData>;
+ requestTrackingLink<TData = AccountAcknowledgementDto>(trackingLinkRequestDto: TrackingLinkRequestDto,
+    params?: RequestTrackingLinkParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ requestTrackingLink<TData = AccountAcknowledgementDto>(trackingLinkRequestDto: TrackingLinkRequestDto,
+    params?: RequestTrackingLinkParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  requestTrackingLink<TData = AccountAcknowledgementDto>(
+    trackingLinkRequestDto: TrackingLinkRequestDto,
+    params?: RequestTrackingLinkParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/store/v1/order-tracking/links`,
+      trackingLinkRequestDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/store/v1/order-tracking/links`,
+      trackingLinkRequestDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/store/v1/order-tracking/links`,
+      trackingLinkRequestDto,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary Open an order with its tracking link (any failure is `404 tracking_link_invalid`).
+ */
+ lookupTrackedOrder<TData = CustomerOrderDetailDto>(trackingLookupDto: TrackingLookupDto, options?: HttpClientBodyOptions): Observable<TData>;
+ lookupTrackedOrder<TData = CustomerOrderDetailDto>(trackingLookupDto: TrackingLookupDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ lookupTrackedOrder<TData = CustomerOrderDetailDto>(trackingLookupDto: TrackingLookupDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  lookupTrackedOrder<TData = CustomerOrderDetailDto>(
+    trackingLookupDto: TrackingLookupDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/store/v1/order-tracking/lookup`,
+      trackingLookupDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/store/v1/order-tracking/lookup`,
+      trackingLookupDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/store/v1/order-tracking/lookup`,
+      trackingLookupDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
  * @summary Create a serialized retry payment attempt on a pending/failed order (`checkout-and-payment-state-machine.md §6.3`).
  */
  createOrderPaymentAttempt<TData = PaymentAttemptResponseDto>(id: string,
@@ -6426,6 +7520,9 @@ export type UpdateAdminConfigValuesClientResult = NonNullable<AdminConfigValuesR
 export type ListAdminCreditMemosClientResult = NonNullable<AdminCreditMemoListResponseDto>
 export type GetAdminCreditMemoClientResult = NonNullable<AdminCreditMemoDetailDto>
 export type DownloadAdminCreditMemoPdfClientResult = NonNullable<Blob>
+export type ListAdminCustomersClientResult = NonNullable<AdminCustomerPageDto>
+export type GetAdminCustomerClientResult = NonNullable<AdminCustomerDetailDto>
+export type PostAdminCustomerActionClientResult = NonNullable<AdminCustomerActionResultDto>
 export type GetAdminDashboardClientResult = NonNullable<AdminDashboardDto>
 export type ListAdminInvoicesClientResult = NonNullable<AdminInvoiceListResponseDto>
 export type GetAdminInvoiceClientResult = NonNullable<AdminInvoiceDetailDto>
@@ -6551,6 +7648,30 @@ export type UpdateCartItemClientResult = NonNullable<CartResponseDto>
 export type SelectCartShippingClientResult = NonNullable<CartResponseDto>
 export type GetCartShippingRatesClientResult = NonNullable<CartShippingRatesResponseDto>
 export type PlaceOrderClientResult = NonNullable<PlaceOrderResponseDto>
+export type ListCustomerAddressesClientResult = NonNullable<SavedAddressDto[]>
+export type CreateCustomerAddressClientResult = NonNullable<SavedAddressDto>
+export type UpdateCustomerAddressClientResult = NonNullable<SavedAddressDto>
+export type DeleteCustomerAddressClientResult = NonNullable<void>
+export type SetCustomerDefaultAddressClientResult = NonNullable<SavedAddressDto>
+export type DownloadCustomerCreditMemoPdfClientResult = NonNullable<Blob>
+export type RequestCustomerEmailChangeClientResult = NonNullable<AccountAcknowledgementDto>
+export type ConfirmCustomerEmailChangeClientResult = NonNullable<SignedInDto>
+export type VerifyCustomerEmailClientResult = NonNullable<SignedInDto>
+export type ResendCustomerVerificationClientResult = NonNullable<AccountAcknowledgementDto>
+export type DownloadCustomerInvoicePdfClientResult = NonNullable<Blob>
+export type GetCustomerProfileClientResult = NonNullable<CustomerProfileDto>
+export type UpdateCustomerProfileClientResult = NonNullable<CustomerProfileDto>
+export type ListCustomerOrdersClientResult = NonNullable<CustomerOrdersPageDto>
+export type GetCustomerOrderClientResult = NonNullable<CustomerOrderDetailDto>
+export type ChangeCustomerPasswordClientResult = NonNullable<void>
+export type RequestCustomerPasswordResetClientResult = NonNullable<AccountAcknowledgementDto>
+export type ConfirmCustomerPasswordResetClientResult = NonNullable<SignedInDto>
+export type RegisterCustomerClientResult = NonNullable<AccountAcknowledgementDto>
+export type LoginCustomerClientResult = NonNullable<SignedInDto>
+export type LogoutCustomerClientResult = NonNullable<SignedOutDto>
+export type DownloadTrackedOrderDocumentClientResult = NonNullable<Blob>
+export type RequestTrackingLinkClientResult = NonNullable<AccountAcknowledgementDto>
+export type LookupTrackedOrderClientResult = NonNullable<CustomerOrderDetailDto>
 export type CreateOrderPaymentAttemptClientResult = NonNullable<PaymentAttemptResponseDto>
 export type DownloadPrivacyExportClientResult = NonNullable<PrivacyExportDocumentDto>
 export type SubmitPrivacyRequestClientResult = NonNullable<PrivacyAcknowledgementDto>

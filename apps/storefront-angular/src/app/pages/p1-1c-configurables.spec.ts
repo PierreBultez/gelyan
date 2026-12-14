@@ -19,6 +19,7 @@ import {
   flushBootstrap,
   productFixture,
   settle,
+  guestAccountProvider,
 } from '../testing/fixtures';
 import { ProductCardComponent, type ProductCardData } from '../ui/product-card.component';
 import {
@@ -341,7 +342,7 @@ describe('P1.1c Configurable ProductPageComponent (5 states, SEO & ProductGroup)
   function setupProductPage(detail: StorefrontProductDetailDto) {
     TestBed.configureTestingModule({
       imports: [ProductPageComponent],
-      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
+      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting(), guestAccountProvider()],
     });
     httpMock = TestBed.inject(HttpTestingController);
     const fixture = TestBed.createComponent(ProductPageComponent);
@@ -443,7 +444,7 @@ describe('P1.1c ProductCardComponent (responsive 4/2 swatches, preview & virtual
   it('caps swatches to 4 desktop / 2 mobile with +N overflow, previews image on click, and updates title queryParams', async () => {
     TestBed.configureTestingModule({
       imports: [ProductCardComponent],
-      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
+      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting(), guestAccountProvider()],
     });
     httpMock = TestBed.inject(HttpTestingController);
 
@@ -515,7 +516,7 @@ describe('P1.1c ProductCardComponent (responsive 4/2 swatches, preview & virtual
   it('shows virtual product note instead of stock badge on virtual cards', async () => {
     TestBed.configureTestingModule({
       imports: [ProductCardComponent],
-      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
+      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting(), guestAccountProvider()],
     });
     httpMock = TestBed.inject(HttpTestingController);
 
@@ -549,7 +550,7 @@ describe('P1.1c Cart variant line & 100% virtual checkout', () => {
   it('renders variant options, parent deep-link, and virtual note in CartPageComponent', async () => {
     TestBed.configureTestingModule({
       imports: [CartPageComponent],
-      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
+      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting(), guestAccountProvider()],
     });
     httpMock = TestBed.inject(HttpTestingController);
 
@@ -594,7 +595,7 @@ describe('P1.1c Cart variant line & 100% virtual checkout', () => {
   it('hides shipping sections, collects billing-only address, and submits shipping_address: null on 100% virtual checkout', async () => {
     TestBed.configureTestingModule({
       imports: [CheckoutPageComponent],
-      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
+      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting(), guestAccountProvider()],
     });
     httpMock = TestBed.inject(HttpTestingController);
 
@@ -679,7 +680,7 @@ describe('P1.1c Cart variant line & 100% virtual checkout', () => {
   it('preserves shipping sections for a mixed cart (physical + virtual)', async () => {
     TestBed.configureTestingModule({
       imports: [CheckoutPageComponent],
-      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
+      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting(), guestAccountProvider()],
     });
     httpMock = TestBed.inject(HttpTestingController);
 

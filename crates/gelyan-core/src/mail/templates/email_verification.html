@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="{{ locale }}">
+<head><meta charset="utf-8"><title>Confirmez votre adresse e-mail — {{ shop.name }}</title></head>
+<body style="font-family: sans-serif; color: #1a1a1a; line-height: 1.5;">
+  <p>Bonjour {{ account.display_name }},</p>
+  <p>Pour activer votre compte {{ shop.name }}, confirmez votre adresse e-mail :</p>
+  <p><a href="{{ link.url }}">Confirmer mon adresse e-mail</a> (lien à usage unique, valable jusqu'au {{ link.expires_at_display }}).</p>
+  <p>Si vous n'avez pas créé de compte, ignorez ce message : le compte non confirmé sera supprimé automatiquement sous 7 jours.</p>
+  <p><a href="{{ shop.origin }}">{{ shop.name }}</a></p>
+</body>
+</html>

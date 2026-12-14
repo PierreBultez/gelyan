@@ -25,6 +25,7 @@ import {
   MAIL_STATE_LABELS,
   MAIL_STATE_OPTIONS,
   MAIL_TEMPLATE_LABELS,
+  MAIL_TEMPLATE_OPTIONS,
   COMPLETENESS_LABELS,
   FULFILLMENT_STATUS_LABELS,
   NEXT_ACTION_BANNER_LABELS,
@@ -210,17 +211,27 @@ describe('mail outbox labels (P1.3a)', () => {
     expect(mailCheckLabel('kulamail_rate_limited')).toContain('patienter');
   });
 
-  it('labels the six message templates and the failure categories', () => {
-    expect(Object.keys(MAIL_TEMPLATE_LABELS).sort()).toEqual(
-      [
-        'guest_tracking_link',
-        'invoice',
-        'order_confirmation',
-        'password_reset',
-        'shipment_tracking',
-        'withdrawal_acknowledgment',
-      ].sort(),
-    );
+  it('labels the eleven queue message templates, offers each as a filter, and the failure categories', () => {
+    const queued = [
+      'guest_tracking_link',
+      'invoice',
+      'order_confirmation',
+      'password_reset',
+      'shipment_tracking',
+      'withdrawal_acknowledgment',
+      'email_verification',
+      'account_exists',
+      'email_change_verification',
+      'email_change_notice',
+      'password_changed',
+    ].sort();
+    expect(Object.keys(MAIL_TEMPLATE_LABELS).sort()).toEqual(queued);
+    expect(MAIL_TEMPLATE_OPTIONS.map((o) => o.value).sort()).toEqual(queued);
+    expect(new Set(Object.values(MAIL_TEMPLATE_LABELS)).size).toBe(queued.length);
+    expect(mailTemplateLabel('email_change_notice')).toBe('Avis de changement d’adresse (ancienne adresse)');
+    expect(mailTemplateLabel('privacy_verification')).toBe('Lien de confirmation RGPD');
+    expect(mailFailureCodeLabel('key_rotated')).toContain('ancienne clé');
+    expect(mailFailureCodeLabel('link_expired')).toContain('Lien expiré');
     expect(mailTemplateLabel('invoice')).toBe('Facture (PDF scellé)');
     expect(mailTemplateLabel('unknown_template')).toBe('Message transactionnel');
     expect(mailFailureCategoryLabel('uncertain')).toBe('Issue incertaine (peut-être reçu)');

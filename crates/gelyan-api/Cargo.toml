@@ -35,4 +35,5 @@ hex.workspace = true
 hmac.workspace = true
 image.workspace = true
 tokio.workspace = true
+tracing-subscriber.workspace = true
 url.workspace = true

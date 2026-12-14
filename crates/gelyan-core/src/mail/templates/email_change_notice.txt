@@ -1,0 +1,7 @@
+Bonjour {{ account.display_name }},
+
+Le {{ change.requested_at_display }}, une demande a été faite pour remplacer l'adresse e-mail de votre compte {{ shop.name }}{% if change.new_email_masked %} par {{ change.new_email_masked }}{% endif %}. Le changement n'aura lieu que si la nouvelle adresse est confirmée.
+
+Si vous n'êtes pas à l'origine de cette demande, contactez-nous sans attendre à {{ shop.contact_email }} ({{ seller.legal_name }}, {{ seller.address }}). Par sécurité, la réinitialisation du mot de passe est suspendue pendant 72 heures après un changement d'adresse.
+
+{{ shop.name }} — {{ shop.origin }}

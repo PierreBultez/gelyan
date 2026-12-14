@@ -8,7 +8,7 @@ use gelyan_types::{GelyanError, Money};
 use rust_decimal::Decimal;
 use sqlx::PgPool;
 
-struct TestShipping;
+pub struct TestShipping;
 
 #[async_trait::async_trait]
 impl ShippingCarrier for TestShipping {
@@ -37,14 +37,24 @@ impl ShippingCarrier for TestShipping {
     }
 }
 
+#[allow(dead_code)]
 pub fn checkout_state(pool: PgPool) -> AppState {
-    let registry = Arc::new(
-        GelyanBuilder::new()
-            .register_payment_provider(Arc::new(BankTransferProvider::demo()))
-            .register_shipping_carrier(Arc::new(TestShipping))
-            .build()
-            .expect("registry"),
-    );
+    checkout_state_with(pool, None)
+}
+
+/// Same, with a private media storage (sealed Factur-X documents).
+#[allow(dead_code)]
+pub fn checkout_state_with(
+    pool: PgPool,
+    media: Option<Arc<dyn gelyan_ext::MediaStorage>>,
+) -> AppState {
+    let mut builder = GelyanBuilder::new()
+        .register_payment_provider(Arc::new(BankTransferProvider::demo()))
+        .register_shipping_carrier(Arc::new(TestShipping));
+    if let Some(media) = media {
+        builder = builder.with_media_storage(media);
+    }
+    let registry = Arc::new(builder.build().expect("registry"));
     let config = Arc::new(ConfigService::from_registry(
         pool.clone(),
         MasterKey::generate(),

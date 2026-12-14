@@ -4,6 +4,7 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 
+import { AccountService } from '../core/account.service';
 import { CartStateService } from '../core/cart-state.service';
 import { formatDateFr, formatDateTimeFr } from '../core/format';
 import { SeoService } from '../core/seo.service';
@@ -39,6 +40,17 @@ const ORDER_NUMBER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/;
           </span>
         </p>
       </div>
+
+      @if (account.customer() === null) {
+        <section class="kp-panel kp-pad kp-stack mt-6 gap-3" aria-labelledby="account-offer-title" data-testid="account-offer">
+          <h2 id="account-offer-title" class="kp-h4">Créer un compte</h2>
+          <p>Retrouvez cette commande, ses factures et vos adresses dans un espace client. Nous enverrons un lien
+             de confirmation à {{ order.customerEmail }} ; la commande sera rattachée au compte une fois l’adresse confirmée.</p>
+          <a class="kp-btn kp-btn--secondary self-start" routerLink="/compte/inscription"
+             [state]="{ email: order.customerEmail, orderId: order.orderId,
+                        orderToken: order.accountOfferToken || order.trackingToken || null }">Créer mon compte</a>
+        </section>
+      }
 
       <div class="kp-cols kp-cols--84 kp-cols--g64 items-start pt-6">
         <div class="kp-stack gap-6">
@@ -188,6 +200,7 @@ const ORDER_NUMBER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/;
 })
 export class OrderConfirmationPageComponent {
   protected readonly cartState = inject(CartStateService);
+  protected readonly account = inject(AccountService);
   private readonly route = inject(ActivatedRoute);
   private readonly clipboard = inject(Clipboard);
   private readonly snackBar = inject(MatSnackBar);
@@ -229,7 +242,10 @@ export class OrderConfirmationPageComponent {
   constructor() {
     inject(SeoService).setPage({ title: 'Commande enregistrée', noindex: true });
     // Move focus to the heading so screen readers announce the outcome (maquette: h1 tabindex=-1).
-    afterNextRender(() => this.heading()?.nativeElement.focus());
+    afterNextRender(() => {
+      this.heading()?.nativeElement.focus();
+      void this.account.refresh();
+    });
     // Stripe success return for this tab's order: no retry can be needed, drop the tracking token.
     effect(() => {
       const order = this.order();

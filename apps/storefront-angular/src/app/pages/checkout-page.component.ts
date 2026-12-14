@@ -14,7 +14,11 @@ import {
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatSelectModule } from '@angular/material/select';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import type { CartDto, ShippingRateOptionDto, StorefrontCountryDto } from '@gelyan/sdk-angular';
+import { type CartDto, GelyanAPIService, type SavedAddressDto, type ShippingRateOptionDto, type StorefrontCountryDto } from '@gelyan/sdk-angular';
+import { firstValueFrom } from 'rxjs';
+
+import { AccountService } from '../core/account.service';
+import { addressLine as savedAddressLine } from '../core/account-text';
 
 import {
   CartStateService,
@@ -204,10 +208,19 @@ function addressLine(
                 <legend class="kp-row float-left mb-4 w-full gap-3">
                   <span class="kp-section-n" aria-hidden="true">1</span><span class="kp-h4">Coordonnées</span>
                 </legend>
-                <kp-field label="Adresse e-mail" for="email" hint="Pour la confirmation et le suivi de la commande." [error]="err(checkoutForm.email)">
-                  <input class="kp-input" id="email" type="email" autocomplete="email" [formField]="checkoutForm.email"
-                    [attr.aria-invalid]="inv(checkoutForm.email)" [attr.aria-describedby]="desc('email', true, checkoutForm.email)" />
-                </kp-field>
+                @if (account.customer(); as me) {
+                  <p class="clear-both" data-testid="checkout-signed-in">
+                    Connecté en tant que <span class="kp-strong">{{ me.email }}</span>. La confirmation et le suivi
+                    arriveront à cette adresse, et la commande sera visible dans votre compte.
+                  </p>
+                } @else {
+                  <kp-field label="Adresse e-mail" for="email" hint="Pour la confirmation et le suivi de la commande." [error]="err(checkoutForm.email)">
+                    <input class="kp-input" id="email" type="email" autocomplete="email" [formField]="checkoutForm.email"
+                      [attr.aria-invalid]="inv(checkoutForm.email)" [attr.aria-describedby]="desc('email', true, checkoutForm.email)" />
+                  </kp-field>
+                  <p class="kp-sm">Déjà client ?
+                    <a class="kp-link" routerLink="/compte/connexion" [queryParams]="{ retour: '/checkout' }">Se connecter</a></p>
+                }
               </fieldset>
 
               @if (!cart.requires_shipping) {
@@ -223,6 +236,18 @@ function addressLine(
                 </legend>
                 @if (!cart.requires_shipping) {
                   <p class="kp-help clear-both">Elle figure sur la facture et détermine la TVA applicable.</p>
+                }
+                @if (savedAddresses().length > 0) {
+                  <label class="kp-field clear-both" for="saved-address">
+                    <span class="kp-label">Utiliser une adresse enregistrée</span>
+                    <select id="saved-address" class="kp-select" data-testid="saved-address-picker"
+                            (change)="useSavedAddress($any($event.target).value)">
+                      <option value="">Saisir une autre adresse</option>
+                      @for (a of savedAddresses(); track a.id) {
+                        <option [value]="a.id" [selected]="a.id === pickedAddress()">{{ savedLine(a.address) }}</option>
+                      }
+                    </select>
+                  </label>
                 }
                 <div class="kp-form2">
                   <kp-field label="Prénom" for="firstName" [error]="err(checkoutForm.firstName)">
@@ -382,6 +407,13 @@ function addressLine(
                 </fieldset>
               }
 
+              @if (account.customer() && !pickedAddress()) {
+                <label class="flex items-center gap-2" data-testid="save-address">
+                  <input type="checkbox" [checked]="saveAddress()" (change)="saveAddress.set($any($event.target).checked)" />
+                  Enregistrer cette adresse dans mon compte
+                </label>
+              }
+
               <fieldset class="kp-panel kp-pad kp-stack m-0 gap-3" id="payment" tabindex="-1">
                 <legend class="kp-row float-left mb-4 w-full gap-3">
                   <span class="kp-section-n" aria-hidden="true">{{ cart.requires_shipping ? 4 : 3 }}</span><span class="kp-h4">Paiement</span>
@@ -497,6 +529,17 @@ function addressLine(
 export class CheckoutPageComponent implements OnInit {
   protected readonly cartState = inject(CartStateService);
   protected readonly store = inject(StoreContextService);
+  protected readonly account = inject(AccountService);
+  private readonly accountApi = inject(GelyanAPIService);
+  protected readonly savedAddresses = signal<SavedAddressDto[]>([]);
+  protected readonly pickedAddress = signal<string | null>(null);
+  /**
+   * Saved-address fields the checkout form has no input for (recipient company, region): sent
+   * with the order while the picked address is in use, dropped when another one is chosen.
+   */
+  private readonly pickedExtras = signal<{ company: string | null; region: string | null }>({ company: null, region: null });
+  protected readonly saveAddress = signal(false);
+  protected readonly savedLine = savedAddressLine;
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
   private readonly document = inject(DOCUMENT);
@@ -803,22 +846,73 @@ export class CheckoutPageComponent implements OnInit {
   }
 
   ngOnInit(): void {
+    let cartAligned: Promise<unknown>;
     if (this.queryParams().get('retry_order')) {
-      return; // Stripe cancel return: nothing to load, the snapshot drives the screen
-    }
-    const existing = this.cartState.cart();
-    if (existing) {
+      cartAligned = Promise.resolve(); // Stripe cancel return: the snapshot drives the screen
+    } else if (this.cartState.cart()) {
       // Synchronously, before the first change detection runs the destination effect.
-      void this.initFrom(existing);
+      void this.initFrom(this.cartState.cart()!);
+      cartAligned = Promise.resolve();
+    } else {
+      cartAligned = this.cartState
+        .loadCart()
+        .then((cart) => {
+          void this.initFrom(cart);
+        })
+        .catch((err: unknown) => {
+          this.initialized.set(true);
+          this.pageError.set(problemMessage(err, 'Impossible de charger votre panier. Réessayez.'));
+        });
+    }
+    void this.loadAccount(cartAligned);
+  }
+
+  /**
+   * Signed-in customer: account address for the order, saved addresses on offer (P1.4a). The
+   * default address is applied only once the form is aligned on the cart (`cartAligned`): in
+   * the other order, the cart's saved destination would overwrite the country and postcode of
+   * the picked address and leave a composite address. The destination effect then syncs the
+   * rates once for the picked address.
+   */
+  private async loadAccount(cartAligned: Promise<unknown>): Promise<void> {
+    const me = await this.account.refresh();
+    if (!me) return;
+    this.model.update((prev) => ({ ...prev, email: me.email }));
+    const [addresses] = await Promise.all([
+      firstValueFrom(this.accountApi.listCustomerAddresses()).catch(() => [] as SavedAddressDto[]),
+      cartAligned,
+    ]);
+    this.savedAddresses.set(addresses);
+    // A cart without shipping uses the form for the billing address only.
+    const needsShipping = this.cartState.cart()?.requires_shipping !== false;
+    const preferred =
+      addresses.find((a) => (needsShipping ? a.is_default_shipping : a.is_default_billing)) ?? addresses[0];
+    const m = this.model();
+    const blank = !m.street1.trim() && !m.city.trim() && !m.firstName.trim() && !m.lastName.trim();
+    if (preferred && blank) this.useSavedAddress(preferred.id);
+  }
+
+  protected useSavedAddress(id: string): void {
+    const saved = this.savedAddresses().find((a) => a.id === id);
+    this.pickedAddress.set(saved ? saved.id : null);
+    if (!saved) {
+      this.pickedExtras.set({ company: null, region: null });
       return;
     }
-    void this.cartState
-      .loadCart()
-      .then((cart) => this.initFrom(cart))
-      .catch((err: unknown) => {
-        this.initialized.set(true);
-        this.pageError.set(problemMessage(err, 'Impossible de charger votre panier. Réessayez.'));
-      });
+    const a = saved.address;
+    this.pickedExtras.set({ company: a.company?.trim() || null, region: a.region?.trim() || null });
+    this.model.update((prev) => ({
+      ...prev,
+      firstName: a.first_name,
+      lastName: a.last_name,
+      street1: a.street_line1,
+      street2: a.street_line2 ?? '',
+      postcode: a.postcode,
+      city: a.city,
+      countryCode: a.country_code,
+      // The previous recipient's number never follows another address.
+      phone: a.phone ?? '',
+    }));
   }
 
   /** Align the form on the cart's saved destination, then allow destination syncs. */
@@ -999,20 +1093,27 @@ export class CheckoutPageComponent implements OnInit {
     const v = this.model();
     const company = v.isCompany ? v.companyName.trim() : '';
     const countryName = (code: string) => this.countries().find((c) => c.code === code)?.name_fr ?? code;
+    // A picked saved address keeps its recipient company (delivery at a workplace) and region,
+    // whatever the buyer's own tax status. The billing address only ever names the buyer's
+    // company: a private buyer is never invoiced as a business.
+    const extras = this.pickedAddress() ? this.pickedExtras() : { company: null, region: null };
     const address = {
       first_name: v.firstName.trim(),
       last_name: v.lastName.trim(),
-      company: company || undefined,
+      company: (cart.requires_shipping ? extras.company || company : company) || undefined,
       street_line1: v.street1.trim(),
       street_line2: v.street2.trim() || undefined,
       city: v.city.trim(),
+      region: extras.region || undefined,
       postcode: v.postcode.trim(),
       country_code: v.countryCode.trim().toUpperCase(),
       phone: v.phone.trim() || undefined,
     };
     const billing =
-      !cart.requires_shipping || v.billingSame
+      !cart.requires_shipping
         ? address
+        : v.billingSame
+        ? { ...address, company: company || undefined }
         : {
             first_name: v.billingFirstName.trim(),
             last_name: v.billingLastName.trim(),
@@ -1020,6 +1121,7 @@ export class CheckoutPageComponent implements OnInit {
             street_line1: v.billingStreet1.trim(),
             street_line2: v.billingStreet2.trim() || undefined,
             city: v.billingCity.trim(),
+            region: undefined,
             postcode: v.billingPostcode.trim(),
             country_code: v.billingCountryCode.trim().toUpperCase(),
             phone: v.phone.trim() || undefined,
@@ -1052,6 +1154,7 @@ export class CheckoutPageComponent implements OnInit {
           terms_accepted: true,
           terms_version: termsVersion,
           expected_grand_total: { amount: cart.grand_total.amount, currency: cart.currency_code },
+          save_address: !!this.account.customer() && !this.pickedAddress() && this.saveAddress(),
         },
         {
           paymentMethod,

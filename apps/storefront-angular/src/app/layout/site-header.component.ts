@@ -57,6 +57,10 @@ import { IconComponent } from '../ui/icon.component';
           </nav>
           <gelyan-search-bar class="kp-search hidden lg:block" />
           <div class="kp-row -mr-2.5 ml-auto gap-1">
+            <a class="kp-btn kp-btn--ghost" routerLink="/compte" data-testid="header-account">
+              <kp-icon name="user" />
+              <span class="sr-only lg:not-sr-only">Compte</span>
+            </a>
             <a class="kp-btn kp-btn--ghost" routerLink="/cart">
               <kp-icon name="cart" />
               <span class="sr-only lg:not-sr-only">Panier</span>
