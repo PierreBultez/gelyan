@@ -1,0 +1,920 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
+//! Official Gelyan Mondial Relay Pick-Up Point Shipping Module (`gelyan-shipping-mondial-relay`, zero Axum).
+//!
+//! Implements `GelyanModule` + `ShippingCarrier` from `gelyan-ext`:
+//! - Methods: `relay` (`24R`, standard Point Relais®) and optional `relay_xl` (`24L`, disabled by default).
+//! - Weight-band pricing per enabled destination country (`FR` default; `BE` & `LU` opt-in), with
+//!   optional free-shipping threshold and `tax_included` matching the active channel.
+//! - API1 SOAP `WSI4_PointRelais_Recherche` over the fixed official HTTPS endpoint (or a test-only
+//!   loopback stub), uppercase MD5 `Security` signature, `quick-xml`, 3 s connect / 6 s total timeout,
+//!   zero automatic retries, zero redirects, bounded response body, and sanitized error categories.
+
+pub mod config;
+pub mod soap;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use gelyan_ext::{
+    CarrierErrorCategory, ConfigResolver, GelyanModule, PickupCarrierStatus, PickupPoint,
+    PickupPointSearch, ShippingCarrier, ShippingRateQuote, ShippingRateRequest, carrier_error,
+};
+use gelyan_types::{
+    ConfigSectionSchema, ConfigSectionSchemaWithMetadata, GelyanError, Money, Scope,
+};
+use rust_decimal::Decimal;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+pub use config::{
+    CONFIG_ALLOWED_COUNTRIES, CONFIG_CREDENTIALS_ENSEIGNE, CONFIG_CREDENTIALS_PRIVATE_KEY,
+    CONFIG_ENABLED, CONFIG_FREE_SHIPPING_THRESHOLD, CONFIG_MAX_RESULTS, CONFIG_MAX_WEIGHT_GRAMS,
+    CONFIG_RELAY_ENABLED, CONFIG_RELAY_TITLE, CONFIG_RELAY_XL_ENABLED, CONFIG_RELAY_XL_TITLE,
+    CONFIG_WEIGHT_BANDS, DEFAULT_MAX_RESULTS, DEFAULT_MAX_WEIGHT_GRAMS, METHOD_RELAY,
+    METHOD_RELAY_XL, MONDIAL_RELAY_CARRIER_CODE, MONDIAL_RELAY_MODULE_ID, MondialRelayConfig,
+    WeightBandRow, config_section_schema_with_defaults, default_weight_bands,
+};
+pub use soap::{
+    CONNECT_TIMEOUT, MAX_RESPONSE_BYTES, OFFICIAL_API1_ENDPOINT, REQUEST_TIMEOUT, Wsi4Outcome,
+    Wsi4SearchParams, build_wsi4_soap_envelope, is_closed_for_coming_week, paris_date_of,
+    parse_loopback_test_endpoint, parse_wsi4_response,
+};
+
+/// Injectable clock for deterministic 7-day closure filtering tests.
+pub type Clock = Arc<dyn Fn() -> OffsetDateTime + Send + Sync>;
+
+/// Official Mondial Relay shipping carrier (`mondial_relay`).
+#[derive(Clone)]
+pub struct MondialRelayCarrier {
+    config: MondialRelayConfig,
+    config_resolver: Option<Arc<dyn ConfigResolver>>,
+    http: reqwest::Client,
+    endpoint: String,
+    clock: Clock,
+}
+
+impl std::fmt::Debug for MondialRelayCarrier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MondialRelayCarrier")
+            .field("config", &self.config)
+            .field("has_config_resolver", &self.config_resolver.is_some())
+            .field(
+                "endpoint_is_official",
+                &(self.endpoint == OFFICIAL_API1_ENDPOINT),
+            )
+            .finish()
+    }
+}
+
+impl MondialRelayCarrier {
+    /// Construct a Mondial Relay carrier targeting the fixed official HTTPS endpoint.
+    pub fn new(config: MondialRelayConfig) -> Result<Self, GelyanError> {
+        config.validate()?;
+        let http = soap::build_http_client()?;
+        Ok(Self {
+            config,
+            config_resolver: None,
+            http,
+            endpoint: OFFICIAL_API1_ENDPOINT.to_owned(),
+            clock: Arc::new(OffsetDateTime::now_utc),
+        })
+    }
+
+    /// Construct with safe disabled defaults (awaiting merchant API1 credentials in Admin).
+    pub fn with_defaults() -> Result<Self, GelyanError> {
+        Self::new(MondialRelayConfig::default())
+    }
+
+    /// Override the endpoint ONLY with a validated literal loopback URL for local/E2E mock tests.
+    pub fn with_loopback_test_origin(mut self, origin: &str) -> Result<Self, GelyanError> {
+        self.endpoint = parse_loopback_test_endpoint(origin)?;
+        Ok(self)
+    }
+
+    /// Attach a shared `reqwest::Client` (caller must configure timeouts and no-redirect policy).
+    #[must_use]
+    pub fn with_http_client(mut self, client: reqwest::Client) -> Self {
+        self.http = client;
+        self
+    }
+
+    /// Attach a live multi-scope [`ConfigResolver`].
+    #[must_use]
+    pub fn with_config_resolver(mut self, resolver: Arc<dyn ConfigResolver>) -> Self {
+        self.config_resolver = Some(resolver);
+        self
+    }
+
+    /// Override the clock for deterministic closure-window tests.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    async fn resolve_config_for_scope(
+        &self,
+        channel_id: Uuid,
+        store_id: Uuid,
+    ) -> Result<MondialRelayConfig, GelyanError> {
+        let Some(resolver) = &self.config_resolver else {
+            return Ok(self.config.clone());
+        };
+        let scope = Scope::Store(store_id);
+        let mut overrides = resolver
+            .get_module_values(scope, MONDIAL_RELAY_MODULE_ID)
+            .await?;
+
+        // Secrets are resolved separately via `get_secret` (Channel/Global inheritance).
+        if let Some(enseigne) = resolver
+            .get_secret(scope, MONDIAL_RELAY_MODULE_ID, CONFIG_CREDENTIALS_ENSEIGNE)
+            .await?
+        {
+            overrides.insert(
+                CONFIG_CREDENTIALS_ENSEIGNE.to_owned(),
+                serde_json::Value::String(enseigne),
+            );
+        } else if let Some(enseigne) = resolver
+            .get_secret(
+                Scope::Channel(channel_id),
+                MONDIAL_RELAY_MODULE_ID,
+                CONFIG_CREDENTIALS_ENSEIGNE,
+            )
+            .await?
+        {
+            overrides.insert(
+                CONFIG_CREDENTIALS_ENSEIGNE.to_owned(),
+                serde_json::Value::String(enseigne),
+            );
+        }
+
+        if let Some(private_key) = resolver
+            .get_secret(
+                scope,
+                MONDIAL_RELAY_MODULE_ID,
+                CONFIG_CREDENTIALS_PRIVATE_KEY,
+            )
+            .await?
+        {
+            overrides.insert(
+                CONFIG_CREDENTIALS_PRIVATE_KEY.to_owned(),
+                serde_json::Value::String(private_key),
+            );
+        } else if let Some(private_key) = resolver
+            .get_secret(
+                Scope::Channel(channel_id),
+                MONDIAL_RELAY_MODULE_ID,
+                CONFIG_CREDENTIALS_PRIVATE_KEY,
+            )
+            .await?
+        {
+            overrides.insert(
+                CONFIG_CREDENTIALS_PRIVATE_KEY.to_owned(),
+                serde_json::Value::String(private_key),
+            );
+        }
+
+        match self.config.apply_overrides(&overrides) {
+            Ok(cfg) => Ok(cfg),
+            Err(_) => {
+                // Invalid stored overrides fail closed (disabled) rather than crashing checkout.
+                let mut disabled = self.config.clone();
+                disabled.enabled = false;
+                Ok(disabled)
+            }
+        }
+    }
+
+    fn today_paris(&self) -> time::Date {
+        paris_date_of((self.clock)())
+    }
+}
+
+impl GelyanModule for MondialRelayCarrier {
+    fn id(&self) -> &'static str {
+        MONDIAL_RELAY_MODULE_ID
+    }
+
+    fn name(&self) -> &'static str {
+        "Mondial Relay"
+    }
+
+    fn version(&self) -> &'static str {
+        env!("CARGO_PKG_VERSION")
+    }
+
+    fn config_sections(&self) -> Vec<ConfigSectionSchema> {
+        vec![config_section_schema_with_defaults(&self.config).into()]
+    }
+
+    fn config_sections_with_metadata(&self) -> Vec<ConfigSectionSchemaWithMetadata> {
+        vec![config_section_schema_with_defaults(&self.config)]
+    }
+
+    fn validate_config(
+        &self,
+        _scope: Scope,
+        merged_explicit: &BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), GelyanError> {
+        let _ = self.config.apply_overrides(merged_explicit)?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl ShippingCarrier for MondialRelayCarrier {
+    fn code(&self) -> &'static str {
+        MONDIAL_RELAY_CARRIER_CODE
+    }
+
+    fn title(&self) -> &'static str {
+        "Mondial Relay"
+    }
+
+    fn supports_pickup_points(&self) -> bool {
+        true
+    }
+
+    fn method_supports_pickup_points(&self, method_code: &str) -> bool {
+        matches!(method_code, METHOD_RELAY | METHOD_RELAY_XL)
+    }
+
+    async fn is_enabled_for_scope(
+        &self,
+        channel_id: Uuid,
+        store_id: Uuid,
+    ) -> Result<bool, GelyanError> {
+        let cfg = self.resolve_config_for_scope(channel_id, store_id).await?;
+        Ok(cfg.is_effectively_enabled())
+    }
+
+    async fn quote_rates(
+        &self,
+        request: &ShippingRateRequest,
+    ) -> Result<Vec<ShippingRateQuote>, GelyanError> {
+        if request.item_count == 0 || request.total_weight_grams <= 0 {
+            return Ok(Vec::new());
+        }
+        let cfg = self
+            .resolve_config_for_scope(request.channel_id, request.store_id)
+            .await?;
+        if !cfg.is_effectively_enabled() {
+            return Ok(Vec::new());
+        }
+        let dest_country = request.destination_country.trim().to_ascii_uppercase();
+        if !cfg.allows_country(&dest_country) {
+            return Ok(Vec::new());
+        }
+        if request.total_weight_grams > cfg.max_weight_grams {
+            return Ok(Vec::new());
+        }
+
+        let order_amount = if request.channel_tax_included {
+            request.subtotal_incl_tax
+        } else {
+            request.subtotal_excl_tax
+        };
+        let is_free = cfg
+            .free_shipping_threshold
+            .is_some_and(|threshold| order_amount >= threshold);
+        let d = request.currency_minor_units;
+
+        let mut quotes = Vec::new();
+        let candidates: [(&str, bool, &str, &str); 2] = [
+            (
+                METHOD_RELAY,
+                cfg.relay_enabled,
+                &cfg.relay_title,
+                "Retrait en Point Relais Mondial Relay.",
+            ),
+            (
+                METHOD_RELAY_XL,
+                cfg.relay_xl_enabled,
+                &cfg.relay_xl_title,
+                "Retrait en Point Relais XL Mondial Relay.",
+            ),
+        ];
+
+        for (method_code, enabled, title, desc) in candidates {
+            if !enabled {
+                continue;
+            }
+            let Some((_, band_price)) =
+                cfg.matching_band(&dest_country, method_code, request.total_weight_grams)
+            else {
+                continue;
+            };
+            let amount_val = if is_free { Decimal::ZERO } else { band_price };
+            quotes.push(ShippingRateQuote {
+                carrier_code: MONDIAL_RELAY_CARRIER_CODE.to_owned(),
+                method_code: method_code.to_owned(),
+                carrier_title: self.title().to_owned(),
+                method_title: title.to_owned(),
+                description: Some(desc.to_owned()),
+                amount: Money::rounded(amount_val, request.currency, d),
+                price_tax_included: request.channel_tax_included,
+                estimated_days_min: Some(3),
+                estimated_days_max: Some(5),
+                is_pickup_point: true,
+            });
+        }
+
+        Ok(quotes)
+    }
+
+    async fn search_pickup_points(
+        &self,
+        channel_id: Uuid,
+        store_id: Uuid,
+        search: &PickupPointSearch,
+    ) -> Result<Vec<PickupPoint>, GelyanError> {
+        let cfg = self.resolve_config_for_scope(channel_id, store_id).await?;
+        let Some((enseigne, private_key)) = cfg.valid_credentials() else {
+            return Err(carrier_error(CarrierErrorCategory::Misconfigured));
+        };
+        if !cfg.enabled || !cfg.is_method_enabled(&search.method_code) {
+            return Err(carrier_error(CarrierErrorCategory::Rejected));
+        }
+        let country = search.country_code.trim().to_ascii_uppercase();
+        if !cfg.allows_country(&country) {
+            return Err(carrier_error(CarrierErrorCategory::Rejected));
+        }
+        if search.total_weight_grams < 0 || search.total_weight_grams > cfg.max_weight_grams {
+            return Ok(Vec::new());
+        }
+
+        let max_results = search.max_results.min(cfg.max_results).clamp(1, 20);
+        let params = Wsi4SearchParams::for_postcode_search(
+            enseigne,
+            &country,
+            &search.postcode,
+            search.city.as_deref(),
+            search.total_weight_grams,
+            &search.method_code,
+            max_results,
+        );
+        let envelope = build_wsi4_soap_envelope(&params, private_key)?;
+        let body = soap::send_wsi4_request(&self.http, &self.endpoint, envelope).await?;
+
+        match parse_wsi4_response(
+            &body,
+            &search.method_code,
+            search.total_weight_grams,
+            self.today_paris(),
+            true,
+        )? {
+            Wsi4Outcome::Points(mut pts) => {
+                let cap = cfg.effective_max_weight_grams(&search.method_code);
+                for pt in &mut pts {
+                    pt.max_weight_grams = Some(pt.max_weight_grams.map_or(cap, |w| w.min(cap)));
+                }
+                pts.retain(|pt| {
+                    pt.max_weight_grams
+                        .is_none_or(|max_w| search.total_weight_grams <= max_w)
+                });
+                pts.truncate(usize::from(max_results));
+                Ok(pts)
+            }
+            Wsi4Outcome::PointNotFound => Ok(Vec::new()),
+        }
+    }
+
+    async fn get_pickup_point(
+        &self,
+        channel_id: Uuid,
+        store_id: Uuid,
+        method_code: &str,
+        country_code: &str,
+        id: &str,
+    ) -> Result<Option<PickupPoint>, GelyanError> {
+        let cfg = self.resolve_config_for_scope(channel_id, store_id).await?;
+        let Some((enseigne, private_key)) = cfg.valid_credentials() else {
+            return Err(carrier_error(CarrierErrorCategory::Misconfigured));
+        };
+        if !cfg.enabled || !cfg.is_method_enabled(method_code) {
+            return Ok(None);
+        }
+        let country = country_code.trim().to_ascii_uppercase();
+        if !cfg.allows_country(&country) {
+            return Ok(None);
+        }
+        let clean_id = id.trim();
+        if clean_id.is_empty() || clean_id.len() > 32 {
+            return Ok(None);
+        }
+
+        let params = Wsi4SearchParams::for_point_lookup(enseigne, &country, clean_id, method_code);
+        let envelope = build_wsi4_soap_envelope(&params, private_key)?;
+        let body = soap::send_wsi4_request(&self.http, &self.endpoint, envelope).await?;
+
+        match parse_wsi4_response(&body, method_code, 0, self.today_paris(), false)? {
+            Wsi4Outcome::Points(pts) => {
+                let cap = cfg.effective_max_weight_grams(method_code);
+                Ok(pts.into_iter().find(|p| p.id == clean_id).map(|mut pt| {
+                    pt.max_weight_grams = Some(pt.max_weight_grams.map_or(cap, |w| w.min(cap)));
+                    pt
+                }))
+            }
+            Wsi4Outcome::PointNotFound => Ok(None),
+        }
+    }
+
+    async fn pickup_weight_band_key(
+        &self,
+        channel_id: Uuid,
+        store_id: Uuid,
+        method_code: &str,
+        country_code: &str,
+        total_weight_grams: i64,
+    ) -> Result<i64, GelyanError> {
+        let cfg = self.resolve_config_for_scope(channel_id, store_id).await?;
+        Ok(cfg
+            .matching_band(country_code, method_code, total_weight_grams)
+            .map_or(total_weight_grams, |(up_to, _)| up_to))
+    }
+
+    async fn pickup_connection_status(
+        &self,
+        channel_id: Uuid,
+        store_id: Uuid,
+    ) -> PickupCarrierStatus {
+        let Ok(cfg) = self.resolve_config_for_scope(channel_id, store_id).await else {
+            return PickupCarrierStatus::Unavailable;
+        };
+        if !cfg.enabled {
+            return PickupCarrierStatus::Disabled;
+        }
+        match (&cfg.enseigne, &cfg.private_key) {
+            (None, _) | (_, None) => PickupCarrierStatus::MissingCredentials,
+            (Some(e), Some(k))
+                if !config::is_valid_enseigne(e) || !config::is_valid_private_key(k) =>
+            {
+                PickupCarrierStatus::InvalidCredentials
+            }
+            _ => PickupCarrierStatus::Ready,
+        }
+    }
+
+    async fn test_pickup_connection(
+        &self,
+        channel_id: Uuid,
+        store_id: Uuid,
+    ) -> Result<usize, GelyanError> {
+        let cfg = self.resolve_config_for_scope(channel_id, store_id).await?;
+        let Some((enseigne, private_key)) = cfg.valid_credentials() else {
+            return Err(carrier_error(CarrierErrorCategory::Misconfigured));
+        };
+        // Synthetic query using a public Paris postcode (75001) with zero customer data.
+        let params = Wsi4SearchParams::for_postcode_search(
+            enseigne,
+            "FR",
+            "75001",
+            None,
+            1_000,
+            METHOD_RELAY,
+            5,
+        );
+        let envelope = build_wsi4_soap_envelope(&params, private_key)?;
+        let body = soap::send_wsi4_request(&self.http, &self.endpoint, envelope).await?;
+        match parse_wsi4_response(&body, METHOD_RELAY, 1_000, self.today_paris(), true)? {
+            Wsi4Outcome::Points(pts) => Ok(pts.len()),
+            Wsi4Outcome::PointNotFound => Ok(0),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr;
+
+    use super::*;
+    use gelyan_ext::{PickupPointKind, classify_carrier_error};
+    use gelyan_types::CurrencyCode;
+    use md5::Digest;
+    use proptest::prelude::*;
+    use time::macros::date;
+
+    fn sample_xml_response() -> &'static [u8] {
+        br#"<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
+  <soap:Body>
+    <WSI4_PointRelais_RechercheResponse xmlns="http://www.mondialrelay.fr/webservice/">
+      <WSI4_PointRelais_RechercheResult>
+        <STAT>0</STAT>
+        <PointsRelais>
+          <PointRelais_Details>
+            <Num>000202</Num>
+            <LgAdr1>LOCKER PARMENTIER 24/7</LgAdr1>
+            <LgAdr2></LgAdr2>
+            <LgAdr3>88 AVENUE PARMENTIER</LgAdr3>
+            <LgAdr4></LgAdr4>
+            <CP>75011</CP>
+            <Ville>PARIS</Ville>
+            <Pays>FR</Pays>
+            <Latitude>48,8654321</Latitude>
+            <Longitude>2,3745678</Longitude>
+            <TypeActivite>APM</TypeActivite>
+            <PoidsMaxi>15000</PoidsMaxi>
+            <Distance>950</Distance>
+            <Information>ACCES PMR</Information>
+            <Horaires_Lundi><string>0000</string><string>2400</string><string>0000</string><string>0000</string></Horaires_Lundi>
+            <Horaires_Mardi><string>0000</string><string>2400</string><string>0000</string><string>0000</string></Horaires_Mardi>
+            <Horaires_Mercredi><string>0000</string><string>2400</string><string>0000</string><string>0000</string></Horaires_Mercredi>
+            <Horaires_Jeudi><string>0000</string><string>2400</string><string>0000</string><string>0000</string></Horaires_Jeudi>
+            <Horaires_Vendredi><string>0000</string><string>2400</string><string>0000</string><string>0000</string></Horaires_Vendredi>
+            <Horaires_Samedi><string>0000</string><string>2400</string><string>0000</string><string>0000</string></Horaires_Samedi>
+            <Horaires_Dimanche><string>0000</string><string>2400</string><string>0000</string><string>0000</string></Horaires_Dimanche>
+          </PointRelais_Details>
+          <PointRelais_Details>
+            <Num>000101</Num>
+            <LgAdr1>LIBRAIRIE VOLTAIRE</LgAdr1>
+            <LgAdr2>ANGLE RUE OBERKAMPF</LgAdr2>
+            <LgAdr3>14 BOULEVARD VOLTAIRE</LgAdr3>
+            <LgAdr4></LgAdr4>
+            <CP>75011</CP>
+            <Ville>PARIS</Ville>
+            <Pays>FR</Pays>
+            <Latitude>48.8610000</Latitude>
+            <Longitude>2.3701000</Longitude>
+            <TypeActivite>5942</TypeActivite>
+            <PoidsMaxi>25000</PoidsMaxi>
+            <Distance>320</Distance>
+            <Horaires_Lundi><string>0900</string><string>1230</string><string>1400</string><string>1900</string></Horaires_Lundi>
+            <Horaires_Mardi><string>0900</string><string>1900</string><string>0000</string><string>0000</string></Horaires_Mardi>
+            <Horaires_Dimanche><string>0000</string><string>0000</string><string>0000</string><string>0000</string></Horaires_Dimanche>
+            <Informations_Dispo>
+              <Periode><Debut>24/12/2026</Debut><Fin>26/12/2026</Fin></Periode>
+            </Informations_Dispo>
+          </PointRelais_Details>
+          <PointRelais_Details>
+            <Num>000303</Num>
+            <LgAdr1>PRESSING FERME SEMAINE</LgAdr1>
+            <LgAdr3>2 RUE DE LA ROQUETTE</LgAdr3>
+            <CP>75011</CP>
+            <Ville>PARIS</Ville>
+            <Pays>FR</Pays>
+            <PoidsMaxi>25000</PoidsMaxi>
+            <Distance>100</Distance>
+            <Informations_Dispo>
+              <Periode><Debut>12/12/2026</Debut><Fin>25/12/2026</Fin></Periode>
+            </Informations_Dispo>
+          </PointRelais_Details>
+        </PointsRelais>
+      </WSI4_PointRelais_RechercheResult>
+    </WSI4_PointRelais_RechercheResponse>
+  </soap:Body>
+</soap:Envelope>"#
+    }
+
+    #[test]
+    fn md5_security_key_matches_documented_concatenation_order() {
+        let params = Wsi4SearchParams::for_postcode_search(
+            "BDTEST13",
+            "FR",
+            "75011",
+            None,
+            1000,
+            METHOD_RELAY,
+            10,
+        );
+        // Concatenation: "BDTEST13" + "FR" + "" + "" + "75011" + "" + "" + "" + "1000" + "24R" + "0" + "" + "" + "" + "10" + "PrivateK"
+        let expected_concat = "BDTEST13FR75011100024R010PrivateK";
+        let expected = hex::encode_upper(md5::Md5::digest(expected_concat.as_bytes()));
+        assert_eq!(params.compute_security_key("PrivateK"), expected);
+        assert_eq!(params.compute_security_key("PrivateK").len(), 32);
+        assert!(
+            params
+                .compute_security_key("PrivateK")
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        );
+
+        // Verify MD5 against RFC 1321 + V-5.14 p. 7 example (originally computed with "PrivateK")
+        assert_eq!(
+            hex::encode_upper(md5::Md5::digest(b"BDTEST1312345678FRPrivateK")),
+            "33DA5F122DAA40241087CC7845BEA4B1"
+        );
+        assert_eq!(
+            hex::encode_upper(md5::Md5::digest(b"BDTEST1312345678FRTestAPI1key")),
+            "C3CE60FD2CE00764A00CEF8175E8D51D"
+        );
+
+        // V-5.14 requires Poids >= 15 g when positive weight is supplied.
+        let light = Wsi4SearchParams::for_postcode_search(
+            "BDTEST13",
+            "FR",
+            "75011",
+            None,
+            5,
+            METHOD_RELAY,
+            10,
+        );
+        assert_eq!(light.poids, "15");
+    }
+
+    #[test]
+    fn soap_envelope_escapes_xml_special_characters() {
+        let params = Wsi4SearchParams::for_postcode_search(
+            "BDTEST13",
+            "FR",
+            "75011",
+            Some("Saint-<Denis>&Co"),
+            500,
+            METHOD_RELAY,
+            10,
+        );
+        let xml = build_wsi4_soap_envelope(&params, "PrivateK").unwrap();
+        assert!(xml.contains("Saint-&lt;Denis&gt;&amp;Co"));
+        assert!(!xml.contains("PrivateK"));
+    }
+
+    #[test]
+    fn parse_response_filters_weight_and_week_closures_and_sorts_by_distance() {
+        let today = date!(2026 - 12 - 14);
+        let Wsi4Outcome::Points(pts) =
+            parse_wsi4_response(sample_xml_response(), METHOD_RELAY, 1000, today, true).unwrap()
+        else {
+            panic!("expected points");
+        };
+        // Point 000303 (closed 12..25 Dec) is excluded; remaining sorted by distance (320 m then 950 m).
+        assert_eq!(pts.len(), 2);
+        assert_eq!(pts[0].id, "000101");
+        assert_eq!(pts[0].name, "LIBRAIRIE VOLTAIRE");
+        assert_eq!(
+            pts[0].street_lines,
+            vec!["14 BOULEVARD VOLTAIRE", "ANGLE RUE OBERKAMPF"]
+        );
+        assert_eq!(pts[0].distance_meters, Some(320));
+        assert_eq!(pts[0].point_kind, PickupPointKind::Shop);
+        assert_eq!(pts[0].opening_hours[0].slots.len(), 2);
+        assert_eq!(pts[0].closures.len(), 1);
+        assert_eq!(pts[0].closures[0].from, date!(2026 - 12 - 24));
+        assert_eq!(pts[0].closures[0].to, date!(2026 - 12 - 26));
+
+        assert_eq!(pts[1].id, "000202");
+        assert_eq!(pts[1].point_kind, PickupPointKind::Locker);
+        assert_eq!(pts[1].wheelchair_accessible, Some(true));
+        assert_eq!(
+            pts[1].latitude,
+            Some(Decimal::from_str("48.8654321").unwrap())
+        );
+        assert_eq!(
+            pts[1].longitude,
+            Some(Decimal::from_str("2.3745678").unwrap())
+        );
+
+        // Weight 20 000 g excludes locker 000202 (max 15 000 g) and keeps shop 000101 (max 25 000 g).
+        let Wsi4Outcome::Points(heavy) =
+            parse_wsi4_response(sample_xml_response(), METHOD_RELAY, 20_000, today, true).unwrap()
+        else {
+            panic!("expected points");
+        };
+        assert_eq!(heavy.len(), 1);
+        assert_eq!(heavy[0].id, "000101");
+    }
+
+    #[test]
+    fn stat_error_codes_map_to_sanitized_categories() {
+        let make = |stat: &str| {
+            format!(
+                r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><WSI4_PointRelais_RechercheResponse xmlns="http://api.mondialrelay.com/"><WSI4_PointRelais_RechercheResult><STAT>{stat}</STAT></WSI4_PointRelais_RechercheResult></WSI4_PointRelais_RechercheResponse></soap:Body></soap:Envelope>"#
+            )
+        };
+        let today = date!(2026 - 12 - 14);
+        for stat in ["1", "2", "95", "97"] {
+            let err = parse_wsi4_response(make(stat).as_bytes(), METHOD_RELAY, 1000, today, true)
+                .unwrap_err();
+            assert_eq!(
+                classify_carrier_error(&err),
+                Some(CarrierErrorCategory::Misconfigured)
+            );
+        }
+        for stat in ["26", "27", "20"] {
+            let err = parse_wsi4_response(make(stat).as_bytes(), METHOD_RELAY, 1000, today, true)
+                .unwrap_err();
+            assert_eq!(
+                classify_carrier_error(&err),
+                Some(CarrierErrorCategory::Rejected)
+            );
+        }
+        assert_eq!(
+            parse_wsi4_response(make("70").as_bytes(), METHOD_RELAY, 1000, today, false).unwrap(),
+            Wsi4Outcome::PointNotFound
+        );
+        for stat in ["98", "99"] {
+            let err = parse_wsi4_response(make(stat).as_bytes(), METHOD_RELAY, 1000, today, true)
+                .unwrap_err();
+            assert_eq!(
+                classify_carrier_error(&err),
+                Some(CarrierErrorCategory::Unavailable)
+            );
+        }
+    }
+
+    #[test]
+    fn xml_rejects_doctype_and_external_entities() {
+        let xxe = br#"<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><root>&xxe;</root>"#;
+        let err =
+            parse_wsi4_response(xxe, METHOD_RELAY, 1000, date!(2026 - 12 - 14), true).unwrap_err();
+        assert_eq!(
+            classify_carrier_error(&err),
+            Some(CarrierErrorCategory::Unavailable)
+        );
+    }
+
+    #[test]
+    fn config_schema_has_complete_french_i18n_and_no_secret_defaults() {
+        let schema = config_section_schema_with_defaults(&MondialRelayConfig::default());
+        schema.validate().expect("schema must be valid");
+        schema
+            .assert_has_locale("fr-FR")
+            .expect("schema must have complete fr-FR translations");
+        for field in &schema.fields {
+            if field.field_type == gelyan_types::ConfigFieldType::Secret {
+                assert!(field.default_value.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn debug_formatting_never_exposes_credentials() {
+        let cfg = MondialRelayConfig {
+            enabled: true,
+            enseigne: Some("SECRETENS1".to_owned()),
+            private_key: Some("SUPERSECRETKEY99".to_owned()),
+            ..MondialRelayConfig::default()
+        };
+        let rendered = format!("{cfg:?}");
+        assert!(!rendered.contains("SECRETENS1"));
+        assert!(!rendered.contains("SUPERSECRETKEY99"));
+    }
+
+    #[test]
+    fn loopback_override_rejects_non_loopback_hosts() {
+        assert!(parse_loopback_test_endpoint("http://127.0.0.1:12113").is_ok());
+        assert!(parse_loopback_test_endpoint("http://[::1]:12113").is_ok());
+        assert!(parse_loopback_test_endpoint("https://evil.example.com").is_err());
+        assert!(parse_loopback_test_endpoint("http://localhost:12113").is_err());
+        assert!(parse_loopback_test_endpoint("http://user:pass@127.0.0.1:12113").is_err());
+    }
+
+    #[tokio::test]
+    async fn quote_rates_respects_credentials_countries_weight_and_free_threshold() {
+        let mut cfg = MondialRelayConfig {
+            enabled: true,
+            enseigne: Some("BDTEST13".to_owned()),
+            private_key: Some("PrivateK".to_owned()),
+            free_shipping_threshold: Some(Decimal::new(8000, 2)),
+            ..MondialRelayConfig::default()
+        };
+        let carrier = MondialRelayCarrier::new(cfg.clone()).unwrap();
+        let make_req = |country: &str, weight: i64, subtotal: Decimal| ShippingRateRequest {
+            channel_id: Uuid::now_v7(),
+            store_id: Uuid::now_v7(),
+            store_locale: "fr-FR".to_owned(),
+            destination_country: country.to_owned(),
+            destination_postcode: Some("75011".to_owned()),
+            destination_is_eu_member: true,
+            destination_is_eu_vat_territory: true,
+            currency: CurrencyCode::EUR,
+            currency_minor_units: 2,
+            subtotal_excl_tax: subtotal,
+            subtotal_incl_tax: subtotal,
+            total_weight_grams: weight,
+            item_count: 1,
+            channel_tax_included: true,
+        };
+
+        // 1 kg FR -> 4.40 EUR, is_pickup_point = true
+        let q = carrier
+            .quote_rates(&make_req("FR", 1000, Decimal::new(5000, 2)))
+            .await
+            .unwrap();
+        assert_eq!(q.len(), 1);
+        assert_eq!(q[0].method_code, METHOD_RELAY);
+        assert_eq!(q[0].amount.amount, Decimal::new(440, 2));
+        assert!(q[0].is_pickup_point);
+
+        // Above free threshold -> 0.00 EUR
+        let q_free = carrier
+            .quote_rates(&make_req("FR", 1000, Decimal::new(9000, 2)))
+            .await
+            .unwrap();
+        assert_eq!(q_free[0].amount.amount, Decimal::ZERO);
+
+        // Above max weight (25 001 g) -> empty
+        assert!(
+            carrier
+                .quote_rates(&make_req("FR", 25_001, Decimal::new(5000, 2)))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // BE disabled by default -> empty
+        assert!(
+            carrier
+                .quote_rates(&make_req("BE", 1000, Decimal::new(5000, 2)))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // Missing credentials -> disabled cleanly
+        cfg.private_key = None;
+        let unconfigured = MondialRelayCarrier::new(cfg).unwrap();
+        assert!(
+            !unconfigured
+                .is_enabled_for_scope(Uuid::now_v7(), Uuid::now_v7())
+                .await
+                .unwrap()
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn security_key_is_always_32_uppercase_hex_chars(
+            enseigne in "[A-Z0-9]{2,12}",
+            postcode in "[0-9]{4,5}",
+            weight in 0_i64..30_000_i64,
+            key in "[A-Za-z0-9]{4,24}"
+        ) {
+            let params = Wsi4SearchParams::for_postcode_search(
+                &enseigne, "FR", &postcode, None, weight, METHOD_RELAY, 10
+            );
+            let sig = params.compute_security_key(&key);
+            prop_assert_eq!(sig.len(), 32);
+            prop_assert!(sig.bytes().all(|b| matches!(b, b'0'..=b'9' | b'A'..=b'F')));
+        }
+
+        #[test]
+        fn arbitrary_xml_never_panics(bytes in proptest::collection::vec(any::<u8>(), 0..512)) {
+            let _ = parse_wsi4_response(&bytes, METHOD_RELAY, 1000, date!(2026 - 12 - 14), true);
+        }
+
+        #[test]
+        fn arbitrary_opening_slots_never_panic(entries in proptest::collection::vec(".{0,8}", 0..6)) {
+            let slots = soap::parse_opening_slots(&entries);
+            for slot in slots {
+                prop_assert!(slot.closes > slot.opens);
+            }
+        }
+    }
+
+    /// Live integration test against Mondial Relay API1 using the published V-5.14 test credentials
+    /// (`BDTEST13` / `TestAPI1key` or `MONDIAL_RELAY_ENSEIGNE` / `MONDIAL_RELAY_PRIVATE_KEY`).
+    #[tokio::test]
+    #[ignore = "calls live Mondial Relay API1 service; run with --ignored"]
+    async fn live_api1_search_75011_and_lookup_by_id() {
+        let enseigne =
+            std::env::var("MONDIAL_RELAY_ENSEIGNE").unwrap_or_else(|_| "BDTEST13".to_owned());
+        let private_key =
+            std::env::var("MONDIAL_RELAY_PRIVATE_KEY").unwrap_or_else(|_| "TestAPI1key".to_owned());
+        let cfg = MondialRelayConfig {
+            enabled: true,
+            enseigne: Some(enseigne),
+            private_key: Some(private_key),
+            ..MondialRelayConfig::default()
+        };
+        let carrier = MondialRelayCarrier::new(cfg).expect("carrier");
+        let ch = Uuid::now_v7();
+        let st = Uuid::now_v7();
+        let points = carrier
+            .search_pickup_points(
+                ch,
+                st,
+                &PickupPointSearch {
+                    carrier_code: MONDIAL_RELAY_CARRIER_CODE.to_owned(),
+                    method_code: METHOD_RELAY.to_owned(),
+                    country_code: "FR".to_owned(),
+                    postcode: "75011".to_owned(),
+                    city: None,
+                    total_weight_grams: 1_000,
+                    max_results: 10,
+                },
+            )
+            .await
+            .expect("live API1 search for 75011 should succeed");
+        assert!(!points.is_empty(), "expected at least one relay in 75011");
+        assert!(points.len() <= 10);
+
+        // Verify sorted by distance
+        for pair in points.windows(2) {
+            let d0 = pair[0].distance_meters.unwrap_or(u32::MAX);
+            let d1 = pair[1].distance_meters.unwrap_or(u32::MAX);
+            assert!(d0 <= d1, "points must be sorted by distance");
+        }
+
+        // Verify single-point lookup by id
+        let first = &points[0];
+        let fetched = carrier
+            .get_pickup_point(ch, st, METHOD_RELAY, &first.country_code, &first.id)
+            .await
+            .expect("live API1 lookup by id should succeed")
+            .expect("first point must be found by id");
+        assert_eq!(fetched.id, first.id);
+        assert_eq!(fetched.postcode, first.postcode);
+    }
+}

@@ -110,6 +110,10 @@ pub enum GelyanError {
     },
     #[error("service unavailable: {message}")]
     ServiceUnavailable { message: String },
+    /// Service unavailable with an explicit RFC 9457 machine code and shopper-safe detail
+    /// (never internal infrastructure or carrier message text).
+    #[error("service unavailable ({code}): {message}")]
+    ServiceUnavailableCode { code: String, message: String },
     #[error("retryable payment initiation failure ({code}): {message}")]
     PaymentInitiationRetryable {
         code: String,
@@ -182,6 +186,9 @@ impl GelyanError {
                 // Never expose internal infrastructure/driver messages (e.g. sqlx host, role, DB) to clients.
                 ProblemDetails::new("service_unavailable", "Service Unavailable", 503)
                     .with_detail("The service is temporarily unavailable.")
+            }
+            Self::ServiceUnavailableCode { code, message } => {
+                ProblemDetails::new(code, "Service Unavailable", 503).with_detail(message)
             }
             Self::PaymentInitiationRetryable {
                 code,
