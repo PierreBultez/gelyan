@@ -235,21 +235,22 @@ Sources: the public `PointRelaisServiceWS` WSDL and the public Shopify module gu
 
 - Endpoint `https://ws.chronopost.fr/recherchebt-ws-cxf/PointRelaisServiceWS`, SOAP 1.1 document/literal, empty `soapAction`, namespace `http://cxf.rechercheBt.soap.chronopost.fr/`, unqualified child elements in a fixed order.
 - `recherchePointChronopostInter` and `rechercheDetailPointChronopost` take the account and password as plain elements and return a mandatory integer `errorCode`, an optional `errorMessage` and a list of points.
-- It documents **no** unit, date format, weekday numbering, error number or message text, and publishes no test account.
+- It documents **no** unit, date format, weekday numbering, error number or message text, and publishes no test account. The module guide mentions a preconfigured test contract but gives no value: ask Chronopost for one before R4.
+- The guide says that Corsica may carry a supplement. Gelyan does not add it: the Admin says so next to the weight bands, and the merchant includes it in the price.
 
 ### Requests
 
 | Field | Sent | Status |
 | --- | --- | --- |
 | `accountNumber`, `password` | 8 digits and 6 digits, checked before any call | Format from the public guide |
-| `zipCode`, `city`, `countryCode` | What the shopper typed; `city` only when given; `FR` only | WSDL |
+| `zipCode`, `city`, `countryCode` | What the shopper typed; `city` only when given, 100 characters at most; `FR` only | WSDL |
 | `productCode` | Contract value typed by the merchant, 1 to 4 letters or digits | The guide says it depends on the contract: there is no default |
 | `weight` | Cart weight in grams | **Assumption** (unit) |
 | `shippingDate` | Today in `Europe/Paris`, `DD/MM/YYYY` | **Assumption** (format) |
 | `maxPointChronopost` | Points asked, 1 to 20 | WSDL |
 | `address`, `type`, `service`, `maxDistanceSearch`, `holidayTolerant`, `language`, `version` | Not sent: their values are undocumented | **Assumption**: they are optional in the WSDL |
 
-A wrong assumption makes the carrier refuse the request. The shopper then sees that the search is unavailable or empty, and the other delivery modes keep working.
+A wrong unit or date format makes the carrier refuse the request: the method is withdrawn and the other delivery modes keep working. **A wrong weekday numbering is different: it would show opening hours shifted by one day, with no error, and freeze them in orders.** R4 must therefore compare the days with the Chronopost site before any real use.
 
 ### Answers
 
@@ -267,33 +268,49 @@ A day the carrier lists without opening slot shows « Fermé ». A day missing f
 
 ### Error classification
 
-Error numbers are undocumented. The classification therefore never guesses a success or an outage from a number or a text.
+Error numbers are undocumented. The classification therefore never guesses a success or an outage from a number or a text. The first matching line applies.
 
-| Answer | Category | At checkout | 24-hour tolerance |
-| --- | --- | --- | --- |
-| `errorCode` `0` | Accepted | Points | — |
-| Non-zero code or SOAP fault whose message names the account, the contract or the password | `Misconfigured` (credentials) | Method withdrawn | No |
-| Same, naming the product | `Misconfigured` (product) | Method withdrawn | No |
-| Any other non-zero code, `Client` fault, HTTP 4xx | `Rejected` | Refused, only the number is logged | No |
-| HTTP `401`, `403` | `Misconfigured` (credentials) | Method withdrawn | No |
-| HTTP `408`, `429`, `5xx`, timeout, no connection | `Unavailable` | Temporarily unavailable | Yes |
-| Truncated, oversized, non-XML, DTD, or missing `errorCode` | `Unavailable` | Temporarily unavailable | Yes |
+| Answer | Category | 24-hour tolerance |
+| --- | --- | --- |
+| HTTP `408`, `429`, `502`, `503`, `504`, whatever the body says | `Unavailable` | Yes |
+| Timeout, no connection | `Unavailable` | Yes |
+| HTTP `401`, `403` | `Misconfigured` (credentials) | No |
+| `Server` fault, or other `5xx`, unless its text both names the account or product and says it is refused | `Unavailable` | Yes |
+| Non-zero code or `Client` fault whose text names the account, the contract, the password or a denied access | `Misconfigured` (credentials) | No |
+| Same, naming the product | `Misconfigured` (product) | No |
+| Any other non-zero code, `Client` fault or HTTP `4xx` | `Rejected`, only the number is logged | No |
+| Truncated, oversized, non-XML, multipart, DTD, or missing `errorCode` | `Unavailable` | Yes |
+| `errorCode` `0` | Accepted | — |
 
-The message is only used to make a refusal more precise. The city or point id typed by the shopper is removed from it first. Carrier text is never logged nor shown.
+A text that speaks of an incident ("indisponible", "technique", "temporarily"…) never blames the account. With a non-zero code it stays `Rejected`, without tolerance: the code says that the carrier answered. The city or point id typed by the shopper is removed from the text first. Carrier text is never logged nor shown. The words are a stopgap: R4 must replace them with the real error numbers.
+
+Only UTF-8 answers that are not multipart are read. Another format looks like an outage. The live diagnostic tells the two apart.
 
 ### Withdrawing the method (R4)
 
 - The method is offered only when the module is enabled, the account, password and product code are valid in form, and the carrier has not refused them recently.
-- A refusal seen by a search or by the Admin test is remembered for one hour against a SHA-256 of these three values. Saving other values or a successful test lifts it at once. A refusal seen while checking one point id is not remembered, because the shopper controls that id.
-- This memory lives in each server process. After a restart, or on another instance, the first search finds the refusal again.
+- **A shopper's request never withdraws the method by itself**, because the shopper controls the postcode, the city and the point id. When it is refused, Gelyan runs the synthetic search of the Admin test, at most once a minute per account and within the same 6 seconds. Only that search decides:
+
+| Synthetic search | Effect |
+| --- | --- |
+| Accepted | The method stays. The shopper's request was refused, not the account |
+| Account or product refused | Withdrawn for one hour |
+| Refused for an unknown reason | Withdrawn for ten minutes, status "Recherche refusée" |
+| Outage | Nothing changes. The shopper's refusal still opens no tolerance |
+
+- If the account is refused less than a minute after an accepted check, shoppers first read that their point or postcode is unavailable. The next refusal after that minute withdraws the method.
+- A point refused with an unknown code is an ordinary unavailable point and starts no synthetic search.
+- The memory is keyed by a SHA-256 of the account, password and product code. Saving other values or a successful Admin test lifts it at once. It lives in each server process: after a restart, or on another instance, the first refusal is checked again.
+- When the method chosen in a cart is no longer offered, the checkout says so, gives the focus back to the delivery modes and does not send the order.
 - Points already cached stay visible for up to 15 minutes after a change of account or product code. The choice of a point and the order always call the carrier.
 
 ### Admin connection test
 
 - It searches `75001` with 1 kg and no customer data. It needs a configuration-writer role and is limited to 10 tests per administrator in 10 minutes, all carriers together.
 - Without credentials it sends the search without account. The answer tells whether the service requires one, which settles the open question of section 8.
-- Outcomes: valid credentials, refused credentials, refused product code, search impossible without an account, reachable without an account, refused request (number only), service unavailable, calls disabled.
-- In demo mode without `GELYAN_CHRONOPOST_TEST_ORIGIN`, no call leaves the server and the method is not offered. That variable accepts a literal loopback address only, in demo or pre-production.
+- Success means that the carrier accepted the search. It does not prove that the service checks the password: R4 must also try a wrong one. An accepted search without any point in the centre of Paris is reported as abnormal.
+- Outcomes: search accepted, no point returned, refused credentials, refused product code, search impossible without an account, reachable without an account, refused request (number only), service unavailable, calls disabled.
+- In demo mode without `GELYAN_CHRONOPOST_TEST_ORIGIN`, no call leaves the server and the method is not offered. That variable accepts a literal loopback address only, in demo or pre-production. Calls to it ignore `HTTP_PROXY`, so they stay on the machine.
 
 ### Shared code
 

@@ -276,19 +276,20 @@ Not yet checked against the real Chronopost service. Run the [live check](manual
 
 1. In **Paramètres → Livraison**, choose the **Canal** scope and open the **Chronopost** section.
 2. Enter the account number, the password and the product code. The first two are encrypted with `GELYAN_MASTER_KEY` and never shown again.
-3. Review the weight bands. The defaults are examples: replace them with your prices. The limit is 20 kg per parcel, mainland France and Corsica only. Prices follow the channel's tax mode.
+3. Review the weight bands. The defaults are examples: replace them with your prices. The limit is 20 kg per parcel, mainland France and Corsica only. Chronopost may charge a supplement for Corsica: Gelyan does not add it, so include it in your prices. Prices follow the channel's tax mode.
 4. Enable the module and save, then click **Tester la connexion**. It searches for points around `75001` and sends no customer data.
 
 | Message | What to do |
 | --- | --- |
-| Identifiants valides | Nothing. The method is offered at checkout. |
+| Recherche de test acceptée | Nothing. The method is offered at checkout. |
+| Aucun point relais renvoyé | Ask Chronopost whether your contract covers Pickup points. |
 | Identifiants refusés | Check the account number and password with Chronopost. |
 | Code produit refusé | Ask Chronopost for the Pickup code of your contract. |
 | Recherche impossible sans compte | Enter your account. |
 | Requête refusée (code n) | Give this number to Chronopost. Their documentation does not list it. |
 | Service indisponible | Try again later. Checkout keeps the other modes. |
 
-When Chronopost refuses the account or the product, the method leaves the checkout for one hour, or until a test succeeds or you save other values. Nothing else changes for customers.
+When Chronopost refuses the account or the product, the method leaves the checkout for one hour, or until a test succeeds or you save other values. If it refuses the test search for an unknown reason, the method leaves for ten minutes and the badge shows **Recherche refusée**. A refusal met by a customer is always checked with the test search first, at most once a minute. Nothing else changes for customers.
 
 ### 3. Run it next to Mondial Relay
 

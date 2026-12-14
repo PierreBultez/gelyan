@@ -30,7 +30,7 @@ You need PostgreSQL 18 with the development roles, Meilisearch CE and the npm pa
 
 6. **Enter the test account (browser, Admin).** Set the account number `10203040`, the password `505152` and the product code `T1`. Save, then click **Tester la connexion**.
 
-   ✅ The badge shows **Prêt** and the test answers « identifiants valides ». After a page reload, neither the account number nor the password is displayed.
+   ✅ The badge shows **Prêt** and the test answers « le transporteur a accepté la recherche de test ». After a page reload, neither the account number nor the password is displayed.
 
 7. **Search for points (browser, checkout).** Reload the checkout, choose **Chronopost Pickup**, type `75011` and click **Rechercher**. Open the hours of the first point.
 
@@ -114,7 +114,7 @@ You need PostgreSQL 18 with the development roles, Meilisearch CE and the npm pa
     curl -sS -X POST http://127.0.0.1:12114/__reset
     ```
 
-    ✅ The test answers « identifiants valides », the badge shows **Prêt** and Chronopost is offered again.
+    ✅ The test answers « le transporteur a accepté la recherche de test », the badge shows **Prêt** and Chronopost is offered again.
 
 18. **Check the logs (terminal 2).** The first command proves that the log covers the journey. The second one looks for secrets and personal data.
 
@@ -156,7 +156,7 @@ You need PostgreSQL 18 with the development roles, Meilisearch CE and the npm pa
    cargo test -p gelyan-shipping-chronopost live_status_diagnostic -- --ignored --nocapture
    ```
 
-   ✅ Prints only the numeric status. `0` means accepted.
+   ✅ Prints `http_status: Some(200), is_soap: true, error_code: Some(0)` and a number of points, then `1 passed`. After a refusal, note `error_code`: the specification needs the real numbers.
 
 3. **Search `75011`, then read the first point by its id.**
 
@@ -166,12 +166,64 @@ You need PostgreSQL 18 with the development roles, Meilisearch CE and the npm pa
 
    ✅ `1 passed`.
 
-4. **Compare with the Chronopost site.** Start a shop outside demo mode with your account, search `75011`, and compare the first points with the Chronopost point finder: names, distances, opening days and maximum weight.
+4. **Compare three points with the Chronopost site.**
 
-   ✅ Same points and same days. This settles the assumptions on units, dates and weekday numbering listed in the [specification](../specs/pickup-point-carriers.md#10-implementation-notes-and-verified-carrier-details-p14c).
+   ```bash
+   cargo test -p gelyan-shipping-chronopost live_public_points_to_compare -- --ignored --nocapture
+   ```
 
-5. **Forget the values.**
+   Search `75011` in the Chronopost point finder and compare the names, distances, maximum weights and opening hours **day by day**.
+
+   ✅ Same values and same days. If the days are shifted by one, the weekday numbering is wrong: do not enable the method.
+
+5. **Optional: see the answer to a wrong password.** This sends one search with the password `000000`. Skip it if Chronopost may lock your account after a wrong password.
+
+   ```bash
+   GELYAN_CHRONOPOST_LIVE_PASSWORD=000000 cargo test -p gelyan-shipping-chronopost live_status_diagnostic -- --ignored --nocapture
+   ```
+
+   ✅ The test **fails**, as expected, and prints the `error_code` of a refused password with `result: Err(Credentials)`.
+
+6. **Forget the values.**
 
    ```bash
    unset GELYAN_CHRONOPOST_LIVE_ACCOUNT GELYAN_CHRONOPOST_LIVE_PASSWORD GELYAN_CHRONOPOST_LIVE_PRODUCT_CODE
    ```
+
+## Retest after fix
+
+Independent review of 14 December 2026. Steps 4, 6, 16 and 17 above cover most of the fixes. These steps add the two cases that were wrong. Start them after step 13, with the shop still running.
+
+1. **Send a hostile city as an anonymous shopper.** The mock blocks it like a firewall.
+
+   ```bash
+   curl -sS -X POST http://127.0.0.1:12114/__control -H 'Content-Type: application/json' -d '{"blockCity":true}'
+   ```
+
+   ```bash
+   TOKEN=$(curl -sS -X POST http://127.0.0.1:4200/api/store/v1/cart/items -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:4200' -d "{\"product_id\":\"$(psql -qAtc "SELECT id FROM products WHERE sku = 'KPG-HOODIE-001'" postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14c)\",\"qty\":\"1\"}" | grep -o '"cart_token":"[^"]*"' | cut -d'"' -f4); curl -sS -o /dev/null -w '%{http_code}\n' -H "x-cart-token: $TOKEN" 'http://127.0.0.1:4200/api/store/v1/pickup-points?carrier=chronopost&method=pickup&country=FR&postcode=75011&city=blocked'
+   ```
+
+   ✅ Prints `422`. In the Admin, Chronopost stays **Prêt**. In a private window, a new cart still offers « Chronopost Pickup ».
+
+2. **Refuse the account while a point is being chosen.** Wait one minute after step 1: Gelyan checks a refusal with Chronopost at most once a minute. Then, in the storefront, add the « Hoodie Essentiel Kopang — Noir » to the cart, open the checkout, choose « Chronopost Pickup » and search `75011`. Then run:
+
+   ```bash
+   curl -sS -X POST http://127.0.0.1:12114/__control -H 'Content-Type: application/json' -d '{"blockCity":false,"account":"00000001"}'
+   ```
+
+   Select a point and click « Valider ce point relais ».
+
+   ✅ « Ce mode de livraison n’est plus proposé. Choisissez-en un autre. » Chronopost is gone, the other modes remain.
+
+3. **Click « Commande avec obligation de paiement »** without choosing another mode.
+
+   ✅ The same message stays and no order is sent. After a page reload, no mode is checked, and the button asks « Choisissez un mode de livraison ».
+
+4. **Restore the mock**, then run « Tester la connexion » in the Admin.
+
+   ```bash
+   curl -sS -X POST http://127.0.0.1:12114/__reset
+   ```
+
+   ✅ « le transporteur a accepté la recherche de test », and Chronopost is offered again.
