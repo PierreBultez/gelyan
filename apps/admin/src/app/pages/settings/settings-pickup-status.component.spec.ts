@@ -191,6 +191,7 @@ describe('SettingsPickupStatusComponent (P1.4b)', () => {
     ['credentials_refused', 'Identifiants refusés', 'Identifiants refusés'],
     ['missing_product_code', 'Code produit manquant', 'Code produit requis'],
     ['product_code_refused', 'Code produit refusé', 'Code produit refusé'],
+    ['request_refused', 'Recherche refusée', 'Recherche refusée'],
   ])('R4: explains %s in French in an alert', async (status, badge, title) => {
     const fixture = await renderChronopost(status, 'Explication.');
     const root = fixture.nativeElement as HTMLElement;

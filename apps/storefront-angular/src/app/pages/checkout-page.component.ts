@@ -190,6 +190,8 @@ function addressLine(
  * - A pending Stripe order of this tab (back from Stripe, failed initiation) is resumed through the
  *   retry screen, never re-placed (the cart token is already spent).
  */
+const WITHDRAWN_SHIPPING = 'Ce mode de livraison n’est plus proposé. Choisissez-en un autre.';
+
 @Component({
   selector: 'gelyan-checkout-page',
   imports: [
@@ -432,12 +434,12 @@ function addressLine(
 
               @if (cart.requires_shipping) {
                 <fieldset id="shipping" tabindex="-1" class="kp-panel kp-pad kp-stack m-0 gap-3" data-testid="shipping-fieldset"
-                  [attr.aria-describedby]="shippingError() ? 'shipping-error' : null">
+                  [attr.aria-describedby]="shippingNotice() ? 'shipping-error' : null">
                   <legend class="kp-row float-left mb-4 w-full gap-3">
                     <span class="kp-section-n" aria-hidden="true">3</span><span class="kp-h4">Livraison</span>
                   </legend>
-                  @if (shippingError()) {
-                    <p class="kp-error" id="shipping-error"><kp-icon name="error" /><span>{{ shippingError() }}</span></p>
+                  @if (shippingNotice(); as notice) {
+                    <p class="kp-error" id="shipping-error"><kp-icon name="error" /><span>{{ notice }}</span></p>
                   }
                   @if (cartState.shippingRatesLoading() && cartState.shippingRates().length === 0) {
                     <p role="status" class="kp-muted">Recherche des modes de livraison…</p>
@@ -445,7 +447,7 @@ function addressLine(
                     <button kpButton="secondary" type="button" class="self-start" (click)="retryRates()">Recharger les modes de livraison</button>
                   } @else if (cartState.shippingRates().length === 0) {
                     <kp-alert tone="warning" heading="Aucune livraison possible">
-                      Aucun mode de livraison n’est proposé pour cette adresse. Choisissez une autre adresse de livraison.
+                      Aucun mode de livraison n’est disponible pour cette commande. Vérifiez votre adresse, ou réessayez plus tard.
                     </kp-alert>
                   } @else {
                     @for (rate of cartState.shippingRates(); track rateKeyOf(rate)) {
@@ -894,8 +896,22 @@ export class CheckoutPageComponent implements OnInit {
   /** Missing shipping method (physical goods, an enabled carrier) — reported with the fields. */
   protected readonly shippingMissing = computed(() => {
     const cart = this.cartState.cart();
-    return !!cart?.requires_shipping && !this.selectedShippingKey();
+    return !!cart?.requires_shipping && (!this.selectedShippingKey() || this.shippingWithdrawn());
   });
+
+  /** The cart still names a method the shop no longer offers (refused carrier account, for one). */
+  protected readonly shippingWithdrawn = computed(
+    () =>
+      !!this.selectedShippingKey() &&
+      !this.selectedRate() &&
+      !this.cartState.shippingRatesLoading() &&
+      this.cartState.shippingRates().length > 0,
+  );
+
+  /** Also explains why no method is checked when the page still holds a withdrawn one. */
+  protected readonly shippingNotice = computed(
+    () => this.shippingError() ?? (this.shippingWithdrawn() ? WITHDRAWN_SHIPPING : null),
+  );
 
   protected readonly isPickupDelivery = computed(() => this.selectedRate()?.is_pickup_point === true);
 
@@ -1191,10 +1207,17 @@ export class CheckoutPageComponent implements OnInit {
   /** A refused merchant account withdraws the method: show what is still offered. */
   protected async onPickupSearchUnavailable(): Promise<void> {
     await this.refreshRates();
-    if (!this.ratesFailed() && this.selectedShippingKey() && !this.selectedRate()) {
-      this.shippingError.set('Ce mode de livraison n’est plus proposé. Choisissez-en un autre.');
-      setTimeout(() => this.document.getElementById('shipping')?.focus());
+    this.reportWithdrawnShipping();
+  }
+
+  /** Explain a withdrawn method next to the remaining ones. `false` when it is still offered. */
+  private reportWithdrawnShipping(): boolean {
+    if (this.ratesFailed() || !this.selectedShippingKey() || this.selectedRate()) {
+      return false;
     }
+    this.shippingError.set(WITHDRAWN_SHIPPING);
+    setTimeout(() => this.document.getElementById('shipping')?.focus());
+    return true;
   }
 
   private async applyShipping(rate: ShippingRateOptionDto, wasPickup: boolean): Promise<void> {
@@ -1322,7 +1345,9 @@ export class CheckoutPageComponent implements OnInit {
 
     if (this.shippingMissing() || this.pickupPointMissing() || !paymentMethod) {
       if (this.shippingMissing()) {
-        this.shippingError.set('Choisissez un mode de livraison pour commander.');
+        this.shippingError.set(
+          this.shippingWithdrawn() ? WITHDRAWN_SHIPPING : 'Choisissez un mode de livraison pour commander.',
+        );
       } else if (this.pickupPointMissing()) {
         this.shippingError.set('Choisissez un point relais avant de valider votre commande.');
       }
@@ -1465,6 +1490,7 @@ export class CheckoutPageComponent implements OnInit {
       case 'pickup_point_required':
         await this.cartState.loadCart().catch(() => undefined);
         await this.refreshRates();
+        if (this.reportWithdrawnShipping()) return;
         this.shippingError.set(problemMessage(err, 'Ce point relais n’est plus disponible. Choisissez-en un autre.'));
         setTimeout(() => this.document.getElementById('pickup-picker')?.focus());
         return;

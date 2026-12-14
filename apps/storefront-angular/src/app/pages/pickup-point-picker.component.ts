@@ -184,7 +184,7 @@ export function validatePickupPostcode(countryCode: string, rawPostcode: string)
 
         @if (hasSearched() && !searching() && !searchError() && results().length === 0) {
           <kp-alert tone="neutral" data-testid="pickup-empty">
-            Aucun point relais trouvé pour ce code postal. Essayez un code postal voisin ou choisissez la livraison à domicile.
+            Aucun point relais trouvé pour ce code postal. Essayez un code postal voisin ou un autre mode de livraison.
           </kp-alert>
         }
 
@@ -532,7 +532,7 @@ export class PickupPointPickerComponent {
       this.isServiceUnavailable.set(unavailable);
       const msg = problemMessage(
         err,
-        'La recherche de points relais est momentanément indisponible. Vous pouvez choisir la livraison à domicile.',
+        'La recherche de points relais est momentanément indisponible. Réessayez, ou choisissez un autre mode de livraison s’il y en a un.',
       );
       this.searchError.set(msg);
       this.results.set([]);
@@ -574,15 +574,17 @@ export class PickupPointPickerComponent {
       }
     } catch (err) {
       const problem = problemOf(err);
-      this.isServiceUnavailable.set(
-        problem?.code === 'pickup_search_unavailable' || problem?.status === 503,
-      );
+      const unavailable = problem?.code === 'pickup_search_unavailable' || problem?.status === 503;
+      this.isServiceUnavailable.set(unavailable);
       const msg = problemMessage(
         err,
         'Ce point relais n’est pas disponible pour votre commande. Choisissez-en un autre.',
       );
       this.searchError.set(msg);
       this.liveAnnouncement.set(msg);
+      if (unavailable) {
+        this.searchUnavailable.emit();
+      }
     } finally {
       this.selecting.set(false);
       this.selectingChange.emit(false);

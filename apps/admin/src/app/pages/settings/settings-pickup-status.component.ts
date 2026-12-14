@@ -128,6 +128,7 @@ export class SettingsPickupStatusComponent {
     credentials_refused: 'Identifiants refusés',
     missing_product_code: 'Code produit requis',
     product_code_refused: 'Code produit refusé',
+    request_refused: 'Recherche refusée',
   };
 
   refresh(): void {

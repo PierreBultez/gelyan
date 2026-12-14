@@ -49,12 +49,12 @@ const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
   shipping_method_required: 'Choisissez un mode de livraison pour commander.',
   invalid_shipping_method: 'Ce mode de livraison n’est plus proposé pour votre adresse. Choisissez-en un autre.',
   pickup_search_unavailable:
-    'La recherche de points relais est momentanément indisponible. Vous pouvez réessayer ou choisir la livraison à domicile.',
+    'La recherche de points relais est momentanément indisponible. Réessayez, ou choisissez un autre mode de livraison s’il y en a un.',
   pickup_point_unavailable:
     'Ce point relais n’est plus disponible pour votre colis. Veuillez choisir un autre point relais.',
   pickup_point_required: 'Choisissez un point relais pour ce mode de livraison.',
   pickup_country_unavailable:
-    'Ce mode de livraison ne dessert pas ce pays pour votre colis. Choisissez un autre pays ou la livraison à domicile.',
+    'Ce mode de livraison ne dessert pas ce pays pour votre colis. Choisissez un autre pays ou un autre mode de livraison.',
   cart_changed:
     'Votre panier ou votre point relais a changé entre-temps. Vérifiez le récapitulatif, puis validez à nouveau.',
   pickup_point_not_expected: 'Ce mode de livraison ne nécessite pas de point relais.',

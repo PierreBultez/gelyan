@@ -472,4 +472,30 @@ describe('PickupPointPickerComponent with two carriers (P1.4c)', () => {
       expect(query(fixture, 'pickup-search-error')).not.toBeNull();
     }
   });
+
+  it('REV-06: tells the checkout when the carrier refuses while a cached point is being chosen', async () => {
+    const refuse = vi.fn(async () => {
+      throw new HttpErrorResponse({
+        status: 503,
+        error: { type: 'urn:gelyan:error:pickup_search_unavailable', status: 503 },
+      });
+    });
+    const fixture = setup(
+      async () => ({ points: [POINT_1], country: 'FR', postcode: '75011' }) as unknown as PickupPointSearchResponseDto,
+      refuse,
+    );
+    let unavailable = 0;
+    fixture.componentInstance.searchUnavailable.subscribe(() => unavailable++);
+    query(fixture, 'pickup-search-btn')?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    (fixture.nativeElement as HTMLElement)
+      .querySelector<HTMLInputElement>('input[name="pickupPointChoice"]')!
+      .click();
+    fixture.detectChanges();
+    query(fixture, 'pickup-confirm-btn')?.click();
+    await fixture.whenStable();
+    expect(refuse).toHaveBeenCalledOnce();
+    expect(unavailable).toBe(1);
+  });
 });
