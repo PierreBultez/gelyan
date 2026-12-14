@@ -152,6 +152,8 @@ pub struct ShippingRateOptionView {
     pub estimated_days_max: Option<u16>,
     /// `true` when this method requires selecting a carrier pick-up point (`docs/specs/pickup-point-carriers.md`).
     pub is_pickup_point: bool,
+    /// For pick-up methods: ISO-2 countries where a point may be searched for this cart.
+    pub pickup_countries: Vec<String>,
 }
 
 /// Shipping quote resolution passed into `recalculate_cart_tx` (always resolved OUTSIDE any SQL TX).
@@ -1095,6 +1097,7 @@ pub async fn quote_cart_shipping_rates(
                 estimated_days_min: q.estimated_days_min,
                 estimated_days_max: q.estimated_days_max,
                 is_pickup_point: q.is_pickup_point,
+                pickup_countries: q.pickup_countries,
             }
         })
         .collect())
@@ -1327,6 +1330,7 @@ pub async fn select_cart_shipping_method_with_pickup(
                     method_norm,
                     &lookup_country,
                     point_id,
+                    search_ctx.total_weight_grams,
                 )
                 .await
             {
@@ -1366,9 +1370,10 @@ pub async fn select_cart_shipping_method_with_pickup(
                 });
             };
 
-            if point
-                .max_weight_grams
-                .is_some_and(|max_w| search_ctx.total_weight_grams > max_w)
+            if point.country_code != lookup_country
+                || point
+                    .max_weight_grams
+                    .is_some_and(|max_w| search_ctx.total_weight_grams > max_w)
                 || is_closed_for_next_7_days(&point.closures, today_paris)
             {
                 return Err(GelyanError::Validation {
@@ -1384,7 +1389,8 @@ pub async fn select_cart_shipping_method_with_pickup(
                 });
             }
 
-            let snapshot = PickupPointSnapshot::from_pickup_point(&point, now, Some(now));
+            let snapshot = PickupPointSnapshot::from_pickup_point(&point, now, Some(now))
+                .with_checked_weight(search_ctx.total_weight_grams);
             let base_res = resolve_selected_shipping_outside_tx(
                 pool,
                 cart_token,
@@ -1509,6 +1515,7 @@ async fn quote_raw_shipping_rates_outside_tx(
         shipping_carriers,
     )
     .await
+    .map(|(locale, minor_units, quotes, _)| (locale, minor_units, quotes))
 }
 
 async fn quote_raw_shipping_rates_projected_outside_tx(
@@ -1516,7 +1523,7 @@ async fn quote_raw_shipping_rates_projected_outside_tx(
     cart_token: &str,
     projection: CartShippingProjection<'_>,
     shipping_carriers: &[Arc<dyn ShippingCarrier>],
-) -> Result<(String, u32, Vec<ShippingRateQuote>), GelyanError> {
+) -> Result<(String, u32, Vec<ShippingRateQuote>, i64), GelyanError> {
     let token_hash = hash_opaque_token(cart_token.trim());
     let header = sqlx::query!(
         r#"
@@ -1607,7 +1614,7 @@ async fn quote_raw_shipping_rates_projected_outside_tx(
     let minor_units = header.minor_units as u32;
 
     if shipping_carriers.is_empty() {
-        return Ok((header.store_locale, minor_units, Vec::new()));
+        return Ok((header.store_locale, minor_units, Vec::new(), 0));
     }
 
     // Load active cart lines read-only so we always compute FRESH merchandise subtotals from
@@ -1734,7 +1741,7 @@ async fn quote_raw_shipping_rates_projected_outside_tx(
     }
 
     if !projected_lines.iter().any(|line| line.weight_grams > 0) {
-        return Ok((header.store_locale, minor_units, Vec::new()));
+        return Ok((header.store_locale, minor_units, Vec::new(), 0));
     }
 
     let mut total_weight_grams: i64 = 0;
@@ -1845,7 +1852,7 @@ async fn quote_raw_shipping_rates_projected_outside_tx(
         }
     }
 
-    Ok((header.store_locale, minor_units, quotes))
+    Ok((header.store_locale, minor_units, quotes, total_weight_grams))
 }
 
 /// Resolve the selected shipping quote strictly OUTSIDE any SQL transaction.
@@ -1874,6 +1881,30 @@ pub(crate) async fn resolve_selected_shipping_outside_tx(
     .await
 }
 
+/// Same as [`resolve_selected_shipping_outside_tx`], also returning the cart weight (grams) the
+/// returned quote was computed for, so PlaceOrder Phase 1 can refuse a quote whose weight band no
+/// longer matches the locked cart (P14B-005). `None` when no quote was computed.
+pub(crate) async fn resolve_selected_shipping_with_basis_outside_tx(
+    pool: &PgPool,
+    cart_token: &str,
+    dest_country_override: Option<&str>,
+    dest_postcode_override: Option<&str>,
+    explicit_selection: Option<(&str, &str)>,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+) -> Result<(ShippingResolution, Option<i64>), GelyanError> {
+    resolve_selected_shipping_projected_with_basis_outside_tx(
+        pool,
+        cart_token,
+        CartShippingProjection::Current {
+            dest_country_override,
+            dest_postcode_override,
+        },
+        explicit_selection,
+        shipping_carriers,
+    )
+    .await
+}
+
 async fn resolve_selected_shipping_projected_outside_tx(
     pool: &PgPool,
     cart_token: &str,
@@ -1881,6 +1912,24 @@ async fn resolve_selected_shipping_projected_outside_tx(
     explicit_selection: Option<(&str, &str)>,
     shipping_carriers: &[Arc<dyn ShippingCarrier>],
 ) -> Result<ShippingResolution, GelyanError> {
+    resolve_selected_shipping_projected_with_basis_outside_tx(
+        pool,
+        cart_token,
+        projection,
+        explicit_selection,
+        shipping_carriers,
+    )
+    .await
+    .map(|(res, _)| res)
+}
+
+async fn resolve_selected_shipping_projected_with_basis_outside_tx(
+    pool: &PgPool,
+    cart_token: &str,
+    projection: CartShippingProjection<'_>,
+    explicit_selection: Option<(&str, &str)>,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+) -> Result<(ShippingResolution, Option<i64>), GelyanError> {
     if shipping_carriers.is_empty() {
         if explicit_selection.is_some() {
             return Err(GelyanError::Validation {
@@ -1892,7 +1941,7 @@ async fn resolve_selected_shipping_projected_outside_tx(
                 )]),
             });
         }
-        return Ok(ShippingResolution::Unchanged);
+        return Ok((ShippingResolution::Unchanged, None));
     }
 
     let token_hash = hash_opaque_token(cart_token.trim());
@@ -1917,13 +1966,13 @@ async fn resolve_selected_shipping_projected_outside_tx(
                 (Some(c), Some(m)) if !c.trim().is_empty() && !m.trim().is_empty() => {
                     (c.trim().to_owned(), m.trim().to_owned(), false)
                 }
-                _ => return Ok(ShippingResolution::Cleared),
+                _ => return Ok((ShippingResolution::Cleared, None)),
             },
-            None => return Ok(ShippingResolution::Unchanged),
+            None => return Ok((ShippingResolution::Unchanged, None)),
         },
     };
 
-    let (_, _, quotes) = quote_raw_shipping_rates_projected_outside_tx(
+    let (_, _, quotes, quoted_weight) = quote_raw_shipping_rates_projected_outside_tx(
         pool,
         cart_token,
         projection,
@@ -1935,7 +1984,7 @@ async fn resolve_selected_shipping_projected_outside_tx(
         .into_iter()
         .find(|q| q.carrier_code == target_carrier && q.method_code == target_method)
     {
-        Ok(ShippingResolution::Selected(found))
+        Ok((ShippingResolution::Selected(found), Some(quoted_weight)))
     } else if is_explicit {
         Err(GelyanError::Validation {
             code: "invalid_shipping_method".to_owned(),
@@ -1951,7 +2000,7 @@ async fn resolve_selected_shipping_projected_outside_tx(
             )]),
         })
     } else {
-        Ok(ShippingResolution::Cleared)
+        Ok((ShippingResolution::Cleared, Some(quoted_weight)))
     }
 }
 
@@ -2573,7 +2622,38 @@ pub(crate) async fn recalculate_cart_tx(
     let requires_shipping = items_meta
         .iter()
         .any(|meta| meta.is_available && product_requires_shipping(&meta.product_type));
+    // A pick-up method whose stored point can no longer take this cart (weight above the point's
+    // capacity, destination moved away) is deselected together with its point — and its rate is
+    // not charged — so the shopper sees the method reset instead of a silent
+    // `pickup_point_required` at PlaceOrder (P14B-009).
+    let stored_pickup_snapshot = header
+        .pickup_point_snapshot
+        .as_ref()
+        .and_then(|v| PickupPointSnapshot::from_json_value(v).ok());
+    let stored_pickup_is_stale = |carrier: Option<&str>, method: Option<&str>| {
+        stored_pickup_snapshot.as_ref().is_some_and(|snap| {
+            carrier == Some(snap.carrier_code.as_str())
+                && method == Some(snap.method_code.as_str())
+                && (!snap.country_code.eq_ignore_ascii_case(&dest_country)
+                    || snap
+                        .max_weight_grams
+                        .is_some_and(|max_w| total_weight_grams > max_w))
+        })
+    };
+    let stale_pickup_selection = requires_shipping
+        && match shipping_resolution {
+            ShippingResolution::Selected(quote) if quote.is_pickup_point => stored_pickup_is_stale(
+                Some(quote.carrier_code.as_str()),
+                Some(quote.method_code.as_str()),
+            ),
+            ShippingResolution::Unchanged => stored_pickup_is_stale(
+                header.shipping_carrier_code.as_deref(),
+                header.shipping_method_code.as_deref(),
+            ),
+            _ => false,
+        };
     let active_shipping_quote: Option<&ShippingRateQuote> = match shipping_resolution {
+        _ if stale_pickup_selection => None,
         ShippingResolution::Selected(quote) | ShippingResolution::SelectedWithPickup(quote, _)
             if requires_shipping =>
         {
@@ -2798,7 +2878,9 @@ pub(crate) async fn recalculate_cart_tx(
         ShippingResolution::Selected(_)
         | ShippingResolution::SelectedWithPickup(_, _)
         | ShippingResolution::Cleared => (None, None, None),
-        ShippingResolution::Unchanged if !requires_shipping => (None, None, None),
+        ShippingResolution::Unchanged if !requires_shipping || stale_pickup_selection => {
+            (None, None, None)
+        }
         ShippingResolution::Unchanged => (
             header.shipping_carrier_code.clone(),
             header.shipping_method_code.clone(),

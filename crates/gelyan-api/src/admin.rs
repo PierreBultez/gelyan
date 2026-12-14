@@ -1718,6 +1718,7 @@ pub async fn get_pickup_carriers_status(
         carriers.push(crate::dto::AdminPickupCarrierStatusDto {
             carrier_code: carrier.code().to_owned(),
             carrier_title: carrier.title().to_owned(),
+            config_module_id: carrier.pickup_config_module_id().map(str::to_owned),
             status: status_code.to_owned(),
             message: message.to_owned(),
             can_test_connection: can_test,

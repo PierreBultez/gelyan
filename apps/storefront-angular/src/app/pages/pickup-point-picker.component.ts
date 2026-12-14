@@ -24,12 +24,25 @@ import { IconComponent } from '../ui/icon.component';
 
 const SUPPORTED_PICKUP_COUNTRIES = new Set(['FR', 'BE', 'LU']);
 
+const FALLBACK_PICKUP_COUNTRIES: readonly StorefrontCountryDto[] = [
+  { code: 'FR', name_fr: 'France', name_en: 'France', is_eu_vat_territory: true },
+  { code: 'BE', name_fr: 'Belgique', name_en: 'Belgium', is_eu_vat_territory: true },
+  { code: 'LU', name_fr: 'Luxembourg', name_en: 'Luxembourg', is_eu_vat_territory: true },
+];
+
+/**
+ * Canonical postcode sent to the API: Luxembourg postcodes may be typed `L-1111`, `L 1111` or
+ * `L1111` and are sent as the bare 4 digits; other countries are trimmed and upper-cased.
+ */
+export function normalizePickupPostcode(countryCode: string, rawPostcode: string): string {
+  const country = countryCode.trim().toUpperCase();
+  const upper = rawPostcode.trim().toUpperCase();
+  return country === 'LU' ? upper.replace(/^L[-\s]*/, '') : upper;
+}
+
 export function validatePickupPostcode(countryCode: string, rawPostcode: string): string | null {
   const country = countryCode.trim().toUpperCase();
-  const normalized =
-    country === 'LU'
-      ? rawPostcode.trim().toUpperCase().replace(/^L[-\s]?/, '')
-      : rawPostcode.trim().toUpperCase();
+  const normalized = normalizePickupPostcode(country, rawPostcode);
   if (country === 'FR') {
     return /^\d{5}$/.test(normalized)
       ? null
@@ -145,7 +158,7 @@ export function validatePickupPostcode(countryCode: string, rawPostcode: string)
               [value]="postcode()"
               [attr.aria-invalid]="postcodeError() ? 'true' : null"
               [attr.aria-describedby]="postcodeError() ? 'pickupPostcode-error' : null"
-              (input)="postcode.set($any($event.target).value); postcodeError.set(null)"
+              (input)="onPostcodeInput($any($event.target).value)"
               (keydown.enter)="onEnterSearch($event)"
             />
           </kp-field>
@@ -293,8 +306,15 @@ export class PickupPointPickerComponent {
   readonly initialPostcode = input<string>('');
   readonly countries = input<readonly StorefrontCountryDto[]>([]);
   readonly selectedSnapshot = input<PickupPointSnapshotDto | null>(null);
+  /**
+   * Countries the selected rate actually serves for the cart weight (`pickup_countries` of the
+   * shipping-rate option). `null` or empty keeps the generic FR/BE/LU list.
+   */
+  readonly allowedCountries = input<readonly string[] | null>(null);
 
   readonly pointSelected = output<PickupPointSnapshotDto>();
+  /** `true` while `PUT /cart/shipping` for a point is in flight (the parent blocks submit). */
+  readonly selectingChange = output<boolean>();
 
   private readonly cartState = inject(CartStateService);
   private readonly resultsHeading = viewChild<ElementRef<HTMLElement>>('resultsHeading');
@@ -320,19 +340,22 @@ export class PickupPointPickerComponent {
   protected readonly liveAnnouncement = signal('');
 
   protected readonly pickupCountries = computed<readonly StorefrontCountryDto[]>(() => {
-    const filtered = this.countries().filter((c) => SUPPORTED_PICKUP_COUNTRIES.has(c.code));
+    const allowed = new Set(
+      (this.allowedCountries() ?? []).map((code) => code.trim().toUpperCase()),
+    );
+    const isAllowed = (code: string) =>
+      SUPPORTED_PICKUP_COUNTRIES.has(code) && (allowed.size === 0 || allowed.has(code));
+    const filtered = this.countries().filter((c) => isAllowed(c.code));
     if (filtered.length > 0) {
       return filtered;
     }
-    return [
-      { code: 'FR', name_fr: 'France', name_en: 'France', is_eu_vat_territory: true },
-      { code: 'BE', name_fr: 'Belgique', name_en: 'Belgium', is_eu_vat_territory: true },
-      { code: 'LU', name_fr: 'Luxembourg', name_en: 'Luxembourg', is_eu_vat_territory: true },
-    ];
+    return FALLBACK_PICKUP_COUNTRIES.filter((c) => isAllowed(c.code));
   });
 
   private initializedDefaults = false;
   private lastMethodKey = '';
+  /** Generation of the search context: a response from an older context is ignored. */
+  private searchGeneration = 0;
 
   constructor() {
     effect(() => {
@@ -352,21 +375,52 @@ export class PickupPointPickerComponent {
     effect(() => {
       const key = `${this.carrierCode()}:${this.methodCode()}`;
       if (this.lastMethodKey && this.lastMethodKey !== key) {
-        this.results.set([]);
-        this.stagedPointId.set(null);
-        this.hasSearched.set(false);
-        this.searchError.set(null);
-        this.isServiceUnavailable.set(false);
+        this.invalidateSearch();
         this.changingPoint.set(false);
       }
       this.lastMethodKey = key;
     });
+
+    // Keep the selected country inside the countries the active rate can serve.
+    effect(() => {
+      const options = this.pickupCountries();
+      const current = this.countryCode();
+      if (options.length > 0 && !options.some((c) => c.code === current)) {
+        this.countryCode.set(options[0].code);
+        this.invalidateSearch();
+      }
+    });
+  }
+
+  /** Drops results, staged point and pending responses of the previous search context. */
+  private invalidateSearch(): void {
+    this.searchGeneration++;
+    this.results.set([]);
+    this.stagedPointId.set(null);
+    this.hasSearched.set(false);
+    this.searching.set(false);
+    this.searchError.set(null);
+    this.isServiceUnavailable.set(false);
   }
 
   protected onCountryChange(value: string): void {
-    this.countryCode.set(value.trim().toUpperCase());
+    const next = value.trim().toUpperCase();
+    if (next !== this.countryCode()) {
+      this.countryCode.set(next);
+      this.invalidateSearch();
+    }
     this.postcodeError.set(null);
-    this.searchError.set(null);
+  }
+
+  protected onPostcodeInput(value: string): void {
+    const changed =
+      normalizePickupPostcode(this.countryCode(), value) !==
+      normalizePickupPostcode(this.countryCode(), this.postcode());
+    this.postcode.set(value);
+    this.postcodeError.set(null);
+    if (changed && (this.hasSearched() || this.searching() || this.results().length > 0)) {
+      this.invalidateSearch();
+    }
   }
 
   protected onEnterSearch(event: Event): void {
@@ -429,14 +483,18 @@ export class PickupPointPickerComponent {
     this.stagedPointId.set(null);
     this.searching.set(true);
     this.liveAnnouncement.set('Recherche des points relais en cours…');
+    const generation = ++this.searchGeneration;
 
     try {
       const response = await this.cartState.searchPickupPoints({
         carrier: this.carrierCode(),
         method: this.methodCode(),
         country,
-        postcode: rawPostcode,
+        postcode: normalizePickupPostcode(country, rawPostcode),
       });
+      if (generation !== this.searchGeneration) {
+        return; // country, postcode or method changed meanwhile: stale response
+      }
       this.hasSearched.set(true);
       this.results.set(response.points);
       const snap = this.selectedSnapshot();
@@ -453,6 +511,9 @@ export class PickupPointPickerComponent {
         setTimeout(() => this.resultsHeading()?.nativeElement.focus());
       }
     } catch (err) {
+      if (generation !== this.searchGeneration) {
+        return;
+      }
       const problem = problemOf(err);
       const unavailable = problem?.code === 'pickup_search_unavailable' || problem?.status === 503;
       this.isServiceUnavailable.set(unavailable);
@@ -464,7 +525,9 @@ export class PickupPointPickerComponent {
       this.results.set([]);
       this.liveAnnouncement.set(msg);
     } finally {
-      this.searching.set(false);
+      if (generation === this.searchGeneration) {
+        this.searching.set(false);
+      }
     }
   }
 
@@ -473,6 +536,7 @@ export class PickupPointPickerComponent {
       return;
     }
     this.selecting.set(true);
+    this.selectingChange.emit(true);
     this.searchError.set(null);
     this.isServiceUnavailable.set(false);
     this.liveAnnouncement.set(`Sélection du point relais ${point.name} en cours…`);
@@ -505,6 +569,7 @@ export class PickupPointPickerComponent {
       this.liveAnnouncement.set(msg);
     } finally {
       this.selecting.set(false);
+      this.selectingChange.emit(false);
     }
   }
 }

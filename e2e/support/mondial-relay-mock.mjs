@@ -8,7 +8,12 @@
  *   GET  /health     200 {"ok":true}
  *   GET  /__state    call counters and current fault-injection configuration
  *   POST /__control  update { delayMs, failStatus, forceStat, removedPointIds, closedWeekPointIds,
- *                             enseigne, privateKey }
+ *                             omitPoidsMaxi, pointStats, lookupDelays, enseigne, privateKey }
+ *
+ * Lookups by id honour `Poids` like searches (a point that cannot take the parcel is not
+ * returned), `omitPoidsMaxi` drops `<PoidsMaxi>` as the WSDL allows, and `pointStats`
+ * (`{ "000202": "1" }`) sets a per-point `<STAT>`. The fixture closure of 000101 is always a
+ * future period computed from today (never a fixed date that expires).
  *   POST /__reset    restore default fixtures, zero counters, clear faults
  *
  * Env:
@@ -26,6 +31,21 @@ const DEFAULT_ENSEIGNE = process.env.MONDIAL_RELAY_MOCK_ENSEIGNE ?? 'BDTEST13';
 const DEFAULT_PRIVATE_KEY = process.env.MONDIAL_RELAY_MOCK_PRIVATE_KEY ?? 'TestAPI1key';
 
 const SOAP_NS = 'http://www.mondialrelay.fr/webservice/';
+
+/** `YYYY-MM-DD` of today + `days` (UTC calendar). */
+function isoDay(days) {
+  return new Date(Date.now() + days * 24 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+/**
+ * A 3-day closure starting ~6 weeks ahead (outside the 7-day refusal window, so the point stays
+ * selectable) that never starts or ends on the 1st (French « 1er » ordinal kept out of the tests).
+ */
+function futureClosure() {
+  let offset = 45;
+  while (isoDay(offset).endsWith('-01') || isoDay(offset + 2).endsWith('-01')) offset += 1;
+  return { debut: `${isoDay(offset)}T00:00:00`, fin: `${isoDay(offset + 2)}T00:00:00` };
+}
 
 /** Original Gelyan fixture catalog (never captured from a live carrier). */
 function defaultFixtures() {
@@ -54,7 +74,7 @@ function defaultFixtures() {
         Samedi: ['0930', '1800', '0000', '0000'],
         Dimanche: ['0000', '0000', '0000', '0000'],
       },
-      closures: [{ debut: '2027-08-14T00:00:00', fin: '2027-08-16T00:00:00' }],
+      closures: [futureClosure()],
     },
     {
       num: '000202',
@@ -200,6 +220,10 @@ function makeInitialState() {
     forceStat: null,
     removedPointIds: new Set(),
     closedWeekPointIds: new Set(),
+    omitPoidsMaxi: false,
+    pointStats: {},
+    // `{ "000303": 2000 }`: delay (ms) of lookups by id for these points only.
+    lookupDelays: {},
     callCount: 0,
     searchCalls: 0,
     lookupCalls: 0,
@@ -255,7 +279,7 @@ function renderPointXml(pt) {
     : '<Informations_Dispo/>';
 
   return `<PointRelais_Details>
-    <STAT>0</STAT>
+    <STAT>${escapeXml(state.pointStats[pt.num] ?? '0')}</STAT>
     <Num>${escapeXml(pt.num)}</Num>
     <LgAdr1>${escapeXml(pt.name)}</LgAdr1>
     <LgAdr2>${escapeXml(pt.adr2)}</LgAdr2>
@@ -267,7 +291,7 @@ function renderPointXml(pt) {
     <Latitude>${escapeXml(pt.lat)}</Latitude>
     <Longitude>${escapeXml(pt.lon)}</Longitude>
     <TypeActivite>${escapeXml(pt.typeActivite)}</TypeActivite>
-    <PoidsMaxi>${escapeXml(pt.poidsMaxi)}</PoidsMaxi>
+    ${state.omitPoidsMaxi ? '' : `<PoidsMaxi>${escapeXml(pt.poidsMaxi)}</PoidsMaxi>`}
     <Distance>${escapeXml(pt.distance)}</Distance>
     <Information>${escapeXml(pt.info)}</Information>
     ${horairesXml}
@@ -341,6 +365,10 @@ async function handleSoap(req, res) {
   };
 
   const isLookup = fields.NumPointRelais.length > 0;
+  const lookupDelay = isLookup ? Number(state.lookupDelays[fields.NumPointRelais] ?? 0) : 0;
+  if (lookupDelay > 0) {
+    await new Promise((resolve) => setTimeout(resolve, lookupDelay));
+  }
   if (isLookup) state.lookupCalls += 1;
   else state.searchCalls += 1;
   state.calls.push({
@@ -401,6 +429,11 @@ async function handleSoap(req, res) {
       sendXml(res, 200, soapResponse('70'));
       return;
     }
+    if (weightGrams && weightGrams > found.poidsMaxi) {
+      // The point exists but cannot take this parcel: not returned, like a weighted search.
+      sendXml(res, 200, soapResponse('0', []));
+      return;
+    }
     sendXml(res, 200, soapResponse('0', [found]));
     return;
   }
@@ -430,6 +463,10 @@ const server = createServer(async (req, res) => {
       forceStat: state.forceStat,
       removedPointIds: [...state.removedPointIds],
       closedWeekPointIds: [...state.closedWeekPointIds],
+      omitPoidsMaxi: state.omitPoidsMaxi,
+      pointStats: state.pointStats,
+      lookupDelays: state.lookupDelays,
+      fixtureClosures: Object.fromEntries(state.fixtures.map((pt) => [pt.num, pt.closures])),
       calls: state.calls,
     });
   }
@@ -442,6 +479,10 @@ const server = createServer(async (req, res) => {
     if (Array.isArray(body.removedPointIds)) state.removedPointIds = new Set(body.removedPointIds);
     if (Array.isArray(body.closedWeekPointIds))
       state.closedWeekPointIds = new Set(body.closedWeekPointIds);
+    if (typeof body.omitPoidsMaxi === 'boolean') state.omitPoidsMaxi = body.omitPoidsMaxi;
+    if (body.pointStats && typeof body.pointStats === 'object') state.pointStats = { ...body.pointStats };
+    if (body.lookupDelays && typeof body.lookupDelays === 'object')
+      state.lookupDelays = { ...body.lookupDelays };
     if (typeof body.enseigne === 'string') state.enseigne = body.enseigne;
     if (typeof body.privateKey === 'string') state.privateKey = body.privateKey;
     return sendJson(res, 200, { ok: true });

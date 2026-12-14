@@ -5,9 +5,12 @@
 --   1. Non-null pickup_point_snapshot JSONB on carts, orders, and shipments MUST
 --      be a JSON object with schema = 1 and non-empty carrier_code, method_code,
 --      and point_id.
---   2. Non-null pickup_point_snapshot.carrier_code MUST match the row's carrier
---      code (carts.shipping_carrier_code, orders.shipping_carrier_code,
+--   2. Non-null pickup_point_snapshot.carrier_code / method_code MUST equal the
+--      row's NOT NULL carrier and method codes (carts.shipping_carrier_code +
+--      shipping_method_code, orders.shipping_carrier_code + shipping_method_code,
 --      shipments.carrier_code).
+--   Every predicate is total (never SQL NULL): a missing JSON key or a NULL
+--   carrier column makes the CHECK fail instead of silently passing (P14B-006/007).
 --   3. orders.pickup_point_snapshot and shipments.pickup_point_snapshot are
 --      immutable once recorded, except when cleared to NULL during post-retention
 --      GDPR anonymization.
@@ -16,17 +19,42 @@
 CREATE FUNCTION pickup_point_snapshot_is_valid(snap JSONB) RETURNS BOOLEAN
 LANGUAGE sql
 IMMUTABLE
-STRICT
 SET search_path = pg_catalog, public, pg_temp
 AS $$
-    SELECT jsonb_typeof(snap) = 'object'
-       AND (snap -> 'schema') = '1'::jsonb
-       AND jsonb_typeof(snap -> 'carrier_code') = 'string'
-       AND btrim(snap ->> 'carrier_code') <> ''
-       AND jsonb_typeof(snap -> 'method_code') = 'string'
-       AND btrim(snap ->> 'method_code') <> ''
-       AND jsonb_typeof(snap -> 'point_id') = 'string'
-       AND btrim(snap ->> 'point_id') <> ''
+    SELECT COALESCE(
+        jsonb_typeof(snap) = 'object'
+        AND (snap -> 'schema') = '1'::jsonb
+        AND jsonb_typeof(snap -> 'carrier_code') = 'string'
+        AND btrim(snap ->> 'carrier_code') <> ''
+        AND jsonb_typeof(snap -> 'method_code') = 'string'
+        AND btrim(snap ->> 'method_code') <> ''
+        AND jsonb_typeof(snap -> 'point_id') = 'string'
+        AND btrim(snap ->> 'point_id') <> '',
+        false
+    )
+$$;
+
+-- Total predicate: the row's carrier (and method, when the table has one) must be
+-- NOT NULL and equal to the snapshot's codes. Never returns SQL NULL.
+CREATE FUNCTION pickup_point_snapshot_matches(
+    snap JSONB,
+    row_carrier_code TEXT,
+    row_method_code TEXT,
+    check_method BOOLEAN
+) RETURNS BOOLEAN
+LANGUAGE sql
+IMMUTABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT COALESCE(
+        row_carrier_code IS NOT NULL
+        AND row_carrier_code = (snap ->> 'carrier_code')
+        AND (
+            NOT check_method
+            OR (row_method_code IS NOT NULL AND row_method_code = (snap ->> 'method_code'))
+        ),
+        false
+    )
 $$;
 
 -- Verify existing rows before attaching CHECK constraints so upgrades fail with
@@ -42,7 +70,8 @@ BEGIN
     WHERE pickup_point_snapshot IS NOT NULL
       AND (
           NOT pickup_point_snapshot_is_valid(pickup_point_snapshot)
-          OR shipping_carrier_code IS DISTINCT FROM (pickup_point_snapshot ->> 'carrier_code')
+          OR NOT pickup_point_snapshot_matches(
+              pickup_point_snapshot, shipping_carrier_code, shipping_method_code, true)
       );
     IF bad_carts > 0 THEN
         RAISE EXCEPTION 'Migration P1.4b aborted: % row(s) in carts have invalid pickup_point_snapshot', bad_carts;
@@ -53,7 +82,8 @@ BEGIN
     WHERE pickup_point_snapshot IS NOT NULL
       AND (
           NOT pickup_point_snapshot_is_valid(pickup_point_snapshot)
-          OR shipping_carrier_code IS DISTINCT FROM (pickup_point_snapshot ->> 'carrier_code')
+          OR NOT pickup_point_snapshot_matches(
+              pickup_point_snapshot, shipping_carrier_code, shipping_method_code, true)
       );
     IF bad_orders > 0 THEN
         RAISE EXCEPTION 'Migration P1.4b aborted: % row(s) in orders have invalid pickup_point_snapshot', bad_orders;
@@ -64,7 +94,7 @@ BEGIN
     WHERE pickup_point_snapshot IS NOT NULL
       AND (
           NOT pickup_point_snapshot_is_valid(pickup_point_snapshot)
-          OR carrier_code IS DISTINCT FROM (pickup_point_snapshot ->> 'carrier_code')
+          OR NOT pickup_point_snapshot_matches(pickup_point_snapshot, carrier_code, NULL, false)
       );
     IF bad_shipments > 0 THEN
         RAISE EXCEPTION 'Migration P1.4b aborted: % row(s) in shipments have invalid pickup_point_snapshot', bad_shipments;
@@ -77,7 +107,8 @@ ALTER TABLE carts
     ADD CONSTRAINT chk_carts_pickup_snapshot_carrier
         CHECK (
             pickup_point_snapshot IS NULL
-            OR shipping_carrier_code = (pickup_point_snapshot ->> 'carrier_code')
+            OR pickup_point_snapshot_matches(
+                pickup_point_snapshot, shipping_carrier_code, shipping_method_code, true)
         );
 
 ALTER TABLE orders
@@ -86,7 +117,8 @@ ALTER TABLE orders
     ADD CONSTRAINT chk_orders_pickup_snapshot_carrier
         CHECK (
             pickup_point_snapshot IS NULL
-            OR shipping_carrier_code = (pickup_point_snapshot ->> 'carrier_code')
+            OR pickup_point_snapshot_matches(
+                pickup_point_snapshot, shipping_carrier_code, shipping_method_code, true)
         );
 
 ALTER TABLE shipments
@@ -95,7 +127,7 @@ ALTER TABLE shipments
     ADD CONSTRAINT chk_shipments_pickup_snapshot_carrier
         CHECK (
             pickup_point_snapshot IS NULL
-            OR carrier_code = (pickup_point_snapshot ->> 'carrier_code')
+            OR pickup_point_snapshot_matches(pickup_point_snapshot, carrier_code, NULL, false)
         );
 
 CREATE FUNCTION enforce_order_pickup_snapshot_immutability() RETURNS TRIGGER

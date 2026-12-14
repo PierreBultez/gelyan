@@ -310,37 +310,18 @@ export class OrderShipmentsSectionComponent {
   protected readonly dateTime = formatAdminDateTime;
   protected readonly pickupVerificationLabels = PICKUP_VERIFICATION_LABELS;
 
-  protected shipmentPickupPoint(shipment: AdminShipmentDetailDto): {
-    name: string;
-    pointId: string;
-    addressLine: string;
-    selectedAtDisplay: string;
-    checkedAtDisplay: string | null;
-    isUnverified: boolean;
-  } | null {
-    const raw = shipment.pickup_point_snapshot;
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-    const snap = raw as Record<string, unknown>;
-    const pointId = typeof snap['point_id'] === 'string' ? snap['point_id'] : '';
-    const name = typeof snap['name'] === 'string' ? snap['name'] : '';
-    if (!pointId || !name) return null;
-    const lines = Array.isArray(snap['street_lines'])
-      ? snap['street_lines'].filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-      : [];
-    const postcode = typeof snap['postcode'] === 'string' ? snap['postcode'] : '';
-    const city = typeof snap['city'] === 'string' ? snap['city'] : '';
-    const country = typeof snap['country_code'] === 'string' ? snap['country_code'] : '';
-    const locality = [postcode, city].filter(Boolean).join(' ');
-    const addressLine = [...lines, locality, country].filter(Boolean).join(', ');
-    const selectedRaw = typeof snap['selected_at'] === 'string' ? snap['selected_at'] : '';
-    const checkedRaw = typeof snap['checked_at'] === 'string' ? snap['checked_at'] : null;
+  /** Typed frozen point shared with the order detail projection (P14B-029). */
+  protected shipmentPickupPoint(shipment: AdminShipmentDetailDto) {
+    const snap = shipment.pickup_point_snapshot;
+    if (!snap) return null;
+    const locality = [snap.postcode, snap.city].filter(Boolean).join(' ');
     return {
-      name,
-      pointId,
-      addressLine,
-      selectedAtDisplay: selectedRaw ? formatAdminDateTime(selectedRaw) : '—',
-      checkedAtDisplay: checkedRaw ? formatAdminDateTime(checkedRaw) : null,
-      isUnverified: !checkedRaw,
+      name: snap.name,
+      pointId: snap.point_id,
+      addressLine: [...snap.street_lines, locality, snap.country_code].filter(Boolean).join(', '),
+      selectedAtDisplay: snap.selected_at_display,
+      checkedAtDisplay: snap.checked_at_display ?? null,
+      isUnverified: snap.is_unverified,
     };
   }
 

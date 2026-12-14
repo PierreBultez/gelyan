@@ -190,6 +190,31 @@ impl MondialRelayCarrier {
     fn today_paris(&self) -> time::Date {
         paris_date_of((self.clock)())
     }
+
+    /// Diagnostic probe returning only the numeric global API1 `STAT` of a synthetic search
+    /// (no carrier text, no signature, no body). Used by the separate live diagnostic test so a
+    /// refused signature (`97`) is never confused with an inactive account (`95`) (P14B-028).
+    pub async fn probe_api1_stat(
+        &self,
+        country_code: &str,
+        postcode: &str,
+    ) -> Result<Option<u16>, GelyanError> {
+        let Some((enseigne, private_key)) = self.config.valid_credentials() else {
+            return Err(carrier_error(CarrierErrorCategory::Misconfigured));
+        };
+        let params = Wsi4SearchParams::for_postcode_search(
+            enseigne,
+            country_code,
+            postcode,
+            None,
+            1_000,
+            METHOD_RELAY,
+            1,
+        );
+        let envelope = build_wsi4_soap_envelope(&params, private_key)?;
+        let body = soap::send_wsi4_request(&self.http, &self.endpoint, envelope).await?;
+        Ok(soap::extract_global_stat(&body))
+    }
 }
 
 impl GelyanModule for MondialRelayCarrier {
@@ -304,6 +329,7 @@ impl ShippingCarrier for MondialRelayCarrier {
                 continue;
             };
             let amount_val = if is_free { Decimal::ZERO } else { band_price };
+            let pickup_countries = cfg.eligible_countries(method_code, request.total_weight_grams);
             quotes.push(ShippingRateQuote {
                 carrier_code: MONDIAL_RELAY_CARRIER_CODE.to_owned(),
                 method_code: method_code.to_owned(),
@@ -315,6 +341,7 @@ impl ShippingCarrier for MondialRelayCarrier {
                 estimated_days_min: Some(3),
                 estimated_days_max: Some(5),
                 is_pickup_point: true,
+                pickup_countries,
             });
         }
 
@@ -365,6 +392,8 @@ impl ShippingCarrier for MondialRelayCarrier {
         )? {
             Wsi4Outcome::Points(mut pts) => {
                 let cap = cfg.effective_max_weight_grams(&search.method_code);
+                // A point answered for another country than the one searched is never offered.
+                pts.retain(|pt| pt.country_code == country);
                 for pt in &mut pts {
                     pt.max_weight_grams = Some(pt.max_weight_grams.map_or(cap, |w| w.min(cap)));
                 }
@@ -386,6 +415,7 @@ impl ShippingCarrier for MondialRelayCarrier {
         method_code: &str,
         country_code: &str,
         id: &str,
+        total_weight_grams: i64,
     ) -> Result<Option<PickupPoint>, GelyanError> {
         let cfg = self.resolve_config_for_scope(channel_id, store_id).await?;
         if !cfg.enabled || !cfg.is_method_enabled(method_code) {
@@ -402,19 +432,41 @@ impl ShippingCarrier for MondialRelayCarrier {
         if clean_id.is_empty() || clean_id.len() > 32 {
             return Ok(None);
         }
+        let cap = cfg.effective_max_weight_grams(method_code);
+        if total_weight_grams < 0 || total_weight_grams > cap {
+            return Ok(None);
+        }
 
-        let params = Wsi4SearchParams::for_point_lookup(enseigne, &country, clean_id, method_code);
+        // The parcel weight is sent so the carrier confirms this point for THIS parcel (P14B-002).
+        let params = Wsi4SearchParams::for_point_lookup(
+            enseigne,
+            &country,
+            clean_id,
+            method_code,
+            total_weight_grams,
+        );
         let envelope = build_wsi4_soap_envelope(&params, private_key)?;
         let body = soap::send_wsi4_request(&self.http, &self.endpoint, envelope).await?;
 
-        match parse_wsi4_response(&body, method_code, 0, self.today_paris(), false)? {
-            Wsi4Outcome::Points(pts) => {
-                let cap = cfg.effective_max_weight_grams(method_code);
-                Ok(pts.into_iter().find(|p| p.id == clean_id).map(|mut pt| {
+        match parse_wsi4_response(
+            &body,
+            method_code,
+            total_weight_grams,
+            self.today_paris(),
+            false,
+        )? {
+            Wsi4Outcome::Points(pts) => Ok(pts
+                .into_iter()
+                // Both the id AND the requested country must match (P14B-030).
+                .find(|p| p.id == clean_id && p.country_code == country)
+                .map(|mut pt| {
                     pt.max_weight_grams = Some(pt.max_weight_grams.map_or(cap, |w| w.min(cap)));
                     pt
-                }))
-            }
+                })
+                .filter(|pt| {
+                    pt.max_weight_grams
+                        .is_none_or(|max_w| total_weight_grams <= max_w)
+                })),
             Wsi4Outcome::PointNotFound => Ok(None),
         }
     }
@@ -445,6 +497,21 @@ impl ShippingCarrier for MondialRelayCarrier {
             .min(tier_bound)
             .min(cap)
             .max(total_weight_grams))
+    }
+
+    async fn pickup_eligible_countries(
+        &self,
+        channel_id: Uuid,
+        store_id: Uuid,
+        method_code: &str,
+        total_weight_grams: i64,
+    ) -> Result<Vec<String>, GelyanError> {
+        let cfg = self.resolve_config_for_scope(channel_id, store_id).await?;
+        Ok(cfg.eligible_countries(method_code, total_weight_grams))
+    }
+
+    fn pickup_config_module_id(&self) -> Option<&'static str> {
+        Some(MONDIAL_RELAY_MODULE_ID)
     }
 
     async fn pickup_max_results(
@@ -719,7 +786,7 @@ mod tests {
             )
         };
         let today = date!(2026 - 12 - 14);
-        for stat in ["1", "2", "95", "97"] {
+        for stat in ["1", "2", "8", "69", "91", "95", "96", "97"] {
             let err = parse_wsi4_response(make(stat).as_bytes(), METHOD_RELAY, 1000, today, true)
                 .unwrap_err();
             assert_eq!(
@@ -727,7 +794,8 @@ mod tests {
                 Some(CarrierErrorCategory::Misconfigured)
             );
         }
-        for stat in ["26", "27", "20"] {
+        // Explicit refusals — and unknown codes — are never treated as an outage (P14B-001).
+        for stat in ["9", "20", "24", "26", "27", "29", "74", "79", "98", "42"] {
             let err = parse_wsi4_response(make(stat).as_bytes(), METHOD_RELAY, 1000, today, true)
                 .unwrap_err();
             assert_eq!(
@@ -739,14 +807,12 @@ mod tests {
             parse_wsi4_response(make("70").as_bytes(), METHOD_RELAY, 1000, today, false).unwrap(),
             Wsi4Outcome::PointNotFound
         );
-        for stat in ["98", "99"] {
-            let err = parse_wsi4_response(make(stat).as_bytes(), METHOD_RELAY, 1000, today, true)
-                .unwrap_err();
-            assert_eq!(
-                classify_carrier_error(&err),
-                Some(CarrierErrorCategory::Unavailable)
-            );
-        }
+        let err = parse_wsi4_response(make("99").as_bytes(), METHOD_RELAY, 1000, today, true)
+            .unwrap_err();
+        assert_eq!(
+            classify_carrier_error(&err),
+            Some(CarrierErrorCategory::Unavailable)
+        );
     }
 
     #[test]
@@ -933,7 +999,14 @@ mod tests {
             Some(CarrierErrorCategory::Rejected)
         );
         let lookup = disabled
-            .get_pickup_point(Uuid::now_v7(), Uuid::now_v7(), METHOD_RELAY, "FR", "099001")
+            .get_pickup_point(
+                Uuid::now_v7(),
+                Uuid::now_v7(),
+                METHOD_RELAY,
+                "FR",
+                "099001",
+                1_000,
+            )
             .await
             .unwrap();
         assert!(lookup.is_none());
@@ -971,7 +1044,7 @@ mod tests {
         assert_eq!(quotes[0].method_code, METHOD_RELAY_XL);
         assert_eq!(quotes[0].amount.amount, Decimal::new(2290, 2));
 
-        // 4. MR-16: An explicit merchant cap below 25 000 g caps relay_xl as well
+        // 4. Each mode has its own merchant cap, never above its carrier ceiling (P14B-003).
         let capped_cfg = MondialRelayConfig {
             enabled: true,
             enseigne: Some("BDTEST13".to_owned()),
@@ -979,13 +1052,420 @@ mod tests {
             relay_enabled: true,
             relay_xl_enabled: true,
             max_weight_grams: 10_000,
+            relay_xl_max_weight_grams: 26_000,
             ..MondialRelayConfig::default()
         };
         assert_eq!(capped_cfg.effective_max_weight_grams(METHOD_RELAY), 10_000);
         assert_eq!(
             capped_cfg.effective_max_weight_grams(METHOD_RELAY_XL),
-            10_000
+            26_000
         );
+    }
+
+    #[test]
+    fn p14b_003_weight_caps_never_exceed_the_mode_ceiling() {
+        // 24R never above 25 kg, even if a stale override slipped through validation.
+        let over = MondialRelayConfig {
+            max_weight_grams: 26_000,
+            ..MondialRelayConfig::default()
+        };
+        assert_eq!(over.effective_max_weight_grams(METHOD_RELAY), 25_000);
+        assert!(over.validate().is_err(), "26 000 g is refused for relay");
+
+        // 24L defaults to 30 kg, but an explicit 26 kg XL cap is honoured.
+        let xl_default = MondialRelayConfig::default();
+        assert_eq!(
+            xl_default.effective_max_weight_grams(METHOD_RELAY_XL),
+            30_000
+        );
+        let xl_capped = MondialRelayConfig {
+            relay_xl_max_weight_grams: 26_000,
+            ..MondialRelayConfig::default()
+        };
+        assert_eq!(
+            xl_capped.effective_max_weight_grams(METHOD_RELAY_XL),
+            26_000
+        );
+        assert!(
+            xl_capped
+                .matching_band("FR", METHOD_RELAY_XL, 26_001)
+                .is_none(),
+            "no XL quote above the explicit 26 kg cap"
+        );
+        assert!(
+            xl_default
+                .matching_band("FR", METHOD_RELAY, 25_001)
+                .is_none(),
+            "no 24R quote above 25 kg"
+        );
+
+        // A 24R band above 25 kg is refused; a 24L band at 30 kg is accepted.
+        let bad_band = MondialRelayConfig {
+            weight_bands: vec![WeightBandRow {
+                country_code: "FR".to_owned(),
+                method_code: METHOD_RELAY.to_owned(),
+                up_to_grams: 30_000,
+                price: "9.90".to_owned(),
+            }],
+            ..MondialRelayConfig::default()
+        };
+        assert!(bad_band.validate().is_err());
+        assert!(MondialRelayConfig::default().validate().is_ok());
+    }
+
+    #[test]
+    fn p14b_013_enseigne_follows_the_api1_eight_position_contract() {
+        for ok in ["BDTEST13", "AB CD123", "CC      ", "12345678"] {
+            assert!(config::is_valid_enseigne(ok), "{ok:?} must be accepted");
+        }
+        for bad in [
+            "AB",
+            "bdtest13",
+            "BDTEST1",
+            "BDTEST133",
+            " BDTEST1",
+            "AB-CD123",
+            "AB\tCD123",
+        ] {
+            assert!(!config::is_valid_enseigne(bad), "{bad:?} must be refused");
+        }
+        // Spaces are preserved verbatim in the signed value.
+        let overrides = std::collections::BTreeMap::from([
+            (CONFIG_ENABLED.to_owned(), serde_json::json!(true)),
+            (
+                CONFIG_CREDENTIALS_ENSEIGNE.to_owned(),
+                serde_json::json!("AB CD123\n"),
+            ),
+            (
+                CONFIG_CREDENTIALS_PRIVATE_KEY.to_owned(),
+                serde_json::json!("PrivateK"),
+            ),
+        ]);
+        let cfg = MondialRelayConfig::default()
+            .apply_overrides(&overrides)
+            .unwrap();
+        assert_eq!(cfg.enseigne.as_deref(), Some("AB CD123"));
+        let params = Wsi4SearchParams::for_postcode_search(
+            "AB CD123",
+            "FR",
+            "75011",
+            None,
+            1,
+            METHOD_RELAY,
+            1,
+        );
+        assert_eq!(params.enseigne, "AB CD123");
+        // A too-short code makes the method unavailable (no quote, not « Prêt »).
+        let short = MondialRelayConfig {
+            enabled: true,
+            enseigne: Some("AB".to_owned()),
+            private_key: Some("PrivateK".to_owned()),
+            ..MondialRelayConfig::default()
+        };
+        assert!(!short.is_effectively_enabled());
+        assert!(short.validate().is_err());
+    }
+
+    #[test]
+    fn p14b_001_http_refusals_are_not_outages() {
+        assert_eq!(
+            soap::classify_http_status(400),
+            CarrierErrorCategory::Rejected
+        );
+        assert_eq!(
+            soap::classify_http_status(401),
+            CarrierErrorCategory::Misconfigured
+        );
+        assert_eq!(
+            soap::classify_http_status(403),
+            CarrierErrorCategory::Misconfigured
+        );
+        assert_eq!(
+            soap::classify_http_status(404),
+            CarrierErrorCategory::Rejected
+        );
+        for transient in [302, 408, 429, 500, 502, 503, 504] {
+            assert_eq!(
+                soap::classify_http_status(transient),
+                CarrierErrorCategory::Unavailable
+            );
+        }
+    }
+
+    fn one_point_xml(point_stat: &str, pays: &str, information: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>
+<WSI4_PointRelais_RechercheResponse xmlns="http://www.mondialrelay.fr/webservice/">
+<WSI4_PointRelais_RechercheResult><STAT>0</STAT><PointsRelais>
+<PointRelais_Details><STAT>{point_stat}</STAT><Num>123456</Num><LgAdr1>RELAIS TEST</LgAdr1>
+<LgAdr3>1 RUE TEST</LgAdr3><CP>75011</CP><Ville>PARIS</Ville><Pays>{pays}</Pays>
+<Distance>100</Distance><Information>{information}</Information></PointRelais_Details>
+</PointsRelais></WSI4_PointRelais_RechercheResult></WSI4_PointRelais_RechercheResponse>
+</soap:Body></soap:Envelope>"#
+        )
+    }
+
+    #[test]
+    fn p14b_010_points_with_their_own_error_stat_are_excluded() {
+        let today = date!(2026 - 12 - 14);
+        let Wsi4Outcome::Points(ok) = parse_wsi4_response(
+            one_point_xml("0", "FR", "").as_bytes(),
+            METHOD_RELAY,
+            1_000,
+            today,
+            true,
+        )
+        .unwrap() else {
+            panic!("points expected");
+        };
+        assert_eq!(ok.len(), 1);
+        for bad in ["70", "1", "99"] {
+            let Wsi4Outcome::Points(pts) = parse_wsi4_response(
+                one_point_xml(bad, "FR", "").as_bytes(),
+                METHOD_RELAY,
+                1_000,
+                today,
+                false,
+            )
+            .unwrap() else {
+                panic!("points expected");
+            };
+            assert!(pts.is_empty(), "point STAT {bad} must be excluded");
+        }
+        // A point without its own STAT element (optional) stays usable.
+        let sample = sample_xml_response();
+        let Wsi4Outcome::Points(pts) =
+            parse_wsi4_response(sample, METHOD_RELAY, 1_000, today, true).unwrap()
+        else {
+            panic!("points expected");
+        };
+        assert_eq!(pts.len(), 2);
+    }
+
+    #[test]
+    fn p14b_011_truncated_bodies_are_never_complete_results() {
+        let today = date!(2026 - 12 - 14);
+        let full = std::str::from_utf8(sample_xml_response()).unwrap();
+        // Cut after the first point, before </PointsRelais>.
+        let first_end =
+            full.find("</PointRelais_Details>").unwrap() + "</PointRelais_Details>".len();
+        // Cut in the middle of the first point.
+        let mid_point = full.find("<LgAdr3>").unwrap();
+        // Cut just before the envelope end.
+        let before_env = full.rfind("</soap:Envelope>").unwrap();
+        for cut in [first_end, mid_point, before_env] {
+            let err =
+                parse_wsi4_response(&full.as_bytes()[..cut], METHOD_RELAY, 1_000, today, true)
+                    .unwrap_err();
+            assert_eq!(
+                classify_carrier_error(&err),
+                Some(CarrierErrorCategory::Unavailable),
+                "truncated at {cut} must be an outage, never a result"
+            );
+        }
+    }
+
+    #[test]
+    fn p14b_012_wheelchair_badge_only_on_affirmative_mentions() {
+        use soap::detect_wheelchair_access as pmr;
+        assert_eq!(pmr("NON ACCESSIBLE PMR", "", ""), Some(false));
+        assert_eq!(pmr("Accès PMR impossible", "", ""), Some(false));
+        assert_eq!(pmr("Non accessible aux PMR", "", ""), Some(false));
+        assert_eq!(pmr("Pas d'accès PMR", "", ""), Some(false));
+        assert_eq!(pmr("Accessible PMR", "", ""), Some(true));
+        assert_eq!(pmr("", "ACCES PMR", ""), Some(true));
+        assert_eq!(pmr("PMR ?", "", ""), None);
+        assert_eq!(pmr("", "", ""), None);
+        let today = date!(2026 - 12 - 14);
+        let Wsi4Outcome::Points(pts) = parse_wsi4_response(
+            one_point_xml("0", "FR", "NON ACCESSIBLE PMR").as_bytes(),
+            METHOD_RELAY,
+            1_000,
+            today,
+            true,
+        )
+        .unwrap() else {
+            panic!("points expected");
+        };
+        assert_eq!(pts[0].wheelchair_accessible, Some(false));
+    }
+
+    /// Minimal blocking loopback HTTP responder: serves `bodies` in order and records requests.
+    fn serve_soap(bodies: Vec<String>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_thread = seen.clone();
+        std::thread::spawn(move || {
+            for body in bodies {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut buf = Vec::new();
+                let mut chunk = [0_u8; 4096];
+                loop {
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&buf).to_string();
+                    if let Some(head_end) = text.find("\r\n\r\n") {
+                        let len = text[..head_end]
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        if buf.len() >= head_end + 4 + len {
+                            break;
+                        }
+                    }
+                }
+                seen_thread
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buf).to_string());
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        (format!("http://127.0.0.1:{}", addr.port()), seen)
+    }
+
+    fn enabled_cfg() -> MondialRelayConfig {
+        MondialRelayConfig {
+            enabled: true,
+            enseigne: Some("BDTEST13".to_owned()),
+            private_key: Some("PrivateK".to_owned()),
+            allowed_countries: vec!["FR".to_owned(), "BE".to_owned()],
+            ..MondialRelayConfig::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn p14b_002_030_lookup_sends_weight_and_checks_country() {
+        // WSDL-shaped answer WITHOUT PoidsMaxi, for the right id but another country.
+        let (origin, seen) = serve_soap(vec![
+            one_point_xml("0", "BE", ""),
+            one_point_xml("0", "FR", ""),
+        ]);
+        let carrier = MondialRelayCarrier::new(enabled_cfg())
+            .unwrap()
+            .with_loopback_test_origin(&origin)
+            .unwrap();
+        let (ch, st) = (Uuid::now_v7(), Uuid::now_v7());
+        let foreign = carrier
+            .get_pickup_point(ch, st, METHOD_RELAY, "FR", "123456", 24_000)
+            .await
+            .unwrap();
+        assert!(foreign.is_none(), "a BE answer to a FR lookup is rejected");
+        let found = carrier
+            .get_pickup_point(ch, st, METHOD_RELAY, "FR", "123456", 24_000)
+            .await
+            .unwrap()
+            .expect("FR point");
+        assert_eq!(found.country_code, "FR");
+        // No PoidsMaxi in the WSDL: the capacity proof is the weight the carrier filtered on.
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2);
+        assert!(
+            requests.iter().all(|r| r.contains("<Poids>24000</Poids>")),
+            "lookup by id must send the current parcel weight"
+        );
+        // Above the mode cap the carrier is not even called.
+        assert!(
+            carrier
+                .get_pickup_point(ch, st, METHOD_RELAY, "FR", "123456", 25_001)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn p14b_028_diagnostic_tells_inactive_account_from_bad_signature() {
+        let stat_only = |stat: &str| {
+            format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?><soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\"><soap:Body><WSI4_PointRelais_RechercheResponse xmlns=\"http://www.mondialrelay.fr/webservice/\"><WSI4_PointRelais_RechercheResult><STAT>{stat}</STAT></WSI4_PointRelais_RechercheResult></WSI4_PointRelais_RechercheResponse></soap:Body></soap:Envelope>"
+            )
+        };
+        let (origin, _seen) = serve_soap(vec![stat_only("95"), stat_only("97")]);
+        let carrier = MondialRelayCarrier::new(enabled_cfg())
+            .unwrap()
+            .with_loopback_test_origin(&origin)
+            .unwrap();
+        // Both map to `Misconfigured` in the shop, but the diagnostic keeps the numeric status.
+        assert_eq!(
+            carrier.probe_api1_stat("FR", "75011").await.unwrap(),
+            Some(95)
+        );
+        assert_eq!(
+            carrier.probe_api1_stat("FR", "75011").await.unwrap(),
+            Some(97)
+        );
+    }
+
+    #[tokio::test]
+    async fn p14b_014_017_eligible_countries_follow_mode_country_and_bands() {
+        let cfg = enabled_cfg();
+        assert_eq!(
+            cfg.eligible_countries(METHOD_RELAY, 1_000),
+            vec!["FR", "BE"]
+        );
+        // LU has bands but is not enabled; relay_xl is disabled.
+        assert!(cfg.eligible_countries(METHOD_RELAY_XL, 1_000).is_empty());
+        // BE enabled but without a band for relay_xl.
+        let xl = MondialRelayConfig {
+            relay_xl_enabled: true,
+            ..enabled_cfg()
+        };
+        assert_eq!(xl.eligible_countries(METHOD_RELAY_XL, 1_000), vec!["FR"]);
+        let carrier = MondialRelayCarrier::new(xl).unwrap();
+        assert_eq!(
+            carrier
+                .pickup_eligible_countries(Uuid::now_v7(), Uuid::now_v7(), METHOD_RELAY, 1_000)
+                .await
+                .unwrap(),
+            vec!["FR", "BE"]
+        );
+        let quotes = carrier
+            .quote_rates(&ShippingRateRequest {
+                channel_id: Uuid::now_v7(),
+                store_id: Uuid::now_v7(),
+                store_locale: "fr-FR".to_owned(),
+                destination_country: "FR".to_owned(),
+                destination_postcode: Some("75011".to_owned()),
+                subtotal_excl_tax: Decimal::new(5000, 2),
+                subtotal_incl_tax: Decimal::new(6000, 2),
+                total_weight_grams: 1_000,
+                item_count: 1,
+                currency: CurrencyCode::EUR,
+                currency_minor_units: 2,
+                channel_tax_included: true,
+                destination_is_eu_member: true,
+                destination_is_eu_vat_territory: true,
+            })
+            .await
+            .unwrap();
+        let relay = quotes
+            .iter()
+            .find(|q| q.method_code == METHOD_RELAY)
+            .unwrap();
+        assert_eq!(relay.pickup_countries, vec!["FR", "BE"]);
+        let relay_xl = quotes
+            .iter()
+            .find(|q| q.method_code == METHOD_RELAY_XL)
+            .unwrap();
+        assert_eq!(relay_xl.pickup_countries, vec!["FR"]);
     }
 
     proptest! {
@@ -1018,19 +1498,60 @@ mod tests {
         }
     }
 
-    /// Live integration test against Mondial Relay API1 using the published V-5.14 test credentials
-    /// (`BDTEST13` / `TestAPI1key`) or explicit `GELYAN_MONDIAL_RELAY_LIVE_ENSEIGNE` /
-    /// `GELYAN_MONDIAL_RELAY_LIVE_PRIVATE_KEY` (also accepting `MONDIAL_RELAY_ENSEIGNE` /
-    /// `MONDIAL_RELAY_PRIVATE_KEY`).
+    /// Separate live DIAGNOSTIC against Mondial Relay API1 with the published V-5.14 test
+    /// credentials (`BDTEST13` / `TestAPI1key`, overridable through
+    /// `GELYAN_MONDIAL_RELAY_LIVE_ENSEIGNE` / `GELYAN_MONDIAL_RELAY_LIVE_PRIVATE_KEY`).
+    ///
+    /// It prints only the numeric global `STAT`. What it proves: the SOAP envelope reaches the
+    /// carrier and is answered with a structured status. A `97` (invalid security key) fails the
+    /// test because it means the MD5 signature was refused; `95` (account not activated) or `0`
+    /// are accepted outcomes. It does NOT prove search, sorting or lookup by id.
     #[tokio::test]
     #[ignore = "calls live Mondial Relay API1 service; run with --ignored"]
-    async fn live_api1_search_75011_and_lookup_by_id() {
+    async fn live_api1_public_credentials_diagnostic() {
         let enseigne = std::env::var("GELYAN_MONDIAL_RELAY_LIVE_ENSEIGNE")
-            .or_else(|_| std::env::var("MONDIAL_RELAY_ENSEIGNE"))
             .unwrap_or_else(|_| "BDTEST13".to_owned());
         let private_key = std::env::var("GELYAN_MONDIAL_RELAY_LIVE_PRIVATE_KEY")
-            .or_else(|_| std::env::var("MONDIAL_RELAY_PRIVATE_KEY"))
             .unwrap_or_else(|_| "TestAPI1key".to_owned());
+        let cfg = MondialRelayConfig {
+            enabled: true,
+            enseigne: Some(enseigne),
+            private_key: Some(private_key),
+            ..MondialRelayConfig::default()
+        };
+        let carrier = MondialRelayCarrier::new(cfg).expect("carrier");
+        let stat = carrier
+            .probe_api1_stat("FR", "75011")
+            .await
+            .expect("live API1 must answer with HTTP 200 and a SOAP body")
+            .expect("live API1 answer must carry a numeric global STAT");
+        println!("mondial_relay API1 diagnostic: STAT={stat}");
+        assert_ne!(
+            stat, 97,
+            "STAT 97: the carrier refused the MD5 security key (signature error)"
+        );
+        assert!(
+            matches!(stat, 0 | 95),
+            "unexpected STAT {stat}: expected 0 (active account) or 95 (account not activated)"
+        );
+    }
+
+    /// Full live acceptance on an ACTIVE API1 merchant account only: search `75011`, check the
+    /// distance order, then look the first point up by id with the same parcel weight.
+    ///
+    /// Requires `GELYAN_MONDIAL_RELAY_LIVE_ENSEIGNE` and `GELYAN_MONDIAL_RELAY_LIVE_PRIVATE_KEY`
+    /// (no defaults: the public test account is not activated and cannot pass this test).
+    #[tokio::test]
+    #[ignore = "calls live Mondial Relay API1 with an active merchant account; run with --ignored"]
+    async fn live_api1_active_account_search_75011_and_lookup_by_id() {
+        let (Ok(enseigne), Ok(private_key)) = (
+            std::env::var("GELYAN_MONDIAL_RELAY_LIVE_ENSEIGNE"),
+            std::env::var("GELYAN_MONDIAL_RELAY_LIVE_PRIVATE_KEY"),
+        ) else {
+            panic!(
+                "set GELYAN_MONDIAL_RELAY_LIVE_ENSEIGNE and GELYAN_MONDIAL_RELAY_LIVE_PRIVATE_KEY to an ACTIVE API1 account"
+            );
+        };
         let cfg = MondialRelayConfig {
             enabled: true,
             enseigne: Some(enseigne),
@@ -1058,22 +1579,20 @@ mod tests {
             .expect("live API1 search for 75011 should succeed");
         assert!(!points.is_empty(), "expected at least one relay in 75011");
         assert!(points.len() <= 10);
-
-        // Verify sorted by distance
         for pair in points.windows(2) {
             let d0 = pair[0].distance_meters.unwrap_or(u32::MAX);
             let d1 = pair[1].distance_meters.unwrap_or(u32::MAX);
             assert!(d0 <= d1, "points must be sorted by distance");
         }
 
-        // Verify single-point lookup by id
         let first = &points[0];
         let fetched = carrier
-            .get_pickup_point(ch, st, METHOD_RELAY, &first.country_code, &first.id)
+            .get_pickup_point(ch, st, METHOD_RELAY, &first.country_code, &first.id, 1_000)
             .await
             .expect("live API1 lookup by id should succeed")
             .expect("first point must be found by id");
         assert_eq!(fetched.id, first.id);
         assert_eq!(fetched.postcode, first.postcode);
+        assert_eq!(fetched.country_code, "FR");
     }
 }

@@ -78,7 +78,7 @@ impl Wsi4SearchParams {
             String::new()
         };
         Self {
-            enseigne: enseigne.trim().to_owned(),
+            enseigne: enseigne.to_owned(),
             pays: country_code.trim().to_ascii_uppercase(),
             num_point_relais: String::new(),
             ville: city.map(str::trim).unwrap_or_default().to_owned(),
@@ -97,15 +97,20 @@ impl Wsi4SearchParams {
     }
 
     /// Build parameters for a single-point lookup by carrier-opaque `point_id`.
+    ///
+    /// The current parcel weight is always sent (`Poids`, floored at 15 g) so the carrier only
+    /// confirms the point when it can take this parcel: the API1 WSDL does not publish a point's
+    /// own capacity (`PoidsMaxi`), so the weight filter is the carrier's authority (P14B-002).
     #[must_use]
     pub fn for_point_lookup(
         enseigne: &str,
         country_code: &str,
         point_id: &str,
         method_code: &str,
+        weight_grams: i64,
     ) -> Self {
         Self {
-            enseigne: enseigne.trim().to_owned(),
+            enseigne: enseigne.to_owned(),
             pays: country_code.trim().to_ascii_uppercase(),
             num_point_relais: point_id.trim().to_owned(),
             ville: String::new(),
@@ -113,7 +118,7 @@ impl Wsi4SearchParams {
             latitude: String::new(),
             longitude: String::new(),
             taille: String::new(),
-            poids: String::new(),
+            poids: weight_grams.max(15).to_string(),
             action: delivery_mode_action(method_code).to_owned(),
             delai_envoi: "0".to_owned(),
             rayon_recherche: String::new(),
@@ -308,6 +313,8 @@ pub enum Wsi4Outcome {
 
 #[derive(Default)]
 struct RawPoint {
+    /// Per-point `STAT` (WSDL `PointRelais_Details/STAT`); empty or `0` means usable.
+    stat: String,
     num: String,
     lg_adr1: String,
     lg_adr2: String,
@@ -403,6 +410,10 @@ pub fn parse_wsi4_response(
     let mut current_field: Option<String> = None;
     let mut raw_points: Vec<RawPoint> = Vec::new();
     let mut saw_fault = false;
+    // Structural completeness: the result element and the SOAP envelope must both be closed,
+    // and no point may be left open, otherwise the body was truncated (P14B-011).
+    let mut result_closed = false;
+    let mut envelope_closed = false;
 
     let append_text = |text: &str,
                        in_point: bool,
@@ -526,6 +537,9 @@ pub fn parse_wsi4_response(
                 let name = local_name(qname.as_ref());
                 if name == "WSI4_PointRelais_RechercheResult" {
                     in_result = false;
+                    result_closed = !in_point;
+                } else if name == "Envelope" {
+                    envelope_closed = true;
                 } else if name == "PointRelais_Details" {
                     in_point = false;
                     current_day = None;
@@ -565,23 +579,28 @@ pub fn parse_wsi4_response(
     if saw_fault {
         return Err(carrier_error(CarrierErrorCategory::Unavailable));
     }
+    if !result_closed || !envelope_closed || in_point {
+        // Truncated or structurally incomplete body: never cache it, never treat it as a recheck.
+        return Err(carrier_error(CarrierErrorCategory::Unavailable));
+    }
 
     let Some(stat) = stat_code.map(|s| s.trim().to_owned()) else {
         return Err(carrier_error(CarrierErrorCategory::Unavailable));
     };
 
-    match stat.as_str() {
-        "0" => {}
-        "1" | "2" | "95" | "97" => return Err(carrier_error(CarrierErrorCategory::Misconfigured)),
-        "70" => return Ok(Wsi4Outcome::PointNotFound),
-        "9" | "20" | "24" | "26" | "27" | "28" | "29" | "74" => {
-            return Err(carrier_error(CarrierErrorCategory::Rejected));
-        }
-        _ => return Err(carrier_error(CarrierErrorCategory::Unavailable)),
+    match classify_stat(&stat) {
+        StatClass::Ok => {}
+        StatClass::PointNotFound => return Ok(Wsi4Outcome::PointNotFound),
+        StatClass::Error(category) => return Err(carrier_error(category)),
     }
 
     let mut points = Vec::with_capacity(raw_points.len());
     for raw in raw_points {
+        // A point carrying its own non-zero STAT is in error and is never offered (P14B-010).
+        let point_stat = raw.stat.trim();
+        if !point_stat.is_empty() && point_stat != "0" {
+            continue;
+        }
         let Some(point) = normalize_raw_point(raw, method_code, today_paris) else {
             continue;
         };
@@ -607,8 +626,87 @@ pub fn parse_wsi4_response(
     Ok(Wsi4Outcome::Points(points))
 }
 
+/// Classification of a global Mondial Relay API1 `STAT` code (V-5.14 p. 32–33).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatClass {
+    Ok,
+    PointNotFound,
+    Error(CarrierErrorCategory),
+}
+
+/// Map a global `STAT` to a sanitized outcome.
+///
+/// Only identified transient incidents (`99`, generic service error) are `Unavailable` and may
+/// benefit from the PlaceOrder outage tolerance. Account, signature and authorization refusals are
+/// `Misconfigured`; every other explicit refusal — including unknown codes — is `Rejected`, so an
+/// explicit carrier "no" never lets an order through (P14B-001).
+#[must_use]
+pub fn classify_stat(stat: &str) -> StatClass {
+    match stat.trim() {
+        "0" => StatClass::Ok,
+        "70" => StatClass::PointNotFound,
+        "99" => StatClass::Error(CarrierErrorCategory::Unavailable),
+        // Merchant code / account / key / authorization refusals.
+        "1" | "2" | "3" | "5" | "7" | "8" | "69" | "91" | "95" | "96" | "97" => {
+            StatClass::Error(CarrierErrorCategory::Misconfigured)
+        }
+        _ => StatClass::Error(CarrierErrorCategory::Rejected),
+    }
+}
+
+/// Stable numeric diagnostic of a global `STAT` (no carrier text, no secret), for the live test.
+#[must_use]
+pub fn extract_global_stat(body: &[u8]) -> Option<u16> {
+    let text = std::str::from_utf8(body).ok()?;
+    let mut reader = Reader::from_str(text);
+    let mut depth_in_point = 0_u32;
+    let mut in_stat = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let name = local_name(e.name().as_ref()).to_owned();
+                if name == "PointRelais_Details" {
+                    depth_in_point += 1;
+                } else if name == "STAT" && depth_in_point == 0 {
+                    in_stat = true;
+                }
+            }
+            Ok(Event::End(e)) => {
+                let raw = e.name();
+                let name = local_name(raw.as_ref());
+                if name == "PointRelais_Details" {
+                    depth_in_point = depth_in_point.saturating_sub(1);
+                }
+                in_stat = false;
+            }
+            Ok(Event::Text(t)) if in_stat => {
+                let decoded = t.xml_content(quick_xml::XmlVersion::Implicit1_0);
+                return decoded.trim().parse().ok();
+            }
+            Ok(Event::Eof) | Err(_) => return None,
+            _ => {}
+        }
+    }
+}
+
+/// Map an HTTP status that is not a success to a sanitized category (P14B-001).
+///
+/// `401`/`403` are credential or authorization refusals; other `4xx` (except `408` and `429`,
+/// which are transient) are explicit refusals of the request. Only redirects, `5xx`, `408` and
+/// `429` count as a transient outage.
+#[must_use]
+pub fn classify_http_status(status: u16) -> CarrierErrorCategory {
+    match status {
+        401 | 403 => CarrierErrorCategory::Misconfigured,
+        408 | 429 => CarrierErrorCategory::Unavailable,
+        400..=499 => CarrierErrorCategory::Rejected,
+        _ => CarrierErrorCategory::Unavailable,
+    }
+}
+
 fn assign_point_field(pt: &mut RawPoint, field: &str, text: &str) {
     match field {
+        "STAT" => pt.stat.push_str(text),
         "Num" => pt.num.push_str(text),
         "LgAdr1" => pt.lg_adr1.push_str(text),
         "LgAdr2" => pt.lg_adr2.push_str(text),
@@ -882,11 +980,55 @@ fn detect_point_kind(type_activite: &str, name: &str, information: &str) -> Pick
     }
 }
 
-fn detect_wheelchair_access(info: &str, loc1: &str, loc2: &str) -> Option<bool> {
-    let combined = format!("{info} {loc1} {loc2}").to_ascii_uppercase();
-    if combined.contains("NON PMR") || combined.contains("SANS ACCES PMR") {
-        Some(false)
-    } else if combined.contains("PMR") || combined.contains("HANDICAP") {
+/// Detect wheelchair accessibility from free-text point information.
+///
+/// Only an explicit affirmative phrase yields `Some(true)`; any negation near `PMR` / `HANDICAP`
+/// yields `Some(false)`; anything else — including ambiguous mentions — stays unknown (`None`)
+/// so the storefront never shows a misleading « Accessible PMR » badge (P14B-012).
+#[must_use]
+pub fn detect_wheelchair_access(info: &str, loc1: &str, loc2: &str) -> Option<bool> {
+    let combined = format!("{info} {loc1} {loc2}");
+    // Fold accents and case so « accès », « ACCES », « Accés » compare equal.
+    let folded: String = combined
+        .chars()
+        .map(|c| match c {
+            'à' | 'â' | 'ä' | 'À' | 'Â' | 'Ä' => 'A',
+            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => 'E',
+            'î' | 'ï' | 'Î' | 'Ï' => 'I',
+            'ô' | 'ö' | 'Ô' | 'Ö' => 'O',
+            'ù' | 'û' | 'ü' | 'Ù' | 'Û' | 'Ü' => 'U',
+            'ç' | 'Ç' => 'C',
+            '-' | '\'' | '’' | '.' | ',' | ';' | ':' | '/' | '(' | ')' => ' ',
+            other => other.to_ascii_uppercase(),
+        })
+        .collect();
+    let normalized = collapse_spaces(&folded);
+    if !(normalized.contains("PMR") || normalized.contains("HANDICAP")) {
+        return None;
+    }
+    const NEGATIVE: [&str; 9] = [
+        "NON ACCESSIBLE",
+        "NON PMR",
+        "PAS ACCESSIBLE",
+        "INACCESSIBLE",
+        "SANS ACCES",
+        "ACCES PMR IMPOSSIBLE",
+        "PMR IMPOSSIBLE",
+        "NON ADAPTE",
+        "PAS D ACCES",
+    ];
+    if NEGATIVE.iter().any(|neg| normalized.contains(neg)) {
+        return Some(false);
+    }
+    const POSITIVE: [&str; 6] = [
+        "ACCESSIBLE PMR",
+        "ACCES PMR",
+        "ACCESSIBLE AUX PMR",
+        "ACCESSIBLE AUX PERSONNES A MOBILITE REDUITE",
+        "ACCESSIBLE HANDICAP",
+        "ACCES HANDICAPE",
+    ];
+    if POSITIVE.iter().any(|pos| normalized.contains(pos)) {
         Some(true)
     } else {
         None
@@ -919,16 +1061,9 @@ pub async fn send_wsi4_request(
         })?;
 
     let status = response.status();
-    if status.is_redirection() || status.is_server_error() {
+    if !status.is_success() {
         tracing::warn!(status = status.as_u16(), "mondial_relay API1 error status");
-        return Err(carrier_error(CarrierErrorCategory::Unavailable));
-    }
-    if status.is_client_error() {
-        tracing::warn!(
-            status = status.as_u16(),
-            "mondial_relay API1 client error status"
-        );
-        return Err(carrier_error(CarrierErrorCategory::Unavailable));
+        return Err(carrier_error(classify_http_status(status.as_u16())));
     }
 
     if let Some(len) = response.content_length()

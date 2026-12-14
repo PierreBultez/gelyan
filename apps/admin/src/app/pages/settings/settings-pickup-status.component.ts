@@ -14,13 +14,16 @@ import { AdminAlertComponent } from '../../ui/admin-alert.component';
 import { AdminStatusBadgeComponent } from '../../ui/admin-status-badge.component';
 
 /**
- * Displays credential readiness for a pick-up point carrier (e.g. Mondial Relay) and exposes a
- * synthetic « Tester la connexion » check (zero customer data) for configuration writers.
+ * Displays credential readiness for the pick-up point carrier whose module declares the settings
+ * section `moduleId` (`config_module_id`), and exposes a synthetic « Tester la connexion » check
+ * (zero customer data) for configuration writers. Renders nothing for a section no pick-up carrier
+ * claims, so any carrier module works without a carrier-specific branch.
  */
 @Component({
   selector: 'gelyan-settings-pickup-status',
   imports: [AdminAlertComponent, AdminStatusBadgeComponent, MatButtonModule],
   template: `
+    @if (carrierStatus()) {
     <div
       class="space-y-3 rounded-lg border border-line bg-surface-2 p-4"
       data-testid="pickup-carrier-status-panel"
@@ -62,10 +65,6 @@ import { AdminStatusBadgeComponent } from '../../ui/admin-status-badge.component
         } @else {
           <p class="text-sm text-text-muted">{{ st.message }}</p>
         }
-      } @else if (statusResource.isLoading()) {
-        <p role="status" class="text-sm text-text-muted">Vérification de l’état du transporteur…</p>
-      } @else {
-        <p class="text-sm text-text-muted">État du transporteur indisponible pour le moment.</p>
       }
 
       @if (testResult(); as res) {
@@ -83,10 +82,12 @@ import { AdminStatusBadgeComponent } from '../../ui/admin-status-badge.component
         </gelyan-admin-alert>
       }
     </div>
+    }
   `,
 })
 export class SettingsPickupStatusComponent {
-  readonly carrierCode = input.required<string>();
+  /** Settings section module id (e.g. `shipping_mondial_relay`). */
+  readonly moduleId = input.required<string>();
 
   private readonly api = inject(GelyanAPIService);
   private readonly scope = inject(AdminScopeService);
@@ -113,7 +114,7 @@ export class SettingsPickupStatusComponent {
     return (
       this.statusResource
         .value()
-        .carriers.find((c) => c.carrier_code === this.carrierCode()) ?? null
+        .carriers.find((c) => c.config_module_id === this.moduleId()) ?? null
     );
   });
 
@@ -134,9 +135,9 @@ export class SettingsPickupStatusComponent {
     this.testResult.set(null);
     this.testError.set(null);
     try {
-      const res = await firstValueFrom(
-        this.api.testAdminPickupCarrier(this.carrierCode(), this.scopeParams()),
-      );
+      const code = this.carrierStatus()?.carrier_code;
+      if (!code) return;
+      const res = await firstValueFrom(this.api.testAdminPickupCarrier(code, this.scopeParams()));
       this.testResult.set(res);
     } catch {
       this.testError.set('Impossible d’exécuter le test de connexion pour le moment.');

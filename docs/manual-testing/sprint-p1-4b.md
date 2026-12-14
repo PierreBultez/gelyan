@@ -18,10 +18,10 @@ Everything runs locally on native PostgreSQL 18, native Meilisearch CE, and the 
 
    ✅ The command completes without `ERROR`.
 
-3. **Start the disposable stack with the local Mondial Relay mock (terminal 1).** This drops and recreates only `gelyan_dev`, applies migrations through `31`, builds/starts the API on `8090`, storefront SSR on `4200`, Meilisearch CE on `7700`, and the local Mondial Relay mock on `12113`. Keep this terminal open and run all remaining commands in a second terminal:
+3. **Start the disposable stack with the local Mondial Relay mock (terminal 1).** This drops and recreates only `gelyan_dev`, applies migrations through `31`, builds/starts the API on `8090`, storefront SSR on `4200`, Meilisearch CE on `7700`, and the local Mondial Relay mock on `12113`. Service logs also go to `.gelyan-dev/services.log` (checked in step 11) at the pinned `info` level. Keep this terminal open and run all remaining commands in a second terminal:
 
    ```bash
-   npm run dev -- --fresh --mondial-relay-mock
+   GELYAN_DEV_LOG_FILE=.gelyan-dev/services.log RUST_LOG=info npm run dev -- --fresh --mondial-relay-mock
    ```
 
    ✅ The startup summary lists Storefront `http://127.0.0.1:4200/`, Admin `http://127.0.0.1:8090/admin/`, and Mondial Relay mock `http://127.0.0.1:12113`.
@@ -40,7 +40,7 @@ Everything runs locally on native PostgreSQL 18, native Meilisearch CE, and the 
    - Expand **Voir les horaires d’ouverture** on the first point.
    - Browse points using only the keyboard (`Tab` to the radio group, press `ArrowDown` twice to reach the 3rd point without collapsing the list or sending any network call), then press `Tab` to **Valider ce point relais** and press `Enter`.
 
-   ✅ `3 points relais trouvés près de 75011` is announced in the `aria-live="polite"` status line, then `Point relais sélectionné : ATELIER ROQUETTE COLIS.` stays mounted and announced after confirmation. Results are sorted by distance (`320 m`, `950 m`, `2,4 km`) with French days (`Lundi`…`Dimanche`), French closure notice (`Fermé du 14 août 2027 au 16 août 2027`), and `Accessible PMR` badge. The Network tab shows **zero** requests outside `127.0.0.1` / `localhost` (no carrier, map, tile server, or CDN host — R3) and only **one** `PUT /api/store/v1/cart/shipping` request upon explicit confirmation.
+   ✅ `3 points relais trouvés près de 75011` is announced in the `aria-live="polite"` status line, then `Point relais sélectionné : ATELIER ROQUETTE COLIS.` stays mounted and announced after confirmation. Results are sorted by distance (`320 m`, `950 m`, `2,4 km`) with French days (`Lundi`…`Dimanche`), a French closure notice on the first point (`Fermé du … au …`, a 3-day period about six weeks from today, computed by the mock so it never expires), and `Accessible PMR` badge. The Network tab shows **zero** requests outside `127.0.0.1` / `localhost` (no carrier, map, tile server, or CDN host — R3) and only **one** `PUT /api/store/v1/cart/shipping` request upon explicit confirmation.
 
 6. **Verify R1 — 15-minute in-memory search cache (terminal + browser).** Check the mock's current `searchCalls`, then in the browser click **Changer de point relais**, search `75011` again, and re-check `searchCalls`:
 
@@ -108,18 +108,30 @@ Everything runs locally on native PostgreSQL 18, native Meilisearch CE, and the 
 11. **Verify R3 — Zero credentials or recipient PII in service logs (terminal).** Check `.gelyan-dev/services.log`:
 
     ```bash
+    grep -c "outage tolerance applied" .gelyan-dev/services.log
+    ```
+
+    ✅ Prints at least `1`: the witness line of step 9 is in the log, so the next check runs on a real log.
+
+    ```bash
     ! grep -Eq "BDTEST13|TestAPI1key|\+33644556677|06 44 55 66 77" .gelyan-dev/services.log && echo "clean"
     ```
 
     ✅ Prints `clean` (zero matches).
 
-12. **Optional — Separate live Mondial Relay API1 integration test (terminal, external network).** This test is `#[ignore]`d in CI and runs only on explicit opt-in against `https://api.mondialrelay.com/Web_Services.asmx`. Note that as of December 2026, Mondial Relay's live server returns HTTP `200` with `<STAT>95</STAT>` (*Merchant account not activated*) for the V-5.14 published test credentials `BDTEST13` / `TestAPI1key` (mapped by Gelyan to `CarrierErrorCategory::Misconfigured`). To test against an active Mondial Relay API1 account, pass its credentials via environment variables:
+12. **Optional — Live Mondial Relay API1 diagnostic (terminal, external network).** Two `#[ignore]`d tests run only on explicit opt-in against `https://api.mondialrelay.com/Web_Services.asmx`. The first one uses the V-5.14 published test credentials and prints only the numeric `STAT` (never a key, digest or SOAP body):
 
     ```bash
-    GELYAN_MONDIAL_RELAY_LIVE_ENSEIGNE=BDTEST13 GELYAN_MONDIAL_RELAY_LIVE_PRIVATE_KEY=TestAPI1key cargo test -p gelyan-shipping-mondial-relay -- --ignored --nocapture
+    cargo test -p gelyan-shipping-mondial-relay live_api1_public_credentials_diagnostic -- --ignored --nocapture
     ```
 
-    ✅ With `BDTEST13`/`TestAPI1key`, the crate confirms valid SOAP/MD5 exchange and fails with `ServiceUnavailableCode { code: "carrier_misconfigured" }` reflecting Mondial Relay's upstream `<STAT>95</STAT>` (*Merchant account not activated*); with an active API1 merchant account, the test passes, returns live sorted points for `75011`, and verifies lookup by ID.
+    ✅ Prints `mondial_relay API1 diagnostic: STAT=95` and `test result: ok. 1 passed`. `95` (*merchant account not activated*) proves the SOAP exchange and the MD5 signature are accepted; a signature error would print `97` and fail. It does not prove search or lookup. The full proof needs an **active** API1 account:
+
+    ```bash
+    GELYAN_MONDIAL_RELAY_LIVE_ENSEIGNE=<your enseigne> GELYAN_MONDIAL_RELAY_LIVE_PRIVATE_KEY=<your key> cargo test -p gelyan-shipping-mondial-relay live_api1_active_account_search_75011_and_lookup_by_id -- --ignored --nocapture
+    ```
+
+    ✅ With an active account: points for `75011` sorted by distance, then the first point found again by id. Without the two variables the test fails on purpose with `set GELYAN_MONDIAL_RELAY_LIVE_ENSEIGNE and GELYAN_MONDIAL_RELAY_LIVE_PRIVATE_KEY to an ACTIVE API1 account`.
 
 13. **Cleanup (terminal).** Stop `npm run dev` with `Ctrl+C` in terminal 1, and drop the disposable `gelyan_dev` database if you no longer need it:
 
@@ -144,3 +156,118 @@ Only the scenarios impacted by the independent review fixes need re-checking whe
    - ✅ All 6 fixtures pass (`06-pickup-point-delivery: PASS (PDF/A-3b, XSD and EN 16931 Schematron)`), with `<ram:ShipToTradeParty><ram:Name>LIBRAIRIE VOLTAIRE RELAIS</ram:Name>` embedded in `factur-x.xml` and rendered under « Livraison (Point relais) » in the PDF.
 3. **Admin carrier status & shipment carrier override (`MR-03`, `MR-11` — browser).** In Admin **Paramètres → Livraison**, verify the Mondial Relay connection test reports `Connexion réussie (1 point(s) relais trouvé(s) lors du test de connexion).` with carrier-agnostic wording; on a paid relay order, creating a manual shipment overridden to `Colissimo` succeeds cleanly without HTTP 500.
 4. **Migration 31 `pg_temp.orders` shadow test, PlaceOrder TOCTOU, weight-band cache isolation & `relay_xl` cap (`MR-01`, `MR-02`, `MR-04`, `MR-05`, `MR-09`, `MR-10`, `MR-13`, `MR-15`, `MR-16` — terminal).** Covered end-to-end by `./scripts/check-all.sh` (`p1_4b_pickup_points`, `p1_4b_pickup_http`, `gelyan-shipping-mondial-relay` unit tests, Vitest, and `20-p1-4b-mondial-relay.spec.ts`).
+
+## Retest after fix (independent review round 3 — `P14B-001`..`P14B-031`)
+
+One self-contained list. Steps 3 to 13 reuse the stack started in step 2; storefront on `http://127.0.0.1:4200`, Admin on `http://127.0.0.1:8090/admin/`.
+
+1. **Automated gate (terminal).** From the repository root:
+
+   ```bash
+   ./scripts/check-all.sh
+   ```
+
+   ✅ Exit code `0`. It covers the review regressions that need a fault no browser can produce: `p14b_review_regressions_refusals_weight_races_and_country` (`001`, `002`, `004`, `005`, `008`, `009`, `019`, `030`), migration 31 constraints with `NULL`/missing keys (`006`, `007`), the `§5` snapshot example (`026`), the `gelyan-shipping-mondial-relay` `p14b_*` unit tests (`001`, `003`, `010`–`013`, `028`), `p1_4b_pickup_http` (`no-store` on 200/409/422/429 and on a forged session, `/resolve` unchanged, `pickup_country_unavailable` on a warm cache: `014`, `015`, `017`), Vitest (`016`, `017`, `019`, `020`, `027`), and `20-p1-4b-mondial-relay.spec.ts` (keyboard only at 1280 and 375 px, guest network guard, log witnesses, `008` + `018`: `021`, `022`, `025`, `031`).
+
+2. **Start the stack with the mock (terminal 1, keep it open).**
+
+   ```bash
+   GELYAN_DEV_LOG_FILE=.gelyan-dev/services.log RUST_LOG=info npm run dev -- --fresh --mondial-relay-mock
+   ```
+
+   ✅ The summary lists Storefront `http://127.0.0.1:4200/`, Admin `http://127.0.0.1:8090/admin/` and the Mondial Relay mock `http://127.0.0.1:12113`; service logs are copied to `.gelyan-dev/services.log`.
+
+3. **Admin connection test probes the documented postcode (`P14B-023`, `P14B-024` — browser + terminal 2).** Sign in at `http://127.0.0.1:8090/admin/login` (`owner@gelyan.local` / `OwnerPassword!2026`), open **Paramètres → Livraison**, choose the channel scope, enable Mondial Relay, set **Code enseigne** `BDTEST13` and **Clé privée** `TestAPI1key`, save, then click **Tester la connexion**. Then:
+
+   ```bash
+   curl -sS http://127.0.0.1:12113/__state | grep -o '"kind":"search","country":"[A-Z]*","postcode":"[0-9]*"' | tail -1
+   ```
+
+   ✅ `Connexion réussie (…)` in the panel, shown under the Mondial Relay section (the panel follows the module that declares it); the command prints `"kind":"search","country":"FR","postcode":"75001"`.
+
+4. **Only the countries the rate serves, Luxembourg prefix accepted (`P14B-017`, `P14B-020` — browser).** Add the hoodie at `http://127.0.0.1:4200/p/hoodie-essentiel-kopang-noir`, open `http://127.0.0.1:4200/checkout` and choose **Point Relais Mondial Relay**. Open **Pays du point relais**. Then, in Admin, add `LU` to the allowed countries of Mondial Relay, save, reload the checkout, choose **Luxembourg** and search `L-1111`, then `L1111`.
+
+   ✅ First only **France** is listed. After the Admin change, **France** and **Luxembourg** are listed; both `L-1111` and `L1111` find `KIOSQUE GARE LUXEMBOURG` (no postcode error).
+
+5. **A new search context drops old results (`P14B-016` — browser).** Choose **France**, search `75011`, tick a point without validating it, then edit the postcode to `75001` (or change the country).
+
+   ✅ The list and the **Valider ce point relais** button disappear at once; nothing can be validated from the old list.
+
+6. **Closure date and accessibility badge (`P14B-021`, `P14B-012` — browser).** Search `75011` again.
+
+   ✅ `LIBRAIRIE VOLTAIRE RELAIS` shows `Accessible PMR` and `Fermé du … au …` for a period about six weeks from today; the other points show no PMR badge.
+
+7. **Distinct billing kept in relay mode (`P14B-018` — browser).** Choose **Colis suivi France métropolitaine**, fill the address `Camille Laurent, 5 rue de la République, 69002 Lyon`, untick **Adresse de facturation identique**, fill the billing address `Camille Laurent, 8 rue Nationale, 59000 Lille`. Switch to **Point Relais Mondial Relay**, then back to home delivery, then to relay again.
+
+   ✅ In relay mode the billing block still shows Lille and the checkbox reads **Facturer à cette adresse** (unticked); back to home delivery, the Lyon address is unchanged.
+
+8. **No order for the old point while the new one is being saved (`P14B-008` — terminal 2 + browser).** In relay mode, search `75011` and validate **LIBRAIRIE VOLTAIRE RELAIS**. Fill e-mail `recette-p14b-r3@example.test`, recipient `Camille` / `Laurent` / `06 44 55 66 77`, choose **Virement bancaire** and accept the CGV. Slow down the lookup of `ATELIER ROQUETTE COLIS`:
+
+   ```bash
+   curl -sS -X POST http://127.0.0.1:12113/__control -H 'Content-Type: application/json' -d '{"lookupDelays":{"000303":3000}}'
+   ```
+
+   Click **Changer de point relais**, search `75011`, tick **ATELIER ROQUETTE COLIS**, click **Valider ce point relais** and immediately **Commande avec obligation de paiement**.
+
+   ✅ The mock returns `{"ok":true}`; the page shows `Patientez : la sélection du point relais est en cours.` and no order is created; once **ATELIER ROQUETTE COLIS** shows as selected, clicking the order button again places the order for **ATELIER ROQUETTE COLIS**. In Admin, the order's billing address is the Lille one (`P14B-018`). Clear the delay:
+
+   ```bash
+   curl -sS -X POST http://127.0.0.1:12113/__reset
+   ```
+
+   ✅ `{"ok":true}`.
+
+9. **Explicit refusal never uses the outage tolerance (`P14B-001` — terminal 2 + browser).** Add the hoodie again, open the checkout, choose relay, validate **LIBRAIRIE VOLTAIRE RELAIS**, fill the form as in step 8, then make the carrier refuse:
+
+   ```bash
+   curl -sS -X POST http://127.0.0.1:12113/__control -H 'Content-Type: application/json' -d '{"forceStat":"91"}'
+   ```
+
+   Click **Commande avec obligation de paiement**.
+
+   ✅ `Ce point relais n’est plus disponible pour votre colis. Veuillez choisir un autre point relais.`, the selected point is cleared and no order is created (with `"delayMs":7000` instead, step 9 of the main list still places the order with the **Point non revérifié** badge). Reset:
+
+   ```bash
+   curl -sS -X POST http://127.0.0.1:12113/__reset
+   ```
+
+   ✅ `{"ok":true}`.
+
+10. **Recipient name length (`P14B-027` — browser).** Paste 121 characters into **Prénom du destinataire** and submit.
+
+    ✅ The field shows `Le prénom du destinataire ne doit pas dépasser 120 caractères.` and the error summary links to that field (not to the phone).
+
+11. **Private responses are never cached (`P14B-015` — terminal 2).**
+
+    ```bash
+    curl -sS -D - -o /dev/null http://127.0.0.1:8090/api/store/v1/cart | grep -i '^cache-control'
+    ```
+
+    ✅ Prints `cache-control: no-store`.
+
+    ```bash
+    curl -sS -D - -o /dev/null "http://127.0.0.1:8090/api/store/v1/resolve?path=hoodie-essentiel-kopang-noir" | grep -i '^cache-control'
+    ```
+
+    ✅ Prints `cache-control: public, max-age=60`: the public `/resolve` keeps its own policy.
+
+12. **Log witnesses (`P14B-031` — terminal 2).** After step 9 of the main list (7 s delay):
+
+    ```bash
+    grep -c "outage tolerance applied" .gelyan-dev/services.log
+    ```
+
+    ✅ At least `1`; then the secret check of step 11 of the main list prints `clean`.
+
+13. **Live diagnostic (`P14B-028` — terminal 2, external network).**
+
+    ```bash
+    cargo test -p gelyan-shipping-mondial-relay live_api1_public_credentials_diagnostic -- --ignored --nocapture
+    ```
+
+    ✅ `mondial_relay API1 diagnostic: STAT=95` and `1 passed`.
+
+14. **Cleanup.** Stop `npm run dev` with `Ctrl+C` in terminal 1.
+
+    ✅ All dev processes stop.
+

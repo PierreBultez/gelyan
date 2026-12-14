@@ -53,6 +53,10 @@ const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
   pickup_point_unavailable:
     'Ce point relais n’est plus disponible pour votre colis. Veuillez choisir un autre point relais.',
   pickup_point_required: 'Choisissez un point relais pour ce mode de livraison.',
+  pickup_country_unavailable:
+    'Ce mode de livraison ne dessert pas ce pays pour votre colis. Choisissez un autre pays ou la livraison à domicile.',
+  cart_changed:
+    'Votre panier ou votre point relais a changé entre-temps. Vérifiez le récapitulatif, puis validez à nouveau.',
   pickup_point_not_expected: 'Ce mode de livraison ne nécessite pas de point relais.',
   invalid_pickup_recipient:
     'Vérifiez le prénom, le nom et le numéro de téléphone mobile du destinataire.',

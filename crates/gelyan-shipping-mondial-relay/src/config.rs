@@ -29,12 +29,26 @@ pub const CONFIG_RELAY_XL_ENABLED: &str = "relay_xl.enabled";
 pub const CONFIG_RELAY_XL_TITLE: &str = "relay_xl.title";
 pub const CONFIG_ALLOWED_COUNTRIES: &str = "allowed_countries";
 pub const CONFIG_MAX_WEIGHT_GRAMS: &str = "max_weight_grams";
+pub const CONFIG_RELAY_XL_MAX_WEIGHT_GRAMS: &str = "relay_xl.max_weight_grams";
 pub const CONFIG_MAX_RESULTS: &str = "max_results";
 pub const CONFIG_FREE_SHIPPING_THRESHOLD: &str = "free_shipping_threshold";
 pub const CONFIG_WEIGHT_BANDS: &str = "weight_bands";
 
+/// Published Mondial Relay limit for standard Point Relais® parcels (`24R`, V-5.14 p. 9).
 pub const DEFAULT_MAX_WEIGHT_GRAMS: i64 = 25_000;
+/// Published Mondial Relay limit for XL Point Relais® parcels (`24L`).
+pub const DEFAULT_RELAY_XL_MAX_WEIGHT_GRAMS: i64 = 30_000;
+/// Absolute upper bound across every Mondial Relay mode.
 pub const MAX_ALLOWED_WEIGHT_GRAMS: i64 = 30_000;
+
+/// Hard carrier ceiling for a method: 25 kg for `relay` (24R), 30 kg for `relay_xl` (24L).
+#[must_use]
+pub fn carrier_ceiling_grams(method_code: &str) -> i64 {
+    match method_code {
+        METHOD_RELAY_XL => DEFAULT_RELAY_XL_MAX_WEIGHT_GRAMS,
+        _ => DEFAULT_MAX_WEIGHT_GRAMS,
+    }
+}
 pub const DEFAULT_MAX_RESULTS: u8 = 10;
 pub const MAX_ALLOWED_RESULTS: u8 = 20;
 
@@ -145,7 +159,10 @@ pub struct MondialRelayConfig {
     pub relay_xl_enabled: bool,
     pub relay_xl_title: String,
     pub allowed_countries: Vec<String>,
+    /// Merchant cap for `relay` (24R), bounded to 25 000 g.
     pub max_weight_grams: i64,
+    /// Merchant cap for `relay_xl` (24L), bounded to 30 000 g and independent from `relay`.
+    pub relay_xl_max_weight_grams: i64,
     pub max_results: u8,
     pub free_shipping_threshold: Option<Decimal>,
     pub weight_bands: Vec<WeightBandRow>,
@@ -161,6 +178,7 @@ impl std::fmt::Debug for MondialRelayConfig {
             .field("relay_xl_enabled", &self.relay_xl_enabled)
             .field("allowed_countries", &self.allowed_countries)
             .field("max_weight_grams", &self.max_weight_grams)
+            .field("relay_xl_max_weight_grams", &self.relay_xl_max_weight_grams)
             .field("max_results", &self.max_results)
             .field("free_shipping_threshold", &self.free_shipping_threshold)
             .field("weight_bands_count", &self.weight_bands.len())
@@ -180,6 +198,7 @@ impl Default for MondialRelayConfig {
             relay_xl_title: "Point Relais XL Mondial Relay".to_owned(),
             allowed_countries: vec!["FR".to_owned()],
             max_weight_grams: DEFAULT_MAX_WEIGHT_GRAMS,
+            relay_xl_max_weight_grams: DEFAULT_RELAY_XL_MAX_WEIGHT_GRAMS,
             max_results: DEFAULT_MAX_RESULTS,
             free_shipping_threshold: None,
             weight_bands: default_weight_bands(),
@@ -187,11 +206,27 @@ impl Default for MondialRelayConfig {
     }
 }
 
-/// Validate a Mondial Relay `Enseigne` merchant code format (2..=16 ASCII alphanumeric chars).
+/// Validate a Mondial Relay API1 `Enseigne` merchant code against the V-5.14 contract
+/// (`^[0-9A-Z]{2}[0-9A-Z ]{6}$`): exactly 8 positions, uppercase letters or digits, spaces
+/// allowed after the first two. Spaces are significant and are signed and sent verbatim.
 #[must_use]
 pub fn is_valid_enseigne(raw: &str) -> bool {
-    let t = raw.trim();
-    (2..=16).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_alphanumeric())
+    let bytes = raw.as_bytes();
+    bytes.len() == 8
+        && bytes[..2]
+            .iter()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+        && bytes[2..]
+            .iter()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase() || *b == b' ')
+}
+
+/// Normalize a stored `Enseigne`: only line breaks and tabs around the value are removed; spaces
+/// are part of the 8-position code and are kept.
+#[must_use]
+pub fn normalize_enseigne(raw: &str) -> String {
+    raw.trim_matches(|c: char| c != ' ' && c.is_whitespace())
+        .to_owned()
 }
 
 /// Validate a Mondial Relay API1 private key format (non-empty printable ASCII, no control chars).
@@ -208,7 +243,7 @@ impl MondialRelayConfig {
     /// Returns `(enseigne, private_key)` when both secrets are present and syntactically valid.
     #[must_use]
     pub fn valid_credentials(&self) -> Option<(&str, &str)> {
-        let enseigne = self.enseigne.as_deref().map(str::trim)?;
+        let enseigne = self.enseigne.as_deref()?;
         let key = self.private_key.as_deref().map(str::trim)?;
         if is_valid_enseigne(enseigne) && is_valid_private_key(key) {
             Some((enseigne, key))
@@ -244,16 +279,33 @@ impl MondialRelayConfig {
         }
     }
 
-    /// Effective maximum parcel weight in grams for a given method (`relay` or `relay_xl`).
-    /// When `max_weight_grams` is left at or above the 25 kg standard default, `relay_xl` (24L)
-    /// may quote up to 30 kg; an explicit merchant cap below 25 kg caps both methods.
+    /// Effective maximum parcel weight in grams for a method: the merchant cap of that mode,
+    /// never above the carrier ceiling (25 kg for `relay` / 24R, 30 kg for `relay_xl` / 24L).
     #[must_use]
     pub fn effective_max_weight_grams(&self, method_code: &str) -> i64 {
-        let configured = self.max_weight_grams.clamp(1, MAX_ALLOWED_WEIGHT_GRAMS);
-        match method_code {
-            METHOD_RELAY_XL if configured >= DEFAULT_MAX_WEIGHT_GRAMS => MAX_ALLOWED_WEIGHT_GRAMS,
-            _ => configured,
+        let configured = match method_code {
+            METHOD_RELAY_XL => self.relay_xl_max_weight_grams,
+            _ => self.max_weight_grams,
+        };
+        configured.clamp(1, carrier_ceiling_grams(method_code))
+    }
+
+    /// Countries where `method_code` can deliver `total_weight_grams` right now: mode enabled,
+    /// country enabled, weight within the mode cap and a pricing band available.
+    #[must_use]
+    pub fn eligible_countries(&self, method_code: &str, total_weight_grams: i64) -> Vec<String> {
+        if !self.is_effectively_enabled() || !self.is_method_enabled(method_code) {
+            return Vec::new();
         }
+        SUPPORTED_COUNTRIES
+            .iter()
+            .filter(|cc| self.allows_country(cc))
+            .filter(|cc| {
+                self.matching_band(cc, method_code, total_weight_grams)
+                    .is_some()
+            })
+            .map(|cc| (*cc).to_owned())
+            .collect()
     }
 
     /// Find the cheapest matching weight band (`up_to_grams >= weight_grams`, smallest `up_to_grams`).
@@ -308,7 +360,10 @@ impl MondialRelayConfig {
         {
             fields.insert(
                 CONFIG_CREDENTIALS_ENSEIGNE.to_owned(),
-                vec!["must be 2 to 16 ASCII alphanumeric characters".to_owned()],
+                vec![
+                    "must be exactly 8 positions: 2 uppercase letters or digits, then 6 uppercase letters, digits or spaces"
+                        .to_owned(),
+                ],
             );
         }
         if let Some(raw) = self.private_key.as_deref()
@@ -333,11 +388,21 @@ impl MondialRelayConfig {
                 vec![format!("unsupported country '{bad}'; allowed: FR, BE, LU")],
             );
         }
-        if self.max_weight_grams < 1 || self.max_weight_grams > MAX_ALLOWED_WEIGHT_GRAMS {
+        if self.max_weight_grams < 1 || self.max_weight_grams > DEFAULT_MAX_WEIGHT_GRAMS {
             fields.insert(
                 CONFIG_MAX_WEIGHT_GRAMS.to_owned(),
                 vec![format!(
-                    "must be between 1 and {MAX_ALLOWED_WEIGHT_GRAMS} grams"
+                    "must be between 1 and {DEFAULT_MAX_WEIGHT_GRAMS} grams (Point Relais 24R limit)"
+                )],
+            );
+        }
+        if self.relay_xl_max_weight_grams < 1
+            || self.relay_xl_max_weight_grams > DEFAULT_RELAY_XL_MAX_WEIGHT_GRAMS
+        {
+            fields.insert(
+                CONFIG_RELAY_XL_MAX_WEIGHT_GRAMS.to_owned(),
+                vec![format!(
+                    "must be between 1 and {DEFAULT_RELAY_XL_MAX_WEIGHT_GRAMS} grams (Point Relais XL 24L limit)"
                 )],
             );
         }
@@ -369,11 +434,13 @@ impl MondialRelayConfig {
                     vec!["must be 'relay' or 'relay_xl'".to_owned()],
                 );
             }
-            if row.up_to_grams < 1 || row.up_to_grams > MAX_ALLOWED_WEIGHT_GRAMS {
+            let ceiling = carrier_ceiling_grams(row.method_code.trim());
+            if row.up_to_grams < 1 || row.up_to_grams > ceiling {
                 fields.insert(
                     format!("{CONFIG_WEIGHT_BANDS}[{idx}].up_to_grams"),
                     vec![format!(
-                        "must be between 1 and {MAX_ALLOWED_WEIGHT_GRAMS} grams"
+                        "must be between 1 and {ceiling} grams for method '{}'",
+                        row.method_code.trim()
                     )],
                 );
             }
@@ -421,8 +488,8 @@ impl MondialRelayConfig {
             if v.is_null() {
                 cfg.enseigne = None;
             } else if let Some(s) = v.as_str() {
-                let trimmed = s.trim();
-                cfg.enseigne = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+                let normalized = normalize_enseigne(s);
+                cfg.enseigne = (!normalized.trim().is_empty()).then_some(normalized);
             } else {
                 fields.insert(
                     CONFIG_CREDENTIALS_ENSEIGNE.to_owned(),
@@ -523,6 +590,17 @@ impl MondialRelayConfig {
                 None => {
                     fields.insert(
                         CONFIG_MAX_WEIGHT_GRAMS.to_owned(),
+                        vec!["must be an integer".to_owned()],
+                    );
+                }
+            }
+        }
+        if let Some(v) = overrides.get(CONFIG_RELAY_XL_MAX_WEIGHT_GRAMS) {
+            match v.as_i64() {
+                Some(n) => cfg.relay_xl_max_weight_grams = n,
+                None => {
+                    fields.insert(
+                        CONFIG_RELAY_XL_MAX_WEIGHT_GRAMS.to_owned(),
                         vec!["must be an integer".to_owned()],
                     );
                 }
@@ -806,9 +884,9 @@ pub fn config_section_schema_with_defaults(
             },
             ConfigFieldSchemaWithMetadata {
                 path: CONFIG_MAX_WEIGHT_GRAMS.to_owned(),
-                label: "Maximum parcel weight".to_owned(),
+                label: "Maximum parcel weight (Point Relais 24R)".to_owned(),
                 description: Some(
-                    "Maximum cart weight in grams eligible for Mondial Relay (default 25 000 g)."
+                    "Maximum cart weight in grams for standard Point Relais (default and carrier limit 25 000 g)."
                         .to_owned(),
                 ),
                 field_type: ConfigFieldType::Integer,
@@ -816,12 +894,32 @@ pub fn config_section_schema_with_defaults(
                 default_value: Some(json!(defaults.max_weight_grams)),
                 options: Vec::new(),
                 min: Some(1),
-                max: Some(MAX_ALLOWED_WEIGHT_GRAMS),
+                max: Some(DEFAULT_MAX_WEIGHT_GRAMS),
                 advanced: true,
                 unit: Some("g".to_owned()),
                 i18n: fr(
-                    "Poids maximum du colis",
-                    Some("Poids maximum du panier en grammes pour Mondial Relay (défaut : 25 000 g)."),
+                    "Poids maximum du colis (Point Relais)",
+                    Some("Poids maximum du panier en grammes pour le Point Relais standard (défaut et limite transporteur : 25 000 g)."),
+                ),
+            },
+            ConfigFieldSchemaWithMetadata {
+                path: CONFIG_RELAY_XL_MAX_WEIGHT_GRAMS.to_owned(),
+                label: "Maximum parcel weight (Point Relais XL 24L)".to_owned(),
+                description: Some(
+                    "Maximum cart weight in grams for XL Point Relais (default and carrier limit 30 000 g)."
+                        .to_owned(),
+                ),
+                field_type: ConfigFieldType::Integer,
+                required: true,
+                default_value: Some(json!(defaults.relay_xl_max_weight_grams)),
+                options: Vec::new(),
+                min: Some(1),
+                max: Some(DEFAULT_RELAY_XL_MAX_WEIGHT_GRAMS),
+                advanced: true,
+                unit: Some("g".to_owned()),
+                i18n: fr(
+                    "Poids maximum du colis (Point Relais XL)",
+                    Some("Poids maximum du panier en grammes pour le Point Relais XL (défaut et limite transporteur : 30 000 g)."),
                 ),
             },
             ConfigFieldSchemaWithMetadata {

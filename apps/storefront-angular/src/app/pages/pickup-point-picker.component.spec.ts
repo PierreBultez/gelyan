@@ -13,6 +13,7 @@ import { vi } from 'vitest';
 import { CartStateService } from '../core/cart-state.service';
 import {
   PickupPointPickerComponent,
+  normalizePickupPostcode,
   validatePickupPostcode,
 } from './pickup-point-picker.component';
 
@@ -275,5 +276,120 @@ describe('PickupPointPickerComponent (P1.4b)', () => {
     const summary = fixture.nativeElement.querySelector('[data-testid="selected-pickup-point"]') as HTMLElement;
     expect(summary.textContent).toContain('LOCKER BASTILLE');
     expect(summary.textContent).toContain('75011 PARIS');
+  });
+
+  it('accepts and normalizes L1111, L-1111 and L 1111 like the API (P14B-020)', () => {
+    for (const raw of ['L1111', 'L-1111', 'L 1111', 'l-1111', ' 1111 ']) {
+      expect(validatePickupPostcode('LU', raw)).toBeNull();
+      expect(normalizePickupPostcode('LU', raw)).toBe('1111');
+    }
+    expect(normalizePickupPostcode('FR', ' 75011 ')).toBe('75011');
+  });
+
+  it('sends the normalized Luxembourg postcode to the API (P14B-020)', async () => {
+    const search = vi.fn(async (params: SearchPickupPointsParams): Promise<PickupPointSearchResponseDto> => ({
+      carrier_code: 'mondial_relay',
+      method_code: 'relay',
+      country_code: params.country,
+      postcode: params.postcode,
+      points: [],
+    }));
+    const fixture = setup(search);
+    const select = fixture.nativeElement.querySelector('[data-testid="pickup-country"]') as HTMLSelectElement;
+    select.value = 'LU';
+    select.dispatchEvent(new Event('change'));
+    const input = fixture.nativeElement.querySelector('[data-testid="pickup-postcode"]') as HTMLInputElement;
+    input.value = 'L1111';
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    (fixture.nativeElement.querySelector('[data-testid="pickup-search-btn"]') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    expect(search).toHaveBeenCalledWith(expect.objectContaining({ country: 'LU', postcode: '1111' }));
+  });
+
+  it('only offers the countries the active rate serves (P14B-017)', () => {
+    const fixture = setup(vi.fn());
+    fixture.componentRef.setInput('allowedCountries', ['BE']);
+    fixture.detectChanges();
+    const options = [
+      ...(fixture.nativeElement.querySelectorAll('[data-testid="pickup-country"] option') as NodeListOf<HTMLOptionElement>),
+    ].map((o) => o.value);
+    expect(options).toEqual(['BE']);
+    expect((fixture.nativeElement.querySelector('[data-testid="pickup-country"]') as HTMLSelectElement).value).toBe('BE');
+  });
+
+  it('ignores a stale response after a country or postcode change and drops staged points (P14B-016)', async () => {
+    let release!: (value: PickupPointSearchResponseDto) => void;
+    const search = vi.fn(
+      () => new Promise<PickupPointSearchResponseDto>((resolve) => (release = resolve)),
+    );
+    const selectShipping = vi.fn(async () => ({ pickup_point_snapshot: SNAP_2 }) as unknown as CartDto);
+    const fixture = setup(search, selectShipping);
+    (fixture.nativeElement.querySelector('[data-testid="pickup-search-btn"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    // The buyer edits the postcode while the FR search is still running.
+    const input = fixture.nativeElement.querySelector('[data-testid="pickup-postcode"]') as HTMLInputElement;
+    input.value = '69001';
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    release({
+      carrier_code: 'mondial_relay',
+      method_code: 'relay',
+      country_code: 'FR',
+      postcode: '75011',
+      points: [POINT_1, POINT_2],
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelectorAll('[data-testid="pickup-point-card"]').length).toBe(0);
+    expect(fixture.nativeElement.querySelector('[data-testid="pickup-confirm-btn"]')).toBeNull();
+
+    // Results of a finished search disappear as soon as the country changes.
+    (fixture.nativeElement.querySelector('[data-testid="pickup-search-btn"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    release({
+      carrier_code: 'mondial_relay',
+      method_code: 'relay',
+      country_code: 'FR',
+      postcode: '69001',
+      points: [POINT_1],
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelectorAll('[data-testid="pickup-point-card"]').length).toBe(1);
+    (fixture.nativeElement.querySelector('[data-testid="pickup-point-card"] input') as HTMLInputElement).click();
+    fixture.detectChanges();
+    const country = fixture.nativeElement.querySelector('[data-testid="pickup-country"]') as HTMLSelectElement;
+    country.value = 'BE';
+    country.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelectorAll('[data-testid="pickup-point-card"]').length).toBe(0);
+    expect(selectShipping).not.toHaveBeenCalled();
+  });
+
+  it('tells the parent while a point selection is in flight (P14B-008)', async () => {
+    let finish!: (cart: CartDto) => void;
+    const search = vi.fn(async (): Promise<PickupPointSearchResponseDto> => ({
+      carrier_code: 'mondial_relay',
+      method_code: 'relay',
+      country_code: 'FR',
+      postcode: '75011',
+      points: [POINT_2],
+    }));
+    const selectShipping = vi.fn(() => new Promise<CartDto>((resolve) => (finish = resolve)));
+    const fixture = setup(search, selectShipping);
+    const states: boolean[] = [];
+    fixture.componentInstance.selectingChange.subscribe((v) => states.push(v));
+    (fixture.nativeElement.querySelector('[data-testid="pickup-search-btn"]') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    (fixture.nativeElement.querySelector('[data-testid="pickup-point-card"] input') as HTMLInputElement).click();
+    fixture.detectChanges();
+    (fixture.nativeElement.querySelector('[data-testid="pickup-confirm-btn"]') as HTMLButtonElement).click();
+    expect(states).toEqual([true]);
+    finish({ pickup_point_snapshot: SNAP_2 } as unknown as CartDto);
+    await fixture.whenStable();
+    expect(states).toEqual([true, false]);
   });
 });

@@ -56,7 +56,7 @@ describe('SettingsPickupStatusComponent (P1.4b)', () => {
 
   it('shows missing credentials warning and disables connection test when unconfigured', async () => {
     const fixture = TestBed.createComponent(SettingsPickupStatusComponent);
-    fixture.componentRef.setInput('carrierCode', 'mondial_relay');
+    fixture.componentRef.setInput('moduleId', 'shipping_mondial_relay');
     fixture.detectChanges();
 
     const req = http.expectOne('/api/admin/v1/shipping/pickup-carriers/status');
@@ -65,6 +65,7 @@ describe('SettingsPickupStatusComponent (P1.4b)', () => {
         {
           carrier_code: 'mondial_relay',
           carrier_title: 'Mondial Relay',
+          config_module_id: 'shipping_mondial_relay',
           status: 'missing_credentials',
           message: 'Identifiants Mondial Relay manquants ou incomplets.',
           can_test_connection: false,
@@ -82,7 +83,7 @@ describe('SettingsPickupStatusComponent (P1.4b)', () => {
 
   it('runs a synthetic connection test when ready and displays the French result', async () => {
     const fixture = TestBed.createComponent(SettingsPickupStatusComponent);
-    fixture.componentRef.setInput('carrierCode', 'mondial_relay');
+    fixture.componentRef.setInput('moduleId', 'shipping_mondial_relay');
     fixture.detectChanges();
 
     http.expectOne('/api/admin/v1/shipping/pickup-carriers/status').flush({
@@ -90,6 +91,7 @@ describe('SettingsPickupStatusComponent (P1.4b)', () => {
         {
           carrier_code: 'mondial_relay',
           carrier_title: 'Mondial Relay',
+          config_module_id: 'shipping_mondial_relay',
           status: 'ready',
           message: 'Identifiants configurés et mode Point Relais actif.',
           can_test_connection: true,
@@ -116,5 +118,42 @@ describe('SettingsPickupStatusComponent (P1.4b)', () => {
 
     const result = fixture.nativeElement.querySelector('[data-testid="pickup-carrier-test-result"]') as HTMLElement;
     expect(result.textContent).toContain('Connexion réussie : 3 points relais');
+  });
+
+  it('P14B-024: renders the panel for any pick-up module that declares the section, none otherwise', async () => {
+    const statuses = {
+      carriers: [
+        {
+          carrier_code: 'mondial_relay',
+          carrier_title: 'Mondial Relay',
+          config_module_id: 'shipping_mondial_relay',
+          status: 'ready',
+          message: 'Identifiants configurés.',
+          can_test_connection: true,
+        },
+        {
+          carrier_code: 'other_relay',
+          carrier_title: 'Autre relais',
+          config_module_id: 'shipping_other_relay',
+          status: 'disabled',
+          message: 'Le transporteur est désactivé sur ce canal.',
+          can_test_connection: false,
+        },
+      ],
+    };
+    const render = async (moduleId: string) => {
+      const fixture = TestBed.createComponent(SettingsPickupStatusComponent);
+      fixture.componentRef.setInput('moduleId', moduleId);
+      fixture.detectChanges();
+      http.expectOne('/api/admin/v1/shipping/pickup-carriers/status').flush(statuses);
+      await fixture.whenStable();
+      fixture.detectChanges();
+      return fixture.nativeElement as HTMLElement;
+    };
+    const other = await render('shipping_other_relay');
+    expect(other.querySelector('[data-testid="pickup-carrier-status-panel"]')).not.toBeNull();
+    expect(other.textContent).toContain('Le transporteur est désactivé sur ce canal.');
+    const standard = await render('shipping_standard');
+    expect(standard.querySelector('[data-testid="pickup-carrier-status-panel"]')).toBeNull();
   });
 });

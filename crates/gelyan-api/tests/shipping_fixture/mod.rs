@@ -34,6 +34,7 @@ impl ShippingCarrier for TestShipping {
             estimated_days_min: None,
             estimated_days_max: None,
             is_pickup_point: false,
+            pickup_countries: Vec::new(),
         }])
     }
 }

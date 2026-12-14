@@ -417,6 +417,9 @@ fn storefront_routes(state: &AppState) -> Router<AppState> {
             security::rate_limit_api,
         ))
         .merge(customer_routes(state))
+        // Outermost: wraps the account guard and the rate limiter so their early refusals on
+        // cart/checkout/pick-up/order routes are `no-store` too (P14B-015).
+        .layer(middleware::from_fn(security::no_store_private_storefront))
 }
 
 /// P1.4a customer accounts and guest tracking: small bodies, `Origin` check on every

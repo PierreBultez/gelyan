@@ -107,6 +107,12 @@ describe('Configuration by topic', () => {
     if (category === 'search' || (category === 'payments' && sections.some((section) => section.module_id === 'gelyan-payment-stripe'))) {
       http.expectOne('/api/admin/v1/dashboard').flush(dashboard);
     }
+    if (category === 'shipping') {
+      // P14B-024: every shipping module asks which pick-up carrier (if any) declares its section.
+      http
+        .match((request) => request.url === '/api/admin/v1/shipping/pickup-carriers/status')
+        .forEach((request) => request.flush({ carriers: [] }));
+    }
     if (category === 'mail' && canWriteConfig()) {
       http.expectOne('/api/admin/v1/mail/kulamail').flush({ connections: [], legal_entities: [], demo_mode: false, test_spaces_allowed: false });
     }

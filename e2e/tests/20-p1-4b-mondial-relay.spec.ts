@@ -52,7 +52,15 @@ async function mrReset(): Promise<void> {
   await ctx.dispose();
 }
 
-async function mrState(): Promise<{ callCount: number; searchCalls: number; lookupCalls: number }> {
+interface MrState {
+  callCount: number;
+  searchCalls: number;
+  lookupCalls: number;
+  fixtureClosures: Record<string, { debut: string; fin: string }[]>;
+  calls: { kind: string; country: string; postcode: string; pointId: string | null; poids: string }[];
+}
+
+async function mrState(): Promise<MrState> {
   const ctx = await request.newContext({ baseURL: E2E.mondialRelayUrl });
   const res = await ctx.get('/__state');
   expect(res.status()).toBe(200);
@@ -119,6 +127,32 @@ async function mailedMessage(to: string, pattern: RegExp, after = 0): Promise<st
   return found;
 }
 
+/**
+ * French label of the mock's 000101 closure. The mock computes a future period from today (never a
+ * fixed date that would expire, P14B-021); the label is formatted here the way the API does.
+ */
+async function expectedClosureLabel(): Promise<string> {
+  const closure = (await mrState()).fixtureClosures['000101'][0];
+  const fmt = (iso: string) =>
+    new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(
+      new Date(`${iso.slice(0, 10)}T12:00:00Z`),
+    );
+  return `Fermé du ${fmt(closure.debut)} au ${fmt(closure.fin)}`;
+}
+
+/**
+ * Service logs hold a line of the API and the given non-sensitive witness of the journey just run,
+ * so the negative assertions that follow can never pass on an empty or silenced log (P14B-031).
+ */
+function servicesLogWithWitness(witnesses: string[]): string {
+  const logs = readFileSync(resolve(STATE_DIR, 'services.log'), 'utf8');
+  expect(logs.includes('[api] '), 'API log captured').toBe(true);
+  for (const witness of witnesses) {
+    expect(logs.includes(witness), `witness log line « ${witness} » present`).toBe(true);
+  }
+  return logs;
+}
+
 function attachNoExternalRequestsGuard(page: Page): string[] {
   const externalUrls: string[] = [];
   page.on('request', (req) => {
@@ -179,6 +213,10 @@ adminTest('Admin configures Mondial Relay and runs synthetic connection test', a
   await expect(testBtn).toBeEnabled();
   await testBtn.click();
   await expect(page.getByTestId('pickup-carrier-test-result')).toContainText('Connexion réussie');
+  // P14B-023: the synthetic probe searches the first enabled country with its fixed postcode.
+  const probe = (await mrState()).calls.filter((c) => c.kind === 'search').at(-1);
+  expect(probe?.country).toBe('FR');
+  expect(probe?.postcode).toBe('75001');
 });
 
 test('R1 + R3: search 75011, keyboard selection, 15-min cache hit, 7s outage fallback, zero external requests & axe 375/1280', async ({
@@ -211,7 +249,7 @@ test('R1 + R3: search 75011, keyboard selection, 15-min cache hit, 7s outage fal
   await expect(cards.nth(0)).toContainText('LIBRAIRIE VOLTAIRE RELAIS');
   await expect(cards.nth(0)).toContainText('320 m');
   await expect(cards.nth(0)).toContainText('Accessible PMR');
-  await expect(cards.nth(0)).toContainText('Fermé du 14 août 2027 au 16 août 2027');
+  await expect(cards.nth(0)).toContainText(await expectedClosureLabel());
   await expect(cards.nth(1)).toContainText('LOCKER PARMENTIER 24/7');
   await expect(cards.nth(1)).toContainText('950 m');
   await expect(cards.nth(2)).toContainText('ATELIER ROQUETTE COLIS');
@@ -228,25 +266,69 @@ test('R1 + R3: search 75011, keyboard selection, 15-min cache hit, 7s outage fal
   }
   await page.setViewportSize({ width: 1280, height: 800 });
 
-  // R1 + MR-07: browse across all 3 points via keyboard ArrowDown without triggering PUT /cart/shipping,
-  // then confirm point #3 via « Valider ce point relais » (1 single PUT call) and verify live status stays mounted (MR-08)
+  // R1 + MR-07 + P14B-025: keyboard only, from the search field — Enter searches, focus lands on the
+  // results heading, Tab enters the radio group, arrows browse without any PUT, Enter on the checked
+  // radio confirms once, and the checkout form is never submitted (zero POST place-order).
   let putShippingCalls = 0;
+  let placeOrderPosts = 0;
   page.on('request', (req) => {
     if (req.method() === 'PUT' && req.url().includes('/api/store/v1/cart/shipping')) {
       putShippingCalls += 1;
     }
+    if (req.method() === 'POST' && req.url().includes('/api/store/v1/checkout/place-order')) {
+      placeOrderPosts += 1;
+    }
   });
-  const firstPointRadio = cards.nth(0).locator('input[type="radio"]');
-  await firstPointRadio.focus();
+  const activeTestId = () => page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? '');
+  const activeRadioValue = () =>
+    page.evaluate(() => {
+      const el = document.activeElement as HTMLInputElement | null;
+      return el?.type === 'radio' ? el.value : '';
+    });
+  await page.getByTestId('pickup-postcode').fill('75011');
+  await page.keyboard.press('Enter');
+  await expect.poll(activeTestId).toBe('pickup-results-heading');
+  await page.keyboard.press('Tab');
+  await expect.poll(activeRadioValue).toBe('000101');
   await page.keyboard.press('Space');
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('ArrowDown');
+  await expect.poll(activeRadioValue).toBe('000303');
   expect(putShippingCalls, 'ArrowDown browsing must not commit intermediate selections').toBe(0);
   await expect(cards).toHaveCount(3);
-  await page.getByTestId('pickup-confirm-btn').click();
+  await page.keyboard.press('Enter');
   await expect(page.getByTestId('selected-pickup-name')).toContainText('ATELIER ROQUETTE COLIS');
   expect(putShippingCalls).toBe(1);
+  expect(placeOrderPosts, 'Enter on a radio never submits the checkout').toBe(0);
   await expect(page.getByTestId('pickup-live-status')).toContainText('Point relais sélectionné : ATELIER ROQUETTE COLIS');
+
+  // P14B-025 at 375 px: « Changer de point relais » and « Valider ce point relais » activated with
+  // the keyboard (Tab + Enter), never the mouse.
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect.poll(activeTestId).toBe('selected-pickup-point');
+  await page.keyboard.press('Tab');
+  await expect.poll(activeTestId).toBe('change-pickup-point');
+  await page.keyboard.press('Enter');
+  await expect.poll(activeTestId).toBe('pickup-postcode');
+  await page.keyboard.press('Enter');
+  await expect.poll(activeTestId).toBe('pickup-results-heading');
+  // The group already has a checked radio (000303): Tab skips the unchecked ones and may first stop
+  // on the hours disclosure of an earlier card, exactly as for a keyboard user.
+  for (let i = 0; i < 6 && (await activeRadioValue()) !== '000303'; i += 1) {
+    await page.keyboard.press('Tab');
+  }
+  expect(await activeRadioValue()).toBe('000303');
+  await page.keyboard.press('ArrowUp');
+  await expect.poll(activeRadioValue).toBe('000202');
+  for (let i = 0; i < 12 && (await activeTestId()) !== 'pickup-confirm-btn'; i += 1) {
+    await page.keyboard.press('Tab');
+  }
+  expect(await activeTestId()).toBe('pickup-confirm-btn');
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('selected-pickup-name')).toContainText('LOCKER PARMENTIER 24/7');
+  expect(putShippingCalls).toBe(2);
+  expect(placeOrderPosts).toBe(0);
+  await page.setViewportSize({ width: 1280, height: 800 });
 
   // R1: second search for 75011 within 15 min must hit in-memory cache (mock searchCalls unchanged!)
   const beforeSecondSearch = await mrState();
@@ -357,6 +439,8 @@ adminTest(
     await mrReset();
     const guestContext = await browser.newContext();
     const guestPage = await guestContext.newPage();
+    // P14B-022: the guest journey runs in its own context, so it gets its own network guard.
+    const guestExternalUrls = attachNoExternalRequestsGuard(guestPage);
     await dismissCookieNotice(guestPage);
     const guestEmail = `relay.guest.${Date.now()}@example.test`;
     const guestAfter = Date.now();
@@ -376,6 +460,7 @@ adminTest(
     const trackPath = /\/suivi-commande#t=[A-Za-z0-9_-]+/.exec(trackMail)![0];
     await guestPage.goto(trackPath);
     await expect(guestPage.getByTestId('order-pickup-point')).toContainText('LIBRAIRIE VOLTAIRE RELAIS');
+    expect(guestExternalUrls, `unexpected guest external requests: ${guestExternalUrls.join(', ')}`).toEqual([]);
     await guestContext.close();
 
     // 5. Admin order detail & shipment panel show frozen point, ID 000101, and « Point non revérifié » badge!
@@ -415,9 +500,108 @@ adminTest(
 
     // R3: zero external requests & zero secrets/phone in services.log
     expect(externalUrls).toEqual([]);
-    const logs = readFileSync(resolve(STATE_DIR, 'services.log'), 'utf8');
+    const logs = servicesLogWithWitness([
+      'mondial_relay API1 request failed',
+      'pickup point re-verification unavailable; outage tolerance applied',
+      '/api/store/v1/checkout/place-order',
+    ]);
     expect(logs.includes(ENSEIGNE), 'enseigne must never appear in services.log').toBe(false);
     expect(logs.includes(PRIVATE_KEY), 'private_key must never appear in services.log').toBe(false);
     expect(logs.includes(RECIPIENT_PHONE_E164), 'recipient phone must never appear in services.log').toBe(false);
+  },
+);
+
+adminTest(
+  'P14B-008 + P14B-018: no order for the old point while the new one is being saved; distinct billing kept in relay mode',
+  async ({ page }) => {
+    await enableMondialRelayViaAdminApi();
+    await dismissCookieNotice(page);
+    const externalUrls = attachNoExternalRequestsGuard(page);
+    // Shipping radios are disabled while a mode change is saved: wait for them before each switch.
+    const switchTo = async (name: RegExp) => {
+      const radio = page.getByRole('radio', { name });
+      await expect(radio).toBeEnabled();
+      await radio.check({ force: true });
+      await expect(radio).toBeChecked();
+    };
+    const guestEmail = `relay.billing.${Date.now()}@example.test`;
+
+    await addToCart(page, 'hoodie-essentiel-kopang-noir');
+    await page.goto('/checkout');
+    await expect(page.getByRole('heading', { level: 1, name: 'Commande' })).toBeVisible();
+
+    // Home delivery in Lyon with a distinct billing address in Lille.
+    await page.locator('#email').fill(guestEmail);
+    await page.locator('#firstName').fill('Camille');
+    await page.locator('#lastName').fill('Laurent');
+    await page.locator('#street1').fill('5 rue de la République');
+    await page.locator('#postcode').fill('69002');
+    await page.locator('#city').fill('Lyon');
+    await switchTo(/Colis suivi France/);
+    await page.getByTestId('billing-same').locator('.kp-check__box').click();
+    await expect(page.getByRole('checkbox', { name: /Adresse de facturation identique/ })).not.toBeChecked();
+    await page.locator('#billingFirstName').fill('Camille');
+    await page.locator('#billingLastName').fill('Laurent');
+    await page.locator('#billingStreet1').fill('8 rue Nationale');
+    await page.locator('#billingPostcode').fill('59000');
+    await page.locator('#billingCity').fill('Lille');
+
+    // Switch to relay: the distinct billing address stays visible and filled.
+    await switchTo(/Point Relais Mondial Relay/);
+    await expect(page.locator('#billingCity')).toHaveValue('Lille');
+    await expect(page.locator('#city')).toHaveValue('Lyon');
+    // Back home: the Lyon delivery address is untouched; then relay again.
+    await switchTo(/Colis suivi France/);
+    await expect(page.locator('#street1')).toHaveValue('5 rue de la République');
+    await expect(page.locator('#billingCity')).toHaveValue('Lille');
+    await switchTo(/Point Relais Mondial Relay/);
+
+    // Point A confirmed.
+    await page.getByTestId('pickup-postcode').fill('75011');
+    await page.getByTestId('pickup-search-btn').click();
+    await page.getByTestId('pickup-point-card').nth(0).locator('input[type="radio"]').check({ force: true });
+    await page.getByTestId('pickup-confirm-btn').click();
+    await expect(page.getByTestId('selected-pickup-name')).toContainText('LIBRAIRIE VOLTAIRE RELAIS');
+    await page.locator('#pickupFirstName').fill('Camille');
+    await page.locator('#pickupLastName').fill('Laurent');
+    await page.locator('#pickupPhone').fill(RECIPIENT_PHONE);
+    await choose(page, 'radio', /Virement bancaire/);
+    await choose(page, 'checkbox', /Conditions Générales|conditions générales/i);
+
+    // Point B confirmed with a slow carrier lookup; submitting meanwhile sends no order.
+    let placeOrderPosts = 0;
+    page.on('request', (req) => {
+      if (req.method() === 'POST' && req.url().includes('/api/store/v1/checkout/place-order')) {
+        placeOrderPosts += 1;
+      }
+    });
+    await mrControl({ lookupDelays: { '000303': 2000 } });
+    await page.getByTestId('change-pickup-point').click();
+    await page.getByTestId('pickup-postcode').fill('75011');
+    await page.getByTestId('pickup-search-btn').click();
+    await page.getByTestId('pickup-point-card').nth(2).locator('input[type="radio"]').check({ force: true });
+    await page.getByTestId('pickup-confirm-btn').click();
+    await page.getByRole('button', { name: 'Commande avec obligation de paiement' }).click();
+    await expect(page.getByText('Patientez : la sélection du point relais est en cours.')).toBeVisible();
+    expect(placeOrderPosts, 'no order is sent while point B is being saved').toBe(0);
+    await expect(page.getByTestId('selected-pickup-name')).toContainText('ATELIER ROQUETTE COLIS');
+    await mrControl({ lookupDelays: {} });
+
+    await page.getByRole('button', { name: 'Commande avec obligation de paiement' }).click();
+    await expect(page).toHaveURL(/\/order-confirmation/);
+    expect(placeOrderPosts).toBe(1);
+    await expect(page.getByTestId('confirmation-pickup-point')).toContainText('ATELIER ROQUETTE COLIS');
+    const orderNumberText = await page.getByText(/ORD-\d{4}-\d+/).first().textContent();
+    const orderNumber = /ORD-\d{4}-\d+/.exec(orderNumberText ?? '')![0];
+
+    const api = await adminApi();
+    const listRes = await api.get(`/api/admin/v1/orders?q=${encodeURIComponent(orderNumber)}`);
+    const orderId = (await listRes.json()).items[0].id as string;
+    const detail = await (await api.get(`/api/admin/v1/orders/${orderId}`)).json();
+    await api.dispose();
+    expect(detail.billing_address_snapshot.city).toBe('Lille');
+    expect(detail.billing_address_snapshot.postcode).toBe('59000');
+    expect(JSON.stringify(detail.shipping_address_snapshot)).toContain('ATELIER ROQUETTE COLIS');
+    expect(externalUrls).toEqual([]);
   },
 );

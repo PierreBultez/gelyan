@@ -991,6 +991,7 @@ impl StandardShippingCarrier {
                 estimated_days_min: Some(2),
                 estimated_days_max: Some(4),
                 is_pickup_point: false,
+                pickup_countries: Vec::new(),
             });
         }
 
@@ -1015,6 +1016,7 @@ impl StandardShippingCarrier {
                 estimated_days_min: Some(2),
                 estimated_days_max: Some(4),
                 is_pickup_point: false,
+                pickup_countries: Vec::new(),
             });
         }
 
@@ -1103,6 +1105,7 @@ impl StandardShippingCarrier {
                     estimated_days_min: row.estimated_days_min,
                     estimated_days_max: row.estimated_days_max,
                     is_pickup_point: false,
+                    pickup_countries: Vec::new(),
                 });
             }
         }

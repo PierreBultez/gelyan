@@ -507,6 +507,32 @@ pub async fn disable_admin_cache(request: Request<Body>, next: Next) -> Response
     response
 }
 
+/// Whether a storefront path (relative to `/api/store/v1`, or absolute) serves cart-bound or
+/// order-bound data that must never be stored by a browser or an intermediary cache.
+#[must_use]
+pub fn is_private_storefront_path(path: &str) -> bool {
+    let relative = path.strip_prefix("/api/store/v1").unwrap_or(path);
+    relative == "/cart"
+        || relative.starts_with("/cart/")
+        || relative.starts_with("/checkout/")
+        || relative == "/pickup-points"
+        || relative.starts_with("/orders/")
+}
+
+/// Outermost storefront layer: `Cache-Control: no-store` on EVERY response of a cart, checkout,
+/// pick-up or order route — successes and early rejections from the account guard or the rate
+/// limiter alike (P14B-015). Public routes such as `/resolve` keep their own cache policy.
+pub async fn no_store_private_storefront(request: Request<Body>, next: Next) -> Response {
+    let private = is_private_storefront_path(request.uri().path());
+    let mut response = next.run(request).await;
+    if private {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    response
+}
+
 /// Build the `Set-Cookie` header value establishing an Admin session (`HttpOnly; SameSite=Lax`).
 pub fn build_session_set_cookie(
     token: &str,

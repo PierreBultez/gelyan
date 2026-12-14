@@ -32,13 +32,43 @@ pub fn system_pickup_clock() -> PickupClock {
     Arc::new(OffsetDateTime::now_utc)
 }
 
+/// One opening slot inside the frozen snapshot, serialized as `{"opens": "HH:MM", "closes": "HH:MM"}`
+/// exactly as published in `docs/specs/pickup-point-carriers.md §5`.
+///
+/// Reading also accepts the legacy positional `["HH:MM", "HH:MM"]` pair so any snapshot written by
+/// an earlier P1.4b build stays readable (archives are never rewritten).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SnapshotOpeningSlot {
+    pub opens: String,
+    pub closes: String,
+}
+
+impl<'de> Deserialize<'de> for SnapshotOpeningSlot {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Named { opens: String, closes: String },
+            Pair([String; 2]),
+        }
+        Ok(match Repr::deserialize(deserializer)? {
+            Repr::Named { opens, closes } => Self { opens, closes },
+            Repr::Pair([opens, closes]) => Self { opens, closes },
+        })
+    }
+}
+
 /// Weekday opening hours stored inside the frozen JSONB `pickup_point_snapshot` (`§5`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotOpeningDay {
     /// ISO weekday: 1 = Monday ..= 7 = Sunday.
     pub weekday: u8,
-    /// Ordered half-open intervals formatted as `"HH:MM"` pairs (`[["09:00", "12:30"]]`).
-    pub slots: Vec<[String; 2]>,
+    /// Ordered slots (`[{"opens": "09:00", "closes": "12:30"}]`); empty when closed.
+    #[serde(default)]
+    pub slots: Vec<SnapshotOpeningSlot>,
 }
 
 /// Frozen pick-up point snapshot stored in `carts.pickup_point_snapshot`,
@@ -66,6 +96,13 @@ pub struct PickupPointSnapshot {
     /// Effective weight limit in grams captured at selection/recheck (omitted if unbounded).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_weight_grams: Option<i64>,
+    /// Parcel weight (grams) the carrier itself accepted at the last successful lookup.
+    ///
+    /// Carriers such as Mondial Relay API1 do not always publish a point's own capacity, so the
+    /// proof of eligibility is bound to this weight: a heavier cart must be re-verified by the
+    /// carrier and never benefits from the outage tolerance (P14B-002).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_weight_grams: Option<i64>,
 }
 
 impl PickupPointSnapshot {
@@ -84,11 +121,9 @@ impl PickupPointSnapshot {
                 slots: day
                     .slots
                     .iter()
-                    .map(|s| {
-                        [
-                            format!("{:02}:{:02}", s.opens.hour(), s.opens.minute()),
-                            format!("{:02}:{:02}", s.closes.hour(), s.closes.minute()),
-                        ]
+                    .map(|s| SnapshotOpeningSlot {
+                        opens: format!("{:02}:{:02}", s.opens.hour(), s.opens.minute()),
+                        closes: format!("{:02}:{:02}", s.closes.hour(), s.closes.minute()),
                     })
                     .collect(),
             })
@@ -107,13 +142,36 @@ impl PickupPointSnapshot {
             selected_at,
             checked_at,
             max_weight_grams: point.max_weight_grams,
+            checked_weight_grams: None,
         }
+    }
+
+    /// Record the parcel weight the carrier accepted during this lookup.
+    #[must_use]
+    pub fn with_checked_weight(mut self, weight_grams: i64) -> Self {
+        self.checked_weight_grams = Some(weight_grams);
+        self
+    }
+
+    /// Whether the carrier already confirmed this point for a parcel of `weight_grams`.
+    #[must_use]
+    pub fn covers_weight(&self, weight_grams: i64) -> bool {
+        self.checked_weight_grams.is_some_and(|w| weight_grams <= w)
+            && self
+                .max_weight_grams
+                .is_none_or(|max_w| weight_grams <= max_w)
     }
 
     /// Refresh public point fields from a successful PlaceOrder re-check while preserving `selected_at`.
     #[must_use]
-    pub fn refresh_from(&self, fresh: &PickupPoint, checked_at: OffsetDateTime) -> Self {
+    pub fn refresh_from(
+        &self,
+        fresh: &PickupPoint,
+        checked_at: OffsetDateTime,
+        checked_weight_grams: i64,
+    ) -> Self {
         Self::from_pickup_point(fresh, self.selected_at, Some(checked_at))
+            .with_checked_weight(checked_weight_grams)
     }
 
     /// Return a copy marked unverified (`checked_at = None`) when PlaceOrder proceeded during a
@@ -179,6 +237,9 @@ pub struct ValidatedPickupRecipient {
     pub phone_e164: String,
 }
 
+/// Maximum length (Unicode scalar values, after trimming) of a pick-up recipient name.
+pub const PICKUP_RECIPIENT_NAME_MAX_CHARS: usize = 120;
+
 /// Validate recipient first name, last name, and mobile phone, normalizing phone to E.164.
 ///
 /// Supported mobile formats (FR, BE, LU):
@@ -196,17 +257,28 @@ pub fn validate_pickup_recipient(
     let first_name = input.first_name.trim().to_owned();
     let last_name = input.last_name.trim().to_owned();
 
-    if first_name.is_empty() || first_name.chars().count() > 120 {
-        fields.insert(
-            "first_name".to_owned(),
-            vec!["Le prénom du destinataire est obligatoire.".to_owned()],
-        );
+    let name_error = |value: &str, missing: &str, too_long: &str| {
+        if value.is_empty() {
+            Some(vec![missing.to_owned()])
+        } else if value.chars().count() > PICKUP_RECIPIENT_NAME_MAX_CHARS {
+            Some(vec![too_long.to_owned()])
+        } else {
+            None
+        }
+    };
+    if let Some(msg) = name_error(
+        &first_name,
+        "Le prénom du destinataire est obligatoire.",
+        "Le prénom du destinataire ne doit pas dépasser 120 caractères.",
+    ) {
+        fields.insert("first_name".to_owned(), msg);
     }
-    if last_name.is_empty() || last_name.chars().count() > 120 {
-        fields.insert(
-            "last_name".to_owned(),
-            vec!["Le nom du destinataire est obligatoire.".to_owned()],
-        );
+    if let Some(msg) = name_error(
+        &last_name,
+        "Le nom du destinataire est obligatoire.",
+        "Le nom du destinataire ne doit pas dépasser 120 caractères.",
+    ) {
+        fields.insert("last_name".to_owned(), msg);
     }
 
     let phone_e164 = match normalize_mobile_phone_e164(&input.phone, point_country_code) {
@@ -367,10 +439,11 @@ pub fn validate_search_postcode(
 ) -> Result<String, GelyanError> {
     let country = country_code.trim().to_ascii_uppercase();
     let trimmed = raw_postcode.trim().to_ascii_uppercase();
+    // LU accepts `1111`, `L-1111`, `L 1111` and `L1111` (P14B-020, same rule as the storefront).
     let normalized = if country == "LU" {
         trimmed
-            .strip_prefix("L-")
-            .or_else(|| trimmed.strip_prefix("L "))
+            .strip_prefix('L')
+            .map(|rest| rest.trim_start_matches(['-', ' ']))
             .unwrap_or(&trimmed)
             .trim()
             .to_owned()
@@ -596,7 +669,7 @@ pub fn format_snapshot_opening_hours_fr(days: &[SnapshotOpeningDay]) -> Vec<Form
                 Some(d) if !d.slots.is_empty() => d
                     .slots
                     .iter()
-                    .map(|pair| format!("{} – {}", pair[0], pair[1]))
+                    .map(|slot| format!("{} – {}", slot.opens, slot.closes))
                     .collect::<Vec<_>>()
                     .join(", "),
                 _ => "Fermé".to_owned(),
@@ -882,5 +955,66 @@ mod tests {
         // Advance past 15 minutes -> expired.
         now_secs.fetch_add(16 * 60, Ordering::SeqCst);
         assert!(cache.get(&make_key("75013")).is_none());
+    }
+}
+
+#[cfg(test)]
+mod p14b_026_spec_example_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The approved `schema: 1` example of `docs/specs/pickup-point-carriers.md §5`, extended with
+    /// a split day (two slots) and a closed day, must read back and serialize in the same shape.
+    #[test]
+    fn spec_section_5_example_round_trips_with_named_slots() {
+        let spec = json!({
+            "schema": 1,
+            "carrier_code": "mondial_relay",
+            "method_code": "relay",
+            "point_id": "012345",
+            "name": "Tabac de la Place",
+            "street_lines": ["12 place de la République"],
+            "postcode": "75011",
+            "city": "Paris",
+            "country_code": "FR",
+            "opening_hours": [
+                { "weekday": 1, "slots": [{ "opens": "09:00", "closes": "19:00" }] },
+                { "weekday": 2, "slots": [
+                    { "opens": "09:00", "closes": "12:00" },
+                    { "opens": "14:00", "closes": "19:00" }
+                ] },
+                { "weekday": 7, "slots": [] }
+            ],
+            "selected_at": "2026-12-12T14:03:11Z",
+            "checked_at": "2026-12-12T14:09:40Z"
+        });
+        let snap = PickupPointSnapshot::from_json_value(&spec).expect("spec §5 example reads back");
+        assert_eq!(snap.opening_hours.len(), 3);
+        assert_eq!(snap.opening_hours[1].slots.len(), 2);
+        assert_eq!(snap.opening_hours[1].slots[1].opens, "14:00");
+        assert!(snap.opening_hours[2].slots.is_empty(), "closed day");
+        let back = serde_json::to_value(&snap).expect("serialize");
+        assert_eq!(
+            back["opening_hours"], spec["opening_hours"],
+            "named slots on write"
+        );
+        assert_eq!(back["checked_at"], spec["checked_at"]);
+        assert!(back.get("checked_weight_grams").is_none());
+
+        // Legacy rows written as `[opens, closes]` pairs still read back.
+        let mut legacy = spec.clone();
+        legacy["opening_hours"] = json!([{ "weekday": 1, "slots": [["09:00", "19:00"]] }]);
+        let legacy = PickupPointSnapshot::from_json_value(&legacy).expect("legacy pair");
+        assert_eq!(legacy.opening_hours[0].slots[0].closes, "19:00");
+
+        // `checked_at: null` (pre-order check timed out) is accepted.
+        let mut unverified = spec;
+        unverified["checked_at"] = serde_json::Value::Null;
+        assert!(
+            PickupPointSnapshot::from_json_value(&unverified)
+                .unwrap()
+                .checked_at
+                .is_none()
+        );
     }
 }

@@ -581,9 +581,12 @@ async fn t2_retention_and_gdpr_anonymization(migrator: PgPool) {
         .execute(&migrator)
         .await
         .expect("disable pickup snapshot trigger for test seed");
-    sqlx::query("UPDATE orders SET pickup_point_snapshot = $2 WHERE id = $1")
-        .bind(order.id)
-        .bind(json!({
+    // Migration 31 (P14B-007): a snapshot needs the row's carrier and method set and equal to it.
+    sqlx::query(
+        "UPDATE orders SET pickup_point_snapshot = $2, shipping_carrier_code = $3, shipping_method_code = $4 WHERE id = $1",
+    )
+    .bind(order.id)
+    .bind(json!({
             "schema": 1,
             "carrier_code": order_carrier,
             "method_code": order_method,
@@ -597,9 +600,11 @@ async fn t2_retention_and_gdpr_anonymization(migrator: PgPool) {
             "selected_at": "2026-12-14T10:00:00Z",
             "checked_at": "2026-12-14T10:05:00Z"
         }))
-        .execute(&migrator)
-        .await
-        .expect("seed order pickup snapshot");
+    .bind(&order_carrier)
+    .bind(&order_method)
+    .execute(&migrator)
+    .await
+    .expect("seed order pickup snapshot");
     sqlx::query("ALTER TABLE orders ENABLE TRIGGER trg_orders_pickup_snapshot_immutability")
         .execute(&migrator)
         .await

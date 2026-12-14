@@ -109,6 +109,46 @@ export function isValidPickupMobile(raw: string, countryCode: string): boolean {
 }
 
 /** « 3 à 5 jours ouvrés » / « 2 jours ouvrés » from a shipping rate (not money). */
+/** API rule for pick-up recipient names: trimmed, 1–120 characters (`PICKUP_RECIPIENT_NAME_MAX_CHARS`). */
+export const PICKUP_RECIPIENT_NAME_MAX = 120;
+
+export function pickupNameError(
+  raw: string,
+  label: string,
+): { kind: string; message: string } | undefined {
+  const value = raw.trim();
+  if (!value) {
+    // Spaces only: `required` lets them through, the API does not.
+    return raw.length > 0 ? { kind: 'pickup_name', message: `${label} est obligatoire.` } : undefined;
+  }
+  return [...value].length > PICKUP_RECIPIENT_NAME_MAX
+    ? { kind: 'pickup_name', message: `${label} ne doit pas dépasser ${PICKUP_RECIPIENT_NAME_MAX} caractères.` }
+    : undefined;
+}
+
+/**
+ * First recipient field reported by an `invalid_pickup_recipient` problem (`errors` extension),
+ * in DOM order, with its French message — so the focus lands on the field to correct (P14B-027).
+ */
+export function pickupRecipientFieldInError(errors: unknown): { id: string; message: string } | null {
+  if (!errors || typeof errors !== 'object') {
+    return null;
+  }
+  const record = errors as Record<string, unknown>;
+  const order: ReadonlyArray<readonly [string, string]> = [
+    ['first_name', 'pickupFirstName'],
+    ['last_name', 'pickupLastName'],
+    ['phone', 'pickupPhone'],
+  ];
+  for (const [key, id] of order) {
+    const messages = record[key];
+    if (Array.isArray(messages) && typeof messages[0] === 'string') {
+      return { id, message: messages[0] };
+    }
+  }
+  return null;
+}
+
 export function deliveryDelay(rate: ShippingRateOptionDto): string | null {
   const min = rate.estimated_days_min ?? null;
   const max = rate.estimated_days_max ?? null;
@@ -252,11 +292,11 @@ function addressLine(
               <fieldset class="kp-panel kp-pad kp-stack m-0 gap-4" data-testid="address-fieldset">
                 <legend class="kp-row float-left mb-4 w-full gap-3">
                   <span class="kp-section-n" aria-hidden="true">2</span>
-                  <span class="kp-h4">{{ cart.requires_shipping && !isPickupDelivery() ? 'Adresse de livraison' : 'Adresse de facturation' }}</span>
+                  <span class="kp-h4">{{ cart.requires_shipping && !isPickupDelivery() ? 'Adresse de livraison' : isPickupDelivery() && !model().billingSame ? 'Votre adresse' : 'Adresse de facturation' }}</span>
                 </legend>
                 @if (!cart.requires_shipping || isPickupDelivery()) {
                   <p class="kp-help clear-both">
-                    {{ isPickupDelivery() ? 'Votre adresse de facturation. La livraison est assurée au point relais choisi ci-dessous.' : 'Elle figure sur la facture et détermine la TVA applicable.' }}
+                    {{ isPickupDelivery() ? (model().billingSame ? 'Votre adresse de facturation. La livraison est assurée au point relais choisi ci-dessous.' : 'La facture est établie à l’adresse de facturation indiquée ci-dessous. La livraison est assurée au point relais choisi plus bas.') : 'Elle figure sur la facture et détermine la TVA applicable.' }}
                   </p>
                 }
                 @if (savedAddresses().length > 0 && !isPickupDelivery()) {
@@ -319,11 +359,11 @@ function addressLine(
                   </p>
                 }
 
-                @if (cart.requires_shipping && !isPickupDelivery()) {
-                  <label class="kp-check">
+                @if (cart.requires_shipping) {
+                  <label class="kp-check" data-testid="billing-same">
                     <input class="kp-sr" type="checkbox" [attr.aria-controls]="model().billingSame ? null : 'billing'" [formField]="checkoutForm.billingSame" />
                     <span class="kp-check__box"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></span>
-                    <span>Adresse de facturation identique</span>
+                    <span>{{ isPickupDelivery() ? 'Facturer à cette adresse' : 'Adresse de facturation identique' }}</span>
                   </label>
                   @if (!model().billingSame) {
                     <div id="billing" class="kp-form2 border border-border bg-surface p-4" role="group" aria-labelledby="billing-title">
@@ -413,7 +453,7 @@ function addressLine(
                         <input class="kp-sr" type="radio" name="shipping"
                           [value]="rateKeyOf(rate)"
                           [checked]="selectedShippingKey() === rateKeyOf(rate)"
-                          [disabled]="selectingShipping()"
+                          [disabled]="selectingShipping() || pickupSelecting()"
                           (change)="chooseShipping(rate)" />
                         <span class="kp-check__box"></span>
                         <span class="kp-strong">{{ rate.method_title }}</span>
@@ -434,6 +474,8 @@ function addressLine(
                           [initialPostcode]="cart.pickup_point_snapshot?.postcode ?? model().postcode"
                           [countries]="countries()"
                           [selectedSnapshot]="cart.pickup_point_snapshot ?? null"
+                          [allowedCountries]="activeRate.pickup_countries"
+                          (selectingChange)="pickupSelecting.set($event)"
                           (pointSelected)="onPickupPointSelected()"
                         />
                         <div
@@ -636,6 +678,8 @@ export class CheckoutPageComponent implements OnInit {
 
   protected readonly submitting = signal(false);
   protected readonly selectingShipping = signal(false);
+  /** A pick-up point selection (`PUT /cart/shipping`) is in flight in the picker. */
+  protected readonly pickupSelecting = signal(false);
   protected readonly updatingDestination = signal(false);
   protected readonly ratesFailed = signal(false);
   protected readonly pageError = signal<string | null>(null);
@@ -743,20 +787,19 @@ export class CheckoutPageComponent implements OnInit {
       });
       required(p.countryCode, { message: 'Choisissez un pays.' });
 
-      required(p.billingFirstName, { message: 'Indiquez le prénom de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !this.isPickupDelivery() && !valueOf(p.billingSame) });
-      required(p.billingLastName, { message: 'Indiquez le nom de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !this.isPickupDelivery() && !valueOf(p.billingSame) });
-      required(p.billingStreet1, { message: 'Indiquez l’adresse de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !this.isPickupDelivery() && !valueOf(p.billingSame) });
-      required(p.billingCity, { message: 'Indiquez la ville de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !this.isPickupDelivery() && !valueOf(p.billingSame) });
-      required(p.billingPostcode, { message: 'Indiquez le code postal de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !this.isPickupDelivery() && !valueOf(p.billingSame) });
+      required(p.billingFirstName, { message: 'Indiquez le prénom de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !valueOf(p.billingSame) });
+      required(p.billingLastName, { message: 'Indiquez le nom de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !valueOf(p.billingSame) });
+      required(p.billingStreet1, { message: 'Indiquez l’adresse de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !valueOf(p.billingSame) });
+      required(p.billingCity, { message: 'Indiquez la ville de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !valueOf(p.billingSame) });
+      required(p.billingPostcode, { message: 'Indiquez le code postal de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !valueOf(p.billingSame) });
       pattern(p.billingPostcode, /^\s*\d{5}\s*$/, {
         message: 'Code postal de facturation : 5 chiffres.',
         when: ({ valueOf }) =>
           this.cartState.cart()?.requires_shipping !== false &&
-          !this.isPickupDelivery() &&
           !valueOf(p.billingSame) &&
           FIVE_DIGIT_POSTCODE_COUNTRIES.has(valueOf(p.billingCountryCode)),
       });
-      required(p.billingCountryCode, { message: 'Choisissez le pays de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !this.isPickupDelivery() && !valueOf(p.billingSame) });
+      required(p.billingCountryCode, { message: 'Choisissez le pays de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !valueOf(p.billingSame) });
 
       required(p.pickupFirstName, {
         message: 'Indiquez le prénom du destinataire du colis.',
@@ -770,6 +813,13 @@ export class CheckoutPageComponent implements OnInit {
         message: 'Indiquez un numéro de téléphone mobile pour le retrait en point relais.',
         when: () => this.isPickupDelivery(),
       });
+      // Same rules as the API (trimmed, 1–120 characters), so a refusal is caught field by field.
+      validate(p.pickupFirstName, ({ value }) =>
+        this.isPickupDelivery() ? pickupNameError(value(), 'Le prénom du destinataire') : undefined,
+      );
+      validate(p.pickupLastName, ({ value }) =>
+        this.isPickupDelivery() ? pickupNameError(value(), 'Le nom du destinataire') : undefined,
+      );
       validate(p.pickupPhone, ({ value }) => {
         if (!this.isPickupDelivery()) return undefined;
         const raw = value().trim();
@@ -1223,6 +1273,12 @@ export class CheckoutPageComponent implements OnInit {
     if (!this.cartState.cart() || this.submitting()) {
       return;
     }
+    if (this.pickupSelecting()) {
+      // A pick-up point PUT is in flight: never submit for the previously confirmed point.
+      this.shippingError.set('Patientez : la sélection du point relais est en cours.');
+      setTimeout(() => this.document.getElementById('pickup-picker')?.focus());
+      return;
+    }
     this.submitting.set(true);
     try {
       // The summary must match the address being sent: run a pending postcode sync now and wait for
@@ -1277,8 +1333,10 @@ export class CheckoutPageComponent implements OnInit {
       country_code: v.countryCode.trim().toUpperCase(),
       phone: v.phone.trim() || undefined,
     };
+    // A distinct billing address entered for home delivery stays the billing address in relay
+    // mode (P14B-018); the first block is never overwritten, so going back home restores it.
     const billing =
-      !cart.requires_shipping || isPickup
+      !cart.requires_shipping
         ? { ...address, company: company || undefined }
         : v.billingSame
         ? { ...address, company: company || undefined }
@@ -1313,6 +1371,7 @@ export class CheckoutPageComponent implements OnInit {
           customer_last_name: address.last_name,
           billing_address: billing,
           shipping_address: cart.requires_shipping && !isPickup ? address : null,
+          expected_pickup_point_id: isPickup && pickupSnap ? pickupSnap.point_id : undefined,
           pickup_recipient: isPickup
             ? {
                 first_name: v.pickupFirstName.trim(),
@@ -1389,9 +1448,18 @@ export class CheckoutPageComponent implements OnInit {
         this.shippingError.set(problemMessage(err, 'Ce point relais n’est plus disponible. Choisissez-en un autre.'));
         setTimeout(() => this.document.getElementById('pickup-picker')?.focus());
         return;
-      case 'invalid_pickup_recipient':
-        this.pageError.set(problemMessage(err, 'Vérifiez les coordonnées du destinataire du colis.'));
-        setTimeout(() => this.document.getElementById('pickupPhone')?.focus());
+      case 'invalid_pickup_recipient': {
+        const target = pickupRecipientFieldInError(problem?.extensions['errors']);
+        this.pageError.set(target?.message ?? problemMessage(err, 'Vérifiez les coordonnées du destinataire du colis.'));
+        setTimeout(() => this.document.getElementById(target?.id ?? 'pickupPhone')?.focus());
+        return;
+      }
+      case 'cart_changed':
+        // Another tab (or a selection still in flight) changed the cart: show the current state.
+        await this.cartState.loadCart().catch(() => undefined);
+        await this.refreshRates();
+        this.shippingError.set(problemMessage(err, ''));
+        setTimeout(() => this.document.getElementById(this.isPickupDelivery() ? 'pickup-picker' : 'shipping')?.focus());
         return;
       case 'payment_initiation_failed': {
         const order = this.cartState.lastOrder();

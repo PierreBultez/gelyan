@@ -688,6 +688,8 @@ async fn pickup_http_r1_r2_r3_cache_rate_limits_address_book_and_quiet_logs(owne
     .await;
     assert_eq!(r_cart_429.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(r_cart_429.code(), "too_many_requests");
+    // P14B-015: the rate limiter's early 429 is private too.
+    assert_eq!(r_cart_429.headers[header::CACHE_CONTROL], "no-store");
     assert!(r_cart_429.headers.contains_key(header::RETRY_AFTER));
     assert!(r_cart_429.body["retry_after_seconds"].as_u64().unwrap_or(0) > 0);
 
@@ -793,6 +795,7 @@ async fn pickup_http_r1_r2_r3_cache_rate_limits_address_book_and_quiet_logs(owne
     .await;
     assert_eq!(bad_sel.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(bad_sel.code(), "pickup_point_not_expected");
+    assert_eq!(bad_sel.headers[header::CACHE_CONTROL], "no-store");
 
     // Selecting real Mondial Relay point 066974 via PUT /api/store/v1/cart/shipping
     let sel = send(
@@ -818,6 +821,98 @@ async fn pickup_http_r1_r2_r3_cache_rate_limits_address_book_and_quiet_logs(owne
     assert_eq!(sel.body["cart"]["pickup_point_snapshot"]["schema"], 1);
     let expected_total = sel.body["cart"]["grand_total"].clone();
 
+    // P14B-015: every cart / checkout / order response is `no-store`, including GET /cart (which
+    // now carries the point) and early guard rejections; the public /resolve keeps its policy.
+    let cart_read = send(
+        &app,
+        Call::new(Method::GET, "/api/store/v1/cart")
+            .cookie(&customer_cookie)
+            .cart(&cust_cart_token)
+            .forwarded_for("203.0.113.20"),
+    )
+    .await;
+    assert_eq!(cart_read.status, StatusCode::OK);
+    assert_eq!(cart_read.headers[header::CACHE_CONTROL], "no-store");
+    let unknown_cart = send(
+        &app,
+        Call::new(Method::GET, "/api/store/v1/cart")
+            .cart("not-a-real-cart-token")
+            .forwarded_for("203.0.113.21"),
+    )
+    .await;
+    assert_eq!(unknown_cart.headers[header::CACHE_CONTROL], "no-store");
+    let forged_cookie = format!(
+        "{}=expired-or-forged",
+        customer_cookie.split('=').next().unwrap()
+    );
+    let foreign_session = send(
+        &app,
+        Call::new(
+            Method::GET,
+            "/api/store/v1/pickup-points?carrier=mondial_relay&method=relay&country=FR&postcode=75011",
+        )
+        .cookie(&forged_cookie)
+        .cart(&cust_cart_token)
+        .forwarded_for("203.0.113.22"),
+    )
+    .await;
+    assert_eq!(foreign_session.headers[header::CACHE_CONTROL], "no-store");
+    let resolve = send(
+        &app,
+        Call::new(Method::GET, "/api/store/v1/resolve?path=does-not-exist-404")
+            .forwarded_for("203.0.113.23"),
+    )
+    .await;
+    assert_ne!(
+        resolve
+            .headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store"),
+        "/resolve keeps its public cache policy"
+    );
+
+    // P14B-008: an order submitted for a point other than the cart's selection is refused.
+    let stale_point = send(
+        &app,
+        Call::new(Method::POST, "/api/store/v1/checkout/place-order")
+            .cookie(&customer_cookie)
+            .cart(&cust_cart_token)
+            .forwarded_for("203.0.113.20")
+            .json(json!({
+                "customer_email": CUSTOMER_EMAIL,
+                "customer_first_name": "Camille",
+                "customer_last_name": "Laurent",
+                "billing_address": {
+                    "first_name": "Camille",
+                    "last_name": "Laurent",
+                    "street_line1": SECRET_BILLING_STREET,
+                    "city": "Paris",
+                    "postcode": "75001",
+                    "country_code": "FR"
+                },
+                "payment_provider_code": "bank_transfer",
+                "terms_accepted": true,
+                "terms_version": "v1.0-fr",
+                "expected_grand_total": expected_total,
+                "expected_pickup_point_id": "075112",
+                "pickup_recipient": {
+                    "first_name": "Camille",
+                    "last_name": "Laurent",
+                    "phone": SECRET_RECIPIENT_PHONE
+                }
+            })),
+    )
+    .await;
+    assert_eq!(
+        stale_point.status,
+        StatusCode::CONFLICT,
+        "{:?}",
+        stale_point.body
+    );
+    assert_eq!(stale_point.code(), "cart_changed");
+    assert_eq!(stale_point.headers[header::CACHE_CONTROL], "no-store");
+
     // Place order with save_address: true -> relay address MUST NOT be saved to address book!
     let place = send(
         &app,
@@ -842,6 +937,7 @@ async fn pickup_http_r1_r2_r3_cache_rate_limits_address_book_and_quiet_logs(owne
                 "terms_version": "v1.0-fr",
                 "expected_grand_total": expected_total,
                 "save_address": true,
+                "expected_pickup_point_id": "066974",
                 "pickup_recipient": {
                     "first_name": "Camille",
                     "last_name": "Laurent",
@@ -978,6 +1074,59 @@ async fn pickup_http_r1_r2_r3_cache_rate_limits_address_book_and_quiet_logs(owne
         calls_after_c1,
         "repeated normalized ?city= search must hit cache (MR-05)"
     );
+
+    // P14B-014 / P14B-017: eligibility is checked on every search, before the cache. Restricting
+    // the relay mode to BE makes a FR search (whose result is cached) answer 422 at once, with no
+    // carrier call.
+    let restrict = send(
+        &app,
+        Call::new(Method::PUT, "/api/admin/v1/config/values")
+            .admin()
+            .origin(None)
+            .cookie(&super_cookie)
+            .json(json!({
+                "scope_type": "channel",
+                "scope_id": channel_id,
+                "updates": [
+                    { "module_id": "shipping_mondial_relay", "path": "allowed_countries", "value": ["BE"] }
+                ]
+            })),
+    )
+    .await;
+    assert_eq!(
+        restrict.status,
+        StatusCode::OK,
+        "restrict: {:?}",
+        restrict.body
+    );
+    let add_fr = send(
+        &app,
+        Call::new(Method::POST, "/api/store/v1/cart/items")
+            .forwarded_for("203.0.113.40")
+            .json(json!({ "product_id": product_id, "qty": "1" })),
+    )
+    .await;
+    let tok_fr = add_fr.body["cart_token"].as_str().unwrap().to_owned();
+    let calls_before = soap_mock.search_calls.load(Ordering::SeqCst);
+    let fr_off = send(
+        &app,
+        Call::new(
+            Method::GET,
+            "/api/store/v1/pickup-points?carrier=mondial_relay&method=relay&country=FR&postcode=75011",
+        )
+        .cart(&tok_fr)
+        .forwarded_for("203.0.113.40"),
+    )
+    .await;
+    assert_eq!(
+        fr_off.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{:?}",
+        fr_off.body
+    );
+    assert_eq!(fr_off.code(), "pickup_country_unavailable");
+    assert_eq!(fr_off.headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(soap_mock.search_calls.load(Ordering::SeqCst), calls_before);
 
     // ------------------------------------------------------------------------
     // 6. R3: Captured tracing logs at TRACE level contain ZERO secrets / MD5 / PII / postcode+cart

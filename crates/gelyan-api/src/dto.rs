@@ -1016,6 +1016,10 @@ pub struct ShippingRateOptionDto {
     pub estimated_days_max: Option<u16>,
     /// `true` when selecting this method requires choosing a pick-up point.
     pub is_pickup_point: bool,
+    /// For pick-up methods: ISO 3166-1 alpha-2 countries where a point can be searched for this
+    /// cart (mode and country enabled, weight band available). Empty for home delivery.
+    #[schema(example = json!(["FR", "BE"]))]
+    pub pickup_countries: Vec<String>,
 }
 
 impl From<ShippingRateOptionView> for ShippingRateOptionDto {
@@ -1032,6 +1036,7 @@ impl From<ShippingRateOptionView> for ShippingRateOptionDto {
             estimated_days_min: v.estimated_days_min,
             estimated_days_max: v.estimated_days_max,
             is_pickup_point: v.is_pickup_point,
+            pickup_countries: v.pickup_countries,
         }
     }
 }
@@ -1169,6 +1174,9 @@ pub struct PickupRecipientDto {
 pub struct AdminPickupCarrierStatusDto {
     pub carrier_code: String,
     pub carrier_title: String,
+    /// Settings module (`config_values.module_id`) whose section hosts this carrier's connection
+    /// panel, declared by the carrier module itself (no carrier-specific Admin branch).
+    pub config_module_id: Option<String>,
     /// `disabled`, `missing_credentials`, `invalid_credentials`, `ready`, or `unavailable`.
     pub status: String,
     pub message: String,
@@ -1222,6 +1230,11 @@ pub struct PlaceOrderRequestDto {
     /// Recipient details required when delivering to a carrier pick-up point.
     #[serde(default)]
     pub pickup_recipient: Option<PickupRecipientDto>,
+    /// Pick-up point id shown as confirmed when the buyer submitted. A mismatch with the cart's
+    /// selection (newer choice in another tab, selection still in flight) is refused with
+    /// `409 cart_changed`.
+    #[serde(default)]
+    pub expected_pickup_point_id: Option<String>,
     /// Optional B2B buyer company legal name (2027 French e-invoicing readiness).
     #[serde(default)]
     pub buyer_company_name: Option<String>,

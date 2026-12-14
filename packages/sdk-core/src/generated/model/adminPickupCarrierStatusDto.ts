@@ -10,6 +10,12 @@ export interface AdminPickupCarrierStatusDto {
   can_test_connection: boolean;
   carrier_code: string;
   carrier_title: string;
+  /**
+     * Settings module (`config_values.module_id`) whose section hosts this carrier's connection
+     * panel, declared by the carrier module itself (no carrier-specific Admin branch).
+     * @nullable
+     */
+  config_module_id?: string | null;
   message: string;
   /** `disabled`, `missing_credentials`, `invalid_credentials`, `ready`, or `unavailable`. */
   status: string;

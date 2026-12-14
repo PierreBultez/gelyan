@@ -148,6 +148,10 @@ enum FakeLookupBehavior {
     NotFound,
     Timeout,
     Misconfigured,
+    /// Explicit carrier refusal (e.g. API1 STAT 91 / 98, HTTP 400/401/403).
+    Rejected,
+    /// Answer for the right id but another country (P14B-030).
+    ForeignCountry,
 }
 
 #[derive(Clone)]
@@ -155,6 +159,9 @@ struct FakePickupCarrier {
     points: Arc<Mutex<HashMap<String, PickupPoint>>>,
     lookup_behavior: Arc<Mutex<FakeLookupBehavior>>,
     max_weight_grams: i64,
+    /// Weights sent with each lookup by id.
+    lookups: Arc<Mutex<Vec<i64>>>,
+    hide_capacity_on_lookup: bool,
 }
 
 impl FakePickupCarrier {
@@ -218,6 +225,8 @@ impl FakePickupCarrier {
             points: Arc::new(Mutex::new(map)),
             lookup_behavior: Arc::new(Mutex::new(FakeLookupBehavior::ReturnConfigured)),
             max_weight_grams: 25_000,
+            lookups: Arc::new(Mutex::new(Vec::new())),
+            hide_capacity_on_lookup: false,
         }
     }
 
@@ -273,6 +282,7 @@ impl ShippingCarrier for FakePickupCarrier {
             estimated_days_max: Some(5),
             description: Some("Retrait en Point Relais".to_owned()),
             is_pickup_point: true,
+            pickup_countries: Vec::new(),
         }])
     }
 
@@ -301,16 +311,41 @@ impl ShippingCarrier for FakePickupCarrier {
         _method_code: &str,
         _country_code: &str,
         point_id: &str,
+        total_weight_grams: i64,
     ) -> Result<Option<PickupPoint>, GelyanError> {
+        self.lookups.lock().unwrap().push(total_weight_grams);
         match *self.lookup_behavior.lock().unwrap() {
             FakeLookupBehavior::NotFound => Ok(None),
             FakeLookupBehavior::Timeout => Err(carrier_error(CarrierErrorCategory::Unavailable)),
             FakeLookupBehavior::Misconfigured => {
                 Err(carrier_error(CarrierErrorCategory::Misconfigured))
             }
-            FakeLookupBehavior::ReturnConfigured => {
-                Ok(self.points.lock().unwrap().get(point_id).cloned())
-            }
+            FakeLookupBehavior::Rejected => Err(carrier_error(CarrierErrorCategory::Rejected)),
+            FakeLookupBehavior::ForeignCountry => Ok(self
+                .points
+                .lock()
+                .unwrap()
+                .get(point_id)
+                .cloned()
+                .map(|mut p| {
+                    p.country_code = if p.country_code == "FR" { "BE" } else { "FR" }.to_owned();
+                    p
+                })),
+            // Like API1: the carrier filters by weight itself and does NOT publish the point's
+            // own capacity on a lookup by id (`max_weight_grams = None`, P14B-002).
+            FakeLookupBehavior::ReturnConfigured => Ok(self
+                .points
+                .lock()
+                .unwrap()
+                .get(point_id)
+                .filter(|p| p.max_weight_grams.is_none_or(|w| total_weight_grams <= w))
+                .cloned()
+                .map(|mut p| {
+                    if self.hide_capacity_on_lookup {
+                        p.max_weight_grams = None;
+                    }
+                    p
+                })),
         }
     }
 }
@@ -348,7 +383,7 @@ async fn migration_31_constraints_and_immutability_triggers(migrator_pool: PgPoo
 
     // 1. Cart CHECK rejects malformed snapshot (wrong schema / overflow schema / mismatched carrier)
     let err_malformed = sqlx::query(
-        "UPDATE carts SET shipping_carrier_code = 'mondial_relay', pickup_point_snapshot = $1 WHERE id = $2",
+        "UPDATE carts SET shipping_carrier_code = 'mondial_relay', shipping_method_code = 'relay', pickup_point_snapshot = $1 WHERE id = $2",
     )
     .bind(json!({"schema": 2, "carrier_code": "mondial_relay", "method_code": "relay", "point_id": "FR-1"}))
     .bind(cart_out.cart.id)
@@ -364,7 +399,7 @@ async fn migration_31_constraints_and_immutability_triggers(migrator_pool: PgPoo
 
     // MR-02: huge schema integer must fail with check_violation (23514), never int4 overflow (22003)
     let err_overflow = sqlx::query(
-        "UPDATE carts SET shipping_carrier_code = 'mondial_relay', pickup_point_snapshot = $1 WHERE id = $2",
+        "UPDATE carts SET shipping_carrier_code = 'mondial_relay', shipping_method_code = 'relay', pickup_point_snapshot = $1 WHERE id = $2",
     )
     .bind(serde_json::from_str::<serde_json::Value>(
         r#"{"schema": 999999999999999999999, "carrier_code": "mondial_relay", "method_code": "relay", "point_id": "FR-1"}"#,
@@ -394,6 +429,66 @@ async fn migration_31_constraints_and_immutability_triggers(migrator_pool: PgPoo
             .contains("chk_carts_pickup_snapshot_carrier"),
         "expected carts carrier-match CHECK violation, got: {err_mismatch}"
     );
+
+    // P14B-006: every required key is enforced — a missing key is a violation, never SQL NULL.
+    for missing in ["schema", "carrier_code", "method_code", "point_id"] {
+        let mut snap = json!({"schema": 1, "carrier_code": "mondial_relay", "method_code": "relay", "point_id": "FR-1"});
+        snap.as_object_mut().unwrap().remove(missing);
+        let is_valid: Option<bool> =
+            sqlx::query_scalar("SELECT pickup_point_snapshot_is_valid($1)")
+                .bind(&snap)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            is_valid,
+            Some(false),
+            "missing {missing} must be FALSE, never NULL"
+        );
+        let err = sqlx::query(
+            "UPDATE carts SET shipping_carrier_code = 'mondial_relay', shipping_method_code = 'relay', pickup_point_snapshot = $1 WHERE id = $2",
+        )
+        .bind(&snap)
+        .bind(cart_out.cart.id)
+        .execute(&pool)
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("chk_carts_pickup_snapshot_"),
+            "missing {missing} must be refused under gelyan_app, got: {err}"
+        );
+    }
+    // P14B-007: a snapshot with a NULL or different carrier / method on the row is refused.
+    for (carrier_sql, method_sql) in [
+        (None, Some("relay")),
+        (Some("mondial_relay"), None),
+        (None, None),
+        (Some("mondial_relay"), Some("relay_xl")),
+    ] {
+        let err = sqlx::query(
+            "UPDATE carts SET shipping_carrier_code = $3, shipping_method_code = $4, pickup_point_snapshot = $1 WHERE id = $2",
+        )
+        .bind(json!({"schema": 1, "carrier_code": "mondial_relay", "method_code": "relay", "point_id": "FR-1"}))
+        .bind(cart_out.cart.id)
+        .bind(carrier_sql)
+        .bind(method_sql)
+        .execute(&pool)
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("chk_carts_pickup_snapshot_carrier"),
+            "carrier {carrier_sql:?} / method {method_sql:?} must be refused, got: {err}"
+        );
+    }
+    // A cart without snapshot keeps NULL carrier and method legitimately.
+    sqlx::query(
+        "UPDATE carts SET shipping_carrier_code = NULL, shipping_method_code = NULL, pickup_point_snapshot = NULL WHERE id = $1",
+    )
+    .bind(cart_out.cart.id)
+    .execute(&pool)
+    .await
+    .expect("no snapshot, no carrier is legitimate");
 
     // 2. Place a real relay order + create a shipment, then assert immutability triggers
     let now = utc(2026, Month::July, 1, 10, 0);
@@ -426,6 +521,7 @@ async fn migration_31_constraints_and_immutability_triggers(migrator_pool: PgPoo
         &PlaceOrderPickupOptions {
             recipient: Some(french_recipient()),
             clock_override: Some(now),
+            expected_point_id: None,
         },
     )
     .await
@@ -681,6 +777,7 @@ async fn recheck_rules_deleted_closed_overweight_timeout_24h_and_errors(migrator
         &PlaceOrderPickupOptions {
             recipient: Some(french_recipient()),
             clock_override: Some(utc(2026, Month::July, 1, 10, 0)),
+            expected_point_id: None,
         },
     )
     .await
@@ -722,6 +819,7 @@ async fn recheck_rules_deleted_closed_overweight_timeout_24h_and_errors(migrator
         &PlaceOrderPickupOptions {
             recipient: Some(french_recipient()),
             clock_override: Some(t0 + Duration::minutes(5)),
+            expected_point_id: None,
         },
     )
     .await
@@ -782,6 +880,7 @@ async fn recheck_rules_deleted_closed_overweight_timeout_24h_and_errors(migrator
         &PlaceOrderPickupOptions {
             recipient: Some(french_recipient()),
             clock_override: Some(t0 + Duration::minutes(10)),
+            expected_point_id: None,
         },
     )
     .await
@@ -827,6 +926,7 @@ async fn recheck_rules_deleted_closed_overweight_timeout_24h_and_errors(migrator
         &PlaceOrderPickupOptions {
             recipient: Some(french_recipient()),
             clock_override: Some(t0 + Duration::minutes(15)),
+            expected_point_id: None,
         },
     )
     .await
@@ -868,6 +968,7 @@ async fn recheck_rules_deleted_closed_overweight_timeout_24h_and_errors(migrator
         &PlaceOrderPickupOptions {
             recipient: Some(french_recipient()),
             clock_override: Some(t0 + Duration::hours(24) + Duration::seconds(1)),
+            expected_point_id: None,
         },
     )
     .await
@@ -908,6 +1009,7 @@ async fn recheck_rules_deleted_closed_overweight_timeout_24h_and_errors(migrator
         &PlaceOrderPickupOptions {
             recipient: Some(french_recipient()),
             clock_override: Some(t0 + Duration::minutes(5)),
+            expected_point_id: None,
         },
     )
     .await
@@ -945,6 +1047,7 @@ async fn recheck_rules_deleted_closed_overweight_timeout_24h_and_errors(migrator
         &PlaceOrderPickupOptions {
             recipient: Some(french_recipient()),
             clock_override: Some(t0 + Duration::hours(23)),
+            expected_point_id: None,
         },
     )
     .await
@@ -1118,6 +1221,7 @@ async fn belgian_pickup_point_drives_vat_emails_facturx_tracking_and_cart_merge(
         &PlaceOrderPickupOptions {
             recipient: Some(belgian_recipient()),
             clock_override: Some(now),
+            expected_point_id: None,
         },
     )
     .await
@@ -1526,8 +1630,9 @@ async fn mr01_toctou_switch_to_pickup_and_mr03_shipment_carrier_override(migrato
             m: &str,
             c: &str,
             id: &str,
+            w: i64,
         ) -> Result<Option<PickupPoint>, GelyanError> {
-            self.inner.get_pickup_point(ch, st, m, c, id).await
+            self.inner.get_pickup_point(ch, st, m, c, id, w).await
         }
     }
 
@@ -1621,6 +1726,7 @@ async fn mr01_toctou_switch_to_pickup_and_mr03_shipment_carrier_override(migrato
         &PlaceOrderPickupOptions {
             recipient: Some(french_recipient()),
             clock_override: Some(now),
+            expected_point_id: None,
         },
     )
     .await
@@ -1666,4 +1772,675 @@ async fn mr01_toctou_switch_to_pickup_and_mr03_shipment_carrier_override(migrato
         rerouted.pickup_point_snapshot.is_none(),
         "rerouted shipment on another carrier must not attach Mondial Relay snapshot"
     );
+}
+
+/// Carrier wrapper used by the round-4 review regressions (P14B-004/005): optional one-shot side
+/// effects during the PlaceOrder recheck (`get_pickup_point`) or quote (`quote_rates`).
+struct ReviewHookCarrier {
+    inner: FakePickupCarrier,
+    migrator_pool: PgPool,
+    cart_id: Uuid,
+    product_id: Uuid,
+    /// P14B-004: on the next lookup, store a NEW selection (other `selected_at`) then answer `None`.
+    reselect_on_lookup: std::sync::atomic::AtomicBool,
+    /// P14B-005: on the next quote, add this many grams to the product AFTER quoting.
+    bump_weight_after_quote: std::sync::atomic::AtomicI64,
+    /// Weight up to which the relay costs 4.40 (5.90 above).
+    first_band_grams: i64,
+}
+
+#[async_trait]
+impl ShippingCarrier for ReviewHookCarrier {
+    fn code(&self) -> &'static str {
+        self.inner.code()
+    }
+    fn title(&self) -> &'static str {
+        self.inner.title()
+    }
+    fn supports_pickup_points(&self) -> bool {
+        true
+    }
+    fn method_supports_pickup_points(&self, method_code: &str) -> bool {
+        self.inner.method_supports_pickup_points(method_code)
+    }
+    async fn quote_rates(
+        &self,
+        req: &ShippingRateRequest,
+    ) -> Result<Vec<ShippingRateQuote>, GelyanError> {
+        let mut quotes = self.inner.quote_rates(req).await?;
+        for q in &mut quotes {
+            let price = if req.total_weight_grams <= self.first_band_grams {
+                dec("4.40")
+            } else {
+                dec("5.90")
+            };
+            q.amount = Money::new(price, req.currency);
+        }
+        let bump = self
+            .bump_weight_after_quote
+            .swap(0, std::sync::atomic::Ordering::SeqCst);
+        if bump > 0 {
+            sqlx::query("UPDATE products SET weight_grams = weight_grams + $1 WHERE id = $2")
+                .bind(i32::try_from(bump).unwrap())
+                .bind(self.product_id)
+                .execute(&self.migrator_pool)
+                .await
+                .unwrap();
+        }
+        Ok(quotes)
+    }
+    async fn get_pickup_point(
+        &self,
+        ch: Uuid,
+        st: Uuid,
+        m: &str,
+        c: &str,
+        id: &str,
+        w: i64,
+    ) -> Result<Option<PickupPoint>, GelyanError> {
+        if self
+            .reselect_on_lookup
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            // Second browser tab validated the same point again (new `selected_at`).
+            sqlx::query(
+                "UPDATE carts SET pickup_point_snapshot = jsonb_set(pickup_point_snapshot, '{selected_at}', '\"2026-07-01T10:30:00Z\"')
+                 WHERE id = $1",
+            )
+            .bind(self.cart_id)
+            .execute(&self.migrator_pool)
+            .await
+            .unwrap();
+            return Ok(None);
+        }
+        self.inner.get_pickup_point(ch, st, m, c, id, w).await
+    }
+}
+
+async fn place_relay(
+    pool: &PgPool,
+    token: &str,
+    email: &str,
+    expected: Money,
+    carriers: &[Arc<dyn ShippingCarrier>],
+    at: OffsetDateTime,
+) -> Result<gelyan_core::PlaceOrderOutput, GelyanError> {
+    place_order_for_storefront_with_pickup(
+        pool,
+        &place_input(token.to_owned(), email, expected),
+        &BankTransferProvider::demo(),
+        carriers,
+        None,
+        &[],
+        &CheckoutAccount::default(),
+        &PlaceOrderPickupOptions {
+            recipient: Some(french_recipient()),
+            clock_override: Some(at),
+            expected_point_id: None,
+        },
+    )
+    .await
+}
+
+fn assert_conflict(err: GelyanError, expected: &str) {
+    match err {
+        GelyanError::Conflict { code, .. } => assert_eq!(code, expected),
+        other => panic!("expected 409 {expected}, got {other:?}"),
+    }
+}
+
+async fn orders_count(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM orders")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn p14b_review_regressions_refusals_weight_races_and_country(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
+    install_demo_data(&pool).await.expect("demo install");
+    let product_id: Uuid = sqlx::query_scalar("SELECT id FROM products WHERE sku = $1")
+        .bind(DEMO_PRODUCT_SKU)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let unit_weight: i64 =
+        sqlx::query_scalar::<_, i32>("SELECT weight_grams FROM products WHERE id = $1")
+            .bind(product_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+            .into();
+    assert!(unit_weight > 0);
+    let t0 = utc(2026, Month::July, 1, 10, 0);
+
+    let new_cart = |carriers: Vec<Arc<dyn ShippingCarrier>>| {
+        let pool = pool.clone();
+        async move {
+            let out = add_cart_item_with_services(
+                &pool,
+                None,
+                None,
+                product_id,
+                Decimal::ONE,
+                json!({}),
+                &carriers,
+                &[],
+            )
+            .await
+            .unwrap();
+            (out.cart_token.expect("token"), out.cart.id)
+        }
+    };
+    let select = |token: String, carriers: Vec<Arc<dyn ShippingCarrier>>| {
+        let pool = pool.clone();
+        async move {
+            select_cart_shipping_method_with_pickup(
+                &pool,
+                &token,
+                "mondial_relay",
+                "relay",
+                Some("FR-066974"),
+                Some("FR"),
+                Some(t0),
+                &carriers,
+                &[],
+            )
+            .await
+        }
+    };
+
+    // --- P14B-001: an explicit carrier refusal never uses the < 24 h outage tolerance.
+    let mr = Arc::new(FakePickupCarrier::new());
+    let carriers: Vec<Arc<dyn ShippingCarrier>> = vec![
+        Arc::new(StandardShippingCarrier::with_defaults()),
+        mr.clone(),
+    ];
+    let (token, cart_id) = new_cart(carriers.clone()).await;
+    let selected = select(token.clone(), carriers.clone())
+        .await
+        .expect("select");
+    mr.set_behavior(FakeLookupBehavior::Rejected);
+    let err = place_relay(
+        &pool,
+        &token,
+        "refused@example.test",
+        selected.cart.grand_total,
+        &carriers,
+        t0 + Duration::minutes(10),
+    )
+    .await
+    .unwrap_err();
+    assert_conflict(err, "pickup_point_unavailable");
+    assert_eq!(orders_count(&pool).await, 0);
+    let snap: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT pickup_point_snapshot FROM carts WHERE id = $1")
+            .bind(cart_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(snap.is_none(), "refusal clears the selection");
+    // Witness: a real outage (STAT 99 / timeout) within 24 h still places the order with the badge.
+    mr.set_behavior(FakeLookupBehavior::ReturnConfigured);
+    let selected = select(token.clone(), carriers.clone())
+        .await
+        .expect("reselect");
+    mr.set_behavior(FakeLookupBehavior::Timeout);
+    let order = place_relay(
+        &pool,
+        &token,
+        "outage@example.test",
+        selected.cart.grand_total,
+        &carriers,
+        t0 + Duration::minutes(10),
+    )
+    .await
+    .expect("outage tolerance still applies to a transient incident");
+    let checked_at: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT pickup_point_snapshot -> 'checked_at' FROM orders WHERE id = $1",
+    )
+    .bind(order.order_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(checked_at, Some(serde_json::Value::Null));
+
+    // --- P14B-030: a lookup answered for another country is refused at selection.
+    let mr = Arc::new(FakePickupCarrier::new());
+    let carriers: Vec<Arc<dyn ShippingCarrier>> = vec![
+        Arc::new(StandardShippingCarrier::with_defaults()),
+        mr.clone(),
+    ];
+    let (token, cart_id) = new_cart(carriers.clone()).await;
+    mr.set_behavior(FakeLookupBehavior::ForeignCountry);
+    match select(token.clone(), carriers.clone()).await.unwrap_err() {
+        GelyanError::Validation { code, .. } => assert_eq!(code, "pickup_point_unavailable"),
+        other => panic!("expected 422 pickup_point_unavailable, got {other:?}"),
+    }
+    let (snap, country): (Option<serde_json::Value>, Option<String>) = sqlx::query_as(
+        "SELECT pickup_point_snapshot, shipping_address ->> 'country_code' FROM carts WHERE id = $1",
+    )
+    .bind(cart_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(snap.is_none());
+    assert_ne!(
+        country.as_deref(),
+        Some("BE"),
+        "destination never moves to the foreign country"
+    );
+
+    // --- P14B-002: capacity unknown on lookup by id (WSDL has no PoidsMaxi). The weight the
+    // carrier accepted is the proof: heavier carts are re-verified and never use the tolerance.
+    let hidden = FakePickupCarrier {
+        hide_capacity_on_lookup: true,
+        ..FakePickupCarrier::new()
+    };
+    hidden.update_point("FR-066974", |pt| {
+        pt.max_weight_grams = Some(unit_weight + 1)
+    });
+    let mr = Arc::new(hidden);
+    let carriers: Vec<Arc<dyn ShippingCarrier>> = vec![
+        Arc::new(StandardShippingCarrier::with_defaults()),
+        mr.clone(),
+    ];
+    let (token, cart_id) = new_cart(carriers.clone()).await;
+    select(token.clone(), carriers.clone())
+        .await
+        .expect("select at 1 item");
+    let stored: serde_json::Value =
+        sqlx::query_scalar("SELECT pickup_point_snapshot FROM carts WHERE id = $1")
+            .bind(cart_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored["checked_weight_grams"], json!(unit_weight));
+    assert!(stored.get("max_weight_grams").is_none(), "capacity unknown");
+    let item_id: Uuid = sqlx::query_scalar("SELECT id FROM cart_items WHERE cart_id = $1")
+        .bind(cart_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let doubled = gelyan_core::update_cart_item_with_services(
+        &pool,
+        &token,
+        item_id,
+        Decimal::from(2),
+        &carriers,
+        &[],
+    )
+    .await
+    .unwrap();
+    // Outage: the carrier never confirmed 2 items -> no tolerance.
+    mr.set_behavior(FakeLookupBehavior::Timeout);
+    let err = place_relay(
+        &pool,
+        &token,
+        "heavier-outage@example.test",
+        doubled.cart.grand_total,
+        &carriers,
+        t0 + Duration::minutes(5),
+    )
+    .await
+    .unwrap_err();
+    assert_conflict(err, "pickup_point_unavailable");
+    // Carrier up: the lookup carries the new weight and the carrier refuses the point.
+    select_cart_shipping_method(&pool, &token, "mondial_relay", "relay", &carriers, &[])
+        .await
+        .unwrap();
+    mr.set_behavior(FakeLookupBehavior::ReturnConfigured);
+    sqlx::query("UPDATE products SET weight_grams = weight_grams WHERE id = $1")
+        .bind(product_id)
+        .execute(&migrator_pool)
+        .await
+        .unwrap();
+    let doubled = gelyan_core::update_cart_item_with_services(
+        &pool,
+        &token,
+        item_id,
+        Decimal::ONE,
+        &carriers,
+        &[],
+    )
+    .await
+    .unwrap();
+    let _ = doubled;
+    select(token.clone(), carriers.clone())
+        .await
+        .expect("select again at 1 item");
+    let doubled = gelyan_core::update_cart_item_with_services(
+        &pool,
+        &token,
+        item_id,
+        Decimal::from(2),
+        &carriers,
+        &[],
+    )
+    .await
+    .unwrap();
+    mr.lookups.lock().unwrap().clear();
+    let err = place_relay(
+        &pool,
+        &token,
+        "heavier@example.test",
+        doubled.cart.grand_total,
+        &carriers,
+        t0 + Duration::minutes(5),
+    )
+    .await
+    .unwrap_err();
+    assert_conflict(err, "pickup_point_unavailable");
+    assert_eq!(*mr.lookups.lock().unwrap(), vec![2 * unit_weight]);
+    assert_eq!(
+        orders_count(&pool).await,
+        1,
+        "only the outage witness order exists"
+    );
+
+    // --- P14B-009: a known point capacity exceeded by a quantity change deselects the method.
+    let mr = Arc::new(FakePickupCarrier::new());
+    mr.update_point("FR-066974", |pt| {
+        pt.max_weight_grams = Some(unit_weight + 1)
+    });
+    let carriers: Vec<Arc<dyn ShippingCarrier>> = vec![
+        Arc::new(StandardShippingCarrier::with_defaults()),
+        mr.clone(),
+    ];
+    let (token, cart_id) = new_cart(carriers.clone()).await;
+    select(token.clone(), carriers.clone())
+        .await
+        .expect("select");
+    let item_id: Uuid = sqlx::query_scalar("SELECT id FROM cart_items WHERE cart_id = $1")
+        .bind(cart_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let heavier = gelyan_core::update_cart_item_with_services(
+        &pool,
+        &token,
+        item_id,
+        Decimal::from(2),
+        &carriers,
+        &[],
+    )
+    .await
+    .unwrap();
+    assert!(
+        heavier.cart.shipping_method_code.is_none(),
+        "relay method reset"
+    );
+    assert!(
+        heavier.cart.pickup_point_snapshot.is_none(),
+        "point cleared"
+    );
+    let (carrier, method): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT shipping_carrier_code, shipping_method_code FROM carts WHERE id = $1",
+    )
+    .bind(cart_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((carrier, method), (None, None));
+
+    // --- P14B-004: a late recheck failure never erases a newer selection.
+    let (token, cart_id) = new_cart(vec![Arc::new(StandardShippingCarrier::with_defaults())]).await;
+    let hook = Arc::new(ReviewHookCarrier {
+        inner: FakePickupCarrier::new(),
+        migrator_pool: migrator_pool.clone(),
+        cart_id,
+        product_id,
+        reselect_on_lookup: std::sync::atomic::AtomicBool::new(false),
+        bump_weight_after_quote: std::sync::atomic::AtomicI64::new(0),
+        first_band_grams: unit_weight,
+    });
+    let carriers: Vec<Arc<dyn ShippingCarrier>> = vec![
+        Arc::new(StandardShippingCarrier::with_defaults()),
+        hook.clone(),
+    ];
+    let selected = select(token.clone(), carriers.clone())
+        .await
+        .expect("select A");
+    hook.reselect_on_lookup
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let err = place_relay(
+        &pool,
+        &token,
+        "late@example.test",
+        selected.cart.grand_total,
+        &carriers,
+        t0 + Duration::minutes(5),
+    )
+    .await
+    .unwrap_err();
+    assert_conflict(err, "cart_changed");
+    let kept: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT pickup_point_snapshot -> 'selected_at' FROM carts WHERE id = $1",
+    )
+    .bind(cart_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        kept,
+        Some(json!("2026-07-01T10:30:00Z")),
+        "the newer choice survives"
+    );
+
+    // --- P14B-005: a weight change between the quote and the lock never applies a stale rate.
+    let orders_before = orders_count(&pool).await;
+    hook.bump_weight_after_quote
+        .store(200, std::sync::atomic::Ordering::SeqCst);
+    let current_total = gelyan_core::get_guest_cart(&pool, Some(&token), None)
+        .await
+        .unwrap()
+        .cart
+        .grand_total;
+    assert!(current_total.amount > Decimal::ZERO);
+    let err = place_relay(
+        &pool,
+        &token,
+        "weight-race@example.test",
+        current_total,
+        &carriers,
+        t0 + Duration::minutes(6),
+    )
+    .await
+    .unwrap_err();
+    match &err {
+        GelyanError::Conflict { message, .. } => assert!(
+            message.contains("weight changed"),
+            "the stale quote is detected by the weight guard: {message}"
+        ),
+        other => panic!("expected cart_changed, got {other:?}"),
+    }
+    assert_conflict(err, "cart_changed");
+    assert_eq!(orders_count(&pool).await, orders_before);
+    // Next attempt quotes the new weight band (5.90 instead of 4.40): the old total is refused…
+    let recalculated = match place_relay(
+        &pool,
+        &token,
+        "weight-race@example.test",
+        current_total,
+        &carriers,
+        t0 + Duration::minutes(7),
+    )
+    .await
+    .unwrap_err()
+    {
+        GelyanError::ConflictDetail {
+            code, extensions, ..
+        } => {
+            assert_eq!(code, "price_changed");
+            dec(extensions["recalculated_grand_total"].as_str().unwrap())
+        }
+        other => panic!("expected price_changed with the new rate, got {other:?}"),
+    };
+    assert!(
+        recalculated > current_total.amount,
+        "the heavier band costs more"
+    );
+    // …and the recalculated total is accepted with the 5.90 rate.
+    let new_total = Money::new(recalculated, current_total.currency);
+    let order = place_relay(
+        &pool,
+        &token,
+        "weight-race@example.test",
+        new_total,
+        &carriers,
+        t0 + Duration::minutes(8),
+    )
+    .await
+    .expect("order with the fresh rate");
+    let shipping: Decimal =
+        sqlx::query_scalar("SELECT shipping_incl_tax FROM orders WHERE id = $1")
+            .bind(order.order_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(shipping, dec("5.90"));
+
+    // --- P14B-008: the order is only placed for the point the buyer saw confirmed.
+    let mr = Arc::new(FakePickupCarrier::new());
+    let carriers: Vec<Arc<dyn ShippingCarrier>> = vec![
+        Arc::new(StandardShippingCarrier::with_defaults()),
+        mr.clone(),
+    ];
+    let (token, cart_id) = new_cart(carriers.clone()).await;
+    let selected = select(token.clone(), carriers.clone())
+        .await
+        .expect("select");
+    let orders_before = orders_count(&pool).await;
+    let place_expecting = |expected_point: &'static str| {
+        let pool = pool.clone();
+        let token = token.clone();
+        let carriers = carriers.clone();
+        let total = selected.cart.grand_total;
+        async move {
+            place_order_for_storefront_with_pickup(
+                &pool,
+                &place_input(token, "expected-point@example.test", total),
+                &BankTransferProvider::demo(),
+                &carriers,
+                None,
+                &[],
+                &CheckoutAccount::default(),
+                &PlaceOrderPickupOptions {
+                    recipient: Some(french_recipient()),
+                    clock_override: Some(t0 + Duration::minutes(5)),
+                    expected_point_id: Some(expected_point.to_owned()),
+                },
+            )
+            .await
+        }
+    };
+    let err = place_expecting("FR-000001").await.unwrap_err();
+    assert_conflict(err, "cart_changed");
+    assert_eq!(
+        orders_count(&pool).await,
+        orders_before,
+        "no order for a stale screen"
+    );
+    let kept: Option<String> =
+        sqlx::query_scalar("SELECT pickup_point_snapshot ->> 'point_id' FROM carts WHERE id = $1")
+            .bind(cart_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        kept.as_deref(),
+        Some("FR-066974"),
+        "the cart selection is left untouched"
+    );
+    let order = place_expecting("FR-066974")
+        .await
+        .expect("matching point places the order");
+    let ordered: Option<String> =
+        sqlx::query_scalar("SELECT pickup_point_snapshot ->> 'point_id' FROM orders WHERE id = $1")
+            .bind(order.order_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(ordered.as_deref(), Some("FR-066974"));
+
+    // --- P14B-019: a payment start failure after the commit returns the frozen point, as stored
+    // on the order (re-verified address), so the retry screen never contradicts the order.
+    let mr = Arc::new(FakePickupCarrier::new());
+    let carriers: Vec<Arc<dyn ShippingCarrier>> = vec![
+        Arc::new(StandardShippingCarrier::with_defaults()),
+        mr.clone(),
+    ];
+    let (token, _cart_id) = new_cart(carriers.clone()).await;
+    let selected = select(token.clone(), carriers.clone())
+        .await
+        .expect("select");
+    mr.update_point("FR-066974", |pt| {
+        pt.street_lines = vec!["2 rue déplacée".to_owned()];
+    });
+    let err = place_order_for_storefront_with_pickup(
+        &pool,
+        &place_input(token, "psp-down@example.test", selected.cart.grand_total),
+        &FailingPsp,
+        &carriers,
+        None,
+        &[],
+        &CheckoutAccount::default(),
+        &PlaceOrderPickupOptions {
+            recipient: Some(french_recipient()),
+            clock_override: Some(t0 + Duration::minutes(5)),
+            expected_point_id: Some("FR-066974".to_owned()),
+        },
+    )
+    .await
+    .unwrap_err();
+    let GelyanError::PaymentInitiationRetryable {
+        code, extensions, ..
+    } = err
+    else {
+        panic!("expected payment_initiation_failed, got {err:?}");
+    };
+    assert_eq!(code, "payment_initiation_failed");
+    let point = &extensions["pickup_point"];
+    assert_eq!(point["point_id"], json!("FR-066974"));
+    assert_eq!(point["street_lines"], json!(["2 rue déplacée"]));
+    assert!(point.get("selected_at").is_none(), "public fields only");
+    let order_id = Uuid::parse_str(extensions["order_id"].as_str().unwrap()).unwrap();
+    let stored: serde_json::Value = sqlx::query_scalar(
+        "SELECT pickup_point_snapshot -> 'street_lines' FROM orders WHERE id = $1",
+    )
+    .bind(order_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        &stored, &point["street_lines"],
+        "same point as the stored order"
+    );
+}
+
+struct FailingPsp;
+
+#[async_trait]
+impl gelyan_ext::PaymentProvider for FailingPsp {
+    fn code(&self) -> &'static str {
+        "bank_transfer"
+    }
+    fn title(&self) -> &str {
+        "Simulated PSP outage"
+    }
+    fn is_enabled(&self) -> bool {
+        true
+    }
+    fn order_expiration_seconds(&self) -> i64 {
+        7 * 86_400
+    }
+    async fn initiate_payment(
+        &self,
+        _ctx: &gelyan_ext::PaymentInitiationContext,
+    ) -> Result<gelyan_ext::PaymentInitiationResult, GelyanError> {
+        Err(GelyanError::ServiceUnavailable {
+            message: "simulated upstream PSP timeout".to_owned(),
+        })
+    }
 }

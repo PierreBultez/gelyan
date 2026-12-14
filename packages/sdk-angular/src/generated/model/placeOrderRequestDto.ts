@@ -31,6 +31,13 @@ export interface PlaceOrderRequestDto {
   customer_last_name: string;
   /** Client-verified grand total; rejected with `409 urn:gelyan:error:price_changed` on drift. */
   expected_grand_total: Money;
+  /**
+     * Pick-up point id shown as confirmed when the buyer submitted. A mismatch with the cart's
+     * selection (newer choice in another tab, selection still in flight) is refused with
+     * `409 cart_changed`.
+     * @nullable
+     */
+  expected_pickup_point_id?: string | null;
   /** Payment provider code (`"bank_transfer"` or `"stripe"`). */
   payment_provider_code: string;
   pickup_recipient?: PickupRecipientDto | null;

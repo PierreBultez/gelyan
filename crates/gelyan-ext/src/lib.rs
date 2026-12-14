@@ -426,7 +426,8 @@ pub struct PickupPointSearch {
 pub enum CarrierErrorCategory {
     /// Timeout, HTTP 5xx, maintenance, or unreadable response.
     Unavailable,
-    /// Carrier refused the search or lookup input (e.g. invalid postcode or country).
+    /// Carrier refused the search or lookup input (e.g. invalid postcode, country, weight or a
+    /// service the merchant account may not use). Never tolerated at PlaceOrder.
     Rejected,
     /// Carrier credentials are missing or refused by the carrier.
     Misconfigured,
@@ -527,6 +528,9 @@ pub struct ShippingRateQuote {
     /// `true` when selecting this method requires choosing a pick-up point.
     #[serde(default)]
     pub is_pickup_point: bool,
+    /// For pick-up methods: ISO-2 countries where a point may be searched for this cart weight.
+    #[serde(default)]
+    pub pickup_countries: Vec<String>,
 }
 
 /// Shipping carrier extension trait (implemented by `gelyan-shipping-*` crates).
@@ -590,8 +594,11 @@ pub trait ShippingCarrier: Send + Sync {
 
     /// Fresh single-point lookup by carrier-opaque `id`, used at selection and before `PlaceOrder`.
     ///
-    /// `Ok(None)` means the point no longer exists or no longer accepts parcels. Must be called
-    /// strictly outside SQL transactions.
+    /// `total_weight_grams` is the current server-side parcel weight: the carrier must confirm the
+    /// point can take it (carriers that do not publish a point's own capacity filter on it).
+    /// `Ok(None)` means the point no longer exists, no longer accepts parcels, cannot take this
+    /// weight, or the carrier answered for another country. Must be called strictly outside SQL
+    /// transactions.
     async fn get_pickup_point(
         &self,
         _channel_id: Uuid,
@@ -599,6 +606,7 @@ pub trait ShippingCarrier: Send + Sync {
         _method_code: &str,
         _country_code: &str,
         _id: &str,
+        _total_weight_grams: i64,
     ) -> Result<Option<PickupPoint>, GelyanError> {
         Err(GelyanError::Validation {
             code: "pickup_points_not_supported".to_owned(),
@@ -618,6 +626,25 @@ pub trait ShippingCarrier: Send + Sync {
         total_weight_grams: i64,
     ) -> Result<i64, GelyanError> {
         Ok(total_weight_grams)
+    }
+
+    /// ISO-2 destination countries in which `method_code` can currently deliver a parcel of
+    /// `total_weight_grams` (method enabled, country enabled, a pricing band exists). Evaluated on
+    /// every search before any cache read so configuration changes apply immediately.
+    async fn pickup_eligible_countries(
+        &self,
+        _channel_id: Uuid,
+        _store_id: Uuid,
+        _method_code: &str,
+        _total_weight_grams: i64,
+    ) -> Result<Vec<String>, GelyanError> {
+        Ok(Vec::new())
+    }
+
+    /// Admin configuration module id (`config_values.module_id`) whose settings section hosts this
+    /// carrier's connection panel, when the carrier supports pick-up points.
+    fn pickup_config_module_id(&self) -> Option<&'static str> {
+        None
     }
 
     /// Configured maximum number of pick-up points to return for a search in this scope.

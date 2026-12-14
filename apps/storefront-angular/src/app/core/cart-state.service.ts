@@ -79,6 +79,55 @@ export interface OrderSnapshot {
   } | null;
 }
 
+/** Public fields of a frozen pick-up point (place-order response or retry problem extension). */
+interface FrozenPickupPointFields {
+  point_id: string;
+  name: string;
+  street_lines: readonly string[];
+  postcode: string;
+  city: string;
+  country_code: string;
+}
+
+/** Recap block of the frozen point, identical for a placed order and a payment retry. */
+export function frozenPickupPoint(
+  snap: FrozenPickupPointFields | null,
+  methodLabel: string | null,
+): OrderSnapshot['pickupPoint'] {
+  if (!snap) {
+    return null;
+  }
+  return {
+    methodLabel: methodLabel ?? 'Point relais',
+    name: snap.name,
+    addressLines: [...snap.street_lines, `${snap.postcode} ${snap.city}`, snap.country_code],
+    pointId: snap.point_id,
+  };
+}
+
+/** Reads the `pickup_point` extension of a `payment_initiation_failed` problem (P14B-019). */
+export function publicPickupPointOf(value: unknown): FrozenPickupPointFields | null {
+  if (!value || typeof value !== 'object') {
+    return null;
+  }
+  const r = value as Record<string, unknown>;
+  const str = (k: string) => (typeof r[k] === 'string' ? (r[k] as string) : null);
+  const lines = Array.isArray(r['street_lines'])
+    ? r['street_lines'].filter((l): l is string => typeof l === 'string')
+    : null;
+  const [pointId, name, postcode, city, country] = [
+    str('point_id'),
+    str('name'),
+    str('postcode'),
+    str('city'),
+    str('country_code'),
+  ];
+  if (!pointId || !name || !postcode || !city || !country || !lines) {
+    return null;
+  }
+  return { point_id: pointId, name, street_lines: lines, postcode, city, country_code: country };
+}
+
 /** Order snapshots are dropped 14 days after placement (bank transfer deadline + margin). */
 export const SNAPSHOT_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 
@@ -322,15 +371,10 @@ export class CartStateService {
     this.pendingSignal.update((n) => n + 1);
     try {
       const response = await firstValueFrom(this.api.placeOrder(payload));
-      const snap = response.pickup_point_snapshot ?? null;
-      const pickupPoint = snap
-        ? {
-            methodLabel: response.shipping_description ?? context.shippingLabel ?? 'Point relais',
-            name: snap.name,
-            addressLines: [...snap.street_lines, `${snap.postcode} ${snap.city}`, snap.country_code],
-            pointId: snap.point_id,
-          }
-        : null;
+      const pickupPoint = frozenPickupPoint(
+        response.pickup_point_snapshot ?? null,
+        response.shipping_description ?? context.shippingLabel ?? null,
+      );
       const snapshot = this.buildSnapshot(cart, context, {
         orderId: response.order_id,
         orderNumber: response.order_number,
@@ -360,6 +404,11 @@ export class CartStateService {
             redirectUrl: null,
             bankTransfer: null,
             grandTotalDisplay: cart?.grand_total_display ?? '',
+            // The point frozen on the order (re-verified at checkout), never the cart's copy.
+            pickupPoint: frozenPickupPoint(
+              publicPickupPointOf(problem?.extensions['pickup_point']),
+              context.shippingLabel ?? null,
+            ),
           }),
         );
       }

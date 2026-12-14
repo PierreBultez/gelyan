@@ -21850,7 +21850,7 @@
             }
           },
           "422": {
-            "description": "Invalid carrier, method, country, or postcode",
+            "description": "Invalid carrier, method or postcode (`invalid_postcode`), or country not delivered by this method for this cart (`pickup_country_unavailable`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -26193,6 +26193,13 @@
           "carrier_title": {
             "type": "string"
           },
+          "config_module_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Settings module (`config_values.module_id`) whose section hosts this carrier's connection\npanel, declared by the carrier module itself (no carrier-specific Admin branch)."
+          },
           "message": {
             "type": "string"
           },
@@ -27408,7 +27415,8 @@
           "pickup_point_snapshot": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/Value"
+                "$ref": "#/components/schemas/PickupPointSnapshotDto",
+                "description": "Frozen pick-up point, with the same typed projection as the order detail (P14B-029).\n`null` for home delivery and for historical shipments without a point."
               },
               {
                 "type": "null"
@@ -31028,6 +31036,13 @@
             "$ref": "#/components/schemas/Money",
             "description": "Client-verified grand total; rejected with `409 urn:gelyan:error:price_changed` on drift."
           },
+          "expected_pickup_point_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pick-up point id shown as confirmed when the buyer submitted. A mismatch with the cart's\nselection (newer choice in another tab, selection still in flight) is refused with\n`409 cart_changed`."
+          },
           "payment_provider_code": {
             "type": "string",
             "description": "Payment provider code (`\"bank_transfer\"` or `\"stripe\"`).",
@@ -33171,7 +33186,8 @@
           "amount",
           "amount_display",
           "price_tax_included",
-          "is_pickup_point"
+          "is_pickup_point",
+          "pickup_countries"
         ],
         "properties": {
           "amount": {
@@ -33220,6 +33236,17 @@
           },
           "method_title": {
             "type": "string"
+          },
+          "pickup_countries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "For pick-up methods: ISO 3166-1 alpha-2 countries where a point can be searched for this\ncart (mode and country enabled, weight band available). Empty for home delivery.",
+            "example": [
+              "FR",
+              "BE"
+            ]
           },
           "price_tax_included": {
             "type": "boolean"

@@ -536,7 +536,7 @@ fn rate_limit_429_response(instance: &str, retry_after_secs: u64) -> Response {
     responses(
         (status = 200, description = "Display-ready pick-up points sorted by distance", body = PickupPointSearchResponseDto),
         (status = 404, description = "Cart not found", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 422, description = "Invalid carrier, method, country, or postcode", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Invalid carrier, method or postcode (`invalid_postcode`), or country not delivered by this method for this cart (`pickup_country_unavailable`)", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 429, description = "Rate limit exceeded (per cart or per IP)", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 503, description = "Carrier pick-up point search temporarily unavailable (pickup_search_unavailable)", body = ProblemDetails, content_type = "application/problem+json"),
     )
@@ -614,6 +614,34 @@ pub async fn get_pickup_points(
         return Err(ApiError::from(GelyanError::ServiceUnavailableCode {
             code: "pickup_search_unavailable".to_owned(),
             message: "pick-up point carrier is currently unavailable".to_owned(),
+        })
+        .with_instance(INSTANCE));
+    }
+
+    // Eligibility of (method, country, weight) is evaluated on EVERY search, before any cache read,
+    // so a country or mode disabled in the Admin stops being served at once (P14B-014), and a
+    // country the mode does not deliver is reported as such, not as a bad postcode (P14B-017).
+    let eligible_countries = carrier
+        .pickup_eligible_countries(
+            search_ctx.channel_id,
+            search_ctx.store_id,
+            &method_code,
+            search_ctx.total_weight_grams,
+        )
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(INSTANCE))?;
+    if !eligible_countries.iter().any(|c| c == &country_code) {
+        return Err(ApiError::from(GelyanError::Validation {
+            code: "pickup_country_unavailable".to_owned(),
+            message: "this pick-up method does not deliver to the requested country for this cart"
+                .to_owned(),
+            fields: BTreeMap::from([(
+                "country".to_owned(),
+                vec![
+                    "Ce mode de livraison n’est pas proposé dans ce pays pour votre colis."
+                        .to_owned(),
+                ],
+            )]),
         })
         .with_instance(INSTANCE));
     }
@@ -702,8 +730,10 @@ pub async fn get_pickup_points(
     let points: Vec<gelyan_ext::PickupPoint> = raw_points
         .into_iter()
         .filter(|pt| {
-            pt.max_weight_grams
-                .is_none_or(|max_w| search_ctx.total_weight_grams <= max_w)
+            pt.country_code == country_code
+                && pt
+                    .max_weight_grams
+                    .is_none_or(|max_w| search_ctx.total_weight_grams <= max_w)
                 && !gelyan_core::pickup::is_closed_for_next_7_days(&pt.closures, today_paris)
         })
         .take(usize::from(max_results))
@@ -1065,6 +1095,7 @@ pub async fn post_place_order(
             phone: r.phone,
         }),
         clock_override: None,
+        expected_point_id: body.expected_pickup_point_id,
     };
     let output = place_order_for_storefront_with_pickup(
         &state.db,

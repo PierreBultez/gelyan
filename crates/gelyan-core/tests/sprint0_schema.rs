@@ -559,6 +559,7 @@ async fn orders_triggers_block_premature_mutation_and_anonymize_atomically_after
             terms_accepted_at, terms_version, retention_until, contract_snapshot,
             currency_code, base_currency_code,
             billing_address_snapshot, shipping_address_snapshot, pickup_point_snapshot,
+            shipping_carrier_code, shipping_method_code,
             subtotal_excl_tax, subtotal_incl_tax, tax_amount, grand_total,
             extension_data, created_at
         )
@@ -573,7 +574,12 @@ async fn orders_triggers_block_premature_mutation_and_anonymize_atomically_after
             'EUR', 'EUR',
             '{"street": "11 rue Pierre-et-Marie-Curie"}'::jsonb,
             '{"street": "11 rue Pierre-et-Marie-Curie"}'::jsonb,
-            '{"relay_name": "Relais Panthéon", "recipient": "Marie Curie"}'::jsonb,
+            -- Valid `schema: 1` snapshot (migration 31 rejects any other shape, P14B-006/007).
+            '{"schema": 1, "carrier_code": "mondial_relay", "method_code": "relay", "point_id": "000101",
+              "name": "Relais Panthéon", "street_lines": ["1 place du Panthéon"], "postcode": "75005",
+              "city": "PARIS", "country_code": "FR", "opening_hours": [],
+              "selected_at": "2014-06-01T09:00:00Z", "checked_at": "2014-06-01T09:05:00Z"}'::jsonb,
+            'mondial_relay', 'relay',
             100.00, 120.00, 20.00, 120.00,
             '{"custom_delivery_note": "Appeler Marie au 0611223344"}'::jsonb,
             '2014-06-01T10:00:00Z'::timestamptz
