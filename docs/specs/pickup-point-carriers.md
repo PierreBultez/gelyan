@@ -250,7 +250,7 @@ Sources: the public `PointRelaisServiceWS` WSDL and the public Shopify module gu
 | `maxPointChronopost` | Points asked, 1 to 20 | WSDL |
 | `address`, `type`, `service`, `maxDistanceSearch`, `holidayTolerant`, `language`, `version` | Not sent: their values are undocumented | **Assumption**: they are optional in the WSDL |
 
-A wrong unit or date format makes the carrier refuse the request: the method is withdrawn and the other delivery modes keep working. **A wrong weekday numbering is different: it would show opening hours shifted by one day, with no error, and freeze them in orders.** R4 must therefore compare the days with the Chronopost site before any real use.
+A wrong unit or date format should make the carrier refuse the request, which withdraws the method, or answer without any point, which the Admin test reports as abnormal. The other delivery modes keep working. **A wrong weekday numbering is different: it would show opening hours shifted by one day, with no error, and freeze them in orders.** R4 must therefore compare the days with the Chronopost site before any real use.
 
 ### Answers
 
@@ -274,8 +274,9 @@ Error numbers are undocumented. The classification therefore never guesses a suc
 | --- | --- | --- |
 | HTTP `408`, `429`, `502`, `503`, `504`, whatever the body says | `Unavailable` | Yes |
 | Timeout, no connection | `Unavailable` | Yes |
-| HTTP `401`, `403` | `Misconfigured` (credentials) | No |
-| `Server` fault, or other `5xx`, unless its text both names the account or product and says it is refused | `Unavailable` | Yes |
+| HTTP `401`, or `403` with a SOAP body | `Misconfigured` (credentials) | No |
+| HTTP `403` with another body, such as a firewall page | `Rejected` | No |
+| `Server` fault, or other `5xx`, unless its text both names the account or product and says it is refused, without any sign of a technical failure ("connection refused", "unknown error", an exception name…) | `Unavailable` | Yes |
 | Non-zero code or `Client` fault whose text names the account, the contract, the password or a denied access | `Misconfigured` (credentials) | No |
 | Same, naming the product | `Misconfigured` (product) | No |
 | Any other non-zero code, `Client` fault or HTTP `4xx` | `Rejected`, only the number is logged | No |
@@ -289,7 +290,7 @@ Only UTF-8 answers that are not multipart are read. Another format looks like an
 ### Withdrawing the method (R4)
 
 - The method is offered only when the module is enabled, the account, password and product code are valid in form, and the carrier has not refused them recently.
-- **A shopper's request never withdraws the method by itself**, because the shopper controls the postcode, the city and the point id. When it is refused, Gelyan runs the synthetic search of the Admin test, at most once a minute per account and within the same 6 seconds. Only that search decides:
+- **A shopper's request never withdraws the method by itself**, because the shopper controls the postcode, the city and the point id. When it is refused, Gelyan runs the synthetic search of the Admin test, at most once a minute per account. It runs on its own with its own 6-second limit, so a slow carrier or a shopper who leaves cannot cancel it. The shopper waits for it only within the 6 seconds of the request. An Admin test that finishes meanwhile has the last word. Only that search decides:
 
 | Synthetic search | Effect |
 | --- | --- |
@@ -301,7 +302,7 @@ Only UTF-8 answers that are not multipart are read. Another format looks like an
 - If the account is refused less than a minute after an accepted check, shoppers first read that their point or postcode is unavailable. The next refusal after that minute withdraws the method.
 - A point refused with an unknown code is an ordinary unavailable point and starts no synthetic search.
 - The memory is keyed by a SHA-256 of the account, password and product code. Saving other values or a successful Admin test lifts it at once. It lives in each server process: after a restart, or on another instance, the first refusal is checked again.
-- When the method chosen in a cart is no longer offered, the checkout says so, gives the focus back to the delivery modes and does not send the order.
+- When the method chosen in a cart is no longer offered, the checkout says so, gives the focus back to the delivery modes and does not send the order. This also covers an account refused while the order is being placed, and a shop where no other mode is left.
 - Points already cached stay visible for up to 15 minutes after a change of account or product code. The choice of a point and the order always call the carrier.
 
 ### Admin connection test

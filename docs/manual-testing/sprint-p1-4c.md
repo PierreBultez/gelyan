@@ -156,7 +156,7 @@ You need PostgreSQL 18 with the development roles, Meilisearch CE and the npm pa
    cargo test -p gelyan-shipping-chronopost live_status_diagnostic -- --ignored --nocapture
    ```
 
-   ✅ Prints `http_status: Some(200), is_soap: true, error_code: Some(0)` and a number of points, then `1 passed`. After a refusal, note `error_code`: the specification needs the real numbers.
+   ✅ Prints `http_status: Some(200), is_soap: true, error_code: Some(0)`, the raw maximum weight of the first point and a number of points, then `1 passed`. Note `raw_max_weight`: a value such as `20000` is in grams, `20` in kilograms. After a refusal, note `error_code`: the specification needs the real numbers.
 
 3. **Search `75011`, then read the first point by its id.**
 
@@ -172,9 +172,9 @@ You need PostgreSQL 18 with the development roles, Meilisearch CE and the npm pa
    cargo test -p gelyan-shipping-chronopost live_public_points_to_compare -- --ignored --nocapture
    ```
 
-   Search `75011` in the Chronopost point finder and compare the names, distances, maximum weights and opening hours **day by day**.
+   Search `75011` in the Chronopost point finder and compare the names, distances and opening hours **day by day**. The printed weight is the limit Gelyan applies, 20 kg at most. It can be lower than the one on the site.
 
-   ✅ Same values and same days. If the days are shifted by one, the weekday numbering is wrong: do not enable the method.
+   ✅ Same points and same days. If the days are shifted by one, the weekday numbering is wrong: do not enable the method.
 
 5. **Optional: see the answer to a wrong password.** This sends one search with the password `000000`. Skip it if Chronopost may lock your account after a wrong password.
 
@@ -182,7 +182,7 @@ You need PostgreSQL 18 with the development roles, Meilisearch CE and the npm pa
    GELYAN_CHRONOPOST_LIVE_PASSWORD=000000 cargo test -p gelyan-shipping-chronopost live_status_diagnostic -- --ignored --nocapture
    ```
 
-   ✅ The test **fails**, as expected, and prints the `error_code` of a refused password with `result: Err(Credentials)`.
+   ✅ The test **fails**, as expected, and prints how the service answers a wrong password. Note `error_code` and `result`. `Err(Credentials)` means that Gelyan recognises the refusal. `Err(Rejected(…))` means that this number must be added to the code. `Ok(…)` means that the service does not check the password.
 
 6. **Forget the values.**
 
@@ -192,9 +192,17 @@ You need PostgreSQL 18 with the development roles, Meilisearch CE and the npm pa
 
 ## Retest after fix
 
-Independent review of 14 December 2026. Steps 4, 6, 16 and 17 above cover most of the fixes. These steps add the two cases that were wrong. Start them after step 13, with the shop still running.
+Independent reviews of 14 and 15 December 2026. Steps 4, 6, 16 and 17 above cover most of the fixes. These steps add the two cases that were wrong. Start them after step 18, before the clean-up, with the shop still running.
 
-1. **Send a hostile city as an anonymous shopper.** The mock blocks it like a firewall.
+1. **Start from a clean mock.**
+
+   ```bash
+   curl -sS -X POST http://127.0.0.1:12114/__reset
+   ```
+
+   ✅ `{"ok":true}`.
+
+2. **Send a hostile city as an anonymous shopper.** The mock blocks it like a firewall.
 
    ```bash
    curl -sS -X POST http://127.0.0.1:12114/__control -H 'Content-Type: application/json' -d '{"blockCity":true}'
@@ -206,7 +214,7 @@ Independent review of 14 December 2026. Steps 4, 6, 16 and 17 above cover most o
 
    ✅ Prints `422`. In the Admin, Chronopost stays **Prêt**. In a private window, a new cart still offers « Chronopost Pickup ».
 
-2. **Refuse the account while a point is being chosen.** Wait one minute after step 1: Gelyan checks a refusal with Chronopost at most once a minute. Then, in the storefront, add the « Hoodie Essentiel Kopang — Noir » to the cart, open the checkout, choose « Chronopost Pickup » and search `75011`. Then run:
+3. **Refuse the account while a point is being chosen.** Wait one minute after step 2: Gelyan checks a refusal with Chronopost at most once a minute. Then, in the storefront, add the « Hoodie Essentiel Kopang — Noir » to the cart, open the checkout, choose « Chronopost Pickup » and search `75011`. Then run:
 
    ```bash
    curl -sS -X POST http://127.0.0.1:12114/__control -H 'Content-Type: application/json' -d '{"blockCity":false,"account":"00000001"}'
@@ -216,11 +224,11 @@ Independent review of 14 December 2026. Steps 4, 6, 16 and 17 above cover most o
 
    ✅ « Ce mode de livraison n’est plus proposé. Choisissez-en un autre. » Chronopost is gone, the other modes remain.
 
-3. **Click « Commande avec obligation de paiement »** without choosing another mode.
+4. **Click « Commande avec obligation de paiement »** without choosing another mode.
 
    ✅ The same message stays and no order is sent. After a page reload, no mode is checked, and the button asks « Choisissez un mode de livraison ».
 
-4. **Restore the mock**, then run « Tester la connexion » in the Admin.
+5. **Restore the mock**, then run « Tester la connexion » in the Admin.
 
    ```bash
    curl -sS -X POST http://127.0.0.1:12114/__reset
