@@ -15,7 +15,16 @@ pub const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 
 /// Build the carrier HTTP client: 3 s connect, 6 s total, zero redirects.
 pub fn build_http_client() -> Result<reqwest::Client, GelyanError> {
-    reqwest::Client::builder()
+    build(reqwest::Client::builder())
+}
+
+/// Same client for a loopback test origin. It ignores `HTTP_PROXY`, so nothing leaves the machine.
+pub fn build_loopback_http_client() -> Result<reqwest::Client, GelyanError> {
+    build(reqwest::Client::builder().no_proxy())
+}
+
+fn build(builder: reqwest::ClientBuilder) -> Result<reqwest::Client, GelyanError> {
+    builder
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(REQUEST_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
@@ -96,7 +105,7 @@ impl SoapReply {
     }
 }
 
-/// Execute one bounded SOAP 1.1 POST. No retry, no redirect.
+/// Execute one bounded SOAP 1.1 POST within `timeout`, body included. No retry, no redirect.
 ///
 /// `service` is a fixed label for the logs. The request, the response and the endpoint are never
 /// logged: they carry credentials or the searched postcode. A body that cannot be read in full is
@@ -106,10 +115,12 @@ pub async fn post_soap(
     endpoint: &str,
     soap_action: &str,
     envelope: String,
+    timeout: Duration,
     service: &'static str,
 ) -> Result<SoapReply, GelyanError> {
     let mut response = client
         .post(endpoint)
+        .timeout(timeout)
         .header(reqwest::header::CONTENT_TYPE, "text/xml; charset=utf-8")
         .header("SOAPAction", format!("\"{soap_action}\""))
         .body(envelope)
@@ -207,6 +218,77 @@ mod tests {
             (503, Unavailable),
         ] {
             assert_eq!(classify_http_status(status), expected, "{status}");
+        }
+    }
+
+    /// Serves one raw answer per connection, written in `chunks` with `pause` between them.
+    fn serve_raw(
+        chunks: Vec<String>,
+        pause: Duration,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = calls.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = stream.read(&mut [0_u8; 4096]);
+                for chunk in &chunks {
+                    if stream.write_all(chunk.as_bytes()).is_err() {
+                        break;
+                    }
+                    std::thread::sleep(pause);
+                }
+            }
+        });
+        (origin, calls)
+    }
+
+    async fn post(origin: &str, timeout: Duration) -> Result<SoapReply, GelyanError> {
+        let client = build_loopback_http_client().unwrap();
+        post_soap(&client, origin, "", "<x/>".to_owned(), timeout, "test").await
+    }
+
+    #[tokio::test]
+    async fn redirects_are_not_followed_and_nothing_is_retried() {
+        let (target, target_calls) = serve_raw(vec![], Duration::ZERO);
+        let (origin, calls) = serve_raw(
+            vec![format!(
+                "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )],
+            Duration::ZERO,
+        );
+        assert_eq!(post(&origin, REQUEST_TIMEOUT).await.unwrap().status, 302);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(target_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let (origin, calls) = serve_raw(vec![], Duration::ZERO);
+        assert!(post(&origin, REQUEST_TIMEOUT).await.is_err());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn the_time_limit_covers_a_dripping_body() {
+        let mut chunks = vec!["HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n".to_owned()];
+        chunks.extend(std::iter::repeat_n("x".to_owned(), 60));
+        let (origin, _) = serve_raw(chunks, Duration::from_millis(50));
+        let started = std::time::Instant::now();
+        assert!(post(&origin, Duration::from_millis(400)).await.is_err());
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn oversized_bodies_are_refused_with_or_without_a_length() {
+        let big = "x".repeat(MAX_RESPONSE_BYTES + 1);
+        for head in [
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", big.len()),
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_owned(),
+        ] {
+            let (origin, _) = serve_raw(vec![head, big.clone()], Duration::ZERO);
+            assert!(post(&origin, REQUEST_TIMEOUT).await.is_err());
         }
     }
 }

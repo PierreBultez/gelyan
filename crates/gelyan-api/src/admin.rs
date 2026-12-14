@@ -1248,7 +1248,7 @@ fn require_config_write_role(auth: &AuthenticatedAdmin, instance: &str) -> Resul
         return Err(ApiError::from(GelyanError::ForbiddenCode {
             code: "insufficient_role".to_owned(),
             message: format!(
-                "role '{}' cannot modify tax configuration (requires one of: {})",
+                "role '{}' cannot modify the configuration (requires one of: {})",
                 auth.session.admin.role_code,
                 CONFIG_WRITE_ROLES.join(", ")
             ),
@@ -1684,6 +1684,10 @@ fn pickup_status_text(status: gelyan_ext::PickupCarrierStatus) -> (&'static str,
             "product_code_refused",
             "Le transporteur refuse ce code produit : le mode de livraison n’est plus proposé aux clients. Vérifiez-le dans votre contrat, puis relancez le test de connexion.",
         ),
+        S::RequestRefused => (
+            "request_refused",
+            "Le transporteur refuse la recherche de test : le mode de livraison n’est plus proposé aux clients. Relancez le test de connexion pour voir le code d’erreur, puis contactez votre interlocuteur transporteur.",
+        ),
         S::NetworkDisabled => (
             "network_disabled",
             "Les appels au transporteur sont désactivés sur cette boutique de démonstration : le mode de livraison n’est pas proposé.",
@@ -1705,12 +1709,18 @@ fn pickup_test_text(
 ) -> (bool, &'static str, usize, String) {
     use gelyan_ext::PickupConnectionOutcome as O;
     match outcome {
+        O::Ready { points_found: 0 } => (
+            false,
+            "no_points",
+            0,
+            "Le transporteur a accepté la recherche de test, mais n’a renvoyé aucun point relais. Vérifiez les paramètres de votre contrat.".to_owned(),
+        ),
         O::Ready { points_found } => (
             true,
             "ready",
             points_found,
             format!(
-                "Connexion réussie : identifiants valides ({points_found} point(s) relais trouvé(s) lors du test de connexion)."
+                "Connexion réussie : le transporteur a accepté la recherche de test ({points_found} point(s) relais trouvé(s))."
             ),
         ),
         O::CredentialsRefused => (

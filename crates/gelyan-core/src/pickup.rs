@@ -507,19 +507,7 @@ pub fn today_in_paris(now_utc: OffsetDateTime) -> Date {
     now_utc.date()
 }
 
-/// Returns `true` when every day in `[today_paris, today_paris + 6 days]` is covered by a closure.
-#[must_use]
-pub fn is_closed_for_next_7_days(closures: &[ClosurePeriod], today_paris: Date) -> bool {
-    if closures.is_empty() {
-        return false;
-    }
-    (0..7_i64).all(|offset| {
-        let Some(day) = today_paris.checked_add(Duration::days(offset)) else {
-            return false;
-        };
-        closures.iter().any(|c| day >= c.from && day <= c.to)
-    })
-}
+pub use gelyan_ext::is_closed_for_coming_week as is_closed_for_next_7_days;
 
 /// Format a distance in meters for French storefront display (`850 m`, `2,4 km`, `2 km`).
 ///

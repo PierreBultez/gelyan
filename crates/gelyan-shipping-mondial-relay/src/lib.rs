@@ -88,6 +88,7 @@ impl MondialRelayCarrier {
     /// Override the endpoint ONLY with a validated literal loopback URL for local/E2E mock tests.
     pub fn with_loopback_test_origin(mut self, origin: &str) -> Result<Self, GelyanError> {
         self.endpoint = parse_loopback_test_endpoint(origin)?;
+        self.http = gelyan_shipping_support::build_loopback_http_client()?;
         Ok(self)
     }
 

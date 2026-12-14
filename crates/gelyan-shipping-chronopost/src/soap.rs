@@ -2,7 +2,8 @@
 //!
 //! The public WSDL fixes the element names, their order and their XML types. It documents neither
 //! units, date format, weekday numbering nor error codes. Every choice made here for those is
-//! listed in `docs/specs/pickup-point-carriers.md §10` and fails closed when it is wrong.
+//! listed in `docs/specs/pickup-point-carriers.md §10`. A wrong unit or date makes the search fail;
+//! a wrong weekday numbering would show shifted opening hours, so R4 must settle it.
 
 use std::io::Cursor;
 
@@ -135,6 +136,14 @@ fn envelope(operation: &str, fields: &[(&str, &str)]) -> Result<String, GelyanEr
         .ok_or_else(|| carrier_error(CarrierErrorCategory::Unavailable))
 }
 
+/// Which operation answered. Both echo shopper input, and « identifiant » means a point in a
+/// detail answer but a login in a search answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Operation {
+    Search,
+    Detail,
+}
+
 /// Why an answer carries no usable point list. Never holds carrier text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
@@ -167,6 +176,7 @@ impl Refusal {
 pub fn read_reply(
     reply: &SoapReply,
     today_paris: Date,
+    operation: Operation,
     echoed_input: Option<&str>,
 ) -> Result<Vec<PickupPoint>, Refusal> {
     let by_status = || match classify_http_status(reply.status) {
@@ -174,8 +184,11 @@ pub fn read_reply(
         CarrierErrorCategory::Rejected => Refusal::Rejected(None),
         CarrierErrorCategory::Unavailable => Refusal::Unavailable,
     };
-    if matches!(reply.status, 401 | 403) {
-        return Err(Refusal::Credentials);
+    match reply.status {
+        401 | 403 => return Err(Refusal::Credentials),
+        // The status alone proves an overload or an outage, whatever the body says.
+        408 | 429 | 502..=504 => return Err(Refusal::Unavailable),
+        _ => {}
     }
     let body = parse_xml_tree(&reply.body)
         .filter(|root| root.name == "Envelope")
@@ -191,7 +204,11 @@ pub fn read_reply(
         let message = fault.value("faultstring").unwrap_or_default();
         let code = fault.value("faultcode").unwrap_or_default();
         let is_client = code.rsplit(':').next() == Some("Client");
-        return Err(match refusal_from_message(message, echoed_input) {
+        // CXF answers every fault with HTTP 500: a `Server` fault is an outage unless its text
+        // both names the account or the product and says that it is refused.
+        let named = refusal_from_message(message, operation, echoed_input)
+            .filter(|_| is_client || says_refused(message));
+        return Err(match named {
             Some(refusal) => refusal,
             None if is_client => Refusal::Rejected(None),
             None if reply.is_success() => Refusal::Unavailable,
@@ -214,9 +231,8 @@ pub fn read_reply(
         .ok_or(Refusal::Unavailable)?;
     if code != 0 {
         let message = result.value("errorMessage").unwrap_or_default();
-        return Err(
-            refusal_from_message(message, echoed_input).unwrap_or(Refusal::Rejected(Some(code)))
-        );
+        return Err(refusal_from_message(message, operation, echoed_input)
+            .unwrap_or(Refusal::Rejected(Some(code))));
     }
     Ok(result
         .children_named("listePointRelais")
@@ -247,15 +263,44 @@ fn fold(text: &str) -> String {
 /// Recognise a credential or product refusal in the carrier's message.
 ///
 /// Error codes are undocumented, so the message is the only hint. It only ever turns one refusal
-/// into a more precise one: the words never produce a success nor an outage.
-fn refusal_from_message(message: &str, echoed_input: Option<&str>) -> Option<Refusal> {
+/// into a more precise one: the words never produce a success nor an outage. A shopper's request
+/// never withdraws the method on this hint alone (see `ChronopostCarrier::confirm`).
+fn refusal_from_message(
+    message: &str,
+    operation: Operation,
+    echoed_input: Option<&str>,
+) -> Option<Refusal> {
     let mut text = fold(message);
     if let Some(input) = echoed_input.map(fold).filter(|i| !i.trim().is_empty()) {
         text = text.replace(&input, " ");
     }
+    // « s'est produit », « prise en compte » and « compte tenu » name no product and no account.
+    for idiom in [
+        " est produit ",
+        " est produite ",
+        " se produit ",
+        " en compte ",
+        " compte tenu ",
+    ] {
+        text = text.replace(idiom, " ");
+    }
     let has = |words: &[&str]| words.iter().any(|w| text.contains(&format!(" {w} ")));
+    // An incident is not a refusal, even when it concerns the account service.
+    if has(&[
+        "indisponible",
+        "unavailable",
+        "temporairement",
+        "temporarily",
+        "technique",
+        "technical",
+        "incident",
+        "timeout",
+    ]) {
+        return None;
+    }
     if has(&[
         "mot de passe",
+        "mdp",
         "password",
         "authentification",
         "authentication",
@@ -265,13 +310,60 @@ fn refusal_from_message(message: &str, echoed_input: Option<&str>) -> Option<Ref
     if has(&["produit", "produits", "product", "productcode"]) {
         return Some(Refusal::Product);
     }
-    let without_idioms = text
-        .replace(" en compte ", " ")
-        .replace(" compte tenu ", " ");
-    ["compte", "account", "accountnumber", "contrat"]
-        .iter()
-        .any(|w| without_idioms.contains(&format!(" {w} ")))
-        .then_some(Refusal::Credentials)
+    let names_account = has(&[
+        "compte",
+        "account",
+        "accountnumber",
+        "contrat",
+        "login",
+        "acces refuse",
+        "access denied",
+        "non autorise",
+        "not authorized",
+        "unauthorized",
+    ]) || (operation == Operation::Search
+        && has(&["identifiant", "identifiants", "utilisateur", "user"]));
+    names_account.then_some(Refusal::Credentials)
+}
+
+/// Whether a message explicitly says that something is refused, unknown or missing.
+fn says_refused(message: &str) -> bool {
+    const STEMS: [&str; 16] = [
+        "invalid",
+        "incorrect",
+        "erron",
+        "inconnu",
+        "unknown",
+        "refus",
+        "denied",
+        "requi",
+        "obligatoire",
+        "autoris",
+        "authoriz",
+        "unauthoriz",
+        "expir",
+        "desactiv",
+        "manquant",
+        "missing",
+    ];
+    fold(message)
+        .split(' ')
+        .any(|word| STEMS.iter().any(|stem| word.starts_with(stem)))
+}
+
+/// Error number of an answer and whether its body is a readable SOAP envelope (diagnostic only).
+pub(crate) fn describe_reply(reply: &SoapReply) -> (bool, Option<i32>) {
+    let body = parse_xml_tree(&reply.body)
+        .filter(|root| root.name == "Envelope")
+        .and_then(|root| root.children.into_iter().find(|c| c.name == "Body"));
+    let code = body.as_ref().and_then(|body| {
+        let response = body
+            .children
+            .iter()
+            .find(|c| c.name.ends_with("Response"))?;
+        response.child("return")?.value("errorCode")?.parse().ok()
+    });
+    (body.is_some(), code)
 }
 
 /// Normalise one `pointCHR`. `None` drops a point that is inactive, incomplete, outside mainland

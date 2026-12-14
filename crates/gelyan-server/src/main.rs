@@ -731,7 +731,7 @@ async fn serve() -> Result<(), GelyanError> {
         chronopost_base = chronopost_base.with_loopback_test_origin(&test_origin)?;
         tracing::info!("Chronopost test loopback origin override enabled");
     } else if demo_mode {
-        // Chronopost publishes no test account: a demo shop never calls the production service.
+        // The public sources give no usable test account: a demo shop never calls the production service.
         chronopost_base = chronopost_base.with_network_disabled();
     }
 

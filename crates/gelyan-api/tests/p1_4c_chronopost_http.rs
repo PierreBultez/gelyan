@@ -89,6 +89,8 @@ fn captured_logs() -> &'static Captured {
 enum Mode {
     Normal,
     RefuseAccount,
+    /// A firewall in front of the carrier blocks any request holding a city.
+    BlockCity,
     RefuseProduct,
     Outage,
     PointRemoved,
@@ -148,6 +150,9 @@ async fn chronopost_mock(State(mock): State<Mock>, body: String) -> (StatusCode,
     };
     let (code, message, points) = match mode {
         Mode::Outage => return (StatusCode::SERVICE_UNAVAILABLE, String::new()),
+        Mode::BlockCity if !tag(&body, "city").is_empty() => {
+            return (StatusCode::FORBIDDEN, "blocked".to_owned());
+        }
         _ if tag(&body, "accountNumber").is_empty() => (1, "Numéro de compte obligatoire", ""),
         Mode::RefuseAccount => (2, "Compte ou mot de passe invalide", ""),
         Mode::RefuseProduct if !is_lookup => (4, "Produit non autorisé", ""),
@@ -616,7 +621,7 @@ async fn r4_account_problems_hide_only_chronopost_and_the_admin_test_explains_th
         test.body["message"]
             .as_str()
             .unwrap()
-            .contains("identifiants valides")
+            .contains("a accepté la recherche de test")
     );
     assert_eq!(test.headers[header::CACHE_CONTROL], "no-store");
     assert_eq!(shop.offered(&cart, ip).await, ALL);
@@ -842,8 +847,11 @@ async fn r2_switching_carriers_leaves_no_ghost_point_and_logs_stay_quiet(owner: 
     shop.chronopost.set(Mode::RefuseAccount);
     let refused = shop.place(&total, &cart, ip).await;
     assert_eq!(refused.status, StatusCode::CONFLICT, "{:?}", refused.body);
+    // Confirmed without any shopper input, the refusal withdraws the method (REV-06).
+    assert_eq!(shop.offered(&cart, ip).await, WITHOUT_CHRONOPOST);
 
     shop.chronopost.set(Mode::Normal);
+    assert_eq!(shop.test_connection("chronopost").await.body["ok"], true);
     shop.select("chronopost", Some(SHARED_POINT), &cart, ip)
         .await;
     let placed = shop.place(&total, &cart, ip).await;
@@ -894,5 +902,77 @@ async fn r2_switching_carriers_leaves_no_ghost_point_and_logs_stay_quiet(owner: 
     }
     for line in logs.lines() {
         assert!(!(line.contains("75011") && line.contains(&cart)));
+    }
+}
+
+/// REV-01: an anonymous shopper cannot withdraw the method for the others.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn a_hostile_city_never_withdraws_the_method(owner: PgPool) {
+    let shop = Shop::open(&owner).await;
+    shop.configure_chronopost_account().await;
+    let (hostile_ip, ip) = ("203.0.113.40", "203.0.113.41");
+    let hostile = shop.new_cart(hostile_ip).await;
+    let cart = shop.new_cart(ip).await;
+    shop.chronopost.set(Mode::BlockCity);
+    let uri = |city: &str| {
+        format!(
+            "/api/store/v1/pickup-points?carrier=chronopost&method=pickup&country=FR&postcode=75011&city={city}"
+        )
+    };
+    let blocked = shop
+        .send(
+            Method::GET,
+            &uri("x%27%20UNION%20SELECT%201--"),
+            As::Cart(&hostile, hostile_ip),
+            None,
+        )
+        .await;
+    assert_eq!(blocked.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(shop.carrier_status("chronopost").await["status"], "ready");
+    assert_eq!(shop.offered(&cart, ip).await, ALL);
+    assert_eq!(
+        shop.search("chronopost", "75011", &cart, ip).await.status,
+        StatusCode::OK
+    );
+
+    let before = shop.chronopost.searches();
+    let long = shop
+        .send(
+            Method::GET,
+            &uri(&"a".repeat(101)),
+            As::Cart(&hostile, hostile_ip),
+            None,
+        )
+        .await;
+    assert_eq!(long.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(long.code(), "invalid_city");
+    assert_eq!(shop.chronopost.searches(), before);
+}
+
+/// Each pick-up carrier works alone, next to home delivery.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn each_carrier_works_without_the_other(owner: PgPool) {
+    let shop = Shop::open(&owner).await;
+    shop.configure_chronopost_account().await;
+    let ip = "203.0.113.50";
+    for (off, on) in [
+        ("mondial_relay", "chronopost"),
+        ("chronopost", "mondial_relay"),
+    ] {
+        let toggle = |value: bool| json!([{ "module_id": format!("shipping_{off}"), "path": "enabled", "value": value }]);
+        shop.configure(toggle(false)).await;
+        let cart = shop.new_cart(ip).await;
+        assert_eq!(shop.offered(&cart, ip).await, [on, "standard"]);
+        assert_ne!(
+            shop.search(off, "75011", &cart, ip).await.status,
+            StatusCode::OK
+        );
+        let chosen = shop.select(on, Some(SHARED_POINT), &cart, ip).await;
+        assert_eq!(chosen.status, StatusCode::OK, "{:?}", chosen.body);
+        let placed = shop
+            .place(&chosen.body["cart"]["grand_total"], &cart, ip)
+            .await;
+        assert_eq!(placed.status, StatusCode::CREATED, "{:?}", placed.body);
+        shop.configure(toggle(true)).await;
     }
 }

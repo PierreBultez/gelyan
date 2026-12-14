@@ -603,6 +603,17 @@ pub async fn get_pickup_points(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    if city.as_ref().is_some_and(|c| c.chars().count() > 100) {
+        return Err(ApiError::from(GelyanError::Validation {
+            code: "invalid_city".to_owned(),
+            message: "city must not exceed 100 characters".to_owned(),
+            fields: BTreeMap::from([(
+                "city".to_owned(),
+                vec!["Saisissez un nom de ville de 100 caractères au plus.".to_owned()],
+            )]),
+        })
+        .with_instance(INSTANCE));
+    }
 
     let carriers = state.registry.shipping_carriers_vec();
     let Some(carrier) = carriers

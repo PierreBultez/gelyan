@@ -373,6 +373,24 @@ pub struct ClosurePeriod {
     pub to: time::Date,
 }
 
+/// Returns `true` when every day in `[today_paris, today_paris + 6 days]` (7 full consecutive days)
+/// is covered by at least one closure period.
+#[must_use]
+pub fn is_closed_for_coming_week(closures: &[ClosurePeriod], today_paris: time::Date) -> bool {
+    if closures.is_empty() {
+        return false;
+    }
+    for offset in 0_i64..7 {
+        let Some(day) = today_paris.checked_add(time::Duration::days(offset)) else {
+            return false;
+        };
+        if !closures.iter().any(|c| day >= c.from && day <= c.to) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Out-of-home pick-up point / relay location descriptor (`docs/specs/pickup-point-carriers.md §2`).
 ///
 /// Carrier-specific field names never cross this boundary. Coordinates use exact [`Decimal`]
@@ -496,6 +514,8 @@ pub enum PickupCarrierStatus {
     MissingProductCode,
     /// The carrier answered that the account may not use the configured contract product.
     ProductCodeRefused,
+    /// The carrier refuses even the synthetic search, for a reason it only identifies by number.
+    RequestRefused,
     /// Carrier calls are switched off in this environment (demo without a local test origin).
     NetworkDisabled,
     /// The stored configuration cannot be read.

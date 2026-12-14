@@ -608,7 +608,7 @@ pub fn config_section_schema_with_defaults(
                 ),
                 fr: (
                     "Pays de destination",
-                    "Chrono Relais livre en France métropolitaine et en Corse. L’outre-mer et l’Europe relèvent d’autres offres Chronopost.",
+                    "Chrono Relais livre en France métropolitaine et en Corse. Chronopost peut facturer un supplément pour la Corse : il n’est pas ajouté à vos tarifs. L’outre-mer et l’Europe relèvent d’autres offres Chronopost.",
                 ),
             })
         },

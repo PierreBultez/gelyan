@@ -19,7 +19,7 @@ export interface AdminPickupCarrierStatusDto {
   message: string;
   /**
      * `disabled`, `missing_credentials`, `invalid_credentials`, `credentials_refused`,
-     * `missing_product_code`, `product_code_refused`, `network_disabled`, `ready`, or
+     * `missing_product_code`, `product_code_refused`, `request_refused`, `network_disabled`, `ready`, or
      * `unavailable`. Only `ready` offers the carrier at checkout.
      */
   status: string;

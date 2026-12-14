@@ -26206,7 +26206,7 @@
           },
           "status": {
             "type": "string",
-            "description": "`disabled`, `missing_credentials`, `invalid_credentials`, `credentials_refused`,\n`missing_product_code`, `product_code_refused`, `network_disabled`, `ready`, or\n`unavailable`. Only `ready` offers the carrier at checkout."
+            "description": "`disabled`, `missing_credentials`, `invalid_credentials`, `credentials_refused`,\n`missing_product_code`, `product_code_refused`, `request_refused`, `network_disabled`, `ready`, or\n`unavailable`. Only `ready` offers the carrier at checkout."
           }
         }
       },
@@ -26236,7 +26236,7 @@
           },
           "status": {
             "type": "string",
-            "description": "`ready`, `credentials_refused`, `account_required`, `reachable_without_account`,\n`product_code_refused`, `rejected`, `unavailable`, `network_disabled`, or the carrier\nstatus when the configuration does not allow a test."
+            "description": "`ready`, `no_points`, `credentials_refused`, `account_required`, `reachable_without_account`,\n`product_code_refused`, `rejected`, `unavailable`, `network_disabled`, or the carrier\nstatus when the configuration does not allow a test."
           }
         }
       },

@@ -14,7 +14,7 @@ export interface AdminPickupCarrierTestResponseDto {
   /** @minimum 0 */
   points_found: number;
   /**
-     * `ready`, `credentials_refused`, `account_required`, `reachable_without_account`,
+     * `ready`, `no_points`, `credentials_refused`, `account_required`, `reachable_without_account`,
      * `product_code_refused`, `rejected`, `unavailable`, `network_disabled`, or the carrier
      * status when the configuration does not allow a test.
      */

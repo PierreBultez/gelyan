@@ -4,6 +4,7 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::time::Instant;
 
 use super::*;
 use gelyan_ext::{PickupPointKind, classify_carrier_error};
@@ -101,6 +102,7 @@ fn read(status: u16, body: &str) -> Result<Vec<PickupPoint>, Refusal> {
             body: body.as_bytes().to_vec(),
         },
         TODAY,
+        soap::Operation::Search,
         None,
     )
 }
@@ -364,8 +366,67 @@ fn text_typed_by_the_shopper_never_looks_like_a_credential_refusal() {
         body: answer("7", "Ville inconnue : Mot-de-passe", &[]).into_bytes(),
     };
     assert_eq!(
-        soap::read_reply(&reply, TODAY, Some("mot de passe")),
+        soap::read_reply(&reply, TODAY, soap::Operation::Search, Some("mot de passe")),
         Err(Refusal::Rejected(Some(7)))
+    );
+}
+
+/// REV-02: an incident that mentions the account or a « product » is not a refusal.
+#[test]
+fn outages_that_name_the_account_stay_outages() {
+    for (status, body) in [
+        (500, fault("Server", "Un incident s'est produit")),
+        (500, fault("Server", "Internal error in account service")),
+        (429, fault("Server", "Trop de requêtes pour ce compte")),
+        (
+            503,
+            fault("Server", "account service temporarily unavailable"),
+        ),
+        (502, fault("Client", "Mot de passe invalide")),
+        (504, answer("2", "Compte inconnu", &[])),
+        (408, String::new()),
+    ] {
+        assert_eq!(read(status, &body), Err(Refusal::Unavailable), "{body}");
+    }
+    // With a code and HTTP 200 the request was refused: no tolerance, but no account is blamed.
+    for text in [
+        "Un problème technique s'est produit",
+        "Une erreur s'est produite",
+        "Service d'authentification indisponible",
+    ] {
+        assert_eq!(
+            read(200, &answer("99", text, &[])),
+            Err(Refusal::Rejected(Some(99))),
+            "{text}"
+        );
+    }
+}
+
+/// REV-03: usual wordings of an account refusal.
+#[test]
+fn common_account_refusals_are_recognised() {
+    for text in [
+        "Identifiants incorrects",
+        "Accès refusé",
+        "Utilisateur inconnu",
+        "Login ou mdp invalide",
+        "Non autorisé",
+        "Unauthorized",
+    ] {
+        assert_eq!(
+            read(200, &answer("2", text, &[])),
+            Err(Refusal::Credentials),
+            "{text}"
+        );
+    }
+    // In a detail answer, « identifiant » is the point.
+    let reply = SoapReply {
+        status: 200,
+        body: answer("8", "Identifiant inconnu", &[]).into_bytes(),
+    };
+    assert_eq!(
+        soap::read_reply(&reply, TODAY, soap::Operation::Detail, Some("7501A")),
+        Err(Refusal::Rejected(Some(8)))
     );
 }
 
@@ -846,7 +907,11 @@ async fn refused_credentials_withdraw_the_method_until_retry_or_expiry() {
             .is_empty()
     );
     assert_eq!(search(&c).await, Err(CarrierErrorCategory::Misconfigured));
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "the search, then its synthetic confirmation"
+    );
 
     // Other credentials are judged on their own.
     let mut fixed = c.clone();
@@ -862,19 +927,147 @@ async fn refused_credentials_withdraw_the_method_until_retry_or_expiry() {
     );
 }
 
-#[tokio::test]
-async fn a_refused_lookup_never_withdraws_the_method() {
-    let (origin, _) = serve(|_| (200, answer("2", "Compte inconnu", &[])));
-    let c = carrier(full_config(), &origin);
-    let err = c
-        .get_pickup_point(Uuid::nil(), Uuid::nil(), METHOD_PICKUP, "FR", "7501A", 100)
+/// Answers the synthetic search with `probe` and every other request with `shopper`.
+fn serve_split(shopper: Reply, probe: Reply) -> (String, Arc<AtomicUsize>) {
+    serve(move |body| {
+        if body.contains("<zipCode>75001</zipCode>") {
+            probe.clone()
+        } else {
+            shopper.clone()
+        }
+    })
+}
+
+async fn lookup(c: &ChronopostCarrier) -> Result<Option<PickupPoint>, CarrierErrorCategory> {
+    c.get_pickup_point(Uuid::nil(), Uuid::nil(), METHOD_PICKUP, "FR", "7501A", 100)
         .await
-        .unwrap_err();
+        .map_err(|e| classify_carrier_error(&e).unwrap())
+}
+
+/// REV-01: whatever one shopper types, the others keep the method while the account works.
+#[tokio::test]
+async fn one_shopper_request_never_withdraws_a_working_account() {
+    let ok = || (200, answer("0", "", &[Point::default()]));
+    for shopper in [
+        (403, "<html>blocked</html>".to_owned()),
+        (
+            200,
+            answer("7", "Ville inconnue: Paris mot de passe et un tex", &[]),
+        ),
+        (200, answer("7", "Produit absent de cette ville", &[])),
+    ] {
+        let (origin, calls) = serve_split(shopper, ok());
+        let c = carrier(full_config(), &origin);
+        let hostile = PickupPointSearch {
+            city: Some("Paris mot de passe et un texte trop long".to_owned()),
+            ..paris_search()
+        };
+        for _ in 0..5 {
+            let err = c
+                .search_pickup_points(Uuid::nil(), Uuid::nil(), &hostile)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                classify_carrier_error(&err),
+                Some(CarrierErrorCategory::Rejected)
+            );
+        }
+        assert_eq!(status(&c).await, PickupCarrierStatus::Ready);
+        assert_eq!(c.quote_rates(&rate_request(1_000)).await.unwrap().len(), 1);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            6,
+            "one confirmation per minute at most"
+        );
+    }
+}
+
+/// REV-06: a refusal seen while choosing a point is confirmed, then withdraws the method.
+#[tokio::test]
+async fn a_refused_lookup_withdraws_the_method_only_once_confirmed() {
+    let refused = || (200, answer("2", "Compte inconnu", &[]));
+    let (origin, _) = serve_split(refused(), (200, answer("0", "", &[Point::default()])));
+    let c = carrier(full_config(), &origin);
+    assert_eq!(lookup(&c).await, Err(CarrierErrorCategory::Rejected));
+    assert_eq!(status(&c).await, PickupCarrierStatus::Ready);
+
+    let (origin, _) = serve_split(refused(), (503, String::new()));
+    let c = carrier(full_config(), &origin);
     assert_eq!(
-        classify_carrier_error(&err),
-        Some(CarrierErrorCategory::Misconfigured)
+        lookup(&c).await,
+        Err(CarrierErrorCategory::Misconfigured),
+        "an unconfirmed refusal never opens the outage tolerance"
     );
     assert_eq!(status(&c).await, PickupCarrierStatus::Ready);
+
+    let (origin, _) = serve_split(refused(), refused());
+    let c = carrier(full_config(), &origin);
+    assert_eq!(lookup(&c).await, Err(CarrierErrorCategory::Misconfigured));
+    assert_eq!(status(&c).await, PickupCarrierStatus::CredentialsRefused);
+
+    // A removed point is an ordinary refusal: no confirmation call.
+    let (origin, calls) = serve(|_| (200, answer("8", "Identifiant inconnu", &[])));
+    let c = carrier(full_config(), &origin);
+    assert_eq!(lookup(&c).await, Err(CarrierErrorCategory::Rejected));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+/// REV-03: a refusal nobody can name still withdraws the method, for a shorter time.
+#[tokio::test]
+async fn an_unknown_refusal_of_the_synthetic_search_withdraws_the_method() {
+    let (origin, _) = serve(|_| (200, answer("12", "?", &[])));
+    let elapsed = Arc::new(AtomicI64::new(0));
+    let shared = elapsed.clone();
+    let c = carrier(full_config(), &origin).with_clock(Arc::new(move || {
+        NOW + Duration::minutes(shared.load(Ordering::SeqCst))
+    }));
+    assert_eq!(search(&c).await, Err(CarrierErrorCategory::Misconfigured));
+    assert_eq!(status(&c).await, PickupCarrierStatus::RequestRefused);
+    assert!(c.can_test_pickup_connection(PickupCarrierStatus::RequestRefused));
+    assert!(
+        c.quote_rates(&rate_request(1_000))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    elapsed.store(10, Ordering::SeqCst);
+    assert_eq!(status(&c).await, PickupCarrierStatus::Ready);
+}
+
+/// The confirmation shares the 6 s of the request it explains.
+#[tokio::test]
+async fn search_and_confirmation_share_one_time_limit() {
+    let (origin, _) = serve(|_| {
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        (200, answer("2", "Compte inconnu", &[]))
+    });
+    let c = carrier(full_config(), &origin);
+    let started = Instant::now();
+    assert_eq!(search(&c).await, Err(CarrierErrorCategory::Misconfigured));
+    assert!(started.elapsed() < std::time::Duration::from_millis(6_900));
+}
+
+#[tokio::test]
+async fn the_live_diagnostic_keeps_numbers_and_no_text() {
+    for (reply, expected) in [
+        (
+            (200, answer("2", "Mot de passe invalide", &[])),
+            (Some(200), true, Some(2), Err(Refusal::Credentials)),
+        ),
+        (
+            (200, answer("0", "", &[Point::default()])),
+            (Some(200), true, Some(0), Ok(1)),
+        ),
+        (
+            (200, "--uuid:1\r\nContent-Type: text/xml".to_owned()),
+            (Some(200), false, None, Err(Refusal::Unavailable)),
+        ),
+    ] {
+        let (origin, _) = serve(move |_| reply.clone());
+        let d = carrier(full_config(), &origin).diagnose().await;
+        assert_eq!((d.http_status, d.is_soap, d.error_code, d.result), expected);
+        assert!(!format!("{d:?}").contains("passe"));
+    }
 }
 
 #[tokio::test]
@@ -912,7 +1105,7 @@ async fn connection_test_tells_each_situation_apart() {
             O::Rejected {
                 reason_code: Some(12)
             },
-            S::Ready
+            S::RequestRefused
         )
     );
     assert_eq!(
@@ -985,7 +1178,7 @@ fn only_loopback_test_origins_are_accepted() {
 proptest! {
     #[test]
     fn arbitrary_answers_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..512), status in 100_u16..600) {
-        let _ = soap::read_reply(&SoapReply { status, body: bytes }, TODAY, Some("x"));
+        let _ = soap::read_reply(&SoapReply { status, body: bytes }, TODAY, soap::Operation::Search, Some("x"));
     }
 
     #[test]
@@ -1050,24 +1243,48 @@ fn live_config() -> ChronopostConfig {
     config
 }
 
-/// Prints only the status number of one search. `0` proves the account and product are accepted.
+/// Prints numbers only: HTTP status, whether the body is SOAP, `errorCode`, and the classification.
 #[tokio::test]
 #[ignore = "calls the real Chronopost service with the owner's account; run with --ignored"]
 async fn live_status_diagnostic() {
-    let outcome = ChronopostCarrier::new(live_config())
+    let seen = ChronopostCarrier::new(live_config())
         .expect("carrier")
-        .probe_error_code("75011")
+        .diagnose()
         .await;
-    match outcome {
-        Ok(Some(code)) => println!("chronopost diagnostic: errorCode={code}"),
-        Ok(None) => println!("chronopost diagnostic: refused without a number"),
-        Err(category) => println!("chronopost diagnostic: category={category:?}"),
-    }
-    assert_eq!(
-        outcome,
-        Ok(Some(0)),
+    println!("chronopost diagnostic: {seen:?}");
+    assert!(
+        seen.error_code == Some(0) && seen.result.is_ok_and(|points| points > 0),
         "the service did not accept the search"
     );
+}
+
+/// Prints the public data of the first points, to compare with the Chronopost point finder: this
+/// settles the weekday numbering, the weight unit and the distances.
+#[tokio::test]
+#[ignore = "calls the real Chronopost service with the owner's account; run with --ignored"]
+async fn live_public_points_to_compare() {
+    const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    let c = ChronopostCarrier::new(live_config()).expect("carrier");
+    let points = search(&c).await.expect("live search");
+    assert!(!points.is_empty());
+    for p in points.iter().take(3) {
+        println!(
+            "{} | {} {} | {:?} m | max {:?} g",
+            p.name, p.postcode, p.city, p.distance_meters, p.max_weight_grams
+        );
+        for day in &p.opening_hours {
+            let slots: Vec<String> = day
+                .slots
+                .iter()
+                .map(|s| format!("{}-{}", s.opens, s.closes))
+                .collect();
+            println!(
+                "  {} {}",
+                DAYS[usize::from(day.weekday) - 1],
+                slots.join(" ")
+            );
+        }
+    }
 }
 
 /// R4 proof of search and detail: `75011`, sorted points, then the first one found again by id.

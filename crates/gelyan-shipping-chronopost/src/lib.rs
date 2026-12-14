@@ -16,16 +16,17 @@ pub mod soap;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use async_trait::async_trait;
 use gelyan_ext::{
     CarrierErrorCategory, ConfigResolver, GelyanModule, PickupCarrierStatus,
     PickupConnectionOutcome, PickupPoint, PickupPointSearch, ShippingCarrier, ShippingRateQuote,
-    ShippingRateRequest, carrier_error,
+    ShippingRateRequest, carrier_error, is_closed_for_coming_week,
 };
 use gelyan_shipping_support::{
-    Clock, SoapReply, build_http_client, is_closed_for_coming_week, paris_date_of, post_soap,
-    sort_by_distance,
+    Clock, REQUEST_TIMEOUT, SoapReply, build_http_client, build_loopback_http_client,
+    paris_date_of, post_soap, sort_by_distance,
 };
 use gelyan_types::{
     ConfigSectionSchema, ConfigSectionSchemaWithMetadata, GelyanError, Money, Scope,
@@ -48,40 +49,89 @@ const PROBE_WEIGHT_GRAMS: i64 = 1_000;
 /// How long a refusal by the carrier keeps the method out of checkout without a new attempt.
 /// Saving other credentials or a successful connection test lifts it at once.
 pub const REFUSAL_TTL: Duration = Duration::HOUR;
+/// Same, when even the synthetic search is refused for an unknown reason. Shorter: the reason may
+/// be a passing one.
+pub const UNKNOWN_REFUSAL_TTL: Duration = Duration::minutes(10);
+/// At most one synthetic search per account in this interval to confirm refusals seen by shoppers.
+pub const CONFIRMATION_INTERVAL: Duration = Duration::MINUTE;
 const MAX_REMEMBERED_REFUSALS: usize = 64;
 
 /// SHA-256 of one (account, password, product) combination: the memory never holds a secret.
 type Fingerprint = [u8; 32];
 
 #[derive(Default)]
-struct RefusalMemory(Mutex<HashMap<Fingerprint, (Refusal, OffsetDateTime)>>);
+struct RefusalMemory {
+    refused: Mutex<HashMap<Fingerprint, (Refusal, OffsetDateTime)>>,
+    /// Last synthetic search a shopper's refusal caused per account, and whether the carrier accepted it.
+    confirmations: Mutex<HashMap<Fingerprint, (OffsetDateTime, bool)>>,
+}
+
+/// What to do about a refusal seen by a shopper's request.
+enum Confirmation {
+    /// Run the synthetic search now.
+    Run,
+    /// One ran less than a minute ago; `true` when the carrier accepted it.
+    Recent(bool),
+}
+
+fn insert_bounded<V>(map: &mut HashMap<Fingerprint, V>, key: Fingerprint, value: V) {
+    if map.len() >= MAX_REMEMBERED_REFUSALS && !map.contains_key(&key) {
+        map.clear();
+    }
+    map.insert(key, value);
+}
 
 impl RefusalMemory {
     fn get(&self, key: &Fingerprint, now: OffsetDateTime) -> Option<Refusal> {
-        let map = self.0.lock().ok()?;
-        map.get(key)
-            .filter(|(_, at)| now - *at < REFUSAL_TTL)
-            .map(|(refusal, _)| *refusal)
+        let map = self.refused.lock().ok()?;
+        let (refusal, at) = map.get(key)?;
+        let ttl = match refusal {
+            Refusal::Rejected(_) => UNKNOWN_REFUSAL_TTL,
+            _ => REFUSAL_TTL,
+        };
+        (now - *at < ttl).then_some(*refusal)
     }
 
-    /// Remember a credential or product refusal; forget it on success. Outages and refusals of
-    /// the request itself say nothing about the account and change nothing.
+    /// Record the result of a synthetic search, the only kind of request that decides whether the
+    /// method is offered. A refusal is remembered, a success forgets it, an outage proves nothing.
     fn record(&self, key: Fingerprint, refusal: Option<Refusal>, now: OffsetDateTime) {
-        let Ok(mut map) = self.0.lock() else {
-            return;
-        };
-        match refusal {
-            None => {
-                map.remove(&key);
-            }
-            Some(refusal @ (Refusal::Credentials | Refusal::Product)) => {
-                map.retain(|_, (_, at)| now - *at < REFUSAL_TTL);
-                if map.len() >= MAX_REMEMBERED_REFUSALS {
-                    map.clear();
+        if let Ok(mut map) = self.refused.lock() {
+            match refusal {
+                None => {
+                    map.remove(&key);
                 }
-                map.insert(key, (refusal, now));
+                Some(Refusal::Unavailable) => {}
+                Some(refusal) => insert_bounded(&mut map, key, (refusal, now)),
             }
-            Some(Refusal::Rejected(_) | Refusal::Unavailable) => {}
+        }
+    }
+
+    /// Keep the verdict of a confirmation for [`CONFIRMATION_INTERVAL`].
+    fn settle_confirmation(&self, key: Fingerprint, accepted: bool, now: OffsetDateTime) {
+        if let Ok(mut map) = self.confirmations.lock() {
+            insert_bounded(&mut map, key, (now, accepted));
+        }
+    }
+
+    /// An Admin test starts afresh: the next refusal seen by a shopper is checked at once.
+    fn forget_confirmation(&self, key: &Fingerprint) {
+        if let Ok(mut map) = self.confirmations.lock() {
+            map.remove(key);
+        }
+    }
+
+    fn claim_confirmation(&self, key: Fingerprint, now: OffsetDateTime) -> Confirmation {
+        let Ok(mut map) = self.confirmations.lock() else {
+            return Confirmation::Recent(false);
+        };
+        match map.get(&key) {
+            Some((at, accepted)) if now - *at < CONFIRMATION_INTERVAL => {
+                Confirmation::Recent(*accepted)
+            }
+            _ => {
+                insert_bounded(&mut map, key, (now, false));
+                Confirmation::Run
+            }
         }
     }
 }
@@ -151,11 +201,12 @@ impl ChronopostCarrier {
     /// Target a literal loopback address instead of the official endpoint (local tests only).
     pub fn with_loopback_test_origin(mut self, origin: &str) -> Result<Self, GelyanError> {
         self.endpoint = Some(parse_loopback_test_endpoint(origin)?);
+        self.http = build_loopback_http_client()?;
         Ok(self)
     }
 
-    /// Switch every carrier call off. Chronopost publishes no test account or test endpoint, so a
-    /// demo shop without a local test origin must never reach the production service.
+    /// Switch every carrier call off. The public sources give no usable test account or test
+    /// endpoint, so a demo shop without a local test origin must never reach the production service.
     #[must_use]
     pub fn with_network_disabled(mut self) -> Self {
         self.endpoint = None;
@@ -238,50 +289,137 @@ impl ChronopostCarrier {
         paris_date_of((self.clock)())
     }
 
-    async fn call(&self, envelope: String) -> Result<SoapReply, Refusal> {
+    async fn call(&self, envelope: String, deadline: Instant) -> Result<SoapReply, Refusal> {
         let endpoint = self.endpoint.as_deref().ok_or(Refusal::Unavailable)?;
         post_soap(
             &self.http,
             endpoint,
             soap::SOAP_ACTION,
             envelope,
+            deadline.saturating_duration_since(Instant::now()),
             soap::SERVICE_LABEL,
         )
         .await
         .map_err(|_| Refusal::Unavailable)
     }
 
-    async fn search(&self, request: &soap::SearchRequest<'_>) -> Result<Vec<PickupPoint>, Refusal> {
+    async fn search(
+        &self,
+        request: &soap::SearchRequest<'_>,
+        deadline: Instant,
+    ) -> Result<Vec<PickupPoint>, Refusal> {
         let envelope = request.envelope().map_err(|_| Refusal::Unavailable)?;
-        let reply = self.call(envelope).await?;
-        let points = soap::read_reply(&reply, self.today_paris(), request.city);
+        let reply = self.call(envelope, deadline).await?;
+        let points = soap::read_reply(
+            &reply,
+            self.today_paris(),
+            soap::Operation::Search,
+            request.city,
+        );
         log_refusal(points.as_ref().err());
         points
     }
 
-    /// Error number (`0` = accepted) of one synthetic search, for the live diagnostic test only.
-    /// `None` means a refusal without number or no usable answer.
-    pub async fn probe_error_code(
+    /// Synthetic search: public postcode, 1 kg, no customer data.
+    fn synthetic_request<'a>(
         &self,
-        postcode: &str,
-    ) -> Result<Option<i32>, CarrierErrorCategory> {
-        let credentials = self.config.valid_credentials();
-        let request = soap::SearchRequest {
-            credentials: credentials.as_ref(),
-            product_code: self.config.product_code.as_ref(),
-            postcode,
+        credentials: Option<&'a Credentials>,
+        product_code: Option<&'a ProductCode>,
+    ) -> soap::SearchRequest<'a> {
+        soap::SearchRequest {
+            credentials,
+            product_code,
+            postcode: PROBE_POSTCODE,
             city: None,
             country_code: "FR",
             weight_grams: PROBE_WEIGHT_GRAMS,
             shipping_date: self.today_paris(),
-            max_points: 1,
-        };
-        match self.search(&request).await {
-            Ok(_) => Ok(Some(0)),
-            Err(Refusal::Rejected(code)) => Ok(code),
-            Err(refusal) => Err(refusal.category()),
+            max_points: 5,
         }
     }
+
+    /// Decide what a refusal of a shopper's request means.
+    ///
+    /// The shopper controls the postcode, the city and the point id, and a firewall or an echoed
+    /// text can make one request look like an account refusal. Only the synthetic search, which
+    /// holds no shopper input, may withdraw the method for everybody. It shares the time limit of
+    /// the request it explains.
+    async fn confirm(&self, ready: &ReadyConfig, seen: Refusal, deadline: Instant) -> Refusal {
+        if seen == Refusal::Unavailable {
+            return seen;
+        }
+        let accepted = match self
+            .refusals
+            .claim_confirmation(ready.fingerprint, (self.clock)())
+        {
+            Confirmation::Recent(accepted) => accepted,
+            Confirmation::Run => {
+                let request =
+                    self.synthetic_request(Some(&ready.credentials), Some(&ready.product_code));
+                let refusal = self.search(&request, deadline).await.err();
+                let now = (self.clock)();
+                self.refusals.record(ready.fingerprint, refusal, now);
+                self.refusals
+                    .settle_confirmation(ready.fingerprint, refusal.is_none(), now);
+                match refusal {
+                    Some(Refusal::Unavailable) => false,
+                    // Confirmed: the method is withdrawn.
+                    Some(_) => return Refusal::Credentials,
+                    None => true,
+                }
+            }
+        };
+        match seen {
+            // The account works: the carrier refused this request only.
+            Refusal::Credentials | Refusal::Product if accepted => Refusal::Rejected(None),
+            _ => seen,
+        }
+    }
+
+    /// One synthetic search described for the live diagnostic test: numbers only, never a text.
+    pub async fn diagnose(&self) -> LiveDiagnostic {
+        let credentials = self.config.valid_credentials();
+        let request =
+            self.synthetic_request(credentials.as_ref(), self.config.product_code.as_ref());
+        let reply = match request.envelope() {
+            Ok(envelope) => self.call(envelope, Instant::now() + REQUEST_TIMEOUT).await,
+            Err(_) => Err(Refusal::Unavailable),
+        };
+        match reply {
+            Ok(reply) => {
+                let (is_soap, error_code) = soap::describe_reply(&reply);
+                LiveDiagnostic {
+                    http_status: Some(reply.status),
+                    is_soap,
+                    error_code,
+                    result: soap::read_reply(
+                        &reply,
+                        self.today_paris(),
+                        soap::Operation::Search,
+                        None,
+                    )
+                    .map(|points| points.len()),
+                }
+            }
+            Err(refusal) => LiveDiagnostic {
+                http_status: None,
+                is_soap: false,
+                error_code: None,
+                result: Err(refusal),
+            },
+        }
+    }
+}
+
+/// What the real service answered. `http_status` is `None` without any usable HTTP answer, and
+/// `is_soap` is `false` for an answer in another format or encoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveDiagnostic {
+    pub http_status: Option<u16>,
+    pub is_soap: bool,
+    pub error_code: Option<i32>,
+    /// Number of usable points, or how Gelyan classifies the refusal.
+    pub result: Result<usize, Refusal>,
 }
 
 /// The only trace of a carrier refusal: its kind and number, never its text.
@@ -427,24 +565,24 @@ impl ShippingCarrier for ChronopostCarrier {
             .clamp(1, 20);
 
         let today = self.today_paris();
-        let found = self
-            .search(&soap::SearchRequest {
-                credentials: Some(&ready.credentials),
-                product_code: Some(&ready.product_code),
-                postcode,
-                city: search.city.as_deref(),
-                country_code: &country,
-                weight_grams: weight,
-                shipping_date: today,
-                max_points,
-            })
-            .await;
-        self.refusals.record(
-            ready.fingerprint,
-            found.as_ref().err().copied(),
-            (self.clock)(),
-        );
-        let mut points = found.map_err(|refusal| carrier_error(refusal.category()))?;
+        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        let request = soap::SearchRequest {
+            credentials: Some(&ready.credentials),
+            product_code: Some(&ready.product_code),
+            postcode,
+            city: search.city.as_deref(),
+            country_code: &country,
+            weight_grams: weight,
+            shipping_date: today,
+            max_points,
+        };
+        let mut points = match self.search(&request, deadline).await {
+            Ok(points) => points,
+            Err(seen) => {
+                let refusal = self.confirm(&ready, seen, deadline).await;
+                return Err(carrier_error(refusal.category()));
+            }
+        };
 
         points.retain(|pt| pt.country_code == country);
         for pt in &mut points {
@@ -485,14 +623,28 @@ impl ShippingCarrier for ChronopostCarrier {
         }
 
         let envelope = soap::detail_envelope(&ready.credentials, &id)?;
-        let found = match self.call(envelope).await {
-            Ok(reply) => soap::read_reply(&reply, self.today_paris(), Some(id.as_str())),
+        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        let found = match self.call(envelope, deadline).await {
+            Ok(reply) => soap::read_reply(
+                &reply,
+                self.today_paris(),
+                soap::Operation::Detail,
+                Some(id.as_str()),
+            ),
             Err(refusal) => Err(refusal),
         };
         log_refusal(found.as_ref().err());
-        // A refusal is not remembered here: the id comes from the shopper, and a single odd answer
-        // must not withdraw the method for everybody. The next search or Admin test decides.
-        let points = found.map_err(|refusal| carrier_error(refusal.category()))?;
+        let points = match found {
+            Ok(points) => points,
+            // An unknown or removed point is an ordinary refusal: nothing to confirm.
+            Err(refusal @ Refusal::Rejected(_)) => {
+                return Err(carrier_error(refusal.category()));
+            }
+            Err(seen) => {
+                let refusal = self.confirm(&ready, seen, deadline).await;
+                return Err(carrier_error(refusal.category()));
+            }
+        };
         Ok(points
             .into_iter()
             .find(|pt| pt.id == id.as_str() && pt.country_code == country)
@@ -586,6 +738,7 @@ impl ShippingCarrier for ChronopostCarrier {
             .get(&fingerprint(&credentials, product_code), (self.clock)())
         {
             Some(Refusal::Product) => PickupCarrierStatus::ProductCodeRefused,
+            Some(Refusal::Rejected(_)) => PickupCarrierStatus::RequestRefused,
             Some(_) => PickupCarrierStatus::CredentialsRefused,
             None => PickupCarrierStatus::Ready,
         }
@@ -600,6 +753,7 @@ impl ShippingCarrier for ChronopostCarrier {
                 | PickupCarrierStatus::MissingCredentials
                 | PickupCarrierStatus::CredentialsRefused
                 | PickupCarrierStatus::ProductCodeRefused
+                | PickupCarrierStatus::RequestRefused
         )
     }
 
@@ -618,23 +772,16 @@ impl ShippingCarrier for ChronopostCarrier {
             return Err(carrier_error(CarrierErrorCategory::Misconfigured));
         }
         let found = self
-            .search(&soap::SearchRequest {
-                credentials: credentials.as_ref(),
-                product_code: config.product_code.as_ref(),
-                postcode: PROBE_POSTCODE,
-                city: None,
-                country_code: "FR",
-                weight_grams: PROBE_WEIGHT_GRAMS,
-                shipping_date: self.today_paris(),
-                max_points: 5,
-            })
+            .search(
+                &self.synthetic_request(credentials.as_ref(), config.product_code.as_ref()),
+                Instant::now() + REQUEST_TIMEOUT,
+            )
             .await;
         if let (Some(credentials), Some(product_code)) = (&credentials, &config.product_code) {
-            self.refusals.record(
-                fingerprint(credentials, product_code),
-                found.as_ref().err().copied(),
-                (self.clock)(),
-            );
+            let key = fingerprint(credentials, product_code);
+            let refusal = found.as_ref().err().copied();
+            self.refusals.record(key, refusal, (self.clock)());
+            self.refusals.forget_confirmation(&key);
         }
         Ok(match (found, credentials.is_some()) {
             (Ok(points), true) => PickupConnectionOutcome::Ready {

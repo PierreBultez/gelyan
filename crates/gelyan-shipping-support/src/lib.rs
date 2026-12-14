@@ -12,13 +12,14 @@ pub mod xml;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use gelyan_ext::{ClosurePeriod, PickupPoint};
+use gelyan_ext::PickupPoint;
+pub use gelyan_ext::is_closed_for_coming_week;
 use rust_decimal::Decimal;
 use time::{Date, Month, OffsetDateTime};
 
 pub use http::{
     CONNECT_TIMEOUT, MAX_RESPONSE_BYTES, REQUEST_TIMEOUT, SoapReply, build_http_client,
-    classify_http_status, parse_loopback_endpoint, post_soap,
+    build_loopback_http_client, classify_http_status, parse_loopback_endpoint, post_soap,
 };
 pub use xml::{XmlNode, contains_dtd, parse_xml_tree, resolve_safe_xml_entity};
 
@@ -43,24 +44,6 @@ pub fn parse_decimal_coord(raw: &str, min: i64, max: i64) -> Option<Decimal> {
         return None;
     }
     Some(val)
-}
-
-/// Returns `true` when every day in `[today_paris, today_paris + 6 days]` (7 full consecutive days)
-/// is covered by at least one closure period.
-#[must_use]
-pub fn is_closed_for_coming_week(closures: &[ClosurePeriod], today_paris: Date) -> bool {
-    if closures.is_empty() {
-        return false;
-    }
-    for offset in 0_i64..7 {
-        let Some(day) = today_paris.checked_add(time::Duration::days(offset)) else {
-            return false;
-        };
-        if !closures.iter().any(|c| day >= c.from && day <= c.to) {
-            return false;
-        }
-    }
-    true
 }
 
 /// Calendar date in `Europe/Paris` of an instant, computed DST-safely through `jiff`.
@@ -90,6 +73,8 @@ pub fn sort_by_distance(points: &mut [PickupPoint]) {
 
 #[cfg(test)]
 mod tests {
+    use gelyan_ext::ClosurePeriod;
+
     use super::*;
     use time::macros::{date, datetime};
 

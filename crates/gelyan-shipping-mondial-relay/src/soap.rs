@@ -5,7 +5,7 @@ use gelyan_ext::{
     carrier_error,
 };
 use gelyan_shipping_support::{
-    MAX_RESPONSE_BYTES, classify_http_status, collapse_spaces, contains_dtd,
+    MAX_RESPONSE_BYTES, REQUEST_TIMEOUT, classify_http_status, collapse_spaces, contains_dtd,
     is_closed_for_coming_week, parse_decimal_coord, parse_loopback_endpoint, post_soap,
     resolve_safe_xml_entity, sort_by_distance,
 };
@@ -936,6 +936,7 @@ pub async fn send_wsi4_request(
         endpoint,
         WSI4_SOAP_ACTION,
         envelope,
+        REQUEST_TIMEOUT,
         "mondial_relay API1",
     )
     .await?;
