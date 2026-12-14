@@ -98,7 +98,7 @@ pub struct PickupPointSnapshot {
     pub max_weight_grams: Option<i64>,
     /// Parcel weight (grams) the carrier itself accepted at the last successful lookup.
     ///
-    /// Carriers such as Mondial Relay API1 do not always publish a point's own capacity, so the
+    /// Some carriers do not publish a point's own capacity, so the
     /// proof of eligibility is bound to this weight: a heavier cart must be re-verified by the
     /// carrier and never benefits from the outage tolerance (P14B-002).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -627,9 +627,18 @@ pub fn format_datetime_fr_paris(dt: OffsetDateTime) -> String {
     )
 }
 
+/// Label of a weekday the carrier says nothing about. Never shown as closed.
+const HOURS_NOT_PROVIDED_FR: &str = "Non communiqué";
+
 /// Format carrier [`OpeningDay`] entries into display-ready `fr-FR` rows (Monday..Sunday).
+///
+/// A day listed without slot is closed; a day the carrier does not list is unknown. No listed day
+/// at all means the hours are unknown: no row.
 #[must_use]
 pub fn format_opening_hours_fr(days: &[OpeningDay]) -> Vec<FormattedOpeningDay> {
+    if days.is_empty() {
+        return Vec::new();
+    }
     (1..=7_u8)
         .map(|weekday| {
             let day = days.iter().find(|d| d.weekday == weekday);
@@ -648,7 +657,8 @@ pub fn format_opening_hours_fr(days: &[OpeningDay]) -> Vec<FormattedOpeningDay> 
                     })
                     .collect::<Vec<_>>()
                     .join(", "),
-                _ => "Fermé".to_owned(),
+                Some(_) => "Fermé".to_owned(),
+                None => HOURS_NOT_PROVIDED_FR.to_owned(),
             };
             FormattedOpeningDay {
                 weekday,
@@ -659,9 +669,13 @@ pub fn format_opening_hours_fr(days: &[OpeningDay]) -> Vec<FormattedOpeningDay> 
         .collect()
 }
 
-/// Format snapshot opening hours (`SnapshotOpeningDay`) into display-ready `fr-FR` rows.
+/// Format snapshot opening hours (`SnapshotOpeningDay`), with the rules of
+/// [`format_opening_hours_fr`].
 #[must_use]
 pub fn format_snapshot_opening_hours_fr(days: &[SnapshotOpeningDay]) -> Vec<FormattedOpeningDay> {
+    if days.is_empty() {
+        return Vec::new();
+    }
     (1..=7_u8)
         .map(|weekday| {
             let day = days.iter().find(|d| d.weekday == weekday);
@@ -672,7 +686,8 @@ pub fn format_snapshot_opening_hours_fr(days: &[SnapshotOpeningDay]) -> Vec<Form
                     .map(|slot| format!("{} – {}", slot.opens, slot.closes))
                     .collect::<Vec<_>>()
                     .join(", "),
-                _ => "Fermé".to_owned(),
+                Some(_) => "Fermé".to_owned(),
+                None => HOURS_NOT_PROVIDED_FR.to_owned(),
             };
             FormattedOpeningDay {
                 weekday,

@@ -485,9 +485,9 @@ pub async fn get_cart_shipping_rates(
 /// Select a shipping carrier and method on the guest cart and return full recalculated totals (incl. shipping VAT).
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct PickupPointSearchQuery {
-    /// Shipping carrier code (e.g. `"mondial_relay"`).
+    /// Carrier code of the selected shipping rate.
     pub carrier: String,
-    /// Shipping method code (e.g. `"relay"` or `"relay_xl"`).
+    /// Method code of the selected shipping rate.
     pub method: String,
     /// ISO 3166-1 alpha-2 country code (`FR`, `BE`, `LU`).
     pub country: String,
@@ -498,13 +498,19 @@ pub struct PickupPointSearchQuery {
     pub city: Option<String>,
 }
 
-fn rate_limit_429_response(instance: &str, retry_after_secs: u64) -> Response {
+const TOO_MANY_SEARCHES: &str = "Too many pick-up point searches. Please wait before trying again.";
+
+pub(crate) fn rate_limit_429_response(
+    instance: &str,
+    retry_after_secs: u64,
+    detail: &str,
+) -> Response {
     let mut problem = ProblemDetails::new(
         "too_many_requests",
         "Too Many Requests",
         StatusCode::TOO_MANY_REQUESTS.as_u16(),
     )
-    .with_detail("Too many pick-up point searches. Please wait before trying again.")
+    .with_detail(detail)
     .with_instance(instance);
     problem.extensions.insert(
         "retry_after_seconds".to_owned(),
@@ -556,7 +562,11 @@ pub async fn get_pickup_points(
     let client_ip = client_ip_from_request(peer_addr, &headers, &state.trusted_proxies)
         .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
     if let Err(retry_after) = state.pickup_ip_limiter.check(client_ip) {
-        return Ok(rate_limit_429_response(INSTANCE, retry_after));
+        return Ok(rate_limit_429_response(
+            INSTANCE,
+            retry_after,
+            TOO_MANY_SEARCHES,
+        ));
     }
 
     // Load server-authoritative cart weight & scope strictly outside any SQL transaction.
@@ -566,7 +576,11 @@ pub async fn get_pickup_points(
 
     // Enforce 30/cart/hour cap.
     if let Err(retry_after) = state.pickup_cart_limiter.check(search_ctx.cart_id) {
-        return Ok(rate_limit_429_response(INSTANCE, retry_after));
+        return Ok(rate_limit_429_response(
+            INSTANCE,
+            retry_after,
+            TOO_MANY_SEARCHES,
+        ));
     }
 
     if !search_ctx.has_physical_items {

@@ -1659,6 +1659,105 @@ async fn resolve_pickup_admin_scope(
     Ok((channel.id, store.id))
 }
 
+/// Status code and `fr-FR` explanation shown in the settings section of any pick-up carrier.
+fn pickup_status_text(status: gelyan_ext::PickupCarrierStatus) -> (&'static str, &'static str) {
+    use gelyan_ext::PickupCarrierStatus as S;
+    match status {
+        S::Disabled => ("disabled", "Le transporteur est désactivé sur ce canal."),
+        S::MissingCredentials => (
+            "missing_credentials",
+            "Identifiants manquants : renseignez les identifiants du transporteur dans les réglages ci-dessous pour activer les points relais au checkout.",
+        ),
+        S::InvalidCredentials => (
+            "invalid_credentials",
+            "Identifiants invalides : vérifiez le format des identifiants du transporteur.",
+        ),
+        S::CredentialsRefused => (
+            "credentials_refused",
+            "Le transporteur refuse ces identifiants : le mode de livraison n’est plus proposé aux clients. Corrigez-les, puis relancez le test de connexion.",
+        ),
+        S::MissingProductCode => (
+            "missing_product_code",
+            "Code produit manquant : renseignez le code produit de votre contrat transporteur pour activer les points relais au checkout.",
+        ),
+        S::ProductCodeRefused => (
+            "product_code_refused",
+            "Le transporteur refuse ce code produit : le mode de livraison n’est plus proposé aux clients. Vérifiez-le dans votre contrat, puis relancez le test de connexion.",
+        ),
+        S::NetworkDisabled => (
+            "network_disabled",
+            "Les appels au transporteur sont désactivés sur cette boutique de démonstration : le mode de livraison n’est pas proposé.",
+        ),
+        S::Ready => (
+            "ready",
+            "Identifiants configurés. Vous pouvez lancer un test de connexion.",
+        ),
+        S::Unavailable => (
+            "unavailable",
+            "Impossible de lire la configuration du transporteur pour le moment.",
+        ),
+    }
+}
+
+/// `(ok, status, points found, fr-FR message)` of a connection test. No carrier text is relayed.
+fn pickup_test_text(
+    outcome: gelyan_ext::PickupConnectionOutcome,
+) -> (bool, &'static str, usize, String) {
+    use gelyan_ext::PickupConnectionOutcome as O;
+    match outcome {
+        O::Ready { points_found } => (
+            true,
+            "ready",
+            points_found,
+            format!(
+                "Connexion réussie : identifiants valides ({points_found} point(s) relais trouvé(s) lors du test de connexion)."
+            ),
+        ),
+        O::CredentialsRefused => (
+            false,
+            "credentials_refused",
+            0,
+            "Identifiants refusés par le transporteur, ou compte non activé. Vérifiez-les dans votre contrat.".to_owned(),
+        ),
+        O::AccountRequired => (
+            false,
+            "account_required",
+            0,
+            "Recherche impossible sans compte : renseignez les identifiants de votre contrat transporteur.".to_owned(),
+        ),
+        O::ReachableWithoutAccount { points_found } => (
+            false,
+            "reachable_without_account",
+            points_found,
+            "Le service transporteur répond sans compte, mais vos identifiants restent à renseigner avant de proposer ce mode aux clients.".to_owned(),
+        ),
+        O::ProductCodeRefused => (
+            false,
+            "product_code_refused",
+            0,
+            "Code produit refusé par le transporteur. Vérifiez-le dans votre contrat.".to_owned(),
+        ),
+        O::Rejected { reason_code } => (
+            false,
+            "rejected",
+            0,
+            match reason_code {
+                Some(code) => format!(
+                    "La requête de test a été refusée par le transporteur (code {code}). Vérifiez vos paramètres."
+                ),
+                None => "La requête de test a été refusée par le transporteur. Vérifiez vos paramètres.".to_owned(),
+            },
+        ),
+        O::Unavailable => (false, "unavailable", 0, "Service indisponible : le transporteur ne répond pas pour le moment (délai dépassé ou panne). Réessayez plus tard.".to_owned()),
+        O::NetworkDisabled => (
+            false,
+            "network_disabled",
+            0,
+            "Aucun appel effectué : les appels au transporteur sont désactivés sur cette boutique de démonstration.".to_owned(),
+        ),
+    }
+}
+
 /// Return credential & readiness status for every registered pick-up point shipping carrier.
 #[utoipa::path(
     get,
@@ -1688,40 +1787,14 @@ pub async fn get_pickup_carriers_status(
             continue;
         }
         let status = carrier.pickup_connection_status(channel_id, store_id).await;
-        let (status_code, message, can_test) = match status {
-            gelyan_ext::PickupCarrierStatus::Disabled => (
-                "disabled",
-                "Le transporteur est désactivé sur ce canal.",
-                false,
-            ),
-            gelyan_ext::PickupCarrierStatus::MissingCredentials => (
-                "missing_credentials",
-                "Identifiants manquants : renseignez les identifiants du transporteur dans les réglages ci-dessous pour activer les points relais au checkout.",
-                false,
-            ),
-            gelyan_ext::PickupCarrierStatus::InvalidCredentials => (
-                "invalid_credentials",
-                "Identifiants invalides : vérifiez le format des identifiants du transporteur.",
-                false,
-            ),
-            gelyan_ext::PickupCarrierStatus::Ready => (
-                "ready",
-                "Identifiants configurés. Vous pouvez lancer un test de connexion.",
-                true,
-            ),
-            gelyan_ext::PickupCarrierStatus::Unavailable => (
-                "unavailable",
-                "Impossible de lire la configuration du transporteur pour le moment.",
-                false,
-            ),
-        };
+        let (status_code, message) = pickup_status_text(status);
         carriers.push(crate::dto::AdminPickupCarrierStatusDto {
             carrier_code: carrier.code().to_owned(),
             carrier_title: carrier.title().to_owned(),
             config_module_id: carrier.pickup_config_module_id().map(str::to_owned),
             status: status_code.to_owned(),
             message: message.to_owned(),
-            can_test_connection: can_test,
+            can_test_connection: carrier.can_test_pickup_connection(status),
         });
     }
 
@@ -1731,13 +1804,15 @@ pub async fn get_pickup_carriers_status(
 }
 
 /// Run a synthetic pick-up point lookup (zero customer data) to verify carrier credentials.
+///
+/// Limited to 10 calls per administrator in 10 minutes: each one uses the merchant's account.
 #[utoipa::path(
     post,
     path = "/api/admin/v1/shipping/pickup-carriers/{carrier_code}/test",
     operation_id = "testAdminPickupCarrier",
     tag = "admin",
     params(
-        ("carrier_code" = String, Path, description = "Shipping carrier code (e.g. mondial_relay)"),
+        ("carrier_code" = String, Path, description = "Code of a registered pick-up point carrier"),
         AdminPickupScopeQuery,
     ),
     responses(
@@ -1752,7 +1827,7 @@ pub async fn post_test_pickup_carrier(
     auth: AuthenticatedAdmin,
     Path(carrier_code): Path<String>,
     Query(query): Query<AdminPickupScopeQuery>,
-) -> Result<Json<crate::dto::AdminPickupCarrierTestResponseDto>, ApiError> {
+) -> Result<Response, ApiError> {
     let instance = format!("/api/admin/v1/shipping/pickup-carriers/{carrier_code}/test");
     require_config_write_role(&auth, &instance)?;
 
@@ -1773,39 +1848,50 @@ pub async fn post_test_pickup_carrier(
             .with_instance(&instance)
         })?;
 
-    let resp = match carrier.test_pickup_connection(channel_id, store_id).await {
-        Ok(points_found) => crate::dto::AdminPickupCarrierTestResponseDto {
+    let status = carrier.pickup_connection_status(channel_id, store_id).await;
+    if !carrier.can_test_pickup_connection(status) {
+        // Nothing to prove with this configuration: explain it without calling the carrier.
+        let (status, message) = pickup_status_text(status);
+        return Ok(Json(crate::dto::AdminPickupCarrierTestResponseDto {
             carrier_code: carrier.code().to_owned(),
-            ok: true,
-            status: "ready".to_owned(),
-            points_found,
-            message: format!(
-                "Connexion réussie ({points_found} point(s) relais trouvé(s) lors du test de connexion)."
-            ),
-        },
-        Err(err) => {
-            let (status, message) = match gelyan_ext::classify_carrier_error(&err) {
-                Some(gelyan_ext::CarrierErrorCategory::Misconfigured) => (
-                    "invalid_credentials",
-                    "Identifiants manquants, invalides ou compte transporteur non activé.",
-                ),
-                Some(gelyan_ext::CarrierErrorCategory::Rejected) => (
-                    "rejected",
-                    "La requête de test a été refusée par le transporteur. Vérifiez vos paramètres.",
-                ),
-                Some(gelyan_ext::CarrierErrorCategory::Unavailable) | None => (
-                    "unavailable",
-                    "Le service transporteur est momentanément injoignable (délai dépassé ou indisponibilité).",
-                ),
-            };
-            crate::dto::AdminPickupCarrierTestResponseDto {
-                carrier_code: carrier.code().to_owned(),
-                ok: false,
-                status: status.to_owned(),
-                points_found: 0,
-                message: message.to_owned(),
+            ok: false,
+            status: status.to_owned(),
+            points_found: 0,
+            message: message.to_owned(),
+        })
+        .into_response());
+    }
+
+    // One click is one carrier call made with the merchant's account.
+    if let Err(retry_after) = state.pickup_test_limiter.check(auth.session.admin.id) {
+        return Ok(crate::storefront::rate_limit_429_response(
+            &instance,
+            retry_after,
+            "Too many carrier connection tests. Please wait before trying again.",
+        ));
+    }
+
+    let outcome = match carrier.test_pickup_connection(channel_id, store_id).await {
+        Ok(outcome) => outcome,
+        Err(err) => match gelyan_ext::classify_carrier_error(&err) {
+            Some(gelyan_ext::CarrierErrorCategory::Misconfigured) => {
+                gelyan_ext::PickupConnectionOutcome::CredentialsRefused
             }
-        }
+            Some(gelyan_ext::CarrierErrorCategory::Rejected) => {
+                gelyan_ext::PickupConnectionOutcome::Rejected { reason_code: None }
+            }
+            Some(gelyan_ext::CarrierErrorCategory::Unavailable) | None => {
+                gelyan_ext::PickupConnectionOutcome::Unavailable
+            }
+        },
+    };
+    let (ok, status, points_found, message) = pickup_test_text(outcome);
+    let resp = crate::dto::AdminPickupCarrierTestResponseDto {
+        carrier_code: carrier.code().to_owned(),
+        ok,
+        status: status.to_owned(),
+        points_found,
+        message,
     };
 
     tracing::info!(
@@ -1817,5 +1903,5 @@ pub async fn post_test_pickup_carrier(
         "admin tested pick-up carrier connection"
     );
 
-    Ok(Json(resp))
+    Ok(Json(resp).into_response())
 }

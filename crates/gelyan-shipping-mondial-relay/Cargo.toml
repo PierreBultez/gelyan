@@ -9,9 +9,9 @@ description = "Official Gelyan Mondial Relay pick-up point shipping carrier (zer
 [dependencies]
 async-trait.workspace = true
 gelyan-ext.workspace = true
+gelyan-shipping-support.workspace = true
 gelyan-types.workspace = true
 hex.workspace = true
-jiff.workspace = true
 md-5.workspace = true
 quick-xml.workspace = true
 reqwest.workspace = true
@@ -19,8 +19,6 @@ rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 time.workspace = true
-tracing.workspace = true
-url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

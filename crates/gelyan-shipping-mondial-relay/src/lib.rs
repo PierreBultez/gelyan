@@ -18,8 +18,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use gelyan_ext::{
-    CarrierErrorCategory, ConfigResolver, GelyanModule, PickupCarrierStatus, PickupPoint,
-    PickupPointSearch, ShippingCarrier, ShippingRateQuote, ShippingRateRequest, carrier_error,
+    CarrierErrorCategory, ConfigResolver, GelyanModule, PickupCarrierStatus,
+    PickupConnectionOutcome, PickupPoint, PickupPointSearch, ShippingCarrier, ShippingRateQuote,
+    ShippingRateRequest, carrier_error,
 };
 use gelyan_types::{
     ConfigSectionSchema, ConfigSectionSchemaWithMetadata, GelyanError, Money, Scope,
@@ -36,14 +37,11 @@ pub use config::{
     METHOD_RELAY_XL, MONDIAL_RELAY_CARRIER_CODE, MONDIAL_RELAY_MODULE_ID, MondialRelayConfig,
     WeightBandRow, config_section_schema_with_defaults, default_weight_bands,
 };
+pub use gelyan_shipping_support::{Clock, is_closed_for_coming_week, paris_date_of};
 pub use soap::{
-    CONNECT_TIMEOUT, MAX_RESPONSE_BYTES, OFFICIAL_API1_ENDPOINT, REQUEST_TIMEOUT, Wsi4Outcome,
-    Wsi4SearchParams, build_wsi4_soap_envelope, is_closed_for_coming_week, paris_date_of,
+    OFFICIAL_API1_ENDPOINT, Wsi4Outcome, Wsi4SearchParams, build_wsi4_soap_envelope,
     parse_loopback_test_endpoint, parse_wsi4_response,
 };
-
-/// Injectable clock for deterministic 7-day closure filtering tests.
-pub type Clock = Arc<dyn Fn() -> OffsetDateTime + Send + Sync>;
 
 /// Official Mondial Relay shipping carrier (`mondial_relay`).
 #[derive(Clone)]
@@ -72,7 +70,7 @@ impl MondialRelayCarrier {
     /// Construct a Mondial Relay carrier targeting the fixed official HTTPS endpoint.
     pub fn new(config: MondialRelayConfig) -> Result<Self, GelyanError> {
         config.validate()?;
-        let http = soap::build_http_client()?;
+        let http = gelyan_shipping_support::build_http_client()?;
         Ok(Self {
             config,
             config_resolver: None,
@@ -549,7 +547,7 @@ impl ShippingCarrier for MondialRelayCarrier {
         &self,
         channel_id: Uuid,
         store_id: Uuid,
-    ) -> Result<usize, GelyanError> {
+    ) -> Result<PickupConnectionOutcome, GelyanError> {
         let cfg = self.resolve_config_for_scope(channel_id, store_id).await?;
         let Some((enseigne, private_key)) = cfg.valid_credentials() else {
             return Err(carrier_error(CarrierErrorCategory::Misconfigured));
@@ -582,8 +580,10 @@ impl ShippingCarrier for MondialRelayCarrier {
         let envelope = build_wsi4_soap_envelope(&params, private_key)?;
         let body = soap::send_wsi4_request(&self.http, &self.endpoint, envelope).await?;
         match parse_wsi4_response(&body, probe_method, 1_000, self.today_paris(), true)? {
-            Wsi4Outcome::Points(pts) => Ok(pts.len()),
-            Wsi4Outcome::PointNotFound => Ok(0),
+            Wsi4Outcome::Points(pts) => Ok(PickupConnectionOutcome::Ready {
+                points_found: pts.len(),
+            }),
+            Wsi4Outcome::PointNotFound => Ok(PickupConnectionOutcome::Ready { points_found: 0 }),
         }
     }
 }
@@ -1169,24 +1169,24 @@ mod tests {
     #[test]
     fn p14b_001_http_refusals_are_not_outages() {
         assert_eq!(
-            soap::classify_http_status(400),
+            gelyan_shipping_support::classify_http_status(400),
             CarrierErrorCategory::Rejected
         );
         assert_eq!(
-            soap::classify_http_status(401),
+            gelyan_shipping_support::classify_http_status(401),
             CarrierErrorCategory::Misconfigured
         );
         assert_eq!(
-            soap::classify_http_status(403),
+            gelyan_shipping_support::classify_http_status(403),
             CarrierErrorCategory::Misconfigured
         );
         assert_eq!(
-            soap::classify_http_status(404),
+            gelyan_shipping_support::classify_http_status(404),
             CarrierErrorCategory::Rejected
         );
         for transient in [302, 408, 429, 500, 502, 503, 504] {
             assert_eq!(
-                soap::classify_http_status(transient),
+                gelyan_shipping_support::classify_http_status(transient),
                 CarrierErrorCategory::Unavailable
             );
         }

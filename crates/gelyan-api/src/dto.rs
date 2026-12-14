@@ -1177,7 +1177,9 @@ pub struct AdminPickupCarrierStatusDto {
     /// Settings module (`config_values.module_id`) whose section hosts this carrier's connection
     /// panel, declared by the carrier module itself (no carrier-specific Admin branch).
     pub config_module_id: Option<String>,
-    /// `disabled`, `missing_credentials`, `invalid_credentials`, `ready`, or `unavailable`.
+    /// `disabled`, `missing_credentials`, `invalid_credentials`, `credentials_refused`,
+    /// `missing_product_code`, `product_code_refused`, `network_disabled`, `ready`, or
+    /// `unavailable`. Only `ready` offers the carrier at checkout.
     pub status: String,
     pub message: String,
     pub can_test_connection: bool,
@@ -1191,7 +1193,11 @@ pub struct AdminPickupCarriersStatusResponseDto {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AdminPickupCarrierTestResponseDto {
     pub carrier_code: String,
+    /// `true` only when the carrier accepted the stored credentials.
     pub ok: bool,
+    /// `ready`, `credentials_refused`, `account_required`, `reachable_without_account`,
+    /// `product_code_refused`, `rejected`, `unavailable`, `network_disabled`, or the carrier
+    /// status when the configuration does not allow a test.
     pub status: String,
     pub points_found: usize,
     pub message: String,

@@ -1,18 +1,19 @@
 use std::io::Cursor;
-use std::net::IpAddr;
-use std::str::FromStr;
-use std::time::Duration;
 
 use gelyan_ext::{
     CarrierErrorCategory, ClosurePeriod, OpeningDay, OpeningSlot, PickupPoint, PickupPointKind,
     carrier_error,
+};
+use gelyan_shipping_support::{
+    MAX_RESPONSE_BYTES, classify_http_status, collapse_spaces, contains_dtd,
+    is_closed_for_coming_week, parse_decimal_coord, parse_loopback_endpoint, post_soap,
+    resolve_safe_xml_entity, sort_by_distance,
 };
 use gelyan_types::GelyanError;
 use md5::{Digest, Md5};
 use quick_xml::Reader;
 use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
-use rust_decimal::Decimal;
 use time::{Date, Month, Time};
 
 use crate::config::{METHOD_RELAY, METHOD_RELAY_XL, MONDIAL_RELAY_CARRIER_CODE};
@@ -27,13 +28,6 @@ pub const OFFICIAL_API1_ENDPOINT: &str = "https://api.mondialrelay.com/Web_Servi
 pub const SOAP_NAMESPACE: &str = "http://www.mondialrelay.fr/webservice/";
 pub const WSI4_SOAP_ACTION: &str =
     "http://www.mondialrelay.fr/webservice/WSI4_PointRelais_Recherche";
-
-/// Connect timeout (3 s) and total request timeout (6 s) per `docs/specs/pickup-point-carriers.md §3`.
-pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
-pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(6);
-
-/// Maximum accepted SOAP response size (512 KiB). Larger payloads are rejected as `Unavailable`.
-pub const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 
 /// Parameters for `WSI4_PointRelais_Recherche` in the exact documented MD5 concatenation order.
 ///
@@ -248,59 +242,14 @@ pub fn build_wsi4_soap_envelope(
     String::from_utf8(writer.into_inner().into_inner()).map_err(|_| xml_err())
 }
 
-/// Validate a test-only loopback endpoint URL (`http://127.0.0.1:<port>[/path]` or `http://[::1]:<port>`).
-///
-/// Strictly refuses non-loopback hosts so merchant credentials can never be redirected off-host.
+/// Validate the test-only loopback endpoint (`http://127.0.0.1:<port>[/path]` or `http://[::1]:<port>`).
 pub fn parse_loopback_test_endpoint(raw: &str) -> Result<String, GelyanError> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    let invalid = |msg: &str| GelyanError::Validation {
-        code: "invalid_mondial_relay_test_origin".to_owned(),
-        message: msg.to_owned(),
-        fields: Default::default(),
-    };
-    let parsed = url::Url::parse(trimmed)
-        .map_err(|_| invalid("GELYAN_MONDIAL_RELAY_TEST_ORIGIN must be a valid loopback URL"))?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(invalid(
-            "GELYAN_MONDIAL_RELAY_TEST_ORIGIN must use http or https",
-        ));
-    }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(invalid(
-            "GELYAN_MONDIAL_RELAY_TEST_ORIGIN must not contain credentials",
-        ));
-    }
-    let host_str = parsed
-        .host_str()
-        .ok_or_else(|| invalid("GELYAN_MONDIAL_RELAY_TEST_ORIGIN must specify a loopback IP"))?;
-    let host_ip: IpAddr = host_str
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .parse()
-        .map_err(|_| {
-            invalid("GELYAN_MONDIAL_RELAY_TEST_ORIGIN host must be a literal loopback IP (127.0.0.1 or ::1)")
-        })?;
-    if !host_ip.is_loopback() {
-        return Err(invalid(
-            "GELYAN_MONDIAL_RELAY_TEST_ORIGIN host must be a literal loopback IP (127.0.0.1 or ::1)",
-        ));
-    }
-    if parsed.path() == "/" || parsed.path().is_empty() {
-        Ok(format!("{trimmed}/Web_Services.asmx"))
-    } else {
-        Ok(trimmed.to_owned())
-    }
-}
-
-/// Build the shared `reqwest::Client` configured with 3 s connect, 6 s total, and zero redirects.
-pub fn build_http_client() -> Result<reqwest::Client, GelyanError> {
-    reqwest::Client::builder()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .user_agent(concat!("Gelyan/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|_| carrier_error(CarrierErrorCategory::Unavailable))
+    parse_loopback_endpoint(
+        raw,
+        "GELYAN_MONDIAL_RELAY_TEST_ORIGIN",
+        "invalid_mondial_relay_test_origin",
+        "/Web_Services.asmx",
+    )
 }
 
 /// Outcome of parsing a `WSI4_PointRelais_Recherche` XML response.
@@ -352,21 +301,6 @@ fn weekday_index(tag: &str) -> Option<usize> {
     }
 }
 
-fn resolve_safe_xml_entity(raw_ref: &quick_xml::events::BytesRef<'_>) -> Option<String> {
-    match raw_ref.as_ref() {
-        "amp" => Some("&".to_owned()),
-        "lt" => Some("<".to_owned()),
-        "gt" => Some(">".to_owned()),
-        "apos" => Some("'".to_owned()),
-        "quot" => Some("\"".to_owned()),
-        _ => raw_ref
-            .resolve_char_ref()
-            .ok()
-            .flatten()
-            .map(|ch| ch.to_string()),
-    }
-}
-
 /// Parse a `WSI4_PointRelais_Recherche` SOAP XML response into normalized [`PickupPoint`]s.
 ///
 /// - Rejects XML containing `<!DOCTYPE` or `<!ENTITY` declarations (no DTD/XXE).
@@ -386,9 +320,7 @@ pub fn parse_wsi4_response(
         return Err(carrier_error(CarrierErrorCategory::Unavailable));
     }
     // Defense in depth: reject DTD / entity declarations before parsing.
-    if contains_ascii_case_insensitive(body, b"<!doctype")
-        || contains_ascii_case_insensitive(body, b"<!entity")
-    {
+    if contains_dtd(body) {
         return Err(carrier_error(CarrierErrorCategory::Unavailable));
     }
 
@@ -617,11 +549,7 @@ pub fn parse_wsi4_response(
         points.push(point);
     }
 
-    points.sort_by(|a, b| {
-        let da = a.distance_meters.unwrap_or(u32::MAX);
-        let db = b.distance_meters.unwrap_or(u32::MAX);
-        da.cmp(&db).then_with(|| a.id.cmp(&b.id))
-    });
+    sort_by_distance(&mut points);
 
     Ok(Wsi4Outcome::Points(points))
 }
@@ -689,21 +617,6 @@ pub fn extract_global_stat(body: &[u8]) -> Option<u16> {
     }
 }
 
-/// Map an HTTP status that is not a success to a sanitized category (P14B-001).
-///
-/// `401`/`403` are credential or authorization refusals; other `4xx` (except `408` and `429`,
-/// which are transient) are explicit refusals of the request. Only redirects, `5xx`, `408` and
-/// `429` count as a transient outage.
-#[must_use]
-pub fn classify_http_status(status: u16) -> CarrierErrorCategory {
-    match status {
-        401 | 403 => CarrierErrorCategory::Misconfigured,
-        408 | 429 => CarrierErrorCategory::Unavailable,
-        400..=499 => CarrierErrorCategory::Rejected,
-        _ => CarrierErrorCategory::Unavailable,
-    }
-}
-
 fn assign_point_field(pt: &mut RawPoint, field: &str, text: &str) {
     match field {
         "STAT" => pt.stat.push_str(text),
@@ -725,15 +638,6 @@ fn assign_point_field(pt: &mut RawPoint, field: &str, text: &str) {
         "Information" => pt.information.push_str(text),
         _ => {}
     }
-}
-
-fn contains_ascii_case_insensitive(haystack: &[u8], needle_lower: &[u8]) -> bool {
-    if needle_lower.is_empty() || haystack.len() < needle_lower.len() {
-        return false;
-    }
-    haystack
-        .windows(needle_lower.len())
-        .any(|win| win.eq_ignore_ascii_case(needle_lower))
 }
 
 fn normalize_raw_point(raw: RawPoint, method_code: &str, today_paris: Date) -> Option<PickupPoint> {
@@ -823,23 +727,6 @@ fn normalize_raw_point(raw: RawPoint, method_code: &str, today_paris: Date) -> O
     })
 }
 
-fn collapse_spaces(raw: &str) -> String {
-    raw.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// Parse a Mondial Relay coordinate string (supports comma or dot decimal separator) into exact [`Decimal`].
-pub fn parse_decimal_coord(raw: &str, min: i64, max: i64) -> Option<Decimal> {
-    let normalized = raw.trim().replace(',', ".");
-    if normalized.is_empty() {
-        return None;
-    }
-    let val = Decimal::from_str(&normalized).ok()?;
-    if val < Decimal::from(min) || val > Decimal::from(max) {
-        return None;
-    }
-    Some(val)
-}
-
 /// Parse 0..=4 `HHMM` strings returned by Mondial Relay for a single weekday into [`OpeningSlot`]s.
 ///
 /// Pairs `(0, 1)` and `(2, 3)` represent morning and afternoon slots. `"0000"` or blank means closed.
@@ -926,40 +813,6 @@ fn parse_carrier_date(raw: &str) -> Option<Date> {
     }
 
     None
-}
-
-/// Returns `true` when every day in `[today_paris, today_paris + 6 days]` (7 full consecutive days)
-/// is covered by at least one closure period.
-#[must_use]
-pub fn is_closed_for_coming_week(closures: &[ClosurePeriod], today_paris: Date) -> bool {
-    if closures.is_empty() {
-        return false;
-    }
-    for offset in 0_i64..7 {
-        let Some(day) = today_paris.checked_add(time::Duration::days(offset)) else {
-            return false;
-        };
-        if !closures.iter().any(|c| day >= c.from && day <= c.to) {
-            return false;
-        }
-    }
-    true
-}
-
-/// Current calendar date in `Europe/Paris` computed safely via `jiff`.
-#[must_use]
-pub fn paris_date_of(ts: time::OffsetDateTime) -> Date {
-    let tz = jiff::tz::TimeZone::get("Europe/Paris").unwrap_or(jiff::tz::TimeZone::UTC);
-    let jts = jiff::Timestamp::from_nanosecond(ts.unix_timestamp_nanos())
-        .unwrap_or(jiff::Timestamp::UNIX_EPOCH);
-    let zoned = tz.to_datetime(jts);
-    let month = Month::try_from(u8::try_from(zoned.month()).unwrap_or(1)).unwrap_or(Month::January);
-    Date::from_calendar_date(
-        i32::from(zoned.year()),
-        month,
-        u8::try_from(zoned.day()).unwrap_or(1),
-    )
-    .unwrap_or_else(|_| ts.date())
 }
 
 fn detect_point_kind(type_activite: &str, name: &str, information: &str) -> PickupPointKind {
@@ -1078,47 +931,16 @@ pub async fn send_wsi4_request(
     endpoint: &str,
     envelope: String,
 ) -> Result<Vec<u8>, GelyanError> {
-    let mut response = client
-        .post(endpoint)
-        .header(reqwest::header::CONTENT_TYPE, "text/xml; charset=utf-8")
-        .header("SOAPAction", format!("\"{WSI4_SOAP_ACTION}\""))
-        .body(envelope)
-        .send()
-        .await
-        .map_err(|err| {
-            tracing::warn!(
-                timeout = err.is_timeout(),
-                connect = err.is_connect(),
-                "mondial_relay API1 request failed"
-            );
-            carrier_error(CarrierErrorCategory::Unavailable)
-        })?;
-
-    let status = response.status();
-    if !status.is_success() {
-        tracing::warn!(status = status.as_u16(), "mondial_relay API1 error status");
-        return Err(carrier_error(classify_http_status(status.as_u16())));
+    let reply = post_soap(
+        client,
+        endpoint,
+        WSI4_SOAP_ACTION,
+        envelope,
+        "mondial_relay API1",
+    )
+    .await?;
+    if !reply.is_success() {
+        return Err(carrier_error(classify_http_status(reply.status)));
     }
-
-    if let Some(len) = response.content_length()
-        && usize::try_from(len).is_ok_and(|n| n > MAX_RESPONSE_BYTES)
-    {
-        tracing::warn!("mondial_relay API1 response exceeded size limit");
-        return Err(carrier_error(CarrierErrorCategory::Unavailable));
-    }
-
-    let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| carrier_error(CarrierErrorCategory::Unavailable))?
-    {
-        if body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
-            tracing::warn!("mondial_relay API1 response stream exceeded size limit");
-            return Err(carrier_error(CarrierErrorCategory::Unavailable));
-        }
-        body.extend_from_slice(&chunk);
-    }
-
-    Ok(body)
+    Ok(reply.body)
 }

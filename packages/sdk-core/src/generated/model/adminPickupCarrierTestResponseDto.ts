@@ -9,8 +9,14 @@
 export interface AdminPickupCarrierTestResponseDto {
   carrier_code: string;
   message: string;
+  /** `true` only when the carrier accepted the stored credentials. */
   ok: boolean;
   /** @minimum 0 */
   points_found: number;
+  /**
+     * `ready`, `credentials_refused`, `account_required`, `reachable_without_account`,
+     * `product_code_refused`, `rejected`, `unavailable`, `network_disabled`, or the carrier
+     * status when the configuration does not allow a test.
+     */
   status: string;
 }

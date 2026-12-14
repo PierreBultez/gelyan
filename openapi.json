@@ -18493,12 +18493,13 @@
           "admin"
         ],
         "summary": "Run a synthetic pick-up point lookup (zero customer data) to verify carrier credentials.",
+        "description": "Limited to 10 calls per administrator in 10 minutes: each one uses the merchant's account.",
         "operationId": "testAdminPickupCarrier",
         "parameters": [
           {
             "name": "carrier_code",
             "in": "path",
-            "description": "Shipping carrier code (e.g. mondial_relay)",
+            "description": "Code of a registered pick-up point carrier",
             "required": true,
             "schema": {
               "type": "string"
@@ -21782,7 +21783,7 @@
           {
             "name": "carrier",
             "in": "query",
-            "description": "Shipping carrier code (e.g. `\"mondial_relay\"`).",
+            "description": "Carrier code of the selected shipping rate.",
             "required": true,
             "schema": {
               "type": "string"
@@ -21791,7 +21792,7 @@
           {
             "name": "method",
             "in": "query",
-            "description": "Shipping method code (e.g. `\"relay\"` or `\"relay_xl\"`).",
+            "description": "Method code of the selected shipping rate.",
             "required": true,
             "schema": {
               "type": "string"
@@ -26205,7 +26206,7 @@
           },
           "status": {
             "type": "string",
-            "description": "`disabled`, `missing_credentials`, `invalid_credentials`, `ready`, or `unavailable`."
+            "description": "`disabled`, `missing_credentials`, `invalid_credentials`, `credentials_refused`,\n`missing_product_code`, `product_code_refused`, `network_disabled`, `ready`, or\n`unavailable`. Only `ready` offers the carrier at checkout."
           }
         }
       },
@@ -26226,14 +26227,16 @@
             "type": "string"
           },
           "ok": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "`true` only when the carrier accepted the stored credentials."
           },
           "points_found": {
             "type": "integer",
             "minimum": 0
           },
           "status": {
-            "type": "string"
+            "type": "string",
+            "description": "`ready`, `credentials_refused`, `account_required`, `reachable_without_account`,\n`product_code_refused`, `rejected`, `unavailable`, `network_disabled`, or the carrier\nstatus when the configuration does not allow a test."
           }
         }
       },

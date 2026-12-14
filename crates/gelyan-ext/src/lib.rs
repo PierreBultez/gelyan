@@ -479,14 +479,49 @@ pub fn classify_carrier_error(err: &GelyanError) -> Option<CarrierErrorCategory>
 }
 
 /// Configuration & connection health status reported by a pick-up carrier to the Admin UI.
+///
+/// Only [`Self::Ready`] offers the carrier at checkout. No status is ever a checkout error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PickupCarrierStatus {
     Disabled,
     Ready,
+    /// No credentials stored.
     MissingCredentials,
+    /// Credentials stored in a format the carrier cannot accept.
     InvalidCredentials,
+    /// The carrier answered that it refuses the stored credentials.
+    CredentialsRefused,
+    /// The contract value the carrier needs to select the service is not configured.
+    MissingProductCode,
+    /// The carrier answered that the account may not use the configured contract product.
+    ProductCodeRefused,
+    /// Carrier calls are switched off in this environment (demo without a local test origin).
+    NetworkDisabled,
+    /// The stored configuration cannot be read.
     Unavailable,
+}
+
+/// Outcome of the Admin « Tester la connexion » probe. Carries no carrier text and no credential.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickupConnectionOutcome {
+    /// The carrier accepted the credentials and answered the synthetic search.
+    Ready { points_found: usize },
+    /// The carrier refused the stored credentials.
+    CredentialsRefused,
+    /// No credentials were sent and the carrier says an account is required.
+    AccountRequired,
+    /// No credentials were sent and the carrier answered: the service is reachable, nothing is
+    /// proven about an account.
+    ReachableWithoutAccount { points_found: usize },
+    /// The carrier refused the configured contract product.
+    ProductCodeRefused,
+    /// The carrier refused the request for a reason it only identifies by number.
+    Rejected { reason_code: Option<i32> },
+    /// Timeout, outage or unreadable answer.
+    Unavailable,
+    /// No call was made: carrier calls are switched off in this environment.
+    NetworkDisabled,
 }
 
 /// Cart context passed to [`ShippingCarrier::quote_rates`] to compute shipping options.
@@ -665,12 +700,17 @@ pub trait ShippingCarrier: Send + Sync {
         PickupCarrierStatus::Disabled
     }
 
+    /// Whether the Admin may run [`Self::test_pickup_connection`] in this status.
+    fn can_test_pickup_connection(&self, status: PickupCarrierStatus) -> bool {
+        status == PickupCarrierStatus::Ready
+    }
+
     /// Synthetic connectivity probe for the Admin "Tester la connexion" action (zero customer data).
     async fn test_pickup_connection(
         &self,
         _channel_id: Uuid,
         _store_id: Uuid,
-    ) -> Result<usize, GelyanError> {
+    ) -> Result<PickupConnectionOutcome, GelyanError> {
         Err(GelyanError::Validation {
             code: "pickup_points_not_supported".to_owned(),
             message: format!(
