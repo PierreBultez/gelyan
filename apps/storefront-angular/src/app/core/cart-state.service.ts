@@ -6,7 +6,9 @@ import {
   type CartResponseDto,
   GelyanAPIService,
   type PaymentAttemptResponseDto,
+  type PickupPointSearchResponseDto,
   type PlaceOrderRequestDto,
+  type SearchPickupPointsParams,
   type ShippingRateOptionDto,
 } from '@gelyan/sdk-angular';
 import { type Observable, firstValueFrom } from 'rxjs';
@@ -68,6 +70,62 @@ export interface OrderSnapshot {
    * order, its address and its channel). Kept when the Stripe return drops `trackingToken`.
    */
   accountOfferToken?: string;
+  /** Frozen pick-up point snapshot when delivered to a carrier relay point. */
+  pickupPoint?: {
+    methodLabel: string;
+    name: string;
+    addressLines: string[];
+    pointId: string;
+  } | null;
+}
+
+/** Public fields of a frozen pick-up point (place-order response or retry problem extension). */
+interface FrozenPickupPointFields {
+  point_id: string;
+  name: string;
+  street_lines: readonly string[];
+  postcode: string;
+  city: string;
+  country_code: string;
+}
+
+/** Recap block of the frozen point, identical for a placed order and a payment retry. */
+export function frozenPickupPoint(
+  snap: FrozenPickupPointFields | null,
+  methodLabel: string | null,
+): OrderSnapshot['pickupPoint'] {
+  if (!snap) {
+    return null;
+  }
+  return {
+    methodLabel: methodLabel ?? 'Point relais',
+    name: snap.name,
+    addressLines: [...snap.street_lines, `${snap.postcode} ${snap.city}`, snap.country_code],
+    pointId: snap.point_id,
+  };
+}
+
+/** Reads the `pickup_point` extension of a `payment_initiation_failed` problem (P14B-019). */
+export function publicPickupPointOf(value: unknown): FrozenPickupPointFields | null {
+  if (!value || typeof value !== 'object') {
+    return null;
+  }
+  const r = value as Record<string, unknown>;
+  const str = (k: string) => (typeof r[k] === 'string' ? (r[k] as string) : null);
+  const lines = Array.isArray(r['street_lines'])
+    ? r['street_lines'].filter((l): l is string => typeof l === 'string')
+    : null;
+  const [pointId, name, postcode, city, country] = [
+    str('point_id'),
+    str('name'),
+    str('postcode'),
+    str('city'),
+    str('country_code'),
+  ];
+  if (!pointId || !name || !postcode || !city || !country || !lines) {
+    return null;
+  }
+  return { point_id: pointId, name, street_lines: lines, postcode, city, country_code: country };
 }
 
 /** Order snapshots are dropped 14 days after placement (bank transfer deadline + margin). */
@@ -281,10 +339,25 @@ export class CartStateService {
     }
   }
 
-  /** `PATCH /cart/shipping`: the returned cart carries the recalculated shipping and totals. */
-  async selectShipping(carrierCode: string, methodCode: string): Promise<CartDto> {
+  /** `GET /pickup-points`: search carrier pick-up points near a postcode (server uses cart weight). */
+  async searchPickupPoints(params: SearchPickupPointsParams): Promise<PickupPointSearchResponseDto> {
+    return firstValueFrom(this.api.searchPickupPoints(params));
+  }
+
+  /** `PUT /cart/shipping`: select a shipping method and optional pick-up point. */
+  async selectShipping(
+    carrierCode: string,
+    methodCode: string,
+    pickupPointId?: string,
+    pickupCountryCode?: string,
+  ): Promise<CartDto> {
     return this.mutate(() =>
-      this.api.selectCartShipping({ carrier_code: carrierCode, method_code: methodCode }),
+      this.api.selectCartShipping({
+        carrier_code: carrierCode,
+        method_code: methodCode,
+        ...(pickupPointId ? { pickup_point_id: pickupPointId } : {}),
+        ...(pickupCountryCode ? { pickup_country_code: pickupCountryCode } : {}),
+      }),
     );
   }
 
@@ -298,6 +371,10 @@ export class CartStateService {
     this.pendingSignal.update((n) => n + 1);
     try {
       const response = await firstValueFrom(this.api.placeOrder(payload));
+      const pickupPoint = frozenPickupPoint(
+        response.pickup_point_snapshot ?? null,
+        response.shipping_description ?? context.shippingLabel ?? null,
+      );
       const snapshot = this.buildSnapshot(cart, context, {
         orderId: response.order_id,
         orderNumber: response.order_number,
@@ -307,6 +384,7 @@ export class CartStateService {
         redirectUrl: response.redirect_url ?? null,
         bankTransfer: response.bank_transfer_instructions ?? null,
         grandTotalDisplay: response.grand_total_display,
+        pickupPoint,
       });
       this.rememberOrder(snapshot);
       return snapshot;
@@ -326,6 +404,11 @@ export class CartStateService {
             redirectUrl: null,
             bankTransfer: null,
             grandTotalDisplay: cart?.grand_total_display ?? '',
+            // The point frozen on the order (re-verified at checkout), never the cart's copy.
+            pickupPoint: frozenPickupPoint(
+              publicPickupPointOf(problem?.extensions['pickup_point']),
+              context.shippingLabel ?? null,
+            ),
           }),
         );
       }
@@ -403,6 +486,7 @@ export class CartStateService {
       | 'redirectUrl'
       | 'bankTransfer'
       | 'grandTotalDisplay'
+      | 'pickupPoint'
     >,
   ): OrderSnapshot {
     return {

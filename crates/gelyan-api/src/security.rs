@@ -221,6 +221,66 @@ impl IpRateLimiter {
     }
 }
 
+/// Bounded in-memory fixed-window per-key rate limiter (used for per-cart pick-up search caps).
+#[derive(Debug)]
+pub struct KeyRateLimiter<K: Eq + std::hash::Hash + Copy> {
+    max_requests: u32,
+    window: Duration,
+    max_tracked_keys: usize,
+    buckets: Mutex<HashMap<K, (u32, Instant)>>,
+}
+
+impl<K: Eq + std::hash::Hash + Copy> KeyRateLimiter<K> {
+    #[must_use]
+    pub fn new(max_requests: u32, window: Duration) -> Self {
+        Self::with_capacity(max_requests, window, 16_384)
+    }
+
+    #[must_use]
+    pub fn with_capacity(max_requests: u32, window: Duration, max_tracked_keys: usize) -> Self {
+        Self {
+            max_requests: max_requests.max(1),
+            window,
+            max_tracked_keys: max_tracked_keys.max(8),
+            buckets: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn check(&self, key: K) -> Result<(), u64> {
+        let now = Instant::now();
+        let Ok(mut map) = self.buckets.lock() else {
+            return Ok(());
+        };
+        if map.len() >= self.max_tracked_keys && !map.contains_key(&key) {
+            map.retain(|_, (_, started)| now.duration_since(*started) < self.window);
+            if map.len() >= self.max_tracked_keys {
+                let excess = map.len() + 1 - self.max_tracked_keys;
+                let mut by_age: Vec<(K, Instant)> =
+                    map.iter().map(|(k, (_, s))| (*k, *s)).collect();
+                by_age.sort_by_key(|(_, s)| *s);
+                for (old_k, _) in by_age
+                    .into_iter()
+                    .take(excess.max(self.max_tracked_keys / 8))
+                {
+                    map.remove(&old_k);
+                }
+            }
+        }
+        let entry = map.entry(key).or_insert((0, now));
+        let elapsed = now.duration_since(entry.1);
+        if elapsed >= self.window {
+            *entry = (1, now);
+            return Ok(());
+        }
+        if entry.0 >= self.max_requests {
+            let remaining = self.window.saturating_sub(elapsed).as_secs().max(1);
+            return Err(remaining);
+        }
+        entry.0 += 1;
+        Ok(())
+    }
+}
+
 /// Middleware enforcing trusted-proxy rate limiting on Admin login requests.
 pub async fn rate_limit_admin_login(
     State(state): State<AppState>,
@@ -444,6 +504,32 @@ pub async fn disable_admin_cache(request: Request<Body>, next: Next) -> Response
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// Whether a storefront path (relative to `/api/store/v1`, or absolute) serves cart-bound or
+/// order-bound data that must never be stored by a browser or an intermediary cache.
+#[must_use]
+pub fn is_private_storefront_path(path: &str) -> bool {
+    let relative = path.strip_prefix("/api/store/v1").unwrap_or(path);
+    relative == "/cart"
+        || relative.starts_with("/cart/")
+        || relative.starts_with("/checkout/")
+        || relative == "/pickup-points"
+        || relative.starts_with("/orders/")
+}
+
+/// Outermost storefront layer: `Cache-Control: no-store` on EVERY response of a cart, checkout,
+/// pick-up or order route — successes and early rejections from the account guard or the rate
+/// limiter alike (P14B-015). Public routes such as `/resolve` keep their own cache policy.
+pub async fn no_store_private_storefront(request: Request<Body>, next: Next) -> Response {
+    let private = is_private_storefront_path(request.uri().path());
+    let mut response = next.run(request).await;
+    if private {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     response
 }
 

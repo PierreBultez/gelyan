@@ -26,6 +26,7 @@ mod order_stock;
 pub mod orders;
 pub mod payment_alerts;
 pub mod payments;
+pub mod pickup;
 pub mod pricing;
 pub mod privacy;
 pub mod products;
@@ -62,14 +63,15 @@ pub use auth::{
     verify_admin_session, verify_password, verify_password_off_runtime,
 };
 pub use cart::{
-    CartItemView, CartView, CartWithToken, MAX_CART_ITEM_QTY, SelectedVariantOption,
-    ShippingRateOptionView, add_cart_item, add_cart_item_with_hooks, add_cart_item_with_services,
-    create_guest_cart, generate_opaque_token, get_guest_cart, get_guest_cart_with_hooks,
-    get_guest_cart_with_services, hash_opaque_token, quote_cart_shipping_rates, remove_cart_item,
+    CartItemView, CartPickupSearchContext, CartView, CartWithToken, MAX_CART_ITEM_QTY,
+    SelectedVariantOption, ShippingRateOptionView, add_cart_item, add_cart_item_with_hooks,
+    add_cart_item_with_services, create_guest_cart, generate_opaque_token, get_guest_cart,
+    get_guest_cart_with_hooks, get_guest_cart_with_services, hash_opaque_token,
+    quote_cart_shipping_rates, read_cart_pickup_search_context, remove_cart_item,
     remove_cart_item_with_hooks, remove_cart_item_with_services, select_cart_shipping_method,
-    update_cart_destination, update_cart_destination_with_hooks,
-    update_cart_destination_with_services, update_cart_item, update_cart_item_with_hooks,
-    update_cart_item_with_services,
+    select_cart_shipping_method_with_pickup, update_cart_destination,
+    update_cart_destination_with_hooks, update_cart_destination_with_services, update_cart_item,
+    update_cart_item_with_hooks, update_cart_item_with_services,
 };
 pub use catalog::{
     CATEGORY_PAGE_SIZE, ResolvedStorefrontRoute, StorefrontBootstrap, StorefrontBreadcrumb,
@@ -144,13 +146,14 @@ pub use orders::{
     AdminOrderPaymentView, AdminOrderSort, AdminOrderStatusHistoryView, AdminOrderSummary,
     AdminOrderView, AdminOrderViewCounts, AdminPaymentRefundView, ConfirmBankTransferInput,
     ExpireOrderOutcome, ORDER_NEEDS_ACTION_PREDICATE_SQL, ORDER_NEXT_ACTION_SQL, OrderAxes,
-    PaymentSettlementEvent, PlaceOrderInput, PlaceOrderOutput, RecordLateWireRefundInput,
-    TransitionOrderAxesInput, add_order_comment, cancel_order, complete_admin_payment_refund,
-    confirm_bank_transfer, count_admin_order_views, escape_ilike_pattern, expire_unpaid_order,
-    format_csv_row, format_sequence_number, get_admin_order_detail, hold_order, list_admin_orders,
-    place_order, place_order_with_hooks, place_order_with_phase2_clock, place_order_with_services,
-    record_late_bank_transfer_refund, refund_can_be_settled_manually, sanitize_csv_cell,
-    transition_order_axes, unhold_order,
+    PaymentSettlementEvent, PlaceOrderInput, PlaceOrderOutput, PlaceOrderPickupOptions,
+    RecordLateWireRefundInput, TransitionOrderAxesInput, add_order_comment, cancel_order,
+    complete_admin_payment_refund, confirm_bank_transfer, count_admin_order_views,
+    escape_ilike_pattern, expire_unpaid_order, format_csv_row, format_sequence_number,
+    get_admin_order_detail, hold_order, list_admin_orders, place_order, place_order_for_storefront,
+    place_order_for_storefront_with_pickup, place_order_with_hooks, place_order_with_phase2_clock,
+    place_order_with_services, record_late_bank_transfer_refund, refund_can_be_settled_manually,
+    sanitize_csv_cell, transition_order_axes, unhold_order,
 };
 pub use payment_alerts::{
     AdminPaymentAlertView, PAYMENT_ALERTS_MAX_LIMIT, PaymentAlertListFilter, PaymentAlertPage,
@@ -166,6 +169,15 @@ pub use payments::{
     create_order_payment_attempt_with_clock, is_payment_refund_pending, mark_payment_refund_failed,
     mark_payment_refund_succeeded, process_stripe_webhook_event,
     process_stripe_webhook_event_in_tx, record_payment_refund_provider_id, validate_redirect_url,
+};
+pub use pickup::{
+    FormattedClosure, FormattedOpeningDay, PICKUP_CACHE_MAX_ENTRIES, PICKUP_CACHE_TTL,
+    PICKUP_SNAPSHOT_SCHEMA_V1, PickupClock, PickupPointSnapshot, PickupRecipientInput,
+    PickupSearchCache, PickupSearchCacheKey, RECHECK_TIMEOUT_TOLERANCE, SnapshotOpeningDay,
+    ValidatedPickupRecipient, build_relay_shipping_address, format_closures_fr, format_date_fr,
+    format_datetime_fr_paris, format_distance_fr, format_opening_hours_fr, format_point_kind_fr,
+    format_snapshot_opening_hours_fr, is_closed_for_next_7_days, normalize_mobile_phone_e164,
+    system_pickup_clock, today_in_paris, validate_pickup_recipient, validate_search_postcode,
 };
 pub use pricing::{
     ALLOWED_UNIT_MEASURES, CreateProductPriceInput, CreateProductPromotionInput,

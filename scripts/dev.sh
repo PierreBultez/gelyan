@@ -8,6 +8,8 @@
 #                                 # and enable Stripe with fake sk_test_ keys (never a live key)
 #   npm run dev -- --kulamail-mock  # also start the local KulaMail mock and leave demo mode for
 #                                 # closed pre-production: no checkout, no external e-mail
+#   npm run dev -- --mondial-relay-mock  # also start the local Mondial Relay API1 SOAP mock
+#                                        # (e2e/support/mondial-relay-mock.mjs) on loopback
 #
 # On first run (or with --fresh) the database is created, migrated, filled with the demo
 # fixture, indexed in Meilisearch CE, and seeded with two Admin accounts. Ctrl+C stops everything.
@@ -23,6 +25,7 @@
 #   GELYAN_DEV_SWEEP_SECS    unpaid-order expiration sweep      (5)
 #   GELYAN_DEV_STRIPE_MOCK_PORT  local Stripe mock port (--stripe-mock) (12111)
 #   GELYAN_DEV_KULAMAIL_MOCK_PORT  local KulaMail mock port (--kulamail-mock) (12112)
+#   GELYAN_DEV_MONDIAL_RELAY_MOCK_PORT  local Mondial Relay mock port (--mondial-relay-mock) (12113)
 #   GELYAN_DEV_STATE_DIR     media + Meilisearch data directory    (.gelyan-dev)
 #                            demo e-mails are also dropped as text files in <state dir>/mail
 #   GELYAN_DEV_LOG_FILE      also append every service log line to this file (unset = no file)
@@ -41,18 +44,20 @@ FRESH=false
 BUILD=true
 STRIPE_MOCK=false
 KULAMAIL_MOCK=false
+MONDIAL_RELAY_MOCK=false
 for arg in "$@"; do
   case "$arg" in
     --fresh) FRESH=true ;;
     --no-build) BUILD=false ;;
     --stripe-mock) STRIPE_MOCK=true ;;
     --kulamail-mock) KULAMAIL_MOCK=true ;;
+    --mondial-relay-mock) MONDIAL_RELAY_MOCK=true ;;
     -h | --help)
-      sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
-      echo "Unknown option: $arg (use --fresh, --no-build, --stripe-mock, --kulamail-mock or --help)" >&2
+      echo "Unknown option: $arg (use --fresh, --no-build, --stripe-mock, --kulamail-mock, --mondial-relay-mock or --help)" >&2
       exit 2
       ;;
   esac
@@ -69,6 +74,7 @@ PRIVACY_PW="${GELYAN_DEV_PRIVACY_PASSWORD:-gelyan_privacy_dev}"
 SWEEP_SECS="${GELYAN_DEV_SWEEP_SECS:-5}"
 STRIPE_MOCK_PORT="${GELYAN_DEV_STRIPE_MOCK_PORT:-12111}"
 KULAMAIL_MOCK_PORT="${GELYAN_DEV_KULAMAIL_MOCK_PORT:-12112}"
+MONDIAL_RELAY_MOCK_PORT="${GELYAN_DEV_MONDIAL_RELAY_MOCK_PORT:-12113}"
 # Fake, test-mode-shaped secrets understood only by the local mock (no Stripe account involved).
 STRIPE_MOCK_SECRET_KEY="sk_test_gelyan_local_mock"
 STRIPE_MOCK_PUBLISHABLE_KEY="pk_test_gelyan_local_mock"
@@ -267,6 +273,22 @@ if $KULAMAIL_MOCK; then
   )
 fi
 
+MONDIAL_RELAY_ENV=()
+if $MONDIAL_RELAY_MOCK; then
+  run_prefixed mr 35 env \
+    MONDIAL_RELAY_MOCK_PORT="$MONDIAL_RELAY_MOCK_PORT" \
+    node e2e/support/mondial-relay-mock.mjs
+  for _ in $(seq 40); do
+    curl -sf -o /dev/null "http://127.0.0.1:${MONDIAL_RELAY_MOCK_PORT}/health" && break
+    sleep 0.25
+  done
+  curl -sf -o /dev/null "http://127.0.0.1:${MONDIAL_RELAY_MOCK_PORT}/health" ||
+    fail "Mondial Relay mock did not become healthy (see [mr] logs above)"
+  MONDIAL_RELAY_ENV=(
+    "GELYAN_MONDIAL_RELAY_TEST_ORIGIN=http://127.0.0.1:${MONDIAL_RELAY_MOCK_PORT}"
+  )
+fi
+
 RATE_LIMIT_ENV=()
 if [[ -n "${GELYAN_DEV_API_RATE_LIMIT_PER_MIN:-}" ]]; then
   RATE_LIMIT_ENV+=("GELYAN_API_RATE_LIMIT_PER_MIN=${GELYAN_DEV_API_RATE_LIMIT_PER_MIN}")
@@ -289,6 +311,7 @@ run_prefixed api 36 env \
   ${RATE_LIMIT_ENV[@]+"${RATE_LIMIT_ENV[@]}"} \
   ${MEILI_ENV[@]+"${MEILI_ENV[@]}"} \
   ${STRIPE_ENV[@]+"${STRIPE_ENV[@]}"} \
+  ${MONDIAL_RELAY_ENV[@]+"${MONDIAL_RELAY_ENV[@]}"} \
   target/debug/gelyan-server
 
 for _ in $(seq 60); do
@@ -329,6 +352,9 @@ if $STRIPE_MOCK; then
 fi
 if $KULAMAIL_MOCK; then
   echo "  KulaMail     http://127.0.0.1:${KULAMAIL_MOCK_PORT}/__state (local mock, keys ml_live_mock_send / ml_live_mock_full)"
+fi
+if $MONDIAL_RELAY_MOCK; then
+  echo "  MondialRelay http://127.0.0.1:${MONDIAL_RELAY_MOCK_PORT}/__state (local API1 SOAP mock, BDTEST13 / TestAPI1key)"
 fi
 cat <<EOF
   Database     psql "${MIG_URL}"

@@ -685,6 +685,15 @@ pub struct CustomerDocumentDto {
 /// Order detail shared by the customer area and guest tracking. Statuses are codes for the
 /// storefront's shared label map; money is pre-rendered; addresses are display lines.
 #[derive(Debug, Serialize, ToSchema)]
+pub struct CustomerPickupPointDto {
+    pub name: String,
+    pub street_lines: Vec<String>,
+    pub postcode: String,
+    pub city: String,
+    pub country_code: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
 pub struct CustomerOrderDetailDto {
     pub id: Uuid,
     pub order_number: String,
@@ -696,6 +705,8 @@ pub struct CustomerOrderDetailDto {
     pub payment_provider_code: Option<String>,
     pub shipping_description: Option<String>,
     pub shipping_address_lines: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pickup_point: Option<CustomerPickupPointDto>,
     pub billing_address_lines: Vec<String>,
     pub items: Vec<CustomerOrderLineDto>,
     pub subtotal_incl_tax_display: String,
@@ -718,6 +729,13 @@ fn detail_dto(d: CustomerOrderDetail) -> CustomerOrderDetailDto {
         payment_provider_code: d.payment_provider_code,
         shipping_description: d.shipping_description,
         shipping_address_lines: d.shipping_address.map(|a| a.lines),
+        pickup_point: d.pickup_point.map(|p| CustomerPickupPointDto {
+            name: p.name,
+            street_lines: p.street_lines,
+            postcode: p.postcode,
+            city: p.city,
+            country_code: p.country_code,
+        }),
         billing_address_lines: d.billing_address.lines,
         items: d
             .items

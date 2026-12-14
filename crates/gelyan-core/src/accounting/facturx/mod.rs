@@ -143,6 +143,8 @@ struct Document {
     referenced_invoice: Option<(String, Date)>,
     seller: Party,
     buyer: Party,
+    delivery_name: Option<String>,
+    is_pickup_delivery: bool,
     delivery_address: Option<PostalAddress>,
     delivery_date: Option<Date>,
     currency: CurrencyCode,

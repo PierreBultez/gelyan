@@ -234,3 +234,30 @@ Migration 25 starts publication evidence at upgrade for already active SKUs. Unk
 Migration 28 also checks the channel and its stores. An inactive channel or the closure of its last active store stops publication. Reactivation starts a new period. Closing one of two active stores leaves the shared price public. Moving a store checks both channels. The upgrade closes any still-open periods on currently closed channels at cutover. It cannot date earlier closures, so verify older promotions against deployment records before announcing a comparison.
 
 Under **Catalogue → Produits → Conformité**, flag goods threatened with rapid deterioration, including at the parent level if appropriate. [L112-1-1 I, last paragraph](https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000044549592) exempts these goods. Gelyan chooses to suppress the announcement. Migration and writes translate the legacy French withdrawal reason into the dedicated flag. Review that flag explicitly when correcting a classification. Review withdrawal eligibility separately. Do not treat competitors' prices, group or volume prices as earlier public prices.
+
+---
+
+## Pick-up point delivery and Mondial Relay (P1.4b)
+
+### 1. Enable and configure Mondial Relay per channel
+
+1. Apply migrations through `31` (`20260101000031_p1_4b_pickup_points.sql`).
+2. In Gelyan Admin, open **Paramètres → Livraison**, select the target **Canal** scope, and locate the **Mondial Relay — Point Relais** section.
+3. Enter your **Code enseigne** (8 alphanumeric characters) and **Clé privée** API1 credentials. Both are encrypted with `GELYAN_MASTER_KEY` and stored as write-only secrets — they are never returned by the Admin API or printed in logs.
+4. Enable **Activer Mondial Relay**, verify **Point Relais (24R)** is enabled (leave **Point Relais XL (24L)** disabled unless your Mondial Relay contract explicitly covers 24L), choose allowed destination countries (`FR` by default; `BE` and `LU` optional), review weight bands (`weight_bands`, following the channel tax mode) and optional free-shipping threshold, and click **Enregistrer**. The maximum weights can only lower the carrier limits: up to 25 kg for Point Relais (24R) and up to 30 kg for Point Relais XL (24L, own setting, 30 kg by default). The enseigne code is exactly 8 characters (2 letters or digits, then 6 letters, digits or spaces). Removing a country or disabling a mode takes effect at the next search, even for searches cached in the last 15 minutes.
+5. Click **Tester la connexion** (`super_admin` / configuration writers only): Gelyan runs a synthetic search with zero customer data and reports whether credentials and API1 connectivity succeed. The search uses the **first enabled country** of the channel with a fixed postcode: `75001` (France), `1000` (Belgium) or `1111` (Luxembourg). With the local mock, `GET /__state` shows this call as the last `search` entry. Until valid credentials are stored, Mondial Relay stays inactive at checkout instead of failing during shopping.
+
+### 2. Handling « Point non revérifié » orders
+
+Before creating an order, Gelyan re-checks the chosen pick-up point against Mondial Relay outside the SQL transaction. If Mondial Relay times out, returns 5xx, 408, 429 or `STAT 99` while the shopper's selection snapshot is less than 24 hours old, the order still completes so sales are not blocked by a transient carrier outage, and `checked_at` is stored as `null`; the service log records `pickup point re-verification unavailable; outage tolerance applied` (no point, address or customer data). This tolerance never applies to an explicit refusal (unknown point, account or parameter error, HTTP 4xx) nor to a cart heavier than the weight Mondial Relay last accepted for that point: those orders are refused and the shopper picks another point.
+
+- In Admin (**Commandes → Détail** and **Expéditions**), such orders carry the **Point non revérifié** warning badge alongside the frozen point address and selection timestamp (`fr-FR`).
+- Before dispatching the parcel, verify on the Mondial Relay merchant portal that the copied `point_id` is still open and able to receive the parcel weight; if the point has closed permanently, contact the buyer to agree on a replacement point.
+
+### 3. Creating labels until P1.4h
+
+Automatic carrier label generation (`shipment_labels` via Mondial Relay API2) lands in **P1.4h**. Until P1.4h:
+
+1. Open the paid order in Gelyan Admin (**Commandes → Détail**) and use the **Copier** button next to the frozen pick-up point identifier (`point_id`).
+2. Generate the shipping label manually in your Mondial Relay merchant portal using the recipient's name, E.164 mobile phone number, and copied `point_id`.
+3. Create the shipment in Gelyan Admin (**Nouvelle expédition**) with carrier `Mondial Relay` and paste the parcel tracking number so the buyer receives the tracking e-mail and sees the tracking number in their account or guest tracking page.

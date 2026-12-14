@@ -9,4 +9,14 @@
 export interface SelectCartShippingRequestDto {
   carrier_code: string;
   method_code: string;
+  /**
+     * ISO 3166-1 alpha-2 country code of the selected pick-up point (`FR`, `BE`, `LU`).
+     * @nullable
+     */
+  pickup_country_code?: string | null;
+  /**
+     * Carrier-opaque pick-up point identifier (only accepted for pick-up shipping methods).
+     * @nullable
+     */
+  pickup_point_id?: string | null;
 }

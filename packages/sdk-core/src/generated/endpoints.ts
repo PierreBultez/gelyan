@@ -49,6 +49,8 @@ import type {
   AdminOssStatusResponseDto,
   AdminPaymentAlertDto,
   AdminPaymentAlertListDto,
+  AdminPickupCarrierTestResponseDto,
+  AdminPickupCarriersStatusResponseDto,
   AdminProductDetailDto,
   AdminProductListResponseDto,
   AdminProductMediaListResponseDto,
@@ -102,6 +104,7 @@ import type {
   GetAdminConfigValuesParams,
   GetAdminCustomerParams,
   GetAdminOrderViewCountsParams,
+  GetAdminPickupCarriersStatusParams,
   GetAdminProductParams,
   GetAdminProductViewCountsParams,
   GetCartParams,
@@ -139,6 +142,7 @@ import type {
   PasswordChangeDto,
   PasswordResetConfirmDto,
   PaymentAttemptResponseDto,
+  PickupPointSearchResponseDto,
   PlaceOrderRequestDto,
   PlaceOrderResponseDto,
   PrivacyAccessDto,
@@ -185,6 +189,7 @@ import type {
   SavedAddressInputDto,
   ScheduleTaxRateChangeRequestDto,
   ScheduledTaxRateChangeResponseDto,
+  SearchPickupPointsParams,
   SearchStorefrontProductsParams,
   SelectCartShippingRequestDto,
   SetProductVariantAxesRequestDto,
@@ -195,6 +200,7 @@ import type {
   StorefrontBootstrapDto,
   StorefrontSearchResponseDto,
   StorefrontTermsDto,
+  TestAdminPickupCarrierParams,
   TrackingDocumentDto,
   TrackingLinkRequestDto,
   TrackingLookupDto,
@@ -9886,6 +9892,157 @@ export const transitionAdminShipment = async (id: string,
 
 
 
+export type getAdminPickupCarriersStatusResponse200 = {
+  data: AdminPickupCarriersStatusResponseDto
+  status: 200
+}
+
+export type getAdminPickupCarriersStatusResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type getAdminPickupCarriersStatusResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type getAdminPickupCarriersStatusResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type getAdminPickupCarriersStatusResponseSuccess = (getAdminPickupCarriersStatusResponse200) & {
+  headers: Headers;
+};
+export type getAdminPickupCarriersStatusResponseError = (getAdminPickupCarriersStatusResponse400 | getAdminPickupCarriersStatusResponse401 | getAdminPickupCarriersStatusResponse429) & {
+  headers: Headers;
+};
+
+export type getAdminPickupCarriersStatusResponse = (getAdminPickupCarriersStatusResponseSuccess | getAdminPickupCarriersStatusResponseError)
+
+export const getGetAdminPickupCarriersStatusUrl = (params?: GetAdminPickupCarriersStatusParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/admin/v1/shipping/pickup-carriers/status?${stringifiedParams}` : `/api/admin/v1/shipping/pickup-carriers/status`
+}
+
+/**
+ * @summary Return credential & readiness status for every registered pick-up point shipping carrier.
+ */
+export const getAdminPickupCarriersStatus = async (params?: GetAdminPickupCarriersStatusParams, options?: RequestInit): Promise<getAdminPickupCarriersStatusResponse> => {
+
+  const res = await fetch(getGetAdminPickupCarriersStatusUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getAdminPickupCarriersStatusResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getAdminPickupCarriersStatusResponse
+}
+
+
+
+export type testAdminPickupCarrierResponse200 = {
+  data: AdminPickupCarrierTestResponseDto
+  status: 200
+}
+
+export type testAdminPickupCarrierResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type testAdminPickupCarrierResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type testAdminPickupCarrierResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type testAdminPickupCarrierResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type testAdminPickupCarrierResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type testAdminPickupCarrierResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type testAdminPickupCarrierResponseSuccess = (testAdminPickupCarrierResponse200) & {
+  headers: Headers;
+};
+export type testAdminPickupCarrierResponseError = (testAdminPickupCarrierResponse400 | testAdminPickupCarrierResponse401 | testAdminPickupCarrierResponse403 | testAdminPickupCarrierResponse404 | testAdminPickupCarrierResponse413 | testAdminPickupCarrierResponse429) & {
+  headers: Headers;
+};
+
+export type testAdminPickupCarrierResponse = (testAdminPickupCarrierResponseSuccess | testAdminPickupCarrierResponseError)
+
+export const getTestAdminPickupCarrierUrl = (carrierCode: string,
+    params?: TestAdminPickupCarrierParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/admin/v1/shipping/pickup-carriers/${carrierCode}/test?${stringifiedParams}` : `/api/admin/v1/shipping/pickup-carriers/${carrierCode}/test`
+}
+
+/**
+ * @summary Run a synthetic pick-up point lookup (zero customer data) to verify carrier credentials.
+ */
+export const testAdminPickupCarrier = async (carrierCode: string,
+    params?: TestAdminPickupCarrierParams, options?: RequestInit): Promise<testAdminPickupCarrierResponse> => {
+
+  const res = await fetch(getTestAdminPickupCarrierUrl(carrierCode,params),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: testAdminPickupCarrierResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as testAdminPickupCarrierResponse
+}
+
+
+
 export type setAdminStoreRootCategoryResponse204 = {
   data: void
   status: 204
@@ -11114,10 +11271,15 @@ export type selectCartShippingResponse422 = {
   status: 422
 }
 
+export type selectCartShippingResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
 export type selectCartShippingResponseSuccess = (selectCartShippingResponse200) & {
   headers: Headers;
 };
-export type selectCartShippingResponseError = (selectCartShippingResponse404 | selectCartShippingResponse422) & {
+export type selectCartShippingResponseError = (selectCartShippingResponse404 | selectCartShippingResponse422 | selectCartShippingResponse503) & {
   headers: Headers;
 };
 
@@ -11132,14 +11294,14 @@ export const getSelectCartShippingUrl = () => {
 }
 
 /**
- * @summary Select a shipping carrier and method on the guest cart and return full recalculated totals (incl. shipping VAT).
+ * @summary Select a shipping carrier + method (and optional pick-up point) on the active guest cart.
  */
 export const selectCartShipping = async (selectCartShippingRequestDto: SelectCartShippingRequestDto, options?: RequestInit): Promise<selectCartShippingResponse> => {
 
   const res = await fetch(getSelectCartShippingUrl(),
   {
     ...options,
-    method: 'PATCH',
+    method: 'PUT',
     headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
     body: JSON.stringify(selectCartShippingRequestDto)
   }
@@ -12810,6 +12972,81 @@ export const createOrderPaymentAttempt = async (id: string,
 
   const data: createOrderPaymentAttemptResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as createOrderPaymentAttemptResponse
+}
+
+
+
+export type searchPickupPointsResponse200 = {
+  data: PickupPointSearchResponseDto
+  status: 200
+}
+
+export type searchPickupPointsResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type searchPickupPointsResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type searchPickupPointsResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type searchPickupPointsResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
+export type searchPickupPointsResponseSuccess = (searchPickupPointsResponse200) & {
+  headers: Headers;
+};
+export type searchPickupPointsResponseError = (searchPickupPointsResponse404 | searchPickupPointsResponse422 | searchPickupPointsResponse429 | searchPickupPointsResponse503) & {
+  headers: Headers;
+};
+
+export type searchPickupPointsResponse = (searchPickupPointsResponseSuccess | searchPickupPointsResponseError)
+
+export const getSearchPickupPointsUrl = (params: SearchPickupPointsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/store/v1/pickup-points?${stringifiedParams}` : `/api/store/v1/pickup-points`
+}
+
+/**
+ * - Parcel weight is read exclusively from the server-side cart (never from query params).
+ * - Results are cached in memory for 15 minutes per `(channel, carrier, method, country, postcode, weight_band)`.
+ * - Rate limited to 30 searches / cart / hour and 60 searches / IP / hour behind `TrustedProxies`.
+ * @summary Search eligible carrier pick-up points near a postcode for the active cart (`docs/specs/pickup-point-carriers.md §4`).
+ */
+export const searchPickupPoints = async (params: SearchPickupPointsParams, options?: RequestInit): Promise<searchPickupPointsResponse> => {
+
+  const res = await fetch(getSearchPickupPointsUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: searchPickupPointsResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as searchPickupPointsResponse
 }
 
 

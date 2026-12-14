@@ -49,6 +49,7 @@ import {
   orderStatusLabel,
   PAYMENT_ATTEMPT_LABELS,
   paymentStatusLabel,
+  PICKUP_VERIFICATION_LABELS,
   refundStatusLabel,
 } from '../core/admin-status-labels';
 import {
@@ -195,6 +196,7 @@ export class OrderDetailPageComponent {
   protected readonly orderLabel = orderStatusLabel;
   protected readonly paymentLabel = paymentStatusLabel;
   protected readonly fulfillmentLabel = fulfillmentStatusLabel;
+  protected readonly pickupVerificationLabels = PICKUP_VERIFICATION_LABELS;
   protected readonly attemptLabels = PAYMENT_ATTEMPT_LABELS;
   protected readonly refundLabel = refundStatusLabel;
   protected readonly dateTime = formatAdminDateTime;
@@ -436,6 +438,15 @@ export class OrderDetailPageComponent {
       this.snackbar.open('Adresse e-mail copiée.', 'Fermer', { duration: 3000 });
     } catch {
       this.snackbar.open('Impossible de copier l’adresse e-mail.', 'Fermer', { duration: 5000 });
+    }
+  }
+
+  protected async copyPickupPointId(pointId: string): Promise<void> {
+    try {
+      await this.document.defaultView?.navigator.clipboard.writeText(pointId);
+      this.snackbar.open('Identifiant du point relais copié.', 'Fermer', { duration: 3000 });
+    } catch {
+      this.snackbar.open('Impossible de copier l’identifiant du point relais.', 'Fermer', { duration: 5000 });
     }
   }
 

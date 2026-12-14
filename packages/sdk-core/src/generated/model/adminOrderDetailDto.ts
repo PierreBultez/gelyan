@@ -20,6 +20,7 @@ import type { Money } from './money';
 import type { OrderNextAction } from './orderNextAction';
 import type { OrderStatus } from './orderStatus';
 import type { PaymentStatus } from './paymentStatus';
+import type { PickupPointSnapshotDto } from './pickupPointSnapshotDto';
 
 export interface AdminOrderDetailDto {
   amount_due_display: string;
@@ -54,6 +55,7 @@ export interface AdminOrderDetailDto {
   order_status: OrderStatus;
   payment_status: PaymentStatus;
   payments: AdminOrderPaymentDto[];
+  pickup_point_snapshot?: PickupPointSnapshotDto | null;
   refunds: AdminPaymentRefundDto[];
   retention_until: string;
   /** @nullable */

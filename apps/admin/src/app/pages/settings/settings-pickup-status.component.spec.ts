@@ -1,0 +1,159 @@
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+
+import { AdminAuthService } from '../../core/admin-auth.service';
+import { AdminScopeService } from '../../core/admin-scope.service';
+import {
+  PICKUP_CARRIER_STATUS_LABELS,
+  PICKUP_VERIFICATION_LABELS,
+  pickupCarrierStatusLabel,
+} from '../../core/admin-status-labels';
+import { SettingsPickupStatusComponent } from './settings-pickup-status.component';
+
+describe('SettingsPickupStatusComponent (P1.4b)', () => {
+  let http: HttpTestingController;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      imports: [SettingsPickupStatusComponent],
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        {
+          provide: AdminAuthService,
+          useValue: { canWriteConfig: signal(true).asReadonly() } satisfies Partial<AdminAuthService>,
+        },
+        {
+          provide: AdminScopeService,
+          useValue: {
+            selectedScope: signal({
+              key: 'global',
+              label: 'Global',
+              scopeType: 'global' as const,
+              scopeId: null,
+            }).asReadonly(),
+            channels: signal([]).asReadonly(),
+          } satisfies Partial<AdminScopeService>,
+        },
+      ],
+    });
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => {
+    http.verify();
+  });
+
+  it('maps every pickup carrier status and verification label to French copy', () => {
+    expect(pickupCarrierStatusLabel('ready').label).toBe('Prêt');
+    expect(pickupCarrierStatusLabel('missing_credentials').label).toBe('Identifiants manquants');
+    expect(pickupCarrierStatusLabel('disabled').label).toBe('Désactivé');
+    expect(PICKUP_CARRIER_STATUS_LABELS['invalid_credentials'].family).toBe('danger');
+    expect(PICKUP_VERIFICATION_LABELS.unverified.label).toBe('Point non revérifié');
+  });
+
+  it('shows missing credentials warning and disables connection test when unconfigured', async () => {
+    const fixture = TestBed.createComponent(SettingsPickupStatusComponent);
+    fixture.componentRef.setInput('moduleId', 'shipping_mondial_relay');
+    fixture.detectChanges();
+
+    const req = http.expectOne('/api/admin/v1/shipping/pickup-carriers/status');
+    req.flush({
+      carriers: [
+        {
+          carrier_code: 'mondial_relay',
+          carrier_title: 'Mondial Relay',
+          config_module_id: 'shipping_mondial_relay',
+          status: 'missing_credentials',
+          message: 'Identifiants Mondial Relay manquants ou incomplets.',
+          can_test_connection: false,
+        },
+      ],
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).toContain('Identifiants manquants');
+    expect(fixture.nativeElement.textContent).toContain('Identifiants Mondial Relay manquants ou incomplets.');
+    const btn = fixture.nativeElement.querySelector('[data-testid="pickup-carrier-test-btn"]') as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
+  });
+
+  it('runs a synthetic connection test when ready and displays the French result', async () => {
+    const fixture = TestBed.createComponent(SettingsPickupStatusComponent);
+    fixture.componentRef.setInput('moduleId', 'shipping_mondial_relay');
+    fixture.detectChanges();
+
+    http.expectOne('/api/admin/v1/shipping/pickup-carriers/status').flush({
+      carriers: [
+        {
+          carrier_code: 'mondial_relay',
+          carrier_title: 'Mondial Relay',
+          config_module_id: 'shipping_mondial_relay',
+          status: 'ready',
+          message: 'Identifiants configurés et mode Point Relais actif.',
+          can_test_connection: true,
+        },
+      ],
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const btn = fixture.nativeElement.querySelector('[data-testid="pickup-carrier-test-btn"]') as HTMLButtonElement;
+    expect(btn.disabled).toBe(false);
+    btn.click();
+    fixture.detectChanges();
+
+    const post = http.expectOne('/api/admin/v1/shipping/pickup-carriers/mondial_relay/test');
+    expect(post.request.method).toBe('POST');
+    post.flush({
+      ok: true,
+      points_found: 3,
+      message: 'Connexion réussie : 3 points relais renvoyés pour le code postal de test 75011.',
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const result = fixture.nativeElement.querySelector('[data-testid="pickup-carrier-test-result"]') as HTMLElement;
+    expect(result.textContent).toContain('Connexion réussie : 3 points relais');
+  });
+
+  it('P14B-024: renders the panel for any pick-up module that declares the section, none otherwise', async () => {
+    const statuses = {
+      carriers: [
+        {
+          carrier_code: 'mondial_relay',
+          carrier_title: 'Mondial Relay',
+          config_module_id: 'shipping_mondial_relay',
+          status: 'ready',
+          message: 'Identifiants configurés.',
+          can_test_connection: true,
+        },
+        {
+          carrier_code: 'other_relay',
+          carrier_title: 'Autre relais',
+          config_module_id: 'shipping_other_relay',
+          status: 'disabled',
+          message: 'Le transporteur est désactivé sur ce canal.',
+          can_test_connection: false,
+        },
+      ],
+    };
+    const render = async (moduleId: string) => {
+      const fixture = TestBed.createComponent(SettingsPickupStatusComponent);
+      fixture.componentRef.setInput('moduleId', moduleId);
+      fixture.detectChanges();
+      http.expectOne('/api/admin/v1/shipping/pickup-carriers/status').flush(statuses);
+      await fixture.whenStable();
+      fixture.detectChanges();
+      return fixture.nativeElement as HTMLElement;
+    };
+    const other = await render('shipping_other_relay');
+    expect(other.querySelector('[data-testid="pickup-carrier-status-panel"]')).not.toBeNull();
+    expect(other.textContent).toContain('Le transporteur est désactivé sur ce canal.');
+    const standard = await render('shipping_standard');
+    expect(standard.querySelector('[data-testid="pickup-carrier-status-panel"]')).toBeNull();
+  });
+});

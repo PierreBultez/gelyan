@@ -24,7 +24,14 @@ export interface ShippingRateOptionDto {
      * @nullable
      */
   estimated_days_min?: number | null;
+  /** `true` when selecting this method requires choosing a pick-up point. */
+  is_pickup_point: boolean;
   method_code: string;
   method_title: string;
+  /**
+     * For pick-up methods: ISO 3166-1 alpha-2 countries where a point can be searched for this
+     * cart (mode and country enabled, weight band available). Empty for home delivery.
+     */
+  pickup_countries: string[];
   price_tax_included: boolean;
 }

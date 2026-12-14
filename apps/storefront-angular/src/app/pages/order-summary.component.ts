@@ -41,7 +41,15 @@ import type { OrderSnapshot } from '../core/cart-state.service';
     }
     <hr class="kp-hair" />
     <dl class="kp-dl" style="grid-template-columns: 1fr">
-      @if (order().requiresShipping !== false) {
+      @if (order().pickupPoint; as relay) {
+        <dt>Point relais ({{ relay.methodLabel }})</dt>
+        <dd data-testid="confirmation-pickup-point">
+          <span class="kp-strong block">{{ relay.name }}</span>
+          @for (line of relay.addressLines; track $index) {
+            <span class="block">{{ line }}</span>
+          }
+        </dd>
+      } @else if (order().requiresShipping !== false) {
         <dt>{{ order().shippingDisplay ? 'Livraison' : 'Adresse' }}</dt>
         <dd>{{ order().shippingAddressLine }}</dd>
       }

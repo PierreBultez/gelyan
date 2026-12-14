@@ -18365,6 +18365,322 @@
         ]
       }
     },
+    "/api/admin/v1/shipping/pickup-carriers/status": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Return credential & readiness status for every registered pick-up point shipping carrier.",
+        "operationId": "getAdminPickupCarriersStatus",
+        "parameters": [
+          {
+            "name": "channel_id",
+            "in": "query",
+            "description": "Target channel UUID (defaults to the first active channel).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "store_id",
+            "in": "query",
+            "description": "Target store UUID (defaults to the first active store of the channel).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Status of registered pick-up point carriers",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminPickupCarriersStatusResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
+    "/api/admin/v1/shipping/pickup-carriers/{carrier_code}/test": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Run a synthetic pick-up point lookup (zero customer data) to verify carrier credentials.",
+        "operationId": "testAdminPickupCarrier",
+        "parameters": [
+          {
+            "name": "carrier_code",
+            "in": "path",
+            "description": "Shipping carrier code (e.g. mondial_relay)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "channel_id",
+            "in": "query",
+            "description": "Target channel UUID (defaults to the first active channel).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "store_id",
+            "in": "query",
+            "description": "Target store UUID (defaults to the first active store of the channel).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Gelyan-Client",
+            "in": "header",
+            "description": "Client identifier required for Admin mutations",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Connection test outcome",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminPickupCarrierTestResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient role or missing CSRF header",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Carrier not found",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the allowed size",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
     "/api/admin/v1/stores/{store_id}/root-category": {
       "put": {
         "tags": [
@@ -19700,11 +20016,11 @@
       }
     },
     "/api/store/v1/cart/shipping": {
-      "patch": {
+      "put": {
         "tags": [
           "storefront"
         ],
-        "summary": "Select a shipping carrier and method on the guest cart and return full recalculated totals (incl. shipping VAT).",
+        "summary": "Select a shipping carrier + method (and optional pick-up point) on the active guest cart.",
         "operationId": "selectCartShipping",
         "requestBody": {
           "content": {
@@ -19738,7 +20054,17 @@
             }
           },
           "422": {
-            "description": "Selected shipping method is not eligible",
+            "description": "Selected shipping method or pick-up point is not eligible",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Pick-up point carrier temporarily unavailable",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -21433,6 +21759,118 @@
           },
           "422": {
             "description": "Validation error, or `payment_provider_not_retryable` for an offline provider without a hosted payment session (e.g. bank transfer)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/pickup-points": {
+      "get": {
+        "tags": [
+          "storefront"
+        ],
+        "summary": "Search eligible carrier pick-up points near a postcode for the active cart (`docs/specs/pickup-point-carriers.md §4`).",
+        "description": "- Parcel weight is read exclusively from the server-side cart (never from query params).\n- Results are cached in memory for 15 minutes per `(channel, carrier, method, country, postcode, weight_band)`.\n- Rate limited to 30 searches / cart / hour and 60 searches / IP / hour behind `TrustedProxies`.",
+        "operationId": "searchPickupPoints",
+        "parameters": [
+          {
+            "name": "carrier",
+            "in": "query",
+            "description": "Shipping carrier code (e.g. `\"mondial_relay\"`).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "method",
+            "in": "query",
+            "description": "Shipping method code (e.g. `\"relay\"` or `\"relay_xl\"`).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "country",
+            "in": "query",
+            "description": "ISO 3166-1 alpha-2 country code (`FR`, `BE`, `LU`).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "postcode",
+            "in": "query",
+            "description": "Destination postcode (validated according to `country`).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "city",
+            "in": "query",
+            "description": "Optional city name refinement.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Display-ready pick-up points sorted by distance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PickupPointSearchResponseDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Cart not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid carrier, method or postcode (`invalid_postcode`), or country not delivered by this method for this cart (`pickup_country_unavailable`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded (per cart or per IP)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Carrier pick-up point search temporarily unavailable (pickup_search_unavailable)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -24857,6 +25295,16 @@
               "$ref": "#/components/schemas/AdminOrderPaymentDto"
             }
           },
+          "pickup_point_snapshot": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PickupPointSnapshotDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "refunds": {
             "type": "array",
             "items": {
@@ -25723,6 +26171,83 @@
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "AdminPickupCarrierStatusDto": {
+        "type": "object",
+        "required": [
+          "carrier_code",
+          "carrier_title",
+          "status",
+          "message",
+          "can_test_connection"
+        ],
+        "properties": {
+          "can_test_connection": {
+            "type": "boolean"
+          },
+          "carrier_code": {
+            "type": "string"
+          },
+          "carrier_title": {
+            "type": "string"
+          },
+          "config_module_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Settings module (`config_values.module_id`) whose section hosts this carrier's connection\npanel, declared by the carrier module itself (no carrier-specific Admin branch)."
+          },
+          "message": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "description": "`disabled`, `missing_credentials`, `invalid_credentials`, `ready`, or `unavailable`."
+          }
+        }
+      },
+      "AdminPickupCarrierTestResponseDto": {
+        "type": "object",
+        "required": [
+          "carrier_code",
+          "ok",
+          "status",
+          "points_found",
+          "message"
+        ],
+        "properties": {
+          "carrier_code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "points_found": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "AdminPickupCarriersStatusResponseDto": {
+        "type": "object",
+        "required": [
+          "carriers"
+        ],
+        "properties": {
+          "carriers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminPickupCarrierStatusDto"
+            }
           }
         }
       },
@@ -26890,7 +27415,8 @@
           "pickup_point_snapshot": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/Value"
+                "$ref": "#/components/schemas/PickupPointSnapshotDto",
+                "description": "Frozen pick-up point, with the same typed projection as the order detail (P14B-029).\n`null` for home delivery and for historical shipments without a point."
               },
               {
                 "type": "null"
@@ -27608,6 +28134,16 @@
             "items": {
               "$ref": "#/components/schemas/CartItemDto"
             }
+          },
+          "pickup_point_snapshot": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PickupPointSnapshotDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "requires_shipping": {
             "type": "boolean",
@@ -28862,7 +29398,6 @@
       },
       "CustomerOrderDetailDto": {
         "type": "object",
-        "description": "Order detail shared by the customer area and guest tracking. Statuses are codes for the\nstorefront's shared label map; money is pre-rendered; addresses are display lines.",
         "required": [
           "id",
           "order_number",
@@ -28930,6 +29465,16 @@
           },
           "payment_status": {
             "type": "string"
+          },
+          "pickup_point": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CustomerPickupPointDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "shipments": {
             "type": "array",
@@ -29063,6 +29608,37 @@
           "total": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "CustomerPickupPointDto": {
+        "type": "object",
+        "description": "Order detail shared by the customer area and guest tracking. Statuses are codes for the\nstorefront's shared label map; money is pre-rendered; addresses are display lines.",
+        "required": [
+          "name",
+          "street_lines",
+          "postcode",
+          "city",
+          "country_code"
+        ],
+        "properties": {
+          "city": {
+            "type": "string"
+          },
+          "country_code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "postcode": {
+            "type": "string"
+          },
+          "street_lines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -29213,6 +29789,46 @@
           },
           "new_email": {
             "type": "string"
+          }
+        }
+      },
+      "FormattedClosureDto": {
+        "type": "object",
+        "required": [
+          "from",
+          "to",
+          "display"
+        ],
+        "properties": {
+          "display": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        }
+      },
+      "FormattedOpeningDayDto": {
+        "type": "object",
+        "required": [
+          "weekday",
+          "day_label",
+          "hours_display"
+        ],
+        "properties": {
+          "day_label": {
+            "type": "string"
+          },
+          "hours_display": {
+            "type": "string"
+          },
+          "weekday": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
           }
         }
       },
@@ -30154,6 +30770,222 @@
           "failed"
         ]
       },
+      "PickupPointSearchItemDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "carrier_code",
+          "method_code",
+          "name",
+          "street_lines",
+          "postcode",
+          "city",
+          "country_code",
+          "point_kind",
+          "point_kind_label",
+          "opening_hours",
+          "closures"
+        ],
+        "properties": {
+          "carrier_code": {
+            "type": "string"
+          },
+          "city": {
+            "type": "string"
+          },
+          "closures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FormattedClosureDto"
+            }
+          },
+          "country_code": {
+            "type": "string"
+          },
+          "distance_display": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "distance_meters": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "method_code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "opening_hours": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FormattedOpeningDayDto"
+            }
+          },
+          "point_kind": {
+            "type": "string"
+          },
+          "point_kind_label": {
+            "type": "string"
+          },
+          "postcode": {
+            "type": "string"
+          },
+          "street_lines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "wheelchair_accessible": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "PickupPointSearchResponseDto": {
+        "type": "object",
+        "required": [
+          "carrier_code",
+          "method_code",
+          "country_code",
+          "postcode",
+          "points"
+        ],
+        "properties": {
+          "carrier_code": {
+            "type": "string"
+          },
+          "country_code": {
+            "type": "string"
+          },
+          "method_code": {
+            "type": "string"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PickupPointSearchItemDto"
+            }
+          },
+          "postcode": {
+            "type": "string"
+          }
+        }
+      },
+      "PickupPointSnapshotDto": {
+        "type": "object",
+        "required": [
+          "schema",
+          "carrier_code",
+          "method_code",
+          "point_id",
+          "name",
+          "street_lines",
+          "postcode",
+          "city",
+          "country_code",
+          "opening_hours",
+          "selected_at",
+          "selected_at_display",
+          "is_unverified"
+        ],
+        "properties": {
+          "carrier_code": {
+            "type": "string"
+          },
+          "checked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "checked_at_display": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "city": {
+            "type": "string"
+          },
+          "country_code": {
+            "type": "string"
+          },
+          "is_unverified": {
+            "type": "boolean",
+            "description": "`true` when PlaceOrder proceeded during a carrier outage within 24 h (`checked_at == null`)."
+          },
+          "method_code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "opening_hours": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FormattedOpeningDayDto"
+            }
+          },
+          "point_id": {
+            "type": "string"
+          },
+          "postcode": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "selected_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "selected_at_display": {
+            "type": "string"
+          },
+          "street_lines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "PickupRecipientDto": {
+        "type": "object",
+        "required": [
+          "first_name",
+          "last_name",
+          "phone"
+        ],
+        "properties": {
+          "first_name": {
+            "type": "string"
+          },
+          "last_name": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string",
+            "description": "Mobile phone number for carrier pick-up notifications (validated & normalized to E.164)."
+          }
+        }
+      },
       "PlaceOrderRequestDto": {
         "type": "object",
         "required": [
@@ -30204,10 +31036,35 @@
             "$ref": "#/components/schemas/Money",
             "description": "Client-verified grand total; rejected with `409 urn:gelyan:error:price_changed` on drift."
           },
+          "expected_pickup_country_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Country (ISO 3166-1 alpha-2) of the pick-up point shown as confirmed. Point ids are only\nunique per country; a mismatch is refused with `409 cart_changed`."
+          },
+          "expected_pickup_point_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pick-up point id shown as confirmed when the buyer submitted. A mismatch with the cart's\nselection (newer choice in another tab, selection still in flight) is refused with\n`409 cart_changed`."
+          },
           "payment_provider_code": {
             "type": "string",
             "description": "Payment provider code (`\"bank_transfer\"` or `\"stripe\"`).",
             "example": "bank_transfer"
+          },
+          "pickup_recipient": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PickupRecipientDto",
+                "description": "Recipient details required when delivering to a carrier pick-up point."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "save_address": {
             "type": "boolean",
@@ -30301,12 +31158,28 @@
           "payment_status": {
             "$ref": "#/components/schemas/PaymentStatus"
           },
+          "pickup_point_snapshot": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PickupPointSnapshotDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "redirect_url": {
             "type": [
               "string",
               "null"
             ],
             "description": "Hosted PSP redirect URL (populated for Stripe Checkout Sessions; omitted for offline Bank Transfer)."
+          },
+          "shipping_description": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "tracking_token": {
             "type": "string",
@@ -32091,6 +32964,20 @@
           "method_code": {
             "type": "string",
             "example": "flat_rate"
+          },
+          "pickup_country_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ISO 3166-1 alpha-2 country code of the selected pick-up point (`FR`, `BE`, `LU`)."
+          },
+          "pickup_point_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Carrier-opaque pick-up point identifier (only accepted for pick-up shipping methods)."
           }
         }
       },
@@ -32305,7 +33192,9 @@
           "method_title",
           "amount",
           "amount_display",
-          "price_tax_included"
+          "price_tax_included",
+          "is_pickup_point",
+          "pickup_countries"
         ],
         "properties": {
           "amount": {
@@ -32344,12 +33233,27 @@
             "format": "int32",
             "minimum": 0
           },
+          "is_pickup_point": {
+            "type": "boolean",
+            "description": "`true` when selecting this method requires choosing a pick-up point."
+          },
           "method_code": {
             "type": "string",
             "example": "flat_rate"
           },
           "method_title": {
             "type": "string"
+          },
+          "pickup_countries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "For pick-up methods: ISO 3166-1 alpha-2 countries where a point can be searched for this\ncart (mode and country enabled, weight band available). Empty for home delivery.",
+            "example": [
+              "FR",
+              "BE"
+            ]
           },
           "price_tax_included": {
             "type": "boolean"

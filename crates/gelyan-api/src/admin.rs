@@ -1616,3 +1616,206 @@ pub async fn patch_legal_entity_tax_regime(
 
     Ok(Json(updated.into()))
 }
+
+#[derive(Debug, Deserialize, IntoParams)]
+pub struct AdminPickupScopeQuery {
+    /// Target channel UUID (defaults to the first active channel).
+    pub channel_id: Option<Uuid>,
+    /// Target store UUID (defaults to the first active store of the channel).
+    pub store_id: Option<Uuid>,
+}
+
+async fn resolve_pickup_admin_scope(
+    db: &sqlx::PgPool,
+    channel_id: Option<Uuid>,
+    store_id: Option<Uuid>,
+) -> Result<(Uuid, Uuid), GelyanError> {
+    let scopes = list_admin_scopes(db).await?;
+    let channel = match channel_id {
+        Some(cid) => scopes
+            .iter()
+            .find(|c| c.id == cid)
+            .ok_or_else(|| GelyanError::NotFound {
+                resource: format!("channel {cid}"),
+            })?,
+        None => scopes.first().ok_or_else(|| GelyanError::NotFound {
+            resource: "channel".to_owned(),
+        })?,
+    };
+    let store =
+        match store_id {
+            Some(sid) => channel.stores.iter().find(|s| s.id == sid).ok_or_else(|| {
+                GelyanError::NotFound {
+                    resource: format!("store {sid}"),
+                }
+            })?,
+            None => channel
+                .stores
+                .first()
+                .ok_or_else(|| GelyanError::NotFound {
+                    resource: "store".to_owned(),
+                })?,
+        };
+    Ok((channel.id, store.id))
+}
+
+/// Return credential & readiness status for every registered pick-up point shipping carrier.
+#[utoipa::path(
+    get,
+    path = "/api/admin/v1/shipping/pickup-carriers/status",
+    operation_id = "getAdminPickupCarriersStatus",
+    tag = "admin",
+    params(AdminPickupScopeQuery),
+    responses(
+        (status = 200, description = "Status of registered pick-up point carriers", body = crate::dto::AdminPickupCarriersStatusResponseDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn get_pickup_carriers_status(
+    State(state): State<AppState>,
+    _auth: AuthenticatedAdmin,
+    Query(query): Query<AdminPickupScopeQuery>,
+) -> Result<Json<crate::dto::AdminPickupCarriersStatusResponseDto>, ApiError> {
+    const INSTANCE: &str = "/api/admin/v1/shipping/pickup-carriers/status";
+    let (channel_id, store_id) =
+        resolve_pickup_admin_scope(&state.db, query.channel_id, query.store_id)
+            .await
+            .map_err(|err| ApiError::from(err).with_instance(INSTANCE))?;
+
+    let mut carriers = Vec::new();
+    for carrier in state.registry.shipping_carriers_vec() {
+        if !carrier.supports_pickup_points() {
+            continue;
+        }
+        let status = carrier.pickup_connection_status(channel_id, store_id).await;
+        let (status_code, message, can_test) = match status {
+            gelyan_ext::PickupCarrierStatus::Disabled => (
+                "disabled",
+                "Le transporteur est désactivé sur ce canal.",
+                false,
+            ),
+            gelyan_ext::PickupCarrierStatus::MissingCredentials => (
+                "missing_credentials",
+                "Identifiants manquants : renseignez les identifiants du transporteur dans les réglages ci-dessous pour activer les points relais au checkout.",
+                false,
+            ),
+            gelyan_ext::PickupCarrierStatus::InvalidCredentials => (
+                "invalid_credentials",
+                "Identifiants invalides : vérifiez le format des identifiants du transporteur.",
+                false,
+            ),
+            gelyan_ext::PickupCarrierStatus::Ready => (
+                "ready",
+                "Identifiants configurés. Vous pouvez lancer un test de connexion.",
+                true,
+            ),
+            gelyan_ext::PickupCarrierStatus::Unavailable => (
+                "unavailable",
+                "Impossible de lire la configuration du transporteur pour le moment.",
+                false,
+            ),
+        };
+        carriers.push(crate::dto::AdminPickupCarrierStatusDto {
+            carrier_code: carrier.code().to_owned(),
+            carrier_title: carrier.title().to_owned(),
+            config_module_id: carrier.pickup_config_module_id().map(str::to_owned),
+            status: status_code.to_owned(),
+            message: message.to_owned(),
+            can_test_connection: can_test,
+        });
+    }
+
+    Ok(Json(crate::dto::AdminPickupCarriersStatusResponseDto {
+        carriers,
+    }))
+}
+
+/// Run a synthetic pick-up point lookup (zero customer data) to verify carrier credentials.
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/shipping/pickup-carriers/{carrier_code}/test",
+    operation_id = "testAdminPickupCarrier",
+    tag = "admin",
+    params(
+        ("carrier_code" = String, Path, description = "Shipping carrier code (e.g. mondial_relay)"),
+        AdminPickupScopeQuery,
+    ),
+    responses(
+        (status = 200, description = "Connection test outcome", body = crate::dto::AdminPickupCarrierTestResponseDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Insufficient role or missing CSRF header", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Carrier not found", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn post_test_pickup_carrier(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    Path(carrier_code): Path<String>,
+    Query(query): Query<AdminPickupScopeQuery>,
+) -> Result<Json<crate::dto::AdminPickupCarrierTestResponseDto>, ApiError> {
+    let instance = format!("/api/admin/v1/shipping/pickup-carriers/{carrier_code}/test");
+    require_config_write_role(&auth, &instance)?;
+
+    let (channel_id, store_id) =
+        resolve_pickup_admin_scope(&state.db, query.channel_id, query.store_id)
+            .await
+            .map_err(|err| ApiError::from(err).with_instance(&instance))?;
+
+    let carrier = state
+        .registry
+        .shipping_carriers_vec()
+        .into_iter()
+        .find(|c| c.code() == carrier_code.trim())
+        .ok_or_else(|| {
+            ApiError::from(GelyanError::NotFound {
+                resource: format!("shipping carrier {carrier_code}"),
+            })
+            .with_instance(&instance)
+        })?;
+
+    let resp = match carrier.test_pickup_connection(channel_id, store_id).await {
+        Ok(points_found) => crate::dto::AdminPickupCarrierTestResponseDto {
+            carrier_code: carrier.code().to_owned(),
+            ok: true,
+            status: "ready".to_owned(),
+            points_found,
+            message: format!(
+                "Connexion réussie ({points_found} point(s) relais trouvé(s) lors du test de connexion)."
+            ),
+        },
+        Err(err) => {
+            let (status, message) = match gelyan_ext::classify_carrier_error(&err) {
+                Some(gelyan_ext::CarrierErrorCategory::Misconfigured) => (
+                    "invalid_credentials",
+                    "Identifiants manquants, invalides ou compte transporteur non activé.",
+                ),
+                Some(gelyan_ext::CarrierErrorCategory::Rejected) => (
+                    "rejected",
+                    "La requête de test a été refusée par le transporteur. Vérifiez vos paramètres.",
+                ),
+                Some(gelyan_ext::CarrierErrorCategory::Unavailable) | None => (
+                    "unavailable",
+                    "Le service transporteur est momentanément injoignable (délai dépassé ou indisponibilité).",
+                ),
+            };
+            crate::dto::AdminPickupCarrierTestResponseDto {
+                carrier_code: carrier.code().to_owned(),
+                ok: false,
+                status: status.to_owned(),
+                points_found: 0,
+                message: message.to_owned(),
+            }
+        }
+    };
+
+    tracing::info!(
+        target: "gelyan::audit",
+        admin_id = %auth.session.admin.id,
+        carrier_code = %carrier.code(),
+        ok = resp.ok,
+        status = %resp.status,
+        "admin tested pick-up carrier connection"
+    );
+
+    Ok(Json(resp))
+}

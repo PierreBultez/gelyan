@@ -7,6 +7,7 @@
  */
 import type { AdminShipmentItemDto } from './adminShipmentItemDto';
 import type { AdminShipmentTrackDto } from './adminShipmentTrackDto';
+import type { PickupPointSnapshotDto } from './pickupPointSnapshotDto';
 import type { ShipmentStatusDto } from './shipmentStatusDto';
 import type { Value } from './value';
 
@@ -20,7 +21,7 @@ export interface AdminShipmentDetailDto {
   legal_entity_id: string;
   method_code: string;
   order_id: string;
-  pickup_point_snapshot?: Value | null;
+  pickup_point_snapshot?: PickupPointSnapshotDto | null;
   shipment_number: string;
   /** @nullable */
   shipped_at?: string | null;

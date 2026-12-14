@@ -341,16 +341,152 @@ pub trait PaymentProvider: Send + Sync {
     ) -> Result<PaymentInitiationResult, GelyanError>;
 }
 
-/// Out-of-home pick-up point / relay location descriptor (French/EU relay delivery, P1).
+/// Kind of out-of-home pick-up point (`docs/specs/pickup-point-carriers.md §2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PickupPointKind {
+    #[default]
+    Shop,
+    Locker,
+    Other,
+}
+
+/// Single opening time slot within a day (`time::Time`, local to the point).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpeningSlot {
+    pub opens: time::Time,
+    pub closes: time::Time,
+}
+
+/// Opening slots for one ISO weekday (`1 = Monday` ..= `7 = Sunday`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpeningDay {
+    /// ISO weekday: `1` = Monday ..= `7` = Sunday.
+    pub weekday: u8,
+    pub slots: Vec<OpeningSlot>,
+}
+
+/// Announced future closure period (`from..=to`, inclusive).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClosurePeriod {
+    pub from: time::Date,
+    pub to: time::Date,
+}
+
+/// Out-of-home pick-up point / relay location descriptor (`docs/specs/pickup-point-carriers.md §2`).
+///
+/// Carrier-specific field names never cross this boundary. Coordinates use exact [`Decimal`]
+/// degrees (never `f32`/`f64`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PickupPoint {
+    /// Carrier's point identifier, opaque to Gelyan.
     pub id: String,
     pub carrier_code: String,
+    pub method_code: String,
     pub name: String,
-    pub street_line1: String,
-    pub city: String,
+    /// 1 to 3 street address lines.
+    pub street_lines: Vec<String>,
     pub postcode: String,
+    pub city: String,
+    /// ISO 3166-1 alpha-2 country code.
     pub country_code: String,
+    /// Decimal degrees (never `f64`).
+    pub latitude: Option<Decimal>,
+    /// Decimal degrees (never `f64`).
+    pub longitude: Option<Decimal>,
+    /// Distance in meters from the searched location.
+    pub distance_meters: Option<u32>,
+    pub opening_hours: Vec<OpeningDay>,
+    /// Announced future closure periods.
+    pub closures: Vec<ClosurePeriod>,
+    pub max_weight_grams: Option<i64>,
+    pub point_kind: PickupPointKind,
+    pub wheelchair_accessible: Option<bool>,
+}
+
+/// Search parameters passed to [`ShippingCarrier::search_pickup_points`]
+/// (`docs/specs/pickup-point-carriers.md §2`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PickupPointSearch {
+    pub carrier_code: String,
+    pub method_code: String,
+    pub country_code: String,
+    pub postcode: String,
+    pub city: Option<String>,
+    pub total_weight_grams: i64,
+    /// Bounded `1..=20`.
+    pub max_results: u8,
+}
+
+/// Sanitized error category returned by carrier crates (`docs/specs/pickup-point-carriers.md §2`).
+///
+/// Raw carrier error strings never cross into shopper responses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CarrierErrorCategory {
+    /// Timeout, HTTP 5xx, maintenance, or unreadable response.
+    Unavailable,
+    /// Carrier refused the search or lookup input (e.g. invalid postcode, country, weight or a
+    /// service the merchant account may not use). Never tolerated at PlaceOrder.
+    Rejected,
+    /// Carrier credentials are missing or refused by the carrier.
+    Misconfigured,
+}
+
+/// Machine error code for [`CarrierErrorCategory::Unavailable`].
+pub const CARRIER_ERROR_UNAVAILABLE: &str = "pickup_search_unavailable";
+/// Machine error code for [`CarrierErrorCategory::Rejected`].
+pub const CARRIER_ERROR_REJECTED: &str = "carrier_rejected";
+/// Machine error code for [`CarrierErrorCategory::Misconfigured`].
+pub const CARRIER_ERROR_MISCONFIGURED: &str = "carrier_misconfigured";
+
+/// Construct a sanitized [`GelyanError`] for a carrier failure category (zero carrier text).
+#[must_use]
+pub fn carrier_error(category: CarrierErrorCategory) -> GelyanError {
+    match category {
+        CarrierErrorCategory::Unavailable => GelyanError::ServiceUnavailableCode {
+            code: CARRIER_ERROR_UNAVAILABLE.to_owned(),
+            message: "pick-up point search is temporarily unavailable".to_owned(),
+        },
+        CarrierErrorCategory::Rejected => GelyanError::Validation {
+            code: CARRIER_ERROR_REJECTED.to_owned(),
+            message: "the pick-up point search input was rejected".to_owned(),
+            fields: BTreeMap::new(),
+        },
+        CarrierErrorCategory::Misconfigured => GelyanError::ServiceUnavailableCode {
+            code: CARRIER_ERROR_MISCONFIGURED.to_owned(),
+            message: "pick-up point carrier credentials are missing or invalid".to_owned(),
+        },
+    }
+}
+
+/// Extract the [`CarrierErrorCategory`] from a [`GelyanError`] produced by a carrier crate.
+#[must_use]
+pub fn classify_carrier_error(err: &GelyanError) -> Option<CarrierErrorCategory> {
+    match err {
+        GelyanError::ServiceUnavailableCode { code, .. } if code == CARRIER_ERROR_UNAVAILABLE => {
+            Some(CarrierErrorCategory::Unavailable)
+        }
+        GelyanError::ServiceUnavailableCode { code, .. } if code == CARRIER_ERROR_MISCONFIGURED => {
+            Some(CarrierErrorCategory::Misconfigured)
+        }
+        GelyanError::ServiceUnavailable { .. } => Some(CarrierErrorCategory::Unavailable),
+        GelyanError::Validation { code, .. } if code == CARRIER_ERROR_REJECTED => {
+            Some(CarrierErrorCategory::Rejected)
+        }
+        _ => None,
+    }
+}
+
+/// Configuration & connection health status reported by a pick-up carrier to the Admin UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PickupCarrierStatus {
+    Disabled,
+    Ready,
+    MissingCredentials,
+    InvalidCredentials,
+    Unavailable,
 }
 
 /// Cart context passed to [`ShippingCarrier::quote_rates`] to compute shipping options.
@@ -389,9 +525,18 @@ pub struct ShippingRateQuote {
     pub price_tax_included: bool,
     pub estimated_days_min: Option<u16>,
     pub estimated_days_max: Option<u16>,
+    /// `true` when selecting this method requires choosing a pick-up point.
+    #[serde(default)]
+    pub is_pickup_point: bool,
+    /// For pick-up methods: ISO-2 countries where a point may be searched for this cart weight.
+    #[serde(default)]
+    pub pickup_countries: Vec<String>,
 }
 
 /// Shipping carrier extension trait (implemented by `gelyan-shipping-*` crates).
+///
+/// Label generation methods (`supports_labels`, `create_label`) are intentionally reserved for
+/// Sprint P1.4h (`docs/specs/pickup-point-carriers.md §6`).
 #[async_trait]
 pub trait ShippingCarrier: Send + Sync {
     /// Stable carrier code stored in `carts` / `orders`.
@@ -403,6 +548,14 @@ pub trait ShippingCarrier: Send + Sync {
     /// Whether this carrier supports out-of-home pick-up points / relays.
     fn supports_pickup_points(&self) -> bool {
         false
+    }
+
+    /// Whether a specific `method_code` of this carrier delivers to a pick-up point.
+    ///
+    /// Defaults to [`Self::supports_pickup_points`]; carriers offering both home and relay methods
+    /// override this per method.
+    fn method_supports_pickup_points(&self, _method_code: &str) -> bool {
+        self.supports_pickup_points()
     }
 
     /// Scope-aware enablement check honoring live `config_values` overrides when wired.
@@ -420,6 +573,112 @@ pub trait ShippingCarrier: Send + Sync {
         _request: &ShippingRateRequest,
     ) -> Result<Vec<ShippingRateQuote>, GelyanError> {
         Ok(Vec::new())
+    }
+
+    /// Search nearby pick-up points sorted by distance.
+    ///
+    /// Points that cannot accept `search.total_weight_grams` or are closed for the entire coming
+    /// week are excluded by the carrier crate. Must be called strictly outside SQL transactions.
+    async fn search_pickup_points(
+        &self,
+        _channel_id: Uuid,
+        _store_id: Uuid,
+        _search: &PickupPointSearch,
+    ) -> Result<Vec<PickupPoint>, GelyanError> {
+        Err(GelyanError::Validation {
+            code: "pickup_points_not_supported".to_owned(),
+            message: format!("carrier '{}' does not support pick-up points", self.code()),
+            fields: BTreeMap::new(),
+        })
+    }
+
+    /// Fresh single-point lookup by carrier-opaque `id`, used at selection and before `PlaceOrder`.
+    ///
+    /// `total_weight_grams` is the current server-side parcel weight: the carrier must confirm the
+    /// point can take it (carriers that do not publish a point's own capacity filter on it).
+    /// `Ok(None)` means the point no longer exists, no longer accepts parcels, cannot take this
+    /// weight, or the carrier answered for another country. Must be called strictly outside SQL
+    /// transactions.
+    async fn get_pickup_point(
+        &self,
+        _channel_id: Uuid,
+        _store_id: Uuid,
+        _method_code: &str,
+        _country_code: &str,
+        _id: &str,
+        _total_weight_grams: i64,
+    ) -> Result<Option<PickupPoint>, GelyanError> {
+        Err(GelyanError::Validation {
+            code: "pickup_points_not_supported".to_owned(),
+            message: format!("carrier '{}' does not support pick-up points", self.code()),
+            fields: BTreeMap::new(),
+        })
+    }
+
+    /// Resolve the cache weight-band bucket (upper bound in grams) for a cart weight so repeated
+    /// searches within the same bucket share a cache entry without mixing incompatible point caps.
+    async fn pickup_weight_band_key(
+        &self,
+        _channel_id: Uuid,
+        _store_id: Uuid,
+        _method_code: &str,
+        _country_code: &str,
+        total_weight_grams: i64,
+    ) -> Result<i64, GelyanError> {
+        Ok(total_weight_grams)
+    }
+
+    /// ISO-2 destination countries in which `method_code` can currently deliver a parcel of
+    /// `total_weight_grams` (method enabled, country enabled, a pricing band exists). Evaluated on
+    /// every search before any cache read so configuration changes apply immediately.
+    async fn pickup_eligible_countries(
+        &self,
+        _channel_id: Uuid,
+        _store_id: Uuid,
+        _method_code: &str,
+        _total_weight_grams: i64,
+    ) -> Result<Vec<String>, GelyanError> {
+        Ok(Vec::new())
+    }
+
+    /// Admin configuration module id (`config_values.module_id`) whose settings section hosts this
+    /// carrier's connection panel, when the carrier supports pick-up points.
+    fn pickup_config_module_id(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Configured maximum number of pick-up points to return for a search in this scope.
+    async fn pickup_max_results(
+        &self,
+        _channel_id: Uuid,
+        _store_id: Uuid,
+    ) -> Result<u8, GelyanError> {
+        Ok(10)
+    }
+
+    /// Effective configuration readiness for the Admin settings page (performs no network call).
+    async fn pickup_connection_status(
+        &self,
+        _channel_id: Uuid,
+        _store_id: Uuid,
+    ) -> PickupCarrierStatus {
+        PickupCarrierStatus::Disabled
+    }
+
+    /// Synthetic connectivity probe for the Admin "Tester la connexion" action (zero customer data).
+    async fn test_pickup_connection(
+        &self,
+        _channel_id: Uuid,
+        _store_id: Uuid,
+    ) -> Result<usize, GelyanError> {
+        Err(GelyanError::Validation {
+            code: "pickup_points_not_supported".to_owned(),
+            message: format!(
+                "carrier '{}' does not support connection tests",
+                self.code()
+            ),
+            fields: BTreeMap::new(),
+        })
     }
 }
 

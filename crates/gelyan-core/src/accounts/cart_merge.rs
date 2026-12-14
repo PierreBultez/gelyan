@@ -371,10 +371,17 @@ pub async fn merge_at_sign_in(
         }
     }
 
+    let had_pickup_snapshot: bool =
+        sqlx::query_scalar("SELECT pickup_point_snapshot IS NOT NULL FROM carts WHERE id = $1")
+            .bind(target)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+
     if reset_shipping {
         sqlx::query(
             "UPDATE carts SET shipping_carrier_code = NULL, shipping_method_code = NULL,
-                    updated_at = now() WHERE id = $1",
+                    pickup_point_snapshot = NULL, updated_at = now() WHERE id = $1",
         )
         .bind(target)
         .execute(&mut *tx)
@@ -432,9 +439,12 @@ pub async fn merge_at_sign_in(
     };
 
     if let Some(cart) = &cart {
-        // The recalculation may drop the delivery method on its own (last physical line
-        // removed): announce it once, like a reset made by the merge.
-        if had_shipping && !reset_shipping && cart.shipping_method_code.is_none() {
+        // The recalculation may drop the delivery method or pick-up point snapshot on its own
+        // (e.g. last physical line removed or merged weight exceeds relay point limit): announce
+        // it once, like a reset made by the merge.
+        let shipping_or_pickup_dropped = (had_shipping && cart.shipping_method_code.is_none())
+            || (had_pickup_snapshot && cart.pickup_point_snapshot.is_none());
+        if !reset_shipping && shipping_or_pickup_dropped {
             adjustments.push(CartAdjustment {
                 kind: CartAdjustmentKind::ShippingMethodReset,
                 product_id: None,

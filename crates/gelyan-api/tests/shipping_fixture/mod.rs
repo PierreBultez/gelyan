@@ -33,6 +33,8 @@ impl ShippingCarrier for TestShipping {
             price_tax_included: true,
             estimated_days_min: None,
             estimated_days_max: None,
+            is_pickup_point: false,
+            pickup_countries: Vec::new(),
         }])
     }
 }

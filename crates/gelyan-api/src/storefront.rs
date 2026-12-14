@@ -12,13 +12,19 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gelyan_core::{
-    CreatePaymentAttemptInput, PlaceOrderInput, add_cart_item_with_services,
-    create_order_payment_attempt, get_guest_cart_with_services, get_storefront_bootstrap,
-    quote_cart_shipping_rates, remove_cart_item_with_services, resolve_storefront_path_page,
-    search_storefront_products, select_cart_shipping_method, update_cart_destination_with_services,
-    update_cart_item_with_services,
+    CreatePaymentAttemptInput, PickupRecipientInput, PickupSearchCacheKey, PlaceOrderInput,
+    PlaceOrderPickupOptions, add_cart_item_with_services, create_order_payment_attempt,
+    format_closures_fr, format_distance_fr, format_opening_hours_fr, format_point_kind_fr,
+    get_guest_cart_with_services, get_storefront_bootstrap, place_order_for_storefront_with_pickup,
+    quote_cart_shipping_rates, read_cart_pickup_search_context, remove_cart_item_with_services,
+    resolve_storefront_path_page, search_storefront_products,
+    select_cart_shipping_method_with_pickup, update_cart_destination_with_services,
+    update_cart_item_with_services, validate_search_postcode,
 };
-use gelyan_ext::{NoopSearchEngine, SearchEngine};
+use gelyan_ext::{
+    CarrierErrorCategory, NoopSearchEngine, PickupPointKind, PickupPointSearch, SearchEngine,
+    classify_carrier_error,
+};
 use gelyan_types::{GelyanError, ProblemDetails};
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -28,11 +34,13 @@ use uuid::Uuid;
 use crate::catalog_dto::StorefrontSearchResponseDto;
 use crate::dto::{
     AddCartItemRequestDto, CartResponseDto, CartShippingRatesResponseDto,
-    CreatePaymentAttemptRequestDto, PaymentAttemptResponseDto, PlaceOrderRequestDto,
-    PlaceOrderResponseDto, ResolveRouteResponseDto, SelectCartShippingRequestDto,
-    StorefrontBootstrapDto, StorefrontPaymentMethodDto, UpdateCartDestinationRequestDto,
-    UpdateCartItemRequestDto,
+    CreatePaymentAttemptRequestDto, FormattedClosureDto, FormattedOpeningDayDto,
+    PaymentAttemptResponseDto, PickupPointSearchItemDto, PickupPointSearchResponseDto,
+    PlaceOrderRequestDto, PlaceOrderResponseDto, ResolveRouteResponseDto,
+    SelectCartShippingRequestDto, StorefrontBootstrapDto, StorefrontPaymentMethodDto,
+    UpdateCartDestinationRequestDto, UpdateCartItemRequestDto,
 };
+use crate::security::{OptionalPeerAddr, client_ip_from_request};
 use crate::{ApiError, AppState};
 
 /// Header name carrying the opaque guest cart token on transactional cart & checkout endpoints.
@@ -475,8 +483,319 @@ pub async fn get_cart_shipping_rates(
 }
 
 /// Select a shipping carrier and method on the guest cart and return full recalculated totals (incl. shipping VAT).
+#[derive(Debug, Deserialize, IntoParams)]
+pub struct PickupPointSearchQuery {
+    /// Shipping carrier code (e.g. `"mondial_relay"`).
+    pub carrier: String,
+    /// Shipping method code (e.g. `"relay"` or `"relay_xl"`).
+    pub method: String,
+    /// ISO 3166-1 alpha-2 country code (`FR`, `BE`, `LU`).
+    pub country: String,
+    /// Destination postcode (validated according to `country`).
+    pub postcode: String,
+    /// Optional city name refinement.
+    #[serde(default)]
+    pub city: Option<String>,
+}
+
+fn rate_limit_429_response(instance: &str, retry_after_secs: u64) -> Response {
+    let mut problem = ProblemDetails::new(
+        "too_many_requests",
+        "Too Many Requests",
+        StatusCode::TOO_MANY_REQUESTS.as_u16(),
+    )
+    .with_detail("Too many pick-up point searches. Please wait before trying again.")
+    .with_instance(instance);
+    problem.extensions.insert(
+        "retry_after_seconds".to_owned(),
+        serde_json::json!(retry_after_secs),
+    );
+    let mut resp = (
+        StatusCode::TOO_MANY_REQUESTS,
+        [(header::CONTENT_TYPE, "application/problem+json")],
+        Json(problem),
+    )
+        .into_response();
+    if let Ok(val) = HeaderValue::from_str(&retry_after_secs.to_string()) {
+        resp.headers_mut().insert(header::RETRY_AFTER, val);
+    }
+    resp
+}
+
+/// Search eligible carrier pick-up points near a postcode for the active cart (`docs/specs/pickup-point-carriers.md §4`).
+///
+/// - Parcel weight is read exclusively from the server-side cart (never from query params).
+/// - Results are cached in memory for 15 minutes per `(channel, carrier, method, country, postcode, weight_band)`.
+/// - Rate limited to 30 searches / cart / hour and 60 searches / IP / hour behind `TrustedProxies`.
 #[utoipa::path(
-    patch,
+    get,
+    path = "/api/store/v1/pickup-points",
+    operation_id = "searchPickupPoints",
+    tag = "storefront",
+    params(PickupPointSearchQuery),
+    responses(
+        (status = 200, description = "Display-ready pick-up points sorted by distance", body = PickupPointSearchResponseDto),
+        (status = 404, description = "Cart not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Invalid carrier, method or postcode (`invalid_postcode`), or country not delivered by this method for this cart (`pickup_country_unavailable`)", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 429, description = "Rate limit exceeded (per cart or per IP)", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "Carrier pick-up point search temporarily unavailable (pickup_search_unavailable)", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn get_pickup_points(
+    State(state): State<AppState>,
+    OptionalPeerAddr(peer_addr): OptionalPeerAddr,
+    headers: HeaderMap,
+    Query(query): Query<PickupPointSearchQuery>,
+) -> Result<Response, ApiError> {
+    const INSTANCE: &str = "/api/store/v1/pickup-points";
+
+    let token = require_cart_token(&headers)?;
+
+    // Enforce 60/IP/hour behind TrustedProxies first so invalid traffic cannot exhaust DB connections.
+    // Fail closed to 127.0.0.1 when ConnectInfo is absent, consistent with `enforce_rate_limit`.
+    let client_ip = client_ip_from_request(peer_addr, &headers, &state.trusted_proxies)
+        .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    if let Err(retry_after) = state.pickup_ip_limiter.check(client_ip) {
+        return Ok(rate_limit_429_response(INSTANCE, retry_after));
+    }
+
+    // Load server-authoritative cart weight & scope strictly outside any SQL transaction.
+    let search_ctx = read_cart_pickup_search_context(&state.db, token)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(INSTANCE))?;
+
+    // Enforce 30/cart/hour cap.
+    if let Err(retry_after) = state.pickup_cart_limiter.check(search_ctx.cart_id) {
+        return Ok(rate_limit_429_response(INSTANCE, retry_after));
+    }
+
+    if !search_ctx.has_physical_items {
+        return Err(ApiError::from(GelyanError::Validation {
+            code: "pickup_point_not_expected".to_owned(),
+            message: "virtual carts cannot search pick-up points".to_owned(),
+            fields: BTreeMap::new(),
+        })
+        .with_instance(INSTANCE));
+    }
+
+    let carrier_code = query.carrier.trim().to_owned();
+    let method_code = query.method.trim().to_owned();
+    let country_code = query.country.trim().to_ascii_uppercase();
+    let postcode = validate_search_postcode(&country_code, &query.postcode)
+        .map_err(|err| ApiError::from(err).with_instance(INSTANCE))?;
+    let city = query
+        .city
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let carriers = state.registry.shipping_carriers_vec();
+    let Some(carrier) = carriers
+        .iter()
+        .find(|c| c.code() == carrier_code && c.method_supports_pickup_points(&method_code))
+    else {
+        return Err(ApiError::from(GelyanError::Validation {
+            code: "invalid_shipping_method".to_owned(),
+            message: "pick-up point search is not supported for this carrier or method".to_owned(),
+            fields: BTreeMap::from([(
+                "carrier".to_owned(),
+                vec!["ce transporteur ou mode ne propose pas de points relais".to_owned()],
+            )]),
+        })
+        .with_instance(INSTANCE));
+    };
+
+    let enabled = carrier
+        .is_enabled_for_scope(search_ctx.channel_id, search_ctx.store_id)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(INSTANCE))?;
+    if !enabled {
+        return Err(ApiError::from(GelyanError::ServiceUnavailableCode {
+            code: "pickup_search_unavailable".to_owned(),
+            message: "pick-up point carrier is currently unavailable".to_owned(),
+        })
+        .with_instance(INSTANCE));
+    }
+
+    // Eligibility of (method, country, weight) is evaluated on EVERY search, before any cache read,
+    // so a country or mode disabled in the Admin stops being served at once (P14B-014), and a
+    // country the mode does not deliver is reported as such, not as a bad postcode (P14B-017).
+    let eligible_countries = carrier
+        .pickup_eligible_countries(
+            search_ctx.channel_id,
+            search_ctx.store_id,
+            &method_code,
+            search_ctx.total_weight_grams,
+        )
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(INSTANCE))?;
+    if !eligible_countries.iter().any(|c| c == &country_code) {
+        return Err(ApiError::from(GelyanError::Validation {
+            code: "pickup_country_unavailable".to_owned(),
+            message: "this pick-up method does not deliver to the requested country for this cart"
+                .to_owned(),
+            fields: BTreeMap::from([(
+                "country".to_owned(),
+                vec![
+                    "Ce mode de livraison n’est pas proposé dans ce pays pour votre colis."
+                        .to_owned(),
+                ],
+            )]),
+        })
+        .with_instance(INSTANCE));
+    }
+
+    let weight_band_grams = carrier
+        .pickup_weight_band_key(
+            search_ctx.channel_id,
+            search_ctx.store_id,
+            &method_code,
+            &country_code,
+            search_ctx.total_weight_grams,
+        )
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(INSTANCE))?;
+
+    let max_results = carrier
+        .pickup_max_results(search_ctx.channel_id, search_ctx.store_id)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(INSTANCE))?
+        .clamp(1, 20);
+    let normalized_city = city.as_ref().map(|c| c.to_ascii_uppercase());
+    let cache_key = PickupSearchCacheKey {
+        channel_id: search_ctx.channel_id,
+        carrier_code: carrier_code.clone(),
+        method_code: method_code.clone(),
+        country_code: country_code.clone(),
+        postcode: postcode.clone(),
+        city: normalized_city,
+        weight_band_grams,
+        max_results,
+    };
+
+    let today_paris = gelyan_core::pickup::today_in_paris(time::OffsetDateTime::now_utc());
+    let raw_points = if let Some(cached) = state.pickup_search_cache.get(&cache_key) {
+        cached
+    } else {
+        // Query using the bucket upper bound (`weight_band_grams >= total_weight_grams`) so every
+        // cached point safely supports every cart weight inside the bucket.
+        let query_weight = weight_band_grams.max(search_ctx.total_weight_grams);
+        let search_req = PickupPointSearch {
+            carrier_code: carrier_code.clone(),
+            method_code: method_code.clone(),
+            country_code: country_code.clone(),
+            postcode: postcode.clone(),
+            city: city.clone(),
+            total_weight_grams: query_weight,
+            max_results,
+        };
+        let fetched = match carrier
+            .search_pickup_points(search_ctx.channel_id, search_ctx.store_id, &search_req)
+            .await
+        {
+            Ok(pts) => pts,
+            Err(err) => {
+                // Never log postcode alongside cart_id, and never expose carrier text.
+                return match classify_carrier_error(&err) {
+                    Some(CarrierErrorCategory::Rejected) => {
+                        Err(ApiError::from(GelyanError::Validation {
+                            code: "invalid_postcode".to_owned(),
+                            message:
+                                "the requested postcode or country was rejected by the carrier"
+                                    .to_owned(),
+                            fields: BTreeMap::from([(
+                                "postcode".to_owned(),
+                                vec!["Aucun point relais trouvé pour ce code postal.".to_owned()],
+                            )]),
+                        })
+                        .with_instance(INSTANCE))
+                    }
+                    Some(
+                        CarrierErrorCategory::Unavailable | CarrierErrorCategory::Misconfigured,
+                    )
+                    | None => Err(ApiError::from(GelyanError::ServiceUnavailableCode {
+                        code: "pickup_search_unavailable".to_owned(),
+                        message: "pick-up point search is temporarily unavailable".to_owned(),
+                    })
+                    .with_instance(INSTANCE)),
+                };
+            }
+        };
+        state.pickup_search_cache.insert(cache_key, fetched.clone());
+        fetched
+    };
+
+    // Always re-apply exact cart weight, current Paris 7-day closure rule, and configured cap on read.
+    let points: Vec<gelyan_ext::PickupPoint> = raw_points
+        .into_iter()
+        .filter(|pt| {
+            pt.country_code == country_code
+                && pt
+                    .max_weight_grams
+                    .is_none_or(|max_w| search_ctx.total_weight_grams <= max_w)
+                && !gelyan_core::pickup::is_closed_for_next_7_days(&pt.closures, today_paris)
+        })
+        .take(usize::from(max_results))
+        .collect();
+
+    let items: Vec<PickupPointSearchItemDto> = points
+        .into_iter()
+        .map(|pt| {
+            let point_kind_str = match pt.point_kind {
+                PickupPointKind::Shop => "shop",
+                PickupPointKind::Locker => "locker",
+                PickupPointKind::Other => "other",
+            };
+            let opening_hours = format_opening_hours_fr(&pt.opening_hours)
+                .into_iter()
+                .map(|d| FormattedOpeningDayDto {
+                    weekday: d.weekday,
+                    day_label: d.day_label,
+                    hours_display: d.hours_display,
+                })
+                .collect();
+            let closures = format_closures_fr(&pt.closures)
+                .into_iter()
+                .map(|c| FormattedClosureDto {
+                    from: c.from,
+                    to: c.to,
+                    display: c.display,
+                })
+                .collect();
+            PickupPointSearchItemDto {
+                id: pt.id,
+                carrier_code: pt.carrier_code,
+                method_code: pt.method_code,
+                name: pt.name,
+                street_lines: pt.street_lines,
+                postcode: pt.postcode,
+                city: pt.city,
+                country_code: pt.country_code,
+                distance_display: pt.distance_meters.map(format_distance_fr),
+                distance_meters: pt.distance_meters,
+                point_kind: point_kind_str.to_owned(),
+                point_kind_label: format_point_kind_fr(pt.point_kind).to_owned(),
+                wheelchair_accessible: pt.wheelchair_accessible,
+                opening_hours,
+                closures,
+            }
+        })
+        .collect();
+
+    Ok(Json(PickupPointSearchResponseDto {
+        carrier_code,
+        method_code,
+        country_code,
+        postcode,
+        points: items,
+    })
+    .into_response())
+}
+
+/// Select a shipping carrier + method (and optional pick-up point) on the active guest cart.
+#[utoipa::path(
+    put,
     path = "/api/store/v1/cart/shipping",
     operation_id = "selectCartShipping",
     tag = "storefront",
@@ -484,21 +803,25 @@ pub async fn get_cart_shipping_rates(
     responses(
         (status = 200, description = "Updated recalculated guest cart with selected shipping method", body = CartResponseDto),
         (status = 404, description = "Cart not found", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 422, description = "Selected shipping method is not eligible", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Selected shipping method or pick-up point is not eligible", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "Pick-up point carrier temporarily unavailable", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
-pub async fn patch_cart_shipping(
+pub async fn put_cart_shipping(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(body): Json<SelectCartShippingRequestDto>,
 ) -> Result<Json<CartResponseDto>, ApiError> {
     let token = require_cart_token(&headers)?;
     let carriers = state.registry.shipping_carriers_vec();
-    let cart = select_cart_shipping_method(
+    let cart = select_cart_shipping_method_with_pickup(
         &state.db,
         token,
         &body.carrier_code,
         &body.method_code,
+        body.pickup_point_id.as_deref(),
+        body.pickup_country_code.as_deref(),
+        None,
         &carriers,
         state.registry.cart_hooks(),
     )
@@ -765,7 +1088,17 @@ pub async fn post_place_order(
             .is_none()
             .then(|| state.config_service.account_token_key()),
     };
-    let output = gelyan_core::orders::place_order_for_storefront(
+    let pickup_options = PlaceOrderPickupOptions {
+        recipient: body.pickup_recipient.map(|r| PickupRecipientInput {
+            first_name: r.first_name,
+            last_name: r.last_name,
+            phone: r.phone,
+        }),
+        clock_override: None,
+        expected_point_id: body.expected_pickup_point_id,
+        expected_country_code: body.expected_pickup_country_code,
+    };
+    let output = place_order_for_storefront_with_pickup(
         &state.db,
         &input,
         payment_provider.as_ref(),
@@ -773,11 +1106,15 @@ pub async fn post_place_order(
         explicit_shipping,
         state.registry.checkout_hooks(),
         &account,
+        &pickup_options,
     )
     .await
     .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/checkout/place-order"))?;
 
-    if let (Some(c), Some(address)) = (customer.as_ref(), saved_address.as_ref()) {
+    // Guardrail (P1.4a / P1.4b): a pick-up point address is NEVER saved to the customer's address book.
+    if output.pickup_point_snapshot.is_none()
+        && let (Some(c), Some(address)) = (customer.as_ref(), saved_address.as_ref())
+    {
         // The order is placed: a failed save never turns it into an error.
         if state
             .accounts

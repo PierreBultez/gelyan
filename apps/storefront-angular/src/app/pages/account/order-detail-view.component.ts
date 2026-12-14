@@ -60,7 +60,22 @@ import { formatDateFr } from '../../core/format';
       </section>
 
       <div class="grid gap-6 sm:grid-cols-2">
-        @if (o.shipping_address_lines; as lines) {
+        @if (o.pickup_point; as relay) {
+          <section aria-labelledby="order-pickup-title" data-testid="order-pickup-point">
+            <h2 id="order-pickup-title" class="kp-h3">Point relais</h2>
+            @if (o.shipping_description) {
+              <p class="kp-sm kp-muted">{{ o.shipping_description }}</p>
+            }
+            <address class="not-italic">
+              <strong class="kp-strong">{{ relay.name }}</strong><br />
+              @for (line of relay.street_lines; track $index) {
+                {{ line }}<br />
+              }
+              {{ relay.postcode }} {{ relay.city }}<br />
+              {{ relay.country_code }}
+            </address>
+          </section>
+        } @else if (o.shipping_address_lines; as lines) {
           <section aria-labelledby="order-ship-title">
             <h2 id="order-ship-title" class="kp-h3">Adresse de livraison</h2>
             <address class="not-italic">@for (l of lines; track $index) { {{ l }}<br /> }</address>

@@ -33,6 +33,7 @@ import type {
   AdminOrderViewCountsDto,
   AdminOssStatusResponseDto,
   AdminPaymentAlertListDto,
+  AdminPickupCarriersStatusResponseDto,
   AdminProductDetailDto,
   AdminProductListResponseDto,
   AdminProductVariantsResponseDto,
@@ -52,6 +53,7 @@ import type {
   GetAdminConfigValuesParams,
   GetAdminCustomerParams,
   GetAdminOrderViewCountsParams,
+  GetAdminPickupCarriersStatusParams,
   GetAdminProductParams,
   GetAdminProductViewCountsParams,
   GetCartParams,
@@ -72,6 +74,7 @@ import type {
   ListAdminWithdrawalsParams,
   ListCustomerOrdersParams,
   ListPrivacyRequestsParams,
+  PickupPointSearchResponseDto,
   PrivacyAccessDto,
   PrivacyGrantDto,
   PrivacyHoldDto,
@@ -82,6 +85,7 @@ import type {
   ResolveStorefrontPathParams,
   RetentionPolicyDto,
   SavedAddressDto,
+  SearchPickupPointsParams,
   SearchStorefrontProductsParams,
   StorefrontBootstrapDto,
   StorefrontSearchResponseDto,
@@ -898,6 +902,25 @@ export function listAdminScopesResource(options?: OrvalHttpResourceOptions<Admin
 /**
  * @remarks httpResource is available in Angular 19.2 and later.
  */
+export function getAdminPickupCarriersStatusResource(params: Signal<GetAdminPickupCarriersStatusParams | undefined> | undefined,
+  options: OrvalHttpResourceOptions<AdminPickupCarriersStatusResponseDto, unknown> & { defaultValue: NoInfer<AdminPickupCarriersStatusResponseDto> }): HttpResourceRef<AdminPickupCarriersStatusResponseDto>;
+export function getAdminPickupCarriersStatusResource(params?: Signal<GetAdminPickupCarriersStatusParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminPickupCarriersStatusResponseDto, unknown>): HttpResourceRef<AdminPickupCarriersStatusResponseDto | undefined>;
+export function getAdminPickupCarriersStatusResource(params?: Signal<GetAdminPickupCarriersStatusParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminPickupCarriersStatusResponseDto, unknown>): HttpResourceRef<AdminPickupCarriersStatusResponseDto | undefined> {
+  return httpResource<AdminPickupCarriersStatusResponseDto>(() => {
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/shipping/pickup-carriers/status`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
 export function listAdminTaxClassesResource(params: Signal<ListAdminTaxClassesParams | undefined> | undefined,
   options: OrvalHttpResourceOptions<AdminTaxClassesResponseDto, unknown> & { defaultValue: NoInfer<AdminTaxClassesResponseDto> }): HttpResourceRef<AdminTaxClassesResponseDto>;
 export function listAdminTaxClassesResource(params?: Signal<ListAdminTaxClassesParams | undefined>,
@@ -1116,6 +1139,25 @@ export function lookupTrackedOrderResource(trackingLookupDto: Signal<TrackingLoo
 /**
  * @remarks httpResource is available in Angular 19.2 and later.
  */
+export function searchPickupPointsResource(params: Signal<SearchPickupPointsParams | undefined>,
+  options: OrvalHttpResourceOptions<PickupPointSearchResponseDto, unknown> & { defaultValue: NoInfer<PickupPointSearchResponseDto> }): HttpResourceRef<PickupPointSearchResponseDto>;
+export function searchPickupPointsResource(params: Signal<SearchPickupPointsParams | undefined>,
+  options?: OrvalHttpResourceOptions<PickupPointSearchResponseDto, unknown>): HttpResourceRef<PickupPointSearchResponseDto | undefined>;
+export function searchPickupPointsResource(params: Signal<SearchPickupPointsParams | undefined>,
+  options?: OrvalHttpResourceOptions<PickupPointSearchResponseDto, unknown>): HttpResourceRef<PickupPointSearchResponseDto | undefined> {
+  return httpResource<PickupPointSearchResponseDto>(() => {
+    if (params() === undefined) return undefined;
+    const request = ({
+      url: `/api/store/v1/pickup-points`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
 export function resolveStorefrontPathResource(params: Signal<ResolveStorefrontPathParams | undefined>,
   options: OrvalHttpResourceOptions<ResolveRouteResponseDto, unknown> & { defaultValue: NoInfer<ResolveRouteResponseDto> }): HttpResourceRef<ResolveRouteResponseDto>;
 export function resolveStorefrontPathResource(params: Signal<ResolveStorefrontPathParams | undefined>,
@@ -1215,6 +1257,7 @@ export type GetAdminProductResourceResult = NonNullable<AdminProductDetailDto>
 export type ListAdminAttachableVariantCandidatesResourceResult = NonNullable<AttachableVariantCandidatesResponseDto>
 export type ListAdminProductVariantsResourceResult = NonNullable<AdminProductVariantsResponseDto>
 export type ListAdminScopesResourceResult = NonNullable<AdminScopesResponseDto>
+export type GetAdminPickupCarriersStatusResourceResult = NonNullable<AdminPickupCarriersStatusResponseDto>
 export type ListAdminTaxClassesResourceResult = NonNullable<AdminTaxClassesResponseDto>
 export type ListAdminTaxRulesResourceResult = NonNullable<AdminTaxRulesResponseDto>
 export type GetAdminOssStatusResourceResult = NonNullable<AdminOssStatusResponseDto>
@@ -1230,6 +1273,7 @@ export type GetCustomerProfileResourceResult = NonNullable<CustomerProfileDto>
 export type ListCustomerOrdersResourceResult = NonNullable<CustomerOrdersPageDto>
 export type GetCustomerOrderResourceResult = NonNullable<CustomerOrderDetailDto>
 export type LookupTrackedOrderResourceResult = NonNullable<CustomerOrderDetailDto>
+export type SearchPickupPointsResourceResult = NonNullable<PickupPointSearchResponseDto>
 export type ResolveStorefrontPathResourceResult = NonNullable<ResolveRouteResponseDto>
 export type SearchStorefrontProductsResourceResult = NonNullable<StorefrontSearchResponseDto>
 export type GetStorefrontTermsResourceResult = NonNullable<StorefrontTermsDto>

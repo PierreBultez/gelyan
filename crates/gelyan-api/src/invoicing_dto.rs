@@ -159,7 +159,9 @@ pub struct AdminShipmentDetailDto {
     pub source_code: String,
     pub carrier_code: String,
     pub method_code: String,
-    pub pickup_point_snapshot: Option<JsonValue>,
+    /// Frozen pick-up point, with the same typed projection as the order detail (P14B-029).
+    /// `null` for home delivery and for historical shipments without a point.
+    pub pickup_point_snapshot: Option<crate::dto::PickupPointSnapshotDto>,
     pub shipping_address_snapshot: JsonValue,
     pub status: ShipmentStatusDto,
     pub shipped_at: Option<String>,
@@ -180,7 +182,11 @@ impl From<ShipmentDetail> for AdminShipmentDetailDto {
             source_code: s.source_code,
             carrier_code: s.carrier_code,
             method_code: s.method_code,
-            pickup_point_snapshot: s.pickup_point_snapshot,
+            pickup_point_snapshot: s
+                .pickup_point_snapshot
+                .as_ref()
+                .and_then(|v| gelyan_core::PickupPointSnapshot::from_json_value(v).ok())
+                .map(Into::into),
             shipping_address_snapshot: s.shipping_address_snapshot,
             status: s.status.into(),
             shipped_at: s.shipped_at.map(format_rfc3339),

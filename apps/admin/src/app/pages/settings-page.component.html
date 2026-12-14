@@ -59,6 +59,9 @@
         @if (category() === 'payments' && module.section.module_id === 'gelyan-payment-stripe') {
           <gelyan-settings-service-status service="stripe" />
         }
+        @if (category() === 'shipping') {
+          <gelyan-settings-pickup-status [moduleId]="module.section.module_id" />
+        }
         <div class="grid gap-x-6 gap-y-4 md:grid-cols-2">
           @for (index of module.standard; track initial()[index].schema.path) {
             <ng-container [ngTemplateOutlet]="settingField" [ngTemplateOutletContext]="{ $implicit: index }" />

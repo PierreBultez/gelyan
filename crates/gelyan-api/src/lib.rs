@@ -35,7 +35,9 @@ use axum::http::{HeaderName, Request};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::{delete, get, patch, post, put};
-use gelyan_core::{ConfigService, DEFAULT_ADMIN_SESSION_TTL_HOURS, MasterKey, WorkerHeartbeat};
+use gelyan_core::{
+    ConfigService, DEFAULT_ADMIN_SESSION_TTL_HOURS, MasterKey, PickupSearchCache, WorkerHeartbeat,
+};
 use gelyan_ext::{GelyanBuilder, GelyanRegistry, PaymentProvider};
 use sqlx::PgPool;
 use tower_http::request_id::{
@@ -49,7 +51,7 @@ pub use health::HealthResponse;
 pub use openapi::{ApiDoc, openapi_json};
 pub use security::{
     ADMIN_SESSION_COOKIE, CSRF_CLIENT_HEADER, DEFAULT_TRUSTED_PROXIES, IpRateLimiter,
-    TrustedProxies,
+    KeyRateLimiter, TrustedProxies,
 };
 
 /// Shared runtime state injected into Axum route handlers.
@@ -89,6 +91,12 @@ pub struct AppState {
     /// Allowed `Origin` values of state-changing customer requests (lower-case
     /// `scheme://host[:port]`). Empty: the active stores' `base_url` origins.
     pub(crate) storefront_origins: Arc<Vec<String>>,
+    /// Bounded 15-minute in-memory cache for carrier pick-up point search responses (R1).
+    pub pickup_search_cache: PickupSearchCache,
+    /// Pick-up point search rate limiter per client IP (60 / hour behind `TrustedProxies`).
+    pub pickup_ip_limiter: Arc<IpRateLimiter>,
+    /// Pick-up point search rate limiter per cart (30 / hour).
+    pub pickup_cart_limiter: Arc<KeyRateLimiter<Uuid>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -205,7 +213,35 @@ impl AppState {
                     .filter_map(|o| customer::origin_of(o))
                     .collect(),
             ),
+            pickup_search_cache: PickupSearchCache::default(),
+            pickup_ip_limiter: Arc::new(IpRateLimiter::new(60, Duration::from_secs(3600))),
+            pickup_cart_limiter: Arc::new(KeyRateLimiter::new(30, Duration::from_secs(3600))),
         }
+    }
+
+    /// Override the pick-up search cache (e.g. deterministic clock in tests).
+    #[must_use]
+    pub fn with_pickup_search_cache(mut self, cache: PickupSearchCache) -> Self {
+        self.pickup_search_cache = cache;
+        self
+    }
+
+    /// Override pick-up search per-IP and per-cart rate limits (for deterministic HTTP tests).
+    #[must_use]
+    pub fn with_pickup_rate_limits(
+        mut self,
+        max_per_ip_per_hour: u32,
+        max_per_cart_per_hour: u32,
+    ) -> Self {
+        self.pickup_ip_limiter = Arc::new(IpRateLimiter::new(
+            max_per_ip_per_hour,
+            Duration::from_secs(3600),
+        ));
+        self.pickup_cart_limiter = Arc::new(KeyRateLimiter::new(
+            max_per_cart_per_hour,
+            Duration::from_secs(3600),
+        ));
+        self
     }
 
     /// Replace the account service clock (deterministic tests).
@@ -348,9 +384,20 @@ fn storefront_routes(state: &AppState) -> Router<AppState> {
         )
         .route(
             "/cart/shipping-rates",
-            get(storefront::get_cart_shipping_rates),
+            get(storefront::get_cart_shipping_rates)
+                .layer(middleware::from_fn(security::disable_admin_cache)),
         )
-        .route("/cart/shipping", patch(storefront::patch_cart_shipping))
+        .route(
+            "/pickup-points",
+            get(storefront::get_pickup_points)
+                .layer(middleware::from_fn(security::disable_admin_cache)),
+        )
+        .route(
+            "/cart/shipping",
+            put(storefront::put_cart_shipping)
+                .patch(storefront::put_cart_shipping)
+                .layer(middleware::from_fn(security::disable_admin_cache)),
+        )
         .route("/cart/items", post(storefront::post_cart_item))
         .route(
             "/cart/items/{item_id}",
@@ -370,6 +417,9 @@ fn storefront_routes(state: &AppState) -> Router<AppState> {
             security::rate_limit_api,
         ))
         .merge(customer_routes(state))
+        // Outermost: wraps the account guard and the rate limiter so their early refusals on
+        // cart/checkout/pick-up/order routes are `no-store` too (P14B-015).
+        .layer(middleware::from_fn(security::no_store_private_storefront))
 }
 
 /// P1.4a customer accounts and guest tracking: small bodies, `Origin` check on every
@@ -809,6 +859,14 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
             post(admin::post_schedule_tax_rate_change),
         )
         .route("/tax/oss-status", get(admin::get_oss_status))
+        .route(
+            "/shipping/pickup-carriers/status",
+            get(admin::get_pickup_carriers_status),
+        )
+        .route(
+            "/shipping/pickup-carriers/{carrier_code}/test",
+            post(admin::post_test_pickup_carrier),
+        )
         .route(
             "/legal-entities/{id}/tax-regime",
             patch(admin::patch_legal_entity_tax_regime),

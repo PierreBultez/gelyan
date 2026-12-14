@@ -67,6 +67,8 @@ import type {
   AdminOssStatusResponseDto,
   AdminPaymentAlertDto,
   AdminPaymentAlertListDto,
+  AdminPickupCarrierTestResponseDto,
+  AdminPickupCarriersStatusResponseDto,
   AdminProductDetailDto,
   AdminProductListResponseDto,
   AdminProductMediaListResponseDto,
@@ -120,6 +122,7 @@ import type {
   GetAdminConfigValuesParams,
   GetAdminCustomerParams,
   GetAdminOrderViewCountsParams,
+  GetAdminPickupCarriersStatusParams,
   GetAdminProductParams,
   GetAdminProductViewCountsParams,
   GetCartParams,
@@ -157,6 +160,7 @@ import type {
   PasswordChangeDto,
   PasswordResetConfirmDto,
   PaymentAttemptResponseDto,
+  PickupPointSearchResponseDto,
   PlaceOrderRequestDto,
   PlaceOrderResponseDto,
   PrivacyAccessDto,
@@ -202,6 +206,7 @@ import type {
   SavedAddressInputDto,
   ScheduleTaxRateChangeRequestDto,
   ScheduledTaxRateChangeResponseDto,
+  SearchPickupPointsParams,
   SearchStorefrontProductsParams,
   SelectCartShippingRequestDto,
   SetProductVariantAxesRequestDto,
@@ -212,6 +217,7 @@ import type {
   StorefrontBootstrapDto,
   StorefrontSearchResponseDto,
   StorefrontTermsDto,
+  TestAdminPickupCarrierParams,
   TrackingDocumentDto,
   TrackingLinkRequestDto,
   TrackingLookupDto,
@@ -5382,6 +5388,85 @@ if(uploadAdminProductMediaFormDto.role !== undefined && uploadAdminProductMediaF
   }
 
 /**
+ * @summary Return credential & readiness status for every registered pick-up point shipping carrier.
+ */
+ getAdminPickupCarriersStatus<TData = AdminPickupCarriersStatusResponseDto>(params?: GetAdminPickupCarriersStatusParams, options?: HttpClientBodyOptions): Observable<TData>;
+ getAdminPickupCarriersStatus<TData = AdminPickupCarriersStatusResponseDto>(params?: GetAdminPickupCarriersStatusParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getAdminPickupCarriersStatus<TData = AdminPickupCarriersStatusResponseDto>(params?: GetAdminPickupCarriersStatusParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getAdminPickupCarriersStatus<TData = AdminPickupCarriersStatusResponseDto>(
+    params?: GetAdminPickupCarriersStatusParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/shipping/pickup-carriers/status`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/shipping/pickup-carriers/status`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/shipping/pickup-carriers/status`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary Run a synthetic pick-up point lookup (zero customer data) to verify carrier credentials.
+ */
+ testAdminPickupCarrier<TData = AdminPickupCarrierTestResponseDto>(carrierCode: string,
+    params?: TestAdminPickupCarrierParams, options?: HttpClientBodyOptions): Observable<TData>;
+ testAdminPickupCarrier<TData = AdminPickupCarrierTestResponseDto>(carrierCode: string,
+    params?: TestAdminPickupCarrierParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ testAdminPickupCarrier<TData = AdminPickupCarrierTestResponseDto>(carrierCode: string,
+    params?: TestAdminPickupCarrierParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  testAdminPickupCarrier<TData = AdminPickupCarrierTestResponseDto>(
+    carrierCode: string,
+    params?: TestAdminPickupCarrierParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/shipping/pickup-carriers/${carrierCode}/test`,
+      undefined,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/shipping/pickup-carriers/${carrierCode}/test`,
+      undefined,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/shipping/pickup-carriers/${carrierCode}/test`,
+      undefined,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
  * @summary Assign `stores.root_category_id` (`super_admin` / `admin` only).
  */
  setAdminStoreRootCategory<TData = void>(storeId: string,
@@ -6124,7 +6209,7 @@ return immediately recalculated VAT / DOM / export totals.
   }
 
 /**
- * @summary Select a shipping carrier and method on the guest cart and return full recalculated totals (incl. shipping VAT).
+ * @summary Select a shipping carrier + method (and optional pick-up point) on the active guest cart.
  */
  selectCartShipping<TData = CartResponseDto>(selectCartShippingRequestDto: SelectCartShippingRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
  selectCartShipping<TData = CartResponseDto>(selectCartShippingRequestDto: SelectCartShippingRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
@@ -6132,7 +6217,7 @@ return immediately recalculated VAT / DOM / export totals.
   selectCartShipping<TData = CartResponseDto>(
     selectCartShippingRequestDto: SelectCartShippingRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
     if (options?.observe === 'events') {
-      return this.http.patch<TData>(
+      return this.http.put<TData>(
       `/api/store/v1/cart/shipping`,
       selectCartShippingRequestDto,{
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
@@ -6142,7 +6227,7 @@ return immediately recalculated VAT / DOM / export totals.
     }
 
     if (options?.observe === 'response') {
-      return this.http.patch<TData>(
+      return this.http.put<TData>(
       `/api/store/v1/cart/shipping`,
       selectCartShippingRequestDto,{
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
@@ -6151,7 +6236,7 @@ return immediately recalculated VAT / DOM / export totals.
     );
     }
 
-    return this.http.patch<TData>(
+    return this.http.put<TData>(
       `/api/store/v1/cart/shipping`,
       selectCartShippingRequestDto,{
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
@@ -7212,6 +7297,45 @@ opens a session.
     );
   }
 
+/**
+ * - Parcel weight is read exclusively from the server-side cart (never from query params).
+ * - Results are cached in memory for 15 minutes per `(channel, carrier, method, country, postcode, weight_band)`.
+ * - Rate limited to 30 searches / cart / hour and 60 searches / IP / hour behind `TrustedProxies`.
+ * @summary Search eligible carrier pick-up points near a postcode for the active cart (`docs/specs/pickup-point-carriers.md §4`).
+ */
+ searchPickupPoints<TData = PickupPointSearchResponseDto>(params: SearchPickupPointsParams, options?: HttpClientBodyOptions): Observable<TData>;
+ searchPickupPoints<TData = PickupPointSearchResponseDto>(params: SearchPickupPointsParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ searchPickupPoints<TData = PickupPointSearchResponseDto>(params: SearchPickupPointsParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  searchPickupPoints<TData = PickupPointSearchResponseDto>(
+    params: SearchPickupPointsParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/store/v1/pickup-points`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/store/v1/pickup-points`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/store/v1/pickup-points`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
  downloadPrivacyExport<TData = PrivacyExportDocumentDto>(privacyCapabilityDto: PrivacyCapabilityDto, options?: HttpClientBodyOptions): Observable<TData>;
  downloadPrivacyExport<TData = PrivacyExportDocumentDto>(privacyCapabilityDto: PrivacyCapabilityDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
  downloadPrivacyExport<TData = PrivacyExportDocumentDto>(privacyCapabilityDto: PrivacyCapabilityDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
@@ -7625,6 +7749,8 @@ export type ListAdminScopesClientResult = NonNullable<AdminScopesResponseDto>
 export type AddAdminShipmentTrackClientResult = NonNullable<AdminShipmentTrackDto>
 export type DeleteAdminShipmentTrackClientResult = NonNullable<void>
 export type TransitionAdminShipmentClientResult = NonNullable<AdminShipmentDetailDto>
+export type GetAdminPickupCarriersStatusClientResult = NonNullable<AdminPickupCarriersStatusResponseDto>
+export type TestAdminPickupCarrierClientResult = NonNullable<AdminPickupCarrierTestResponseDto>
 export type SetAdminStoreRootCategoryClientResult = NonNullable<void>
 export type ListAdminTaxClassesClientResult = NonNullable<AdminTaxClassesResponseDto>
 export type ListAdminTaxRulesClientResult = NonNullable<AdminTaxRulesResponseDto>
@@ -7673,6 +7799,7 @@ export type DownloadTrackedOrderDocumentClientResult = NonNullable<Blob>
 export type RequestTrackingLinkClientResult = NonNullable<AccountAcknowledgementDto>
 export type LookupTrackedOrderClientResult = NonNullable<CustomerOrderDetailDto>
 export type CreateOrderPaymentAttemptClientResult = NonNullable<PaymentAttemptResponseDto>
+export type SearchPickupPointsClientResult = NonNullable<PickupPointSearchResponseDto>
 export type DownloadPrivacyExportClientResult = NonNullable<PrivacyExportDocumentDto>
 export type SubmitPrivacyRequestClientResult = NonNullable<PrivacyAcknowledgementDto>
 export type ConfirmPrivacyVerificationClientResult = NonNullable<PrivacyVerificationResultDto>

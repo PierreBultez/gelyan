@@ -10,6 +10,7 @@ import type { FulfillmentStatus } from './fulfillmentStatus';
 import type { Money } from './money';
 import type { OrderStatus } from './orderStatus';
 import type { PaymentStatus } from './paymentStatus';
+import type { PickupPointSnapshotDto } from './pickupPointSnapshotDto';
 
 export interface PlaceOrderResponseDto {
   bank_transfer_instructions?: BankTransferInstructionsDto | null;
@@ -22,11 +23,14 @@ export interface PlaceOrderResponseDto {
   order_number: string;
   order_status: OrderStatus;
   payment_status: PaymentStatus;
+  pickup_point_snapshot?: PickupPointSnapshotDto | null;
   /**
      * Hosted PSP redirect URL (populated for Stripe Checkout Sessions; omitted for offline Bank Transfer).
      * @nullable
      */
   redirect_url?: string | null;
+  /** @nullable */
+  shipping_description?: string | null;
   /** One-time opaque guest order tracking token (stored hashed in PostgreSQL). */
   tracking_token: string;
 }

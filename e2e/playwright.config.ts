@@ -34,7 +34,7 @@ export default defineConfig({
     trace: 'retain-on-failure',
   },
   webServer: {
-    command: 'bash scripts/dev.sh --fresh --stripe-mock',
+    command: 'bash scripts/dev.sh --fresh --stripe-mock --mondial-relay-mock',
     cwd: '..',
     url: `${E2E.storeUrl}/`,
     timeout: 900_000,
@@ -48,9 +48,13 @@ export default defineConfig({
       GELYAN_DEV_STORE_PORT: String(E2E.storePort),
       GELYAN_DEV_SEARCH_PORT: String(E2E.searchPort),
       GELYAN_DEV_STRIPE_MOCK_PORT: String(E2E.stripePort),
+      GELYAN_DEV_MONDIAL_RELAY_MOCK_PORT: String(E2E.mondialRelayPort),
       GELYAN_DEV_STATE_DIR: '.gelyan-e2e',
       // Service logs land here too: the accounts spec checks that no secret reaches them (A6).
       GELYAN_DEV_LOG_FILE: '.gelyan-e2e/services.log',
+      // Pinned log level: the log-privacy assertions need their witness lines (P14B-031), so an
+      // inherited RUST_LOG=warn or =error must never silence them.
+      RUST_LOG: 'info',
       GELYAN_DEV_SWEEP_SECS: '5',
       // All E2E specs share a single loopback IP (127.0.0.1); raise the per-IP rate-limit ceiling
       // for the disposable E2E stack so sequential browser tests never trip HTTP 429.
