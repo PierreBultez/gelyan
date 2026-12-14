@@ -22,6 +22,7 @@ export const E2E = {
   searchPort: 7790,
   stripePort: 12190,
   mondialRelayPort: 12191,
+  chronopostPort: 12192,
   get apiUrl() {
     return `http://127.0.0.1:${this.apiPort}`;
   },
@@ -33,6 +34,9 @@ export const E2E = {
   },
   get mondialRelayUrl() {
     return `http://127.0.0.1:${this.mondialRelayPort}`;
+  },
+  get chronopostUrl() {
+    return `http://127.0.0.1:${this.chronopostPort}`;
   },
   owner: { email: 'owner@gelyan.local', password: 'OwnerPassword!2026' },
 } as const;

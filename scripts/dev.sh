@@ -10,6 +10,8 @@
 #                                 # closed pre-production: no checkout, no external e-mail
 #   npm run dev -- --mondial-relay-mock  # also start the local Mondial Relay API1 SOAP mock
 #                                        # (e2e/support/mondial-relay-mock.mjs) on loopback
+#   npm run dev -- --chronopost-mock     # also start the local Chronopost SOAP mock
+#                                        # (e2e/support/chronopost-mock.mjs); combine both freely
 #
 # On first run (or with --fresh) the database is created, migrated, filled with the demo
 # fixture, indexed in Meilisearch CE, and seeded with two Admin accounts. Ctrl+C stops everything.
@@ -26,6 +28,7 @@
 #   GELYAN_DEV_STRIPE_MOCK_PORT  local Stripe mock port (--stripe-mock) (12111)
 #   GELYAN_DEV_KULAMAIL_MOCK_PORT  local KulaMail mock port (--kulamail-mock) (12112)
 #   GELYAN_DEV_MONDIAL_RELAY_MOCK_PORT  local Mondial Relay mock port (--mondial-relay-mock) (12113)
+#   GELYAN_DEV_CHRONOPOST_MOCK_PORT  local Chronopost mock port (--chronopost-mock) (12114)
 #   GELYAN_DEV_STATE_DIR     media + Meilisearch data directory    (.gelyan-dev)
 #                            demo e-mails are also dropped as text files in <state dir>/mail
 #   GELYAN_DEV_LOG_FILE      also append every service log line to this file (unset = no file)
@@ -45,6 +48,7 @@ BUILD=true
 STRIPE_MOCK=false
 KULAMAIL_MOCK=false
 MONDIAL_RELAY_MOCK=false
+CHRONOPOST_MOCK=false
 for arg in "$@"; do
   case "$arg" in
     --fresh) FRESH=true ;;
@@ -52,12 +56,13 @@ for arg in "$@"; do
     --stripe-mock) STRIPE_MOCK=true ;;
     --kulamail-mock) KULAMAIL_MOCK=true ;;
     --mondial-relay-mock) MONDIAL_RELAY_MOCK=true ;;
+    --chronopost-mock) CHRONOPOST_MOCK=true ;;
     -h | --help)
-      sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      sed -n '2,31p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
-      echo "Unknown option: $arg (use --fresh, --no-build, --stripe-mock, --kulamail-mock, --mondial-relay-mock or --help)" >&2
+      echo "Unknown option: $arg (use --fresh, --no-build, --stripe-mock, --kulamail-mock, --mondial-relay-mock, --chronopost-mock or --help)" >&2
       exit 2
       ;;
   esac
@@ -75,6 +80,7 @@ SWEEP_SECS="${GELYAN_DEV_SWEEP_SECS:-5}"
 STRIPE_MOCK_PORT="${GELYAN_DEV_STRIPE_MOCK_PORT:-12111}"
 KULAMAIL_MOCK_PORT="${GELYAN_DEV_KULAMAIL_MOCK_PORT:-12112}"
 MONDIAL_RELAY_MOCK_PORT="${GELYAN_DEV_MONDIAL_RELAY_MOCK_PORT:-12113}"
+CHRONOPOST_MOCK_PORT="${GELYAN_DEV_CHRONOPOST_MOCK_PORT:-12114}"
 # Fake, test-mode-shaped secrets understood only by the local mock (no Stripe account involved).
 STRIPE_MOCK_SECRET_KEY="sk_test_gelyan_local_mock"
 STRIPE_MOCK_PUBLISHABLE_KEY="pk_test_gelyan_local_mock"
@@ -273,20 +279,26 @@ if $KULAMAIL_MOCK; then
   )
 fi
 
-MONDIAL_RELAY_ENV=()
-if $MONDIAL_RELAY_MOCK; then
-  run_prefixed mr 35 env \
-    MONDIAL_RELAY_MOCK_PORT="$MONDIAL_RELAY_MOCK_PORT" \
-    node e2e/support/mondial-relay-mock.mjs
+# Local carrier mocks: each one waits for its health endpoint, then hands its origin to the API.
+CARRIER_ENV=()
+start_carrier_mock() {
+  local prefix="$1" color="$2" label="$3" port_var="$4" port="$5" script="$6" origin_var="$7"
+  run_prefixed "$prefix" "$color" env "${port_var}=${port}" node "$script"
   for _ in $(seq 40); do
-    curl -sf -o /dev/null "http://127.0.0.1:${MONDIAL_RELAY_MOCK_PORT}/health" && break
+    curl -sf -o /dev/null "http://127.0.0.1:${port}/health" && break
     sleep 0.25
   done
-  curl -sf -o /dev/null "http://127.0.0.1:${MONDIAL_RELAY_MOCK_PORT}/health" ||
-    fail "Mondial Relay mock did not become healthy (see [mr] logs above)"
-  MONDIAL_RELAY_ENV=(
-    "GELYAN_MONDIAL_RELAY_TEST_ORIGIN=http://127.0.0.1:${MONDIAL_RELAY_MOCK_PORT}"
-  )
+  curl -sf -o /dev/null "http://127.0.0.1:${port}/health" ||
+    fail "${label} mock did not become healthy (see [${prefix}] logs above)"
+  CARRIER_ENV+=("${origin_var}=http://127.0.0.1:${port}")
+}
+if $MONDIAL_RELAY_MOCK; then
+  start_carrier_mock mr 35 "Mondial Relay" MONDIAL_RELAY_MOCK_PORT "$MONDIAL_RELAY_MOCK_PORT" \
+    e2e/support/mondial-relay-mock.mjs GELYAN_MONDIAL_RELAY_TEST_ORIGIN
+fi
+if $CHRONOPOST_MOCK; then
+  start_carrier_mock chr 33 "Chronopost" CHRONOPOST_MOCK_PORT "$CHRONOPOST_MOCK_PORT" \
+    e2e/support/chronopost-mock.mjs GELYAN_CHRONOPOST_TEST_ORIGIN
 fi
 
 RATE_LIMIT_ENV=()
@@ -311,7 +323,7 @@ run_prefixed api 36 env \
   ${RATE_LIMIT_ENV[@]+"${RATE_LIMIT_ENV[@]}"} \
   ${MEILI_ENV[@]+"${MEILI_ENV[@]}"} \
   ${STRIPE_ENV[@]+"${STRIPE_ENV[@]}"} \
-  ${MONDIAL_RELAY_ENV[@]+"${MONDIAL_RELAY_ENV[@]}"} \
+  ${CARRIER_ENV[@]+"${CARRIER_ENV[@]}"} \
   target/debug/gelyan-server
 
 for _ in $(seq 60); do
@@ -355,6 +367,9 @@ if $KULAMAIL_MOCK; then
 fi
 if $MONDIAL_RELAY_MOCK; then
   echo "  MondialRelay http://127.0.0.1:${MONDIAL_RELAY_MOCK_PORT}/__state (local API1 SOAP mock, BDTEST13 / TestAPI1key)"
+fi
+if $CHRONOPOST_MOCK; then
+  echo "  Chronopost   http://127.0.0.1:${CHRONOPOST_MOCK_PORT}/__state (local SOAP mock, contract 10203040, password 505152, product T1)"
 fi
 cat <<EOF
   Database     psql "${MIG_URL}"
