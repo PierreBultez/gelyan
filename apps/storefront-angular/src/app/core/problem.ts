@@ -48,6 +48,16 @@ const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
   product_unavailable: 'Un article de votre panier n’est plus en vente. Retirez-le de votre panier pour commander.',
   shipping_method_required: 'Choisissez un mode de livraison pour commander.',
   invalid_shipping_method: 'Ce mode de livraison n’est plus proposé pour votre adresse. Choisissez-en un autre.',
+  pickup_search_unavailable:
+    'La recherche de points relais est momentanément indisponible. Vous pouvez réessayer ou choisir la livraison à domicile.',
+  pickup_point_unavailable:
+    'Ce point relais n’est plus disponible pour votre colis. Veuillez choisir un autre point relais.',
+  pickup_point_required: 'Choisissez un point relais pour ce mode de livraison.',
+  pickup_point_not_expected: 'Ce mode de livraison ne nécessite pas de point relais.',
+  invalid_pickup_recipient:
+    'Vérifiez le prénom, le nom et le numéro de téléphone mobile du destinataire.',
+  invalid_postcode: 'Saisissez un code postal valide pour le pays choisi.',
+  too_many_requests: 'Trop de recherches effectuées. Patientez quelques instants avant de réessayer.',
   payment_initiation_failed:
     'Votre commande est enregistrée, mais le paiement n’a pas pu être lancé. Relancez le paiement ci-dessous.',
   payment_provider_disabled: 'Ce moyen de paiement n’est pas disponible pour le moment. Choisissez-en un autre.',
@@ -99,6 +109,16 @@ export async function problemOfDownload(err: unknown): Promise<Problem | null> {
 /** French message for an error: known problem code, else the given fallback. */
 export function problemMessage(err: unknown, fallback: string): string {
   const problem = problemOf(err);
+  if (problem?.code === 'too_many_requests') {
+    const rawRetry = problem.extensions['retry_after_seconds'];
+    if (typeof rawRetry === 'number' && Number.isFinite(rawRetry) && rawRetry > 0) {
+      const minutes = Math.ceil(rawRetry / 60);
+      return minutes <= 1
+        ? 'Trop de recherches effectuées. Patientez une minute avant de réessayer.'
+        : `Trop de recherches effectuées. Patientez ${minutes} minutes avant de réessayer.`;
+    }
+    return PROBLEM_MESSAGES['too_many_requests']!;
+  }
   if (problem && PROBLEM_MESSAGES[problem.code]) {
     return PROBLEM_MESSAGES[problem.code]!;
   }

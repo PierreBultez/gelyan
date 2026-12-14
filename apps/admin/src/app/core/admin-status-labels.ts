@@ -157,6 +157,25 @@ export const OSS_ALERT_LABELS: Readonly<Record<OssAlertLevelDto, AdminStatusLabe
   exceeded100: { label: 'Seuil dépassé', family: 'danger' },
 };
 
+/** Pick-up point carrier connection status badges in Admin settings (P1.4b). */
+export const PICKUP_CARRIER_STATUS_LABELS: Readonly<Record<string, AdminStatusLabel>> = {
+  disabled: { label: 'Désactivé', family: 'neutral' },
+  missing_credentials: { label: 'Identifiants manquants', family: 'warn' },
+  invalid_credentials: { label: 'Identifiants invalides', family: 'danger' },
+  ready: { label: 'Prêt', family: 'done' },
+  unavailable: { label: 'Indisponible', family: 'warn' },
+};
+
+/** Pick-up point re-verification badges on order & shipment details (P1.4b). */
+export const PICKUP_VERIFICATION_LABELS: Readonly<Record<'verified' | 'unverified', AdminStatusLabel>> = {
+  verified: { label: 'Point vérifié', family: 'done' },
+  unverified: { label: 'Point non revérifié', family: 'warn' },
+};
+
+export function pickupCarrierStatusLabel(code: string): AdminStatusLabel {
+  return lookup(PICKUP_CARRIER_STATUS_LABELS, code);
+}
+
 export function customerTaxClassLabel(code: string, name: string): string {
   if (code === 'customer_retail') return 'Particuliers';
   if (code === 'customer_b2b') return 'Professionnels';

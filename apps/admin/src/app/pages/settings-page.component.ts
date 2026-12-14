@@ -19,6 +19,7 @@ import { SettingsFieldComponent } from './settings/settings-field.component';
 import { SettingsHeaderComponent } from './settings/settings-header.component';
 import { frenchCopy, hydrateEntry, type SettingsEntry, settingsChanged, settingsPayload, SCOPE_NAMES } from './settings/settings-model';
 import { SettingsScopeComponent } from './settings/settings-scope.component';
+import { SettingsPickupStatusComponent } from './settings/settings-pickup-status.component';
 import { SettingsServiceStatusComponent } from './settings/settings-service-status.component';
 import { StoreRootSettingsComponent } from './store-root-settings.component';
 
@@ -38,7 +39,7 @@ function entryKey(entry: SettingsEntry): string {
 @Component({
   selector: 'gelyan-admin-settings-page',
   imports: [AdminAlertComponent, AdminIconComponent, AdminSaveBarComponent, KulamailSettingsComponent, MatButtonModule, NgTemplateOutlet, RouterLink,
-    SettingsFieldComponent, SettingsHeaderComponent, SettingsScopeComponent, SettingsServiceStatusComponent, StoreRootSettingsComponent],
+    SettingsFieldComponent, SettingsHeaderComponent, SettingsPickupStatusComponent, SettingsScopeComponent, SettingsServiceStatusComponent, StoreRootSettingsComponent],
   templateUrl: './settings-page.component.html',
 })
 export class SettingsPageComponent implements HasUnsavedChanges {
@@ -50,6 +51,7 @@ export class SettingsPageComponent implements HasUnsavedChanges {
   protected readonly selected = computed(() => this.scope.selectedScope());
   protected readonly schema = getAdminConfigSchemaResource();
   private readonly kulamail = viewChild(KulamailSettingsComponent);
+  private readonly pickupStatuses = viewChildren(SettingsPickupStatusComponent);
   protected readonly values = getAdminConfigValuesResource(computed(() => {
     const selected = this.selected();
     return { scope_type: selected.scopeType, scope_id: selected.scopeId ?? undefined };
@@ -151,6 +153,7 @@ export class SettingsPageComponent implements HasUnsavedChanges {
       }));
       this.values.set(result);
       this.kulamail()?.refresh();
+      for (const panel of this.pickupStatuses()) panel.refresh();
       this.message.set(`Réglages enregistrés · ${selected.label}`);
     } catch (error) {
       if (error instanceof HttpErrorResponse && error.status === 422) {

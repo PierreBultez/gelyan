@@ -1,0 +1,217 @@
+import { HttpErrorResponse } from '@angular/common/http';
+import { signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import type {
+  CartDto,
+  PickupPointSearchItemDto,
+  PickupPointSearchResponseDto,
+  PickupPointSnapshotDto,
+  SearchPickupPointsParams,
+} from '@gelyan/sdk-angular';
+import { vi } from 'vitest';
+
+import { CartStateService } from '../core/cart-state.service';
+import {
+  PickupPointPickerComponent,
+  validatePickupPostcode,
+} from './pickup-point-picker.component';
+
+const POINT_1: PickupPointSearchItemDto = {
+  id: 'FR-066974',
+  carrier_code: 'mondial_relay',
+  method_code: 'relay',
+  name: 'TABAC DE LA ROQUETTE',
+  street_lines: ['42 RUE DE LA ROQUETTE'],
+  postcode: '75011',
+  city: 'PARIS',
+  country_code: 'FR',
+  distance_meters: 350,
+  distance_display: '350 m',
+  point_kind: 'shop',
+  point_kind_label: 'Commerce',
+  opening_hours: [
+    { weekday: 1, day_label: 'Lundi', hours_display: '08:00 – 19:30' },
+    { weekday: 2, day_label: 'Mardi', hours_display: '08:00 – 19:30' },
+  ],
+  closures: [{ from: '2026-07-14', to: '2026-07-16', display: 'Fermé du 14/07/2026 au 16/07/2026' }],
+  wheelchair_accessible: true,
+};
+
+const POINT_2: PickupPointSearchItemDto = {
+  id: 'FR-075112',
+  carrier_code: 'mondial_relay',
+  method_code: 'relay',
+  name: 'LOCKER BASTILLE',
+  street_lines: ['18 BOULEVARD RICHARD LENOIR'],
+  postcode: '75011',
+  city: 'PARIS',
+  country_code: 'FR',
+  distance_meters: 1400,
+  distance_display: '1,4 km',
+  point_kind: 'locker',
+  point_kind_label: 'Consigne 24/7',
+  opening_hours: [{ weekday: 1, day_label: 'Lundi', hours_display: '00:00 – 23:59' }],
+  closures: [],
+  wheelchair_accessible: false,
+};
+
+const SNAP_2: PickupPointSnapshotDto = {
+  schema: 1,
+  carrier_code: 'mondial_relay',
+  method_code: 'relay',
+  point_id: 'FR-075112',
+  name: 'LOCKER BASTILLE',
+  street_lines: ['18 BOULEVARD RICHARD LENOIR'],
+  postcode: '75011',
+  city: 'PARIS',
+  country_code: 'FR',
+  opening_hours: [{ weekday: 1, day_label: 'Lundi', hours_display: '00:00 – 23:59' }],
+  selected_at: '2026-07-01T10:00:00Z',
+  selected_at_display: '01/07/2026 12:00',
+  checked_at: '2026-07-01T10:00:00Z',
+  checked_at_display: '01/07/2026 12:00',
+  is_unverified: false,
+};
+
+function setup(
+  searchImpl: (params: SearchPickupPointsParams) => Promise<PickupPointSearchResponseDto>,
+  selectImpl?: (
+    carrierCode: string,
+    methodCode: string,
+    pickupPointId?: string,
+    pickupCountryCode?: string,
+  ) => Promise<CartDto>,
+) {
+  TestBed.configureTestingModule({
+    imports: [PickupPointPickerComponent],
+    providers: [
+      {
+        provide: CartStateService,
+        useValue: {
+          searchPickupPoints: searchImpl,
+          selectShipping:
+            selectImpl ??
+            (async () => ({ pickup_point_snapshot: SNAP_2 }) as unknown as CartDto),
+          cart: signal(null).asReadonly(),
+        } satisfies Partial<CartStateService>,
+      },
+    ],
+  });
+  const fixture: ComponentFixture<PickupPointPickerComponent> = TestBed.createComponent(
+    PickupPointPickerComponent,
+  );
+  fixture.componentRef.setInput('carrierCode', 'mondial_relay');
+  fixture.componentRef.setInput('methodCode', 'relay');
+  fixture.componentRef.setInput('initialPostcode', '75011');
+  fixture.componentRef.setInput('initialCountry', 'FR');
+  fixture.detectChanges();
+  return fixture;
+}
+
+describe('PickupPointPickerComponent (P1.4b)', () => {
+  it('validates FR, BE and LU postcodes cleanly', () => {
+    expect(validatePickupPostcode('FR', '75011')).toBeNull();
+    expect(validatePickupPostcode('FR', '7501')).toContain('5 chiffres');
+    expect(validatePickupPostcode('BE', '1000')).toBeNull();
+    expect(validatePickupPostcode('BE', '75011')).toContain('4 chiffres');
+    expect(validatePickupPostcode('LU', '1111')).toBeNull();
+    expect(validatePickupPostcode('LU', 'L-1111')).toBeNull();
+  });
+
+  it('searches pick-up points, announces results in aria-live and emits selection', async () => {
+    const search = vi.fn(async (_params: SearchPickupPointsParams): Promise<PickupPointSearchResponseDto> => ({
+      carrier_code: 'mondial_relay',
+      method_code: 'relay',
+      country_code: 'FR',
+      postcode: '75011',
+      points: [POINT_1, POINT_2],
+    }));
+    const selectShipping = vi.fn(async () => ({ pickup_point_snapshot: SNAP_2 }) as unknown as CartDto);
+    const fixture = setup(search, selectShipping);
+    const chosen: PickupPointSnapshotDto[] = [];
+    fixture.componentInstance.pointSelected.subscribe((v) => chosen.push(v));
+
+    const searchBtn = fixture.nativeElement.querySelector('[data-testid="pickup-search-btn"]') as HTMLButtonElement;
+    searchBtn.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(search).toHaveBeenCalledWith({
+      carrier: 'mondial_relay',
+      method: 'relay',
+      country: 'FR',
+      postcode: '75011',
+    });
+
+    const live = fixture.nativeElement.querySelector('[data-testid="pickup-live-status"]') as HTMLElement;
+    expect(live.getAttribute('aria-live')).toBe('polite');
+    expect(live.textContent).toContain('2 points relais trouvés');
+
+    const cards = fixture.nativeElement.querySelectorAll('[data-testid="pickup-point-card"]');
+    expect(cards.length).toBe(2);
+    expect(cards[0].textContent).toContain('TABAC DE LA ROQUETTE');
+    expect(cards[0].textContent).toContain('350 m');
+    expect(cards[0].textContent).toContain('Accessible PMR');
+    expect(cards[0].textContent).toContain('Fermé du 14/07/2026 au 16/07/2026');
+
+    const radio = cards[1].querySelector('input[type="radio"]') as HTMLInputElement;
+    radio.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(selectShipping).toHaveBeenCalledWith('mondial_relay', 'relay', 'FR-075112', 'FR');
+    expect(chosen).toEqual([SNAP_2]);
+  });
+
+  it('displays temporary unavailability alert on 503 and rate-limit alert on 429', async () => {
+    const search = vi
+      .fn<(params: SearchPickupPointsParams) => Promise<PickupPointSearchResponseDto>>()
+      .mockRejectedValueOnce(
+        new HttpErrorResponse({
+          status: 503,
+          error: {
+            type: 'urn:gelyan:error:pickup_search_unavailable',
+            title: 'Service unavailable',
+            status: 503,
+          },
+        }),
+      );
+    const fixture = setup(search);
+    const searchBtn = fixture.nativeElement.querySelector('[data-testid="pickup-search-btn"]') as HTMLButtonElement;
+    searchBtn.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const alertText = (fixture.nativeElement.querySelector('[data-testid="pickup-search-error"]') as HTMLElement)
+      .textContent ?? '';
+    expect(alertText).toContain('momentanément indisponible');
+
+    search.mockRejectedValueOnce(
+      new HttpErrorResponse({
+        status: 429,
+        error: {
+          type: 'urn:gelyan:error:too_many_requests',
+          title: 'Too many requests',
+          status: 429,
+          retry_after_seconds: 120,
+        },
+      }),
+    );
+    searchBtn.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const retryText = (fixture.nativeElement.querySelector('[data-testid="pickup-search-error"]') as HTMLElement)
+      .textContent ?? '';
+    expect(retryText).toContain('2 minutes');
+  });
+
+  it('renders a selected frozen snapshot summary', () => {
+    const fixture = setup(vi.fn());
+    fixture.componentRef.setInput('selectedSnapshot', SNAP_2);
+    fixture.detectChanges();
+
+    const summary = fixture.nativeElement.querySelector('[data-testid="selected-pickup-point"]') as HTMLElement;
+    expect(summary.textContent).toContain('LOCKER BASTILLE');
+    expect(summary.textContent).toContain('75011 PARIS');
+  });
+});

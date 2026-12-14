@@ -37,6 +37,7 @@ import { AlertComponent } from '../ui/alert.component';
 import { ButtonComponent } from '../ui/button.component';
 import { FieldComponent, describedBy } from '../ui/field.component';
 import { IconComponent, type IconName } from '../ui/icon.component';
+import { PickupPointPickerComponent } from './pickup-point-picker.component';
 import { type RetryReason, StripeRetryComponent } from './stripe-retry.component';
 
 const FALLBACK_COUNTRIES: readonly StorefrontCountryDto[] = [
@@ -84,10 +85,28 @@ export interface CheckoutFormModel {
   companyName: string;
   siren: string;
   vatNumber: string;
+  pickupFirstName: string;
+  pickupLastName: string;
+  pickupPhone: string;
   termsAccepted: boolean;
 }
 
 const compact = (value: string) => value.replace(/\s+/g, '');
+
+/** Client-side check matching backend E.164 mobile rules for FR, BE, and LU. */
+export function isValidPickupMobile(raw: string, countryCode: string): boolean {
+  const cleaned = raw.trim().replace(/[\s.\-()\u00A0]/g, '');
+  if (!cleaned) return false;
+  const intl = cleaned.startsWith('00') ? `+${cleaned.slice(2)}` : cleaned;
+  if (intl.startsWith('+33')) return /^0?[67]\d{8}$/.test(intl.slice(3));
+  if (intl.startsWith('+32')) return /^0?4[5-9]\d{7}$/.test(intl.slice(3));
+  if (intl.startsWith('+352')) return /^6\d{8}$/.test(intl.slice(4));
+  if (intl.startsWith('+')) return false;
+  const cc = countryCode.trim().toUpperCase();
+  if (cc === 'BE') return /^04[5-9]\d{7}$/.test(intl);
+  if (cc === 'LU') return /^6\d{8}$/.test(intl);
+  return /^0[67]\d{8}$/.test(intl);
+}
 
 /** « 3 à 5 jours ouvrés » / « 2 jours ouvrés » from a shipping rate (not money). */
 export function deliveryDelay(rate: ShippingRateOptionDto): string | null {
@@ -143,6 +162,7 @@ function addressLine(
     ButtonComponent,
     FieldComponent,
     IconComponent,
+    PickupPointPickerComponent,
     StripeRetryComponent,
     MediatorComponent,
   ],
@@ -232,12 +252,14 @@ function addressLine(
               <fieldset class="kp-panel kp-pad kp-stack m-0 gap-4" data-testid="address-fieldset">
                 <legend class="kp-row float-left mb-4 w-full gap-3">
                   <span class="kp-section-n" aria-hidden="true">2</span>
-                  <span class="kp-h4">{{ cart.requires_shipping ? 'Adresse de livraison' : 'Adresse de facturation' }}</span>
+                  <span class="kp-h4">{{ cart.requires_shipping && !isPickupDelivery() ? 'Adresse de livraison' : 'Adresse de facturation' }}</span>
                 </legend>
-                @if (!cart.requires_shipping) {
-                  <p class="kp-help clear-both">Elle figure sur la facture et détermine la TVA applicable.</p>
+                @if (!cart.requires_shipping || isPickupDelivery()) {
+                  <p class="kp-help clear-both">
+                    {{ isPickupDelivery() ? 'Votre adresse de facturation. La livraison est assurée au point relais choisi ci-dessous.' : 'Elle figure sur la facture et détermine la TVA applicable.' }}
+                  </p>
                 }
-                @if (savedAddresses().length > 0) {
+                @if (savedAddresses().length > 0 && !isPickupDelivery()) {
                   <label class="kp-field clear-both" for="saved-address">
                     <span class="kp-label">Utiliser une adresse enregistrée</span>
                     <select id="saved-address" class="kp-select" data-testid="saved-address-picker"
@@ -297,7 +319,7 @@ function addressLine(
                   </p>
                 }
 
-                @if (cart.requires_shipping) {
+                @if (cart.requires_shipping && !isPickupDelivery()) {
                   <label class="kp-check">
                     <input class="kp-sr" type="checkbox" [attr.aria-controls]="model().billingSame ? null : 'billing'" [formField]="checkoutForm.billingSame" />
                     <span class="kp-check__box"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></span>
@@ -403,11 +425,77 @@ function addressLine(
                         }
                       </label>
                     }
+                    @if (selectedRate(); as activeRate) {
+                      @if (activeRate.is_pickup_point) {
+                        <kp-pickup-point-picker
+                          [carrierCode]="activeRate.carrier_code"
+                          [methodCode]="activeRate.method_code"
+                          [initialCountry]="cart.pickup_point_snapshot?.country_code ?? model().countryCode"
+                          [initialPostcode]="cart.pickup_point_snapshot?.postcode ?? model().postcode"
+                          [countries]="countries()"
+                          [selectedSnapshot]="cart.pickup_point_snapshot ?? null"
+                          (pointSelected)="onPickupPointSelected()"
+                        />
+                        <div
+                          class="kp-form2 border border-border bg-surface p-4"
+                          role="group"
+                          aria-labelledby="pickup-recipient-title"
+                          data-testid="pickup-recipient-section"
+                        >
+                          <p id="pickup-recipient-title" class="kp-span2 kp-strong">
+                            Destinataire qui retire le colis
+                          </p>
+                          <p class="kp-span2 kp-xs kp-muted">
+                            Ces coordonnées identifient la personne qui retire le colis au point relais. Le numéro mobile sert uniquement aux alertes de mise à disposition.
+                          </p>
+                          <kp-field label="Prénom du destinataire" for="pickupFirstName" [error]="err(checkoutForm.pickupFirstName)">
+                            <input
+                              class="kp-input"
+                              id="pickupFirstName"
+                              autocomplete="given-name"
+                              data-testid="pickup-first-name"
+                              [formField]="checkoutForm.pickupFirstName"
+                              [attr.aria-invalid]="inv(checkoutForm.pickupFirstName)"
+                              [attr.aria-describedby]="desc('pickupFirstName', false, checkoutForm.pickupFirstName)"
+                            />
+                          </kp-field>
+                          <kp-field label="Nom du destinataire" for="pickupLastName" [error]="err(checkoutForm.pickupLastName)">
+                            <input
+                              class="kp-input"
+                              id="pickupLastName"
+                              autocomplete="family-name"
+                              data-testid="pickup-last-name"
+                              [formField]="checkoutForm.pickupLastName"
+                              [attr.aria-invalid]="inv(checkoutForm.pickupLastName)"
+                              [attr.aria-describedby]="desc('pickupLastName', false, checkoutForm.pickupLastName)"
+                            />
+                          </kp-field>
+                          <kp-field
+                            class="kp-span2"
+                            label="Téléphone mobile du destinataire"
+                            for="pickupPhone"
+                            hint="Mobile FR, BE ou LU (ex. 06 12 34 56 78)."
+                            [error]="err(checkoutForm.pickupPhone)"
+                          >
+                            <input
+                              class="kp-input"
+                              id="pickupPhone"
+                              type="tel"
+                              autocomplete="tel"
+                              data-testid="pickup-phone"
+                              [formField]="checkoutForm.pickupPhone"
+                              [attr.aria-invalid]="inv(checkoutForm.pickupPhone)"
+                              [attr.aria-describedby]="desc('pickupPhone', true, checkoutForm.pickupPhone)"
+                            />
+                          </kp-field>
+                        </div>
+                      }
+                    }
                   }
                 </fieldset>
               }
 
-              @if (account.customer() && !pickedAddress()) {
+              @if (account.customer() && !pickedAddress() && !isPickupDelivery()) {
                 <label class="flex items-center gap-2" data-testid="save-address">
                   <input type="checkbox" [checked]="saveAddress()" (change)="saveAddress.set($any($event.target).checked)" />
                   Enregistrer cette adresse dans mon compte
@@ -628,6 +716,9 @@ export class CheckoutPageComponent implements OnInit {
     companyName: '',
     siren: '',
     vatNumber: '',
+    pickupFirstName: '',
+    pickupLastName: '',
+    pickupPhone: '',
     termsAccepted: false,
   });
 
@@ -652,19 +743,45 @@ export class CheckoutPageComponent implements OnInit {
       });
       required(p.countryCode, { message: 'Choisissez un pays.' });
 
-      required(p.billingFirstName, { message: 'Indiquez le prénom de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !valueOf(p.billingSame) });
-      required(p.billingLastName, { message: 'Indiquez le nom de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !valueOf(p.billingSame) });
-      required(p.billingStreet1, { message: 'Indiquez l’adresse de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !valueOf(p.billingSame) });
-      required(p.billingCity, { message: 'Indiquez la ville de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !valueOf(p.billingSame) });
-      required(p.billingPostcode, { message: 'Indiquez le code postal de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !valueOf(p.billingSame) });
+      required(p.billingFirstName, { message: 'Indiquez le prénom de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !this.isPickupDelivery() && !valueOf(p.billingSame) });
+      required(p.billingLastName, { message: 'Indiquez le nom de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !this.isPickupDelivery() && !valueOf(p.billingSame) });
+      required(p.billingStreet1, { message: 'Indiquez l’adresse de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !this.isPickupDelivery() && !valueOf(p.billingSame) });
+      required(p.billingCity, { message: 'Indiquez la ville de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !this.isPickupDelivery() && !valueOf(p.billingSame) });
+      required(p.billingPostcode, { message: 'Indiquez le code postal de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !this.isPickupDelivery() && !valueOf(p.billingSame) });
       pattern(p.billingPostcode, /^\s*\d{5}\s*$/, {
         message: 'Code postal de facturation : 5 chiffres.',
         when: ({ valueOf }) =>
           this.cartState.cart()?.requires_shipping !== false &&
+          !this.isPickupDelivery() &&
           !valueOf(p.billingSame) &&
           FIVE_DIGIT_POSTCODE_COUNTRIES.has(valueOf(p.billingCountryCode)),
       });
-      required(p.billingCountryCode, { message: 'Choisissez le pays de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !valueOf(p.billingSame) });
+      required(p.billingCountryCode, { message: 'Choisissez le pays de facturation.', when: ({ valueOf }) => this.cartState.cart()?.requires_shipping !== false && !this.isPickupDelivery() && !valueOf(p.billingSame) });
+
+      required(p.pickupFirstName, {
+        message: 'Indiquez le prénom du destinataire du colis.',
+        when: () => this.isPickupDelivery(),
+      });
+      required(p.pickupLastName, {
+        message: 'Indiquez le nom du destinataire du colis.',
+        when: () => this.isPickupDelivery(),
+      });
+      required(p.pickupPhone, {
+        message: 'Indiquez un numéro de téléphone mobile pour le retrait en point relais.',
+        when: () => this.isPickupDelivery(),
+      });
+      validate(p.pickupPhone, ({ value }) => {
+        if (!this.isPickupDelivery()) return undefined;
+        const raw = value().trim();
+        if (!raw) return undefined;
+        const pointCountry = this.cartState.cart()?.pickup_point_snapshot?.country_code ?? this.model().countryCode;
+        return isValidPickupMobile(raw, pointCountry)
+          ? undefined
+          : {
+              kind: 'pickup_phone',
+              message: 'Saisissez un numéro de téléphone mobile valide (France, Belgique ou Luxembourg).',
+            };
+      });
 
       required(p.companyName, {
         message: 'Indiquez la raison sociale.',
@@ -717,6 +834,9 @@ export class CheckoutPageComponent implements OnInit {
     ['companyName', 'companyName'],
     ['siren', 'siren'],
     ['vatNumber', 'vatNumber'],
+    ['pickupFirstName', 'pickupFirstName'],
+    ['pickupLastName', 'pickupLastName'],
+    ['pickupPhone', 'pickupPhone'],
     ['termsAccepted', 'terms'],
   ];
 
@@ -724,6 +844,13 @@ export class CheckoutPageComponent implements OnInit {
   protected readonly shippingMissing = computed(() => {
     const cart = this.cartState.cart();
     return !!cart?.requires_shipping && !this.selectedShippingKey();
+  });
+
+  protected readonly isPickupDelivery = computed(() => this.selectedRate()?.is_pickup_point === true);
+
+  protected readonly pickupPointMissing = computed(() => {
+    const cart = this.cartState.cart();
+    return this.isPickupDelivery() && !cart?.pickup_point_snapshot;
   });
 
   protected readonly invalidFields = computed(() => {
@@ -738,6 +865,10 @@ export class CheckoutPageComponent implements OnInit {
       // DOM order: the shipping fieldset comes after the address block and before the CGV.
       const terms = fields.findIndex((f) => f.id === 'terms');
       const entry = { id: 'shipping', message: 'Choisissez un mode de livraison.' };
+      terms >= 0 ? fields.splice(terms, 0, entry) : fields.push(entry);
+    } else if (this.pickupPointMissing()) {
+      const terms = fields.findIndex((f) => f.id === 'terms');
+      const entry = { id: 'pickup-picker', message: 'Choisissez un point relais.' };
       terms >= 0 ? fields.splice(terms, 0, entry) : fields.push(entry);
     }
     if (!this.paymentMethod()) {
@@ -813,6 +944,11 @@ export class CheckoutPageComponent implements OnInit {
       const cart = this.cartState.cart();
       const { countryCode, postcode } = this.model();
       if (!this.initialized() || !cart || cart.items.length === 0 || this.retryOrder() !== null) {
+        return;
+      }
+      // Once a pick-up point is chosen, its country drives destination VAT; never overwrite it
+      // when the shopper edits their billing address.
+      if (this.isPickupDelivery() && cart.pickup_point_snapshot) {
         return;
       }
       const country = countryCode.trim().toUpperCase();
@@ -972,8 +1108,23 @@ export class CheckoutPageComponent implements OnInit {
   }
 
   protected chooseShipping(rate: ShippingRateOptionDto): Promise<void> {
+    if (rate.is_pickup_point) {
+      const m = this.model();
+      this.model.update((prev) => ({
+        ...prev,
+        pickupFirstName: prev.pickupFirstName.trim() ? prev.pickupFirstName : m.firstName,
+        pickupLastName: prev.pickupLastName.trim() ? prev.pickupLastName : m.lastName,
+        pickupPhone: prev.pickupPhone.trim() ? prev.pickupPhone : m.phone,
+      }));
+      this.saveAddress.set(false);
+    }
     this.shippingSelection = this.applyShipping(rate);
     return this.shippingSelection;
+  }
+
+  protected onPickupPointSelected(): void {
+    this.shippingError.set(null);
+    this.pageError.set(null);
   }
 
   private async applyShipping(rate: ShippingRateOptionDto): Promise<void> {
@@ -1082,15 +1233,19 @@ export class CheckoutPageComponent implements OnInit {
     this.pageError.set(null);
     this.showCartLink.set(false);
 
-    if (this.shippingMissing() || !paymentMethod) {
+    if (this.shippingMissing() || this.pickupPointMissing() || !paymentMethod) {
       if (this.shippingMissing()) {
         this.shippingError.set('Choisissez un mode de livraison pour commander.');
+      } else if (this.pickupPointMissing()) {
+        this.shippingError.set('Choisissez un point relais avant de valider votre commande.');
       }
       this.revealErrors();
       return;
     }
 
     const v = this.model();
+    const isPickup = this.isPickupDelivery();
+    const pickupSnap = cart.pickup_point_snapshot ?? null;
     const company = v.isCompany ? v.companyName.trim() : '';
     const countryName = (code: string) => this.countries().find((c) => c.code === code)?.name_fr ?? code;
     // A picked saved address keeps its recipient company (delivery at a workplace) and region,
@@ -1100,18 +1255,18 @@ export class CheckoutPageComponent implements OnInit {
     const address = {
       first_name: v.firstName.trim(),
       last_name: v.lastName.trim(),
-      company: (cart.requires_shipping ? extras.company || company : company) || undefined,
+      company: (cart.requires_shipping && !isPickup ? extras.company || company : company) || undefined,
       street_line1: v.street1.trim(),
       street_line2: v.street2.trim() || undefined,
       city: v.city.trim(),
-      region: extras.region || undefined,
+      region: !isPickup ? extras.region || undefined : undefined,
       postcode: v.postcode.trim(),
       country_code: v.countryCode.trim().toUpperCase(),
       phone: v.phone.trim() || undefined,
     };
     const billing =
-      !cart.requires_shipping
-        ? address
+      !cart.requires_shipping || isPickup
+        ? { ...address, company: company || undefined }
         : v.billingSame
         ? { ...address, company: company || undefined }
         : {
@@ -1144,7 +1299,14 @@ export class CheckoutPageComponent implements OnInit {
           customer_first_name: address.first_name,
           customer_last_name: address.last_name,
           billing_address: billing,
-          shipping_address: cart.requires_shipping ? address : null,
+          shipping_address: cart.requires_shipping && !isPickup ? address : null,
+          pickup_recipient: isPickup
+            ? {
+                first_name: v.pickupFirstName.trim(),
+                last_name: v.pickupLastName.trim(),
+                phone: v.pickupPhone.trim(),
+              }
+            : null,
           shipping_carrier_code: cart.shipping_carrier_code ?? undefined,
           shipping_method_code: cart.shipping_method_code ?? undefined,
           buyer_company_name: company || undefined,
@@ -1154,15 +1316,19 @@ export class CheckoutPageComponent implements OnInit {
           terms_accepted: true,
           terms_version: termsVersion,
           expected_grand_total: { amount: cart.grand_total.amount, currency: cart.currency_code },
-          save_address: !!this.account.customer() && !this.pickedAddress() && this.saveAddress(),
+          save_address: !isPickup && !!this.account.customer() && !this.pickedAddress() && this.saveAddress(),
         },
         {
           paymentMethod,
           paymentTitle: method ? this.paymentLabel(method.code, method.title) : null,
           customerFirstName: address.first_name,
           customerEmail: v.email.trim(),
-          shippingAddressLine: cart.requires_shipping ? line(address) : '',
-          billingAddressLine: cart.requires_shipping ? (v.billingSame ? null : line(billing)) : line(address),
+          shippingAddressLine: isPickup && pickupSnap
+            ? `${pickupSnap.name}, ${pickupSnap.street_lines.join(', ')}, ${pickupSnap.postcode} ${pickupSnap.city}`
+            : cart.requires_shipping
+            ? line(address)
+            : '',
+          billingAddressLine: isPickup ? line(billing) : cart.requires_shipping ? (v.billingSame ? null : line(billing)) : line(address),
           companyName: company || null,
           shippingLabel: this.selectedRate()?.method_title ?? null,
         },
@@ -1202,6 +1368,17 @@ export class CheckoutPageComponent implements OnInit {
         await this.refreshRates();
         this.shippingError.set(problemMessage(err, ''));
         this.revealErrors();
+        return;
+      case 'pickup_point_unavailable':
+      case 'pickup_point_required':
+        await this.cartState.loadCart().catch(() => undefined);
+        await this.refreshRates();
+        this.shippingError.set(problemMessage(err, 'Ce point relais n’est plus disponible. Choisissez-en un autre.'));
+        setTimeout(() => this.document.getElementById('pickup-picker')?.focus());
+        return;
+      case 'invalid_pickup_recipient':
+        this.pageError.set(problemMessage(err, 'Vérifiez les coordonnées du destinataire du colis.'));
+        setTimeout(() => this.document.getElementById('pickupPhone')?.focus());
         return;
       case 'payment_initiation_failed': {
         const order = this.cartState.lastOrder();

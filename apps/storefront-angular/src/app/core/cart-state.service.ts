@@ -6,7 +6,9 @@ import {
   type CartResponseDto,
   GelyanAPIService,
   type PaymentAttemptResponseDto,
+  type PickupPointSearchResponseDto,
   type PlaceOrderRequestDto,
+  type SearchPickupPointsParams,
   type ShippingRateOptionDto,
 } from '@gelyan/sdk-angular';
 import { type Observable, firstValueFrom } from 'rxjs';
@@ -68,6 +70,13 @@ export interface OrderSnapshot {
    * order, its address and its channel). Kept when the Stripe return drops `trackingToken`.
    */
   accountOfferToken?: string;
+  /** Frozen pick-up point snapshot when delivered to a carrier relay point. */
+  pickupPoint?: {
+    methodLabel: string;
+    name: string;
+    addressLines: string[];
+    pointId: string;
+  } | null;
 }
 
 /** Order snapshots are dropped 14 days after placement (bank transfer deadline + margin). */
@@ -281,10 +290,25 @@ export class CartStateService {
     }
   }
 
-  /** `PATCH /cart/shipping`: the returned cart carries the recalculated shipping and totals. */
-  async selectShipping(carrierCode: string, methodCode: string): Promise<CartDto> {
+  /** `GET /pickup-points`: search carrier pick-up points near a postcode (server uses cart weight). */
+  async searchPickupPoints(params: SearchPickupPointsParams): Promise<PickupPointSearchResponseDto> {
+    return firstValueFrom(this.api.searchPickupPoints(params));
+  }
+
+  /** `PUT /cart/shipping`: select a shipping method and optional pick-up point. */
+  async selectShipping(
+    carrierCode: string,
+    methodCode: string,
+    pickupPointId?: string,
+    pickupCountryCode?: string,
+  ): Promise<CartDto> {
     return this.mutate(() =>
-      this.api.selectCartShipping({ carrier_code: carrierCode, method_code: methodCode }),
+      this.api.selectCartShipping({
+        carrier_code: carrierCode,
+        method_code: methodCode,
+        ...(pickupPointId ? { pickup_point_id: pickupPointId } : {}),
+        ...(pickupCountryCode ? { pickup_country_code: pickupCountryCode } : {}),
+      }),
     );
   }
 
@@ -298,6 +322,15 @@ export class CartStateService {
     this.pendingSignal.update((n) => n + 1);
     try {
       const response = await firstValueFrom(this.api.placeOrder(payload));
+      const snap = response.pickup_point_snapshot ?? null;
+      const pickupPoint = snap
+        ? {
+            methodLabel: response.shipping_description ?? context.shippingLabel ?? 'Point relais',
+            name: snap.name,
+            addressLines: [...snap.street_lines, `${snap.postcode} ${snap.city}`, snap.country_code],
+            pointId: snap.point_id,
+          }
+        : null;
       const snapshot = this.buildSnapshot(cart, context, {
         orderId: response.order_id,
         orderNumber: response.order_number,
@@ -307,6 +340,7 @@ export class CartStateService {
         redirectUrl: response.redirect_url ?? null,
         bankTransfer: response.bank_transfer_instructions ?? null,
         grandTotalDisplay: response.grand_total_display,
+        pickupPoint,
       });
       this.rememberOrder(snapshot);
       return snapshot;
@@ -403,6 +437,7 @@ export class CartStateService {
       | 'redirectUrl'
       | 'bankTransfer'
       | 'grandTotalDisplay'
+      | 'pickupPoint'
     >,
   ): OrderSnapshot {
     return {

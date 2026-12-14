@@ -26,7 +26,12 @@ import { firstValueFrom } from 'rxjs';
 
 import { formatAdminDateTime } from '../core/admin-dates';
 import { translateAdminApiError } from '../core/admin-error';
-import { shipmentStatusLabel, shippingCarrierLabel, shippingCarrierOptions } from '../core/admin-status-labels';
+import {
+  PICKUP_VERIFICATION_LABELS,
+  shipmentStatusLabel,
+  shippingCarrierLabel,
+  shippingCarrierOptions,
+} from '../core/admin-status-labels';
 import { AdminAlertComponent } from '../ui/admin-alert.component';
 import { AdminStatusBadgeComponent } from '../ui/admin-status-badge.component';
 import {
@@ -139,6 +144,29 @@ const TRANSITION_LABELS: Readonly<Record<ShipmentStatusDto, string>> = {
                     </div>
                   }
                 </div>
+                @if (shipmentPickupPoint(shipment); as relay) {
+                  <div
+                    class="rounded-md border border-line bg-surface-2 p-3 text-sm space-y-1"
+                    data-testid="admin-shipment-pickup-point"
+                  >
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="font-semibold">Point relais : {{ relay.name }}</span>
+                      <code class="font-mono text-xs">ID {{ relay.pointId }}</code>
+                      @if (relay.isUnverified) {
+                        <gelyan-admin-status-badge
+                          [label]="pickupVerificationLabels.unverified.label"
+                          [family]="pickupVerificationLabels.unverified.family"
+                          data-testid="shipment-pickup-unverified-badge"
+                        />
+                      }
+                    </div>
+                    <p class="text-xs text-text-muted">{{ relay.addressLine }}</p>
+                    <p class="text-xs text-text-muted">
+                      Choisi le {{ relay.selectedAtDisplay }} ·
+                      {{ relay.checkedAtDisplay ? 'Vérifié le ' + relay.checkedAtDisplay : 'Point non revérifié avant commande' }}
+                    </p>
+                  </div>
+                }
                 @if (shipment.items.length) {
                   <ul class="space-y-1 text-sm text-text-muted">
                     @for (item of shipment.items; track item.id) {
@@ -280,6 +308,41 @@ export class OrderShipmentsSectionComponent {
   protected readonly carrierLabel = shippingCarrierLabel;
   protected readonly carrierOptions = shippingCarrierOptions;
   protected readonly dateTime = formatAdminDateTime;
+  protected readonly pickupVerificationLabels = PICKUP_VERIFICATION_LABELS;
+
+  protected shipmentPickupPoint(shipment: AdminShipmentDetailDto): {
+    name: string;
+    pointId: string;
+    addressLine: string;
+    selectedAtDisplay: string;
+    checkedAtDisplay: string | null;
+    isUnverified: boolean;
+  } | null {
+    const raw = shipment.pickup_point_snapshot;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const snap = raw as Record<string, unknown>;
+    const pointId = typeof snap['point_id'] === 'string' ? snap['point_id'] : '';
+    const name = typeof snap['name'] === 'string' ? snap['name'] : '';
+    if (!pointId || !name) return null;
+    const lines = Array.isArray(snap['street_lines'])
+      ? snap['street_lines'].filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      : [];
+    const postcode = typeof snap['postcode'] === 'string' ? snap['postcode'] : '';
+    const city = typeof snap['city'] === 'string' ? snap['city'] : '';
+    const country = typeof snap['country_code'] === 'string' ? snap['country_code'] : '';
+    const locality = [postcode, city].filter(Boolean).join(' ');
+    const addressLine = [...lines, locality, country].filter(Boolean).join(', ');
+    const selectedRaw = typeof snap['selected_at'] === 'string' ? snap['selected_at'] : '';
+    const checkedRaw = typeof snap['checked_at'] === 'string' ? snap['checked_at'] : null;
+    return {
+      name,
+      pointId,
+      addressLine,
+      selectedAtDisplay: selectedRaw ? formatAdminDateTime(selectedRaw) : '—',
+      checkedAtDisplay: checkedRaw ? formatAdminDateTime(checkedRaw) : null,
+      isUnverified: !checkedRaw,
+    };
+  }
 
   /** All order lines; physical lines with quantities still to ship are shippable (spec §1.2). */
   protected readonly orderLines = computed<ShippableLine[]>(() =>

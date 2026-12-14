@@ -743,6 +743,60 @@
             {{ order.shipping_description || 'Mode de livraison non renseigné' }}
           </p>
           <gelyan-admin-status-badge [label]="shipment.label" [family]="shipment.family" />
+          @if (order.pickup_point_snapshot; as relay) {
+            <div
+              class="mt-2 space-y-2 rounded-md border border-line bg-surface-2 p-3 text-sm"
+              data-testid="admin-order-pickup-point"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="font-semibold">Point relais figé</h3>
+                @if (relay.is_unverified) {
+                  <gelyan-admin-status-badge
+                    [label]="pickupVerificationLabels.unverified.label"
+                    [family]="pickupVerificationLabels.unverified.family"
+                    data-testid="pickup-unverified-badge"
+                  />
+                } @else {
+                  <gelyan-admin-status-badge
+                    [label]="pickupVerificationLabels.verified.label"
+                    [family]="pickupVerificationLabels.verified.family"
+                    data-testid="pickup-verified-badge"
+                  />
+                }
+              </div>
+              <p class="font-medium">{{ relay.name }}</p>
+              <address class="not-italic text-text-muted">
+                @for (line of relay.street_lines; track $index) {
+                  <div>{{ line }}</div>
+                }
+                <div>{{ relay.postcode }} {{ relay.city }} ({{ relay.country_code }})</div>
+              </address>
+              <div class="flex flex-wrap items-center gap-2 border-t border-line pt-2">
+                <span class="text-xs text-text-muted">ID point relais :</span>
+                <code class="font-mono text-xs" data-testid="admin-pickup-point-id">{{ relay.point_id }}</code>
+                <button
+                  matButton
+                  type="button"
+                  aria-label="Copier l’identifiant du point relais"
+                  (click)="copyPickupPointId(relay.point_id)"
+                >
+                  Copier
+                </button>
+              </div>
+              <dl class="space-y-1 text-xs text-text-muted">
+                <div>
+                  <dt class="inline font-medium">Choisi le :</dt>
+                  <dd class="inline"> {{ relay.selected_at_display }}</dd>
+                </div>
+                <div>
+                  <dt class="inline font-medium">Dernière vérification :</dt>
+                  <dd class="inline">
+                    {{ relay.checked_at_display ?? 'Non revérifié avant commande' }}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+          }
           @if (awaitsShipments(order)) {
             <p class="text-sm text-text-muted" data-testid="shipments-pending-note">
               La préparation des expéditions sera disponible dans une prochaine version.

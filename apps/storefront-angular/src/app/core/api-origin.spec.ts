@@ -41,10 +41,17 @@ describe('storefront HTTP interceptors', () => {
     req.flush({ kind: 'product', http_status: 200 });
   });
 
-  it('attaches X-Cart-Token on transactional cart and checkout requests', () => {
+  it('attaches X-Cart-Token on transactional cart, checkout and pickup-points requests', () => {
     http.post('/api/store/v1/cart/items', { product_id: 'p1', qty: '1' }).subscribe();
     const req = httpMock.expectOne('http://127.0.0.1:4200/api/store/v1/cart/items');
     expect(req.request.headers.get('X-Cart-Token')).toBe('secret-guest-token');
     req.flush({ cart_token: 'secret-guest-token', cart: { items: [] } });
+
+    http.get('/api/store/v1/pickup-points?carrier=mondial_relay&method=relay&country=FR&postcode=75011').subscribe();
+    const pickupReq = httpMock.expectOne(
+      'http://127.0.0.1:4200/api/store/v1/pickup-points?carrier=mondial_relay&method=relay&country=FR&postcode=75011',
+    );
+    expect(pickupReq.request.headers.get('X-Cart-Token')).toBe('secret-guest-token');
+    pickupReq.flush({ points: [] });
   });
 });

@@ -95,6 +95,7 @@ export const cartTokenInterceptor: HttpInterceptorFn = (req, next) => {
   const isTransactionalStoreRoute =
     req.url.includes('/api/store/v1/cart') ||
     req.url.includes('/api/store/v1/checkout') ||
+    req.url.includes('/api/store/v1/pickup-points') ||
     SIGN_IN_ROUTES.some((path) => req.url.includes(path));
   if (!isTransactionalStoreRoute || req.headers.has('X-Cart-Token')) {
     return next(req);
