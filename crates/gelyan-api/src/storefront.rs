@@ -542,7 +542,7 @@ pub(crate) fn rate_limit_429_response(
     responses(
         (status = 200, description = "Display-ready pick-up points sorted by distance", body = PickupPointSearchResponseDto),
         (status = 404, description = "Cart not found", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 422, description = "Invalid carrier, method or postcode (`invalid_postcode`), or country not delivered by this method for this cart (`pickup_country_unavailable`)", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Invalid carrier, method or postcode (`invalid_postcode`), city over 100 characters (`invalid_city`), or country not delivered by this method for this cart (`pickup_country_unavailable`)", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 429, description = "Rate limit exceeded (per cart or per IP)", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 503, description = "Carrier pick-up point search temporarily unavailable (pickup_search_unavailable)", body = ProblemDetails, content_type = "application/problem+json"),
     )

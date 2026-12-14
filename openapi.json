@@ -21851,7 +21851,7 @@
             }
           },
           "422": {
-            "description": "Invalid carrier, method or postcode (`invalid_postcode`), or country not delivered by this method for this cart (`pickup_country_unavailable`)",
+            "description": "Invalid carrier, method or postcode (`invalid_postcode`), city over 100 characters (`invalid_city`), or country not delivered by this method for this cart (`pickup_country_unavailable`)",
             "content": {
               "application/problem+json": {
                 "schema": {

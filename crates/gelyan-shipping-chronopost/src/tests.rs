@@ -337,7 +337,7 @@ fn refusals_are_classified_and_unknown_codes_fail_closed() {
     for (status, expected) in [
         (400, Refusal::Rejected(None)),
         (401, Refusal::Credentials),
-        (403, Refusal::Credentials),
+        (403, Refusal::Rejected(None)),
         (404, Refusal::Rejected(None)),
         (429, Refusal::Unavailable),
         (500, Refusal::Unavailable),
@@ -377,6 +377,26 @@ fn outages_that_name_the_account_stay_outages() {
     for (status, body) in [
         (500, fault("Server", "Un incident s'est produit")),
         (500, fault("Server", "Internal error in account service")),
+        (
+            500,
+            fault(
+                "Server",
+                "Could not call account service: Connection refused",
+            ),
+        ),
+        (500, fault("Server", "Unknown error in account lookup")),
+        (
+            500,
+            fault("Server", "java.net.UnknownHostException: account.internal"),
+        ),
+        (
+            500,
+            fault("Server", "Délai expiré lors de la lecture du compte"),
+        ),
+        (
+            500,
+            fault("Server", "Invalid connection state while reading product"),
+        ),
         (429, fault("Server", "Trop de requêtes pour ce compte")),
         (
             503,
@@ -397,6 +417,22 @@ fn outages_that_name_the_account_stay_outages() {
         assert_eq!(
             read(200, &answer("99", text, &[])),
             Err(Refusal::Rejected(Some(99))),
+            "{text}"
+        );
+    }
+}
+
+/// REV-17: a suspended account is refused, even in a `Server` fault: no 24 h tolerance.
+#[test]
+fn a_suspended_account_is_not_an_outage() {
+    for text in [
+        "Compte temporairement suspendu",
+        "Compte clos",
+        "Mot de passe invalide",
+    ] {
+        assert_eq!(
+            read(500, &fault("Server", text)),
+            Err(Refusal::Credentials),
             "{text}"
         );
     }
@@ -1034,17 +1070,73 @@ async fn an_unknown_refusal_of_the_synthetic_search_withdraws_the_method() {
     assert_eq!(status(&c).await, PickupCarrierStatus::Ready);
 }
 
-/// The confirmation shares the 6 s of the request it explains.
+async fn wait_for(c: &ChronopostCarrier, expected: PickupCarrierStatus) {
+    for _ in 0..80 {
+        if status(c).await == expected {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(status(c).await, expected);
+}
+
+fn serve_slow(seconds: u64, reply: Reply) -> (String, Arc<AtomicUsize>) {
+    serve(move |_| {
+        std::thread::sleep(std::time::Duration::from_secs(seconds));
+        reply.clone()
+    })
+}
+
+/// REV-16: the shopper waits 6 s at most, and the slow confirmation still decides.
 #[tokio::test]
-async fn search_and_confirmation_share_one_time_limit() {
-    let (origin, _) = serve(|_| {
-        std::thread::sleep(std::time::Duration::from_secs(4));
-        (200, answer("2", "Compte inconnu", &[]))
-    });
+async fn a_slow_confirmation_decides_after_the_shopper_was_answered() {
+    let (origin, calls) = serve_slow(4, (200, answer("2", "Compte inconnu", &[])));
     let c = carrier(full_config(), &origin);
     let started = Instant::now();
     assert_eq!(search(&c).await, Err(CarrierErrorCategory::Misconfigured));
     assert!(started.elapsed() < std::time::Duration::from_millis(6_900));
+    wait_for(&c, PickupCarrierStatus::CredentialsRefused).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+/// REV-16: a shopper who leaves does not cancel the confirmation.
+#[tokio::test]
+async fn an_abandoned_request_does_not_cancel_the_confirmation() {
+    let (origin, _) = serve_slow(1, (200, answer("2", "Compte inconnu", &[])));
+    let c = carrier(full_config(), &origin);
+    let left = tokio::time::timeout(std::time::Duration::from_millis(1_500), search(&c)).await;
+    assert!(left.is_err(), "left while the confirmation was running");
+    assert_eq!(status(&c).await, PickupCarrierStatus::Ready);
+    wait_for(&c, PickupCarrierStatus::CredentialsRefused).await;
+}
+
+/// REV-21: an Admin test that succeeds meanwhile has the last word.
+#[test]
+fn an_outdated_confirmation_never_overrides_an_admin_test() {
+    let memory = RefusalMemory::default();
+    let key = [7; 32];
+    let Confirmation::Run(started_after) = memory.claim_confirmation(key, NOW) else {
+        panic!("first claim runs");
+    };
+    memory.record_admin_test(key, None, NOW);
+    memory.settle_confirmation(key, started_after, Some(Refusal::Credentials), NOW);
+    assert_eq!(memory.get(&key, NOW), None);
+    assert!(matches!(
+        memory.claim_confirmation(key, NOW),
+        Confirmation::Run(1)
+    ));
+}
+
+/// REV-22: a firewall page that blocks the whole server does not blame the account.
+#[tokio::test]
+async fn a_firewall_page_is_an_unknown_refusal() {
+    let (origin, _) = serve(|_| (403, "<html>blocked</html>".to_owned()));
+    let c = carrier(full_config(), &origin);
+    assert_eq!(
+        probe(&c).await,
+        PickupConnectionOutcome::Rejected { reason_code: None }
+    );
+    assert_eq!(status(&c).await, PickupCarrierStatus::RequestRefused);
 }
 
 #[tokio::test]
@@ -1066,6 +1158,7 @@ async fn the_live_diagnostic_keeps_numbers_and_no_text() {
         let (origin, _) = serve(move |_| reply.clone());
         let d = carrier(full_config(), &origin).diagnose().await;
         assert_eq!((d.http_status, d.is_soap, d.error_code, d.result), expected);
+        assert_eq!(d.raw_max_weight.is_some(), d.result.is_ok());
         assert!(!format!("{d:?}").contains("passe"));
     }
 }
@@ -1243,7 +1336,8 @@ fn live_config() -> ChronopostConfig {
     config
 }
 
-/// Prints numbers only: HTTP status, whether the body is SOAP, `errorCode`, and the classification.
+/// Prints numbers only: HTTP status, whether the body is SOAP, `errorCode`, the first `poidsMaxi`
+/// as sent (this settles its unit), and the classification.
 #[tokio::test]
 #[ignore = "calls the real Chronopost service with the owner's account; run with --ignored"]
 async fn live_status_diagnostic() {
@@ -1259,7 +1353,8 @@ async fn live_status_diagnostic() {
 }
 
 /// Prints the public data of the first points, to compare with the Chronopost point finder: this
-/// settles the weekday numbering, the weight unit and the distances.
+/// settles the weekday numbering and the distances. The weight is the one Gelyan applies, 20 kg at
+/// most: the raw value is in `live_status_diagnostic`.
 #[tokio::test]
 #[ignore = "calls the real Chronopost service with the owner's account; run with --ignored"]
 async fn live_public_points_to_compare() {
@@ -1269,7 +1364,7 @@ async fn live_public_points_to_compare() {
     assert!(!points.is_empty());
     for p in points.iter().take(3) {
         println!(
-            "{} | {} {} | {:?} m | max {:?} g",
+            "{} | {} {} | {:?} m | applied limit {:?} g",
             p.name, p.postcode, p.city, p.distance_meters, p.max_weight_grams
         );
         for day in &p.opening_hours {

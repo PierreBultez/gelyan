@@ -185,7 +185,7 @@ pub fn read_reply(
         CarrierErrorCategory::Unavailable => Refusal::Unavailable,
     };
     match reply.status {
-        401 | 403 => return Err(Refusal::Credentials),
+        401 => return Err(Refusal::Credentials),
         // The status alone proves an overload or an outage, whatever the body says.
         408 | 429 | 502..=504 => return Err(Refusal::Unavailable),
         _ => {}
@@ -196,6 +196,9 @@ pub fn read_reply(
     let Some(body) = body else {
         return Err(if reply.is_success() {
             Refusal::Unavailable
+        } else if reply.status == 403 {
+            // A firewall page blocks the request or the server: it says nothing of the account.
+            Refusal::Rejected(None)
         } else {
             by_status()
         });
@@ -205,9 +208,10 @@ pub fn read_reply(
         let code = fault.value("faultcode").unwrap_or_default();
         let is_client = code.rsplit(':').next() == Some("Client");
         // CXF answers every fault with HTTP 500: a `Server` fault is an outage unless its text
-        // both names the account or the product and says that it is refused.
+        // both names the account or the product and says that it is refused, without any sign of
+        // a technical failure.
         let named = refusal_from_message(message, operation, echoed_input)
-            .filter(|_| is_client || says_refused(message));
+            .filter(|_| is_client || (says_refused(message) && !is_technical(message)));
         return Err(match named {
             Some(refusal) => refusal,
             None if is_client => Refusal::Rejected(None),
@@ -285,6 +289,22 @@ fn refusal_from_message(
         text = text.replace(idiom, " ");
     }
     let has = |words: &[&str]| words.iter().any(|w| text.contains(&format!(" {w} ")));
+    // « Compte temporairement suspendu » is about the account, not about the service.
+    if has(&["compte", "account", "contrat"])
+        && has(&[
+            "suspendu",
+            "suspended",
+            "bloque",
+            "blocked",
+            "clos",
+            "cloture",
+            "resilie",
+            "desactive",
+            "disabled",
+        ])
+    {
+        return Some(Refusal::Credentials);
+    }
     // An incident is not a refusal, even when it concerns the account service.
     if has(&[
         "indisponible",
@@ -328,7 +348,13 @@ fn refusal_from_message(
 
 /// Whether a message explicitly says that something is refused, unknown or missing.
 fn says_refused(message: &str) -> bool {
-    const STEMS: [&str; 16] = [
+    const STEMS: [&str; 22] = [
+        "suspend",
+        "bloqu",
+        "blocked",
+        "clos",
+        "resili",
+        "disabled",
         "invalid",
         "incorrect",
         "erron",
@@ -351,19 +377,46 @@ fn says_refused(message: &str) -> bool {
         .any(|word| STEMS.iter().any(|stem| word.starts_with(stem)))
 }
 
-/// Error number of an answer and whether its body is a readable SOAP envelope (diagnostic only).
-pub(crate) fn describe_reply(reply: &SoapReply) -> (bool, Option<i32>) {
+/// Whether a fault describes a failure inside the service: « Connection refused », « Unknown
+/// error », « UnknownHostException » or « Délai expiré » refuse nobody.
+fn is_technical(message: &str) -> bool {
+    const WORDS: [&str; 11] = [
+        "connection",
+        "connexion",
+        "delai",
+        "socket",
+        "host",
+        "server",
+        "serveur",
+        "service",
+        "internal",
+        "interne",
+        "timeout",
+    ];
+    let text = fold(message);
+    text.contains("exception")
+        || text.contains(" unknown error ")
+        || text.contains(" erreur inconnue ")
+        || text.split(' ').any(|word| WORDS.contains(&word))
+}
+
+/// Whether the body is a readable SOAP envelope, its error number and the first `poidsMaxi` as
+/// sent (diagnostic only).
+pub(crate) fn describe_reply(reply: &SoapReply) -> (bool, Option<i32>, Option<i64>) {
     let body = parse_xml_tree(&reply.body)
         .filter(|root| root.name == "Envelope")
         .and_then(|root| root.children.into_iter().find(|c| c.name == "Body"));
-    let code = body.as_ref().and_then(|body| {
-        let response = body
-            .children
-            .iter()
-            .find(|c| c.name.ends_with("Response"))?;
-        response.child("return")?.value("errorCode")?.parse().ok()
-    });
-    (body.is_some(), code)
+    let result = body
+        .as_ref()
+        .and_then(|b| b.children.iter().find(|c| c.name.ends_with("Response")))
+        .and_then(|response| response.child("return"));
+    let number = |node: Option<&XmlNode>, tag: &str| node?.value(tag)?.parse::<i64>().ok();
+    let first_point = result.and_then(|r| r.child("listePointRelais"));
+    (
+        body.is_some(),
+        number(result, "errorCode").and_then(|code| i32::try_from(code).ok()),
+        number(first_point, "poidsMaxi"),
+    )
 }
 
 /// Normalise one `pointCHR`. `None` drops a point that is inactive, incomplete, outside mainland

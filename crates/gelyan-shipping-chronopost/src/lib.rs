@@ -60,17 +60,23 @@ const MAX_REMEMBERED_REFUSALS: usize = 64;
 type Fingerprint = [u8; 32];
 
 #[derive(Default)]
-struct RefusalMemory {
-    refused: Mutex<HashMap<Fingerprint, (Refusal, OffsetDateTime)>>,
-    /// Last synthetic search a shopper's refusal caused per account, and whether the carrier accepted it.
-    confirmations: Mutex<HashMap<Fingerprint, (OffsetDateTime, bool)>>,
+struct RefusalMemory(Mutex<RefusalState>);
+
+#[derive(Default)]
+struct RefusalState {
+    refused: HashMap<Fingerprint, (Refusal, OffsetDateTime)>,
+    /// Last synthetic search a shopper's refusal caused per account, and whether the carrier
+    /// accepted it (`false` while it runs).
+    confirmations: HashMap<Fingerprint, (OffsetDateTime, bool)>,
+    /// Number of finished Admin tests: a confirmation started before one of them is outdated.
+    admin_tests: u64,
 }
 
 /// What to do about a refusal seen by a shopper's request.
 enum Confirmation {
-    /// Run the synthetic search now.
-    Run,
-    /// One ran less than a minute ago; `true` when the carrier accepted it.
+    /// Run the synthetic search now. Holds the number of Admin tests finished so far.
+    Run(u64),
+    /// One started less than a minute ago; `true` when the carrier accepted it.
     Recent(bool),
 }
 
@@ -81,10 +87,24 @@ fn insert_bounded<V>(map: &mut HashMap<Fingerprint, V>, key: Fingerprint, value:
     map.insert(key, value);
 }
 
+impl RefusalState {
+    /// Only a synthetic search decides whether the method is offered. A refusal is remembered, a
+    /// success forgets it, an outage proves nothing.
+    fn record(&mut self, key: Fingerprint, refusal: Option<Refusal>, now: OffsetDateTime) {
+        match refusal {
+            None => {
+                self.refused.remove(&key);
+            }
+            Some(Refusal::Unavailable) => {}
+            Some(refusal) => insert_bounded(&mut self.refused, key, (refusal, now)),
+        }
+    }
+}
+
 impl RefusalMemory {
     fn get(&self, key: &Fingerprint, now: OffsetDateTime) -> Option<Refusal> {
-        let map = self.refused.lock().ok()?;
-        let (refusal, at) = map.get(key)?;
+        let state = self.0.lock().ok()?;
+        let (refusal, at) = state.refused.get(key)?;
         let ttl = match refusal {
             Refusal::Rejected(_) => UNKNOWN_REFUSAL_TTL,
             _ => REFUSAL_TTL,
@@ -92,46 +112,43 @@ impl RefusalMemory {
         (now - *at < ttl).then_some(*refusal)
     }
 
-    /// Record the result of a synthetic search, the only kind of request that decides whether the
-    /// method is offered. A refusal is remembered, a success forgets it, an outage proves nothing.
-    fn record(&self, key: Fingerprint, refusal: Option<Refusal>, now: OffsetDateTime) {
-        if let Ok(mut map) = self.refused.lock() {
-            match refusal {
-                None => {
-                    map.remove(&key);
-                }
-                Some(Refusal::Unavailable) => {}
-                Some(refusal) => insert_bounded(&mut map, key, (refusal, now)),
-            }
-        }
-    }
-
-    /// Keep the verdict of a confirmation for [`CONFIRMATION_INTERVAL`].
-    fn settle_confirmation(&self, key: Fingerprint, accepted: bool, now: OffsetDateTime) {
-        if let Ok(mut map) = self.confirmations.lock() {
-            insert_bounded(&mut map, key, (now, accepted));
-        }
-    }
-
-    /// An Admin test starts afresh: the next refusal seen by a shopper is checked at once.
-    fn forget_confirmation(&self, key: &Fingerprint) {
-        if let Ok(mut map) = self.confirmations.lock() {
-            map.remove(key);
+    /// An Admin test has the last word: it starts the confirmations afresh.
+    fn record_admin_test(&self, key: Fingerprint, refusal: Option<Refusal>, now: OffsetDateTime) {
+        if let Ok(mut state) = self.0.lock() {
+            state.record(key, refusal, now);
+            state.confirmations.remove(&key);
+            state.admin_tests += 1;
         }
     }
 
     fn claim_confirmation(&self, key: Fingerprint, now: OffsetDateTime) -> Confirmation {
-        let Ok(mut map) = self.confirmations.lock() else {
+        let Ok(mut state) = self.0.lock() else {
             return Confirmation::Recent(false);
         };
-        match map.get(&key) {
+        match state.confirmations.get(&key) {
             Some((at, accepted)) if now - *at < CONFIRMATION_INTERVAL => {
                 Confirmation::Recent(*accepted)
             }
             _ => {
-                insert_bounded(&mut map, key, (now, false));
-                Confirmation::Run
+                insert_bounded(&mut state.confirmations, key, (now, false));
+                Confirmation::Run(state.admin_tests)
             }
+        }
+    }
+
+    /// Record a confirmation, unless an Admin test finished while it was running.
+    fn settle_confirmation(
+        &self,
+        key: Fingerprint,
+        started_after: u64,
+        refusal: Option<Refusal>,
+        now: OffsetDateTime,
+    ) {
+        if let Ok(mut state) = self.0.lock()
+            && state.admin_tests == started_after
+        {
+            state.record(key, refusal, now);
+            insert_bounded(&mut state.confirmations, key, (now, refusal.is_none()));
         }
     }
 }
@@ -342,30 +359,40 @@ impl ChronopostCarrier {
     ///
     /// The shopper controls the postcode, the city and the point id, and a firewall or an echoed
     /// text can make one request look like an account refusal. Only the synthetic search, which
-    /// holds no shopper input, may withdraw the method for everybody. It shares the time limit of
-    /// the request it explains.
+    /// holds no shopper input, may withdraw the method for everybody. It runs on its own with its
+    /// own time limit, so a slow carrier or a shopper who leaves cannot cancel it. The shopper
+    /// waits for it only within the time limit of the request it explains.
     async fn confirm(&self, ready: &ReadyConfig, seen: Refusal, deadline: Instant) -> Refusal {
         if seen == Refusal::Unavailable {
             return seen;
         }
-        let accepted = match self
-            .refusals
-            .claim_confirmation(ready.fingerprint, (self.clock)())
-        {
+        let key = ready.fingerprint;
+        let accepted = match self.refusals.claim_confirmation(key, (self.clock)()) {
             Confirmation::Recent(accepted) => accepted,
-            Confirmation::Run => {
-                let request =
-                    self.synthetic_request(Some(&ready.credentials), Some(&ready.product_code));
-                let refusal = self.search(&request, deadline).await.err();
-                let now = (self.clock)();
-                self.refusals.record(ready.fingerprint, refusal, now);
-                self.refusals
-                    .settle_confirmation(ready.fingerprint, refusal.is_none(), now);
-                match refusal {
-                    Some(Refusal::Unavailable) => false,
+            Confirmation::Run(started_after) => {
+                let carrier = self.clone();
+                let credentials = ready.credentials.clone();
+                let product_code = ready.product_code.clone();
+                let check = tokio::spawn(async move {
+                    let request =
+                        carrier.synthetic_request(Some(&credentials), Some(&product_code));
+                    let refusal = carrier
+                        .search(&request, Instant::now() + REQUEST_TIMEOUT)
+                        .await
+                        .err();
+                    let now = (carrier.clock)();
+                    carrier
+                        .refusals
+                        .settle_confirmation(key, started_after, refusal, now);
+                    refusal
+                });
+                match tokio::time::timeout_at(deadline.into(), check).await {
+                    Ok(Ok(None)) => true,
                     // Confirmed: the method is withdrawn.
-                    Some(_) => return Refusal::Credentials,
-                    None => true,
+                    Ok(Ok(Some(refusal))) if refusal != Refusal::Unavailable => {
+                        return Refusal::Credentials;
+                    }
+                    _ => false,
                 }
             }
         };
@@ -387,11 +414,12 @@ impl ChronopostCarrier {
         };
         match reply {
             Ok(reply) => {
-                let (is_soap, error_code) = soap::describe_reply(&reply);
+                let (is_soap, error_code, raw_max_weight) = soap::describe_reply(&reply);
                 LiveDiagnostic {
                     http_status: Some(reply.status),
                     is_soap,
                     error_code,
+                    raw_max_weight,
                     result: soap::read_reply(
                         &reply,
                         self.today_paris(),
@@ -405,6 +433,7 @@ impl ChronopostCarrier {
                 http_status: None,
                 is_soap: false,
                 error_code: None,
+                raw_max_weight: None,
                 result: Err(refusal),
             },
         }
@@ -418,6 +447,8 @@ pub struct LiveDiagnostic {
     pub http_status: Option<u16>,
     pub is_soap: bool,
     pub error_code: Option<i32>,
+    /// `poidsMaxi` of the first point as sent, before Gelyan reads a unit into it.
+    pub raw_max_weight: Option<i64>,
     /// Number of usable points, or how Gelyan classifies the refusal.
     pub result: Result<usize, Refusal>,
 }
@@ -779,9 +810,8 @@ impl ShippingCarrier for ChronopostCarrier {
             .await;
         if let (Some(credentials), Some(product_code)) = (&credentials, &config.product_code) {
             let key = fingerprint(credentials, product_code);
-            let refusal = found.as_ref().err().copied();
-            self.refusals.record(key, refusal, (self.clock)());
-            self.refusals.forget_confirmation(&key);
+            self.refusals
+                .record_admin_test(key, found.as_ref().err().copied(), (self.clock)());
         }
         Ok(match (found, credentials.is_some()) {
             (Ok(points), true) => PickupConnectionOutcome::Ready {
