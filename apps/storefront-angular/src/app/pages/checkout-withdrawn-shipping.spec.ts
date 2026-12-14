@@ -1,12 +1,14 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
-import { TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import type { CartDto } from '@gelyan/sdk-angular';
 
 import { clearStoredCartToken, writeStoredCartToken } from '../core/api-origin';
-import { cartFixture, flushBootstrap, guestAccountProvider, settle } from '../testing/fixtures';
+import { cartFixture, flushBootstrap, guestAccountProvider, problem, settle } from '../testing/fixtures';
 import { CheckoutPageComponent } from './checkout-page.component';
 
+const PLACE_ORDER = '/api/store/v1/checkout/place-order';
 const RATES = '/api/store/v1/cart/shipping-rates';
 const WITHDRAWN = 'Ce mode de livraison n’est plus proposé. Choisissez-en un autre.';
 const home = {
@@ -25,7 +27,7 @@ const home = {
 };
 
 /** Checkout whose saved method (`chronopost/pickup`) is absent from the offered rates. */
-async function openCheckout(rates: unknown[]) {
+async function openCheckout(rates: unknown[], cart: Partial<CartDto> = {}) {
   TestBed.configureTestingModule({
     providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting(), guestAccountProvider()],
   });
@@ -42,12 +44,35 @@ async function openCheckout(rates: unknown[]) {
       destination_postcode: '75001',
       shipping_carrier_code: 'chronopost',
       shipping_method_code: 'pickup',
+      ...cart,
     }),
   });
   await settle(fixture);
   for (const r of http.match(RATES)) r.flush({ rates });
   await settle(fixture);
   return { http, fixture, el: fixture.nativeElement as HTMLElement };
+}
+
+async function submitCompleteForm(fixture: ComponentFixture<unknown>, el: HTMLElement): Promise<void> {
+  for (const [id, value] of Object.entries({
+    email: 'a@example.test',
+    firstName: 'Erik',
+    lastName: 'Lund',
+    street1: '1 rue A',
+    city: 'Paris',
+    pickupFirstName: 'Erik',
+    pickupLastName: 'Lund',
+    pickupPhone: '06 44 55 66 77',
+  })) {
+    const input = el.querySelector<HTMLInputElement>(`#${id}`);
+    if (!input) continue; // the recipient fields exist only for a pick-up method
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+  }
+  el.querySelector<HTMLInputElement>('#terms')!.click();
+  await settle(fixture);
+  el.querySelector<HTMLButtonElement>('button[type=submit]')!.click();
+  await settle(fixture);
 }
 
 describe('Checkout when the chosen delivery method is withdrawn (P1.4c)', () => {
@@ -57,17 +82,63 @@ describe('Checkout when the chosen delivery method is withdrawn (P1.4c)', () => 
     document.body.replaceChildren();
   });
 
-  it('REV-05: explains it and never sends the order', async () => {
+  it('REV-05: explains it and never sends a complete order', async () => {
     const { http, fixture, el } = await openCheckout([home]);
     expect(el.querySelector('#shipping-error')?.textContent).toContain(WITHDRAWN);
     expect(el.querySelector('#shipping')?.getAttribute('aria-describedby')).toBe('shipping-error');
     expect(el.querySelector('input[name="shipping"]:checked')).toBeNull();
 
-    el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
-    await settle(fixture);
+    await submitCompleteForm(fixture, el);
     expect(el.querySelector('#shipping-error')?.textContent).toContain(WITHDRAWN);
-    expect(el.textContent).toContain('Choisissez un mode de livraison.');
-    http.expectNone('/api/store/v1/checkout/place-order');
+    http.expectNone(PLACE_ORDER);
+  });
+
+  it('REV-18: never sends a complete order when no method is left', async () => {
+    const { http, fixture, el } = await openCheckout([]);
+    await submitCompleteForm(fixture, el);
+    http.expectNone(PLACE_ORDER);
+    const message = el.querySelector('#shipping-error')?.textContent ?? '';
+    expect(message).toContain('aucun autre n’est disponible');
+    expect(message).not.toContain('Choisissez-en un autre');
+  });
+
+  it('REV-18: an account refused while ordering sends back to the remaining methods', async () => {
+    const chronopost = {
+      ...home,
+      carrier_code: 'chronopost',
+      method_code: 'pickup',
+      method_title: 'Chronopost Pickup',
+      is_pickup_point: true,
+      pickup_countries: ['FR'],
+    };
+    const { http, fixture, el } = await openCheckout([chronopost, home], {
+      pickup_point_snapshot: {
+        carrier_code: 'chronopost',
+        method_code: 'pickup',
+        point_id: '000101',
+        name: 'EPICERIE PICKUP',
+        street_lines: ['21 rue Oberkampf'],
+        postcode: '75011',
+        city: 'PARIS',
+        country_code: 'FR',
+        opening_hours: [],
+        closures: [],
+      } as unknown as CartDto['pickup_point_snapshot'],
+    });
+    await submitCompleteForm(fixture, el);
+    http.expectOne(PLACE_ORDER).flush(problem('pickup_point_unavailable', 409), { status: 409, statusText: 'Conflict' });
+    await settle(fixture);
+    // The API clears a method it no longer offers when the cart is read again.
+    http.expectOne('/api/store/v1/cart').flush({
+      cart_token: 'tok',
+      cart: cartFixture({ destination_country: 'FR', destination_postcode: '75001' }),
+    });
+    await settle(fixture);
+    for (const r of http.match(RATES)) r.flush({ rates: [home] });
+    await settle(fixture);
+    await new Promise((done) => setTimeout(done, 20));
+    expect(el.querySelector('#shipping-error')?.textContent).toContain(WITHDRAWN);
+    expect(document.activeElement?.id).toBe('shipping');
   });
 
   it('REV-09: does not blame the address when nothing is offered', async () => {
