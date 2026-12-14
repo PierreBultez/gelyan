@@ -1,0 +1,884 @@
+//! Carrier-agnostic pick-up point snapshots, French display formatting, recipient
+//! mobile validation (E.164), 7-day `Europe/Paris` closure checks, and bounded 15-minute
+//! in-memory search caching (`docs/specs/pickup-point-carriers.md`).
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, RwLock};
+
+use gelyan_ext::{ClosurePeriod, OpeningDay, PickupPoint, PickupPointKind};
+use gelyan_types::{Address, GelyanError};
+use serde::{Deserialize, Serialize};
+use time::{Date, Duration, Month, OffsetDateTime};
+use uuid::Uuid;
+
+/// Current JSON schema version for `pickup_point_snapshot` columns (`carts`, `orders`, `shipments`).
+pub const PICKUP_SNAPSHOT_SCHEMA_V1: u32 = 1;
+
+/// Maximum age of a selection snapshot that may proceed when the carrier times out at PlaceOrder.
+pub const RECHECK_TIMEOUT_TOLERANCE: Duration = Duration::hours(24);
+
+/// Search cache TTL per `docs/specs/pickup-point-carriers.md §4` (R1).
+pub const PICKUP_CACHE_TTL: Duration = Duration::minutes(15);
+
+/// Maximum entries retained in the in-memory pick-up search cache.
+pub const PICKUP_CACHE_MAX_ENTRIES: usize = 2048;
+
+/// Injectable UTC clock for deterministic tests (24 h snapshot tolerance & 7 d Paris closures).
+pub type PickupClock = Arc<dyn Fn() -> OffsetDateTime + Send + Sync>;
+
+/// Default production UTC clock.
+#[must_use]
+pub fn system_pickup_clock() -> PickupClock {
+    Arc::new(OffsetDateTime::now_utc)
+}
+
+/// Weekday opening hours stored inside the frozen JSONB `pickup_point_snapshot` (`§5`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotOpeningDay {
+    /// ISO weekday: 1 = Monday ..= 7 = Sunday.
+    pub weekday: u8,
+    /// Ordered half-open intervals formatted as `"HH:MM"` pairs (`[["09:00", "12:30"]]`).
+    pub slots: Vec<[String; 2]>,
+}
+
+/// Frozen pick-up point snapshot stored in `carts.pickup_point_snapshot`,
+/// `orders.pickup_point_snapshot`, `orders.contract_snapshot["pickup_point"]`, and
+/// `shipments.pickup_point_snapshot` (`docs/specs/pickup-point-carriers.md §5`).
+///
+/// Strictly contains public commercial point data only — NEVER shopper or recipient PII.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PickupPointSnapshot {
+    pub schema: u32,
+    pub carrier_code: String,
+    pub method_code: String,
+    pub point_id: String,
+    pub name: String,
+    pub street_lines: Vec<String>,
+    pub postcode: String,
+    pub city: String,
+    pub country_code: String,
+    #[serde(default)]
+    pub opening_hours: Vec<SnapshotOpeningDay>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub selected_at: OffsetDateTime,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub checked_at: Option<OffsetDateTime>,
+    /// Effective weight limit in grams captured at selection/recheck (omitted if unbounded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_weight_grams: Option<i64>,
+}
+
+impl PickupPointSnapshot {
+    /// Build a `schema: 1` snapshot from a live carrier [`PickupPoint`].
+    #[must_use]
+    pub fn from_pickup_point(
+        point: &PickupPoint,
+        selected_at: OffsetDateTime,
+        checked_at: Option<OffsetDateTime>,
+    ) -> Self {
+        let opening_hours = point
+            .opening_hours
+            .iter()
+            .map(|day| SnapshotOpeningDay {
+                weekday: day.weekday,
+                slots: day
+                    .slots
+                    .iter()
+                    .map(|s| {
+                        [
+                            format!("{:02}:{:02}", s.opens.hour(), s.opens.minute()),
+                            format!("{:02}:{:02}", s.closes.hour(), s.closes.minute()),
+                        ]
+                    })
+                    .collect(),
+            })
+            .collect();
+        Self {
+            schema: PICKUP_SNAPSHOT_SCHEMA_V1,
+            carrier_code: point.carrier_code.clone(),
+            method_code: point.method_code.clone(),
+            point_id: point.id.clone(),
+            name: point.name.clone(),
+            street_lines: point.street_lines.clone(),
+            postcode: point.postcode.clone(),
+            city: point.city.clone(),
+            country_code: point.country_code.clone(),
+            opening_hours,
+            selected_at,
+            checked_at,
+            max_weight_grams: point.max_weight_grams,
+        }
+    }
+
+    /// Refresh public point fields from a successful PlaceOrder re-check while preserving `selected_at`.
+    #[must_use]
+    pub fn refresh_from(&self, fresh: &PickupPoint, checked_at: OffsetDateTime) -> Self {
+        Self::from_pickup_point(fresh, self.selected_at, Some(checked_at))
+    }
+
+    /// Return a copy marked unverified (`checked_at = None`) when PlaceOrder proceeded during a
+    /// carrier outage within the 24-hour tolerance window.
+    #[must_use]
+    pub fn with_unverified_checked_at(&self) -> Self {
+        let mut cloned = self.clone();
+        cloned.checked_at = None;
+        cloned
+    }
+
+    /// Whether `selected_at` is strictly less than 24 hours before `now`.
+    #[must_use]
+    pub fn is_within_recheck_tolerance(&self, now: OffsetDateTime) -> bool {
+        let age = now - self.selected_at;
+        age < RECHECK_TIMEOUT_TOLERANCE
+    }
+
+    /// Serialize to `serde_json::Value` for SQL JSONB columns.
+    pub fn to_json_value(&self) -> Result<serde_json::Value, GelyanError> {
+        serde_json::to_value(self).map_err(|e| GelyanError::Internal {
+            message: e.to_string(),
+        })
+    }
+
+    /// Parse from a SQL JSONB column value.
+    pub fn from_json_value(value: &serde_json::Value) -> Result<Self, GelyanError> {
+        let snap: Self =
+            serde_json::from_value(value.clone()).map_err(|_| GelyanError::Validation {
+                code: "invalid_pickup_point_snapshot".to_owned(),
+                message: "stored pick-up point snapshot is malformed".to_owned(),
+                fields: BTreeMap::new(),
+            })?;
+        if snap.schema != PICKUP_SNAPSHOT_SCHEMA_V1
+            || snap.carrier_code.trim().is_empty()
+            || snap.method_code.trim().is_empty()
+            || snap.point_id.trim().is_empty()
+        {
+            return Err(GelyanError::Validation {
+                code: "invalid_pickup_point_snapshot".to_owned(),
+                message: "stored pick-up point snapshot is incomplete".to_owned(),
+                fields: BTreeMap::new(),
+            });
+        }
+        Ok(snap)
+    }
+}
+
+/// Recipient details entered by the shopper for a pick-up point delivery (separate from the
+/// public commercial address of the relay point).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PickupRecipientInput {
+    pub first_name: String,
+    pub last_name: String,
+    pub phone: String,
+}
+
+/// Validated & normalized recipient details (E.164 mobile phone).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedPickupRecipient {
+    pub first_name: String,
+    pub last_name: String,
+    pub phone_e164: String,
+}
+
+/// Validate recipient first name, last name, and mobile phone, normalizing phone to E.164.
+///
+/// Supported mobile formats (FR, BE, LU):
+/// - **FR**: `06XXXXXXXX`, `07XXXXXXXX`, `+336XXXXXXXX`, `+337XXXXXXXX` (10 national digits) → `+336…` / `+337…`
+/// - **BE**: `04[56789]XXXXXXX`, `+324[56789]XXXXXXX` (10 national digits) → `+324…`
+/// - **LU**: `6XXXXXXXX`, `+3526XXXXXXXX` (9 national digits starting with `6`) → `+3526…`
+/// - Leading `00` is accepted as an alias for `+`; spaces, dots, hyphens, and parentheses are ignored.
+/// - International `+33`/`+32`/`+352` mobiles are accepted across enabled countries so cross-border
+///   shoppers (e.g. FR mobile collecting in BE/LU) can receive carrier SMS notifications.
+pub fn validate_pickup_recipient(
+    input: &PickupRecipientInput,
+    point_country_code: &str,
+) -> Result<ValidatedPickupRecipient, GelyanError> {
+    let mut fields = BTreeMap::new();
+    let first_name = input.first_name.trim().to_owned();
+    let last_name = input.last_name.trim().to_owned();
+
+    if first_name.is_empty() || first_name.chars().count() > 120 {
+        fields.insert(
+            "first_name".to_owned(),
+            vec!["Le prénom du destinataire est obligatoire.".to_owned()],
+        );
+    }
+    if last_name.is_empty() || last_name.chars().count() > 120 {
+        fields.insert(
+            "last_name".to_owned(),
+            vec!["Le nom du destinataire est obligatoire.".to_owned()],
+        );
+    }
+
+    let phone_e164 = match normalize_mobile_phone_e164(&input.phone, point_country_code) {
+        Some(e164) => e164,
+        None => {
+            fields.insert(
+                "phone".to_owned(),
+                vec![
+                    "Saisissez un numéro de téléphone mobile valide (France, Belgique ou Luxembourg)."
+                        .to_owned(),
+                ],
+            );
+            String::new()
+        }
+    };
+
+    if !fields.is_empty() {
+        return Err(GelyanError::Validation {
+            code: "invalid_pickup_recipient".to_owned(),
+            message: "Recipient details for pick-up point delivery are invalid".to_owned(),
+            fields,
+        });
+    }
+
+    Ok(ValidatedPickupRecipient {
+        first_name,
+        last_name,
+        phone_e164,
+    })
+}
+
+/// Normalize a FR / BE / LU mobile phone number into strict E.164 (`+33…`, `+32…`, `+352…`).
+///
+/// Returns `None` for empty inputs, landlines, wrong digit counts, or unsupported prefixes.
+#[must_use]
+pub fn normalize_mobile_phone_e164(raw: &str, default_country: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Strip standard formatting characters only; reject unexpected letters/symbols.
+    let mut cleaned = String::with_capacity(trimmed.len());
+    for (idx, ch) in trimmed.chars().enumerate() {
+        if ch.is_ascii_digit() {
+            cleaned.push(ch);
+        } else if ch == '+' && idx == 0 {
+            cleaned.push('+');
+        } else if matches!(ch, ' ' | '.' | '-' | '(' | ')' | '\u{00A0}') {
+            continue;
+        } else {
+            return None;
+        }
+    }
+
+    let international = if let Some(rest) = cleaned.strip_prefix("00") {
+        format!("+{rest}")
+    } else {
+        cleaned
+    };
+
+    if let Some(digits) = international.strip_prefix("+33") {
+        let national = digits.strip_prefix('0').unwrap_or(digits);
+        if is_valid_fr_mobile_9(national) {
+            return Some(format!("+33{national}"));
+        }
+        return None;
+    }
+    if let Some(digits) = international.strip_prefix("+32") {
+        let national = digits.strip_prefix('0').unwrap_or(digits);
+        if is_valid_be_mobile_9(national) {
+            return Some(format!("+32{national}"));
+        }
+        return None;
+    }
+    if let Some(digits) = international.strip_prefix("+352") {
+        if is_valid_lu_mobile_9(digits) {
+            return Some(format!("+352{digits}"));
+        }
+        return None;
+    }
+    if international.starts_with('+') {
+        return None;
+    }
+
+    // National format interpreted according to the relay point's country code.
+    match default_country.trim().to_ascii_uppercase().as_str() {
+        "BE" => {
+            let national = international.strip_prefix('0')?;
+            is_valid_be_mobile_9(national).then(|| format!("+32{national}"))
+        }
+        "LU" => is_valid_lu_mobile_9(&international).then(|| format!("+352{international}")),
+        // FR (and default fallback)
+        _ => {
+            let national = international.strip_prefix('0')?;
+            is_valid_fr_mobile_9(national).then(|| format!("+33{national}"))
+        }
+    }
+}
+
+fn is_valid_fr_mobile_9(digits: &str) -> bool {
+    digits.len() == 9
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && (digits.starts_with('6') || digits.starts_with('7'))
+}
+
+fn is_valid_be_mobile_9(digits: &str) -> bool {
+    let bytes = digits.as_bytes();
+    bytes.len() == 9
+        && bytes.iter().all(u8::is_ascii_digit)
+        && bytes[0] == b'4'
+        && matches!(bytes[1], b'5' | b'6' | b'7' | b'8' | b'9')
+}
+
+fn is_valid_lu_mobile_9(digits: &str) -> bool {
+    digits.len() == 9 && digits.bytes().all(|b| b.is_ascii_digit()) && digits.starts_with('6')
+}
+
+/// Compose the order/cart shipping [`Address`] from the shopper's recipient details and the
+/// carrier's public pick-up point address.
+///
+/// The point's `country_code` drives destination VAT and Factur-X `ShipToTradeParty` stays
+/// aligned with the actual delivery location.
+#[must_use]
+pub fn build_relay_shipping_address(
+    recipient: &ValidatedPickupRecipient,
+    snapshot: &PickupPointSnapshot,
+) -> Address {
+    let street_line1 = snapshot
+        .street_lines
+        .first()
+        .cloned()
+        .unwrap_or_else(|| snapshot.name.clone());
+    let street_line2 = if snapshot.street_lines.len() > 1 {
+        Some(snapshot.street_lines[1..].join(", "))
+    } else {
+        None
+    };
+
+    Address {
+        first_name: recipient.first_name.clone(),
+        last_name: recipient.last_name.clone(),
+        company: Some(snapshot.name.clone()),
+        street_line1,
+        street_line2,
+        city: snapshot.city.clone(),
+        region: None,
+        postcode: snapshot.postcode.clone(),
+        country_code: snapshot.country_code.clone(),
+        phone: Some(recipient.phone_e164.clone()),
+    }
+}
+
+/// Validate and normalize a search postcode for a supported country (`FR`, `BE`, `LU`).
+pub fn validate_search_postcode(
+    country_code: &str,
+    raw_postcode: &str,
+) -> Result<String, GelyanError> {
+    let country = country_code.trim().to_ascii_uppercase();
+    let trimmed = raw_postcode.trim().to_ascii_uppercase();
+    let normalized = if country == "LU" {
+        trimmed
+            .strip_prefix("L-")
+            .or_else(|| trimmed.strip_prefix("L "))
+            .unwrap_or(&trimmed)
+            .trim()
+            .to_owned()
+    } else {
+        trimmed
+    };
+
+    let valid = match country.as_str() {
+        "FR" => normalized.len() == 5 && normalized.bytes().all(|b| b.is_ascii_digit()),
+        "BE" => {
+            normalized.len() == 4
+                && normalized.bytes().all(|b| b.is_ascii_digit())
+                && !normalized.starts_with('0')
+        }
+        "LU" => normalized.len() == 4 && normalized.bytes().all(|b| b.is_ascii_digit()),
+        _ => {
+            (2..=12).contains(&normalized.len())
+                && normalized
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b' ' || b == b'-')
+        }
+    };
+
+    if !valid {
+        let mut fields = BTreeMap::new();
+        let msg = match country.as_str() {
+            "FR" => "Saisissez un code postal français à 5 chiffres (ex. 75011).".to_owned(),
+            "BE" => "Saisissez un code postal belge à 4 chiffres (ex. 1000).".to_owned(),
+            "LU" => "Saisissez un code postal luxembourgeois à 4 chiffres (ex. 1111).".to_owned(),
+            _ => "Le code postal saisi est invalide.".to_owned(),
+        };
+        fields.insert("postcode".to_owned(), vec![msg]);
+        return Err(GelyanError::Validation {
+            code: "invalid_postcode".to_owned(),
+            message: "Invalid postcode for destination country".to_owned(),
+            fields,
+        });
+    }
+
+    Ok(normalized)
+}
+
+/// Convert a UTC `OffsetDateTime` to today's civil [`time::Date`] in `Europe/Paris` using `jiff`.
+#[must_use]
+pub fn today_in_paris(now_utc: OffsetDateTime) -> Date {
+    if let Ok(ts) = jiff::Timestamp::from_second(now_utc.unix_timestamp())
+        && let Ok(tz) = jiff::tz::TimeZone::get("Europe/Paris")
+    {
+        let dt = tz.to_datetime(ts);
+        let d = dt.date();
+        if let Ok(month) = Month::try_from(u8::try_from(d.month()).unwrap_or(1))
+            && let Ok(date) = Date::from_calendar_date(
+                i32::from(d.year()),
+                month,
+                u8::try_from(d.day()).unwrap_or(1),
+            )
+        {
+            return date;
+        }
+    }
+    now_utc.date()
+}
+
+/// Returns `true` when every day in `[today_paris, today_paris + 6 days]` is covered by a closure.
+#[must_use]
+pub fn is_closed_for_next_7_days(closures: &[ClosurePeriod], today_paris: Date) -> bool {
+    if closures.is_empty() {
+        return false;
+    }
+    (0..7_i64).all(|offset| {
+        let Some(day) = today_paris.checked_add(Duration::days(offset)) else {
+            return false;
+        };
+        closures.iter().any(|c| day >= c.from && day <= c.to)
+    })
+}
+
+/// Format a distance in meters for French storefront display (`850 m`, `2,4 km`, `2 km`).
+///
+/// Uses exact integer arithmetic (zero floats, zero raw `{:.N}` formatting).
+#[must_use]
+pub fn format_distance_fr(meters: u32) -> String {
+    if meters < 1_000 {
+        return format!("{meters} m");
+    }
+    let tenths = (u64::from(meters) + 50) / 100;
+    let km = tenths / 10;
+    let frac = tenths % 10;
+    if frac == 0 {
+        format!("{km} km")
+    } else {
+        format!("{km},{frac} km")
+    }
+}
+
+/// Pre-formatted opening day for display in French (`Lundi` .. `Dimanche`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FormattedOpeningDay {
+    pub weekday: u8,
+    pub day_label: String,
+    pub hours_display: String,
+}
+
+/// Pre-formatted upcoming closure period in French (`Fermé du 24 décembre 2026 au 26 décembre 2026`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FormattedClosure {
+    pub from: String,
+    pub to: String,
+    pub display: String,
+}
+
+/// French weekday label for ISO weekday `1..=7`.
+#[must_use]
+pub fn french_weekday_label(weekday: u8) -> &'static str {
+    match weekday {
+        1 => "Lundi",
+        2 => "Mardi",
+        3 => "Mercredi",
+        4 => "Jeudi",
+        5 => "Vendredi",
+        6 => "Samedi",
+        7 => "Dimanche",
+        _ => "Jour",
+    }
+}
+
+/// French month label for `time::Month`.
+#[must_use]
+pub fn french_month_label(month: Month) -> &'static str {
+    match month {
+        Month::January => "janvier",
+        Month::February => "février",
+        Month::March => "mars",
+        Month::April => "avril",
+        Month::May => "mai",
+        Month::June => "juin",
+        Month::July => "juillet",
+        Month::August => "août",
+        Month::September => "septembre",
+        Month::October => "octobre",
+        Month::November => "novembre",
+        Month::December => "décembre",
+    }
+}
+
+/// Format a civil date in French (`24 décembre 2026`).
+#[must_use]
+pub fn format_date_fr(date: Date) -> String {
+    format!(
+        "{} {} {}",
+        date.day(),
+        french_month_label(date.month()),
+        date.year()
+    )
+}
+
+/// Format a UTC timestamp in `Europe/Paris` for French display (`14 décembre 2026 à 10:30`).
+#[must_use]
+pub fn format_datetime_fr_paris(dt: OffsetDateTime) -> String {
+    if let Ok(ts) = jiff::Timestamp::from_second(dt.unix_timestamp())
+        && let Ok(tz) = jiff::tz::TimeZone::get("Europe/Paris")
+    {
+        let local = tz.to_datetime(ts);
+        let d = local.date();
+        let t = local.time();
+        let month = Month::try_from(u8::try_from(d.month()).unwrap_or(1)).unwrap_or(Month::January);
+        return format!(
+            "{} {} {} à {:02}:{:02}",
+            d.day(),
+            french_month_label(month),
+            d.year(),
+            t.hour(),
+            t.minute()
+        );
+    }
+    format!(
+        "{} à {:02}:{:02}",
+        format_date_fr(dt.date()),
+        dt.hour(),
+        dt.minute()
+    )
+}
+
+/// Format carrier [`OpeningDay`] entries into display-ready `fr-FR` rows (Monday..Sunday).
+#[must_use]
+pub fn format_opening_hours_fr(days: &[OpeningDay]) -> Vec<FormattedOpeningDay> {
+    (1..=7_u8)
+        .map(|weekday| {
+            let day = days.iter().find(|d| d.weekday == weekday);
+            let hours_display = match day {
+                Some(d) if !d.slots.is_empty() => d
+                    .slots
+                    .iter()
+                    .map(|s| {
+                        format!(
+                            "{:02}:{:02} – {:02}:{:02}",
+                            s.opens.hour(),
+                            s.opens.minute(),
+                            s.closes.hour(),
+                            s.closes.minute()
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                _ => "Fermé".to_owned(),
+            };
+            FormattedOpeningDay {
+                weekday,
+                day_label: french_weekday_label(weekday).to_owned(),
+                hours_display,
+            }
+        })
+        .collect()
+}
+
+/// Format snapshot opening hours (`SnapshotOpeningDay`) into display-ready `fr-FR` rows.
+#[must_use]
+pub fn format_snapshot_opening_hours_fr(days: &[SnapshotOpeningDay]) -> Vec<FormattedOpeningDay> {
+    (1..=7_u8)
+        .map(|weekday| {
+            let day = days.iter().find(|d| d.weekday == weekday);
+            let hours_display = match day {
+                Some(d) if !d.slots.is_empty() => d
+                    .slots
+                    .iter()
+                    .map(|pair| format!("{} – {}", pair[0], pair[1]))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                _ => "Fermé".to_owned(),
+            };
+            FormattedOpeningDay {
+                weekday,
+                day_label: french_weekday_label(weekday).to_owned(),
+                hours_display,
+            }
+        })
+        .collect()
+}
+
+/// Format carrier closures into display-ready `fr-FR` strings.
+#[must_use]
+pub fn format_closures_fr(closures: &[ClosurePeriod]) -> Vec<FormattedClosure> {
+    closures
+        .iter()
+        .map(|c| {
+            let from_iso = format!(
+                "{:04}-{:02}-{:02}",
+                c.from.year(),
+                u8::from(c.from.month()),
+                c.from.day()
+            );
+            let to_iso = format!(
+                "{:04}-{:02}-{:02}",
+                c.to.year(),
+                u8::from(c.to.month()),
+                c.to.day()
+            );
+            let display = if c.from == c.to {
+                format!("Fermé le {}", format_date_fr(c.from))
+            } else {
+                format!(
+                    "Fermé du {} au {}",
+                    format_date_fr(c.from),
+                    format_date_fr(c.to)
+                )
+            };
+            FormattedClosure {
+                from: from_iso,
+                to: to_iso,
+                display,
+            }
+        })
+        .collect()
+}
+
+/// French display label for [`PickupPointKind`].
+#[must_use]
+pub fn format_point_kind_fr(kind: PickupPointKind) -> &'static str {
+    match kind {
+        PickupPointKind::Shop => "Commerce de proximité",
+        PickupPointKind::Locker => "Consigne automatique",
+        PickupPointKind::Other => "Point relais",
+    }
+}
+
+/// Cache key for in-memory 15-minute pick-up point search responses (`§4`).
+///
+/// Includes `channel_id` and `weight_band_grams` so channels with different credentials or
+/// carts in different weight bands never collide.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PickupSearchCacheKey {
+    pub channel_id: Uuid,
+    pub carrier_code: String,
+    pub method_code: String,
+    pub country_code: String,
+    pub postcode: String,
+    pub weight_band_grams: i64,
+    pub max_results: u8,
+}
+
+#[derive(Debug, Clone)]
+struct CacheEntry {
+    points: Vec<PickupPoint>,
+    inserted_at: OffsetDateTime,
+}
+
+/// Bounded in-memory 15-minute cache for pick-up point search queries.
+#[derive(Clone)]
+pub struct PickupSearchCache {
+    inner: Arc<RwLock<HashMap<PickupSearchCacheKey, CacheEntry>>>,
+    ttl: Duration,
+    max_entries: usize,
+    clock: PickupClock,
+}
+
+impl std::fmt::Debug for PickupSearchCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PickupSearchCache")
+            .field("ttl_secs", &self.ttl.whole_seconds())
+            .field("max_entries", &self.max_entries)
+            .finish()
+    }
+}
+
+impl Default for PickupSearchCache {
+    fn default() -> Self {
+        Self::new(
+            PICKUP_CACHE_TTL,
+            PICKUP_CACHE_MAX_ENTRIES,
+            system_pickup_clock(),
+        )
+    }
+}
+
+impl PickupSearchCache {
+    #[must_use]
+    pub fn new(ttl: Duration, max_entries: usize, clock: PickupClock) -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(HashMap::new())),
+            ttl,
+            max_entries: max_entries.max(1),
+            clock,
+        }
+    }
+
+    /// Look up a cached search result if still within the 15-minute TTL.
+    #[must_use]
+    pub fn get(&self, key: &PickupSearchCacheKey) -> Option<Vec<PickupPoint>> {
+        let now = (self.clock)();
+        let guard = self.inner.read().ok()?;
+        let entry = guard.get(key)?;
+        if now - entry.inserted_at < self.ttl {
+            Some(entry.points.clone())
+        } else {
+            None
+        }
+    }
+
+    /// Insert a search result, pruning expired entries and evicting the oldest entry if full.
+    pub fn insert(&self, key: PickupSearchCacheKey, points: Vec<PickupPoint>) {
+        let now = (self.clock)();
+        let Ok(mut guard) = self.inner.write() else {
+            return;
+        };
+        guard.retain(|_, v| now - v.inserted_at < self.ttl);
+        if !guard.contains_key(&key)
+            && guard.len() >= self.max_entries
+            && let Some(oldest_key) = guard
+                .iter()
+                .min_by_key(|(_, v)| v.inserted_at)
+                .map(|(k, _)| k.clone())
+        {
+            guard.remove(&oldest_key);
+        }
+        guard.insert(
+            key,
+            CacheEntry {
+                points,
+                inserted_at: now,
+            },
+        );
+    }
+
+    /// Current cached entry count (diagnostic / test helper).
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.inner.read().map(|g| g.len()).unwrap_or(0)
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    use super::*;
+    use time::macros::date;
+
+    #[test]
+    fn mobile_phone_normalization_fr_be_lu() {
+        // France
+        assert_eq!(
+            normalize_mobile_phone_e164("06 12 34 56 78", "FR").as_deref(),
+            Some("+33612345678")
+        );
+        assert_eq!(
+            normalize_mobile_phone_e164("+33 7.98.76.54.32", "FR").as_deref(),
+            Some("+33798765432")
+        );
+        assert_eq!(
+            normalize_mobile_phone_e164("0033612345678", "FR").as_deref(),
+            Some("+33612345678")
+        );
+        // Reject FR landline
+        assert!(normalize_mobile_phone_e164("01 42 68 53 00", "FR").is_none());
+
+        // Belgium
+        assert_eq!(
+            normalize_mobile_phone_e164("0475 12 34 56", "BE").as_deref(),
+            Some("+32475123456")
+        );
+        assert_eq!(
+            normalize_mobile_phone_e164("+32 495 11 22 33", "FR").as_deref(),
+            Some("+32495112233")
+        );
+        // Reject BE landline
+        assert!(normalize_mobile_phone_e164("02 555 12 34", "BE").is_none());
+
+        // Luxembourg
+        assert_eq!(
+            normalize_mobile_phone_e164("621 123 456", "LU").as_deref(),
+            Some("+352621123456")
+        );
+        assert_eq!(
+            normalize_mobile_phone_e164("+352 691 987 654", "FR").as_deref(),
+            Some("+352691987654")
+        );
+        assert!(normalize_mobile_phone_e164("26 12 34 56", "LU").is_none());
+    }
+
+    #[test]
+    fn distance_formatting_fr_uses_integer_math() {
+        assert_eq!(format_distance_fr(0), "0 m");
+        assert_eq!(format_distance_fr(850), "850 m");
+        assert_eq!(format_distance_fr(999), "999 m");
+        assert_eq!(format_distance_fr(1_000), "1 km");
+        assert_eq!(format_distance_fr(2_360), "2,4 km");
+        assert_eq!(format_distance_fr(2_449), "2,4 km");
+        assert_eq!(format_distance_fr(2_450), "2,5 km");
+    }
+
+    #[test]
+    fn closures_and_7_day_check() {
+        let today = date!(2026 - 12 - 14);
+        assert!(!is_closed_for_next_7_days(
+            &[ClosurePeriod {
+                from: date!(2026 - 12 - 15),
+                to: date!(2026 - 12 - 20),
+            }],
+            today
+        ));
+        assert!(is_closed_for_next_7_days(
+            &[ClosurePeriod {
+                from: date!(2026 - 12 - 14),
+                to: date!(2026 - 12 - 20),
+            }],
+            today
+        ));
+    }
+
+    #[test]
+    fn cache_honors_ttl_and_max_entries_bound() {
+        let now_secs = Arc::new(AtomicI64::new(1_800_000_000));
+        let clock_ref = Arc::clone(&now_secs);
+        let clock: PickupClock = Arc::new(move || {
+            OffsetDateTime::from_unix_timestamp(clock_ref.load(Ordering::SeqCst))
+                .unwrap_or(OffsetDateTime::UNIX_EPOCH)
+        });
+        let cache = PickupSearchCache::new(Duration::minutes(15), 2, clock);
+        let ch = Uuid::now_v7();
+        let make_key = |cp: &str| PickupSearchCacheKey {
+            channel_id: ch,
+            carrier_code: "mondial_relay".to_owned(),
+            method_code: "relay".to_owned(),
+            country_code: "FR".to_owned(),
+            postcode: cp.to_owned(),
+            weight_band_grams: 1_000,
+            max_results: 10,
+        };
+
+        cache.insert(make_key("75011"), Vec::new());
+        assert!(cache.get(&make_key("75011")).is_some());
+
+        now_secs.fetch_add(60, Ordering::SeqCst);
+        cache.insert(make_key("75012"), Vec::new());
+        now_secs.fetch_add(60, Ordering::SeqCst);
+        cache.insert(make_key("75013"), Vec::new());
+        // Bound = 2 -> oldest ("75011") evicted.
+        assert_eq!(cache.len(), 2);
+        assert!(cache.get(&make_key("75011")).is_none());
+        assert!(cache.get(&make_key("75013")).is_some());
+
+        // Advance past 15 minutes -> expired.
+        now_secs.fetch_add(16 * 60, Ordering::SeqCst);
+        assert!(cache.get(&make_key("75013")).is_none());
+    }
+}

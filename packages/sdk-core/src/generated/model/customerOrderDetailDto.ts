@@ -7,12 +7,9 @@
  */
 import type { CustomerDocumentDto } from './customerDocumentDto';
 import type { CustomerOrderLineDto } from './customerOrderLineDto';
+import type { CustomerPickupPointDto } from './customerPickupPointDto';
 import type { CustomerShipmentDto } from './customerShipmentDto';
 
-/**
- * Order detail shared by the customer area and guest tracking. Statuses are codes for the
- * storefront's shared label map; money is pre-rendered; addresses are display lines.
- */
 export interface CustomerOrderDetailDto {
   billing_address_lines: string[];
   created_at: string;
@@ -27,6 +24,7 @@ export interface CustomerOrderDetailDto {
   /** @nullable */
   payment_provider_code?: string | null;
   payment_status: string;
+  pickup_point?: CustomerPickupPointDto | null;
   shipments: CustomerShipmentDto[];
   /** @nullable */
   shipping_address_lines?: string[] | null;

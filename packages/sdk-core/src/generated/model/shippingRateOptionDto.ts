@@ -24,6 +24,8 @@ export interface ShippingRateOptionDto {
      * @nullable
      */
   estimated_days_min?: number | null;
+  /** `true` when selecting this method requires choosing a pick-up point. */
+  is_pickup_point: boolean;
   method_code: string;
   method_title: string;
   price_tax_included: boolean;

@@ -20,6 +20,7 @@ use uuid::Uuid;
 use super::outbox::{EmailOutboxRow, EmailTemplateId};
 use super::render::{
     PrepareError, PreparedContext, common_ctx, db_err, format_datetime_display, gdb_err,
+    pickup_point_mail_ctx,
 };
 use super::settings::{MailSettings, trusted_link};
 use crate::accounts::{AccountTokenKey, TokenPurpose};
@@ -89,6 +90,8 @@ struct TrackingSource {
     customer_email: String,
     first_name: String,
     token_hash: Vec<u8>,
+    shipping_description: Option<String>,
+    pickup_point_snapshot: Option<JsonValue>,
 }
 
 async fn load_tracking<'e>(
@@ -96,7 +99,8 @@ async fn load_tracking<'e>(
     row: &EmailOutboxRow,
 ) -> Result<Option<TrackingSource>, sqlx::Error> {
     let Some(r) = sqlx::query(
-        "SELECT o.order_number, o.customer_email, o.customer_first_name, t.token_hash
+        "SELECT o.order_number, o.customer_email, o.customer_first_name, t.token_hash,
+                o.shipping_description, o.pickup_point_snapshot
            FROM order_tracking_tokens t
            JOIN orders o ON o.id = t.order_id
           WHERE t.id = $1 AND t.order_id = $2 AND o.channel_id = $3
@@ -117,6 +121,8 @@ async fn load_tracking<'e>(
         customer_email: r.try_get("customer_email")?,
         first_name: r.try_get("customer_first_name")?,
         token_hash: r.try_get("token_hash")?,
+        shipping_description: r.try_get("shipping_description")?,
+        pickup_point_snapshot: r.try_get("pickup_point_snapshot")?,
     }))
 }
 
@@ -172,7 +178,14 @@ pub async fn prepare_account_context(
         if token.digest() != source.token_hash {
             return Err(PrepareError::Blocked("key_rotated"));
         }
-        ctx["order"] = json!({ "number": source.order_number });
+        let pickup_point = pickup_point_mail_ctx(
+            source.pickup_point_snapshot.as_ref(),
+            source.shipping_description.as_deref(),
+        );
+        ctx["order"] = json!({
+            "number": source.order_number,
+            "pickup_point": pickup_point,
+        });
         ctx["buyer"] = json!({ "first_name": source.first_name });
         ctx["link"] = json!({ "url": link(format!("{TRACKING_PATH}#t={}", token.expose()))? });
         return Ok(PreparedContext {

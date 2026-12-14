@@ -887,6 +887,8 @@ pub struct CartDto {
     pub shipping_carrier_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shipping_method_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pickup_point_snapshot: Option<PickupPointSnapshotDto>,
     pub is_vat_exempt: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vat_exemption_mention: Option<String>,
@@ -938,6 +940,7 @@ impl From<CartView> for CartDto {
             destination_postcode: v.destination_postcode,
             shipping_carrier_code: v.shipping_carrier_code,
             shipping_method_code: v.shipping_method_code,
+            pickup_point_snapshot: v.pickup_point_snapshot.map(Into::into),
             is_vat_exempt: v.is_vat_exempt,
             vat_exemption_mention: v.vat_exemption_mention,
             has_unavailable_items: v.has_unavailable_items,
@@ -1011,6 +1014,8 @@ pub struct ShippingRateOptionDto {
     pub estimated_days_min: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub estimated_days_max: Option<u16>,
+    /// `true` when selecting this method requires choosing a pick-up point.
+    pub is_pickup_point: bool,
 }
 
 impl From<ShippingRateOptionView> for ShippingRateOptionDto {
@@ -1026,6 +1031,7 @@ impl From<ShippingRateOptionView> for ShippingRateOptionDto {
             price_tax_included: v.price_tax_included,
             estimated_days_min: v.estimated_days_min,
             estimated_days_max: v.estimated_days_max,
+            is_pickup_point: v.is_pickup_point,
         }
     }
 }
@@ -1041,6 +1047,146 @@ pub struct SelectCartShippingRequestDto {
     pub carrier_code: String,
     #[schema(example = "flat_rate")]
     pub method_code: String,
+    /// Carrier-opaque pick-up point identifier (only accepted for pick-up shipping methods).
+    #[serde(default)]
+    pub pickup_point_id: Option<String>,
+    /// ISO 3166-1 alpha-2 country code of the selected pick-up point (`FR`, `BE`, `LU`).
+    #[serde(default)]
+    pub pickup_country_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct FormattedOpeningDayDto {
+    pub weekday: u8,
+    pub day_label: String,
+    pub hours_display: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct FormattedClosureDto {
+    pub from: String,
+    pub to: String,
+    pub display: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PickupPointSnapshotDto {
+    pub schema: u32,
+    pub carrier_code: String,
+    pub method_code: String,
+    pub point_id: String,
+    pub name: String,
+    pub street_lines: Vec<String>,
+    pub postcode: String,
+    pub city: String,
+    pub country_code: String,
+    pub opening_hours: Vec<FormattedOpeningDayDto>,
+    #[schema(format = DateTime)]
+    pub selected_at: String,
+    pub selected_at_display: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    pub checked_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked_at_display: Option<String>,
+    /// `true` when PlaceOrder proceeded during a carrier outage within 24 h (`checked_at == null`).
+    pub is_unverified: bool,
+}
+
+impl From<gelyan_core::PickupPointSnapshot> for PickupPointSnapshotDto {
+    fn from(v: gelyan_core::PickupPointSnapshot) -> Self {
+        let opening_hours = gelyan_core::format_snapshot_opening_hours_fr(&v.opening_hours)
+            .into_iter()
+            .map(|d| FormattedOpeningDayDto {
+                weekday: d.weekday,
+                day_label: d.day_label,
+                hours_display: d.hours_display,
+            })
+            .collect();
+        let selected_at_display = gelyan_core::format_datetime_fr_paris(v.selected_at);
+        let checked_at_display = v.checked_at.map(gelyan_core::format_datetime_fr_paris);
+        let is_unverified = v.checked_at.is_none();
+        Self {
+            schema: v.schema,
+            carrier_code: v.carrier_code,
+            method_code: v.method_code,
+            point_id: v.point_id,
+            name: v.name,
+            street_lines: v.street_lines,
+            postcode: v.postcode,
+            city: v.city,
+            country_code: v.country_code,
+            opening_hours,
+            selected_at: format_rfc3339(v.selected_at),
+            selected_at_display,
+            checked_at: v.checked_at.map(format_rfc3339),
+            checked_at_display,
+            is_unverified,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PickupPointSearchItemDto {
+    pub id: String,
+    pub carrier_code: String,
+    pub method_code: String,
+    pub name: String,
+    pub street_lines: Vec<String>,
+    pub postcode: String,
+    pub city: String,
+    pub country_code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub distance_meters: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub distance_display: Option<String>,
+    pub point_kind: String,
+    pub point_kind_label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wheelchair_accessible: Option<bool>,
+    pub opening_hours: Vec<FormattedOpeningDayDto>,
+    pub closures: Vec<FormattedClosureDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PickupPointSearchResponseDto {
+    pub carrier_code: String,
+    pub method_code: String,
+    pub country_code: String,
+    pub postcode: String,
+    pub points: Vec<PickupPointSearchItemDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PickupRecipientDto {
+    pub first_name: String,
+    pub last_name: String,
+    /// Mobile phone number for carrier pick-up notifications (validated & normalized to E.164).
+    pub phone: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminPickupCarrierStatusDto {
+    pub carrier_code: String,
+    pub carrier_title: String,
+    /// `disabled`, `missing_credentials`, `invalid_credentials`, `ready`, or `unavailable`.
+    pub status: String,
+    pub message: String,
+    pub can_test_connection: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminPickupCarriersStatusResponseDto {
+    pub carriers: Vec<AdminPickupCarrierStatusDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminPickupCarrierTestResponseDto {
+    pub carrier_code: String,
+    pub ok: bool,
+    pub status: String,
+    pub points_found: usize,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -1073,6 +1219,9 @@ pub struct PlaceOrderRequestDto {
     pub billing_address: Address,
     #[serde(default)]
     pub shipping_address: Option<Address>,
+    /// Recipient details required when delivering to a carrier pick-up point.
+    #[serde(default)]
+    pub pickup_recipient: Option<PickupRecipientDto>,
     /// Optional B2B buyer company legal name (2027 French e-invoicing readiness).
     #[serde(default)]
     pub buyer_company_name: Option<String>,
@@ -1152,6 +1301,10 @@ pub struct PlaceOrderResponseDto {
     pub redirect_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bank_transfer_instructions: Option<BankTransferInstructionsDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shipping_description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pickup_point_snapshot: Option<PickupPointSnapshotDto>,
 }
 
 impl From<PlaceOrderOutput> for PlaceOrderResponseDto {
@@ -1168,6 +1321,8 @@ impl From<PlaceOrderOutput> for PlaceOrderResponseDto {
             expires_at: v.expires_at.map(format_rfc3339),
             redirect_url: v.redirect_url,
             bank_transfer_instructions: v.bank_transfer_instructions.map(Into::into),
+            shipping_description: v.shipping_description,
+            pickup_point_snapshot: v.pickup_point_snapshot.map(Into::into),
         }
     }
 }
@@ -1591,6 +1746,8 @@ pub struct AdminOrderDetailDto {
     pub shipping_method_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shipping_description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pickup_point_snapshot: Option<PickupPointSnapshotDto>,
     #[schema(value_type = Object)]
     pub contract_snapshot: serde_json::Value,
     pub tax_breakdown_snapshot: Vec<AdminOrderTaxBreakdownEntryDto>,
@@ -1665,6 +1822,7 @@ impl From<AdminOrderDetail> for AdminOrderDetailDto {
             shipping_carrier_code: v.shipping_carrier_code,
             shipping_method_code: v.shipping_method_code,
             shipping_description: v.shipping_description,
+            pickup_point_snapshot: v.pickup_point_snapshot.map(Into::into),
             contract_snapshot: v.contract_snapshot,
             tax_breakdown_snapshot: v
                 .tax_breakdown_snapshot

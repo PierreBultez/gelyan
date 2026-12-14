@@ -8,8 +8,8 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use gelyan_ext::{
-    BankTransferInstructions, CheckoutHook, CheckoutHookContext, PaymentInitiationContext,
-    PaymentProvider, ShippingCarrier,
+    BankTransferInstructions, CarrierErrorCategory, CheckoutHook, CheckoutHookContext,
+    PaymentInitiationContext, PaymentProvider, ShippingCarrier, classify_carrier_error,
 };
 use gelyan_types::{
     Address, CurrencyCode, FulfillmentStatus, GelyanError, Money, OrderNextAction,
@@ -26,13 +26,17 @@ use uuid::Uuid;
 
 use crate::cart::{
     SelectedVariantOption, ShippingResolution, generate_opaque_token, hash_opaque_token,
-    lock_active_cart_by_token, recalculate_cart_tx, resolve_selected_shipping_outside_tx,
-    validate_active_country_tx,
+    lock_active_cart_by_token, read_cart_pickup_search_context, recalculate_cart_tx,
+    resolve_selected_shipping_outside_tx, validate_active_country_tx,
 };
 use crate::catalog::parse_currency;
 use crate::payments::{
     JOB_TYPE_STRIPE_EXPIRE_SESSION, align_session_expiry_outside_tx, default_cancel_url,
     default_success_url, mark_payment_attempt_failed,
+};
+use crate::pickup::{
+    PickupPointSnapshot, PickupRecipientInput, build_relay_shipping_address,
+    is_closed_for_next_7_days, today_in_paris, validate_pickup_recipient,
 };
 use crate::tax::TaxBreakdownEntry;
 
@@ -272,6 +276,12 @@ pub struct PlaceOrderOutput {
     pub expires_at: Option<OffsetDateTime>,
     pub redirect_url: Option<String>,
     pub bank_transfer_instructions: Option<BankTransferInstructions>,
+    /// Human-readable shipping carrier + method description frozen at order creation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shipping_description: Option<String>,
+    /// Frozen pick-up point snapshot when the order uses a relay delivery method (`schema: 1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pickup_point_snapshot: Option<PickupPointSnapshot>,
 }
 
 /// Admin payload for manual Bank Transfer receipt confirmation (`§5.2`).
@@ -463,6 +473,7 @@ pub struct AdminOrderDetail {
     pub shipping_carrier_code: Option<String>,
     pub shipping_method_code: Option<String>,
     pub shipping_description: Option<String>,
+    pub pickup_point_snapshot: Option<PickupPointSnapshot>,
     pub contract_snapshot: serde_json::Value,
     pub tax_breakdown_snapshot: Vec<AdminOrderTaxBreakdownEntry>,
     pub subtotal_excl_tax: Money,
@@ -675,6 +686,15 @@ fn validate_address(prefix: &str, addr: &Address, fields: &mut BTreeMap<String, 
     }
 }
 
+/// Pick-up point checkout options passed to [`place_order_for_storefront_with_pickup`].
+#[derive(Debug, Clone, Default)]
+pub struct PlaceOrderPickupOptions {
+    /// Recipient details (first name, last name, FR/BE/LU mobile phone) when delivering to a pick-up point.
+    pub recipient: Option<PickupRecipientInput>,
+    /// Optional deterministic UTC clock override for testing the 24 h tolerance & 7 d Paris closures.
+    pub clock_override: Option<OffsetDateTime>,
+}
+
 /// Execute the full FK-safe 3-phase `PlaceOrder` workflow (`docs/specs/checkout-and-payment-state-machine.md §2`).
 pub async fn place_order(
     pool: &PgPool,
@@ -692,6 +712,7 @@ pub async fn place_order(
         None,
         None,
         &CheckoutAccount::default(),
+        &PlaceOrderPickupOptions::default(),
     )
     .await
 }
@@ -714,6 +735,7 @@ pub async fn place_order_with_hooks(
         None,
         None,
         &CheckoutAccount::default(),
+        &PlaceOrderPickupOptions::default(),
     )
     .await
 }
@@ -739,6 +761,7 @@ pub async fn place_order_with_services(
         None,
         None,
         &CheckoutAccount::default(),
+        &PlaceOrderPickupOptions::default(),
     )
     .await
 }
@@ -763,6 +786,31 @@ pub async fn place_order_for_storefront(
     checkout_hooks: &[Arc<dyn CheckoutHook>],
     account: &CheckoutAccount,
 ) -> Result<PlaceOrderOutput, GelyanError> {
+    place_order_for_storefront_with_pickup(
+        pool,
+        input,
+        payment_provider,
+        shipping_carriers,
+        explicit_shipping,
+        checkout_hooks,
+        account,
+        &PlaceOrderPickupOptions::default(),
+    )
+    .await
+}
+
+/// Storefront checkout with pick-up point recipient & re-verification support (`P1.4b`).
+#[allow(clippy::too_many_arguments)]
+pub async fn place_order_for_storefront_with_pickup(
+    pool: &PgPool,
+    input: &PlaceOrderInput,
+    payment_provider: &dyn PaymentProvider,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    explicit_shipping: Option<(&str, &str)>,
+    checkout_hooks: &[Arc<dyn CheckoutHook>],
+    account: &CheckoutAccount,
+    pickup_options: &PlaceOrderPickupOptions,
+) -> Result<PlaceOrderOutput, GelyanError> {
     place_order_inner(
         pool,
         input,
@@ -771,9 +819,10 @@ pub async fn place_order_for_storefront(
         explicit_shipping,
         checkout_hooks,
         true,
-        None,
+        pickup_options.clock_override,
         None,
         account,
+        pickup_options,
     )
     .await
 }
@@ -797,6 +846,7 @@ pub async fn place_order_with_phase2_clock(
         None,
         Some(phase2_clock_override),
         &CheckoutAccount::default(),
+        &PlaceOrderPickupOptions::default(),
     )
     .await
 }
@@ -819,6 +869,7 @@ async fn place_order_at(
         Some(eval_now),
         None,
         &CheckoutAccount::default(),
+        &PlaceOrderPickupOptions::default(),
     )
     .await
 }
@@ -826,6 +877,7 @@ async fn place_order_at(
 /// VAT / shipping destination `(country, region, postcode)` of a checkout (`m7`).
 ///
 /// The entire destination comes from billing for a virtual cart or shipping for physical goods.
+#[cfg(test)]
 pub(crate) fn tax_destination(
     input: &PlaceOrderInput,
     requires_shipping: bool,
@@ -861,15 +913,23 @@ async fn place_order_inner(
     clock_override: Option<OffsetDateTime>,
     phase2_clock_override: Option<OffsetDateTime>,
     account: &CheckoutAccount,
+    pickup_options: &PlaceOrderPickupOptions,
 ) -> Result<PlaceOrderOutput, GelyanError> {
     validate_place_order_input(input, payment_provider)?;
 
-    // Resolve shipping rate AND payment/carrier scope config strictly OUTSIDE any SQL
-    // transaction (`AGENTS.md` §3.4, `M7`, `M8`).
+    // Resolve shipping rate, pick-up point re-verification, AND payment/carrier scope config
+    // strictly OUTSIDE any SQL transaction (`AGENTS.md` §3.4, `M7`, `M8`, P1.4b §4).
     let token_hash = hash_opaque_token(input.cart_token.trim());
     let pre_cart_scope = sqlx::query!(
         r#"
-        SELECT channel_id, store_id, cart_has_physical_items(id) AS "requires_shipping!"
+        SELECT
+            id,
+            channel_id,
+            store_id,
+            shipping_carrier_code,
+            shipping_method_code,
+            pickup_point_snapshot,
+            cart_has_physical_items(id) AS "requires_shipping!"
         FROM carts
         WHERE guest_token_hash = $1
           AND status = 'active'
@@ -884,11 +944,9 @@ async fn place_order_inner(
     let requires_shipping = pre_cart_scope
         .as_ref()
         .is_some_and(|scope| scope.requires_shipping);
-    let shipping_address = effective_shipping_address(input, requires_shipping);
-    let (dest_country, dest_region, dest_postcode) = tax_destination(input, requires_shipping);
 
     let (resolved_payment_title, resolved_expiration_secs, expiry_policy) =
-        if let Some(scope_row) = pre_cart_scope {
+        if let Some(ref scope_row) = pre_cart_scope {
             if !payment_provider
                 .is_enabled_for_scope(scope_row.channel_id, scope_row.store_id)
                 .await?
@@ -922,8 +980,197 @@ async fn place_order_inner(
             )
         };
 
+    // Detect if the active shipping method is a pick-up point method and re-verify outside SQL TX.
+    let target_shipping_pair: Option<(String, String)> = match explicit_shipping {
+        Some((c, m)) => Some((c.trim().to_owned(), m.trim().to_owned())),
+        None => pre_cart_scope.as_ref().and_then(|row| {
+            match (&row.shipping_carrier_code, &row.shipping_method_code) {
+                (Some(c), Some(m)) if !c.trim().is_empty() && !m.trim().is_empty() => {
+                    Some((c.trim().to_owned(), m.trim().to_owned()))
+                }
+                _ => None,
+            }
+        }),
+    };
+
+    let matched_pickup_carrier: Option<&Arc<dyn ShippingCarrier>> = if requires_shipping {
+        target_shipping_pair.as_ref().and_then(|(c, m)| {
+            shipping_carriers
+                .iter()
+                .find(|carrier| carrier.code() == c && carrier.method_supports_pickup_points(m))
+        })
+    } else {
+        None
+    };
+
+    let mut verified_pickup_snapshot: Option<PickupPointSnapshot> = None;
+    let mut relay_shipping_address_owned: Option<Address> = None;
+
+    if let (Some(carrier), Some(scope_row), Some((target_carrier, target_method))) = (
+        matched_pickup_carrier,
+        pre_cart_scope.as_ref(),
+        target_shipping_pair.as_ref(),
+    ) {
+        let Some(raw_snap) = scope_row.pickup_point_snapshot.as_ref() else {
+            return Err(GelyanError::Validation {
+                code: "pickup_point_required".to_owned(),
+                message: "a pick-up point must be selected for this delivery method".to_owned(),
+                fields: BTreeMap::from([(
+                    "pickup_point_id".to_owned(),
+                    vec!["Veuillez choisir un point relais avant de commander.".to_owned()],
+                )]),
+            });
+        };
+
+        let Ok(stored_snap) = PickupPointSnapshot::from_json_value(raw_snap) else {
+            clear_cart_pickup_snapshot_outside_tx(pool, scope_row.id).await?;
+            return Err(GelyanError::Validation {
+                code: "pickup_point_required".to_owned(),
+                message: "selected pick-up point snapshot is invalid; please choose a point again"
+                    .to_owned(),
+                fields: BTreeMap::new(),
+            });
+        };
+
+        if stored_snap.carrier_code != *target_carrier || stored_snap.method_code != *target_method
+        {
+            clear_cart_pickup_snapshot_outside_tx(pool, scope_row.id).await?;
+            return Err(GelyanError::Validation {
+                code: "pickup_point_required".to_owned(),
+                message: "selected pick-up point does not match the active delivery method"
+                    .to_owned(),
+                fields: BTreeMap::new(),
+            });
+        }
+
+        // Validate recipient (first name, last name, FR/BE/LU mobile normalized E.164).
+        let recipient_raw = pickup_options.recipient.clone().or_else(|| {
+            input
+                .shipping_address
+                .as_ref()
+                .map(|a| PickupRecipientInput {
+                    first_name: a.first_name.clone(),
+                    last_name: a.last_name.clone(),
+                    phone: a.phone.clone().unwrap_or_default(),
+                })
+        });
+        let Some(recipient_input) = recipient_raw else {
+            return Err(GelyanError::Validation {
+                code: "invalid_pickup_recipient".to_owned(),
+                message: "recipient first name, last name, and mobile phone are required for pick-up point delivery".to_owned(),
+                fields: BTreeMap::from([
+                    ("first_name".to_owned(), vec!["Le prénom du destinataire est obligatoire.".to_owned()]),
+                    ("last_name".to_owned(), vec!["Le nom du destinataire est obligatoire.".to_owned()]),
+                    ("phone".to_owned(), vec!["Un numéro de téléphone mobile est obligatoire.".to_owned()]),
+                ]),
+            });
+        };
+        let validated_recipient =
+            validate_pickup_recipient(&recipient_input, &stored_snap.country_code)?;
+
+        // Compute current parcel weight read-only outside SQL TX.
+        let search_ctx = read_cart_pickup_search_context(pool, &input.cart_token).await?;
+        if stored_snap
+            .max_weight_grams
+            .is_some_and(|max_w| search_ctx.total_weight_grams > max_w)
+        {
+            clear_cart_pickup_snapshot_outside_tx(pool, scope_row.id).await?;
+            return Err(GelyanError::Conflict {
+                code: "pickup_point_unavailable".to_owned(),
+                message: "the selected pick-up point cannot accept the current cart weight"
+                    .to_owned(),
+            });
+        }
+
+        // Re-verify point availability with the carrier strictly OUTSIDE any SQL transaction.
+        let recheck_now = clock_override.unwrap_or_else(OffsetDateTime::now_utc);
+        let today_paris = today_in_paris(recheck_now);
+
+        let final_snap = match carrier
+            .get_pickup_point(
+                scope_row.channel_id,
+                scope_row.store_id,
+                &stored_snap.method_code,
+                &stored_snap.country_code,
+                &stored_snap.point_id,
+            )
+            .await
+        {
+            Ok(Some(fresh)) => {
+                if fresh
+                    .max_weight_grams
+                    .is_some_and(|max_w| search_ctx.total_weight_grams > max_w)
+                    || is_closed_for_next_7_days(&fresh.closures, today_paris)
+                {
+                    clear_cart_pickup_snapshot_outside_tx(pool, scope_row.id).await?;
+                    return Err(GelyanError::Conflict {
+                        code: "pickup_point_unavailable".to_owned(),
+                        message:
+                            "the selected pick-up point is no longer available for this parcel"
+                                .to_owned(),
+                    });
+                }
+                stored_snap.refresh_from(&fresh, recheck_now)
+            }
+            Ok(None) => {
+                clear_cart_pickup_snapshot_outside_tx(pool, scope_row.id).await?;
+                return Err(GelyanError::Conflict {
+                    code: "pickup_point_unavailable".to_owned(),
+                    message: "the selected pick-up point is no longer available".to_owned(),
+                });
+            }
+            Err(err) => {
+                if classify_carrier_error(&err) == Some(CarrierErrorCategory::Rejected) {
+                    clear_cart_pickup_snapshot_outside_tx(pool, scope_row.id).await?;
+                    return Err(GelyanError::Conflict {
+                        code: "pickup_point_unavailable".to_owned(),
+                        message: "the selected pick-up point was rejected by the carrier"
+                            .to_owned(),
+                    });
+                }
+                // Carrier timeout / outage: allow proceeding with selection snapshot if < 24 h old,
+                // marking `checked_at = None` so Admin displays the unverified badge (R2).
+                if stored_snap.is_within_recheck_tolerance(recheck_now) {
+                    stored_snap.with_unverified_checked_at()
+                } else {
+                    clear_cart_pickup_snapshot_outside_tx(pool, scope_row.id).await?;
+                    return Err(GelyanError::Conflict {
+                        code: "pickup_point_unavailable".to_owned(),
+                        message: "the selected pick-up point could not be re-verified and is older than 24 hours".to_owned(),
+                    });
+                }
+            }
+        };
+
+        relay_shipping_address_owned = Some(build_relay_shipping_address(
+            &validated_recipient,
+            &final_snap,
+        ));
+        verified_pickup_snapshot = Some(final_snap);
+    }
+
+    let shipping_address: Option<&Address> =
+        if let Some(ref relay_addr) = relay_shipping_address_owned {
+            Some(relay_addr)
+        } else {
+            effective_shipping_address(input, requires_shipping)
+        };
+    let (dest_country, dest_region, dest_postcode): (&str, Option<&str>, &str) =
+        match shipping_address {
+            Some(addr) => (
+                addr.country_code.as_str(),
+                addr.region.as_deref(),
+                addr.postcode.as_str(),
+            ),
+            None => (
+                input.billing_address.country_code.as_str(),
+                input.billing_address.region.as_deref(),
+                input.billing_address.postcode.as_str(),
+            ),
+        };
+
     let shipping_resolution = if requires_shipping {
-        resolve_selected_shipping_outside_tx(
+        let base_res = resolve_selected_shipping_outside_tx(
             pool,
             &input.cart_token,
             Some(dest_country),
@@ -931,7 +1178,29 @@ async fn place_order_inner(
             explicit_shipping,
             shipping_carriers,
         )
-        .await?
+        .await;
+        match (base_res, verified_pickup_snapshot.clone()) {
+            (Ok(ShippingResolution::Selected(quote)), Some(snap)) => {
+                ShippingResolution::SelectedWithPickup(quote, Box::new(snap))
+            }
+            (Ok(ShippingResolution::Cleared), Some(_)) | (Err(_), Some(_)) => {
+                if let Some(ref scope_row) = pre_cart_scope {
+                    let _ = clear_cart_pickup_snapshot_outside_tx(pool, scope_row.id).await;
+                }
+                return Err(GelyanError::Conflict {
+                    code: "pickup_point_unavailable".to_owned(),
+                    message:
+                        "the selected pick-up shipping method is no longer eligible for this cart"
+                            .to_owned(),
+                });
+            }
+            (Ok(other), None) => other,
+            (Err(err), None) => return Err(err),
+            (Ok(ShippingResolution::SelectedWithPickup(q, s)), Some(_)) => {
+                ShippingResolution::SelectedWithPickup(q, s)
+            }
+            (Ok(ShippingResolution::Unchanged), Some(_)) => ShippingResolution::Unchanged,
+        }
     } else {
         ShippingResolution::Cleared
     };
@@ -971,6 +1240,28 @@ async fn place_order_inner(
         });
     }
 
+    // Re-verify locked cart's pick-up point snapshot matches what we checked outside Phase 1 (TOCTOU guard).
+    if let Some(ref verified_snap) = verified_pickup_snapshot {
+        let locked_snap_raw: Option<serde_json::Value> =
+            sqlx::query_scalar("SELECT pickup_point_snapshot FROM carts WHERE id = $1")
+                .bind(cart_id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        let locked_point_id = locked_snap_raw
+            .as_ref()
+            .and_then(|v| v.get("point_id"))
+            .and_then(|v| v.as_str());
+        if locked_point_id != Some(verified_snap.point_id.as_str()) {
+            tx.rollback().await.map_err(db_err)?;
+            return Err(GelyanError::Conflict {
+                code: "cart_changed".to_owned(),
+                message: "selected pick-up point changed concurrently; review cart and retry"
+                    .to_owned(),
+            });
+        }
+    }
+
     // Validate billing country against active countries; recalculation validates the destination.
     validate_active_country_tx(
         &mut tx,
@@ -999,6 +1290,19 @@ async fn place_order_inner(
             code: "empty_cart".to_owned(),
             message: "cannot place an order with an empty cart".to_owned(),
             fields: BTreeMap::new(),
+        });
+    }
+
+    if let Some(ref verified_snap) = verified_pickup_snapshot
+        && verified_snap
+            .max_weight_grams
+            .is_some_and(|max_w| ctx.total_weight_grams > max_w)
+    {
+        tx.rollback().await.map_err(db_err)?;
+        clear_cart_pickup_snapshot_outside_tx(pool, cart_id).await?;
+        return Err(GelyanError::Conflict {
+            code: "pickup_point_unavailable".to_owned(),
+            message: "the selected pick-up point cannot accept the current cart weight".to_owned(),
         });
     }
 
@@ -1256,6 +1560,10 @@ async fn place_order_inner(
         locked_requires_shipping,
     )
     .await?;
+    let order_pickup_snapshot_json = verified_pickup_snapshot
+        .as_ref()
+        .map(PickupPointSnapshot::to_json_value)
+        .transpose()?;
     let contract_snapshot = json!({
         "terms_version": input.terms_version.trim(),
         "contract_documents": contract_documents,
@@ -1277,6 +1585,7 @@ async fn place_order_inner(
         },
         "billing_address": billing_snapshot,
         "shipping_address": shipping_snapshot,
+        "pickup_point": order_pickup_snapshot_json,
         "items": items_contract_snapshot,
         "tax_breakdown": tax_breakdown_json,
         "currency_code": ctx.currency_code.as_str(),
@@ -1314,6 +1623,7 @@ async fn place_order_inner(
             base_currency_code,
             billing_address_snapshot,
             shipping_address_snapshot,
+            pickup_point_snapshot,
             shipping_carrier_code,
             shipping_method_code,
             shipping_description,
@@ -1334,8 +1644,8 @@ async fn place_order_inner(
             $10, $11, $12,
             'pending', 'pending', 'unfulfilled',
             $13, now(), $14, now(), $15,
-            $16, $17, $18, $19, $20, $21, $22, $23,
-            $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34
+            $16, $17, $18, $19, $20, $21, $22, $23, $24,
+            $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35
         )
         RETURNING id
         "#,
@@ -1358,6 +1668,7 @@ async fn place_order_inner(
         ctx.base_currency_code.as_str(),
         billing_snapshot,
         shipping_snapshot,
+        order_pickup_snapshot_json,
         ctx.shipping_carrier_code.as_deref(),
         ctx.shipping_method_code.as_deref(),
         ctx.shipping_description.as_deref(),
@@ -1773,7 +2084,21 @@ async fn place_order_inner(
         expires_at: aligned_order_expires_at.or(Some(expires_at)),
         redirect_url: init_result.redirect_url,
         bank_transfer_instructions: init_result.bank_transfer_instructions,
+        shipping_description: ctx.shipping_description,
+        pickup_point_snapshot: verified_pickup_snapshot,
     })
+}
+
+async fn clear_cart_pickup_snapshot_outside_tx(
+    pool: &PgPool,
+    cart_id: Uuid,
+) -> Result<(), GelyanError> {
+    sqlx::query("UPDATE carts SET pickup_point_snapshot = NULL, updated_at = now() WHERE id = $1")
+        .bind(cart_id)
+        .execute(pool)
+        .await
+        .map_err(db_err)?;
+    Ok(())
 }
 
 /// Phase 3 — Manual Admin confirmation of a received Bank Transfer (`§5.2`).
@@ -3745,6 +4070,7 @@ pub async fn get_admin_order_detail(
             s.locale AS store_locale,
             o.billing_address_snapshot,
             o.shipping_address_snapshot,
+            o.pickup_point_snapshot,
             o.shipping_carrier_code,
             o.shipping_method_code,
             o.shipping_description,
@@ -4063,6 +4389,10 @@ pub async fn get_admin_order_detail(
         shipping_carrier_code: row.shipping_carrier_code,
         shipping_method_code: row.shipping_method_code,
         shipping_description: row.shipping_description,
+        pickup_point_snapshot: row
+            .pickup_point_snapshot
+            .as_ref()
+            .and_then(|v| PickupPointSnapshot::from_json_value(v).ok()),
         contract_snapshot: row.contract_snapshot,
         tax_breakdown_snapshot,
         subtotal_excl_tax,

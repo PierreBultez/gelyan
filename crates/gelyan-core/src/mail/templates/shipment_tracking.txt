@@ -1,7 +1,11 @@
 Bonjour {{ buyer.first_name }} {{ buyer.last_name }},
 
 Votre expédition {{ shipment.number }} (commande {{ shipment.order_number }}) a été envoyée le {{ shipment.shipped_at_display }}.
-
+{% if shipment.pickup_point is defined and shipment.pickup_point %}
+Point relais de retrait ({{ shipment.pickup_point.method_label }}) :
+  {{ shipment.pickup_point.name }}
+  {{ shipment.pickup_point.address }}
+{% endif %}
 Articles expédiés :
 {% for item in shipment.items %}  - {{ item.name }} × {{ item.qty }}
 {% endfor %}{% if shipment.tracks %}

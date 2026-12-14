@@ -7,6 +7,7 @@
  */
 import type { Address } from './address';
 import type { Money } from './money';
+import type { PickupRecipientDto } from './pickupRecipientDto';
 
 export interface PlaceOrderRequestDto {
   billing_address: Address;
@@ -32,6 +33,7 @@ export interface PlaceOrderRequestDto {
   expected_grand_total: Money;
   /** Payment provider code (`"bank_transfer"` or `"stripe"`). */
   payment_provider_code: string;
+  pickup_recipient?: PickupRecipientDto | null;
   /**
      * Signed-in customers only: save the entered shipping (else billing) address to the
      * address book once the order is placed. Ignored for guests.

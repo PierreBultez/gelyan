@@ -38,6 +38,9 @@ impl From<GelyanError> for ApiError {
             GelyanError::ServiceUnavailable { message } => {
                 tracing::warn!(error = %message, "service unavailable");
             }
+            GelyanError::ServiceUnavailableCode { code, .. } => {
+                tracing::warn!(code = %code, "service unavailable");
+            }
             GelyanError::PaymentInitiationRetryable { code, message, .. } => {
                 tracing::warn!(code = %code, error = %message, "retryable payment initiation error");
             }

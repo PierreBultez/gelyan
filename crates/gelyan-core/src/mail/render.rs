@@ -334,6 +334,7 @@ pub async fn prepare_context(
             let r = sqlx::query(
                 r#"SELECT payment_status, currency_code, subtotal_incl_tax, shipping_incl_tax,
                           tax_amount, discount_amount, grand_total, total_paid, contract_snapshot,
+                          shipping_description, pickup_point_snapshot,
                           terms_version, terms_accepted_at, created_at
                    FROM orders WHERE id = $1"#,
             )
@@ -348,6 +349,14 @@ pub async fn prepare_context(
                 r.try_get::<Decimal, _>(col).map_err(db_err)
             };
             let snapshot: JsonValue = r.try_get("contract_snapshot").map_err(db_err)?;
+            let shipping_description: Option<String> =
+                r.try_get("shipping_description").map_err(db_err)?;
+            let pickup_point_snapshot: Option<JsonValue> =
+                r.try_get("pickup_point_snapshot").map_err(db_err)?;
+            let pickup_point_ctx = pickup_point_mail_ctx(
+                pickup_point_snapshot.as_ref(),
+                shipping_description.as_deref(),
+            );
             let terms_version: String = r.try_get("terms_version").map_err(db_err)?;
             let terms_accepted_at: OffsetDateTime =
                 r.try_get("terms_accepted_at").map_err(db_err)?;
@@ -459,6 +468,7 @@ pub async fn prepare_context(
                 "grand_total_display": money_display(grand_total, &currency, minor),
                 "total_paid_display": money_display(total_paid, &currency, minor),
                 "amount_due_display": money_display(grand_total - total_paid, &currency, minor),
+                "pickup_point": pickup_point_ctx,
             });
             ctx["buyer"] = json!({
                 "first_name": order.customer_first_name,
@@ -552,14 +562,23 @@ pub async fn prepare_context(
                 .payload_uuid("shipment_id")
                 .ok_or(PrepareError::Blocked("invalid_payload"))?;
             let ship = sqlx::query(
-                r#"SELECT shipment_number, order_id, legal_entity_id, status, shipped_at
-                   FROM shipments WHERE id = $1"#,
+                r#"SELECT s.shipment_number, s.order_id, s.legal_entity_id, s.status, s.shipped_at,
+                          s.pickup_point_snapshot, o.shipping_description
+                   FROM shipments s
+                   JOIN orders o ON o.id = s.order_id
+                   WHERE s.id = $1"#,
             )
             .bind(shipment_id)
             .fetch_optional(pool)
             .await
             .map_err(db_err)?
             .ok_or(PrepareError::Blocked("source_missing"))?;
+            let ship_pickup_snapshot: Option<JsonValue> =
+                ship.try_get("pickup_point_snapshot").map_err(db_err)?;
+            let ship_method_desc: Option<String> =
+                ship.try_get("shipping_description").map_err(db_err)?;
+            let ship_pickup_ctx =
+                pickup_point_mail_ctx(ship_pickup_snapshot.as_ref(), ship_method_desc.as_deref());
             let ship_order: Uuid = ship.try_get("order_id").map_err(db_err)?;
             let ship_entity: Uuid = ship.try_get("legal_entity_id").map_err(db_err)?;
             if ship_order != order_id || ship_entity != row.legal_entity_id {
@@ -618,6 +637,7 @@ pub async fn prepare_context(
                 "shipped_at_display": shipped_at.map(|ts| format_datetime_display(ts, &order.timezone)),
                 "items": items,
                 "tracks": tracks,
+                "pickup_point": ship_pickup_ctx,
             });
             ctx["buyer"] = json!({
                 "first_name": order.customer_first_name,
@@ -666,6 +686,34 @@ pub fn carrier_label(code: &str) -> String {
         "standard" | "flat_rate" => "Transporteur de la boutique".to_owned(),
         _ => "Transporteur".to_owned(),
     }
+}
+
+/// Build the public pick-up point block for transactional email templates (never includes shopper PII).
+pub(super) fn pickup_point_mail_ctx(
+    snapshot: Option<&JsonValue>,
+    shipping_description: Option<&str>,
+) -> Option<JsonValue> {
+    let snap = crate::pickup::PickupPointSnapshot::from_json_value(snapshot?).ok()?;
+    let mut parts = snap.street_lines.clone();
+    let city_line = format!("{} {}", snap.postcode.trim(), snap.city.trim())
+        .trim()
+        .to_owned();
+    if !city_line.is_empty() {
+        parts.push(city_line);
+    }
+    if !snap.country_code.trim().is_empty() {
+        parts.push(snap.country_code.trim().to_ascii_uppercase());
+    }
+    let method_label = shipping_description
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| carrier_label(&snap.carrier_code));
+    Some(json!({
+        "method_label": method_label,
+        "name": snap.name,
+        "address": parts.join(", "),
+    }))
 }
 
 /// File name of the attached frozen terms.

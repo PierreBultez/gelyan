@@ -568,6 +568,43 @@ async fn t2_retention_and_gdpr_anonymization(migrator: PgPool) {
         "the worker path honors the statutory retention floor"
     );
 
+    // Seed a schema-v1 pickup_point_snapshot on the order before creating the shipment so
+    // create_shipment copies it naturally and we can assert post-retention scrubbing on both.
+    let (order_carrier, order_method): (String, String) = sqlx::query_as(
+        "SELECT COALESCE(shipping_carrier_code, 'standard'), COALESCE(shipping_method_code, 'flat_rate') FROM orders WHERE id = $1",
+    )
+    .bind(order.id)
+    .fetch_one(&migrator)
+    .await
+    .expect("order carrier");
+    sqlx::query("ALTER TABLE orders DISABLE TRIGGER trg_orders_pickup_snapshot_immutability")
+        .execute(&migrator)
+        .await
+        .expect("disable pickup snapshot trigger for test seed");
+    sqlx::query("UPDATE orders SET pickup_point_snapshot = $2 WHERE id = $1")
+        .bind(order.id)
+        .bind(json!({
+            "schema": 1,
+            "carrier_code": order_carrier,
+            "method_code": order_method,
+            "point_id": "000101",
+            "name": "Relais Test",
+            "street_lines": ["14 BOULEVARD VOLTAIRE"],
+            "postcode": "75011",
+            "city": "PARIS",
+            "country_code": "FR",
+            "opening_hours": [],
+            "selected_at": "2026-12-14T10:00:00Z",
+            "checked_at": "2026-12-14T10:05:00Z"
+        }))
+        .execute(&migrator)
+        .await
+        .expect("seed order pickup snapshot");
+    sqlx::query("ALTER TABLE orders ENABLE TRIGGER trg_orders_pickup_snapshot_immutability")
+        .execute(&migrator)
+        .await
+        .expect("re-enable pickup snapshot trigger");
+
     // Create shipment and record delivery -> extends orders.retention_until when delivered_at + 10y > current.
     let shipment = create_shipment(
         &app,
@@ -586,13 +623,6 @@ async fn t2_retention_and_gdpr_anonymization(migrator: PgPool) {
     )
     .await
     .expect("create shipment");
-
-    sqlx::query("UPDATE shipments SET pickup_point_snapshot = $2 WHERE id = $1")
-        .bind(shipment.id)
-        .bind(json!({"name": "Relay with customer details"}))
-        .execute(&migrator)
-        .await
-        .expect("set pickup snapshot");
 
     // Simulate a deferred delivery far in the future via migrator to verify trg_shipments_extend_order_retention.
     let future_delivery = OffsetDateTime::now_utc() + Duration::days(400);

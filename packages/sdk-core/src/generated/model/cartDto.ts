@@ -8,6 +8,7 @@
 import type { CartItemDto } from './cartItemDto';
 import type { CurrencyCode } from './currencyCode';
 import type { Money } from './money';
+import type { PickupPointSnapshotDto } from './pickupPointSnapshotDto';
 import type { TaxBreakdownEntryDto } from './taxBreakdownEntryDto';
 
 export interface CartDto {
@@ -28,6 +29,7 @@ export interface CartDto {
   id: string;
   is_vat_exempt: boolean;
   items: CartItemDto[];
+  pickup_point_snapshot?: PickupPointSnapshotDto | null;
   /**
      * `true` when a shipping method must be selected (`PATCH /cart/shipping`) before `place-order`
      * (else `422 shipping_method_required`): at least one available line is a physical good AND

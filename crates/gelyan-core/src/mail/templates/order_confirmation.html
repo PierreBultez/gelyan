@@ -33,6 +33,9 @@
       <tr><td colspan="4" style="text-align: right; padding: 4px 12px 4px 0;"><strong>Total</strong></td><td style="text-align: right; padding: 4px 0;"><strong>{{ order.grand_total_display }}</strong></td></tr>
     </tfoot>
   </table>
+  {% if order.pickup_point is defined and order.pickup_point %}
+  <p><strong>Livraison en point relais ({{ order.pickup_point.method_label }}) :</strong><br>{{ order.pickup_point.name }}<br>{{ order.pickup_point.address }}</p>
+  {% endif %}
   {% if order.withdrawal_excluded_items %}
   <p><strong>Articles exclus du droit de rétractation :</strong></p>
   <ul>

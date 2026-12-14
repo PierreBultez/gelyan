@@ -13,7 +13,11 @@ Récapitulatif de la commande :
   TVA : {{ order.tax_display }}
 {% if order.has_discount %}  Remise : -{{ order.discount_display }}
 {% endif %}  Total : {{ order.grand_total_display }}
-{% if order.withdrawal_excluded_items %}
+{% if order.pickup_point is defined and order.pickup_point %}
+Livraison en point relais ({{ order.pickup_point.method_label }}) :
+  {{ order.pickup_point.name }}
+  {{ order.pickup_point.address }}
+{% endif %}{% if order.withdrawal_excluded_items %}
 Articles exclus du droit de rétractation :
 {% for item in order.withdrawal_excluded_items %}  - {{ item.name }}{% if item.reason %} ({{ item.reason }}){% endif %}
 {% endfor %}{% endif %}

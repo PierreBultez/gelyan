@@ -93,6 +93,16 @@ pub struct CustomerOrderAddress {
     pub lines: Vec<String>,
 }
 
+/// Frozen pick-up point summary displayed in the customer area and guest order tracking.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CustomerPickupPoint {
+    pub name: String,
+    pub street_lines: Vec<String>,
+    pub postcode: String,
+    pub city: String,
+    pub country_code: String,
+}
+
 /// Order detail shared by the customer area and guest tracking.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CustomerOrderDetail {
@@ -106,6 +116,7 @@ pub struct CustomerOrderDetail {
     pub payment_provider_code: Option<String>,
     pub shipping_description: Option<String>,
     pub shipping_address: Option<CustomerOrderAddress>,
+    pub pickup_point: Option<CustomerPickupPoint>,
     pub billing_address: CustomerOrderAddress,
     pub items: Vec<CustomerOrderLine>,
     pub subtotal_incl_tax_display: String,
@@ -194,6 +205,7 @@ struct Header {
     locale: String,
     shipping_description: Option<String>,
     shipping_address_snapshot: Option<serde_json::Value>,
+    pickup_point_snapshot: Option<serde_json::Value>,
     billing_address_snapshot: serde_json::Value,
     subtotal_incl_tax: Decimal,
     shipping_incl_tax: Decimal,
@@ -211,7 +223,8 @@ pub(crate) async fn load_order_detail(
         "SELECT o.id, o.order_number, o.created_at, o.order_status, o.payment_status,
                 o.fulfillment_status, o.currency_code::text AS currency,
                 cur.minor_units::int AS minor_units, s.locale,
-                o.shipping_description, o.shipping_address_snapshot, o.billing_address_snapshot,
+                o.shipping_description, o.shipping_address_snapshot, o.pickup_point_snapshot,
+                o.billing_address_snapshot,
                 o.subtotal_incl_tax, o.shipping_incl_tax, o.discount_amount, o.tax_amount,
                 o.grand_total
            FROM orders o
@@ -237,6 +250,7 @@ pub(crate) async fn load_order_detail(
         locale,
         shipping_description,
         shipping_address_snapshot: shipping_snapshot,
+        pickup_point_snapshot,
         billing_address_snapshot: billing_snapshot,
         subtotal_incl_tax: subtotal,
         shipping_incl_tax: shipping,
@@ -345,6 +359,17 @@ pub(crate) async fn load_order_detail(
         )
         .collect();
 
+    let pickup_point = pickup_point_snapshot
+        .as_ref()
+        .and_then(|v| crate::pickup::PickupPointSnapshot::from_json_value(v).ok())
+        .map(|snap| CustomerPickupPoint {
+            name: snap.name,
+            street_lines: snap.street_lines,
+            postcode: snap.postcode,
+            city: snap.city,
+            country_code: snap.country_code,
+        });
+
     Ok(Some(CustomerOrderDetail {
         id,
         order_number,
@@ -355,6 +380,7 @@ pub(crate) async fn load_order_detail(
         payment_provider_code: provider,
         shipping_description,
         shipping_address: shipping_snapshot.as_ref().map(address_lines),
+        pickup_point,
         billing_address: address_lines(&billing_snapshot),
         items,
         subtotal_incl_tax_display: m(subtotal),

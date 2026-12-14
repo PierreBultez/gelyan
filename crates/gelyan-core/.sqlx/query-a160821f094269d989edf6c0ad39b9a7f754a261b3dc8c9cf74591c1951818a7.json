@@ -1,0 +1,95 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            id,\n            channel_id,\n            store_id,\n            shipping_carrier_code,\n            shipping_method_code,\n            pickup_point_snapshot,\n            cart_has_physical_items(id) AS \"requires_shipping!\"\n        FROM carts\n        WHERE guest_token_hash = $1\n          AND status = 'active'\n          AND expires_at > now()\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "carts",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "channel_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "carts",
+            "name": "channel_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "store_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "carts",
+            "name": "store_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "shipping_carrier_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carts",
+            "name": "shipping_carrier_code"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "shipping_method_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carts",
+            "name": "shipping_method_code"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "pickup_point_snapshot",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "carts",
+            "name": "pickup_point_snapshot"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "requires_shipping!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "a160821f094269d989edf6c0ad39b9a7f754a261b3dc8c9cf74591c1951818a7"
+}

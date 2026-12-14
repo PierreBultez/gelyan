@@ -5,6 +5,9 @@
   <p>Bonjour {{ buyer.first_name }},</p>
   <p>Voici votre lien personnel pour suivre votre commande {{ order.number }} sur {{ shop.name }} :</p>
   <p><a href="{{ link.url }}">Suivre ma commande</a></p>
+  {% if order.pickup_point is defined and order.pickup_point %}
+  <p><strong>Point relais choisi ({{ order.pickup_point.method_label }}) :</strong><br>{{ order.pickup_point.name }}<br>{{ order.pickup_point.address }}</p>
+  {% endif %}
   <p>Ce lien est réservé à votre usage : ne le transférez pas. Il reste valable 180 jours après la clôture de votre commande. Vous pouvez en demander un nouveau à tout moment depuis la page de suivi ; l'ancien cesse alors de fonctionner.</p>
   <p><a href="{{ shop.origin }}">{{ shop.name }}</a></p>
 </body>
