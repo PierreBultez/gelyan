@@ -1,7 +1,7 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { signal } from '@angular/core';
-import { TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 
 import { AdminAuthService } from '../../core/admin-auth.service';
 import { AdminScopeService } from '../../core/admin-scope.service';
@@ -11,6 +11,12 @@ import {
   pickupCarrierStatusLabel,
 } from '../../core/admin-status-labels';
 import { SettingsPickupStatusComponent } from './settings-pickup-status.component';
+
+/** Lets the component react to a response while its status reload is still in flight. */
+async function settle(fixture: ComponentFixture<SettingsPickupStatusComponent>): Promise<void> {
+  await new Promise((done) => setTimeout(done));
+  fixture.detectChanges();
+}
 
 describe('SettingsPickupStatusComponent (P1.4b)', () => {
   let http: HttpTestingController;
@@ -113,11 +119,11 @@ describe('SettingsPickupStatusComponent (P1.4b)', () => {
       points_found: 3,
       message: 'Connexion réussie : 3 points relais renvoyés pour le code postal de test 75011.',
     });
-    await fixture.whenStable();
-    fixture.detectChanges();
+    await settle(fixture);
 
     const result = fixture.nativeElement.querySelector('[data-testid="pickup-carrier-test-result"]') as HTMLElement;
     expect(result.textContent).toContain('Connexion réussie : 3 points relais');
+    http.expectOne('/api/admin/v1/shipping/pickup-carriers/status').flush({ carriers: [] });
   });
 
   it('P14B-024: renders the panel for any pick-up module that declares the section, none otherwise', async () => {
@@ -155,5 +161,81 @@ describe('SettingsPickupStatusComponent (P1.4b)', () => {
     expect(other.textContent).toContain('Le transporteur est désactivé sur ce canal.');
     const standard = await render('shipping_standard');
     expect(standard.querySelector('[data-testid="pickup-carrier-status-panel"]')).toBeNull();
+  });
+
+  const chronopost = (status: string, message: string, can_test_connection = true) => ({
+    carriers: [
+      {
+        carrier_code: 'chronopost',
+        carrier_title: 'Chronopost',
+        config_module_id: 'shipping_chronopost',
+        status,
+        message,
+        can_test_connection,
+      },
+    ],
+  });
+
+  async function renderChronopost(status: string, message: string) {
+    const fixture = TestBed.createComponent(SettingsPickupStatusComponent);
+    fixture.componentRef.setInput('moduleId', 'shipping_chronopost');
+    fixture.detectChanges();
+    http.expectOne('/api/admin/v1/shipping/pickup-carriers/status').flush(chronopost(status, message));
+    await fixture.whenStable();
+    fixture.detectChanges();
+    return fixture;
+  }
+
+  it.each([
+    ['missing_credentials', 'Identifiants manquants', 'Identifiants requis'],
+    ['credentials_refused', 'Identifiants refusés', 'Identifiants refusés'],
+    ['missing_product_code', 'Code produit manquant', 'Code produit requis'],
+    ['product_code_refused', 'Code produit refusé', 'Code produit refusé'],
+  ])('R4: explains %s in French in an alert', async (status, badge, title) => {
+    const fixture = await renderChronopost(status, 'Explication.');
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('[data-carrier="chronopost"]')?.textContent).toContain('Chronopost');
+    expect(root.querySelector('[data-testid="pickup-carrier-status-badge"]')?.textContent).toContain(badge);
+    const alert = root.querySelector('[data-testid="pickup-carrier-credentials-alert"]');
+    expect(alert?.textContent).toContain(title);
+    expect(alert?.textContent).toContain('Explication.');
+    expect(root.textContent).not.toContain(status);
+  });
+
+  it('R4: refreshes the status after a test and keeps the result visible', async () => {
+    const fixture = await renderChronopost('ready', 'Identifiants configurés.');
+    const root = fixture.nativeElement as HTMLElement;
+    root.querySelector<HTMLButtonElement>('[data-testid="pickup-carrier-test-btn"]')?.click();
+    http.expectOne('/api/admin/v1/shipping/pickup-carriers/chronopost/test').flush({
+      carrier_code: 'chronopost',
+      ok: false,
+      status: 'credentials_refused',
+      points_found: 0,
+      message: 'Identifiants refusés par le transporteur.',
+    });
+    await settle(fixture);
+    http
+      .expectOne('/api/admin/v1/shipping/pickup-carriers/status')
+      .flush(chronopost('credentials_refused', 'Le mode n’est plus proposé.'));
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="pickup-carrier-test-result"]')?.textContent).toContain(
+      'Identifiants refusés par le transporteur.',
+    );
+    expect(root.textContent).toContain('Le mode n’est plus proposé.');
+  });
+
+  it('says when too many connection tests were run', async () => {
+    const fixture = await renderChronopost('ready', 'Identifiants configurés.');
+    const root = fixture.nativeElement as HTMLElement;
+    root.querySelector<HTMLButtonElement>('[data-testid="pickup-carrier-test-btn"]')?.click();
+    http
+      .expectOne('/api/admin/v1/shipping/pickup-carriers/chronopost/test')
+      .flush(null, { status: 429, statusText: 'Too Many Requests' });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="pickup-carrier-test-error"]')?.textContent).toContain(
+      'Trop de tests de connexion',
+    );
   });
 });

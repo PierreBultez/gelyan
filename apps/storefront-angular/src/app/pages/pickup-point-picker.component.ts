@@ -95,7 +95,7 @@ export function validatePickupPostcode(countryCode: string, rawPostcode: string)
         {{ liveAnnouncement() }}
       </p>
 
-      @if (selectedSnapshot(); as snap) {
+      @if (currentSnapshot(); as snap) {
         @if (!changingPoint()) {
           <div
             #selectedSummary
@@ -125,7 +125,7 @@ export function validatePickupPostcode(countryCode: string, rawPostcode: string)
         }
       }
 
-      @if (!selectedSnapshot() || changingPoint()) {
+      @if (!currentSnapshot() || changingPoint()) {
         <div class="kp-form-cp items-end gap-3" role="search" aria-label="Rechercher un point relais">
           <div class="kp-field">
             <label class="kp-label" for="pickupCountry">Pays du point relais</label>
@@ -313,8 +313,21 @@ export class PickupPointPickerComponent {
   readonly allowedCountries = input<readonly string[] | null>(null);
 
   readonly pointSelected = output<PickupPointSnapshotDto>();
+  /** The carrier could not answer: the parent checks whether the method is still offered. */
+  readonly searchUnavailable = output<void>();
   /** `true` while `PUT /cart/shipping` for a point is in flight (the parent blocks submit). */
   readonly selectingChange = output<boolean>();
+
+  /**
+   * The confirmed point of THIS carrier and method. Two carriers may use the same point id, so a
+   * snapshot of another carrier or method is never shown nor preselected.
+   */
+  protected readonly currentSnapshot = computed(() => {
+    const snap = this.selectedSnapshot();
+    return snap && snap.carrier_code === this.carrierCode() && snap.method_code === this.methodCode()
+      ? snap
+      : null;
+  });
 
   private readonly cartState = inject(CartStateService);
   private readonly resultsHeading = viewChild<ElementRef<HTMLElement>>('resultsHeading');
@@ -377,6 +390,8 @@ export class PickupPointPickerComponent {
       if (this.lastMethodKey && this.lastMethodKey !== key) {
         this.invalidateSearch();
         this.changingPoint.set(false);
+        // The last announcement names a point of the method just left.
+        this.liveAnnouncement.set('');
       }
       this.lastMethodKey = key;
     });
@@ -431,14 +446,14 @@ export class PickupPointPickerComponent {
   protected openSearch(): void {
     this.changingPoint.set(true);
     this.searchError.set(null);
-    const snap = this.selectedSnapshot();
+    const snap = this.currentSnapshot();
     this.stagedPointId.set(snap ? snap.point_id : null);
     setTimeout(() => this.postcodeInput()?.nativeElement.focus());
   }
 
   protected isPointSelected(point: PickupPointSearchItemDto): boolean {
-    const snap = this.selectedSnapshot();
-    return !!snap && snap.point_id === point.id && snap.carrier_code === point.carrier_code;
+    const snap = this.currentSnapshot();
+    return !!snap && snap.point_id === point.id && snap.country_code === point.country_code;
   }
 
   protected isPointChecked(point: PickupPointSearchItemDto): boolean {
@@ -497,10 +512,8 @@ export class PickupPointPickerComponent {
       }
       this.hasSearched.set(true);
       this.results.set(response.points);
-      const snap = this.selectedSnapshot();
-      const preselected =
-        snap && response.points.some((p) => p.id === snap.point_id) ? snap.point_id : null;
-      this.stagedPointId.set(preselected);
+      const preselected = response.points.find((p) => this.isPointSelected(p));
+      this.stagedPointId.set(preselected?.id ?? null);
       if (response.points.length === 0) {
         this.liveAnnouncement.set(`Aucun point relais trouvé près de ${response.postcode}.`);
       } else {
@@ -524,6 +537,9 @@ export class PickupPointPickerComponent {
       this.searchError.set(msg);
       this.results.set([]);
       this.liveAnnouncement.set(msg);
+      if (unavailable) {
+        this.searchUnavailable.emit();
+      }
     } finally {
       if (generation === this.searchGeneration) {
         this.searching.set(false);

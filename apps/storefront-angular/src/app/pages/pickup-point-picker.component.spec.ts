@@ -393,3 +393,83 @@ describe('PickupPointPickerComponent (P1.4b)', () => {
     expect(states).toEqual([true, false]);
   });
 });
+
+describe('PickupPointPickerComponent with two carriers (P1.4c)', () => {
+  const query = (fixture: ComponentFixture<PickupPointPickerComponent>, id: string) =>
+    (fixture.nativeElement as HTMLElement).querySelector<HTMLElement>(`[data-testid="${id}"]`);
+
+  it('R2: never shows nor preselects a point of the other carrier, even with the same id', async () => {
+    const chronopostPoint = {
+      ...POINT_2,
+      carrier_code: 'chronopost',
+      method_code: 'pickup',
+      name: 'EPICERIE PICKUP',
+    };
+    const fixture = setup(async () => ({
+      carrier_code: 'chronopost',
+      method_code: 'pickup',
+      country_code: 'FR',
+      postcode: '75011',
+      points: [chronopostPoint],
+    }));
+    fixture.componentRef.setInput('selectedSnapshot', SNAP_2);
+    fixture.detectChanges();
+    expect(query(fixture, 'selected-pickup-point')).not.toBeNull();
+    query(fixture, 'change-pickup-point')?.click();
+    fixture.detectChanges();
+    query(fixture, 'pickup-search-btn')?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(query(fixture, 'pickup-live-status')?.textContent?.trim()).not.toBe('');
+
+    fixture.componentRef.setInput('carrierCode', 'chronopost');
+    fixture.componentRef.setInput('methodCode', 'pickup');
+    fixture.detectChanges();
+    expect(query(fixture, 'selected-pickup-point')).toBeNull();
+    expect(query(fixture, 'pickup-live-status')?.textContent?.trim()).toBe('');
+
+    query(fixture, 'pickup-search-btn')?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const radio = (fixture.nativeElement as HTMLElement).querySelector<HTMLInputElement>(
+      'input[name="pickupPointChoice"]',
+    );
+    expect(radio?.checked).toBe(false);
+    expect((query(fixture, 'pickup-confirm-btn') as HTMLButtonElement).disabled).toBe(true);
+
+    fixture.componentRef.setInput('selectedSnapshot', {
+      ...SNAP_2,
+      carrier_code: 'chronopost',
+      method_code: 'pickup',
+      name: 'EPICERIE PICKUP',
+    });
+    fixture.detectChanges();
+    expect(query(fixture, 'selected-pickup-name')?.textContent).toContain('EPICERIE PICKUP');
+  });
+
+  it('R4: tells the checkout when the carrier is unavailable, not when the postcode is refused', async () => {
+    let status = 503;
+    const fixture = setup(async () => {
+      throw new HttpErrorResponse({
+        status,
+        error: {
+          type: `urn:gelyan:error:${status === 503 ? 'pickup_search_unavailable' : 'invalid_postcode'}`,
+          status,
+        },
+      });
+    });
+    let unavailable = 0;
+    fixture.componentInstance.searchUnavailable.subscribe(() => unavailable++);
+    for (const [next, expected] of [
+      [422, 0],
+      [503, 1],
+    ]) {
+      status = next;
+      query(fixture, 'pickup-search-btn')?.click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(unavailable).toBe(expected);
+      expect(query(fixture, 'pickup-search-error')).not.toBeNull();
+    }
+  });
+});

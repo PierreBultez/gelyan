@@ -473,10 +473,11 @@ function addressLine(
                           [initialCountry]="cart.pickup_point_snapshot?.country_code ?? model().countryCode"
                           [initialPostcode]="cart.pickup_point_snapshot?.postcode ?? model().postcode"
                           [countries]="countries()"
-                          [selectedSnapshot]="cart.pickup_point_snapshot ?? null"
+                          [selectedSnapshot]="confirmedPickupPoint()"
                           [allowedCountries]="activeRate.pickup_countries"
                           (selectingChange)="pickupSelecting.set($event)"
                           (pointSelected)="onPickupPointSelected()"
+                          (searchUnavailable)="onPickupSearchUnavailable()"
                         />
                         <div
                           class="kp-form2 border border-border bg-surface p-4"
@@ -898,10 +899,18 @@ export class CheckoutPageComponent implements OnInit {
 
   protected readonly isPickupDelivery = computed(() => this.selectedRate()?.is_pickup_point === true);
 
-  protected readonly pickupPointMissing = computed(() => {
-    const cart = this.cartState.cart();
-    return this.isPickupDelivery() && !cart?.pickup_point_snapshot;
+  /** The cart's frozen point, only when it belongs to the selected carrier and method. */
+  protected readonly confirmedPickupPoint = computed(() => {
+    const rate = this.selectedRate();
+    const snap = this.cartState.cart()?.pickup_point_snapshot;
+    return snap && rate?.carrier_code === snap.carrier_code && rate.method_code === snap.method_code
+      ? snap
+      : null;
   });
+
+  protected readonly pickupPointMissing = computed(
+    () => this.isPickupDelivery() && !this.confirmedPickupPoint(),
+  );
 
   protected readonly invalidFields = computed(() => {
     const fields = this.fieldOrder
@@ -1179,6 +1188,15 @@ export class CheckoutPageComponent implements OnInit {
     void this.refreshRates();
   }
 
+  /** A refused merchant account withdraws the method: show what is still offered. */
+  protected async onPickupSearchUnavailable(): Promise<void> {
+    await this.refreshRates();
+    if (!this.ratesFailed() && this.selectedShippingKey() && !this.selectedRate()) {
+      this.shippingError.set('Ce mode de livraison n’est plus proposé. Choisissez-en un autre.');
+      setTimeout(() => this.document.getElementById('shipping')?.focus());
+    }
+  }
+
   private async applyShipping(rate: ShippingRateOptionDto, wasPickup: boolean): Promise<void> {
     this.selectingShipping.set(true);
     this.shippingError.set(null);
@@ -1314,7 +1332,7 @@ export class CheckoutPageComponent implements OnInit {
 
     const v = this.model();
     const isPickup = this.isPickupDelivery();
-    const pickupSnap = cart.pickup_point_snapshot ?? null;
+    const pickupSnap = this.confirmedPickupPoint();
     const company = v.isCompany ? v.companyName.trim() : '';
     const countryName = (code: string) => this.countries().find((c) => c.code === code)?.name_fr ?? code;
     // A picked saved address keeps its recipient company (delivery at a workplace) and region,
