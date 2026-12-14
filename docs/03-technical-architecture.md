@@ -72,6 +72,9 @@ gelyan/
 │   ├── gelyan-payment-bank-transfer/     # Official payment crate: Bank Transfer (manual admin fund confirmation)
 │   ├── gelyan-payment-stripe/            # Official payment crate: Stripe Checkout Sessions via thin reqwest client
 │   ├── gelyan-shipping-standard/         # Official shipping crate: Flat Rate, Free Shipping, EU Table Rates
+│   ├── gelyan-shipping-mondial-relay/    # Official shipping crate: Mondial Relay pick-up points (API1)
+│   ├── gelyan-shipping-chronopost/       # Official shipping crate: Chronopost Pickup points
+│   ├── gelyan-shipping-support/          # Shared by pick-up carriers: HTTP limits, safe XML, distance, closures
 │   └── gelyan-search-meilisearch/        # Official search crate: Meilisearch Community Edition (MIT)
 ├── packages/
 │   ├── sdk-core/                          # Orval 8 framework-agnostic fetch SDK (TS ~6.0) — ready for Nuxt/Next/mobile

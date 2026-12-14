@@ -195,9 +195,11 @@ Gelyan does not poll carrier tracking in P1.4. Mondial Relay limits polling to a
 | R4 | The same journey with Chronopost Pickup against the real service, using the owner's account. A missing credential disables the method in the Admin with a clear message instead of failing at checkout. | P1.4c |
 | R5 | Generate a Mondial Relay sandbox label and a Chronopost label: the PDF downloads, its digest matches, the parcel number appears as tracking number and in the shipment email. A crash injected after the carrier call leaves an `uncertain` label with no automatic retry. A second request while one is pending gives `label_already_exists`. Label files are deleted by housekeeping and by erasure. | P1.4h |
 
-**Owner input:** Chronopost web-service credentials are needed before P1.4c is accepted. Whether point search works without an account is not confirmed by the published WSDL.
+**Owner input:** Chronopost web-service credentials are needed before P1.4c is accepted. Whether point search works without an account is not confirmed by the published WSDL: the Admin connection test tells (section 10).
 
 ## 9. Implementation notes and verified carrier details (P1.4b)
+
+**What is generic and what is Mondial Relay only.** Since P1.4c, two pick-up carriers share the same code. Only these points of this section belong to Mondial Relay: the 15 g minimum `Poids`, the `STAT` table, the MD5 signature, the *enseigne* format, the missing `<PoidsMaxi>`, the 24R/24L weight caps, the wheelchair wording, the closure and hours formats, the Luxembourg postcodes and the live test account. Everything else is the shared contract and applies to every carrier: eligibility on every search, cache, limits, snapshot, 7-day closure rule, pre-order check, 24-hour tolerance, payment retry, `no-store`, recipient and billing rules.
 
 The following carrier and validation details were verified against the public Mondial Relay API1 WSDL (`https://api.mondialrelay.com/Web_Services.asmx?WSDL`) and Web Service V-5.14 documentation (`sources.md § P1.4`) during P1.4b implementation:
 
@@ -224,3 +226,77 @@ The following carrier and validation details were verified against the public Mo
   - **Belgium (`BE`):** `04XXXXXXXX` or `+324XXXXXXXX` (9 national digits) → `+324XXXXXXXX`.
   - **Luxembourg (`LU`):** `6XXXXXXXX` or `+3526XXXXXXXX` (9 national digits) → `+3526XXXXXXXX`.
 - **Label methods (`supports_labels`, `create_label`):** Intentionally not added to `ShippingCarrier` in P1.4b; deferred to P1.4h alongside `shipment_labels` so the label signature matches the finalized P1.4h API2 / `ShippingServiceWS` contract cleanly without unused trait methods.
+
+## 10. Implementation notes and verified carrier details (P1.4c)
+
+Sources: the public `PointRelaisServiceWS` WSDL and the public Shopify module guide 1.2.1, read as documentation (`sources.md § P1.4`). **No call to the real service has been made yet.** Every "assumption" below must be settled by R4 with the owner's account.
+
+### What the WSDL guarantees
+
+- Endpoint `https://ws.chronopost.fr/recherchebt-ws-cxf/PointRelaisServiceWS`, SOAP 1.1 document/literal, empty `soapAction`, namespace `http://cxf.rechercheBt.soap.chronopost.fr/`, unqualified child elements in a fixed order.
+- `recherchePointChronopostInter` and `rechercheDetailPointChronopost` take the account and password as plain elements and return a mandatory integer `errorCode`, an optional `errorMessage` and a list of points.
+- It documents **no** unit, date format, weekday numbering, error number or message text, and publishes no test account.
+
+### Requests
+
+| Field | Sent | Status |
+| --- | --- | --- |
+| `accountNumber`, `password` | 8 digits and 6 digits, checked before any call | Format from the public guide |
+| `zipCode`, `city`, `countryCode` | What the shopper typed; `city` only when given; `FR` only | WSDL |
+| `productCode` | Contract value typed by the merchant, 1 to 4 letters or digits | The guide says it depends on the contract: there is no default |
+| `weight` | Cart weight in grams | **Assumption** (unit) |
+| `shippingDate` | Today in `Europe/Paris`, `DD/MM/YYYY` | **Assumption** (format) |
+| `maxPointChronopost` | Points asked, 1 to 20 | WSDL |
+| `address`, `type`, `service`, `maxDistanceSearch`, `holidayTolerant`, `language`, `version` | Not sent: their values are undocumented | **Assumption**: they are optional in the WSDL |
+
+A wrong assumption makes the carrier refuse the request. The shopper then sees that the search is unavailable or empty, and the other delivery modes keep working.
+
+### Answers
+
+| Field | Reading |
+| --- | --- |
+| `actif` | Must be `true`, otherwise the point is dropped |
+| `codePays`, `codePostal` | Mainland France and Corsica only. `97…` and `98…` are dropped: another offer and another VAT territory |
+| `poidsMaxi` | `0` or unreadable: unknown. `1` to `30`: kilograms (**assumption**). Larger: grams. Always capped at 20 kg or at the merchant's lower limit |
+| `jour` | `1` = Monday (**assumption**). Any day out of range, repeated or unreadable makes the whole table unknown, and no hours are shown |
+| `listePeriodeFermeture` | `xs:dateTime` read as a Paris day. An unreadable period drops the point: it might be closed |
+| `accesPersonneMobiliteReduite` | Badge only for `true`. A mandatory boolean cannot say "unknown", so `false` shows nothing |
+| `typeDePoint`, `pudoType`, name | "Consigne automatique" or "Commerce de proximité" when a known word is present, else "Point relais" |
+
+A day the carrier lists without opening slot shows « Fermé ». A day missing from a partial list shows « Non communiqué ». This rule is now shared by both carriers.
+
+### Error classification
+
+Error numbers are undocumented. The classification therefore never guesses a success or an outage from a number or a text.
+
+| Answer | Category | At checkout | 24-hour tolerance |
+| --- | --- | --- | --- |
+| `errorCode` `0` | Accepted | Points | — |
+| Non-zero code or SOAP fault whose message names the account, the contract or the password | `Misconfigured` (credentials) | Method withdrawn | No |
+| Same, naming the product | `Misconfigured` (product) | Method withdrawn | No |
+| Any other non-zero code, `Client` fault, HTTP 4xx | `Rejected` | Refused, only the number is logged | No |
+| HTTP `401`, `403` | `Misconfigured` (credentials) | Method withdrawn | No |
+| HTTP `408`, `429`, `5xx`, timeout, no connection | `Unavailable` | Temporarily unavailable | Yes |
+| Truncated, oversized, non-XML, DTD, or missing `errorCode` | `Unavailable` | Temporarily unavailable | Yes |
+
+The message is only used to make a refusal more precise. The city or point id typed by the shopper is removed from it first. Carrier text is never logged nor shown.
+
+### Withdrawing the method (R4)
+
+- The method is offered only when the module is enabled, the account, password and product code are valid in form, and the carrier has not refused them recently.
+- A refusal seen by a search or by the Admin test is remembered for one hour against a SHA-256 of these three values. Saving other values or a successful test lifts it at once. A refusal seen while checking one point id is not remembered, because the shopper controls that id.
+- This memory lives in each server process. After a restart, or on another instance, the first search finds the refusal again.
+- Points already cached stay visible for up to 15 minutes after a change of account or product code. The choice of a point and the order always call the carrier.
+
+### Admin connection test
+
+- It searches `75001` with 1 kg and no customer data. It needs a configuration-writer role and is limited to 10 tests per administrator in 10 minutes, all carriers together.
+- Without credentials it sends the search without account. The answer tells whether the service requires one, which settles the open question of section 8.
+- Outcomes: valid credentials, refused credentials, refused product code, search impossible without an account, reachable without an account, refused request (number only), service unavailable, calls disabled.
+- In demo mode without `GELYAN_CHRONOPOST_TEST_ORIGIN`, no call leaves the server and the method is not offered. That variable accepts a literal loopback address only, in demo or pre-production.
+
+### Shared code
+
+`gelyan-shipping-support` holds what both crates need: clock, HTTP client and time limits, safe XML reading, loopback origin, distance sort and closure rule. Cache key, snapshot, limits and checks were already keyed by carrier. P1.4c fixed the places that were not: the Admin status and test texts, the storefront selector (a snapshot now counts only for its own carrier and method) and the server start-up. No migration was needed.
+
+`gelyan-shipping-chronopost` has no code for `ShippingServiceWS` or any other service that creates a shipment.

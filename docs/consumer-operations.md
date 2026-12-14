@@ -261,3 +261,41 @@ Automatic carrier label generation (`shipment_labels` via Mondial Relay API2) la
 1. Open the paid order in Gelyan Admin (**Commandes → Détail**) and use the **Copier** button next to the frozen pick-up point identifier (`point_id`).
 2. Generate the shipping label manually in your Mondial Relay merchant portal using the recipient's name, E.164 mobile phone number, and copied `point_id`.
 3. Create the shipment in Gelyan Admin (**Nouvelle expédition**) with carrier `Mondial Relay` and paste the parcel tracking number so the buyer receives the tracking e-mail and sees the tracking number in their account or guest tracking page.
+
+## Chronopost Pickup (P1.4c)
+
+Not yet checked against the real Chronopost service. Run the [live check](manual-testing/sprint-p1-4c.md#live-check-with-the-real-service-r4) with your account before you offer it to customers.
+
+### 1. Open the account and find the product code
+
+1. Sign a Chronopost contract that includes Pickup delivery (Chrono Relais).
+2. Ask Chronopost for web-service access. You receive an 8-digit account number and a 6-digit password.
+3. Ask your Chronopost contact for the **product code** of Pickup delivery in your contract. It depends on the contract, so Gelyan suggests no value.
+
+### 2. Configure and test
+
+1. In **Paramètres → Livraison**, choose the **Canal** scope and open the **Chronopost** section.
+2. Enter the account number, the password and the product code. The first two are encrypted with `GELYAN_MASTER_KEY` and never shown again.
+3. Review the weight bands. The defaults are examples: replace them with your prices. The limit is 20 kg per parcel, mainland France and Corsica only. Prices follow the channel's tax mode.
+4. Enable the module and save, then click **Tester la connexion**. It searches for points around `75001` and sends no customer data.
+
+| Message | What to do |
+| --- | --- |
+| Identifiants valides | Nothing. The method is offered at checkout. |
+| Identifiants refusés | Check the account number and password with Chronopost. |
+| Code produit refusé | Ask Chronopost for the Pickup code of your contract. |
+| Recherche impossible sans compte | Enter your account. |
+| Requête refusée (code n) | Give this number to Chronopost. Their documentation does not list it. |
+| Service indisponible | Try again later. Checkout keeps the other modes. |
+
+When Chronopost refuses the account or the product, the method leaves the checkout for one hour, or until a test succeeds or you save other values. Nothing else changes for customers.
+
+### 3. Run it next to Mondial Relay
+
+Both can be active. Each has its own points, prices and refusals, so one can fail without the other. Customers who switch choose a point again. Search limits are shared: 30 per cart and 60 per IP address in one hour.
+
+### 4. Orders and labels until P1.4h
+
+- « Point non revérifié » means Chronopost did not answer when the order was placed. Check the point on the Chronopost site before you ship.
+- Create the label on your Chronopost customer site with the recipient's name, mobile number and the point id copied from the order. Then create the shipment in Gelyan with carrier `Chronopost` and the parcel number.
+- Gelyan never creates a Chronopost shipment or label by itself in this version.
