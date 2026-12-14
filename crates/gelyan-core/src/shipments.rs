@@ -742,8 +742,13 @@ pub async fn create_shipment(
                 .try_get("billing_address_snapshot")
                 .map_err(db_err)?,
         );
-    let pickup_point_snapshot: Option<JsonValue> =
+    // Copy the order's frozen pick-up snapshot only when the shipment stays on that same carrier
+    // (manual operator re-routing onto another carrier must never hit chk_shipments_pickup_snapshot_carrier).
+    let order_pickup_snapshot: Option<JsonValue> =
         order_row.try_get("pickup_point_snapshot").map_err(db_err)?;
+    let pickup_point_snapshot: Option<JsonValue> = order_pickup_snapshot.filter(|snap| {
+        snap.get("carrier_code").and_then(|v| v.as_str()) == Some(carrier_code.as_str())
+    });
 
     let initial_status = if input.mark_as_shipped {
         "shipped"

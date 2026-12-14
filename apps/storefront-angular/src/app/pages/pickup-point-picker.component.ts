@@ -72,6 +72,16 @@ export function validatePickupPostcode(countryCode: string, rawPostcode: string)
         </p>
       </div>
 
+      <p
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        class="kp-sm kp-muted"
+        data-testid="pickup-live-status"
+      >
+        {{ liveAnnouncement() }}
+      </p>
+
       @if (selectedSnapshot(); as snap) {
         @if (!changingPoint()) {
           <div
@@ -153,16 +163,6 @@ export function validatePickupPostcode(countryCode: string, rawPostcode: string)
           </button>
         </div>
 
-        <p
-          role="status"
-          aria-live="polite"
-          aria-atomic="true"
-          class="kp-sm kp-muted"
-          data-testid="pickup-live-status"
-        >
-          {{ liveAnnouncement() }}
-        </p>
-
         @if (searchError(); as errMsg) {
           <kp-alert [tone]="isServiceUnavailable() ? 'warning' : 'error'" data-testid="pickup-search-error">
             {{ errMsg }}
@@ -206,9 +206,10 @@ export function validatePickupPostcode(countryCode: string, rawPostcode: string)
                       type="radio"
                       name="pickupPointChoice"
                       [value]="point.id"
-                      [checked]="isPointSelected(point)"
+                      [checked]="isPointChecked(point)"
                       [disabled]="selecting()"
-                      (change)="selectPoint(point)"
+                      (change)="stagePoint(point)"
+                      (keydown.enter)="confirmSelection()"
                     />
                     <span class="kp-check__box"></span>
                     <span class="kp-strong">{{ point.name }}</span>
@@ -266,6 +267,19 @@ export function validatePickupPostcode(countryCode: string, rawPostcode: string)
                 </div>
               }
             </div>
+
+            <div class="kp-row justify-end">
+              <button
+                kpButton="primary"
+                type="button"
+                data-testid="pickup-confirm-btn"
+                [loading]="selecting()"
+                [disabled]="!stagedPoint()"
+                (click)="confirmSelection()"
+              >
+                Valider ce point relais
+              </button>
+            </div>
           </div>
         }
       }
@@ -295,6 +309,12 @@ export class PickupPointPickerComponent {
   protected readonly hasSearched = signal(false);
   protected readonly changingPoint = signal(false);
   protected readonly results = signal<readonly PickupPointSearchItemDto[]>([]);
+  protected readonly stagedPointId = signal<string | null>(null);
+  protected readonly stagedPoint = computed(() => {
+    const id = this.stagedPointId();
+    if (!id) return null;
+    return this.results().find((p) => p.id === id) ?? null;
+  });
   protected readonly searchError = signal<string | null>(null);
   protected readonly isServiceUnavailable = signal(false);
   protected readonly liveAnnouncement = signal('');
@@ -312,6 +332,7 @@ export class PickupPointPickerComponent {
   });
 
   private initializedDefaults = false;
+  private lastMethodKey = '';
 
   constructor() {
     effect(() => {
@@ -326,6 +347,19 @@ export class PickupPointPickerComponent {
           this.postcode.set(initialPostcode);
         }
       }
+    });
+
+    effect(() => {
+      const key = `${this.carrierCode()}:${this.methodCode()}`;
+      if (this.lastMethodKey && this.lastMethodKey !== key) {
+        this.results.set([]);
+        this.stagedPointId.set(null);
+        this.hasSearched.set(false);
+        this.searchError.set(null);
+        this.isServiceUnavailable.set(false);
+        this.changingPoint.set(false);
+      }
+      this.lastMethodKey = key;
     });
   }
 
@@ -343,12 +377,33 @@ export class PickupPointPickerComponent {
   protected openSearch(): void {
     this.changingPoint.set(true);
     this.searchError.set(null);
+    const snap = this.selectedSnapshot();
+    this.stagedPointId.set(snap ? snap.point_id : null);
     setTimeout(() => this.postcodeInput()?.nativeElement.focus());
   }
 
   protected isPointSelected(point: PickupPointSearchItemDto): boolean {
     const snap = this.selectedSnapshot();
     return !!snap && snap.point_id === point.id && snap.carrier_code === point.carrier_code;
+  }
+
+  protected isPointChecked(point: PickupPointSearchItemDto): boolean {
+    const staged = this.stagedPointId();
+    if (staged !== null) {
+      return staged === point.id;
+    }
+    return this.isPointSelected(point);
+  }
+
+  protected stagePoint(point: PickupPointSearchItemDto): void {
+    this.stagedPointId.set(point.id);
+    this.searchError.set(null);
+  }
+
+  protected async confirmSelection(): Promise<void> {
+    const point = this.stagedPoint();
+    if (!point) return;
+    await this.selectPoint(point);
   }
 
   async search(): Promise<void> {
@@ -365,6 +420,8 @@ export class PickupPointPickerComponent {
     this.postcodeError.set(null);
     this.searchError.set(null);
     this.isServiceUnavailable.set(false);
+    this.results.set([]);
+    this.stagedPointId.set(null);
     this.searching.set(true);
     this.liveAnnouncement.set('Recherche des points relais en cours…');
 
@@ -377,6 +434,10 @@ export class PickupPointPickerComponent {
       });
       this.hasSearched.set(true);
       this.results.set(response.points);
+      const snap = this.selectedSnapshot();
+      const preselected =
+        snap && response.points.some((p) => p.id === snap.point_id) ? snap.point_id : null;
+      this.stagedPointId.set(preselected);
       if (response.points.length === 0) {
         this.liveAnnouncement.set(`Aucun point relais trouvé près de ${response.postcode}.`);
       } else {
@@ -421,6 +482,7 @@ export class PickupPointPickerComponent {
       const snap = cart.pickup_point_snapshot ?? null;
       if (snap) {
         this.changingPoint.set(false);
+        this.stagedPointId.set(null);
         this.liveAnnouncement.set(`Point relais sélectionné : ${snap.name}.`);
         this.pointSelected.emit(snap);
         setTimeout(() => this.selectedSummary()?.nativeElement.focus());

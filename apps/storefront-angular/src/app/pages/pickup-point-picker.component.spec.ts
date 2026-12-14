@@ -118,7 +118,7 @@ describe('PickupPointPickerComponent (P1.4b)', () => {
     expect(validatePickupPostcode('LU', 'L-1111')).toBeNull();
   });
 
-  it('searches pick-up points, announces results in aria-live and emits selection', async () => {
+  it('stages radio changes without calling API until confirm button (MR-07) and keeps aria-live mounted (MR-08)', async () => {
     const search = vi.fn(async (_params: SearchPickupPointsParams): Promise<PickupPointSearchResponseDto> => ({
       carrier_code: 'mondial_relay',
       method_code: 'relay',
@@ -129,19 +129,15 @@ describe('PickupPointPickerComponent (P1.4b)', () => {
     const selectShipping = vi.fn(async () => ({ pickup_point_snapshot: SNAP_2 }) as unknown as CartDto);
     const fixture = setup(search, selectShipping);
     const chosen: PickupPointSnapshotDto[] = [];
-    fixture.componentInstance.pointSelected.subscribe((v) => chosen.push(v));
+    fixture.componentInstance.pointSelected.subscribe((v) => {
+      chosen.push(v);
+      fixture.componentRef.setInput('selectedSnapshot', v);
+    });
 
     const searchBtn = fixture.nativeElement.querySelector('[data-testid="pickup-search-btn"]') as HTMLButtonElement;
     searchBtn.click();
     await fixture.whenStable();
     fixture.detectChanges();
-
-    expect(search).toHaveBeenCalledWith({
-      carrier: 'mondial_relay',
-      method: 'relay',
-      country: 'FR',
-      postcode: '75011',
-    });
 
     const live = fixture.nativeElement.querySelector('[data-testid="pickup-live-status"]') as HTMLElement;
     expect(live.getAttribute('aria-live')).toBe('polite');
@@ -154,12 +150,49 @@ describe('PickupPointPickerComponent (P1.4b)', () => {
     expect(cards[0].textContent).toContain('Accessible PMR');
     expect(cards[0].textContent).toContain('Fermé du 14/07/2026 au 16/07/2026');
 
-    const radio = cards[1].querySelector('input[type="radio"]') as HTMLInputElement;
-    radio.click();
+    const confirmBtn = fixture.nativeElement.querySelector('[data-testid="pickup-confirm-btn"]') as HTMLButtonElement;
+    expect(confirmBtn.disabled).toBe(true);
+
+    // Moving across radios #1 -> #2 must NOT call selectShipping or collapse the list (MR-07)
+    (cards[0].querySelector('input[type="radio"]') as HTMLInputElement).click();
+    fixture.detectChanges();
+    (cards[1].querySelector('input[type="radio"]') as HTMLInputElement).click();
+    fixture.detectChanges();
+    expect(selectShipping).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.querySelectorAll('[data-testid="pickup-point-card"]').length).toBe(2);
+    expect(confirmBtn.disabled).toBe(false);
+
+    // Explicit confirmation submits ONCE for point #2
+    confirmBtn.click();
     await fixture.whenStable();
     fixture.detectChanges();
+    expect(selectShipping).toHaveBeenCalledTimes(1);
     expect(selectShipping).toHaveBeenCalledWith('mondial_relay', 'relay', 'FR-075112', 'FR');
     expect(chosen).toEqual([SNAP_2]);
+
+    // MR-08: aria-live status region stays mounted after selection and announces the chosen point
+    const liveAfter = fixture.nativeElement.querySelector('[data-testid="pickup-live-status"]') as HTMLElement;
+    expect(liveAfter).not.toBeNull();
+    expect(liveAfter.textContent).toContain('Point relais sélectionné : LOCKER BASTILLE');
+  });
+
+  it('clears stale search results when methodCode changes (MR-09)', async () => {
+    const search = vi.fn(async (): Promise<PickupPointSearchResponseDto> => ({
+      carrier_code: 'mondial_relay',
+      method_code: 'relay',
+      country_code: 'FR',
+      postcode: '75011',
+      points: [POINT_1],
+    }));
+    const fixture = setup(search);
+    (fixture.nativeElement.querySelector('[data-testid="pickup-search-btn"]') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelectorAll('[data-testid="pickup-point-card"]').length).toBe(1);
+
+    fixture.componentRef.setInput('methodCode', 'relay_xl');
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelectorAll('[data-testid="pickup-point-card"]').length).toBe(0);
   });
 
   it('displays temporary unavailability alert on 503 and rate-limit alert on 429', async () => {

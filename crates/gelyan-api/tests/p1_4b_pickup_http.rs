@@ -150,14 +150,18 @@ async fn soap_mock_handler(
     }
 
     state.search_calls.fetch_add(1, Ordering::SeqCst);
-    let xml = r#"<?xml version="1.0" encoding="utf-8"?>
-<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
-  <soap:Body>
-    <WSI4_PointRelais_RechercheResponse xmlns="http://www.mondialrelay.fr/webservice/">
-      <WSI4_PointRelais_RechercheResult>
-        <STAT>0</STAT>
-        <PointsRelais>
-          <PointRelais_Details>
+    // Respect <Poids> like live Mondial Relay API1: Locker 075112 caps at 15 000 g; Shop 066974 accepts 25 000 g.
+    let poids: i64 = body
+        .find("<Poids>")
+        .and_then(|s| {
+            body[s + 7..]
+                .find("</Poids>")
+                .map(|e| &body[s + 7..s + 7 + e])
+        })
+        .and_then(|raw| raw.trim().parse().ok())
+        .unwrap_or(0);
+    let locker_xml = if poids <= 15_000 {
+        r#"          <PointRelais_Details>
             <STAT>0</STAT>
             <Num>075112</Num>
             <LgAdr1>LOCKER BASTILLE</LgAdr1>
@@ -168,9 +172,22 @@ async fn soap_mock_handler(
             <Latitude>48,8560000</Latitude>
             <Longitude>02,3700000</Longitude>
             <Distance>1400</Distance>
-            <TypeActivite>24L</TypeActivite>
+            <PoidsMaxi>15000</PoidsMaxi>
+            <TypeActivite>APM</TypeActivite>
             <Horaires_Lundi><string>0000</string><string>2359</string><string>0000</string><string>0000</string></Horaires_Lundi>
-          </PointRelais_Details>
+          </PointRelais_Details>"#
+    } else {
+        ""
+    };
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
+  <soap:Body>
+    <WSI4_PointRelais_RechercheResponse xmlns="http://www.mondialrelay.fr/webservice/">
+      <WSI4_PointRelais_RechercheResult>
+        <STAT>0</STAT>
+        <PointsRelais>
+{locker_xml}
           <PointRelais_Details>
             <STAT>0</STAT>
             <Num>066974</Num>
@@ -182,6 +199,7 @@ async fn soap_mock_handler(
             <Latitude>48,8543000</Latitude>
             <Longitude>02,3749000</Longitude>
             <Distance>350</Distance>
+            <PoidsMaxi>25000</PoidsMaxi>
             <TypeActivite>02</TypeActivite>
             <Horaires_Lundi><string>0830</string><string>1930</string><string>0000</string><string>0000</string></Horaires_Lundi>
             <Informations_Dispo>
@@ -192,8 +210,9 @@ async fn soap_mock_handler(
       </WSI4_PointRelais_RechercheResult>
     </WSI4_PointRelais_RechercheResponse>
   </soap:Body>
-</soap:Envelope>"#;
-    (StatusCode::OK, xml.to_owned())
+</soap:Envelope>"#
+    );
+    (StatusCode::OK, xml)
 }
 
 async fn spawn_soap_mock() -> (String, SoapMockState) {
@@ -545,6 +564,15 @@ async fn pickup_http_r1_r2_r3_cache_rate_limits_address_book_and_quiet_logs(owne
     );
     assert_eq!(admin_test.body["ok"], true);
     assert_eq!(admin_test.body["points_found"], 2);
+    // MR-11: Admin carrier status & test responses must stay carrier-agnostic (no enseigne / 75001 wording)
+    let admin_test_msg = admin_test.body["message"].as_str().unwrap_or("");
+    assert!(!admin_test_msg.contains("75001"));
+    assert!(
+        !mr_before["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("enseigne")
+    );
     // Reset mock call counter before storefront R1 cache assertions
     soap_mock.search_calls.store(0, Ordering::SeqCst);
 
@@ -861,7 +889,98 @@ async fn pickup_http_r1_r2_r3_cache_rate_limits_address_book_and_quiet_logs(owne
     assert_eq!(order_detail.body["pickup_point"]["postcode"], "75011");
 
     // ------------------------------------------------------------------------
-    // 5. R3: Captured tracing logs at TRACE level contain ZERO secrets / MD5 / PII / postcode+cart
+    // 5. MR-04 + MR-05 + MR-13: Weight-band & capacity isolation (12 kg vs 20 kg) + ?city= caching
+    // ------------------------------------------------------------------------
+    // Set product weight to 12 000 g temporarily (1x = 12 kg in 15 kg tier; 2x = 24 kg in 25 kg tier,
+    // both inside the same 10–25 kg pricing band!) to prove ZERO false inclusion & ZERO false exclusion.
+    sqlx::query("UPDATE products SET weight_grams = 12000 WHERE id = $1")
+        .bind(product_id)
+        .execute(&owner)
+        .await
+        .unwrap();
+    let add_12kg = send(
+        &app,
+        Call::new(Method::POST, "/api/store/v1/cart/items")
+            .forwarded_for("203.0.113.30")
+            .json(json!({ "product_id": product_id, "qty": "1" })),
+    )
+    .await;
+    let tok_12kg = add_12kg.body["cart_token"].as_str().unwrap().to_owned();
+
+    let add_24kg = send(
+        &app,
+        Call::new(Method::POST, "/api/store/v1/cart/items")
+            .forwarded_for("203.0.113.31")
+            .json(json!({ "product_id": product_id, "qty": "2" })),
+    )
+    .await;
+    let tok_24kg = add_24kg.body["cart_token"].as_str().unwrap().to_owned();
+
+    soap_mock.search_calls.store(0, Ordering::SeqCst);
+    // 12 kg cart -> 15 kg bucket -> gets BOTH 15 kg locker (075112) and 25 kg shop (066974)
+    let r_12kg = send(
+        &app,
+        Call::new(
+            Method::GET,
+            "/api/store/v1/pickup-points?carrier=mondial_relay&method=relay&country=FR&postcode=75011",
+        )
+        .cart(&tok_12kg)
+        .forwarded_for("203.0.113.30"),
+    )
+    .await;
+    assert_eq!(r_12kg.status, StatusCode::OK);
+    assert_eq!(r_12kg.body["points"].as_array().unwrap().len(), 2);
+    assert_eq!(soap_mock.search_calls.load(Ordering::SeqCst), 1);
+
+    // 24 kg cart -> 25 kg bucket -> separate cache key -> gets ONLY 25 kg shop (never false inclusion of 15 kg locker!)
+    let r_24kg = send(
+        &app,
+        Call::new(
+            Method::GET,
+            "/api/store/v1/pickup-points?carrier=mondial_relay&method=relay&country=FR&postcode=75011",
+        )
+        .cart(&tok_24kg)
+        .forwarded_for("203.0.113.31"),
+    )
+    .await;
+    assert_eq!(r_24kg.status, StatusCode::OK);
+    let pts_24kg = r_24kg.body["points"].as_array().unwrap();
+    assert_eq!(pts_24kg.len(), 1);
+    assert_eq!(pts_24kg[0]["id"], "066974");
+    assert_eq!(soap_mock.search_calls.load(Ordering::SeqCst), 2);
+
+    // MR-05: repeated ?city=Paris search hits cache without re-calling carrier
+    let c1 = send(
+        &app,
+        Call::new(
+            Method::GET,
+            "/api/store/v1/pickup-points?carrier=mondial_relay&method=relay&country=FR&postcode=75011&city=Paris",
+        )
+        .cart(&tok_12kg)
+        .forwarded_for("203.0.113.30"),
+    )
+    .await;
+    assert_eq!(c1.status, StatusCode::OK);
+    let calls_after_c1 = soap_mock.search_calls.load(Ordering::SeqCst);
+    let c2 = send(
+        &app,
+        Call::new(
+            Method::GET,
+            "/api/store/v1/pickup-points?carrier=mondial_relay&method=relay&country=FR&postcode=75011&city=PARIS",
+        )
+        .cart(&tok_12kg)
+        .forwarded_for("203.0.113.30"),
+    )
+    .await;
+    assert_eq!(c2.status, StatusCode::OK);
+    assert_eq!(
+        soap_mock.search_calls.load(Ordering::SeqCst),
+        calls_after_c1,
+        "repeated normalized ?city= search must hit cache (MR-05)"
+    );
+
+    // ------------------------------------------------------------------------
+    // 6. R3: Captured tracing logs at TRACE level contain ZERO secrets / MD5 / PII / postcode+cart
     // ------------------------------------------------------------------------
     let logs = captured.text();
     assert!(!logs.is_empty(), "tracing logs must be captured");

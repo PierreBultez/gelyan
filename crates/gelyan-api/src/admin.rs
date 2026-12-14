@@ -1696,12 +1696,12 @@ pub async fn get_pickup_carriers_status(
             ),
             gelyan_ext::PickupCarrierStatus::MissingCredentials => (
                 "missing_credentials",
-                "Identifiants manquants : renseignez le code enseigne et la clé privée pour activer les points relais au checkout.",
+                "Identifiants manquants : renseignez les identifiants du transporteur dans les réglages ci-dessous pour activer les points relais au checkout.",
                 false,
             ),
             gelyan_ext::PickupCarrierStatus::InvalidCredentials => (
                 "invalid_credentials",
-                "Identifiants invalides : vérifiez le format du code enseigne et de la clé privée.",
+                "Identifiants invalides : vérifiez le format des identifiants du transporteur.",
                 false,
             ),
             gelyan_ext::PickupCarrierStatus::Ready => (
@@ -1779,7 +1779,7 @@ pub async fn post_test_pickup_carrier(
             status: "ready".to_owned(),
             points_found,
             message: format!(
-                "Connexion réussie ({points_found} point(s) relais trouvé(s) pour le code postal de test 75001)."
+                "Connexion réussie ({points_found} point(s) relais trouvé(s) lors du test de connexion)."
             ),
         },
         Err(err) => {

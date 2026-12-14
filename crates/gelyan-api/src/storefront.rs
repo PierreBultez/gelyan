@@ -552,9 +552,10 @@ pub async fn get_pickup_points(
     let token = require_cart_token(&headers)?;
 
     // Enforce 60/IP/hour behind TrustedProxies first so invalid traffic cannot exhaust DB connections.
-    if let Some(client_ip) = client_ip_from_request(peer_addr, &headers, &state.trusted_proxies)
-        && let Err(retry_after) = state.pickup_ip_limiter.check(client_ip)
-    {
+    // Fail closed to 127.0.0.1 when ConnectInfo is absent, consistent with `enforce_rate_limit`.
+    let client_ip = client_ip_from_request(peer_addr, &headers, &state.trusted_proxies)
+        .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    if let Err(retry_after) = state.pickup_ip_limiter.check(client_ip) {
         return Ok(rate_limit_429_response(INSTANCE, retry_after));
     }
 
@@ -628,29 +629,37 @@ pub async fn get_pickup_points(
         .await
         .map_err(|err| ApiError::from(err).with_instance(INSTANCE))?;
 
-    let max_results = 20_u8;
+    let max_results = carrier
+        .pickup_max_results(search_ctx.channel_id, search_ctx.store_id)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(INSTANCE))?
+        .clamp(1, 20);
+    let normalized_city = city.as_ref().map(|c| c.to_ascii_uppercase());
     let cache_key = PickupSearchCacheKey {
         channel_id: search_ctx.channel_id,
         carrier_code: carrier_code.clone(),
         method_code: method_code.clone(),
         country_code: country_code.clone(),
         postcode: postcode.clone(),
+        city: normalized_city,
         weight_band_grams,
         max_results,
     };
 
-    let points = if city.is_none()
-        && let Some(cached) = state.pickup_search_cache.get(&cache_key)
-    {
+    let today_paris = gelyan_core::pickup::today_in_paris(time::OffsetDateTime::now_utc());
+    let raw_points = if let Some(cached) = state.pickup_search_cache.get(&cache_key) {
         cached
     } else {
+        // Query using the bucket upper bound (`weight_band_grams >= total_weight_grams`) so every
+        // cached point safely supports every cart weight inside the bucket.
+        let query_weight = weight_band_grams.max(search_ctx.total_weight_grams);
         let search_req = PickupPointSearch {
             carrier_code: carrier_code.clone(),
             method_code: method_code.clone(),
             country_code: country_code.clone(),
             postcode: postcode.clone(),
             city: city.clone(),
-            total_weight_grams: search_ctx.total_weight_grams,
+            total_weight_grams: query_weight,
             max_results,
         };
         let fetched = match carrier
@@ -685,11 +694,20 @@ pub async fn get_pickup_points(
                 };
             }
         };
-        if city.is_none() {
-            state.pickup_search_cache.insert(cache_key, fetched.clone());
-        }
+        state.pickup_search_cache.insert(cache_key, fetched.clone());
         fetched
     };
+
+    // Always re-apply exact cart weight, current Paris 7-day closure rule, and configured cap on read.
+    let points: Vec<gelyan_ext::PickupPoint> = raw_points
+        .into_iter()
+        .filter(|pt| {
+            pt.max_weight_grams
+                .is_none_or(|max_w| search_ctx.total_weight_grams <= max_w)
+                && !gelyan_core::pickup::is_closed_for_next_7_days(&pt.closures, today_paris)
+        })
+        .take(usize::from(max_results))
+        .collect();
 
     let items: Vec<PickupPointSearchItemDto> = points
         .into_iter()

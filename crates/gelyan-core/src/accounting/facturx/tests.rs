@@ -47,7 +47,7 @@ fn ship(vat: Vat, amount: &str) -> AllowanceCharge {
     }
 }
 
-fn fixtures() -> [(&'static str, Document); 5] {
+fn fixtures() -> [(&'static str, Document); 6] {
     let std = vat("20");
     let reduced = vat("5.5");
     let exempt = Vat {
@@ -84,6 +84,8 @@ fn fixtures() -> [(&'static str, Document); 5] {
         referenced_invoice: None,
         seller,
         buyer,
+        delivery_name: None,
+        is_pickup_delivery: false,
         delivery_address: Some(paris),
         delivery_date: Some(Date::new(2026, 12, 8).unwrap()),
         currency: CurrencyCode::EUR,
@@ -170,12 +172,28 @@ fn fixtures() -> [(&'static str, Document); 5] {
         payment_terms: "Avoir à rembourser selon les conditions de la commande.".to_owned(),
         ..b2c.clone()
     };
+    let pickup = Document {
+        number: "INV-2026-000005".to_owned(),
+        order_number: "ORD-2026-000005".to_owned(),
+        delivery_name: Some("LIBRAIRIE VOLTAIRE RELAIS".to_owned()),
+        is_pickup_delivery: true,
+        delivery_address: Some(PostalAddress {
+            street_line1: "14 BOULEVARD VOLTAIRE".to_owned(),
+            street_line2: Some("ANGLE RUE OBERKAMPF".to_owned()),
+            city: "PARIS".to_owned(),
+            postcode: "75011".to_owned(),
+            country_code: "FR".to_owned(),
+            region: None,
+        }),
+        ..multi.clone()
+    };
     [
         ("01-b2c-20", b2c),
         ("02-multi-rate-shipping", multi),
         ("03-franchise-293b", micro),
         ("04-b2b-siren-vat", b2b),
         ("05-partial-credit-note", credit),
+        ("06-pickup-point-delivery", pickup),
     ]
 }
 

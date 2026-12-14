@@ -59,7 +59,10 @@ fn write_invoice(xml: &mut Xml, doc: &Document) -> io::Result<()> {
                 })?;
                 group(w, "ram:ApplicableHeaderTradeDelivery", |w| {
                     if let Some(address) = &doc.delivery_address {
-                        group(w, "ram:ShipToTradeParty", |w| postal_address(w, address))?;
+                        group(w, "ram:ShipToTradeParty", |w| {
+                            optional(w, "ram:Name", doc.delivery_name.as_deref())?;
+                            postal_address(w, address)
+                        })?;
                     }
                     if let Some(delivered) = doc.delivery_date {
                         group(w, "ram:ActualDeliverySupplyChainEvent", |w| {

@@ -147,6 +147,7 @@ enum FakeLookupBehavior {
     ReturnConfigured,
     NotFound,
     Timeout,
+    Misconfigured,
 }
 
 #[derive(Clone)]
@@ -304,6 +305,9 @@ impl ShippingCarrier for FakePickupCarrier {
         match *self.lookup_behavior.lock().unwrap() {
             FakeLookupBehavior::NotFound => Ok(None),
             FakeLookupBehavior::Timeout => Err(carrier_error(CarrierErrorCategory::Unavailable)),
+            FakeLookupBehavior::Misconfigured => {
+                Err(carrier_error(CarrierErrorCategory::Misconfigured))
+            }
             FakeLookupBehavior::ReturnConfigured => {
                 Ok(self.points.lock().unwrap().get(point_id).cloned())
             }
@@ -342,7 +346,7 @@ async fn migration_31_constraints_and_immutability_triggers(migrator_pool: PgPoo
     .unwrap();
     let token = cart_out.cart_token.expect("token");
 
-    // 1. Cart CHECK rejects malformed snapshot (wrong schema / mismatched carrier)
+    // 1. Cart CHECK rejects malformed snapshot (wrong schema / overflow schema / mismatched carrier)
     let err_malformed = sqlx::query(
         "UPDATE carts SET shipping_carrier_code = 'mondial_relay', pickup_point_snapshot = $1 WHERE id = $2",
     )
@@ -356,6 +360,24 @@ async fn migration_31_constraints_and_immutability_triggers(migrator_pool: PgPoo
             .to_string()
             .contains("chk_carts_pickup_snapshot_shape"),
         "expected carts CHECK violation, got: {err_malformed}"
+    );
+
+    // MR-02: huge schema integer must fail with check_violation (23514), never int4 overflow (22003)
+    let err_overflow = sqlx::query(
+        "UPDATE carts SET shipping_carrier_code = 'mondial_relay', pickup_point_snapshot = $1 WHERE id = $2",
+    )
+    .bind(serde_json::from_str::<serde_json::Value>(
+        r#"{"schema": 999999999999999999999, "carrier_code": "mondial_relay", "method_code": "relay", "point_id": "FR-1"}"#,
+    ).unwrap())
+    .bind(cart_out.cart.id)
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert!(
+        err_overflow
+            .to_string()
+            .contains("chk_carts_pickup_snapshot_shape"),
+        "overflow schema must raise chk_carts_pickup_snapshot_shape (23514), got: {err_overflow}"
     );
 
     let err_mismatch = sqlx::query(
@@ -497,6 +519,43 @@ async fn migration_31_constraints_and_immutability_triggers(migrator_pool: PgPoo
         err_ship_null.to_string().contains("immutable"),
         "premature nullification of shipment snapshot must be blocked: {err_ship_null}"
     );
+
+    // MR-02: pg_temp.orders shadowing attack MUST NOT bypass trg_shipments_pickup_snapshot_immutability!
+    {
+        let mut conn = pool.acquire().await.unwrap();
+        let _ = sqlx::query(
+            "CREATE TEMP TABLE orders (id UUID, anonymized_at TIMESTAMPTZ) ON COMMIT DROP",
+        )
+        .execute(&mut *conn)
+        .await;
+        // Even if TEMP creation succeeds on the connection, trigger must read public.orders!
+        let shadow_err = sqlx::query(
+            r#"
+            DO $$
+            BEGIN
+                CREATE TEMP TABLE IF NOT EXISTS orders (id UUID, anonymized_at TIMESTAMPTZ);
+                DELETE FROM pg_temp.orders;
+                INSERT INTO pg_temp.orders VALUES ($1, now());
+            EXCEPTION WHEN insufficient_privilege THEN
+                NULL;
+            END $$;
+            "#,
+        )
+        .bind(order_out.order_id)
+        .execute(&mut *conn)
+        .await;
+        let _ = shadow_err;
+        let err_shadow_bypass =
+            sqlx::query("UPDATE shipments SET pickup_point_snapshot = NULL WHERE id = $1")
+                .bind(shipment.id)
+                .execute(&mut *conn)
+                .await
+                .unwrap_err();
+        assert!(
+            err_shadow_bypass.to_string().contains("immutable"),
+            "pg_temp.orders shadowing must never bypass shipment immutability: {err_shadow_bypass}"
+        );
+    }
 
     // Post-retention GDPR anonymization on the order succeeds and cascades pickup_point_snapshot = NULL to shipments!
     sqlx::query("ALTER TABLE orders DISABLE TRIGGER USER")
@@ -819,6 +878,46 @@ async fn recheck_rules_deleted_closed_overweight_timeout_24h_and_errors(migrator
         other => panic!("expected 409 pickup_point_unavailable for >24h timeout, got {other:?}"),
     }
 
+    // 6b. MR-R1: Carrier Misconfigured error fails closed (does NOT fall back to <24h unverified)
+    mr.set_behavior(FakeLookupBehavior::ReturnConfigured);
+    let selected = select_cart_shipping_method_with_pickup(
+        &pool,
+        &token,
+        "mondial_relay",
+        "relay",
+        Some("FR-066974"),
+        Some("FR"),
+        Some(t0),
+        &carriers,
+        &[],
+    )
+    .await
+    .expect("select for Misconfigured fail-closed test");
+    mr.set_behavior(FakeLookupBehavior::Misconfigured);
+    let err_misconfigured = place_order_for_storefront_with_pickup(
+        &pool,
+        &place_input(
+            token.clone(),
+            "misconf@example.test",
+            selected.cart.grand_total,
+        ),
+        &payment,
+        &carriers,
+        None,
+        &[],
+        &CheckoutAccount::default(),
+        &PlaceOrderPickupOptions {
+            recipient: Some(french_recipient()),
+            clock_override: Some(t0 + Duration::minutes(5)),
+        },
+    )
+    .await
+    .unwrap_err();
+    match err_misconfigured {
+        GelyanError::Conflict { code, .. } => assert_eq!(code, "pickup_point_unavailable"),
+        other => panic!("expected 409 pickup_point_unavailable on Misconfigured, got {other:?}"),
+    }
+
     // 7. Carrier timeout with fresh snapshot (< 24 h) -> order succeeds with checked_at = None!
     mr.set_behavior(FakeLookupBehavior::ReturnConfigured);
     let selected = select_cart_shipping_method_with_pickup(
@@ -884,7 +983,40 @@ async fn belgian_pickup_point_drives_vat_emails_facturx_tracking_and_cart_merge(
         .await
         .unwrap();
 
-    // 1. Add item and select a BELGIAN pick-up point while billing is FRANCE -> Belgian VAT (21%) applies!
+    // 1. Enable EU OSS opt-in globally and seed a 21% BE tax rule so Belgian destination genuinely
+    //    applies 21% BE VAT (MR-13); also seed a decoy `Corse` 50% rule + stale `region: "Corse"`
+    //    on cart shipping_address to prove MR-09 strips stale region on relay selection!
+    sqlx::query(
+        r#"
+        INSERT INTO config_values (scope_type, module_id, path, value_json)
+        VALUES ('global', 'core', 'tax.oss_opted_in', 'true'::jsonb)
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .expect("enable EU OSS opt-in for BE VAT test");
+
+    for (region, rate, priority) in [("", "21.0000", 0_i32), ("Corse", "50.0000", 10_i32)] {
+        sqlx::query(
+            r#"
+            INSERT INTO tax_rules (
+                product_tax_class_id, customer_tax_class_id, country_code,
+                region_code, postcode_pattern, rate, name, priority, valid_period
+            )
+            SELECT ptc.id, ctc.id, 'BE', $1, '', $2::numeric, 'BE TVA 21% (test)', $3,
+                   tstzrange('2020-01-01T00:00:00Z'::timestamptz, NULL, '[)')
+            FROM tax_classes ptc, tax_classes ctc
+            WHERE ptc.class_type = 'product' AND ctc.code = 'customer_retail'
+            "#,
+        )
+        .bind(region)
+        .bind(rate)
+        .bind(priority)
+        .execute(&pool)
+        .await
+        .expect("seed BE tax rule");
+    }
+
     let cart_out = add_cart_item_with_services(
         &pool,
         None,
@@ -898,6 +1030,14 @@ async fn belgian_pickup_point_drives_vat_emails_facturx_tracking_and_cart_merge(
     .await
     .unwrap();
     let token = cart_out.cart_token.expect("token");
+
+    sqlx::query(
+        r#"UPDATE carts SET shipping_address = '{"country_code":"FR","postcode":"20000","region":"Corse"}'::jsonb WHERE id = $1"#,
+    )
+    .bind(cart_out.cart.id)
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let now = utc(2026, Month::July, 1, 14, 0);
     let updated_cart = select_cart_shipping_method_with_pickup(
@@ -913,6 +1053,18 @@ async fn belgian_pickup_point_drives_vat_emails_facturx_tracking_and_cart_merge(
     )
     .await
     .expect("select BE pickup point");
+
+    // MR-09: stale region must be stripped when switching destination to the pick-up point
+    let stored_region: Option<String> =
+        sqlx::query_scalar("SELECT shipping_address ->> 'region' FROM carts WHERE id = $1")
+            .bind(cart_out.cart.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        stored_region.is_none(),
+        "stale region must be stripped on relay selection, got {stored_region:?}"
+    );
 
     assert_eq!(updated_cart.cart.destination_country, "BE");
     assert_eq!(
@@ -972,14 +1124,16 @@ async fn belgian_pickup_point_drives_vat_emails_facturx_tracking_and_cart_merge(
     .await
     .expect("place BE relay order");
 
-    // Verify VAT destination country on order is BE, shipping address has relay address & E.164 phone
-    let (vat_country, shipping_addr, contract_snap, order_snap): (
+    // Verify VAT destination country on order is BE AND 21% BE VAT rate applied (MR-13),
+    // shipping address has relay address & E.164 phone
+    let (vat_country, shipping_addr, contract_snap, order_snap, tax_breakdown): (
         String,
         serde_json::Value,
         serde_json::Value,
         Option<serde_json::Value>,
+        serde_json::Value,
     ) = sqlx::query_as(
-        "SELECT vat_destination_country, shipping_address_snapshot, contract_snapshot, pickup_point_snapshot FROM orders WHERE id = $1",
+        "SELECT vat_destination_country, shipping_address_snapshot, contract_snapshot, pickup_point_snapshot, tax_breakdown_snapshot FROM orders WHERE id = $1",
     )
     .bind(out.order_id)
     .fetch_one(&pool)
@@ -988,6 +1142,14 @@ async fn belgian_pickup_point_drives_vat_emails_facturx_tracking_and_cart_merge(
     assert_eq!(
         vat_country, "BE",
         "Belgian pick-up point must set VAT destination to BE"
+    );
+    assert!(
+        tax_breakdown
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["rate"].as_str().is_some_and(|r| r.starts_with("21"))),
+        "EU OSS Belgian pick-up order must apply 21% Belgian VAT rate; got: {tax_breakdown}"
     );
     assert_eq!(shipping_addr["country_code"], "BE");
     assert_eq!(shipping_addr["company"], "LIBRAIRIE GRAND PLACE");
@@ -1160,11 +1322,39 @@ async fn belgian_pickup_point_drives_vat_emails_facturx_tracking_and_cart_merge(
     .await
     .expect("sealed Factur-X PDF for relay order");
     assert!(pdf.bytes.starts_with(b"%PDF-"), "valid PDF header");
-    let pdf_latin1 = String::from_utf8_lossy(&pdf.bytes);
+    // MR-06: extract embedded factur-x.xml via lopdf and assert <ram:ShipToTradeParty> carries
+    // the frozen pick-up point name (BT-70) and Belgian delivery address!
+    let lopdf_doc = lopdf::Document::load_mem(&pdf.bytes).expect("parse sealed PDF");
+    let catalog = lopdf_doc.catalog().unwrap();
+    let af_ref = catalog.get(b"AF").unwrap().as_array().unwrap()[0]
+        .as_reference()
+        .unwrap();
+    let ef_ref = lopdf_doc
+        .get_dictionary(af_ref)
+        .unwrap()
+        .get(b"EF")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get(b"F")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    let xml_bytes = lopdf_doc
+        .get_object(ef_ref)
+        .unwrap()
+        .as_stream()
+        .unwrap()
+        .get_plain_content()
+        .unwrap();
+    let xml_str = String::from_utf8(xml_bytes).expect("utf-8 factur-x.xml");
     assert!(
-        pdf_latin1.contains("factur-x.xml"),
-        "Factur-X PDF/A-3b must embed factur-x.xml"
+        xml_str.contains("<ram:ShipToTradeParty><ram:Name>LIBRAIRIE GRAND PLACE</ram:Name>"),
+        "Factur-X EN 16931 XML must include BT-70 pick-up point name inside ShipToTradeParty; got:\n{xml_str}"
     );
+    assert!(xml_str.contains("<ram:LineOne>12 RUE DU MARCHE AUX HERBES</ram:LineOne>"));
+    assert!(xml_str.contains("<ram:PostcodeCode>1000</ram:PostcodeCode>"));
+    assert!(xml_str.contains("<ram:CountryID>BE</ram:CountryID>"));
 
     // 2. Cart merge: guest cart with pick-up point merged at sign-in emits ShippingMethodReset
     let guest_cart = add_cart_item_with_services(
@@ -1249,5 +1439,232 @@ async fn belgian_pickup_point_drives_vat_emails_facturx_tracking_and_cart_merge(
             .iter()
             .any(|a| a.kind == CartAdjustmentKind::ShippingMethodReset),
         "merging a cart with a pick-up snapshot must emit ShippingMethodReset"
+    );
+}
+
+/// MR-01 + MR-03 regression tests:
+/// 1. Concurrent switch from home shipping to pick-up shipping between pre-read and Phase 1
+///    is rejected with `409 cart_changed` and creates zero orders (never commits a pick-up order
+///    with `pickup_point_snapshot = NULL`).
+/// 2. Creating a shipment with an overridden carrier (`colissimo`) on a `mondial_relay` pick-up
+///    order succeeds cleanly with `pickup_point_snapshot = None` instead of hitting HTTP 500.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn mr01_toctou_switch_to_pickup_and_mr03_shipment_carrier_override(migrator_pool: PgPool) {
+    let pool = connect_as_gelyan_app(&migrator_pool).await;
+    install_demo_data(&pool).await.expect("demo install");
+
+    let product_id: Uuid = sqlx::query_scalar("SELECT id FROM products WHERE sku = $1")
+        .bind(DEMO_PRODUCT_SKU)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    // Carrier wrapper that mutates the cart in DB to `mondial_relay / relay` right when
+    // `quote_rates` runs during PlaceOrder's outside-tx resolution — reproducing the exact MR-01 race!
+    struct RacingCarrier {
+        inner: FakePickupCarrier,
+        pool: PgPool,
+        cart_id: Uuid,
+        armed: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait]
+    impl ShippingCarrier for RacingCarrier {
+        fn code(&self) -> &'static str {
+            self.inner.code()
+        }
+        fn title(&self) -> &'static str {
+            self.inner.title()
+        }
+        fn supports_pickup_points(&self) -> bool {
+            true
+        }
+        fn method_supports_pickup_points(&self, method_code: &str) -> bool {
+            self.inner.method_supports_pickup_points(method_code)
+        }
+        async fn quote_rates(
+            &self,
+            req: &ShippingRateRequest,
+        ) -> Result<Vec<ShippingRateQuote>, GelyanError> {
+            if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                let snap = json!({
+                    "schema": 1,
+                    "carrier_code": "mondial_relay",
+                    "method_code": "relay",
+                    "point_id": "FR-066974",
+                    "name": "TABAC DE LA ROQUETTE",
+                    "street_lines": ["42 RUE DE LA ROQUETTE"],
+                    "postcode": "75011",
+                    "city": "PARIS",
+                    "country_code": "FR",
+                    "opening_hours": [],
+                    "selected_at": "2026-07-01T10:00:00Z",
+                    "checked_at": "2026-07-01T10:00:00Z"
+                });
+                sqlx::query(
+                    "UPDATE carts SET shipping_carrier_code = 'mondial_relay', shipping_method_code = 'relay', pickup_point_snapshot = $1 WHERE id = $2",
+                )
+                .bind(snap)
+                .bind(self.cart_id)
+                .execute(&self.pool)
+                .await
+                .unwrap();
+            }
+            self.inner.quote_rates(req).await
+        }
+        async fn search_pickup_points(
+            &self,
+            ch: Uuid,
+            st: Uuid,
+            q: &PickupPointSearch,
+        ) -> Result<Vec<PickupPoint>, GelyanError> {
+            self.inner.search_pickup_points(ch, st, q).await
+        }
+        async fn get_pickup_point(
+            &self,
+            ch: Uuid,
+            st: Uuid,
+            m: &str,
+            c: &str,
+            id: &str,
+        ) -> Result<Option<PickupPoint>, GelyanError> {
+            self.inner.get_pickup_point(ch, st, m, c, id).await
+        }
+    }
+
+    let cart_out = add_cart_item_with_services(
+        &pool,
+        None,
+        None,
+        product_id,
+        Decimal::ONE,
+        json!({}),
+        &[Arc::new(StandardShippingCarrier::with_defaults())],
+        &[],
+    )
+    .await
+    .unwrap();
+    let token = cart_out.cart_token.expect("token");
+
+    let std_cart = select_cart_shipping_method(
+        &pool,
+        &token,
+        SHIPPING_STANDARD_CARRIER_CODE,
+        METHOD_FLAT_RATE,
+        &[Arc::new(StandardShippingCarrier::with_defaults())],
+        &[],
+    )
+    .await
+    .unwrap();
+
+    let racing = Arc::new(RacingCarrier {
+        inner: FakePickupCarrier::new(),
+        pool: pool.clone(),
+        cart_id: cart_out.cart.id,
+        armed: std::sync::atomic::AtomicBool::new(true),
+    });
+    let carriers: Vec<Arc<dyn ShippingCarrier>> = vec![
+        Arc::new(StandardShippingCarrier::with_defaults()),
+        racing.clone(),
+    ];
+    let payment = BankTransferProvider::demo();
+
+    // MR-01: must reject concurrent switch into pick-up with 409 cart_changed and create 0 orders
+    let race_err = place_order_for_storefront_with_pickup(
+        &pool,
+        &place_input(
+            token.clone(),
+            "toctou@example.test",
+            std_cart.cart.grand_total,
+        ),
+        &payment,
+        &carriers,
+        None,
+        &[],
+        &CheckoutAccount::default(),
+        &PlaceOrderPickupOptions::default(),
+    )
+    .await
+    .unwrap_err();
+    match race_err {
+        GelyanError::Conflict { code, .. } => assert_eq!(code, "cart_changed"),
+        other => panic!("expected 409 cart_changed on MR-01 TOCTOU race, got {other:?}"),
+    }
+    let orders_after_race: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM orders")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(orders_after_race, 0);
+
+    // MR-03: place a valid relay order, then create a shipment with an overridden carrier (`colissimo`)
+    let now = utc(2026, Month::July, 1, 10, 0);
+    let selected = select_cart_shipping_method_with_pickup(
+        &pool,
+        &token,
+        "mondial_relay",
+        "relay",
+        Some("FR-066974"),
+        Some("FR"),
+        Some(now),
+        &carriers,
+        &[],
+    )
+    .await
+    .unwrap();
+    let order_out = place_order_for_storefront_with_pickup(
+        &pool,
+        &place_input(token, "override@example.test", selected.cart.grand_total),
+        &payment,
+        &carriers,
+        None,
+        &[],
+        &CheckoutAccount::default(),
+        &PlaceOrderPickupOptions {
+            recipient: Some(french_recipient()),
+            clock_override: Some(now),
+        },
+    )
+    .await
+    .unwrap();
+    let detail = get_admin_order_detail(&pool, order_out.order_id)
+        .await
+        .unwrap();
+    confirm_bank_transfer(
+        &pool,
+        order_out.order_id,
+        &ConfirmBankTransferInput {
+            received_amount: detail.grand_total,
+            bank_reference: Some("VIR-MR03".to_owned()),
+            received_at: Some(now),
+            comment: None,
+            admin_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let rerouted = create_shipment(
+        &pool,
+        order_out.order_id,
+        &CreateShipmentInput {
+            items: Some(vec![ShipmentItemInput {
+                order_item_id: detail.items[0].id,
+                qty: Decimal::ONE,
+            }]),
+            source_code: Some("default".to_owned()),
+            carrier_code: Some("colissimo".to_owned()),
+            method_code: Some("home".to_owned()),
+            mark_as_shipped: true,
+            tracks: vec![],
+            comment: Some("Rerouted manually".to_owned()),
+            actor_admin_id: None,
+            actor_name: Some("Admin".to_owned()),
+        },
+    )
+    .await
+    .expect("manual carrier override on relay order must succeed cleanly without 500");
+    assert_eq!(rerouted.carrier_code, "colissimo");
+    assert!(
+        rerouted.pickup_point_snapshot.is_none(),
+        "rerouted shipment on another carrier must not attach Mondial Relay snapshot"
     );
 }

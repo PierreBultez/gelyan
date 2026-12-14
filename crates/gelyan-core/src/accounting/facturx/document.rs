@@ -26,6 +26,7 @@ struct DocumentContext {
     invoice_timezone: Option<String>,
     shipping_vat_group: Option<Value>,
     shipping_address: Option<sqlx::types::Json<PostalAddress>>,
+    pickup_point_snapshot: Option<Value>,
     delivered_at: Option<OffsetDateTime>,
     provider_code: Option<String>,
 }
@@ -53,6 +54,7 @@ async fn document_context(
                i.seller_snapshot->>'timezone' AS "invoice_timezone?",
                d.shipping_vat_group AS "shipping_vat_group?",
                o.shipping_address_snapshot AS "shipping_address?: sqlx::types::Json<PostalAddress>",
+               o.pickup_point_snapshot AS "pickup_point_snapshot?",
                (SELECT max(s.delivered_at) FROM shipments s
                 WHERE s.order_id = d.order_id AND s.delivered_at <= d.issued_at) AS "delivered_at?",
                COALESCE(
@@ -359,6 +361,15 @@ pub(super) async fn load_document(
                 .then(|| string(&buyer, "buyer_vat_number"))
                 .flatten(),
         },
+        delivery_name: ctx
+            .pickup_point_snapshot
+            .as_ref()
+            .and_then(|snap| snap.get("name"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+        is_pickup_delivery: ctx.pickup_point_snapshot.is_some(),
         delivery_address: ctx.shipping_address.map(|address| address.0),
         delivery_date: ctx
             .delivered_at

@@ -228,11 +228,25 @@ test('R1 + R3: search 75011, keyboard selection, 15-min cache hit, 7s outage fal
   }
   await page.setViewportSize({ width: 1280, height: 800 });
 
-  // R1: select first pick-up point via keyboard
+  // R1 + MR-07: browse across all 3 points via keyboard ArrowDown without triggering PUT /cart/shipping,
+  // then confirm point #3 via « Valider ce point relais » (1 single PUT call) and verify live status stays mounted (MR-08)
+  let putShippingCalls = 0;
+  page.on('request', (req) => {
+    if (req.method() === 'PUT' && req.url().includes('/api/store/v1/cart/shipping')) {
+      putShippingCalls += 1;
+    }
+  });
   const firstPointRadio = cards.nth(0).locator('input[type="radio"]');
   await firstPointRadio.focus();
   await page.keyboard.press('Space');
-  await expect(page.getByTestId('selected-pickup-name')).toContainText('LIBRAIRIE VOLTAIRE RELAIS');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  expect(putShippingCalls, 'ArrowDown browsing must not commit intermediate selections').toBe(0);
+  await expect(cards).toHaveCount(3);
+  await page.getByTestId('pickup-confirm-btn').click();
+  await expect(page.getByTestId('selected-pickup-name')).toContainText('ATELIER ROQUETTE COLIS');
+  expect(putShippingCalls).toBe(1);
+  await expect(page.getByTestId('pickup-live-status')).toContainText('Point relais sélectionné : ATELIER ROQUETTE COLIS');
 
   // R1: second search for 75011 within 15 min must hit in-memory cache (mock searchCalls unchanged!)
   const beforeSecondSearch = await mrState();
@@ -292,6 +306,7 @@ adminTest(
     await page.getByTestId('pickup-postcode').fill('75011');
     await page.getByTestId('pickup-search-btn').click();
     await page.getByTestId('pickup-point-card').nth(0).locator('input[type="radio"]').check({ force: true });
+    await page.getByTestId('pickup-confirm-btn').click();
     await expect(page.getByTestId('selected-pickup-name')).toContainText('LIBRAIRIE VOLTAIRE RELAIS');
 
     // Address book save checkbox must be hidden for relay delivery
@@ -308,6 +323,7 @@ adminTest(
     await page.getByTestId('pickup-postcode').fill('75011');
     await page.getByTestId('pickup-search-btn').click();
     await page.getByTestId('pickup-point-card').nth(0).locator('input[type="radio"]').check({ force: true });
+    await page.getByTestId('pickup-confirm-btn').click();
     await expect(page.getByTestId('selected-pickup-name')).toContainText('LIBRAIRIE VOLTAIRE RELAIS');
 
     await mrControl({ delayMs: 7000 });
@@ -350,6 +366,7 @@ adminTest(
     await guestPage.getByTestId('pickup-postcode').fill('75011');
     await guestPage.getByTestId('pickup-search-btn').click();
     await guestPage.getByTestId('pickup-point-card').nth(0).locator('input[type="radio"]').check({ force: true });
+    await guestPage.getByTestId('pickup-confirm-btn').click();
     await fillBillingAndRecipient(guestPage, guestEmail);
     await guestPage.getByRole('button', { name: 'Commande avec obligation de paiement' }).click();
     await expect(guestPage).toHaveURL(/\/order-confirmation/);

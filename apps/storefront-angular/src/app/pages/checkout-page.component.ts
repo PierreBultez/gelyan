@@ -1108,6 +1108,7 @@ export class CheckoutPageComponent implements OnInit {
   }
 
   protected chooseShipping(rate: ShippingRateOptionDto): Promise<void> {
+    const wasPickup = this.isPickupDelivery();
     if (rate.is_pickup_point) {
       const m = this.model();
       this.model.update((prev) => ({
@@ -1118,21 +1119,29 @@ export class CheckoutPageComponent implements OnInit {
       }));
       this.saveAddress.set(false);
     }
-    this.shippingSelection = this.applyShipping(rate);
+    this.shippingSelection = this.applyShipping(rate, wasPickup);
     return this.shippingSelection;
   }
 
   protected onPickupPointSelected(): void {
     this.shippingError.set(null);
     this.pageError.set(null);
+    void this.refreshRates();
   }
 
-  private async applyShipping(rate: ShippingRateOptionDto): Promise<void> {
+  private async applyShipping(rate: ShippingRateOptionDto, wasPickup: boolean): Promise<void> {
     this.selectingShipping.set(true);
     this.shippingError.set(null);
     this.pageError.set(null);
     try {
       await this.cartState.selectShipping(rate.carrier_code, rate.method_code);
+      // Switching back from a cross-border pick-up point to home delivery must immediately restore
+      // the shopper's home destination country/postcode and VAT rates (MR-09).
+      if (wasPickup && !rate.is_pickup_point) {
+        this.lastSyncedCountry = '';
+        this.lastSyncedPostcode = '';
+        await this.realignDestination();
+      }
     } catch (err) {
       this.shippingError.set(problemMessage(err, 'Ce mode de livraison n’a pas pu être appliqué. Réessayez.'));
       await this.refreshRates();
@@ -1187,10 +1196,14 @@ export class CheckoutPageComponent implements OnInit {
   /** Re-sync the cart destination when it differs from the address (after a `409 price_changed`). */
   private async realignDestination(): Promise<boolean> {
     const cart = this.cartState.cart();
+    // Never overwrite a cross-border pick-up point destination with the buyer's billing address (MR-09).
+    if (!cart || (this.isPickupDelivery() && cart.pickup_point_snapshot)) {
+      return false;
+    }
     const { countryCode, postcode } = this.model();
     const country = countryCode.trim().toUpperCase();
     const code = postcode.trim();
-    if (!cart || (cart.destination_country.trim().toUpperCase() === country && (cart.destination_postcode ?? '').trim() === code)) {
+    if (cart.destination_country.trim().toUpperCase() === country && (cart.destination_postcode ?? '').trim() === code) {
       return false;
     }
     this.lastSyncedCountry = country;

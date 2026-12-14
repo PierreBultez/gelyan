@@ -193,7 +193,14 @@ impl Layout<'_> {
         rows.push(self.heading("Acheteur"));
         self.party(&mut rows, &doc.buyer);
         if let Some(address) = &doc.delivery_address {
-            rows.push(self.heading("Livraison"));
+            rows.push(self.heading(if doc.is_pickup_delivery {
+                "Livraison (Point relais)"
+            } else {
+                "Livraison"
+            }));
+            if let Some(name) = &doc.delivery_name {
+                self.paragraph(&mut rows, name);
+            }
             self.address(&mut rows, address);
         }
         if let Some(delivered) = doc.delivery_date {

@@ -32,15 +32,15 @@ Everything runs locally on native PostgreSQL 18, native Meilisearch CE, and the 
    - Reload the page: verify the secrets are write-only (never displayed back in inputs).
    - Click **Tester la connexion**.
 
-   ✅ The status badge switches to **Prêt**, the write-only secrets never come back in the UI or `GET /api/admin/v1/config/values`, and **Tester la connexion** displays `Connexion réussie : 3 points relais…`.
+   ✅ The status badge switches to **Prêt**, the write-only secrets never come back in the UI or `GET /api/admin/v1/config/values`, and **Tester la connexion** displays `Connexion réussie (1 point(s) relais trouvé(s) lors du test de connexion).`.
 
 5. **Verify R1 — Search `75011`, sorted list, French hours/closures, keyboard selection, and `aria-live` (browser).** Open [http://127.0.0.1:4200/p/hoodie-essentiel-kopang-noir](http://127.0.0.1:4200/p/hoodie-essentiel-kopang-noir) and click **Ajouter au panier**, then open [http://127.0.0.1:4200/checkout](http://127.0.0.1:4200/checkout). Open DevTools **Network** tab first (for R3):
    - Select **Point Relais Mondial Relay** (`4,40 €`).
    - Enter `75011` in **Code postal** and click **Rechercher** (or press `Enter`).
    - Expand **Voir les horaires d’ouverture** on the first point.
-   - Select **LIBRAIRIE VOLTAIRE RELAIS** using only the keyboard (`Tab` to the radio input, press `Space`).
+   - Browse points using only the keyboard (`Tab` to the radio group, press `ArrowDown` twice to reach the 3rd point without collapsing the list or sending any network call), then press `Tab` to **Valider ce point relais** and press `Enter`.
 
-   ✅ `3 points relais trouvés près de 75011` is announced in the `aria-live="polite"` status line. Results are sorted by distance (`320 m`, `950 m`, `2,4 km`) with French days (`Lundi`…`Dimanche`), French closure notice (`Fermé du 14 août 2027 au 16 août 2027`), and `Accessible PMR` badge. The Network tab shows **zero** requests outside `127.0.0.1` / `localhost` (no carrier, map, tile server, or CDN host — R3).
+   ✅ `3 points relais trouvés près de 75011` is announced in the `aria-live="polite"` status line, then `Point relais sélectionné : ATELIER ROQUETTE COLIS.` stays mounted and announced after confirmation. Results are sorted by distance (`320 m`, `950 m`, `2,4 km`) with French days (`Lundi`…`Dimanche`), French closure notice (`Fermé du 14 août 2027 au 16 août 2027`), and `Accessible PMR` badge. The Network tab shows **zero** requests outside `127.0.0.1` / `localhost` (no carrier, map, tile server, or CDN host — R3) and only **one** `PUT /api/store/v1/cart/shipping` request upon explicit confirmation.
 
 6. **Verify R1 — 15-minute in-memory search cache (terminal + browser).** Check the mock's current `searchCalls`, then in the browser click **Changer de point relais**, search `75011` again, and re-check `searchCalls`:
 
@@ -119,7 +119,7 @@ Everything runs locally on native PostgreSQL 18, native Meilisearch CE, and the 
     GELYAN_MONDIAL_RELAY_LIVE_ENSEIGNE=BDTEST13 GELYAN_MONDIAL_RELAY_LIVE_PRIVATE_KEY=TestAPI1key cargo test -p gelyan-shipping-mondial-relay -- --ignored --nocapture
     ```
 
-    ✅ With `BDTEST13`/`TestAPI1key`, the crate confirms valid SOAP/MD5 exchange and reports the upstream `STAT 95` (`Misconfigured`) response cleanly without panicking; with an active API1 merchant account, it returns live sorted points for `75011` and verifies lookup by ID.
+    ✅ With `BDTEST13`/`TestAPI1key`, the crate confirms valid SOAP/MD5 exchange and fails with `ServiceUnavailableCode { code: "carrier_misconfigured" }` reflecting Mondial Relay's upstream `<STAT>95</STAT>` (*Merchant account not activated*); with an active API1 merchant account, the test passes, returns live sorted points for `75011`, and verifies lookup by ID.
 
 13. **Cleanup (terminal).** Stop `npm run dev` with `Ctrl+C` in terminal 1, and drop the disposable `gelyan_dev` database if you no longer need it:
 
@@ -128,3 +128,19 @@ Everything runs locally on native PostgreSQL 18, native Meilisearch CE, and the 
     ```
 
     ✅ All background dev processes are stopped and no persistent state remains outside the repository.
+
+---
+
+## Retest after fix (independent review round 1 — `MR-01`..`MR-13`)
+
+Only the scenarios impacted by the independent review fixes need re-checking when re-verifying after the review commit:
+
+1. **Keyboard navigation & live status region (`MR-07`, `MR-08` — browser).** On [http://127.0.0.1:4200/checkout](http://127.0.0.1:4200/checkout), select **Point Relais Mondial Relay**, search `75011`, focus the first radio button, press `ArrowDown` twice to highlight **ATELIER ROQUETTE COLIS**, and click **Valider ce point relais** (or press `Enter`).
+   - ✅ Zero `PUT /api/store/v1/cart/shipping` requests are sent while pressing `ArrowDown`, the list stays open, clicking **Valider ce point relais** sends 1 `PUT`, and `[data-testid="pickup-live-status"]` stays mounted and announces `Point relais sélectionné : ATELIER ROQUETTE COLIS.`.
+2. **Factur-X pick-up point invoice (`MR-06` — terminal).** Run the normative Factur-X validation gate (now including `06-pickup-point-delivery`):
+   ```bash
+   ./scripts/check-facturx.sh
+   ```
+   - ✅ All 6 fixtures pass (`06-pickup-point-delivery: PASS (PDF/A-3b, XSD and EN 16931 Schematron)`), with `<ram:ShipToTradeParty><ram:Name>LIBRAIRIE VOLTAIRE RELAIS</ram:Name>` embedded in `factur-x.xml` and rendered under « Livraison (Point relais) » in the PDF.
+3. **Admin carrier status & shipment carrier override (`MR-03`, `MR-11` — browser).** In Admin **Paramètres → Livraison**, verify the Mondial Relay connection test reports `Connexion réussie (1 point(s) relais trouvé(s) lors du test de connexion).` with carrier-agnostic wording; on a paid relay order, creating a manual shipment overridden to `Colissimo` succeeds cleanly without HTTP 500.
+4. **Migration 31 hardening, PlaceOrder TOCTOU & weight-band cache isolation (`MR-01`, `MR-02`, `MR-04`, `MR-05`, `MR-09`, `MR-10`, `MR-13` — terminal).** Covered end-to-end by `./scripts/check-all.sh` (`p1_4b_pickup_points`, `p1_4b_pickup_http`, `gelyan-shipping-mondial-relay` unit tests, Vitest, and `20-p1-4b-mondial-relay.spec.ts`).

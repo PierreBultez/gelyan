@@ -667,6 +667,7 @@ pub struct PickupSearchCacheKey {
     pub method_code: String,
     pub country_code: String,
     pub postcode: String,
+    pub city: Option<String>,
     pub weight_band_grams: i64,
     pub max_results: u8,
 }
@@ -861,6 +862,7 @@ mod tests {
             method_code: "relay".to_owned(),
             country_code: "FR".to_owned(),
             postcode: cp.to_owned(),
+            city: None,
             weight_band_grams: 1_000,
             max_results: 10,
         };

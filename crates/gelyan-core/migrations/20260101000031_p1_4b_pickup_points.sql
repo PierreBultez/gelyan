@@ -17,11 +17,10 @@ CREATE FUNCTION pickup_point_snapshot_is_valid(snap JSONB) RETURNS BOOLEAN
 LANGUAGE sql
 IMMUTABLE
 STRICT
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     SELECT jsonb_typeof(snap) = 'object'
-       AND jsonb_typeof(snap -> 'schema') = 'number'
-       AND (snap ->> 'schema') ~ '^[0-9]+$'
-       AND (snap ->> 'schema')::integer = 1
+       AND (snap -> 'schema') = '1'::jsonb
        AND jsonb_typeof(snap -> 'carrier_code') = 'string'
        AND btrim(snap ->> 'carrier_code') <> ''
        AND jsonb_typeof(snap -> 'method_code') = 'string'
@@ -101,6 +100,7 @@ ALTER TABLE shipments
 
 CREATE FUNCTION enforce_order_pickup_snapshot_immutability() RETURNS TRIGGER
 LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
     IF NEW.pickup_point_snapshot IS DISTINCT FROM OLD.pickup_point_snapshot THEN
@@ -120,11 +120,12 @@ CREATE TRIGGER trg_orders_pickup_snapshot_immutability
 
 CREATE FUNCTION enforce_shipment_pickup_snapshot_immutability() RETURNS TRIGGER
 LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
     IF NEW.pickup_point_snapshot IS DISTINCT FROM OLD.pickup_point_snapshot THEN
         IF NEW.pickup_point_snapshot IS NULL AND EXISTS (
-            SELECT 1 FROM orders o WHERE o.id = NEW.order_id AND o.anonymized_at IS NOT NULL
+            SELECT 1 FROM public.orders o WHERE o.id = NEW.order_id AND o.anonymized_at IS NOT NULL
         ) THEN
             RETURN NEW;
         END IF;

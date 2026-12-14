@@ -1436,7 +1436,7 @@ pub async fn select_cart_shipping_method_with_pickup(
         sqlx::query!(
             r#"
             UPDATE carts
-            SET shipping_address = COALESCE(shipping_address, '{}'::jsonb) || $2,
+            SET shipping_address = (COALESCE(shipping_address, '{}'::jsonb) - 'region') || $2,
                 updated_at = now()
             WHERE id = $1
             "#,

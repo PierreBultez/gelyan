@@ -1120,16 +1120,16 @@ async fn place_order_inner(
                 });
             }
             Err(err) => {
-                if classify_carrier_error(&err) == Some(CarrierErrorCategory::Rejected) {
+                if classify_carrier_error(&err) != Some(CarrierErrorCategory::Unavailable) {
                     clear_cart_pickup_snapshot_outside_tx(pool, scope_row.id).await?;
                     return Err(GelyanError::Conflict {
                         code: "pickup_point_unavailable".to_owned(),
-                        message: "the selected pick-up point was rejected by the carrier"
+                        message: "the selected pick-up point could not be verified by the carrier"
                             .to_owned(),
                     });
                 }
-                // Carrier timeout / outage: allow proceeding with selection snapshot if < 24 h old,
-                // marking `checked_at = None` so Admin displays the unverified badge (R2).
+                // Transient carrier timeout / 5xx outage: allow proceeding with selection snapshot
+                // if < 24 h old, marking `checked_at = None` so Admin displays the unverified badge (R2).
                 if stored_snap.is_within_recheck_tolerance(recheck_now) {
                     stored_snap.with_unverified_checked_at()
                 } else {
@@ -1240,25 +1240,64 @@ async fn place_order_inner(
         });
     }
 
-    // Re-verify locked cart's pick-up point snapshot matches what we checked outside Phase 1 (TOCTOU guard).
-    if let Some(ref verified_snap) = verified_pickup_snapshot {
-        let locked_snap_raw: Option<serde_json::Value> =
-            sqlx::query_scalar("SELECT pickup_point_snapshot FROM carts WHERE id = $1")
-                .bind(cart_id)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(db_err)?;
-        let locked_point_id = locked_snap_raw
-            .as_ref()
-            .and_then(|v| v.get("point_id"))
-            .and_then(|v| v.as_str());
-        if locked_point_id != Some(verified_snap.point_id.as_str()) {
-            tx.rollback().await.map_err(db_err)?;
-            return Err(GelyanError::Conflict {
-                code: "cart_changed".to_owned(),
-                message: "selected pick-up point changed concurrently; review cart and retry"
-                    .to_owned(),
-            });
+    // Re-verify locked cart's shipping method & pick-up snapshot match what we checked outside Phase 1 (TOCTOU guard).
+    {
+        let (locked_carrier, locked_method, locked_snap_raw): (
+            Option<String>,
+            Option<String>,
+            Option<serde_json::Value>,
+        ) = sqlx::query_as(
+            "SELECT shipping_carrier_code, shipping_method_code, pickup_point_snapshot FROM carts WHERE id = $1",
+        )
+        .bind(cart_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+
+        match &verified_pickup_snapshot {
+            Some(verified_snap) => {
+                let locked_snap_matches = locked_snap_raw.as_ref().is_some_and(|v| {
+                    v.get("carrier_code").and_then(|x| x.as_str())
+                        == Some(verified_snap.carrier_code.as_str())
+                        && v.get("method_code").and_then(|x| x.as_str())
+                            == Some(verified_snap.method_code.as_str())
+                        && v.get("point_id").and_then(|x| x.as_str())
+                            == Some(verified_snap.point_id.as_str())
+                        && v.get("country_code").and_then(|x| x.as_str())
+                            == Some(verified_snap.country_code.as_str())
+                });
+                let locked_method_matches = locked_carrier.as_deref()
+                    == Some(verified_snap.carrier_code.as_str())
+                    && locked_method.as_deref() == Some(verified_snap.method_code.as_str());
+                if !locked_snap_matches || !locked_method_matches {
+                    tx.rollback().await.map_err(db_err)?;
+                    return Err(GelyanError::Conflict {
+                        code: "cart_changed".to_owned(),
+                        message:
+                            "selected pick-up point changed concurrently; review cart and retry"
+                                .to_owned(),
+                    });
+                }
+            }
+            None => {
+                let locked_is_pickup = locked_snap_raw.is_some()
+                    || locked_carrier
+                        .as_deref()
+                        .zip(locked_method.as_deref())
+                        .is_some_and(|(c, m)| {
+                            shipping_carriers.iter().any(|carrier| {
+                                carrier.code() == c && carrier.method_supports_pickup_points(m)
+                            })
+                        });
+                if locked_is_pickup {
+                    tx.rollback().await.map_err(db_err)?;
+                    return Err(GelyanError::Conflict {
+                        code: "cart_changed".to_owned(),
+                        message: "cart shipping method switched to a pick-up point concurrently; review cart and retry"
+                            .to_owned(),
+                    });
+                }
+            }
         }
     }
 
@@ -1283,6 +1322,29 @@ async fn place_order_inner(
         &[],
     )
     .await?;
+
+    // Belt-and-suspenders TOCTOU invariant: a resolved pick-up method MUST always carry a verified snapshot.
+    if let (Some(c), Some(m)) = (
+        ctx.shipping_carrier_code.as_deref(),
+        ctx.shipping_method_code.as_deref(),
+    ) {
+        let resolved_is_pickup = shipping_carriers
+            .iter()
+            .any(|carrier| carrier.code() == c && carrier.method_supports_pickup_points(m));
+        if resolved_is_pickup
+            && !verified_pickup_snapshot
+                .as_ref()
+                .is_some_and(|s| s.carrier_code == c && s.method_code == m)
+        {
+            tx.rollback().await.map_err(db_err)?;
+            return Err(GelyanError::Conflict {
+                code: "cart_changed".to_owned(),
+                message:
+                    "selected pick-up shipping method changed concurrently; review cart and retry"
+                        .to_owned(),
+            });
+        }
+    }
 
     if ctx.items_meta.is_empty() {
         tx.rollback().await.map_err(db_err)?;

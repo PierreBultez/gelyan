@@ -123,6 +123,12 @@ pub fn default_weight_bands() -> Vec<WeightBandRow> {
             up_to_grams: 25_000,
             price: "18.90".to_owned(),
         },
+        WeightBandRow {
+            country_code: "FR".to_owned(),
+            method_code: METHOD_RELAY_XL.to_owned(),
+            up_to_grams: 30_000,
+            price: "22.90".to_owned(),
+        },
     ]
 }
 
@@ -243,7 +249,7 @@ impl MondialRelayConfig {
     pub fn effective_max_weight_grams(&self, method_code: &str) -> i64 {
         let configured = self.max_weight_grams.clamp(1, MAX_ALLOWED_WEIGHT_GRAMS);
         match method_code {
-            METHOD_RELAY_XL => configured,
+            METHOD_RELAY_XL => configured.max(MAX_ALLOWED_WEIGHT_GRAMS),
             _ => configured,
         }
     }
@@ -256,7 +262,8 @@ impl MondialRelayConfig {
         method_code: &str,
         total_weight_grams: i64,
     ) -> Option<(i64, Decimal)> {
-        if total_weight_grams < 0 || total_weight_grams > self.max_weight_grams {
+        let cap = self.effective_max_weight_grams(method_code);
+        if total_weight_grams < 0 || total_weight_grams > cap {
             return None;
         }
         let norm_country = country_code.trim().to_ascii_uppercase();

@@ -608,7 +608,7 @@ pub trait ShippingCarrier: Send + Sync {
     }
 
     /// Resolve the cache weight-band bucket (upper bound in grams) for a cart weight so repeated
-    /// searches within the same band share a cache entry.
+    /// searches within the same bucket share a cache entry without mixing incompatible point caps.
     async fn pickup_weight_band_key(
         &self,
         _channel_id: Uuid,
@@ -618,6 +618,15 @@ pub trait ShippingCarrier: Send + Sync {
         total_weight_grams: i64,
     ) -> Result<i64, GelyanError> {
         Ok(total_weight_grams)
+    }
+
+    /// Configured maximum number of pick-up points to return for a search in this scope.
+    async fn pickup_max_results(
+        &self,
+        _channel_id: Uuid,
+        _store_id: Uuid,
+    ) -> Result<u8, GelyanError> {
+        Ok(10)
     }
 
     /// Effective configuration readiness for the Admin settings page (performs no network call).

@@ -489,6 +489,20 @@ pub fn parse_wsi4_response(
                     &mut current_point,
                 );
             }
+            Ok(Event::CData(e)) => {
+                append_text(
+                    e.as_ref(),
+                    in_point,
+                    &current_field,
+                    current_day,
+                    in_periode,
+                    &mut stat_code,
+                    &mut current_slot_buf,
+                    &mut current_debut,
+                    &mut current_fin,
+                    &mut current_point,
+                );
+            }
             Ok(Event::GeneralRef(e)) => {
                 if let Some(resolved) = resolve_safe_xml_entity(&e) {
                     append_text(
@@ -769,7 +783,7 @@ fn parse_hhmm(raw: &str, is_closing: bool) -> Option<Time> {
     let hour = digits[0..2].parse::<u8>().ok()?;
     let minute = digits[2..4].parse::<u8>().ok()?;
     if is_closing && hour == 24 && minute == 0 {
-        return Time::from_hms(23, 59, 0).ok();
+        return Time::from_hms(23, 59, 59).ok();
     }
     Time::from_hms(hour, minute, 0).ok()
 }
@@ -855,7 +869,6 @@ fn detect_point_kind(type_activite: &str, name: &str, information: &str) -> Pick
     let upper_name = name.to_ascii_uppercase();
     let upper_info = information.to_ascii_uppercase();
     if act == "APM"
-        || act == "24L"
         || act == "LOCKER"
         || upper_name.contains("LOCKER")
         || upper_name.contains("CONSIGNE")
