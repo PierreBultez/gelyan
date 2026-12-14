@@ -8,7 +8,7 @@
  *
  *   GET  /health     200 {"ok":true}
  *   GET  /__state    call counters and current fault injection (never the received credentials)
- *   POST /__control  update { delayMs, failStatus, truncate, forceError, requireAccount,
+ *   POST /__control  update { delayMs, failStatus, truncate, blockCity, forceError, requireAccount,
  *                             removedPointIds, closedWeekPointIds, lookupDelays,
  *                             account, password, productCode }
  *   POST /__reset    default fixtures, zero counters, no fault
@@ -111,6 +111,7 @@ const initialState = () => ({
   delayMs: 0,
   failStatus: null,
   truncate: false,
+  blockCity: false,
   forceError: null,
   removedPointIds: new Set(),
   closedWeekPointIds: new Set(),
@@ -226,6 +227,8 @@ async function handleSoap(req, res) {
   );
   const delay = Math.max(state.delayMs, (isLookup && state.lookupDelays[id]) || 0);
   if (delay > 0) await new Promise((done) => setTimeout(done, delay));
+  // Like a firewall in front of the service: refuses any request that holds a city.
+  if (state.blockCity && field(xml, 'city')) return sendXml(res, 403, '');
   if (state.failStatus) return sendXml(res, state.failStatus, '');
   return sendXml(res, 200, resolve(operation, xml));
 }
@@ -233,6 +236,7 @@ async function handleSoap(req, res) {
 const CONTROLS = {
   delayMs: 'number',
   truncate: 'boolean',
+  blockCity: 'boolean',
   requireAccount: 'boolean',
   account: 'string',
   password: 'string',

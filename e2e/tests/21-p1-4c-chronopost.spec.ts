@@ -145,7 +145,7 @@ adminTest('R4: Admin explains the account problem and the connection test outcom
     await expect(chronopost.getByTestId('pickup-carrier-test-result')).toContainText(expected);
   };
 
-  await run('identifiants valides');
+  await run('a accepté la recherche de test');
   const probe = (await state()).calls.at(-1);
   expect(probe, 'fixed public postcode, no customer data').toMatchObject({ kind: 'search', postcode: '75001' });
 
@@ -164,7 +164,7 @@ adminTest('R4: Admin explains the account problem and the connection test outcom
   await control({ productCode: 'T1', failStatus: 503 });
   await run('Service indisponible');
   await control({ failStatus: null });
-  await run('identifiants valides');
+  await run('a accepté la recherche de test');
   await expect(chronopost.getByTestId('pickup-carrier-status-badge')).toContainText('Prêt');
 });
 
@@ -338,4 +338,53 @@ test('R4: a refused account withdraws only Chronopost during checkout', async ({
   await acceptChronopostAgain(channelId);
   await page.reload();
   await expect(page.getByRole('radio', { name: CHRONOPOST })).toBeAttached();
+});
+
+test('Signed-in customer orders to a Pickup point while Chronopost is the only relay carrier', async ({ page }) => {
+  const channelId = await enableBothCarriers();
+  const relay = async (enabled: boolean) => {
+    const api = await adminApi();
+    const saved = await api.put('/api/admin/v1/config/values', {
+      data: {
+        scope_type: 'channel',
+        scope_id: channelId,
+        updates: [{ module_id: 'shipping_mondial_relay', path: 'enabled', value: enabled }],
+      },
+    });
+    expect(saved.status()).toBe(200);
+    await api.dispose();
+  };
+  await relay(false);
+  try {
+    const email = `chronopost-compte.${Date.now()}@example.test`;
+    const password = 'Kopang12';
+    await dismissCookieNotice(page);
+    await page.goto('/compte/inscription');
+    await page.locator('#reg-first').fill('Inès');
+    await page.locator('#reg-last').fill('Moreau');
+    await page.locator('#reg-email').fill(email);
+    await page.locator('#reg-password').fill(password);
+    await page.getByRole('button', { name: 'Créer mon compte' }).click();
+    await expect(page.getByTestId('register-done')).toBeVisible();
+    const mail = await mailedMessage(email, /\/compte\/verification#t=/);
+    await page.goto(/\/compte\/verification#t=[A-Za-z0-9_-]+/.exec(mail)![0]);
+    await page.locator('#verify-password').fill(password);
+    await page.getByRole('button', { name: 'Confirmer mon adresse' }).click();
+    await expect(page).toHaveURL(/\/compte$/);
+
+    await openCheckout(page);
+    await expect(page.getByRole('radio', { name: HOME })).toBeAttached();
+    await expect(page.getByRole('radio', { name: MONDIAL_RELAY })).toHaveCount(0);
+    await switchTo(page, CHRONOPOST);
+    await pickFirstPoint(page, 'EPICERIE OBERKAMPF PICKUP');
+    await fillBillingAndRecipient(page);
+    await page.getByRole('button', { name: PAY }).click();
+    await expect(page).toHaveURL(/\/order-confirmation/);
+    await expect(page.getByTestId('confirmation-pickup-point')).toContainText('EPICERIE OBERKAMPF PICKUP');
+    await page.goto('/compte/commandes');
+    await page.getByRole('link', { name: /ORD-/ }).first().click();
+    await expect(page.getByTestId('order-pickup-point')).toContainText('EPICERIE OBERKAMPF PICKUP');
+  } finally {
+    await relay(true);
+  }
 });
