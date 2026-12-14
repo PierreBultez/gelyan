@@ -522,6 +522,7 @@ async fn migration_31_constraints_and_immutability_triggers(migrator_pool: PgPoo
             recipient: Some(french_recipient()),
             clock_override: Some(now),
             expected_point_id: None,
+            expected_country_code: None,
         },
     )
     .await
@@ -778,6 +779,7 @@ async fn recheck_rules_deleted_closed_overweight_timeout_24h_and_errors(migrator
             recipient: Some(french_recipient()),
             clock_override: Some(utc(2026, Month::July, 1, 10, 0)),
             expected_point_id: None,
+            expected_country_code: None,
         },
     )
     .await
@@ -820,6 +822,7 @@ async fn recheck_rules_deleted_closed_overweight_timeout_24h_and_errors(migrator
             recipient: Some(french_recipient()),
             clock_override: Some(t0 + Duration::minutes(5)),
             expected_point_id: None,
+            expected_country_code: None,
         },
     )
     .await
@@ -881,6 +884,7 @@ async fn recheck_rules_deleted_closed_overweight_timeout_24h_and_errors(migrator
             recipient: Some(french_recipient()),
             clock_override: Some(t0 + Duration::minutes(10)),
             expected_point_id: None,
+            expected_country_code: None,
         },
     )
     .await
@@ -927,6 +931,7 @@ async fn recheck_rules_deleted_closed_overweight_timeout_24h_and_errors(migrator
             recipient: Some(french_recipient()),
             clock_override: Some(t0 + Duration::minutes(15)),
             expected_point_id: None,
+            expected_country_code: None,
         },
     )
     .await
@@ -969,6 +974,7 @@ async fn recheck_rules_deleted_closed_overweight_timeout_24h_and_errors(migrator
             recipient: Some(french_recipient()),
             clock_override: Some(t0 + Duration::hours(24) + Duration::seconds(1)),
             expected_point_id: None,
+            expected_country_code: None,
         },
     )
     .await
@@ -1010,6 +1016,7 @@ async fn recheck_rules_deleted_closed_overweight_timeout_24h_and_errors(migrator
             recipient: Some(french_recipient()),
             clock_override: Some(t0 + Duration::minutes(5)),
             expected_point_id: None,
+            expected_country_code: None,
         },
     )
     .await
@@ -1048,6 +1055,7 @@ async fn recheck_rules_deleted_closed_overweight_timeout_24h_and_errors(migrator
             recipient: Some(french_recipient()),
             clock_override: Some(t0 + Duration::hours(23)),
             expected_point_id: None,
+            expected_country_code: None,
         },
     )
     .await
@@ -1222,6 +1230,7 @@ async fn belgian_pickup_point_drives_vat_emails_facturx_tracking_and_cart_merge(
             recipient: Some(belgian_recipient()),
             clock_override: Some(now),
             expected_point_id: None,
+            expected_country_code: None,
         },
     )
     .await
@@ -1727,6 +1736,7 @@ async fn mr01_toctou_switch_to_pickup_and_mr03_shipment_carrier_override(migrato
             recipient: Some(french_recipient()),
             clock_override: Some(now),
             expected_point_id: None,
+            expected_country_code: None,
         },
     )
     .await
@@ -1877,6 +1887,7 @@ async fn place_relay(
             recipient: Some(french_recipient()),
             clock_override: Some(at),
             expected_point_id: None,
+            expected_country_code: None,
         },
     )
     .await
@@ -2312,7 +2323,7 @@ async fn p14b_review_regressions_refusals_weight_races_and_country(migrator_pool
         .await
         .expect("select");
     let orders_before = orders_count(&pool).await;
-    let place_expecting = |expected_point: &'static str| {
+    let place_expecting = |expected_point: &'static str, expected_country: Option<&'static str>| {
         let pool = pool.clone();
         let token = token.clone();
         let carriers = carriers.clone();
@@ -2323,19 +2334,21 @@ async fn p14b_review_regressions_refusals_weight_races_and_country(migrator_pool
                 &place_input(token, "expected-point@example.test", total),
                 &BankTransferProvider::demo(),
                 &carriers,
-                None,
+                // Like the storefront: the screen sends the carrier and method it displays.
+                Some(("mondial_relay", "relay")),
                 &[],
                 &CheckoutAccount::default(),
                 &PlaceOrderPickupOptions {
                     recipient: Some(french_recipient()),
                     clock_override: Some(t0 + Duration::minutes(5)),
                     expected_point_id: Some(expected_point.to_owned()),
+                    expected_country_code: expected_country.map(str::to_owned),
                 },
             )
             .await
         }
     };
-    let err = place_expecting("FR-000001").await.unwrap_err();
+    let err = place_expecting("FR-000001", None).await.unwrap_err();
     assert_conflict(err, "cart_changed");
     assert_eq!(
         orders_count(&pool).await,
@@ -2353,7 +2366,51 @@ async fn p14b_review_regressions_refusals_weight_races_and_country(migrator_pool
         Some("FR-066974"),
         "the cart selection is left untouched"
     );
-    let order = place_expecting("FR-066974")
+    // Counter-review of P14B-008: same point id, but another country or another mode selected in a
+    // second tab. The older screen gets 409 and the newest selection is kept byte for byte.
+    let cart_snapshot = |pool: PgPool| async move {
+        sqlx::query_as::<_, (Option<String>, Option<serde_json::Value>)>(
+            "SELECT shipping_method_code, pickup_point_snapshot FROM carts WHERE id = $1",
+        )
+        .bind(cart_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let before_country = cart_snapshot(pool.clone()).await;
+    let err = place_expecting("FR-066974", Some("BE")).await.unwrap_err();
+    assert_conflict(err, "cart_changed");
+    assert_eq!(cart_snapshot(pool.clone()).await, before_country);
+
+    sqlx::query(
+        "UPDATE carts SET shipping_method_code = 'relay_xl', \
+         pickup_point_snapshot = jsonb_set(pickup_point_snapshot, '{method_code}', '\"relay_xl\"') \
+         WHERE id = $1",
+    )
+    .bind(cart_id)
+    .execute(&pool)
+    .await
+    .expect("simulate a relay_xl selection of the same point in a second tab");
+    let second_tab = cart_snapshot(pool.clone()).await;
+    let err = place_expecting("FR-066974", Some("FR")).await.unwrap_err();
+    assert_conflict(err, "cart_changed");
+    assert_eq!(
+        cart_snapshot(pool.clone()).await,
+        second_tab,
+        "the second tab's selection survives the older screen"
+    );
+    assert_eq!(orders_count(&pool).await, orders_before);
+    sqlx::query(
+        "UPDATE carts SET shipping_method_code = 'relay', \
+         pickup_point_snapshot = jsonb_set(pickup_point_snapshot, '{method_code}', '\"relay\"') \
+         WHERE id = $1",
+    )
+    .bind(cart_id)
+    .execute(&pool)
+    .await
+    .expect("back to the relay selection");
+
+    let order = place_expecting("FR-066974", Some("FR"))
         .await
         .expect("matching point places the order");
     let ordered: Option<String> =
@@ -2390,6 +2447,7 @@ async fn p14b_review_regressions_refusals_weight_races_and_country(migrator_pool
             recipient: Some(french_recipient()),
             clock_override: Some(t0 + Duration::minutes(5)),
             expected_point_id: Some("FR-066974".to_owned()),
+            expected_country_code: None,
         },
     )
     .await

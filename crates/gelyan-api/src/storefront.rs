@@ -1096,6 +1096,7 @@ pub async fn post_place_order(
         }),
         clock_override: None,
         expected_point_id: body.expected_pickup_point_id,
+        expected_country_code: body.expected_pickup_country_code,
     };
     let output = place_order_for_storefront_with_pickup(
         &state.db,

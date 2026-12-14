@@ -895,7 +895,9 @@ async fn pickup_http_r1_r2_r3_cache_rate_limits_address_book_and_quiet_logs(owne
                 "terms_accepted": true,
                 "terms_version": "v1.0-fr",
                 "expected_grand_total": expected_total,
-                "expected_pickup_point_id": "075112",
+                "expected_pickup_point_id": "066974",
+                // Same point id, another country: the screen did not show this cart's point.
+                "expected_pickup_country_code": "BE",
                 "pickup_recipient": {
                     "first_name": "Camille",
                     "last_name": "Laurent",
@@ -938,6 +940,7 @@ async fn pickup_http_r1_r2_r3_cache_rate_limits_address_book_and_quiet_logs(owne
                 "expected_grand_total": expected_total,
                 "save_address": true,
                 "expected_pickup_point_id": "066974",
+                "expected_pickup_country_code": "FR",
                 "pickup_recipient": {
                     "first_name": "Camille",
                     "last_name": "Laurent",

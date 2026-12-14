@@ -125,7 +125,7 @@ Everything runs locally on native PostgreSQL 18, native Meilisearch CE, and the 
     cargo test -p gelyan-shipping-mondial-relay live_api1_public_credentials_diagnostic -- --ignored --nocapture
     ```
 
-    ✅ Prints `mondial_relay API1 diagnostic: STAT=95` and `test result: ok. 1 passed`. `95` (*merchant account not activated*) proves the SOAP exchange and the MD5 signature are accepted; a signature error would print `97` and fail. It does not prove search or lookup. The full proof needs an **active** API1 account:
+    ✅ Prints `mondial_relay API1 diagnostic: STAT=95` and `test result: ok. 1 passed`. `95` means the service answered « merchant account not activated » and did not report `97` (invalid security key); the run fails on `97`. The V-5.14 status table does not say in which order activation and signature are checked, so this run proves neither the MD5 signature nor search or lookup. The full proof needs an **active** API1 account:
 
     ```bash
     GELYAN_MONDIAL_RELAY_LIVE_ENSEIGNE=<your enseigne> GELYAN_MONDIAL_RELAY_LIVE_PRIVATE_KEY=<your key> cargo test -p gelyan-shipping-mondial-relay live_api1_active_account_search_75011_and_lookup_by_id -- --ignored --nocapture
@@ -271,3 +271,50 @@ One self-contained list. Steps 3 to 13 reuse the stack started in step 2; storef
 
     ✅ All dev processes stop.
 
+
+## Retest after fix (counter-review of `6865626` — `P14B-008`, `P14B-012`, `P14B-028`)
+
+1. **Automated gate (terminal 1).** Run `./scripts/check-all.sh`.
+
+   ✅ Exit code `0`.
+2. **Start the stack (terminal 1, keep it open).**
+   ```bash
+   GELYAN_DEV_LOG_FILE=.gelyan-dev/services.log RUST_LOG=info npm run dev -- --fresh --mondial-relay-mock
+   ```
+   ✅ Storefront `http://127.0.0.1:4200/`, Admin `http://127.0.0.1:8090/admin/`, mock `http://127.0.0.1:12113`.
+3. **Enable Mondial Relay (browser).** Sign in at `http://127.0.0.1:8090/admin/login` (`owner@gelyan.local` / `OwnerPassword!2026`), open **Paramètres → Livraison**, choose the channel scope, enable Mondial Relay with **Code enseigne** `BDTEST13` and **Clé privée** `TestAPI1key`, then save.
+
+   ✅ « Réglages enregistrés · … » with the channel name.
+4. **An older tab never clears a newer selection of the same point (`P14B-008` — terminal 2).** The script below fills a cart, confirms point `000101` in `relay` mode for France, then submits twice as an older tab would: once showing the same point in `relay_xl` mode, once showing the same point id in Belgium.
+   ```bash
+   B=http://127.0.0.1:8090; O='Origin: http://127.0.0.1:4200'; J='Content-Type: application/json'
+   P=$(curl -s "$B/api/store/v1/resolve?path=hoodie-essentiel-kopang-noir" | python3 -c 'import json,sys;print(json.load(sys.stdin)["product"]["id"])')
+   T=$(curl -s -H "$O" -H "$J" -d "{\"product_id\":\"$P\",\"qty\":\"1\"}" $B/api/store/v1/cart/items | python3 -c 'import json,sys;print(json.load(sys.stdin)["cart_token"])')
+   curl -s -o /dev/null -H "$O" -H "x-cart-token: $T" "$B/api/store/v1/pickup-points?carrier=mondial_relay&method=relay&country=FR&postcode=75011"
+   TOT=$(curl -s -H "$O" -H "x-cart-token: $T" -H "$J" -X PUT -d '{"carrier_code":"mondial_relay","method_code":"relay","pickup_point_id":"000101","pickup_country_code":"FR"}' $B/api/store/v1/cart/shipping | python3 -c 'import json,sys;d=json.load(sys.stdin);print(json.dumps(d.get("cart",d)["grand_total"]))')
+   TV=$(curl -s $B/api/store/v1/bootstrap | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d.get("terms_version") or d.get("legal",{}).get("terms_version",""))')
+   place() { curl -s -H "$O" -H "x-cart-token: $T" -H "$J" -X POST $B/api/store/v1/checkout/place-order -d "{\"customer_email\":\"onglet@example.test\",\"customer_first_name\":\"Camille\",\"customer_last_name\":\"Laurent\",\"billing_address\":{\"first_name\":\"Camille\",\"last_name\":\"Laurent\",\"street_line1\":\"10 rue de Rivoli\",\"city\":\"Paris\",\"postcode\":\"75001\",\"country_code\":\"FR\"},\"payment_provider_code\":\"bank_transfer\",\"terms_accepted\":true,\"terms_version\":\"$TV\",\"expected_grand_total\":$TOT,\"shipping_carrier_code\":\"mondial_relay\",\"shipping_method_code\":\"$1\",\"expected_pickup_point_id\":\"000101\",\"expected_pickup_country_code\":\"$2\",\"pickup_recipient\":{\"first_name\":\"Camille\",\"last_name\":\"Laurent\",\"phone\":\"06 44 55 66 77\"}}" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d.get("status"), d.get("type","").rsplit(":",1)[-1])'; }
+   echo "older tab, same point, relay_xl: $(place relay_xl FR)"
+   echo "older tab, same point, BE:       $(place relay BE)"
+   curl -s -H "$O" -H "x-cart-token: $T" $B/api/store/v1/cart | python3 -c 'import json,sys;c=json.load(sys.stdin)["cart"];s=c.get("pickup_point_snapshot") or {};print("cart keeps:", c.get("shipping_method_code"), s.get("point_id"), s.get("country_code"))'
+   ```
+   ✅ Prints:
+   ```text
+   older tab, same point, relay_xl: 409 cart_changed
+   older tab, same point, BE:       409 cart_changed
+   cart keeps: relay 000101 FR
+   ```
+   No order is created, and the cart keeps the confirmed selection untouched (before the fix, the first call cleared it and answered `422 pickup_point_required`).
+5. **The PMR badge ignores negative statements (`P14B-012` — terminal 2).**
+   ```bash
+   cargo test -p gelyan-shipping-mondial-relay p14b_012
+   ```
+   ✅ `1 passed`. The test covers « Accès PMR : non » and « Accès PMR indisponible » (no badge), « Accès PMR : oui » and « Accessible PMR, parking gratuit » (badge), « Accès PMR limité » (no badge, ambiguous).
+6. **Live diagnostic wording (`P14B-028` — terminal 2, external network).**
+   ```bash
+   cargo test -p gelyan-shipping-mondial-relay live_api1_public_credentials_diagnostic -- --ignored --nocapture
+   ```
+   ✅ `mondial_relay API1 diagnostic: STAT=95` and `1 passed`. Read it as: the service reported « account not activated » and did not report `97`. It proves neither the MD5 signature nor search or lookup; only the active-account test does.
+7. **Cleanup.** Stop `npm run dev` with `Ctrl+C` in terminal 1.
+
+   ✅ All dev processes stop.

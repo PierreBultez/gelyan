@@ -570,9 +570,11 @@ adminTest(
 
     // Point B confirmed with a slow carrier lookup; submitting meanwhile sends no order.
     let placeOrderPosts = 0;
+    let lastPlaceOrderBody: Record<string, unknown> = {};
     page.on('request', (req) => {
       if (req.method() === 'POST' && req.url().includes('/api/store/v1/checkout/place-order')) {
         placeOrderPosts += 1;
+        lastPlaceOrderBody = req.postDataJSON() as Record<string, unknown>;
       }
     });
     await mrControl({ lookupDelays: { '000303': 2000 } });
@@ -590,6 +592,14 @@ adminTest(
     await page.getByRole('button', { name: 'Commande avec obligation de paiement' }).click();
     await expect(page).toHaveURL(/\/order-confirmation/);
     expect(placeOrderPosts).toBe(1);
+    // The order names the confirmed choice in full (point and country), so an older tab can never
+    // clear a newer selection of the same point id (counter-review of P14B-008).
+    expect(lastPlaceOrderBody).toMatchObject({
+      shipping_carrier_code: 'mondial_relay',
+      shipping_method_code: 'relay',
+      expected_pickup_point_id: '000303',
+      expected_pickup_country_code: 'FR',
+    });
     await expect(page.getByTestId('confirmation-pickup-point')).toContainText('ATELIER ROQUETTE COLIS');
     const orderNumberText = await page.getByText(/ORD-\d{4}-\d+/).first().textContent();
     const orderNumber = /ORD-\d{4}-\d+/.exec(orderNumberText ?? '')![0];

@@ -1276,6 +1276,14 @@ mod tests {
         assert_eq!(pmr("Accessible PMR", "", ""), Some(true));
         assert_eq!(pmr("", "ACCES PMR", ""), Some(true));
         assert_eq!(pmr("PMR ?", "", ""), None);
+        // Counter-review: negations after the phrase never show the badge.
+        assert_eq!(pmr("Accès PMR : non", "", ""), Some(false));
+        assert_eq!(pmr("Accès PMR indisponible", "", ""), Some(false));
+        assert_eq!(pmr("", "Accès PMR : oui", ""), Some(true));
+        assert_eq!(pmr("Accessible PMR, parking gratuit", "", ""), Some(true));
+        assert_eq!(pmr("Non-accessible PMR", "", ""), Some(false));
+        assert_eq!(pmr("Accès PMR limité", "", ""), None);
+        assert_eq!(pmr("Accessible PMR", "Accès PMR : non", ""), Some(false));
         assert_eq!(pmr("", "", ""), None);
         let today = date!(2026 - 12 - 14);
         let Wsi4Outcome::Points(pts) = parse_wsi4_response(
@@ -1504,8 +1512,9 @@ mod tests {
     ///
     /// It prints only the numeric global `STAT`. What it proves: the SOAP envelope reaches the
     /// carrier and is answered with a structured status. A `97` (invalid security key) fails the
-    /// test because it means the MD5 signature was refused; `95` (account not activated) or `0`
-    /// are accepted outcomes. It does NOT prove search, sorting or lookup by id.
+    /// test; `95` (account not activated) or `0` are accepted outcomes. The published status table
+    /// does not state whether activation is checked before the signature, so `95` does NOT prove
+    /// the MD5 signature, nor search, sorting or lookup by id: only the active-account test does.
     #[tokio::test]
     #[ignore = "calls live Mondial Relay API1 service; run with --ignored"]
     async fn live_api1_public_credentials_diagnostic() {

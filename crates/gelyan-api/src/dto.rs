@@ -1235,6 +1235,10 @@ pub struct PlaceOrderRequestDto {
     /// `409 cart_changed`.
     #[serde(default)]
     pub expected_pickup_point_id: Option<String>,
+    /// Country (ISO 3166-1 alpha-2) of the pick-up point shown as confirmed. Point ids are only
+    /// unique per country; a mismatch is refused with `409 cart_changed`.
+    #[serde(default)]
+    pub expected_pickup_country_code: Option<String>,
     /// Optional B2B buyer company legal name (2027 French e-invoicing readiness).
     #[serde(default)]
     pub buyer_company_name: Option<String>,

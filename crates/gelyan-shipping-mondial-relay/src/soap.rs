@@ -987,25 +987,24 @@ fn detect_point_kind(type_activite: &str, name: &str, information: &str) -> Pick
 /// so the storefront never shows a misleading « Accessible PMR » badge (P14B-012).
 #[must_use]
 pub fn detect_wheelchair_access(info: &str, loc1: &str, loc2: &str) -> Option<bool> {
-    let combined = format!("{info} {loc1} {loc2}");
-    // Fold accents and case so « accès », « ACCES », « Accés » compare equal.
-    let folded: String = combined
-        .chars()
-        .map(|c| match c {
-            'à' | 'â' | 'ä' | 'À' | 'Â' | 'Ä' => 'A',
-            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => 'E',
-            'î' | 'ï' | 'Î' | 'Ï' => 'I',
-            'ô' | 'ö' | 'Ô' | 'Ö' => 'O',
-            'ù' | 'û' | 'ü' | 'Ù' | 'Û' | 'Ü' => 'U',
-            'ç' | 'Ç' => 'C',
-            '-' | '\'' | '’' | '.' | ',' | ';' | ':' | '/' | '(' | ')' => ' ',
-            other => other.to_ascii_uppercase(),
-        })
-        .collect();
-    let normalized = collapse_spaces(&folded);
-    if !(normalized.contains("PMR") || normalized.contains("HANDICAP")) {
-        return None;
-    }
+    // Fold accents and case so « accès », « ACCES », « Accés » compare equal. Sentence
+    // separators are kept apart from word separators so each statement is judged on its own.
+    let fold = |text: &str| -> String {
+        text.chars()
+            .map(|c| match c {
+                'à' | 'â' | 'ä' | 'À' | 'Â' | 'Ä' => 'A',
+                'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => 'E',
+                'î' | 'ï' | 'Î' | 'Ï' => 'I',
+                'ô' | 'ö' | 'Ô' | 'Ö' => 'O',
+                'ù' | 'û' | 'ü' | 'Ù' | 'Û' | 'Ü' => 'U',
+                'ç' | 'Ç' => 'C',
+                ',' | ';' | '.' | '/' | '|' | '(' | ')' | '\n' | '\r' => '|',
+                '-' | '\'' | '’' | ':' | '!' | '?' => ' ',
+                other => other.to_ascii_uppercase(),
+            })
+            .collect()
+    };
+    // Phrases that state the point is not accessible, wherever they appear in a statement.
     const NEGATIVE: [&str; 9] = [
         "NON ACCESSIBLE",
         "NON PMR",
@@ -1017,9 +1016,21 @@ pub fn detect_wheelchair_access(info: &str, loc1: &str, loc2: &str) -> Option<bo
         "NON ADAPTE",
         "PAS D ACCES",
     ];
-    if NEGATIVE.iter().any(|neg| normalized.contains(neg)) {
-        return Some(false);
-    }
+    // Words that negate or withdraw a statement about PMR access (« Accès PMR : non »,
+    // « Accès PMR indisponible »).
+    const NEGATING_WORDS: [&str; 9] = [
+        "NON",
+        "PAS",
+        "SANS",
+        "AUCUN",
+        "INDISPONIBLE",
+        "IMPOSSIBLE",
+        "INTERDIT",
+        "FERME",
+        "HS",
+    ];
+    // The badge is only shown for a complete affirmative statement, optionally followed by
+    // « oui ». Anything else (« Accès PMR limité », « PMR ? ») stays without badge.
     const POSITIVE: [&str; 6] = [
         "ACCESSIBLE PMR",
         "ACCES PMR",
@@ -1028,11 +1039,27 @@ pub fn detect_wheelchair_access(info: &str, loc1: &str, loc2: &str) -> Option<bo
         "ACCESSIBLE HANDICAP",
         "ACCES HANDICAPE",
     ];
-    if POSITIVE.iter().any(|pos| normalized.contains(pos)) {
-        Some(true)
-    } else {
-        None
+    let mut affirmative = false;
+    for field in [info, loc1, loc2] {
+        for statement in fold(field).split('|') {
+            let statement = collapse_spaces(statement);
+            let statement = statement.trim();
+            if !(statement.contains("PMR") || statement.contains("HANDICAP")) {
+                continue;
+            }
+            let words: Vec<&str> = statement.split(' ').collect();
+            if NEGATIVE.iter().any(|neg| statement.contains(neg))
+                || words.iter().any(|w| NEGATING_WORDS.contains(w))
+            {
+                return Some(false);
+            }
+            let bare = statement.strip_suffix(" OUI").unwrap_or(statement);
+            if POSITIVE.contains(&bare) {
+                affirmative = true;
+            }
+        }
     }
+    affirmative.then_some(true)
 }
 
 /// Execute a bounded SOAP 1.1 POST call to Mondial Relay API1.

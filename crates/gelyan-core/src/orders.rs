@@ -728,6 +728,9 @@ pub struct PlaceOrderPickupOptions {
     /// stored snapshot (a newer selection from another tab, or a stale screen), the order is
     /// refused with `409 cart_changed` and the cart is left untouched.
     pub expected_point_id: Option<String>,
+    /// Country of the point the buyer saw confirmed. Point ids are only unique per country, so a
+    /// mismatch is refused with `409 cart_changed` the same way, without touching the cart.
+    pub expected_country_code: Option<String>,
 }
 
 /// Execute the full FK-safe 3-phase `PlaceOrder` workflow (`docs/specs/checkout-and-payment-state-machine.md §2`).
@@ -1073,31 +1076,30 @@ async fn place_order_inner(
             .await);
         };
 
-        if pickup_options
+        // The displayed choice (carrier, method, country, point) is compared with the cart's
+        // current selection before any write: a stale screen or an older tab must never clear a
+        // newer selection (P14B-008). The cart CHECK already pins the snapshot to the cart's own
+        // carrier and method, so a mismatch here can only come from what the buyer was shown.
+        let point_differs = pickup_options
             .expected_point_id
             .as_deref()
-            .is_some_and(|expected| expected.trim() != stored_snap.point_id)
-        {
+            .is_some_and(|expected| expected.trim() != stored_snap.point_id);
+        let country_differs =
+            pickup_options
+                .expected_country_code
+                .as_deref()
+                .is_some_and(|expected| {
+                    !expected
+                        .trim()
+                        .eq_ignore_ascii_case(&stored_snap.country_code)
+                });
+        let method_differs = stored_snap.carrier_code != *target_carrier
+            || stored_snap.method_code != *target_method;
+        if point_differs || country_differs || method_differs {
             return Err(GelyanError::Conflict {
                 code: "cart_changed".to_owned(),
                 message: "the selected pick-up point changed since it was displayed; please review it before ordering".to_owned(),
             });
-        }
-
-        if stored_snap.carrier_code != *target_carrier || stored_snap.method_code != *target_method
-        {
-            return Err(reject_and_clear_pickup_if_unchanged(
-                pool,
-                scope_row.id,
-                raw_snap,
-                GelyanError::Validation {
-                    code: "pickup_point_required".to_owned(),
-                    message: "selected pick-up point does not match the active delivery method"
-                        .to_owned(),
-                    fields: BTreeMap::new(),
-                },
-            )
-            .await);
         }
         let unavailable = |message: &str| GelyanError::Conflict {
             code: "pickup_point_unavailable".to_owned(),

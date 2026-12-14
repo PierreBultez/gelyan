@@ -1372,6 +1372,8 @@ export class CheckoutPageComponent implements OnInit {
           billing_address: billing,
           shipping_address: cart.requires_shipping && !isPickup ? address : null,
           expected_pickup_point_id: isPickup && pickupSnap ? pickupSnap.point_id : undefined,
+          expected_pickup_country_code:
+            isPickup && pickupSnap ? pickupSnap.country_code : undefined,
           pickup_recipient: isPickup
             ? {
                 first_name: v.pickupFirstName.trim(),
