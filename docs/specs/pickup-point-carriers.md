@@ -143,6 +143,12 @@ The relay address is **never** saved to the customer's address book, and the add
 
 The snapshot holds only the point's public commercial address and hours, never the shopper's data. `checked_at` is the time of the last successful carrier lookup; it is `null` when the pre-order check timed out.
 
+Three optional internal fields are omitted when unknown and never shown to the shopper:
+
+- `max_weight_grams`: the point's capacity, capped by the mode's limit, when the carrier gives one.
+- `checked_weight_grams`: the cart weight the carrier accepted at the last successful lookup (section 9).
+- `contract_version`: an opaque version of the carrier's settings when the point was accepted (`v1:` followed by a SHA-256 hex). It holds no value and no secret, and gates the outage tolerance (section 10).
+
 ## 6. Labels from the Admin (P1.4h)
 
 ### Merchant journey
