@@ -141,6 +141,22 @@ describe('Checkout when the chosen delivery method is withdrawn (P1.4c)', () => 
     expect(document.activeElement?.id).toBe('shipping');
   });
 
+  it('REV-27: never sends an order while the methods cannot be reloaded', async () => {
+    const { http, fixture, el } = await openCheckout([home]);
+    el.querySelector<HTMLInputElement>('input[name="shipping"]')!.click();
+    await settle(fixture);
+    http.expectOne('/api/store/v1/cart/shipping').flush(
+      problem('invalid_shipping_method', 422),
+      { status: 422, statusText: 'Unprocessable' },
+    );
+    await settle(fixture);
+    http.expectOne(RATES).flush(problem('internal', 500), { status: 500, statusText: 'Error' });
+    await settle(fixture);
+    await submitCompleteForm(fixture, el);
+    http.expectNone(PLACE_ORDER);
+    expect(el.querySelector('#shipping-error')?.textContent).toContain('ne peuvent pas être chargés');
+  });
+
   it('REV-09: does not blame the address when nothing is offered', async () => {
     const { el } = await openCheckout([]);
     const alert = el.querySelector('#shipping')?.textContent ?? '';

@@ -179,6 +179,7 @@ function addressLine(
 }
 
 const WITHDRAWN_SHIPPING = 'Ce mode de livraison n’est plus proposé. Choisissez-en un autre.';
+const RATES_FAILED = 'Les modes de livraison ne peuvent pas être chargés. Réessayez.';
 const NOTHING_LEFT =
   'Ce mode de livraison n’est plus proposé, et aucun autre n’est disponible pour cette commande. Réessayez plus tard.';
 
@@ -900,7 +901,11 @@ export class CheckoutPageComponent implements OnInit {
   /** Missing shipping method (physical goods, an enabled carrier) — reported with the fields. */
   protected readonly shippingMissing = computed(() => {
     const cart = this.cartState.cart();
-    return !!cart?.requires_shipping && (!this.selectedShippingKey() || this.shippingWithdrawn());
+    // Rates that failed to load cannot confirm that the chosen method is still offered.
+    return (
+      !!cart?.requires_shipping &&
+      (!this.selectedShippingKey() || this.shippingWithdrawn() || this.ratesFailed())
+    );
   });
 
   /** The cart still names a method the shop no longer offers (refused carrier account, for one). */
@@ -1266,7 +1271,7 @@ export class CheckoutPageComponent implements OnInit {
       this.ratesLoaded.set(true);
     } catch (err) {
       this.ratesFailed.set(true);
-      this.shippingError.set(problemMessage(err, 'Les modes de livraison ne peuvent pas être chargés. Réessayez.'));
+      this.shippingError.set(problemMessage(err, RATES_FAILED));
     }
   }
 
@@ -1360,7 +1365,11 @@ export class CheckoutPageComponent implements OnInit {
     if (this.shippingMissing() || this.pickupPointMissing() || !paymentMethod) {
       if (this.shippingMissing()) {
         this.shippingError.set(
-          this.shippingWithdrawn() ? this.withdrawnMessage() : 'Choisissez un mode de livraison pour commander.',
+          this.ratesFailed()
+            ? RATES_FAILED
+            : this.shippingWithdrawn()
+              ? this.withdrawnMessage()
+              : 'Choisissez un mode de livraison pour commander.',
         );
       } else if (this.pickupPointMissing()) {
         this.shippingError.set('Choisissez un point relais avant de valider votre commande.');

@@ -429,6 +429,14 @@ fn a_suspended_account_is_not_an_outage() {
         "Compte temporairement suspendu",
         "Compte clos",
         "Mot de passe invalide",
+        // REV-26: a technical word never hides an explicit refusal.
+        "Mot de passe invalide pour le service",
+        "Authentification refusée par le serveur",
+        "Invalid password for web service user",
+        "Compte inconnu sur le serveur",
+        "Login refused: invalid credentials (SecurityException)",
+        "Compte bloqué: connexion refusée",
+        "Accès refusé au service de recherche",
     ] {
         assert_eq!(
             read(500, &fault("Server", text)),
@@ -1125,6 +1133,15 @@ fn an_outdated_confirmation_never_overrides_an_admin_test() {
         memory.claim_confirmation(key, NOW),
         Confirmation::Run(1)
     ));
+
+    // REV-28: a test of another account does not cancel this one.
+    let other = [8; 32];
+    let Confirmation::Run(started_after) = memory.claim_confirmation(other, NOW) else {
+        panic!("first claim runs");
+    };
+    memory.record_admin_test(key, None, NOW);
+    memory.settle_confirmation(other, started_after, Some(Refusal::Credentials), NOW);
+    assert_eq!(memory.get(&other, NOW), Some(Refusal::Credentials));
 }
 
 /// REV-22: a firewall page that blocks the whole server does not blame the account.

@@ -68,13 +68,14 @@ struct RefusalState {
     /// Last synthetic search a shopper's refusal caused per account, and whether the carrier
     /// accepted it (`false` while it runs).
     confirmations: HashMap<Fingerprint, (OffsetDateTime, bool)>,
-    /// Number of finished Admin tests: a confirmation started before one of them is outdated.
-    admin_tests: u64,
+    /// Finished Admin tests per account: a confirmation started before one of them is outdated.
+    admin_tests: HashMap<Fingerprint, u64>,
 }
 
 /// What to do about a refusal seen by a shopper's request.
 enum Confirmation {
-    /// Run the synthetic search now. Holds the number of Admin tests finished so far.
+    /// Run the synthetic search now. Holds the number of Admin tests finished so far for the
+    /// account.
     Run(u64),
     /// One started less than a minute ago; `true` when the carrier accepted it.
     Recent(bool),
@@ -117,7 +118,8 @@ impl RefusalMemory {
         if let Ok(mut state) = self.0.lock() {
             state.record(key, refusal, now);
             state.confirmations.remove(&key);
-            state.admin_tests += 1;
+            let tests = state.admin_tests.get(&key).copied().unwrap_or(0) + 1;
+            insert_bounded(&mut state.admin_tests, key, tests);
         }
     }
 
@@ -131,7 +133,7 @@ impl RefusalMemory {
             }
             _ => {
                 insert_bounded(&mut state.confirmations, key, (now, false));
-                Confirmation::Run(state.admin_tests)
+                Confirmation::Run(state.admin_tests.get(&key).copied().unwrap_or(0))
             }
         }
     }
@@ -145,7 +147,7 @@ impl RefusalMemory {
         now: OffsetDateTime,
     ) {
         if let Ok(mut state) = self.0.lock()
-            && state.admin_tests == started_after
+            && state.admin_tests.get(&key).copied().unwrap_or(0) == started_after
         {
             state.record(key, refusal, now);
             insert_bounded(&mut state.confirmations, key, (now, refusal.is_none()));

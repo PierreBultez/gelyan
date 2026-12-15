@@ -192,7 +192,7 @@ You need PostgreSQL 18 with the development roles, Meilisearch CE and the npm pa
 
 ## Retest after fix
 
-Independent reviews of 14 and 15 December 2026. Steps 4, 6, 16 and 17 above cover most of the fixes. These steps add the two cases that were wrong. Start them after step 18, before the clean-up, with the shop still running.
+Independent review and two counter-reviews, 14 and 15 December 2026. The last fixes change only error wording rules and a rare checkout case, both covered by automated tests: these steps stay valid. Steps 4, 6, 16 and 17 above cover most of the fixes. These steps add the two cases that were wrong. Start them after step 18, before the clean-up, with the shop still running.
 
 1. **Start from a clean mock.**
 

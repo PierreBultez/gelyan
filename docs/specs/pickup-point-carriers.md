@@ -276,7 +276,7 @@ Error numbers are undocumented. The classification therefore never guesses a suc
 | Timeout, no connection | `Unavailable` | Yes |
 | HTTP `401`, or `403` with a SOAP body | `Misconfigured` (credentials) | No |
 | HTTP `403` with another body, such as a firewall page | `Rejected` | No |
-| `Server` fault, or other `5xx`, unless its text both names the account or product and says it is refused, without any sign of a technical failure ("connection refused", "unknown error", an exception name…) | `Unavailable` | Yes |
+| `Server` fault, or other `5xx`, unless its text both names the account or product and says it is refused, without any sign of a technical failure ("connection refused", "unknown error", an exception name…). A text that explicitly refuses the password, the login or the credentials, or says that the account is suspended, closed or blocked, is always a refusal | `Unavailable` | Yes |
 | Non-zero code or `Client` fault whose text names the account, the contract, the password or a denied access | `Misconfigured` (credentials) | No |
 | Same, naming the product | `Misconfigured` (product) | No |
 | Any other non-zero code, `Client` fault or HTTP `4xx` | `Rejected`, only the number is logged | No |
@@ -302,7 +302,7 @@ Only UTF-8 answers that are not multipart are read. Another format looks like an
 - If the account is refused less than a minute after an accepted check, shoppers first read that their point or postcode is unavailable. The next refusal after that minute withdraws the method.
 - A point refused with an unknown code is an ordinary unavailable point and starts no synthetic search.
 - The memory is keyed by a SHA-256 of the account, password and product code. Saving other values or a successful Admin test lifts it at once. It lives in each server process: after a restart, or on another instance, the first refusal is checked again.
-- When the method chosen in a cart is no longer offered, the checkout says so, gives the focus back to the delivery modes and does not send the order. This also covers an account refused while the order is being placed, and a shop where no other mode is left.
+- When the method chosen in a cart is no longer offered, the checkout says so, gives the focus back to the delivery modes and does not send the order. This also covers an account refused while the order is being placed, and a shop where no other mode is left. While the delivery modes cannot be reloaded, no order is sent either.
 - Points already cached stay visible for up to 15 minutes after a change of account or product code. The choice of a point and the order always call the carrier.
 
 ### Admin connection test

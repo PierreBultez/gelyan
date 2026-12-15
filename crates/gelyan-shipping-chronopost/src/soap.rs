@@ -210,8 +210,11 @@ pub fn read_reply(
         // CXF answers every fault with HTTP 500: a `Server` fault is an outage unless its text
         // both names the account or the product and says that it is refused, without any sign of
         // a technical failure.
-        let named = refusal_from_message(message, operation, echoed_input)
-            .filter(|_| is_client || (says_refused(message) && !is_technical(message)));
+        let named = refusal_from_message(message, operation, echoed_input).filter(|_| {
+            is_client
+                || refuses_credentials(message)
+                || (says_refused(message) && !is_technical(message))
+        });
         return Err(match named {
             Some(refusal) => refusal,
             None if is_client => Refusal::Rejected(None),
@@ -322,6 +325,7 @@ fn refusal_from_message(
         "mot de passe",
         "mdp",
         "password",
+        "credentials",
         "authentification",
         "authentication",
     ]) {
@@ -377,27 +381,53 @@ fn says_refused(message: &str) -> bool {
         .any(|word| STEMS.iter().any(|stem| word.starts_with(stem)))
 }
 
-/// Whether a fault describes a failure inside the service: « Connection refused », « Unknown
-/// error », « UnknownHostException » or « Délai expiré » refuse nobody.
+/// Whether a fault shows a transport or internal failure: « Connection refused », « Unknown
+/// error », « UnknownHostException », « Délai expiré ». Such a fault refuses nobody, unless it
+/// also refuses the credentials explicitly (see [`refuses_credentials`]).
 fn is_technical(message: &str) -> bool {
-    const WORDS: [&str; 11] = [
+    const WORDS: [&str; 6] = [
         "connection",
         "connexion",
-        "delai",
         "socket",
-        "host",
-        "server",
-        "serveur",
-        "service",
-        "internal",
-        "interne",
+        "delai",
         "timeout",
+        "host",
     ];
     let text = fold(message);
     text.contains("exception")
+        || text.contains(" timed out ")
         || text.contains(" unknown error ")
         || text.contains(" erreur inconnue ")
         || text.split(' ').any(|word| WORDS.contains(&word))
+}
+
+/// Whether a message explicitly refuses the credentials, or says that the account is suspended,
+/// closed or blocked. Such a message is a refusal whatever else it mentions.
+fn refuses_credentials(message: &str) -> bool {
+    let text = fold(message);
+    let has = |words: &[&str]| words.iter().any(|w| text.contains(&format!(" {w} ")));
+    let names_credentials = has(&[
+        "mot de passe",
+        "mdp",
+        "password",
+        "identifiant",
+        "identifiants",
+        "credentials",
+        "login",
+    ]) || text.contains(" authentif");
+    let account_state = has(&["compte", "account", "contrat"])
+        && has(&[
+            "suspendu",
+            "suspended",
+            "bloque",
+            "blocked",
+            "clos",
+            "cloture",
+            "resilie",
+            "desactive",
+            "disabled",
+        ]);
+    (names_credentials && says_refused(message)) || account_state
 }
 
 /// Whether the body is a readable SOAP envelope, its error number and the first `poidsMaxi` as
