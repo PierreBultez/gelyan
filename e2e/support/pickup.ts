@@ -78,3 +78,25 @@ export async function fillBillingAndRecipient(page: Page, email?: string): Promi
   await choose(page, 'radio', /Virement bancaire/);
   await choose(page, 'checkbox', /Conditions Générales|conditions générales/i);
 }
+
+/**
+ * Search pick-up points and wait for this search's answer: the previous list may still be on
+ * screen while it is replaced, and a card ticked there disappears.
+ */
+export async function searchPickupPoints(page: Page, postcode: string): Promise<void> {
+  await page.getByTestId('pickup-postcode').fill(postcode);
+  const answered = page.waitForResponse(
+    (r) => r.url().includes('/api/store/v1/pickup-points') && r.request().method() === 'GET',
+  );
+  await page.getByTestId('pickup-search-btn').click();
+  await answered;
+}
+
+/** Tick the card at `index`, retrying while the list that answered the search renders. */
+export async function tickPickupPoint(page: Page, index: number): Promise<void> {
+  const radio = page.getByTestId('pickup-point-card').nth(index).locator('input[type="radio"]');
+  await expect(async () => {
+    await radio.check({ force: true, timeout: 2_000 });
+    await expect(radio).toBeChecked({ timeout: 1_000 });
+  }).toPass();
+}

@@ -15,6 +15,8 @@ import {
   RECIPIENT_PHONE_E164,
   attachNoExternalRequestsGuard,
   fillBillingAndRecipient,
+  searchPickupPoints,
+  tickPickupPoint,
   mailedMessage,
   servicesLogWithWitness,
 } from '../support/pickup';
@@ -172,8 +174,7 @@ test('R1 + R3: search 75011, keyboard selection, 15-min cache hit, 7s outage fal
   await relayRadio.check({ force: true });
 
   await expect(page.getByTestId('pickup-picker')).toBeVisible();
-  await page.getByTestId('pickup-postcode').fill('75011');
-  await page.getByTestId('pickup-search-btn').click();
+  await searchPickupPoints(page, '75011');
 
   // R1: results announced in aria-live="polite", sorted by distance, French hours & closures
   const live = page.getByTestId('pickup-live-status');
@@ -269,8 +270,7 @@ test('R1 + R3: search 75011, keyboard selection, 15-min cache hit, 7s outage fal
   // R1: second search for 75011 within 15 min must hit in-memory cache (mock searchCalls unchanged!)
   const beforeSecondSearch = await mrState();
   await page.getByTestId('change-pickup-point').click();
-  await page.getByTestId('pickup-postcode').fill('75011');
-  await page.getByTestId('pickup-search-btn').click();
+  await searchPickupPoints(page, '75011');
   await expect(page.getByTestId('pickup-point-card')).toHaveCount(3);
   const afterSecondSearch = await mrState();
   expect(
@@ -280,8 +280,7 @@ test('R1 + R3: search 75011, keyboard selection, 15-min cache hit, 7s outage fal
 
   // R1: 7 s carrier delay -> temporary unavailability alert while Standard home delivery stays selectable
   await mrControl({ delayMs: 7000 });
-  await page.getByTestId('pickup-postcode').fill('75001');
-  await page.getByTestId('pickup-search-btn').click();
+  await searchPickupPoints(page, '75001');
   await expect(page.getByTestId('pickup-search-error')).toContainText('momentanément indisponible');
   const homeRadio = page.getByRole('radio', { name: /Colis suivi France/ });
   await expect(homeRadio).toBeEnabled();
@@ -321,9 +320,8 @@ adminTest(
     await addToCart(page, 'hoodie-essentiel-kopang-noir');
     await page.goto('/checkout');
     await page.getByRole('radio', { name: /Point Relais Mondial Relay/ }).check({ force: true });
-    await page.getByTestId('pickup-postcode').fill('75011');
-    await page.getByTestId('pickup-search-btn').click();
-    await page.getByTestId('pickup-point-card').nth(0).locator('input[type="radio"]').check({ force: true });
+    await searchPickupPoints(page, '75011');
+    await tickPickupPoint(page, 0);
     await page.getByTestId('pickup-confirm-btn').click();
     await expect(page.getByTestId('selected-pickup-name')).toContainText('LIBRAIRIE VOLTAIRE RELAIS');
 
@@ -338,9 +336,8 @@ adminTest(
 
     // 3. Reset mock, re-pick 000101, then inject 7 s delay (< 24 h snapshot!) -> order SUCCEEDS as unverified!
     await mrReset();
-    await page.getByTestId('pickup-postcode').fill('75011');
-    await page.getByTestId('pickup-search-btn').click();
-    await page.getByTestId('pickup-point-card').nth(0).locator('input[type="radio"]').check({ force: true });
+    await searchPickupPoints(page, '75011');
+    await tickPickupPoint(page, 0);
     await page.getByTestId('pickup-confirm-btn').click();
     await expect(page.getByTestId('selected-pickup-name')).toContainText('LIBRAIRIE VOLTAIRE RELAIS');
 
@@ -383,9 +380,8 @@ adminTest(
     await addToCart(guestPage, 'hoodie-essentiel-kopang-noir');
     await guestPage.goto('/checkout');
     await guestPage.getByRole('radio', { name: /Point Relais Mondial Relay/ }).check({ force: true });
-    await guestPage.getByTestId('pickup-postcode').fill('75011');
-    await guestPage.getByTestId('pickup-search-btn').click();
-    await guestPage.getByTestId('pickup-point-card').nth(0).locator('input[type="radio"]').check({ force: true });
+    await searchPickupPoints(guestPage, '75011');
+    await tickPickupPoint(guestPage, 0);
     await guestPage.getByTestId('pickup-confirm-btn').click();
     await fillBillingAndRecipient(guestPage, guestEmail);
     await guestPage.getByRole('button', { name: 'Commande avec obligation de paiement' }).click();
@@ -493,9 +489,8 @@ adminTest(
     await switchTo(/Point Relais Mondial Relay/);
 
     // Point A confirmed.
-    await page.getByTestId('pickup-postcode').fill('75011');
-    await page.getByTestId('pickup-search-btn').click();
-    await page.getByTestId('pickup-point-card').nth(0).locator('input[type="radio"]').check({ force: true });
+    await searchPickupPoints(page, '75011');
+    await tickPickupPoint(page, 0);
     await page.getByTestId('pickup-confirm-btn').click();
     await expect(page.getByTestId('selected-pickup-name')).toContainText('LIBRAIRIE VOLTAIRE RELAIS');
     await page.locator('#pickupFirstName').fill('Camille');
@@ -515,9 +510,8 @@ adminTest(
     });
     await mrControl({ lookupDelays: { '000303': 2000 } });
     await page.getByTestId('change-pickup-point').click();
-    await page.getByTestId('pickup-postcode').fill('75011');
-    await page.getByTestId('pickup-search-btn').click();
-    await page.getByTestId('pickup-point-card').nth(2).locator('input[type="radio"]').check({ force: true });
+    await searchPickupPoints(page, '75011');
+    await tickPickupPoint(page, 2);
     await page.getByTestId('pickup-confirm-btn').click();
     await page.getByRole('button', { name: 'Commande avec obligation de paiement' }).click();
     await expect(page.getByText('Patientez : la sélection du point relais est en cours.')).toBeVisible();
