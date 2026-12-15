@@ -1,6 +1,6 @@
 //! Private storage of the import files (`product-csv-import.md` §2, §5).
 //!
-//! Files live under `GELYAN_IMPORT_DIR` (default `var/imports`), **outside** the public media
+//! Files live under `GELYAN_CATALOG_IMPORT_DIR` (default `var/catalog-imports`), **outside** the public media
 //! directory served at `/media/…`: one folder per import, named by its UUID, holding
 //! `source.csv`, `images.zip`, `report.jsonl`, `report.csv`, `grouped.json` and a `work/`
 //! folder for the images encoded once per import. Paths are always built from the import UUID
@@ -94,6 +94,36 @@ impl ImportFileStore {
             written: 0,
             limit,
         })
+    }
+
+    /// Import folders last modified before `older_than` (folders named by a UUID only).
+    /// Used to find uploads that never got a database row (client gone, crash).
+    pub async fn stale_import_dirs(
+        &self,
+        older_than: std::time::SystemTime,
+    ) -> Result<Vec<Uuid>, GelyanError> {
+        let mut found = Vec::new();
+        let mut entries = match tokio::fs::read_dir(&self.root).await {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(found),
+            Err(err) => return Err(io_err(err)),
+        };
+        while let Some(entry) = entries.next_entry().await.map_err(io_err)? {
+            let Some(id) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| Uuid::parse_str(name).ok())
+            else {
+                continue;
+            };
+            let Ok(meta) = entry.metadata().await else {
+                continue;
+            };
+            if meta.is_dir() && meta.modified().is_ok_and(|m| m < older_than) {
+                found.push(id);
+            }
+        }
+        Ok(found)
     }
 
     /// Delete every file of an import (housekeeping, cancelled upload).

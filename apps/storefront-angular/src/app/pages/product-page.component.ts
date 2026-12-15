@@ -85,6 +85,31 @@ export function gpsrParty(raw: unknown): GpsrParty | null {
   return { name, address, email: text('email'), url: url && /^https?:\/\//i.test(url) ? url : null };
 }
 
+/** True when a description carries HTML (P1.4d); older plain-text ones keep their line breaks. */
+export function hasMarkup(text: string | null | undefined): boolean {
+  return !!text && /<[a-z][^>]*>/i.test(text);
+}
+
+/** Visible text of a sanitised description, for JSON-LD (which must not carry HTML). */
+export function plainText(text: string | null | undefined): string {
+  if (!text) {
+    return '';
+  }
+  if (!hasMarkup(text)) {
+    return text.trim();
+  }
+  return text
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, '&')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function localized(raw: unknown): string | null {
   if (!raw || typeof raw !== 'object') {
     return null;
@@ -523,7 +548,11 @@ function variantDisplaySuffix(
                   [hidden]="!desc.expanded"
                 >
                   <!-- Sanitized server-side with the shared allow-list (P1.4d); Angular sanitizes again. -->
-                  <div class="kp-rich-text whitespace-pre-line" [innerHTML]="product.description"></div>
+                  <div
+                    class="kp-rich-text"
+                    [class.whitespace-pre-line]="!hasMarkup(product.description)"
+                    [innerHTML]="product.description"
+                  ></div>
                 </div>
               </cdk-accordion-item>
             }
@@ -599,6 +628,7 @@ export class ProductPageComponent {
   private readonly platformId = inject(PLATFORM_ID);
   private readonly isBrowser = isPlatformBrowser(this.platformId);
   private readonly seo = inject(SeoService);
+  protected readonly hasMarkup = hasMarkup;
   protected readonly store = inject(StoreContextService);
   private readonly variantSelector = viewChild(VariantSelectorComponent);
 
@@ -954,7 +984,7 @@ export class ProductPageComponent {
     const parentImages = (product.media ?? []).map((m) =>
       m.url.startsWith('http') ? m.url : `${origin}${m.url}`,
     );
-    const description = product.short_description || product.description;
+    const description = product.short_description || plainText(product.description);
 
     const variesBy = cfg.axes
       .map((a) => variesBySchemaUri(a.code))
@@ -1014,8 +1044,8 @@ export class ProductPageComponent {
       '@type': 'Product',
       name: product.name,
       sku: product.sku,
-      ...(product.short_description || product.description
-        ? { description: product.short_description || product.description }
+      ...(product.short_description || plainText(product.description)
+        ? { description: product.short_description || plainText(product.description) }
         : {}),
       ...(images.length > 0 ? { image: images } : {}),
       offers: {

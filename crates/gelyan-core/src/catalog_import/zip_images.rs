@@ -439,6 +439,54 @@ mod tests {
         index
     }
 
+    /// Review R11: a header that understates the uncompressed size (forged archive) passes
+    /// the central-directory checks, so the limit must hold while decompressing.
+    #[test]
+    fn understated_header_sizes_are_caught_while_decompressing() {
+        use std::io::Write;
+        let mut payload = b"\x89PNG\r\n\x1a\n".to_vec();
+        payload.resize(8 * 1024 * 1024, 0);
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        writer
+            .start_file(
+                "bomb.png",
+                zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Deflated),
+            )
+            .unwrap();
+        writer.write_all(&payload).unwrap();
+        let mut bytes = writer.finish().unwrap().into_inner();
+        let forged: u32 = 1_000;
+        // Local header: uncompressed size at offset 22. Central directory entry: offset 24.
+        assert_eq!(&bytes[..4], b"PK\x03\x04");
+        bytes[22..26].copy_from_slice(&forged.to_le_bytes());
+        let cd = bytes.windows(4).rposition(|w| w == b"PK\x01\x02").unwrap();
+        bytes[cd + 24..cd + 28].copy_from_slice(&forged.to_le_bytes());
+
+        let path = std::env::temp_dir().join(format!("gelyan-r11-{}.zip", uuid::Uuid::now_v7()));
+        std::fs::write(&path, &bytes).unwrap();
+        let limits = ZipLimits::default();
+        let index = ZipImageIndex::build(&path, limits).unwrap();
+        let info = index.entry(0).unwrap().clone();
+        assert_eq!(
+            info.size,
+            u64::from(forged),
+            "the forged size is what the index sees"
+        );
+        assert_eq!(info.problem, None, "nothing in the headers gives it away");
+        let mut archive = open_archive(&path).unwrap();
+        let read = read_entry_bounded(&mut archive, &info, limits);
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            matches!(
+                read,
+                Err(EntryProblem::RatioTooHigh | EntryProblem::TooLarge | EntryProblem::Corrupt)
+            ),
+            "{:?}",
+            read.as_ref().map(Vec::len)
+        );
+    }
+
     #[test]
     fn matching_prefers_full_paths_then_unique_names() {
         let index = index_of(&[

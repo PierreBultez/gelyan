@@ -15,7 +15,7 @@ use super::existing::ExistingProduct;
 use super::magento::{self, Cell, ColumnIndex, SourceProductType, SourceRow, VariationGroup, col};
 use super::model::{ExportLanguage, ImportMappings, ImportOptions, ReportCode, Severity};
 use super::report::{ReportBuffer, ReportEntry, quote};
-use crate::rich_text::sanitize_rich_text;
+use crate::rich_text::{rich_text_to_plain, sanitize_rich_text};
 use crate::routing::is_valid_slug;
 
 /// A value from the file: keep the current one, clear it (empty-value marker), or set it.
@@ -821,30 +821,47 @@ impl Planner<'_> {
             ),
             Cell::Empty => {}
         }
-        for (column, target) in [
-            (col::DESCRIPTION, &mut t.description),
-            (col::SHORT_DESCRIPTION, &mut t.short_description),
-        ] {
-            match row.cell(c, column) {
-                Cell::Value(v) => {
-                    let clean = sanitize_rich_text(v);
-                    if clean.changed {
-                        rc.info(
-                            ReportCode::DescriptionSanitized,
-                            line,
-                            Some(column),
-                            "Des balises ou attributs HTML non autorisés ont été retirés (styles, scripts, images…).",
-                        );
-                    }
-                    *target = if clean.html.trim().is_empty() {
-                        Patch::Clear
-                    } else {
-                        Patch::Set(clean.html)
-                    };
+        // The short description is plain text everywhere in Gelyan (Admin editor, storefront,
+        // search, meta description): markup from the old shop is reduced to its text.
+        match row.cell(c, col::SHORT_DESCRIPTION) {
+            Cell::Value(v) => {
+                let plain = rich_text_to_plain(v);
+                if plain != v.trim() {
+                    rc.info(
+                        ReportCode::DescriptionSanitized,
+                        line,
+                        Some(col::SHORT_DESCRIPTION),
+                        "La description courte est importée en texte simple : sa mise en forme HTML a été retirée.",
+                    );
                 }
-                Cell::Clear => *target = Patch::Clear,
-                Cell::Empty => {}
+                t.short_description = if plain.is_empty() {
+                    Patch::Clear
+                } else {
+                    Patch::Set(plain)
+                };
             }
+            Cell::Clear => t.short_description = Patch::Clear,
+            Cell::Empty => {}
+        }
+        match row.cell(c, col::DESCRIPTION) {
+            Cell::Value(v) => {
+                let clean = sanitize_rich_text(v);
+                if clean.changed {
+                    rc.info(
+                        ReportCode::DescriptionSanitized,
+                        line,
+                        Some(col::DESCRIPTION),
+                        "Des balises ou attributs HTML non autorisés ont été retirés (styles, scripts, images…).",
+                    );
+                }
+                t.description = if clean.html.trim().is_empty() {
+                    Patch::Clear
+                } else {
+                    Patch::Set(clean.html)
+                };
+            }
+            Cell::Clear => t.description = Patch::Clear,
+            Cell::Empty => {}
         }
         for (column, target) in [
             (col::META_TITLE, &mut t.meta_title),

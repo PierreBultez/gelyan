@@ -210,9 +210,9 @@ Built in Sprint P1.4d. This section records what the code does where the spec ab
 ### Storage, limits and configuration
 
 - Migration 32 (`20260101000032_p1_4d_catalog_import.sql`) adds the tables of section 8. A partial unique index allows **one open import** (any status except the four final ones); the transition trigger refuses every status change not drawn in section 2, so two workers or two tabs cannot move an import out of order. `gelyan_app` has no `DELETE` on either table: imports are history.
-- Files live in a private folder, `GELYAN_CATALOG_IMPORT_DIR` (default `var/catalog-imports`), one sub-folder per import. The server refuses to start when that folder is inside `GELYAN_MEDIA_DIR`, which is public. Storage keys are checked by a SQL `CHECK` (UUID folder + fixed file name), so a key can never point elsewhere.
+- Files live in a private folder, `GELYAN_CATALOG_IMPORT_DIR` (default `var/catalog-imports`), one sub-folder per import. The server refuses to start when that folder is inside `GELYAN_MEDIA_DIR`, which is public. Storage keys are checked by SQL `CHECK`s: the folder must be the import's own id and the file one of `source.csv`, `images.zip`, `report.csv`, so a row can never point at another file.
 - Limits: `GELYAN_CATALOG_IMPORT_MAX_CSV_MB` (100), `GELYAN_CATALOG_IMPORT_MAX_CSV_ROWS` (200,000) and `GELYAN_CATALOG_IMPORT_MAX_ZIP_MB` (2,048). The request body limit is raised **only** on the upload route, to the sum of both file limits; every other Admin route keeps its limit. The upload is streamed to disk in 64 KiB chunks and answers `413 file_too_large` (extension `field`, `max_bytes`) as soon as a file goes over, deleting what was written.
-- Housekeeping runs hourly: after 30 days, the import's files and report are deleted and `files_deleted_at` is set. The row stays.
+- Housekeeping runs hourly: after 30 days, the import's files and report are deleted and `files_deleted_at` is set. The row stays. The same pass removes upload folders that never got a row (client gone mid-upload, crash before registration) once they are 24 hours old. The server compares both folders after creating and canonicalising them, so `./`, `..` and symbolic links cannot hide the import folder inside the media folder.
 
 ### Jobs
 
@@ -234,7 +234,7 @@ Permission *Catalogue — import* is the role list `CATALOG_IMPORT_ROLES` (`supe
 | `PUT /api/admin/v1/catalog-imports/{id}/mappings` | From `awaiting_mapping` or `checked`. `422 mapping_missing` lists each value without a target (`mappings.<kind>`). Starts the check. |
 | `POST …/{id}/apply`, `/resume`, `/cancel` | `409 import_state_conflict` on any other status. |
 | `GET …/{id}/report` | **Deviation:** a JSON page (`severity`, `offset`, `limit`) for the on-screen table. |
-| `GET …/{id}/report.csv` | The downloadable report (UTF-8 with BOM, comma-separated, formula escaping of section 6). |
+| `GET …/{id}/report.csv` | The downloadable report (UTF-8 with BOM, comma-separated, formula escaping of section 6). While the import is not finished, each request writes its own copy, deleted as soon as it is opened. |
 
 ### Deviations and additions
 
@@ -245,4 +245,7 @@ Permission *Catalogue — import* is the role list `CATALOG_IMPORT_ROLES` (`supe
 5. **Configurable parents** with a row error in pass 2 (missing child, duplicate combination, axis mismatch) stay drafts even when their other children were linked, with an `imported_as_draft` warning.
 6. **A product that no channel enables** is imported as a draft, with a warning that names the reason.
 7. **Stop on error** is evaluated before each batch is written, so the batch that would exceed the limit is not committed (`import_stopped`).
-8. Images are decoded once per distinct file within an import, keyed by the source SHA-256, then staged on disk before the batch transaction and deleted if it rolls back.
+8. Images are decoded once per distinct file within an import, keyed by the source SHA-256, then staged on disk before the batch transaction and deleted if it rolls back. Any error between staging and commit (connection lost, savepoint failure) deletes them too.
+9. **Short description is plain text.** Gelyan shows `short_description` as plain text everywhere (Admin editor, product page, meta description, search). The import reduces its HTML to the visible text (entities decoded, blocks separated by spaces), with a `description_sanitized` info line when anything changed. Only `description` keeps the rich-text allow-list. JSON-LD uses the visible text of `description` when there is no short description.
+10. **Deeply nested markup.** The sanitiser walks the tree iteratively. An input nested more than 256 levels deep is not parsed as HTML: its text is kept in a single paragraph, without markup. HTML parsing cost grows with the square of the depth, and the recursion would otherwise overflow the stack. Real descriptions stay far below this limit.
+11. **Unexpected analysis errors** (database, report I/O) move the import to `failed` with `analysis_failed`, as the check already does with `check_failed`. The import no longer stays open and blocks the next one.

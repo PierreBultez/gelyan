@@ -4,7 +4,7 @@ mod demo_mail_drop;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -114,6 +114,19 @@ fn init_tracing() {
             .with_env_filter(filter)
             .init();
     }
+}
+
+/// True when the private import folder lies inside (or is) the public media folder. Both are
+/// created then canonicalised, so `./var/media`, `..` segments and symlinks cannot hide it.
+fn import_dir_inside_media(import_dir: &Path, media_dir: &Path) -> Result<bool, GelyanError> {
+    let resolve = |dir: &Path| -> Result<PathBuf, GelyanError> {
+        std::fs::create_dir_all(dir)
+            .and_then(|()| dir.canonicalize())
+            .map_err(|err| GelyanError::Internal {
+                message: format!("cannot prepare a storage folder: {}", err.kind()),
+            })
+    };
+    Ok(resolve(import_dir)?.starts_with(resolve(media_dir)?))
 }
 
 /// P1.4d import limits and private folder from the environment (`.env.example`).
@@ -812,7 +825,7 @@ async fn serve() -> Result<(), GelyanError> {
         .map_or_else(|| PathBuf::from("var/media"), PathBuf::from);
     let media_storage = Arc::new(LocalMediaStorage::new(media_dir.clone()));
     let (import_dir, import_limits) = resolve_catalog_import_config(|k| std::env::var(k).ok())?;
-    if import_dir.starts_with(&media_dir) {
+    if import_dir_inside_media(&import_dir, &media_dir)? {
         return Err(GelyanError::Internal {
             message: "GELYAN_CATALOG_IMPORT_DIR must be outside the public GELYAN_MEDIA_DIR"
                 .to_owned(),
@@ -1200,6 +1213,18 @@ async fn shutdown_signal() {
 
 #[cfg(test)]
 mod tests {
+    /// Review R8: `./var/media/…` and `..` segments cannot slip the import folder into the
+    /// public media folder.
+    #[test]
+    fn import_dir_inside_media_is_detected_after_canonicalisation() {
+        let root = std::env::temp_dir().join(format!("gelyan-r8-{}", std::process::id()));
+        let media = root.join("media");
+        assert!(import_dir_inside_media(&root.join("media/imp"), &root.join("./media")).unwrap());
+        assert!(import_dir_inside_media(&root.join("other/../media/imp"), &media).unwrap());
+        assert!(!import_dir_inside_media(&root.join("imports"), &media).unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn storefront_origins_are_validated_and_normalised() {
         assert_eq!(

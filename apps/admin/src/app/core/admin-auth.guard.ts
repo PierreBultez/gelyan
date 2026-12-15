@@ -18,3 +18,14 @@ export const adminGuestGuard: CanActivateFn = async () => {
   const authenticated = await auth.ensureSession();
   return authenticated ? router.createUrlTree(['/orders']) : true;
 };
+
+/** The CSV import page (P1.4d) is for `super_admin` and `admin` only: other roles go back to
+ * the product list instead of meeting a page of refusals. */
+export const adminCatalogImportGuard: CanActivateFn = async () => {
+  const auth = inject(AdminAuthService);
+  const router = inject(Router);
+  if (!(await auth.ensureSession())) {
+    return router.createUrlTree(['/login']);
+  }
+  return auth.canImportCatalog() ? true : router.createUrlTree(['/products']);
+};

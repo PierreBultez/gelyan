@@ -24,9 +24,9 @@ CREATE TABLE catalog_imports (
                             'uploaded', 'analysing', 'awaiting_mapping', 'checking', 'checked',
                             'importing', 'completed', 'completed_with_errors', 'failed', 'canceled'
                         )),
-    csv_storage_key     TEXT NOT NULL CHECK (csv_storage_key ~ '^[0-9a-f-]{36}/[a-z0-9_.-]{1,64}$'),
+    csv_storage_key     TEXT NOT NULL CHECK (csv_storage_key ~ '^[0-9a-f-]{36}/source\.csv$'),
     csv_bytes           BIGINT NOT NULL CHECK (csv_bytes > 0),
-    images_storage_key  TEXT NULL CHECK (images_storage_key ~ '^[0-9a-f-]{36}/[a-z0-9_.-]{1,64}$'),
+    images_storage_key  TEXT NULL CHECK (images_storage_key ~ '^[0-9a-f-]{36}/images\.zip$'),
     images_bytes        BIGINT NULL CHECK (images_bytes > 0),
     options             JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(options) = 'object'),
     mappings            JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(mappings) = 'object'),
@@ -34,7 +34,7 @@ CREATE TABLE catalog_imports (
     mapping_needs       JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(mapping_needs) = 'object'),
     counts              JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(counts) = 'object'),
     preview             JSONB NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(preview) = 'array'),
-    report_storage_key  TEXT NULL CHECK (report_storage_key ~ '^[0-9a-f-]{36}/[a-z0-9_.-]{1,64}$'),
+    report_storage_key  TEXT NULL CHECK (report_storage_key ~ '^[0-9a-f-]{36}/report\.csv$'),
     checkpoint          JSONB NULL CHECK (checkpoint IS NULL OR jsonb_typeof(checkpoint) = 'object'),
     -- Stable code of a file-level failure (`encoding_invalid`, `header_missing_sku`, ...).
     failure_code        TEXT NULL CHECK (failure_code IS NULL OR failure_code ~ '^[a-z][a-z0-9_]{0,63}$'),
@@ -46,6 +46,10 @@ CREATE TABLE catalog_imports (
     finished_at         TIMESTAMPTZ NULL,
     files_deleted_at    TIMESTAMPTZ NULL,
     CHECK ((images_storage_key IS NULL) = (images_bytes IS NULL)),
+    -- Every key lives in this import's own folder: a row can never point at another file.
+    CHECK (split_part(csv_storage_key, '/', 1) = id::text),
+    CHECK (images_storage_key IS NULL OR split_part(images_storage_key, '/', 1) = id::text),
+    CHECK (report_storage_key IS NULL OR split_part(report_storage_key, '/', 1) = id::text),
     CHECK ((lease_owner IS NULL) = (lease_expires_at IS NULL)),
     CHECK (
         (finished_at IS NOT NULL)

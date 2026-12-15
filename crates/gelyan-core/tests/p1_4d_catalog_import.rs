@@ -978,10 +978,10 @@ async fn i5_hostile_archives_are_refused_without_escaping_the_job_folder(migrato
     assert!(stray.is_empty(), "{stray:?}");
 
     // Formula-like cells are escaped in the downloadable report.
-    let csv_path = service::report_csv_file(&h.pool, &h.runtime.files, done.id)
+    let download = service::report_csv_file(&h.pool, &h.runtime.files, done.id)
         .await
         .unwrap();
-    let text = std::fs::read_to_string(csv_path).unwrap();
+    let text = std::fs::read_to_string(&download.path).unwrap();
     assert!(text.contains("'=HYPERLINK("), "{text}");
     assert!(!text.contains(";=HYPERLINK("));
     let mut reader = csv::ReaderBuilder::new()
@@ -1042,6 +1042,19 @@ async fn database_enforces_one_open_import_and_legal_transitions(migrator_pool: 
     ] {
         let res = sqlx::query(sql).bind(first.id).execute(&app).await;
         assert!(res.is_err(), "{sql} must be refused");
+    }
+    // Review R13: a key must name a fixed file in the import's own folder.
+    for key in [
+        format!("{}/report.csv", uuid::Uuid::now_v7()),
+        format!("{}/../report.csv", first.id),
+        format!("{}/report.jsonl", first.id),
+    ] {
+        let res = sqlx::query("UPDATE catalog_imports SET report_storage_key = $2 WHERE id = $1")
+            .bind(first.id)
+            .bind(&key)
+            .execute(&migrator_pool)
+            .await;
+        assert!(res.is_err(), "{key} must be refused");
     }
     // A failed import without checkpoint cannot be resumed.
     let resumed = service::resume_import(&app, first.id).await.unwrap_err();
@@ -1278,6 +1291,29 @@ async fn files_are_purged_after_thirty_days(migrator_pool: PgPool) {
     assert!(!dir.exists());
     let purged = service::get_import(&h.pool, done.id).await.unwrap();
     assert!(purged.files_deleted_at.is_some());
+
+    // Review R4: an upload folder that never got a row is removed once a day old; a recent
+    // one (an upload still running) and the folder of a known import are kept.
+    let orphan = h.runtime.files.import_dir(uuid::Uuid::now_v7());
+    let recent = h.runtime.files.import_dir(uuid::Uuid::now_v7());
+    let other = h.upload(&csv_of(&[simple("KP-Q", &[])]), None).await;
+    let known = h.runtime.files.import_dir(other.id);
+    std::fs::create_dir_all(&orphan).unwrap();
+    std::fs::create_dir_all(&recent).unwrap();
+    std::fs::write(orphan.join("source.csv.part"), b"sku\n").unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(25 * 3600);
+    for d in [&orphan, &known] {
+        std::fs::File::open(d).unwrap().set_modified(old).unwrap();
+    }
+    assert_eq!(
+        service::purge_expired_import_files(&h.pool, &h.runtime.files)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(!orphan.exists());
+    assert!(recent.exists());
+    assert!(known.exists());
     assert!(!purged.has_report);
     assert!(
         service::report_entries(

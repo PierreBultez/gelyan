@@ -89,6 +89,42 @@ You need PostgreSQL 18 with the development roles, Meilisearch CE and the npm pa
 
     ✅ The first command prints `DROP DATABASE`.
 
+## Retest after fix
+
+This part covers only the scenarios touched by the review fixes. Migration 32 changed (stricter storage keys), so start from a fresh database as in step 1.
+
+1. **Start again (terminal 1).** Run step 1, then steps 2 to 4.
+
+   ✅ Same results as before.
+
+2. **Price preview (browser).** On **Vérification**, look at the column **Canal** of the price preview.
+
+   ✅ It shows « Default Channel », never a code.
+
+3. **Download the report twice (browser).** Click **Télécharger le rapport (CSV)** twice quickly, then import (step 7).
+
+   ✅ Both files open with the 19 lines and French accents intact.
+
+4. **Description layout (browser).** Open `http://127.0.0.1:4200/p/plaid-granit` and expand the description.
+
+   ✅ The paragraph and the bullet list follow each other with no empty line between them.
+
+5. **Short description with HTML (terminal 2, then browser).** Create a one-product file whose short description contains HTML.
+
+   ```bash
+   python3 -I -c "import csv; src='crates/gelyan-core/tests/fixtures/catalog-import/catalog_product_kopang.csv'; rows=list(csv.reader(open(src, encoding='utf-8-sig', newline=''))); head=rows[0]; row=next(r for r in rows[1:] if r[0]=='KP-PLAID-GRANIT' and r[1]==''); row[head.index('short_description')]='<p>Laine &amp; coton <strong>des Vosges</strong></p>'; w=csv.writer(open('/tmp/p14d-short.csv', 'w', encoding='utf-8', newline='')); w.writerow(head); w.writerow(row)"
+   ```
+
+   Send `/tmp/p14d-short.csv` with the fixture ZIP, click **Vérifier le fichier**, then import.
+
+   ✅ The dry run says À mettre à jour **1**. The report has the information « La description courte est importée en texte simple : sa mise en forme HTML a été retirée. » on line 2. Open `http://127.0.0.1:4200/p/plaid-granit?retest=1` (the page you saw at step 4 stays in the browser cache for up to a minute): the text under the title reads « Laine & coton des Vosges », with no tag and no `&amp;`.
+
+6. **Clean up.** Run step 12, then remove the extra file.
+
+   ```bash
+   rm -f /tmp/p14d-short.csv
+   ```
+
 ## I7 — your own Magento export
 
 This check uses your real export and, if you have it, the ZIP of `pub/media/catalog/product` without its `cache` folder. Nothing is copied into the repository. Use a database of its own.

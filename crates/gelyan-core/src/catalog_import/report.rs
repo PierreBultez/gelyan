@@ -185,7 +185,10 @@ pub fn truncate_jsonl(path: &Path, len: u64) -> Result<(), GelyanError> {
         .write(true)
         .open(path)
         .map_err(io_err)?;
-    file.set_len(len).map_err(io_err)?;
+    // Only ever shorten: padding a short report with NUL bytes would corrupt it.
+    if file.metadata().map_err(io_err)?.len() > len {
+        file.set_len(len).map_err(io_err)?;
+    }
     file.sync_data().map_err(io_err)
 }
 

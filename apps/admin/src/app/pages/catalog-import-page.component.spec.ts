@@ -218,6 +218,30 @@ describe('CatalogImportPageComponent (P1.4d §9)', () => {
     expect(apply?.disabled).toBe(true);
   });
 
+  it('names the channel in the price preview, never its code (review R14)', async () => {
+    const item = importOf({
+      status: 'checked',
+      counts: { ...COUNTS, created: 1, can_apply: true },
+      preview: [
+        {
+          sku: 'KP-PLAID',
+          name: 'Plaid Granit',
+          channel_code: 'web',
+          imported_price_display: '89,00 €',
+          imported_tax_included: true,
+          displayed_price_display: '89,00 €',
+          displayed_tax_included: true,
+          is_new: true,
+        },
+      ],
+    });
+    const { host } = await render([item]);
+    http.expectOne((r) => r.url === `${BASE}/imp-1/report`).flush({ total: 0, items: [] });
+    const cells = Array.from(host.querySelectorAll('tbody td')).map((td) => td.textContent?.trim());
+    expect(cells).toContain('Boutique en ligne');
+    expect(cells).not.toContain('web');
+  });
+
   it('says when a re-import changes nothing instead of « Importer 0 produit »', async () => {
     const item = importOf({ status: 'checked', counts: { ...COUNTS, unchanged: 12, can_apply: true } });
     const { host } = await render([item]);
@@ -267,6 +291,23 @@ describe('CatalogImportPageComponent (P1.4d §9)', () => {
     expect(link?.textContent).toContain('KP-PLAID-GRANIT');
     expect(host.textContent).toContain('Valeur inconnue.');
     expect(host.textContent).not.toContain('label_unknown');
+  });
+
+  it('stops polling once the page is left, even with a refresh in flight (review R9)', async () => {
+    const item = importOf({ status: 'checked', counts: { ...COUNTS, created: 12, can_apply: true } });
+    const { fixture, host } = await render([item]);
+    http.expectOne((r) => r.url === `${BASE}/imp-1/report`).flush({ total: 0, items: [] });
+    const apply = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('Importer 12 produits'));
+    vi.useFakeTimers();
+    apply!.click();
+    const importing = importOf({ status: 'importing', counts: { ...COUNTS, created: 3, processed_skus: 6, can_apply: true } });
+    http.expectOne(`${BASE}/imp-1/apply`).flush(importing);
+    await vi.advanceTimersByTimeAsync(2000);
+    const inFlight = http.expectOne(`${BASE}/imp-1`);
+    fixture.destroy();
+    inFlight.flush(importing);
+    await vi.advanceTimersByTimeAsync(30_000);
+    // afterEach's http.verify() fails on any request made after the page was destroyed.
   });
 
   it('offers to resume a failed import and explains the failure in French', async () => {

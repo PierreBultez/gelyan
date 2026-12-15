@@ -220,9 +220,9 @@ impl CatalogImportRuntime {
                 {
                     return Ok(());
                 }
-                self.analyse(&row).await
+                self.analyse_or_fail(&row).await
             }
-            ImportStatus::Analysing => self.analyse(&row).await,
+            ImportStatus::Analysing => self.analyse_or_fail(&row).await,
             ImportStatus::Checking => match self.check(&row).await {
                 Ok(()) => Ok(()),
                 Err(err) => {
@@ -231,6 +231,19 @@ impl CatalogImportRuntime {
                 }
             },
             _ => Ok(()),
+        }
+    }
+
+    /// An unexpected error during the analysis (database, report I/O) fails the import, as
+    /// the check does, instead of leaving it open and blocking every other import.
+    async fn analyse_or_fail(&self, row: &ImportRow) -> Result<(), GelyanError> {
+        match self.analyse(row).await {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                tracing::error!(import_id = %row.id, error = %err, "catalog import analysis failed");
+                self.fail(row.id, ImportStatus::Analysing, "analysis_failed")
+                    .await
+            }
         }
     }
 
@@ -1126,7 +1139,20 @@ impl CatalogImportRuntime {
             d.images = kept;
         }
 
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        // From here on staged files exist in public media storage: any early exit must remove
+        // them, or they would stay served for products that were never committed.
+        macro_rules! or_cleanup {
+            ($e:expr) => {
+                match $e {
+                    Ok(value) => value,
+                    Err(err) => {
+                        self.delete_all(&blobs).await;
+                        return Err(err);
+                    }
+                }
+            };
+        }
+        let mut tx = or_cleanup!(self.pool.begin().await.map_err(db_err));
         // Lock stock rows in ascending product order, as every stock writer does.
         let lock_ids: Vec<Uuid> = batch
             .desired
@@ -1135,23 +1161,27 @@ impl CatalogImportRuntime {
             .filter_map(|d| d.existing_id)
             .collect();
         if !lock_ids.is_empty() {
-            sqlx::query!(
-                r#"
+            or_cleanup!(
+                sqlx::query!(
+                    r#"
                 SELECT id FROM inventory_items
                 WHERE product_id = ANY($1) AND source_code = 'default'
                 ORDER BY product_id
                 FOR UPDATE
                 "#,
-                &lock_ids,
-            )
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(db_err)?;
+                    &lock_ids,
+                )
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(db_err)
+            );
         }
-        let now: OffsetDateTime = sqlx::query_scalar!(r#"SELECT now() AS "now!""#)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db_err)?;
+        let now: OffsetDateTime = or_cleanup!(
+            sqlx::query_scalar!(r#"SELECT now() AS "now!""#)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_err)
+        );
         let mut created = BatchCreated::default();
         let mut stats = WriteStats::default();
         let mut failed_blobs: Vec<String> = Vec::new();
@@ -1161,7 +1191,7 @@ impl CatalogImportRuntime {
                 .get(&d.sku)
                 .copied()
                 .unwrap_or_else(Uuid::now_v7);
-            let mut sp = sqlx::Acquire::begin(&mut *tx).await.map_err(db_err)?;
+            let mut sp = or_cleanup!(sqlx::Acquire::begin(&mut *tx).await.map_err(db_err));
             let mut sku_created = BatchCreated::default();
             let mut sku_stats = WriteStats::default();
             let result = write_product(
@@ -1180,11 +1210,11 @@ impl CatalogImportRuntime {
                 Ok(outcome) => {
                     let mut activation_error = None;
                     if d.activate
-                        && let Err(e) = try_activate(&mut sp, pid).await?
+                        && let Err(e) = or_cleanup!(try_activate(&mut sp, pid).await)
                     {
                         activation_error = Some(e);
                     }
-                    sp.commit().await.map_err(db_err)?;
+                    or_cleanup!(sp.commit().await.map_err(db_err));
                     created.absorb(sku_created);
                     stats.options_created += sku_stats.options_created;
                     stats.categories_created += sku_stats.categories_created;
@@ -1213,7 +1243,7 @@ impl CatalogImportRuntime {
                     }
                 }
                 Err(err) => {
-                    sp.rollback().await.map_err(db_err)?;
+                    or_cleanup!(sp.rollback().await.map_err(db_err));
                     counts.failed += 1;
                     if let Some(keys) = blobs.get(&d.sku) {
                         failed_blobs.extend(keys.iter().cloned());
@@ -1329,7 +1359,8 @@ impl CatalogImportRuntime {
             return Ok(false);
         }
         if let Err(e) = tx.commit().await {
-            truncate_jsonl(jsonl, previous_offset)?;
+            // The outcome of a failed COMMIT is unknown: keep the appended lines. Resume
+            // truncates the report to whichever offset the database actually holds.
             *cp = previous;
             return Err(db_err(e));
         }

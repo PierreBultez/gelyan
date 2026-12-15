@@ -963,6 +963,7 @@ export const CATALOG_IMPORT_FAILURE_LABELS: Readonly<Record<string, string>> = {
   file_too_large: 'Le fichier dépasse la taille ou le nombre de lignes autorisés.',
   archive_invalid: 'Le ZIP d’images est illisible ou dépasse les limites.',
   import_interrupted: 'L’import a été interrompu. Les lots déjà enregistrés sont conservés : vous pouvez le reprendre.',
+  analysis_failed: 'L’analyse du fichier a échoué. Relancez un nouvel import ; si le problème persiste, contactez votre support.',
   check_failed: 'La vérification a échoué. Relancez-la depuis les correspondances.',
 };
 

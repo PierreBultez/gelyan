@@ -104,9 +104,81 @@ const DROPPED_WITH_CONTENT: &[&str] = &[
     "area",
 ];
 
+/// Nesting above which the input is not parsed as HTML: the parser's cost grows with the
+/// square of the depth, so a few hundred kilobytes of nested wrappers would hold a worker for
+/// minutes. Real descriptions stay far below this.
+const MAX_SCANNED_DEPTH: usize = 256;
+
+/// Elements that never nest: void elements and the ones the parser closes implicitly.
+const NOT_NESTING: &[&str] = &[
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+    "track", "wbr", "p", "li", "dt", "dd", "tr", "td", "th", "thead", "tbody", "tfoot", "option",
+    "optgroup", "colgroup", "caption", "rb", "rt", "rp",
+];
+
+/// Linear upper estimate of the element nesting of `input`.
+fn nesting_exceeds(input: &str, limit: usize) -> bool {
+    let bytes = input.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        let closing = bytes.get(i + 1) == Some(&b'/');
+        let start = i + 1 + usize::from(closing);
+        let mut end = start;
+        while end < bytes.len() && bytes[end].is_ascii_alphanumeric() {
+            end += 1;
+        }
+        i = end.max(i + 1);
+        if end == start {
+            continue;
+        }
+        let name = input[start..end].to_ascii_lowercase();
+        if NOT_NESTING.contains(&name.as_str()) {
+            continue;
+        }
+        if closing {
+            depth = depth.saturating_sub(1);
+        } else {
+            depth += 1;
+            if depth > limit {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Text-only fallback for pathological markup: tags are dropped, the rest is escaped.
+fn text_only(input: &str) -> SanitizedRichText {
+    let mut text = String::with_capacity(input.len());
+    let mut in_tag = false;
+    for c in input.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+    let mut out = String::from("<p>");
+    escape_text(text.trim(), &mut out);
+    out.push_str("</p>");
+    SanitizedRichText {
+        html: out,
+        changed: true,
+    }
+}
+
 /// Sanitise an HTML fragment with the product rich-text allow-list.
 #[must_use]
 pub fn sanitize_rich_text(input: &str) -> SanitizedRichText {
+    if nesting_exceeds(input, MAX_SCANNED_DEPTH) {
+        return text_only(input);
+    }
     let dom = parse_fragment(
         RcDom::default(),
         ParseOpts::default(),
@@ -144,9 +216,25 @@ pub fn sanitize_optional_rich_text(input: Option<&str>) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-/// Visible text of a rich-text fragment (for search documents and plain-text previews).
+/// Visible text of a rich-text fragment (for search documents and plain-text fields).
 #[must_use]
 pub fn rich_text_to_plain(input: &str) -> String {
+    if nesting_exceeds(input, MAX_SCANNED_DEPTH) {
+        let mut text = String::with_capacity(input.len());
+        let mut in_tag = false;
+        for c in input.chars() {
+            match c {
+                '<' => in_tag = true,
+                '>' if in_tag => {
+                    in_tag = false;
+                    text.push(' ');
+                }
+                _ if !in_tag => text.push(c),
+                _ => {}
+            }
+        }
+        return text.split_whitespace().collect::<Vec<_>>().join(" ");
+    }
     let dom = parse_fragment(
         RcDom::default(),
         ParseOpts::default(),
@@ -160,28 +248,41 @@ pub fn rich_text_to_plain(input: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn collect_text(node: &Handle, out: &mut String) {
-    match &node.data {
-        NodeData::Text { contents } => out.push_str(&contents.borrow()),
-        NodeData::Element { name, .. } => {
-            let local: &str = &name.local;
-            if name.ns != ns!(html) || DROPPED_WITH_CONTENT.contains(&local) {
-                return;
-            }
-            if is_block(local) {
+/// Iterative text collection (no recursion, see [`write_node`]).
+fn collect_text(root: &Handle, out: &mut String) {
+    enum Item {
+        Node(Handle),
+        Space,
+    }
+    let mut stack = vec![Item::Node(root.clone())];
+    while let Some(item) = stack.pop() {
+        let node = match item {
+            Item::Space => {
                 out.push(' ');
+                continue;
             }
-            for child in node.children.borrow().iter() {
-                collect_text(child, out);
+            Item::Node(node) => node,
+        };
+        let block = match &node.data {
+            NodeData::Text { contents } => {
+                out.push_str(&contents.borrow());
+                continue;
             }
-            if is_block(local) {
-                out.push(' ');
+            NodeData::Element { name, .. } => {
+                let local: &str = &name.local;
+                if name.ns != ns!(html) || DROPPED_WITH_CONTENT.contains(&local) {
+                    continue;
+                }
+                is_block(local)
             }
+            _ => false,
+        };
+        if block {
+            out.push(' ');
+            stack.push(Item::Space);
         }
-        _ => {
-            for child in node.children.borrow().iter() {
-                collect_text(child, out);
-            }
+        for child in node.children.borrow().iter().rev() {
+            stack.push(Item::Node(child.clone()));
         }
     }
 }
@@ -205,7 +306,36 @@ fn is_block(local: &str) -> bool {
     )
 }
 
+/// One step of the iterative walk: visit a node, or close a kept element.
+enum Step {
+    Visit(Handle, usize),
+    Close(&'static str),
+}
+
+/// Serialises the kept subset of `node`. The walk uses an explicit stack, never recursion:
+/// an input with thousands of nested wrappers cannot overflow the thread stack.
 fn write_node(node: &Handle, out: &mut String, changed: &mut bool, depth: usize) {
+    let mut stack = vec![Step::Visit(node.clone(), depth)];
+    while let Some(step) = stack.pop() {
+        match step {
+            Step::Close(tag) => {
+                out.push_str("</");
+                out.push_str(tag);
+                out.push('>');
+            }
+            Step::Visit(node, depth) => visit(&node, depth, out, changed, &mut stack),
+        }
+    }
+}
+
+/// Pushes `node`'s children (in reverse, so they pop in document order).
+fn push_children(node: &Handle, depth: usize, stack: &mut Vec<Step>) {
+    for child in node.children.borrow().iter().rev() {
+        stack.push(Step::Visit(child.clone(), depth));
+    }
+}
+
+fn visit(node: &Handle, depth: usize, out: &mut String, changed: &mut bool, stack: &mut Vec<Step>) {
     match &node.data {
         NodeData::Text { contents } => escape_text(&contents.borrow(), out),
         NodeData::Element { name, attrs, .. } => {
@@ -214,16 +344,18 @@ fn write_node(node: &Handle, out: &mut String, changed: &mut bool, depth: usize)
                 *changed = true;
                 return;
             }
-            let keep = KEPT_ELEMENTS.contains(&local) && depth < MAX_DEPTH;
-            if !keep {
+            let kept = KEPT_ELEMENTS
+                .iter()
+                .copied()
+                .find(|k| *k == local)
+                .filter(|_| depth < MAX_DEPTH);
+            let Some(tag) = kept else {
                 *changed = true;
-                for child in node.children.borrow().iter() {
-                    write_node(child, out, changed, depth);
-                }
+                push_children(node, depth, stack);
                 return;
-            }
+            };
             let attrs = attrs.borrow();
-            if local == "a" {
+            if tag == "a" {
                 let href = attrs
                     .iter()
                     .find(|a| a.name.ns == ns!() && a.name.local == local_name!("href"))
@@ -235,9 +367,7 @@ fn write_node(node: &Handle, out: &mut String, changed: &mut bool, depth: usize)
                 let Some(target) = safe else {
                     // A link without a safe target keeps its text only.
                     *changed = true;
-                    for child in node.children.borrow().iter() {
-                        write_node(child, out, changed, depth);
-                    }
+                    push_children(node, depth, stack);
                     return;
                 };
                 out.push_str("<a href=\"");
@@ -245,9 +375,9 @@ fn write_node(node: &Handle, out: &mut String, changed: &mut bool, depth: usize)
                 out.push_str("\" rel=\"noopener\">");
             } else {
                 out.push('<');
-                out.push_str(local);
+                out.push_str(tag);
                 for attr in attrs.iter() {
-                    let kept_span = matches!(local, "th" | "td")
+                    let kept_span = matches!(tag, "th" | "td")
                         && attr.name.ns == ns!()
                         && (&*attr.name.local == "colspan" || &*attr.name.local == "rowspan")
                         && is_small_number(&attr.value);
@@ -259,24 +389,16 @@ fn write_node(node: &Handle, out: &mut String, changed: &mut bool, depth: usize)
                 }
                 out.push('>');
             }
-            if local == "br" {
+            if tag == "br" {
                 return;
             }
-            for child in node.children.borrow().iter() {
-                write_node(child, out, changed, depth + 1);
-            }
-            out.push_str("</");
-            out.push_str(local);
-            out.push('>');
+            stack.push(Step::Close(tag));
+            push_children(node, depth + 1, stack);
         }
         NodeData::Comment { .. }
         | NodeData::Doctype { .. }
         | NodeData::ProcessingInstruction { .. } => *changed = true,
-        NodeData::Document => {
-            for child in node.children.borrow().iter() {
-                write_node(child, out, changed, depth);
-            }
-        }
+        NodeData::Document => push_children(node, depth, stack),
     }
 }
 
@@ -354,6 +476,48 @@ mod tests {
 
     fn clean(input: &str) -> String {
         sanitize_rich_text(input).html
+    }
+
+    /// Review R1: deep nesting neither overflows the stack nor holds the CPU: above
+    /// `MAX_SCANNED_DEPTH` the text is kept without markup, without parsing.
+    #[test]
+    fn deep_nesting_does_not_overflow_the_stack() {
+        let depth = 50_000;
+        for (open, close) in [("<div>", "</div>"), ("<blockquote>", "</blockquote>")] {
+            let input = format!("{}texte{}", open.repeat(depth), close.repeat(depth));
+            let out = std::thread::Builder::new()
+                .stack_size(256 * 1024)
+                .spawn(move || clean(&input))
+                .unwrap()
+                .join()
+                .unwrap();
+            assert_eq!(out, "<p>texte</p>");
+        }
+        // Below the limit the markup is parsed and kept up to `MAX_DEPTH` levels.
+        let input = format!(
+            "{}texte{}",
+            "<blockquote>".repeat(200),
+            "</blockquote>".repeat(200)
+        );
+        let out = clean(&input);
+        assert_eq!(out.matches("<blockquote>").count(), MAX_DEPTH);
+        assert_eq!(out.matches("</blockquote>").count(), MAX_DEPTH);
+        assert!(out.contains("texte"));
+        assert_eq!(
+            rich_text_to_plain(&format!(
+                "{}a &amp; b{}",
+                "<div>".repeat(50_000),
+                "</div>".repeat(50_000)
+            )),
+            "a &amp; b"
+        );
+        assert_eq!(
+            rich_text_to_plain("<p>Laine &amp; coton</p><ul><li>doux</li></ul>"),
+            "Laine & coton doux"
+        );
+        // Unclosed paragraphs and list items do not count as nesting.
+        let sloppy = "<p>a".repeat(1_000);
+        assert!(clean(&sloppy).matches("<p>").count() == 1_000);
     }
 
     /// Every `<` of the output opens or closes an allowed element (text `<` is escaped), and

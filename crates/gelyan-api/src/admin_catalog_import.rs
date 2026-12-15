@@ -674,16 +674,26 @@ async fn receive_files(
 ) -> Result<(u64, Option<u64>), ApiError> {
     let mut csv_bytes = None;
     let mut zip_bytes = None;
+    // The field being read when the whole body went over its limit (the CSV comes first).
+    let mut current = "csv".to_owned();
     loop {
         let field = match multipart.next_field().await {
             Ok(Some(f)) => f,
             Ok(None) => break,
             Err(err) if err.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-                return Err(file_too_large("images", rt.limits.max_zip_bytes, BASE));
+                let limit = if current == "images" {
+                    rt.limits.max_zip_bytes
+                } else {
+                    rt.limits.max_csv_bytes
+                };
+                return Err(file_too_large(&current, limit, BASE));
             }
             Err(_) => return Err(invalid_upload("the upload could not be read", BASE)),
         };
         let name = field.name().unwrap_or_default().to_owned();
+        if name == "csv" || name == "images" {
+            current.clone_from(&name);
+        }
         let (file_name, limit) = match name.as_str() {
             "csv" if csv_bytes.is_none() => (files::CSV_FILE, rt.limits.max_csv_bytes),
             "images" if zip_bytes.is_none() => (files::ZIP_FILE, rt.limits.max_zip_bytes),
@@ -946,10 +956,15 @@ pub async fn get_catalog_import_report_csv(
     let inst = format!("{BASE}/{id}/report.csv");
     ensure_permission(&auth, &inst)?;
     let rt = runtime(&state, &inst)?;
-    let path = service::report_csv_file(&state.db, &rt.files, id)
+    let download = service::report_csv_file(&state.db, &rt.files, id)
         .await
         .map_err(|e| ApiError::from(e).with_instance(&inst))?;
-    let file = tokio::fs::File::open(&path).await.map_err(|_| {
+    let opened = tokio::fs::File::open(&download.path).await;
+    if download.temporary {
+        // The open handle keeps the data readable; the per-request copy leaves no trace.
+        let _ = tokio::fs::remove_file(&download.path).await;
+    }
+    let file = opened.map_err(|_| {
         ApiError::from(GelyanError::NotFound {
             resource: "catalog import report".to_owned(),
         })

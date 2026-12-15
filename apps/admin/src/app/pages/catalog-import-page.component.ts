@@ -182,12 +182,20 @@ export class CatalogImportPageComponent {
   });
   protected readonly missingMappings = computed(() => this.mappingRows().filter((r) => !r.target).length);
 
+  /** Channel name for the price preview (never the raw code). */
+  protected channelName(code: string): string {
+    return this.channels().find((c) => c.code === code)?.name ?? 'Canal inconnu';
+  }
+
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private upload: Subscription | null = null;
   private lastStatus: string | null = null;
+  /** Set on destroy: a request still in flight must not re-arm polling afterwards. */
+  private destroyed = false;
 
   constructor() {
     this.destroy.onDestroy(() => {
+      this.destroyed = true;
       this.stopPolling();
       this.upload?.unsubscribe();
     });
@@ -235,9 +243,14 @@ export class CatalogImportPageComponent {
       }
     }
     this.reportVersion.update((v) => v + 1);
+    this.schedule(RUNNING.has(item.status) ? POLL_MS : null);
+  }
+
+  /** (Re)arms the next refresh, never once the page is gone. */
+  private schedule(delay: number | null): void {
     this.stopPolling();
-    if (RUNNING.has(item.status)) {
-      this.pollTimer = setTimeout(() => void this.refresh(), POLL_MS);
+    if (delay !== null && !this.destroyed) {
+      this.pollTimer = setTimeout(() => void this.refresh(), delay);
     }
   }
 
@@ -250,17 +263,24 @@ export class CatalogImportPageComponent {
 
   protected async refresh(): Promise<void> {
     const item = this.current();
-    if (!item) {
+    if (!item || this.destroyed) {
       return;
     }
     try {
-      this.show(await firstValueFrom(this.api.getAdminCatalogImport(item.id)));
+      const fresh = await firstValueFrom(this.api.getAdminCatalogImport(item.id));
+      if (this.destroyed) {
+        return;
+      }
+      this.show(fresh);
       if (FINAL.has(this.current()?.status ?? '')) {
         await this.reloadHistory();
       }
     } catch (err) {
+      if (this.destroyed) {
+        return;
+      }
       this.error.set(translateAdminApiError(err, 'L’import n’a pas pu être actualisé.'));
-      this.pollTimer = setTimeout(() => void this.refresh(), POLL_MS * 3);
+      this.schedule(POLL_MS * 3);
     }
   }
 

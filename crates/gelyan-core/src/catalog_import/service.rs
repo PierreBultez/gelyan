@@ -542,12 +542,21 @@ pub async fn report_entries(
         })?
 }
 
-/// Path of the downloadable report (written on demand while the import is not finished).
+/// The downloadable report file.
+#[derive(Debug)]
+pub struct ReportDownload {
+    pub path: PathBuf,
+    /// Written for this request only: the caller deletes it once it has opened it.
+    pub temporary: bool,
+}
+
+/// The downloadable report: the final `report.csv`, or a copy written for this request while
+/// the import is not finished (a unique name, so concurrent downloads never share a file).
 pub async fn report_csv_file(
     pool: &PgPool,
     store: &ImportFileStore,
     id: Uuid,
-) -> Result<PathBuf, GelyanError> {
+) -> Result<ReportDownload, GelyanError> {
     let (status, grouped, present) = grouped_entries(pool, store, id).await?;
     if !present {
         return Err(report_gone());
@@ -555,16 +564,22 @@ pub async fn report_csv_file(
     let jsonl = store.file(id, files::REPORT_JSONL_FILE);
     let final_csv = store.file(id, files::REPORT_CSV_FILE);
     if status.is_final() && status != ImportStatus::Failed && final_csv.exists() {
-        return Ok(final_csv);
+        return Ok(ReportDownload {
+            path: final_csv,
+            temporary: false,
+        });
     }
-    let out = store.file(id, "report-download.csv");
+    let out = store.file(id, &format!("report-download-{}.csv", Uuid::now_v7()));
     let target = out.clone();
     tokio::task::spawn_blocking(move || write_report_csv(&jsonl, &grouped, &target))
         .await
         .map_err(|e| GelyanError::Internal {
             message: format!("report task failed: {e}"),
         })??;
-    Ok(out)
+    Ok(ReportDownload {
+        path: out,
+        temporary: true,
+    })
 }
 
 /// Housekeeping (§2): delete the files of imports finished more than 30 days ago and record
@@ -598,10 +613,40 @@ pub async fn purge_expired_import_files(
         .map_err(db_err)?;
         cleaned += done.rows_affected();
     }
+    cleaned += purge_orphan_import_dirs(pool, store).await?;
     if cleaned > 0 {
         tracing::info!(cleaned, "catalog import files purged");
     }
     Ok(cleaned)
+}
+
+/// Upload folders untouched for this long with no import row are abandoned uploads.
+pub const ORPHAN_UPLOAD_HOURS: u64 = 24;
+
+/// Delete upload folders that never got a database row (client disconnected mid-upload,
+/// crash between the upload and its registration) once they are a day old.
+async fn purge_orphan_import_dirs(
+    pool: &PgPool,
+    store: &ImportFileStore,
+) -> Result<u64, GelyanError> {
+    let cutoff = std::time::SystemTime::now()
+        .checked_sub(std::time::Duration::from_secs(ORPHAN_UPLOAD_HOURS * 3600))
+        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+    let stale = store.stale_import_dirs(cutoff).await?;
+    if stale.is_empty() {
+        return Ok(0);
+    }
+    let known: Vec<Uuid> =
+        sqlx::query_scalar!("SELECT id FROM catalog_imports WHERE id = ANY($1)", &stale)
+            .fetch_all(pool)
+            .await
+            .map_err(db_err)?;
+    let mut removed = 0;
+    for id in stale.into_iter().filter(|id| !known.contains(id)) {
+        store.delete_import(id).await?;
+        removed += 1;
+    }
+    Ok(removed)
 }
 
 fn ser_err(e: serde_json::Error) -> GelyanError {
