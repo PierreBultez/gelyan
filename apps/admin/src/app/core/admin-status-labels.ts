@@ -162,6 +162,11 @@ export const PICKUP_CARRIER_STATUS_LABELS: Readonly<Record<string, AdminStatusLa
   disabled: { label: 'Désactivé', family: 'neutral' },
   missing_credentials: { label: 'Identifiants manquants', family: 'warn' },
   invalid_credentials: { label: 'Identifiants invalides', family: 'danger' },
+  credentials_refused: { label: 'Identifiants refusés', family: 'danger' },
+  missing_product_code: { label: 'Code produit manquant', family: 'warn' },
+  product_code_refused: { label: 'Code produit refusé', family: 'danger' },
+  request_refused: { label: 'Recherche refusée', family: 'danger' },
+  network_disabled: { label: 'Appels désactivés', family: 'neutral' },
   ready: { label: 'Prêt', family: 'done' },
   unavailable: { label: 'Indisponible', family: 'warn' },
 };

@@ -18,8 +18,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use gelyan_ext::{
-    CarrierErrorCategory, ConfigResolver, GelyanModule, PickupCarrierStatus, PickupPoint,
-    PickupPointSearch, ShippingCarrier, ShippingRateQuote, ShippingRateRequest, carrier_error,
+    CarrierErrorCategory, ConfigResolver, GelyanModule, PickupCarrierStatus,
+    PickupConnectionOutcome, PickupPoint, PickupPointSearch, ShippingCarrier, ShippingRateQuote,
+    ShippingRateRequest, carrier_error,
 };
 use gelyan_types::{
     ConfigSectionSchema, ConfigSectionSchemaWithMetadata, GelyanError, Money, Scope,
@@ -36,14 +37,14 @@ pub use config::{
     METHOD_RELAY_XL, MONDIAL_RELAY_CARRIER_CODE, MONDIAL_RELAY_MODULE_ID, MondialRelayConfig,
     WeightBandRow, config_section_schema_with_defaults, default_weight_bands,
 };
+/// Kept for callers of P1.4b, which imported them from this crate (P14C-028). They now live in
+/// `gelyan-shipping-support`, shared by every carrier.
+pub use gelyan_shipping_support::{CONNECT_TIMEOUT, MAX_RESPONSE_BYTES, REQUEST_TIMEOUT};
+pub use gelyan_shipping_support::{Clock, is_closed_for_coming_week, paris_date_of};
 pub use soap::{
-    CONNECT_TIMEOUT, MAX_RESPONSE_BYTES, OFFICIAL_API1_ENDPOINT, REQUEST_TIMEOUT, Wsi4Outcome,
-    Wsi4SearchParams, build_wsi4_soap_envelope, is_closed_for_coming_week, paris_date_of,
+    OFFICIAL_API1_ENDPOINT, Wsi4Outcome, Wsi4SearchParams, build_wsi4_soap_envelope,
     parse_loopback_test_endpoint, parse_wsi4_response,
 };
-
-/// Injectable clock for deterministic 7-day closure filtering tests.
-pub type Clock = Arc<dyn Fn() -> OffsetDateTime + Send + Sync>;
 
 /// Official Mondial Relay shipping carrier (`mondial_relay`).
 #[derive(Clone)]
@@ -72,7 +73,7 @@ impl MondialRelayCarrier {
     /// Construct a Mondial Relay carrier targeting the fixed official HTTPS endpoint.
     pub fn new(config: MondialRelayConfig) -> Result<Self, GelyanError> {
         config.validate()?;
-        let http = soap::build_http_client()?;
+        let http = gelyan_shipping_support::build_http_client()?;
         Ok(Self {
             config,
             config_resolver: None,
@@ -90,6 +91,7 @@ impl MondialRelayCarrier {
     /// Override the endpoint ONLY with a validated literal loopback URL for local/E2E mock tests.
     pub fn with_loopback_test_origin(mut self, origin: &str) -> Result<Self, GelyanError> {
         self.endpoint = parse_loopback_test_endpoint(origin)?;
+        self.http = gelyan_shipping_support::build_loopback_http_client()?;
         Ok(self)
     }
 
@@ -549,7 +551,7 @@ impl ShippingCarrier for MondialRelayCarrier {
         &self,
         channel_id: Uuid,
         store_id: Uuid,
-    ) -> Result<usize, GelyanError> {
+    ) -> Result<PickupConnectionOutcome, GelyanError> {
         let cfg = self.resolve_config_for_scope(channel_id, store_id).await?;
         let Some((enseigne, private_key)) = cfg.valid_credentials() else {
             return Err(carrier_error(CarrierErrorCategory::Misconfigured));
@@ -582,8 +584,10 @@ impl ShippingCarrier for MondialRelayCarrier {
         let envelope = build_wsi4_soap_envelope(&params, private_key)?;
         let body = soap::send_wsi4_request(&self.http, &self.endpoint, envelope).await?;
         match parse_wsi4_response(&body, probe_method, 1_000, self.today_paris(), true)? {
-            Wsi4Outcome::Points(pts) => Ok(pts.len()),
-            Wsi4Outcome::PointNotFound => Ok(0),
+            Wsi4Outcome::Points(pts) => Ok(PickupConnectionOutcome::Ready {
+                points_found: pts.len(),
+            }),
+            Wsi4Outcome::PointNotFound => Ok(PickupConnectionOutcome::Ready { points_found: 0 }),
         }
     }
 }
@@ -671,6 +675,17 @@ mod tests {
 </soap:Envelope>"#
     }
 
+    /// Per weekday: `None` not provided, `Some(true)` closed, `Some(false)` open.
+    fn day_states(days: &[gelyan_ext::OpeningDay]) -> Vec<Option<bool>> {
+        (1..=7_u8)
+            .map(|w| {
+                days.iter()
+                    .find(|d| d.weekday == w)
+                    .map(|d| d.slots.is_empty())
+            })
+            .collect()
+    }
+
     #[test]
     fn md5_security_key_matches_documented_concatenation_order() {
         let params = Wsi4SearchParams::for_postcode_search(
@@ -752,6 +767,13 @@ mod tests {
         assert_eq!(pts[0].distance_meters, Some(320));
         assert_eq!(pts[0].point_kind, PickupPointKind::Shop);
         assert_eq!(pts[0].opening_hours[0].slots.len(), 2);
+        // P14C-011: only the days the carrier gave; the others are "not provided", not closed.
+        let given: Vec<u8> = pts[0].opening_hours.iter().map(|d| d.weekday).collect();
+        assert_eq!(given, [1, 2, 7]);
+        assert!(pts[0].opening_hours[2].slots.is_empty());
+        let shown = day_states(&pts[0].opening_hours);
+        assert_eq!(shown[2], None, "Wednesday is not provided");
+        assert_eq!(shown[6], Some(true), "Sunday is given and closed");
         assert_eq!(pts[0].closures.len(), 1);
         assert_eq!(pts[0].closures[0].from, date!(2026 - 12 - 24));
         assert_eq!(pts[0].closures[0].to, date!(2026 - 12 - 26));
@@ -1169,24 +1191,24 @@ mod tests {
     #[test]
     fn p14b_001_http_refusals_are_not_outages() {
         assert_eq!(
-            soap::classify_http_status(400),
+            gelyan_shipping_support::classify_http_status(400),
             CarrierErrorCategory::Rejected
         );
         assert_eq!(
-            soap::classify_http_status(401),
+            gelyan_shipping_support::classify_http_status(401),
             CarrierErrorCategory::Misconfigured
         );
         assert_eq!(
-            soap::classify_http_status(403),
+            gelyan_shipping_support::classify_http_status(403),
             CarrierErrorCategory::Misconfigured
         );
         assert_eq!(
-            soap::classify_http_status(404),
+            gelyan_shipping_support::classify_http_status(404),
             CarrierErrorCategory::Rejected
         );
         for transient in [302, 408, 429, 500, 502, 503, 504] {
             assert_eq!(
-                soap::classify_http_status(transient),
+                gelyan_shipping_support::classify_http_status(transient),
                 CarrierErrorCategory::Unavailable
             );
         }

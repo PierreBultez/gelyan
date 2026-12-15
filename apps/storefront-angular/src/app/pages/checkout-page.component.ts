@@ -178,6 +178,11 @@ function addressLine(
   return `${name}, ${street1}${street2 ? `, ${street2}` : ''}, ${postcode} ${city}, ${country}`;
 }
 
+const WITHDRAWN_SHIPPING = 'Ce mode de livraison n’est plus proposé. Choisissez-en un autre.';
+const RATES_FAILED = 'Les modes de livraison ne peuvent pas être chargés. Réessayez.';
+const NOTHING_LEFT =
+  'Ce mode de livraison n’est plus proposé, et aucun autre n’est disponible pour cette commande. Réessayez plus tard.';
+
 /**
  * Checkout (maquette « Checkout »): one page, 4 numbered fieldsets (Coordonnées, Adresse + billing
  * address + B2B, Livraison, Paiement), CGV checkbox right above the Art. L221-14 button « Commande
@@ -432,12 +437,12 @@ function addressLine(
 
               @if (cart.requires_shipping) {
                 <fieldset id="shipping" tabindex="-1" class="kp-panel kp-pad kp-stack m-0 gap-3" data-testid="shipping-fieldset"
-                  [attr.aria-describedby]="shippingError() ? 'shipping-error' : null">
+                  [attr.aria-describedby]="shippingNotice() ? 'shipping-error' : null">
                   <legend class="kp-row float-left mb-4 w-full gap-3">
                     <span class="kp-section-n" aria-hidden="true">3</span><span class="kp-h4">Livraison</span>
                   </legend>
-                  @if (shippingError()) {
-                    <p class="kp-error" id="shipping-error"><kp-icon name="error" /><span>{{ shippingError() }}</span></p>
+                  @if (shippingNotice(); as notice) {
+                    <p class="kp-error" id="shipping-error"><kp-icon name="error" /><span>{{ notice }}</span></p>
                   }
                   @if (cartState.shippingRatesLoading() && cartState.shippingRates().length === 0) {
                     <p role="status" class="kp-muted">Recherche des modes de livraison…</p>
@@ -445,7 +450,7 @@ function addressLine(
                     <button kpButton="secondary" type="button" class="self-start" (click)="retryRates()">Recharger les modes de livraison</button>
                   } @else if (cartState.shippingRates().length === 0) {
                     <kp-alert tone="warning" heading="Aucune livraison possible">
-                      Aucun mode de livraison n’est proposé pour cette adresse. Choisissez une autre adresse de livraison.
+                      Aucun mode de livraison n’est disponible pour cette commande. Vérifiez votre adresse, ou réessayez plus tard.
                     </kp-alert>
                   } @else {
                     @for (rate of cartState.shippingRates(); track rateKeyOf(rate)) {
@@ -473,10 +478,11 @@ function addressLine(
                           [initialCountry]="cart.pickup_point_snapshot?.country_code ?? model().countryCode"
                           [initialPostcode]="cart.pickup_point_snapshot?.postcode ?? model().postcode"
                           [countries]="countries()"
-                          [selectedSnapshot]="cart.pickup_point_snapshot ?? null"
+                          [selectedSnapshot]="confirmedPickupPoint()"
                           [allowedCountries]="activeRate.pickup_countries"
                           (selectingChange)="pickupSelecting.set($event)"
                           (pointSelected)="onPickupPointSelected()"
+                          (searchUnavailable)="onPickupSearchUnavailable()"
                         />
                         <div
                           class="kp-form2 border border-border bg-surface p-4"
@@ -682,6 +688,11 @@ export class CheckoutPageComponent implements OnInit {
   protected readonly pickupSelecting = signal(false);
   protected readonly updatingDestination = signal(false);
   protected readonly ratesFailed = signal(false);
+  /** Rates were read at least once: an empty list then means that nothing is offered. */
+  private readonly ratesLoaded = signal(false);
+  private ratesRefreshSeq = 0;
+  /** Latest rates reload: an order waits for it, then reads the methods it returned (P14C-003). */
+  private ratesRefresh: Promise<void> = Promise.resolve();
   protected readonly pageError = signal<string | null>(null);
   protected readonly showCartLink = signal(false);
   protected readonly shippingError = signal<string | null>(null);
@@ -893,15 +904,46 @@ export class CheckoutPageComponent implements OnInit {
   /** Missing shipping method (physical goods, an enabled carrier) — reported with the fields. */
   protected readonly shippingMissing = computed(() => {
     const cart = this.cartState.cart();
-    return !!cart?.requires_shipping && !this.selectedShippingKey();
+    // Rates that failed to load cannot confirm that the chosen method is still offered.
+    return (
+      !!cart?.requires_shipping &&
+      (!this.selectedShippingKey() || this.shippingWithdrawn() || this.ratesFailed())
+    );
   });
+
+  /** The cart still names a method the shop no longer offers (refused carrier account, for one). */
+  protected readonly shippingWithdrawn = computed(
+    () =>
+      !!this.selectedShippingKey() &&
+      !this.selectedRate() &&
+      this.ratesLoaded() &&
+      !this.ratesFailed() &&
+      !this.cartState.shippingRatesLoading(),
+  );
+
+  /** Also explains why no method is checked when the page still holds a withdrawn one. */
+  protected readonly shippingNotice = computed(
+    () => this.shippingError() ?? (this.shippingWithdrawn() ? this.withdrawnMessage() : null),
+  );
+
+  private readonly withdrawnMessage = computed(() =>
+    this.cartState.shippingRates().length > 0 ? WITHDRAWN_SHIPPING : NOTHING_LEFT,
+  );
 
   protected readonly isPickupDelivery = computed(() => this.selectedRate()?.is_pickup_point === true);
 
-  protected readonly pickupPointMissing = computed(() => {
-    const cart = this.cartState.cart();
-    return this.isPickupDelivery() && !cart?.pickup_point_snapshot;
+  /** The cart's frozen point, only when it belongs to the selected carrier and method. */
+  protected readonly confirmedPickupPoint = computed(() => {
+    const rate = this.selectedRate();
+    const snap = this.cartState.cart()?.pickup_point_snapshot;
+    return snap && rate?.carrier_code === snap.carrier_code && rate.method_code === snap.method_code
+      ? snap
+      : null;
   });
+
+  protected readonly pickupPointMissing = computed(
+    () => this.isPickupDelivery() && !this.confirmedPickupPoint(),
+  );
 
   protected readonly invalidFields = computed(() => {
     const fields = this.fieldOrder
@@ -1179,6 +1221,26 @@ export class CheckoutPageComponent implements OnInit {
     void this.refreshRates();
   }
 
+  /** A refused merchant account withdraws the method: show what is still offered. */
+  protected async onPickupSearchUnavailable(): Promise<void> {
+    await this.refreshRates();
+    this.reportWithdrawnShipping();
+  }
+
+  /**
+   * Explain a withdrawn method next to the remaining ones. `false` when it is still offered.
+   * `chosen` is the method of the order: reading the cart again already clears a withdrawn one.
+   */
+  private reportWithdrawnShipping(chosen = this.selectedShippingKey()): boolean {
+    const offered = this.cartState.shippingRates().some((r) => this.rateKeyOf(r) === chosen);
+    if (this.ratesFailed() || !chosen || offered) {
+      return false;
+    }
+    this.shippingError.set(this.withdrawnMessage());
+    setTimeout(() => this.document.getElementById('shipping')?.focus());
+    return true;
+  }
+
   private async applyShipping(rate: ShippingRateOptionDto, wasPickup: boolean): Promise<void> {
     this.selectingShipping.set(true);
     this.shippingError.set(null);
@@ -1205,13 +1267,35 @@ export class CheckoutPageComponent implements OnInit {
     await this.refreshRates();
   }
 
-  private async refreshRates(): Promise<void> {
+  private refreshRates(): Promise<void> {
+    this.ratesRefresh = this.loadRates(++this.ratesRefreshSeq);
+    return this.ratesRefresh;
+  }
+
+  /** Wait until no rates reload is pending, even one started while waiting. */
+  private async settledRates(): Promise<void> {
+    let pending: Promise<void>;
+    do {
+      pending = this.ratesRefresh;
+      await pending;
+    } while (pending !== this.ratesRefresh);
+  }
+
+  private async loadRates(seq: number): Promise<void> {
+    // Only the latest reload decides: an older one that fails later must not block the order. A
+    // failure stays visible until a reload succeeds, so no order leaves while one is pending.
     try {
-      this.ratesFailed.set(false);
       await this.cartState.loadShippingRates();
+      if (seq === this.ratesRefreshSeq) {
+        this.ratesFailed.set(false);
+        this.ratesLoaded.set(true);
+      }
     } catch (err) {
+      if (seq !== this.ratesRefreshSeq) {
+        return;
+      }
       this.ratesFailed.set(true);
-      this.shippingError.set(problemMessage(err, 'Les modes de livraison ne peuvent pas être chargés. Réessayez.'));
+      this.shippingError.set(problemMessage(err, RATES_FAILED));
     }
   }
 
@@ -1286,6 +1370,8 @@ export class CheckoutPageComponent implements OnInit {
       this.pendingDestinationRun?.();
       await this.destinationSync;
       await this.shippingSelection;
+      // The order is checked against the methods of the latest reload, never an older list.
+      await this.settledRates();
       await this.placeOrder();
     } finally {
       this.submitting.set(false);
@@ -1304,7 +1390,13 @@ export class CheckoutPageComponent implements OnInit {
 
     if (this.shippingMissing() || this.pickupPointMissing() || !paymentMethod) {
       if (this.shippingMissing()) {
-        this.shippingError.set('Choisissez un mode de livraison pour commander.');
+        this.shippingError.set(
+          this.ratesFailed()
+            ? RATES_FAILED
+            : this.shippingWithdrawn()
+              ? this.withdrawnMessage()
+              : 'Choisissez un mode de livraison pour commander.',
+        );
       } else if (this.pickupPointMissing()) {
         this.shippingError.set('Choisissez un point relais avant de valider votre commande.');
       }
@@ -1314,7 +1406,7 @@ export class CheckoutPageComponent implements OnInit {
 
     const v = this.model();
     const isPickup = this.isPickupDelivery();
-    const pickupSnap = cart.pickup_point_snapshot ?? null;
+    const pickupSnap = this.confirmedPickupPoint();
     const company = v.isCompany ? v.companyName.trim() : '';
     const countryName = (code: string) => this.countries().find((c) => c.code === code)?.name_fr ?? code;
     // A picked saved address keeps its recipient company (delivery at a workplace) and region,
@@ -1444,12 +1536,15 @@ export class CheckoutPageComponent implements OnInit {
         this.revealErrors();
         return;
       case 'pickup_point_unavailable':
-      case 'pickup_point_required':
+      case 'pickup_point_required': {
+        const chosen = this.selectedShippingKey();
         await this.cartState.loadCart().catch(() => undefined);
         await this.refreshRates();
+        if (this.reportWithdrawnShipping(chosen)) return;
         this.shippingError.set(problemMessage(err, 'Ce point relais n’est plus disponible. Choisissez-en un autre.'));
         setTimeout(() => this.document.getElementById('pickup-picker')?.focus());
         return;
+      }
       case 'invalid_pickup_recipient': {
         const target = pickupRecipientFieldInError(problem?.extensions['errors']);
         this.pageError.set(target?.message ?? problemMessage(err, 'Vérifiez les coordonnées du destinataire du colis.'));

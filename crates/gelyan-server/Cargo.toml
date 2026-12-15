@@ -20,6 +20,7 @@ gelyan-payment-bank-transfer.workspace = true
 gelyan-payment-stripe.workspace = true
 gelyan-search-meilisearch.workspace = true
 gelyan-shipping-standard.workspace = true
+gelyan-shipping-chronopost.workspace = true
 gelyan-shipping-mondial-relay.workspace = true
 gelyan-types.workspace = true
 dotenvy.workspace = true

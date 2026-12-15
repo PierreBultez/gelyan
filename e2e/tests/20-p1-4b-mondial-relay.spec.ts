@@ -1,6 +1,4 @@
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { type Page, expect as baseExpect, request, test } from '@playwright/test';
+import { expect as baseExpect, request, test } from '@playwright/test';
 
 import {
   E2E,
@@ -12,6 +10,14 @@ import {
   dismissCookieNotice,
   expectNoAxeViolations,
 } from '../support/env';
+import {
+  RECIPIENT_PHONE,
+  RECIPIENT_PHONE_E164,
+  attachNoExternalRequestsGuard,
+  fillBillingAndRecipient,
+  mailedMessage,
+  servicesLogWithWitness,
+} from '../support/pickup';
 
 /**
  * Sprint P1.4b — Pick-up point delivery & Mondial Relay (R1, R2, R3):
@@ -31,12 +37,9 @@ test.describe.configure({ mode: 'serial', timeout: 240_000 });
 test.use({ actionTimeout: 25_000 });
 const expect = baseExpect.configure({ timeout: 30_000 });
 
-const STATE_DIR = resolve(__dirname, '../../.gelyan-e2e');
 const ENSEIGNE = 'BDTEST13';
 const PRIVATE_KEY = 'TestAPI1key';
 const CUSTOMER_PASSWORD = 'Kopang12';
-const RECIPIENT_PHONE = '06 44 55 66 77';
-const RECIPIENT_PHONE_E164 = '+33644556677';
 
 async function mrControl(body: Record<string, unknown>): Promise<void> {
   const ctx = await request.newContext({ baseURL: E2E.mondialRelayUrl });
@@ -100,33 +103,6 @@ async function enableMondialRelayViaAdminApi(): Promise<string> {
   return channelId;
 }
 
-async function mailedMessage(to: string, pattern: RegExp, after = 0): Promise<string> {
-  const dir = resolve(STATE_DIR, 'mail');
-  let found = '';
-  await expect
-    .poll(
-      () => {
-        if (!existsSync(dir)) return '';
-        let newest = 0;
-        for (const entry of readdirSync(dir, { withFileTypes: true }).filter((f) => f.isFile())) {
-          const file = resolve(dir, entry.name);
-          const at = statSync(file).mtimeMs;
-          if (at < after || at < newest) continue;
-          const text = readFileSync(file, 'utf8');
-          const recipient = /^To: (.*)$/m.exec(text)?.[1]?.trim().toLowerCase();
-          if (recipient === to.toLowerCase() && pattern.test(text)) {
-            newest = at;
-            found = text;
-          }
-        }
-        return found;
-      },
-      { message: `an email to ${to} matching ${pattern}` },
-    )
-    .not.toBe('');
-  return found;
-}
-
 /**
  * French label of the mock's 000101 closure. The mock computes a future period from today (never a
  * fixed date that would expire, P14B-021); the label is formatted here the way the API does.
@@ -138,48 +114,6 @@ async function expectedClosureLabel(): Promise<string> {
       new Date(`${iso.slice(0, 10)}T12:00:00Z`),
     );
   return `Fermé du ${fmt(closure.debut)} au ${fmt(closure.fin)}`;
-}
-
-/**
- * Service logs hold a line of the API and the given non-sensitive witness of the journey just run,
- * so the negative assertions that follow can never pass on an empty or silenced log (P14B-031).
- */
-function servicesLogWithWitness(witnesses: string[]): string {
-  const logs = readFileSync(resolve(STATE_DIR, 'services.log'), 'utf8');
-  expect(logs.includes('[api] '), 'API log captured').toBe(true);
-  for (const witness of witnesses) {
-    expect(logs.includes(witness), `witness log line « ${witness} » present`).toBe(true);
-  }
-  return logs;
-}
-
-function attachNoExternalRequestsGuard(page: Page): string[] {
-  const externalUrls: string[] = [];
-  page.on('request', (req) => {
-    const raw = req.url();
-    if (!raw.startsWith('http://') && !raw.startsWith('https://')) return;
-    const host = new URL(raw).hostname;
-    if (host !== '127.0.0.1' && host !== 'localhost') {
-      externalUrls.push(raw);
-    }
-  });
-  return externalUrls;
-}
-
-async function fillBillingAndRecipient(page: Page, email?: string): Promise<void> {
-  if (email && (await page.locator('#email').count()) > 0) {
-    await page.locator('#email').fill(email);
-  }
-  await page.locator('#firstName').fill('Camille');
-  await page.locator('#lastName').fill('Laurent');
-  await page.locator('#street1').fill('10 rue de Rivoli');
-  await page.locator('#postcode').fill('75001');
-  await page.locator('#city').fill('Paris');
-  await page.locator('#pickupFirstName').fill('Camille');
-  await page.locator('#pickupLastName').fill('Laurent');
-  await page.locator('#pickupPhone').fill(RECIPIENT_PHONE);
-  await choose(page, 'radio', /Virement bancaire/);
-  await choose(page, 'checkbox', /Conditions Générales|conditions générales/i);
 }
 
 test.beforeEach(async () => {
@@ -208,11 +142,13 @@ adminTest('Admin configures Mondial Relay and runs synthetic connection test', a
     await page.getByRole('option', { name: /Canal|Kopang/ }).first().click();
   }
 
-  const testBtn = page.getByTestId('pickup-carrier-test-btn');
+  // Every pick-up carrier has its own panel: act on the Mondial Relay one.
+  const panel = page.locator('[data-testid="pickup-carrier-status-panel"][data-carrier="mondial_relay"]');
+  const testBtn = panel.getByTestId('pickup-carrier-test-btn');
   await expect(testBtn).toBeVisible();
   await expect(testBtn).toBeEnabled();
   await testBtn.click();
-  await expect(page.getByTestId('pickup-carrier-test-result')).toContainText('Connexion réussie');
+  await expect(panel.getByTestId('pickup-carrier-test-result')).toContainText('Connexion réussie');
   // P14B-023: the synthetic probe searches the first enabled country with its fixed postcode.
   const probe = (await mrState()).calls.filter((c) => c.kind === 'search').at(-1);
   expect(probe?.country).toBe('FR');

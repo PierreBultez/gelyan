@@ -10020,6 +10020,7 @@ export const getTestAdminPickupCarrierUrl = (carrierCode: string,
 }
 
 /**
+ * Limited to 10 calls per administrator in 10 minutes: each one uses the merchant's account.
  * @summary Run a synthetic pick-up point lookup (zero customer data) to verify carrier credentials.
  */
 export const testAdminPickupCarrier = async (carrierCode: string,

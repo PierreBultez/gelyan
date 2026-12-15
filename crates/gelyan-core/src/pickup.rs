@@ -23,6 +23,68 @@ pub const PICKUP_CACHE_TTL: Duration = Duration::minutes(15);
 /// Maximum entries retained in the in-memory pick-up search cache.
 pub const PICKUP_CACHE_MAX_ENTRIES: usize = 2048;
 
+/// Opaque version of the settings of a carrier's module, as they apply to one store: a SHA-256 of
+/// the scope, path and last change of every stored value in its scope chain. Holds no value and no
+/// secret, survives restarts, and changes whenever a value is saved or reset. `None` when the
+/// carrier declares no settings module.
+pub async fn pickup_contract_version(
+    executor: impl sqlx::PgExecutor<'_>,
+    module_id: Option<&str>,
+    channel_id: Uuid,
+    store_id: Uuid,
+) -> Result<Option<String>, GelyanError> {
+    let Some(module_id) = module_id else {
+        return Ok(None);
+    };
+    let version: String = sqlx::query_scalar(
+        r"
+        SELECT 'v1:' || encode(sha256(convert_to(coalesce(string_agg(
+                   scope_type || ':' || coalesce(scope_id::text, '') || ':' || path || ':'
+                   || extract(epoch FROM updated_at)::text,
+                   '|' ORDER BY scope_type, scope_id, path), ''), 'UTF8')), 'hex')
+          FROM config_values
+         WHERE module_id = $1
+           AND ((scope_type = 'global' AND scope_id IS NULL)
+             OR (scope_type = 'channel' AND scope_id = $2)
+             OR (scope_type = 'store' AND scope_id = $3))
+        ",
+    )
+    .bind(module_id)
+    .bind(channel_id)
+    .bind(store_id)
+    .fetch_one(executor)
+    .await
+    .map_err(|e| GelyanError::Internal {
+        message: format!("cannot read the carrier settings version: {e}"),
+    })?;
+    Ok(Some(version))
+}
+
+/// Exclusive lock on the settings of module `$1`, held by a save until it commits; orders relying
+/// on a version of those settings hold the same key shared ([`lock_pickup_contract_version`]).
+pub const LOCK_MODULE_SETTINGS_SQL: &str =
+    "SELECT pg_advisory_xact_lock(hashtextextended('gelyan:module-settings:' || $1, 0))";
+
+/// Within an order transaction: block saves of `module_id` until commit, then return the version
+/// in force. Any save committed earlier is seen; any later save waits for this order.
+pub async fn lock_pickup_contract_version(
+    tx: &mut sqlx::PgConnection,
+    module_id: &str,
+    channel_id: Uuid,
+    store_id: Uuid,
+) -> Result<Option<String>, GelyanError> {
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock_shared(hashtextextended('gelyan:module-settings:' || $1, 0))",
+    )
+    .bind(module_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| GelyanError::Internal {
+        message: format!("cannot lock the carrier settings: {e}"),
+    })?;
+    pickup_contract_version(&mut *tx, Some(module_id), channel_id, store_id).await
+}
+
 /// Injectable UTC clock for deterministic tests (24 h snapshot tolerance & 7 d Paris closures).
 pub type PickupClock = Arc<dyn Fn() -> OffsetDateTime + Send + Sync>;
 
@@ -98,11 +160,16 @@ pub struct PickupPointSnapshot {
     pub max_weight_grams: Option<i64>,
     /// Parcel weight (grams) the carrier itself accepted at the last successful lookup.
     ///
-    /// Carriers such as Mondial Relay API1 do not always publish a point's own capacity, so the
+    /// Some carriers do not publish a point's own capacity, so the
     /// proof of eligibility is bound to this weight: a heavier cart must be re-verified by the
     /// carrier and never benefits from the outage tolerance (P14B-002).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked_weight_grams: Option<i64>,
+    /// Version of the carrier's settings under which the carrier accepted this point
+    /// ([`pickup_contract_version`]). A proof obtained under other settings (another account or
+    /// contract product) never benefits from the outage tolerance (P14C-001).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract_version: Option<String>,
 }
 
 impl PickupPointSnapshot {
@@ -143,7 +210,21 @@ impl PickupPointSnapshot {
             checked_at,
             max_weight_grams: point.max_weight_grams,
             checked_weight_grams: None,
+            contract_version: None,
         }
+    }
+
+    /// Record the carrier settings under which this point was accepted.
+    #[must_use]
+    pub fn with_contract_version(mut self, version: Option<String>) -> Self {
+        self.contract_version = version;
+        self
+    }
+
+    /// Whether the proof of this point was obtained under the carrier settings `current`.
+    #[must_use]
+    pub fn proven_under(&self, current: Option<&str>) -> bool {
+        self.contract_version.as_deref() == current
     }
 
     /// Record the parcel weight the carrier accepted during this lookup.
@@ -507,19 +588,7 @@ pub fn today_in_paris(now_utc: OffsetDateTime) -> Date {
     now_utc.date()
 }
 
-/// Returns `true` when every day in `[today_paris, today_paris + 6 days]` is covered by a closure.
-#[must_use]
-pub fn is_closed_for_next_7_days(closures: &[ClosurePeriod], today_paris: Date) -> bool {
-    if closures.is_empty() {
-        return false;
-    }
-    (0..7_i64).all(|offset| {
-        let Some(day) = today_paris.checked_add(Duration::days(offset)) else {
-            return false;
-        };
-        closures.iter().any(|c| day >= c.from && day <= c.to)
-    })
-}
+pub use gelyan_ext::is_closed_for_coming_week as is_closed_for_next_7_days;
 
 /// Format a distance in meters for French storefront display (`850 m`, `2,4 km`, `2 km`).
 ///
@@ -627,9 +696,18 @@ pub fn format_datetime_fr_paris(dt: OffsetDateTime) -> String {
     )
 }
 
+/// Label of a weekday the carrier says nothing about. Never shown as closed.
+const HOURS_NOT_PROVIDED_FR: &str = "Non communiqué";
+
 /// Format carrier [`OpeningDay`] entries into display-ready `fr-FR` rows (Monday..Sunday).
+///
+/// A day listed without slot is closed; a day the carrier does not list is unknown. No listed day
+/// at all means the hours are unknown: no row.
 #[must_use]
 pub fn format_opening_hours_fr(days: &[OpeningDay]) -> Vec<FormattedOpeningDay> {
+    if days.is_empty() {
+        return Vec::new();
+    }
     (1..=7_u8)
         .map(|weekday| {
             let day = days.iter().find(|d| d.weekday == weekday);
@@ -648,7 +726,8 @@ pub fn format_opening_hours_fr(days: &[OpeningDay]) -> Vec<FormattedOpeningDay> 
                     })
                     .collect::<Vec<_>>()
                     .join(", "),
-                _ => "Fermé".to_owned(),
+                Some(_) => "Fermé".to_owned(),
+                None => HOURS_NOT_PROVIDED_FR.to_owned(),
             };
             FormattedOpeningDay {
                 weekday,
@@ -659,9 +738,13 @@ pub fn format_opening_hours_fr(days: &[OpeningDay]) -> Vec<FormattedOpeningDay> 
         .collect()
 }
 
-/// Format snapshot opening hours (`SnapshotOpeningDay`) into display-ready `fr-FR` rows.
+/// Format snapshot opening hours (`SnapshotOpeningDay`), with the rules of
+/// [`format_opening_hours_fr`].
 #[must_use]
 pub fn format_snapshot_opening_hours_fr(days: &[SnapshotOpeningDay]) -> Vec<FormattedOpeningDay> {
+    if days.is_empty() {
+        return Vec::new();
+    }
     (1..=7_u8)
         .map(|weekday| {
             let day = days.iter().find(|d| d.weekday == weekday);
@@ -672,7 +755,8 @@ pub fn format_snapshot_opening_hours_fr(days: &[SnapshotOpeningDay]) -> Vec<Form
                     .map(|slot| format!("{} – {}", slot.opens, slot.closes))
                     .collect::<Vec<_>>()
                     .join(", "),
-                _ => "Fermé".to_owned(),
+                Some(_) => "Fermé".to_owned(),
+                None => HOURS_NOT_PROVIDED_FR.to_owned(),
             };
             FormattedOpeningDay {
                 weekday,
@@ -743,6 +827,8 @@ pub struct PickupSearchCacheKey {
     pub city: Option<String>,
     pub weight_band_grams: i64,
     pub max_results: u8,
+    /// Version of the carrier settings the answer depends on (account, contract product).
+    pub config_version: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -938,6 +1024,7 @@ mod tests {
             city: None,
             weight_band_grams: 1_000,
             max_results: 10,
+            config_version: None,
         };
 
         cache.insert(make_key("75011"), Vec::new());

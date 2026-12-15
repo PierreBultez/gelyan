@@ -35,6 +35,7 @@ use gelyan_payment_stripe::{
     StripeWebhookExtension,
 };
 use gelyan_search_meilisearch::{MeilisearchConfig, MeilisearchEngine};
+use gelyan_shipping_chronopost::ChronopostCarrier;
 use gelyan_shipping_mondial_relay::MondialRelayCarrier;
 use gelyan_shipping_standard::StandardShippingCarrier;
 use gelyan_types::{GelyanError, Scope};
@@ -46,6 +47,7 @@ fn first_party_builder(
     stripe: Arc<StripePaymentProvider>,
     shipping: Arc<StandardShippingCarrier>,
     mondial_relay: Arc<MondialRelayCarrier>,
+    chronopost: Arc<ChronopostCarrier>,
     meilisearch: Arc<MeilisearchEngine>,
 ) -> GelyanBuilder {
     GelyanBuilder::new()
@@ -57,8 +59,30 @@ fn first_party_builder(
         .register_shipping_carrier(shipping)
         .register_module(mondial_relay.clone())
         .register_shipping_carrier(mondial_relay)
+        .register_module(chronopost.clone())
+        .register_shipping_carrier(chronopost)
         .register_module(meilisearch.clone())
         .with_search_engine(meilisearch)
+}
+
+/// Loopback origin of a local carrier mock. Refused outside demo and preproduction, so a
+/// production shop can only ever call the carrier's official endpoint.
+fn carrier_test_origin(
+    variable: &str,
+    error_code: &str,
+    allowed: bool,
+) -> Result<Option<String>, GelyanError> {
+    let origin = std::env::var(variable)
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    if origin.is_some() && !allowed {
+        return Err(configuration_error(
+            error_code,
+            format!("{variable} is only permitted in demo or preproduction mode"),
+        ));
+    }
+    Ok(origin)
 }
 
 #[tokio::main]
@@ -690,18 +714,25 @@ async fn serve() -> Result<(), GelyanError> {
 
     let shipping_standard_base = StandardShippingCarrier::with_defaults();
     let mut mondial_relay_base = MondialRelayCarrier::with_defaults()?;
-    if let Some(test_origin) = env("GELYAN_MONDIAL_RELAY_TEST_ORIGIN")
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-    {
-        if !(demo_mode || preproduction) {
-            return Err(configuration_error(
-                "invalid_mondial_relay_test_origin",
-                "GELYAN_MONDIAL_RELAY_TEST_ORIGIN is only permitted in demo or preproduction mode",
-            ));
-        }
+    if let Some(test_origin) = carrier_test_origin(
+        "GELYAN_MONDIAL_RELAY_TEST_ORIGIN",
+        "invalid_mondial_relay_test_origin",
+        demo_mode || preproduction,
+    )? {
         mondial_relay_base = mondial_relay_base.with_loopback_test_origin(&test_origin)?;
         tracing::info!("Mondial Relay test loopback origin override enabled");
+    }
+    let mut chronopost_base = ChronopostCarrier::with_defaults()?;
+    if let Some(test_origin) = carrier_test_origin(
+        gelyan_shipping_chronopost::TEST_ORIGIN_ENV,
+        "invalid_chronopost_test_origin",
+        demo_mode || preproduction,
+    )? {
+        chronopost_base = chronopost_base.with_loopback_test_origin(&test_origin)?;
+        tracing::info!("Chronopost test loopback origin override enabled");
+    } else if demo_mode {
+        // The public sources give no usable test account: a demo shop never calls the production service.
+        chronopost_base = chronopost_base.with_network_disabled();
     }
 
     let startup_registry = first_party_builder(
@@ -709,6 +740,7 @@ async fn serve() -> Result<(), GelyanError> {
         Arc::new(stripe_base.clone()),
         Arc::new(shipping_standard_base.clone()),
         Arc::new(mondial_relay_base.clone()),
+        Arc::new(chronopost_base.clone()),
         meilisearch.clone(),
     )
     .build()?;
@@ -726,6 +758,7 @@ async fn serve() -> Result<(), GelyanError> {
     let shipping_standard =
         Arc::new(shipping_standard_base.with_config_resolver(config_service.clone()));
     let mondial_relay = Arc::new(mondial_relay_base.with_config_resolver(config_service.clone()));
+    let chronopost = Arc::new(chronopost_base.with_config_resolver(config_service.clone()));
 
     let media_dir = std::env::var("GELYAN_MEDIA_DIR")
         .ok()
@@ -794,6 +827,7 @@ async fn serve() -> Result<(), GelyanError> {
             stripe.clone(),
             shipping_standard,
             mondial_relay,
+            chronopost,
             meilisearch,
         )
         .with_media_storage(media_storage.clone())
@@ -1448,6 +1482,7 @@ mod tests {
             Arc::new(StripePaymentProvider::new(StripeConfig::disabled(true)).expect("stripe")),
             Arc::new(StandardShippingCarrier::with_defaults()),
             Arc::new(MondialRelayCarrier::with_defaults().expect("mondial relay")),
+            Arc::new(ChronopostCarrier::with_defaults().expect("chronopost")),
             Arc::new(MeilisearchEngine::new(MeilisearchConfig {
                 base_url: "http://127.0.0.1:7700".to_owned(),
                 api_key: None,

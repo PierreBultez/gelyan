@@ -18493,12 +18493,13 @@
           "admin"
         ],
         "summary": "Run a synthetic pick-up point lookup (zero customer data) to verify carrier credentials.",
+        "description": "Limited to 10 calls per administrator in 10 minutes: each one uses the merchant's account.",
         "operationId": "testAdminPickupCarrier",
         "parameters": [
           {
             "name": "carrier_code",
             "in": "path",
-            "description": "Shipping carrier code (e.g. mondial_relay)",
+            "description": "Code of a registered pick-up point carrier",
             "required": true,
             "schema": {
               "type": "string"
@@ -18650,7 +18651,7 @@
             }
           },
           "429": {
-            "description": "Request rate limit exceeded",
+            "description": "Too many connection tests by this administrator",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -18660,9 +18661,11 @@
               },
               "Retry-After": {
                 "schema": {
-                  "type": "integer"
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
                 },
-                "description": "Seconds until retry"
+                "description": "Seconds to wait before the next test"
               }
             },
             "content": {
@@ -21782,7 +21785,7 @@
           {
             "name": "carrier",
             "in": "query",
-            "description": "Shipping carrier code (e.g. `\"mondial_relay\"`).",
+            "description": "Carrier code of the selected shipping rate.",
             "required": true,
             "schema": {
               "type": "string"
@@ -21791,7 +21794,7 @@
           {
             "name": "method",
             "in": "query",
-            "description": "Shipping method code (e.g. `\"relay\"` or `\"relay_xl\"`).",
+            "description": "Method code of the selected shipping rate.",
             "required": true,
             "schema": {
               "type": "string"
@@ -21850,7 +21853,7 @@
             }
           },
           "422": {
-            "description": "Invalid carrier, method or postcode (`invalid_postcode`), or country not delivered by this method for this cart (`pickup_country_unavailable`)",
+            "description": "Invalid carrier, method or postcode (`invalid_postcode`), city over 100 characters or with control characters (`invalid_city`), or country not delivered by this method for this cart (`pickup_country_unavailable`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -26205,7 +26208,7 @@
           },
           "status": {
             "type": "string",
-            "description": "`disabled`, `missing_credentials`, `invalid_credentials`, `ready`, or `unavailable`."
+            "description": "`disabled`, `missing_credentials`, `invalid_credentials`, `credentials_refused`,\n`missing_product_code`, `product_code_refused`, `request_refused`, `network_disabled`, `ready`, or\n`unavailable`. Only `ready` offers the carrier at checkout."
           }
         }
       },
@@ -26226,14 +26229,16 @@
             "type": "string"
           },
           "ok": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "`true` only for `ready`: the carrier accepted the stored account and returned at least one\npoint. An accepted account with no point (`no_points`) and a service that answers without\naccount (`reachable_without_account`) are `false`: read `status`."
           },
           "points_found": {
             "type": "integer",
             "minimum": 0
           },
           "status": {
-            "type": "string"
+            "type": "string",
+            "description": "`ready`, `no_points`, `credentials_refused`, `account_required`, `reachable_without_account`,\n`product_code_refused`, `rejected`, `unavailable`, `network_disabled`, or the carrier\nstatus when the configuration does not allow a test."
           }
         }
       },

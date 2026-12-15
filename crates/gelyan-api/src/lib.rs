@@ -97,6 +97,8 @@ pub struct AppState {
     pub pickup_ip_limiter: Arc<IpRateLimiter>,
     /// Pick-up point search rate limiter per cart (30 / hour).
     pub pickup_cart_limiter: Arc<KeyRateLimiter<Uuid>>,
+    /// Carrier connection tests per administrator (10 / 10 minutes).
+    pub pickup_test_limiter: Arc<KeyRateLimiter<Uuid>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -216,6 +218,7 @@ impl AppState {
             pickup_search_cache: PickupSearchCache::default(),
             pickup_ip_limiter: Arc::new(IpRateLimiter::new(60, Duration::from_secs(3600))),
             pickup_cart_limiter: Arc::new(KeyRateLimiter::new(30, Duration::from_secs(3600))),
+            pickup_test_limiter: Arc::new(KeyRateLimiter::new(10, Duration::from_secs(600))),
         }
     }
 

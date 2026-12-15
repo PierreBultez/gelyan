@@ -34,7 +34,7 @@ export default defineConfig({
     trace: 'retain-on-failure',
   },
   webServer: {
-    command: 'bash scripts/dev.sh --fresh --stripe-mock --mondial-relay-mock',
+    command: 'bash scripts/dev.sh --fresh --stripe-mock --mondial-relay-mock --chronopost-mock',
     cwd: '..',
     url: `${E2E.storeUrl}/`,
     timeout: 900_000,
@@ -49,6 +49,7 @@ export default defineConfig({
       GELYAN_DEV_SEARCH_PORT: String(E2E.searchPort),
       GELYAN_DEV_STRIPE_MOCK_PORT: String(E2E.stripePort),
       GELYAN_DEV_MONDIAL_RELAY_MOCK_PORT: String(E2E.mondialRelayPort),
+      GELYAN_DEV_CHRONOPOST_MOCK_PORT: String(E2E.chronopostPort),
       GELYAN_DEV_STATE_DIR: '.gelyan-e2e',
       // Service logs land here too: the accounts spec checks that no secret reaches them (A6).
       GELYAN_DEV_LOG_FILE: '.gelyan-e2e/services.log',

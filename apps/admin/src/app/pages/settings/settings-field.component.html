@@ -50,7 +50,9 @@
     @default {
       @if (shipping()) {
         <p class="font-medium">{{ label }}</p>
-        <gelyan-settings-shipping-table [rows]="field().rows" [editable]="canEdit() && !entry().reset" />
+        <gelyan-settings-shipping-table [rows]="field().rows" [editable]="canEdit() && !entry().reset" [columns]="columns()"
+          [caption]="bands() ? 'Tranches de poids' : 'Table des tarifs de livraison'" [newRow]="newRow()" [invalidRows]="invalidRows()"
+          [rowName]="bands() ? 'tranche' : 'tarif'" />
       } @else {
         <mat-form-field appearance="outline" class="w-full">
           <mat-label>{{ label }}</mat-label>

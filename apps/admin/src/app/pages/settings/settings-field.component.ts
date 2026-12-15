@@ -7,7 +7,10 @@ import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
 import { MatSlideToggleModule } from '@angular/material/slide-toggle';
 import { firstValueFrom } from 'rxjs';
-import { frenchCopy, isShippingTable, type SettingsEntry, settingsChanged, settingsUnit, SOURCE_NAMES } from './settings-model';
+import {
+  duplicateBandRows, frenchCopy, isShippingTable, isWeightBandTable, type SettingsEntry, settingsChanged, settingsUnit,
+  SOURCE_NAMES, tableColumns, tableRow,
+} from './settings-model';
 import { SettingsSecretDialogComponent } from './settings-secret-dialog.component';
 import { SettingsShippingTableComponent } from './settings-shipping-table.component';
 
@@ -23,6 +26,8 @@ export class SettingsFieldComponent {
   readonly canEdit = input.required<boolean>();
   readonly header = input(false);
   readonly serverError = input(false);
+  /** Table rows (1-based) the last save refused. */
+  readonly serverRows = input<readonly number[]>([]);
   private readonly dialog = inject(MatDialog);
   protected readonly entry = computed(() => this.field()().value());
   protected readonly copy = computed(() => frenchCopy(this.entry().schema));
@@ -33,9 +38,25 @@ export class SettingsFieldComponent {
   });
   protected readonly unit = computed(() => settingsUnit(this.entry().schema));
   protected readonly shipping = computed(() => isShippingTable(this.entry()));
+  protected readonly bands = computed(() => isWeightBandTable(this.entry()));
+  protected readonly columns = computed(() => tableColumns(this.entry()));
+  protected readonly newRow = computed(() => {
+    const entry = this.entry();
+    return (key: number) => tableRow(entry, key);
+  });
+  private readonly duplicates = computed(() => duplicateBandRows(this.entry()));
+  protected readonly invalidRows = computed(() => [...new Set([...this.serverRows(), ...this.duplicates()])].sort((a, b) => a - b));
   protected readonly edited = computed(() => settingsChanged(this.entry(), this.initial()));
   protected readonly source = computed(() => SOURCE_NAMES[this.entry().source]);
-  protected readonly error = computed(() => this.field()().errors()[0]?.message || (this.serverError() ? 'Vérifiez la valeur de ce réglage.' : ''));
+  protected readonly error = computed(() => {
+    const duplicates = this.duplicates();
+    if (duplicates.length) {
+      return `Ligne${duplicates.length > 1 ? 's' : ''} ${duplicates.join(', ')} : ce pays a déjà une tranche avec ce poids maximum.`;
+    }
+    const rows = this.serverRows();
+    if (rows.length) return `Vérifiez la ligne${rows.length > 1 ? 's' : ''} ${rows.join(', ')}.`;
+    return this.field()().errors()[0]?.message || (this.serverError() ? 'Vérifiez la valeur de ce réglage.' : '');
+  });
   protected readonly frenchCopy = frenchCopy;
 
   protected restore(): void {

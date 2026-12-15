@@ -1111,6 +1111,7 @@ dependencies = [
  "gelyan-ext",
  "gelyan-payment-bank-transfer",
  "gelyan-search-meilisearch",
+ "gelyan-shipping-chronopost",
  "gelyan-shipping-mondial-relay",
  "gelyan-shipping-standard",
  "gelyan-types",
@@ -1280,6 +1281,7 @@ dependencies = [
  "gelyan-payment-bank-transfer",
  "gelyan-payment-stripe",
  "gelyan-search-meilisearch",
+ "gelyan-shipping-chronopost",
  "gelyan-shipping-mondial-relay",
  "gelyan-shipping-standard",
  "gelyan-types",
@@ -1290,14 +1292,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "gelyan-shipping-chronopost"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "gelyan-ext",
+ "gelyan-shipping-support",
+ "gelyan-types",
+ "proptest",
+ "quick-xml",
+ "reqwest",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "sha2",
+ "time",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "gelyan-shipping-mondial-relay"
 version = "0.1.0"
 dependencies = [
  "async-trait",
  "gelyan-ext",
+ "gelyan-shipping-support",
  "gelyan-types",
  "hex",
- "jiff",
  "md-5 0.10.6",
  "proptest",
  "quick-xml",
@@ -1307,8 +1330,6 @@ dependencies = [
  "serde_json",
  "time",
  "tokio",
- "tracing",
- "url",
  "uuid",
 ]
 
@@ -1324,6 +1345,23 @@ dependencies = [
  "serde_json",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "gelyan-shipping-support"
+version = "0.1.0"
+dependencies = [
+ "gelyan-ext",
+ "gelyan-types",
+ "jiff",
+ "proptest",
+ "quick-xml",
+ "reqwest",
+ "rust_decimal",
+ "time",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]

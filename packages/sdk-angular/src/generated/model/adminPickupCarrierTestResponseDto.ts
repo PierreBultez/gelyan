@@ -9,8 +9,18 @@
 export interface AdminPickupCarrierTestResponseDto {
   carrier_code: string;
   message: string;
+  /**
+     * `true` only for `ready`: the carrier accepted the stored account and returned at least one
+     * point. An accepted account with no point (`no_points`) and a service that answers without
+     * account (`reachable_without_account`) are `false`: read `status`.
+     */
   ok: boolean;
   /** @minimum 0 */
   points_found: number;
+  /**
+     * `ready`, `no_points`, `credentials_refused`, `account_required`, `reachable_without_account`,
+     * `product_code_refused`, `rejected`, `unavailable`, `network_disabled`, or the carrier
+     * status when the configuration does not allow a test.
+     */
   status: string;
 }

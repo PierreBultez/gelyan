@@ -1,3 +1,4 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { Component, computed, inject, input, signal } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
 import {
@@ -23,29 +24,29 @@ import { AdminStatusBadgeComponent } from '../../ui/admin-status-badge.component
   selector: 'gelyan-settings-pickup-status',
   imports: [AdminAlertComponent, AdminStatusBadgeComponent, MatButtonModule],
   template: `
-    @if (carrierStatus()) {
+    @if (carrierStatus(); as st) {
+    @let badge = statusLabel(st.status);
     <div
       class="space-y-3 rounded-lg border border-line bg-surface-2 p-4"
       data-testid="pickup-carrier-status-panel"
+      [attr.data-carrier]="st.carrier_code"
     >
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="flex flex-wrap items-center gap-2">
-          <h3 class="font-semibold">État de la connexion transporteur</h3>
-          @if (carrierStatus(); as st) {
-            @let badge = statusLabel(st.status);
-            <gelyan-admin-status-badge
-              [family]="badge.family"
-              [label]="badge.label"
-              data-testid="pickup-carrier-status-badge"
-            />
-          }
+          <h3 class="font-semibold">État de la connexion {{ st.carrier_title }}</h3>
+          <gelyan-admin-status-badge
+            [family]="badge.family"
+            [label]="badge.label"
+            data-testid="pickup-carrier-status-badge"
+          />
         </div>
         @if (canWrite()) {
           <button
             matButton="outlined"
             type="button"
             data-testid="pickup-carrier-test-btn"
-            [disabled]="testing() || !carrierStatus()?.can_test_connection"
+            [attr.aria-label]="(testing() ? 'Test en cours… ' : 'Tester la connexion ') + st.carrier_title"
+            [disabled]="testing() || !st.can_test_connection"
             (click)="runConnectionTest()"
           >
             {{ testing() ? 'Test en cours…' : 'Tester la connexion' }}
@@ -53,18 +54,22 @@ import { AdminStatusBadgeComponent } from '../../ui/admin-status-badge.component
         }
       </div>
 
-      @if (carrierStatus(); as st) {
-        @if (st.status === 'missing_credentials' || st.status === 'invalid_credentials') {
-          <gelyan-admin-alert
-            [family]="st.status === 'invalid_credentials' ? 'danger' : 'warn'"
-            title="Identifiants requis"
-            data-testid="pickup-carrier-credentials-alert"
-          >
-            {{ st.message }}
-          </gelyan-admin-alert>
-        } @else {
-          <p class="text-sm text-text-muted">{{ st.message }}</p>
-        }
+      @if (globalShop(); as shop) {
+        <p class="text-sm text-text-muted" data-testid="pickup-carrier-scope-note">
+          État et test pour la boutique {{ shop.label }}. Choisissez un canal ou une boutique pour en vérifier un autre.
+        </p>
+      }
+
+      @if (alertTitles[st.status]; as title) {
+        <gelyan-admin-alert
+          [family]="badge.family"
+          [title]="title"
+          data-testid="pickup-carrier-credentials-alert"
+        >
+          {{ st.message }}
+        </gelyan-admin-alert>
+      } @else {
+        <p class="text-sm text-text-muted">{{ st.message }}</p>
       }
 
       @if (testResult(); as res) {
@@ -86,7 +91,7 @@ import { AdminStatusBadgeComponent } from '../../ui/admin-status-badge.component
   `,
 })
 export class SettingsPickupStatusComponent {
-  /** Settings section module id (e.g. `shipping_mondial_relay`). */
+  /** Settings section module id, as declared by the carrier module. */
   readonly moduleId = input.required<string>();
 
   private readonly api = inject(GelyanAPIService);
@@ -105,7 +110,21 @@ export class SettingsPickupStatusComponent {
         store_id: selected.scopeId,
       };
     }
-    return {};
+    // Global scope: name the shop that is checked instead of letting the server pick one
+    // silently (P14C-017).
+    const shop = this.globalShop();
+    return shop ? { channel_id: shop.channelId, store_id: shop.storeId } : {};
+  });
+
+  /** Shop checked when the global scope is selected: the first channel and its first store. */
+  protected readonly globalShop = computed(() => {
+    const selected = this.scope.selectedScope();
+    if (selected.scopeType !== 'global') return null;
+    const channel = this.scope.channels()[0];
+    const store = channel?.stores[0];
+    return channel && store
+      ? { channelId: channel.id, storeId: store.id, label: `${channel.name} · ${store.name}` }
+      : null;
   });
 
   protected readonly statusResource = getAdminPickupCarriersStatusResource(this.scopeParams);
@@ -122,6 +141,15 @@ export class SettingsPickupStatusComponent {
   protected readonly testResult = signal<AdminPickupCarrierTestResponseDto | null>(null);
   protected readonly testError = signal<string | null>(null);
   protected readonly statusLabel = pickupCarrierStatusLabel;
+  /** Statuses that keep the method out of checkout until the merchant acts. */
+  protected readonly alertTitles: Readonly<Record<string, string | undefined>> = {
+    missing_credentials: 'Identifiants requis',
+    invalid_credentials: 'Identifiants requis',
+    credentials_refused: 'Identifiants refusés',
+    missing_product_code: 'Code produit requis',
+    product_code_refused: 'Code produit refusé',
+    request_refused: 'Recherche refusée',
+  };
 
   refresh(): void {
     this.testResult.set(null);
@@ -139,8 +167,14 @@ export class SettingsPickupStatusComponent {
       if (!code) return;
       const res = await firstValueFrom(this.api.testAdminPickupCarrier(code, this.scopeParams()));
       this.testResult.set(res);
-    } catch {
-      this.testError.set('Impossible d’exécuter le test de connexion pour le moment.');
+      // A refusal (or its end) changes whether the method is offered at checkout.
+      this.statusResource.reload();
+    } catch (err) {
+      this.testError.set(
+        err instanceof HttpErrorResponse && err.status === 429
+          ? 'Trop de tests de connexion. Attendez quelques minutes avant de recommencer.'
+          : 'Impossible d’exécuter le test de connexion pour le moment.',
+      );
     } finally {
       this.testing.set(false);
     }

@@ -5,7 +5,7 @@
  * Implements `POST /Web_Services.asmx` (`WSI4_PointRelais_Recherche`) with original Gelyan XML
  * fixtures, strict uppercase MD5 `Security` verification, and deterministic fault injection:
  *
- *   GET  /health     200 {"ok":true}
+ *   GET  /health     200 {"ok":true,"mock":"mondial_relay"}
  *   GET  /__state    call counters and current fault-injection configuration
  *   POST /__control  update { delayMs, failStatus, forceStat, removedPointIds, closedWeekPointIds,
  *                             omitPoidsMaxi, pointStats, lookupDelays, enseigne, privateKey }
@@ -451,7 +451,7 @@ async function handleSoap(req, res) {
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', `http://${HOST}:${PORT}`);
   if (req.method === 'GET' && url.pathname === '/health') {
-    return sendJson(res, 200, { ok: true });
+    return sendJson(res, 200, { ok: true, mock: 'mondial_relay' });
   }
   if (req.method === 'GET' && url.pathname === '/__state') {
     return sendJson(res, 200, {

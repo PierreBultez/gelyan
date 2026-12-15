@@ -7,9 +7,9 @@
  */
 
 export type SearchPickupPointsParams = {
-  /** Shipping carrier code (e.g. `"mondial_relay"`). */
+  /** Carrier code of the selected shipping rate. */
   carrier: string;
-  /** Shipping method code (e.g. `"relay"` or `"relay_xl"`). */
+  /** Method code of the selected shipping rate. */
   method: string;
   /** ISO 3166-1 alpha-2 country code (`FR`, `BE`, `LU`). */
   country: string;

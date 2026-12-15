@@ -485,9 +485,9 @@ pub async fn get_cart_shipping_rates(
 /// Select a shipping carrier and method on the guest cart and return full recalculated totals (incl. shipping VAT).
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct PickupPointSearchQuery {
-    /// Shipping carrier code (e.g. `"mondial_relay"`).
+    /// Carrier code of the selected shipping rate.
     pub carrier: String,
-    /// Shipping method code (e.g. `"relay"` or `"relay_xl"`).
+    /// Method code of the selected shipping rate.
     pub method: String,
     /// ISO 3166-1 alpha-2 country code (`FR`, `BE`, `LU`).
     pub country: String,
@@ -498,13 +498,19 @@ pub struct PickupPointSearchQuery {
     pub city: Option<String>,
 }
 
-fn rate_limit_429_response(instance: &str, retry_after_secs: u64) -> Response {
+const TOO_MANY_SEARCHES: &str = "Too many pick-up point searches. Please wait before trying again.";
+
+pub(crate) fn rate_limit_429_response(
+    instance: &str,
+    retry_after_secs: u64,
+    detail: &str,
+) -> Response {
     let mut problem = ProblemDetails::new(
         "too_many_requests",
         "Too Many Requests",
         StatusCode::TOO_MANY_REQUESTS.as_u16(),
     )
-    .with_detail("Too many pick-up point searches. Please wait before trying again.")
+    .with_detail(detail)
     .with_instance(instance);
     problem.extensions.insert(
         "retry_after_seconds".to_owned(),
@@ -536,7 +542,7 @@ fn rate_limit_429_response(instance: &str, retry_after_secs: u64) -> Response {
     responses(
         (status = 200, description = "Display-ready pick-up points sorted by distance", body = PickupPointSearchResponseDto),
         (status = 404, description = "Cart not found", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 422, description = "Invalid carrier, method or postcode (`invalid_postcode`), or country not delivered by this method for this cart (`pickup_country_unavailable`)", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Invalid carrier, method or postcode (`invalid_postcode`), city over 100 characters or with control characters (`invalid_city`), or country not delivered by this method for this cart (`pickup_country_unavailable`)", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 429, description = "Rate limit exceeded (per cart or per IP)", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 503, description = "Carrier pick-up point search temporarily unavailable (pickup_search_unavailable)", body = ProblemDetails, content_type = "application/problem+json"),
     )
@@ -556,7 +562,11 @@ pub async fn get_pickup_points(
     let client_ip = client_ip_from_request(peer_addr, &headers, &state.trusted_proxies)
         .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
     if let Err(retry_after) = state.pickup_ip_limiter.check(client_ip) {
-        return Ok(rate_limit_429_response(INSTANCE, retry_after));
+        return Ok(rate_limit_429_response(
+            INSTANCE,
+            retry_after,
+            TOO_MANY_SEARCHES,
+        ));
     }
 
     // Load server-authoritative cart weight & scope strictly outside any SQL transaction.
@@ -566,7 +576,11 @@ pub async fn get_pickup_points(
 
     // Enforce 30/cart/hour cap.
     if let Err(retry_after) = state.pickup_cart_limiter.check(search_ctx.cart_id) {
-        return Ok(rate_limit_429_response(INSTANCE, retry_after));
+        return Ok(rate_limit_429_response(
+            INSTANCE,
+            retry_after,
+            TOO_MANY_SEARCHES,
+        ));
     }
 
     if !search_ctx.has_physical_items {
@@ -589,6 +603,23 @@ pub async fn get_pickup_points(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    // Control characters cannot appear in an XML 1.0 envelope and never belong to a city name
+    // (P14C-024).
+    if city.as_ref().is_some_and(|c| {
+        c.chars().count() > 100
+            || c.chars()
+                .any(|ch| ch.is_control() || matches!(ch, '\u{FFFE}' | '\u{FFFF}'))
+    }) {
+        return Err(ApiError::from(GelyanError::Validation {
+            code: "invalid_city".to_owned(),
+            message: "city must be at most 100 printable characters".to_owned(),
+            fields: BTreeMap::from([(
+                "city".to_owned(),
+                vec!["Saisissez un nom de ville de 100 caractères au plus, sans caractère spécial invisible.".to_owned()],
+            )]),
+        })
+        .with_instance(INSTANCE));
+    }
 
     let carriers = state.registry.shipping_carriers_vec();
     let Some(carrier) = carriers
@@ -606,31 +637,32 @@ pub async fn get_pickup_points(
         .with_instance(INSTANCE));
     };
 
-    let enabled = carrier
-        .is_enabled_for_scope(search_ctx.channel_id, search_ctx.store_id)
+    // One read of the carrier's configuration for the whole search (P14C-022). Eligibility of
+    // (method, country, weight) is evaluated on EVERY search, before any cache read, so a country
+    // or mode disabled in the Admin stops being served at once (P14B-014), and a country the mode
+    // does not deliver is reported as such, not as a bad postcode (P14B-017).
+    let profile = carrier
+        .pickup_search_profile(
+            search_ctx.channel_id,
+            search_ctx.store_id,
+            &method_code,
+            &country_code,
+            search_ctx.total_weight_grams,
+        )
         .await
         .map_err(|err| ApiError::from(err).with_instance(INSTANCE))?;
-    if !enabled {
+    if !profile.enabled {
         return Err(ApiError::from(GelyanError::ServiceUnavailableCode {
             code: "pickup_search_unavailable".to_owned(),
             message: "pick-up point carrier is currently unavailable".to_owned(),
         })
         .with_instance(INSTANCE));
     }
-
-    // Eligibility of (method, country, weight) is evaluated on EVERY search, before any cache read,
-    // so a country or mode disabled in the Admin stops being served at once (P14B-014), and a
-    // country the mode does not deliver is reported as such, not as a bad postcode (P14B-017).
-    let eligible_countries = carrier
-        .pickup_eligible_countries(
-            search_ctx.channel_id,
-            search_ctx.store_id,
-            &method_code,
-            search_ctx.total_weight_grams,
-        )
-        .await
-        .map_err(|err| ApiError::from(err).with_instance(INSTANCE))?;
-    if !eligible_countries.iter().any(|c| c == &country_code) {
+    if !profile
+        .eligible_countries
+        .iter()
+        .any(|c| c == &country_code)
+    {
         return Err(ApiError::from(GelyanError::Validation {
             code: "pickup_country_unavailable".to_owned(),
             message: "this pick-up method does not deliver to the requested country for this cart"
@@ -645,23 +677,8 @@ pub async fn get_pickup_points(
         })
         .with_instance(INSTANCE));
     }
-
-    let weight_band_grams = carrier
-        .pickup_weight_band_key(
-            search_ctx.channel_id,
-            search_ctx.store_id,
-            &method_code,
-            &country_code,
-            search_ctx.total_weight_grams,
-        )
-        .await
-        .map_err(|err| ApiError::from(err).with_instance(INSTANCE))?;
-
-    let max_results = carrier
-        .pickup_max_results(search_ctx.channel_id, search_ctx.store_id)
-        .await
-        .map_err(|err| ApiError::from(err).with_instance(INSTANCE))?
-        .clamp(1, 20);
+    let weight_band_grams = profile.weight_band_grams;
+    let max_results = profile.max_results.clamp(1, 20);
     let normalized_city = city.as_ref().map(|c| c.to_ascii_uppercase());
     let cache_key = PickupSearchCacheKey {
         channel_id: search_ctx.channel_id,
@@ -672,6 +689,7 @@ pub async fn get_pickup_points(
         city: normalized_city,
         weight_band_grams,
         max_results,
+        config_version: profile.config_version,
     };
 
     let today_paris = gelyan_core::pickup::today_in_paris(time::OffsetDateTime::now_utc());

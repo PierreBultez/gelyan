@@ -31,6 +31,7 @@ uuid.workspace = true
 async-trait.workspace = true
 gelyan-payment-bank-transfer.workspace = true
 gelyan-search-meilisearch.workspace = true
+gelyan-shipping-chronopost.workspace = true
 gelyan-shipping-mondial-relay.workspace = true
 gelyan-shipping-standard.workspace = true
 hex.workspace = true
