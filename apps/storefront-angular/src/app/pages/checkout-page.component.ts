@@ -690,6 +690,7 @@ export class CheckoutPageComponent implements OnInit {
   protected readonly ratesFailed = signal(false);
   /** Rates were read at least once: an empty list then means that nothing is offered. */
   private readonly ratesLoaded = signal(false);
+  private ratesRefreshSeq = 0;
   protected readonly pageError = signal<string | null>(null);
   protected readonly showCartLink = signal(false);
   protected readonly shippingError = signal<string | null>(null);
@@ -1265,11 +1266,18 @@ export class CheckoutPageComponent implements OnInit {
   }
 
   private async refreshRates(): Promise<void> {
+    // Only the latest reload decides: an older one that fails later must not block the order.
+    const seq = ++this.ratesRefreshSeq;
     try {
       this.ratesFailed.set(false);
       await this.cartState.loadShippingRates();
-      this.ratesLoaded.set(true);
+      if (seq === this.ratesRefreshSeq) {
+        this.ratesLoaded.set(true);
+      }
     } catch (err) {
+      if (seq !== this.ratesRefreshSeq) {
+        return;
+      }
       this.ratesFailed.set(true);
       this.shippingError.set(problemMessage(err, RATES_FAILED));
     }

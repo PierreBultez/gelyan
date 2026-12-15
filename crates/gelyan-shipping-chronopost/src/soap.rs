@@ -208,13 +208,10 @@ pub fn read_reply(
         let code = fault.value("faultcode").unwrap_or_default();
         let is_client = code.rsplit(':').next() == Some("Client");
         // CXF answers every fault with HTTP 500: a `Server` fault is an outage unless its text
-        // both names the account or the product and says that it is refused, without any sign of
-        // a technical failure.
-        let named = refusal_from_message(message, operation, echoed_input).filter(|_| {
-            is_client
-                || refuses_credentials(message)
-                || (says_refused(message) && !is_technical(message))
-        });
+        // explicitly refuses the credentials or says that the account is suspended, closed or
+        // blocked.
+        let named = refusal_from_message(message, operation, echoed_input)
+            .filter(|_| is_client || refuses_credentials(message));
         return Err(match named {
             Some(refusal) => refusal,
             None if is_client => Refusal::Rejected(None),
@@ -293,19 +290,7 @@ fn refusal_from_message(
     }
     let has = |words: &[&str]| words.iter().any(|w| text.contains(&format!(" {w} ")));
     // « Compte temporairement suspendu » is about the account, not about the service.
-    if has(&["compte", "account", "contrat"])
-        && has(&[
-            "suspendu",
-            "suspended",
-            "bloque",
-            "blocked",
-            "clos",
-            "cloture",
-            "resilie",
-            "desactive",
-            "disabled",
-        ])
-    {
+    if account_is_refused(&text) {
         return Some(Refusal::Credentials);
     }
     // An incident is not a refusal, even when it concerns the account service.
@@ -381,28 +366,9 @@ fn says_refused(message: &str) -> bool {
         .any(|word| STEMS.iter().any(|stem| word.starts_with(stem)))
 }
 
-/// Whether a fault shows a transport or internal failure: « Connection refused », « Unknown
-/// error », « UnknownHostException », « Délai expiré ». Such a fault refuses nobody, unless it
-/// also refuses the credentials explicitly (see [`refuses_credentials`]).
-fn is_technical(message: &str) -> bool {
-    const WORDS: [&str; 6] = [
-        "connection",
-        "connexion",
-        "socket",
-        "delai",
-        "timeout",
-        "host",
-    ];
-    let text = fold(message);
-    text.contains("exception")
-        || text.contains(" timed out ")
-        || text.contains(" unknown error ")
-        || text.contains(" erreur inconnue ")
-        || text.split(' ').any(|word| WORDS.contains(&word))
-}
-
-/// Whether a message explicitly refuses the credentials, or says that the account is suspended,
-/// closed or blocked. Such a message is a refusal whatever else it mentions.
+/// Whether a message explicitly refuses the credentials (« mot de passe invalide », « compte
+/// inconnu », « accès refusé »), or says that the account itself is suspended, closed or blocked.
+/// « Connexion refusée » or « timed out » describe the transport and refuse nobody.
 fn refuses_credentials(message: &str) -> bool {
     let text = fold(message);
     let has = |words: &[&str]| words.iter().any(|w| text.contains(&format!(" {w} ")));
@@ -415,19 +381,79 @@ fn refuses_credentials(message: &str) -> bool {
         "credentials",
         "login",
     ]) || text.contains(" authentif");
-    let account_state = has(&["compte", "account", "contrat"])
-        && has(&[
-            "suspendu",
-            "suspended",
-            "bloque",
-            "blocked",
-            "clos",
-            "cloture",
-            "resilie",
-            "desactive",
-            "disabled",
-        ]);
-    (names_credentials && says_refused(message)) || account_state
+    // « Connexion refusée » or « timed out » describe the transport, not the credentials.
+    let mut refusal = text.clone();
+    for phrase in [
+        " connexion refusee ",
+        " connection refused ",
+        " connexion refuse ",
+        " timed out ",
+    ] {
+        refusal = refusal.replace(phrase, " ");
+    }
+    let explicit = [
+        " compte inconnu ",
+        " unknown account ",
+        " account unknown ",
+        " acces refuse ",
+        " access denied ",
+        " non autorise ",
+        " not authorized ",
+        " unauthorized ",
+    ]
+    .iter()
+    .any(|phrase| refusal.contains(phrase));
+    (names_credentials && says_refused(&refusal)) || explicit || account_is_refused(&text)
+}
+
+/// Whether a folded text says that the account itself is suspended, closed or blocked:
+/// « compte suspendu », « compte temporairement bloqué », « account has been closed », « blocked
+/// account ». « Account service blocked » or « compte : base bloquée » describe something else.
+fn account_is_refused(text: &str) -> bool {
+    const NOUNS: [&str; 3] = ["compte", "account", "contrat"];
+    const STATES: [&str; 13] = [
+        "suspendu",
+        "suspendue",
+        "suspended",
+        "bloque",
+        "blocked",
+        "clos",
+        "closed",
+        "cloture",
+        "resilie",
+        "desactive",
+        "deactivated",
+        "disabled",
+        "locked",
+    ];
+    const BETWEEN: [&str; 11] = [
+        "est",
+        "a",
+        "ete",
+        "is",
+        "has",
+        "been",
+        "was",
+        "temporairement",
+        "definitivement",
+        "temporarily",
+        "permanently",
+    ];
+    let words: Vec<&str> = text.split(' ').filter(|w| !w.is_empty()).collect();
+    words.iter().enumerate().any(|(i, word)| {
+        if !NOUNS.contains(word) {
+            return false;
+        }
+        let before = i
+            .checked_sub(1)
+            .and_then(|j| words.get(j))
+            .is_some_and(|w| STATES.contains(w));
+        let after = words[i + 1..]
+            .iter()
+            .find(|w| !BETWEEN.contains(w))
+            .is_some_and(|w| STATES.contains(w));
+        before || after
+    })
 }
 
 /// Whether the body is a readable SOAP envelope, its error number and the first `poidsMaxi` as

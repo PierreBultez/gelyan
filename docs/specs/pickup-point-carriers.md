@@ -276,7 +276,7 @@ Error numbers are undocumented. The classification therefore never guesses a suc
 | Timeout, no connection | `Unavailable` | Yes |
 | HTTP `401`, or `403` with a SOAP body | `Misconfigured` (credentials) | No |
 | HTTP `403` with another body, such as a firewall page | `Rejected` | No |
-| `Server` fault, or other `5xx`, unless its text both names the account or product and says it is refused, without any sign of a technical failure ("connection refused", "unknown error", an exception name…). A text that explicitly refuses the password, the login or the credentials, or says that the account is suspended, closed or blocked, is always a refusal | `Unavailable` | Yes |
+| `Server` fault, or other `5xx`, unless its text explicitly refuses the password, the login or the credentials ("mot de passe invalide", "compte inconnu", "accès refusé"), or says that the account itself is suspended, closed or blocked ("compte suspendu", "blocked account"). "Connexion refusée" and "timed out" describe the transport and refuse nobody | `Unavailable` | Yes |
 | Non-zero code or `Client` fault whose text names the account, the contract, the password or a denied access | `Misconfigured` (credentials) | No |
 | Same, naming the product | `Misconfigured` (product) | No |
 | Any other non-zero code, `Client` fault or HTTP `4xx` | `Rejected`, only the number is logged | No |

@@ -157,6 +157,20 @@ describe('Checkout when the chosen delivery method is withdrawn (P1.4c)', () => 
     expect(el.querySelector('#shipping-error')?.textContent).toContain('ne peuvent pas être chargés');
   });
 
+  it('REV-30: an older reload that fails late does not block the order', async () => {
+    const { http, fixture, el } = await openCheckout([home]);
+    const component = fixture.componentInstance as unknown as { refreshRates(): Promise<void> };
+    void component.refreshRates();
+    void component.refreshRates();
+    const [older, latest] = http.match(RATES);
+    latest.flush({ rates: [home] });
+    await settle(fixture);
+    older.flush(problem('internal', 500), { status: 500, statusText: 'Error' });
+    await settle(fixture);
+    expect(el.textContent).not.toContain('ne peuvent pas être chargés');
+    expect(el.querySelector('input[name="shipping"]')).not.toBeNull();
+  });
+
   it('REV-09: does not blame the address when nothing is offered', async () => {
     const { el } = await openCheckout([]);
     const alert = el.querySelector('#shipping')?.textContent ?? '';

@@ -385,6 +385,29 @@ fn outages_that_name_the_account_stay_outages() {
             ),
         ),
         (500, fault("Server", "Unknown error in account lookup")),
+        // REV-29: a word of refusal about something else than the credentials.
+        (
+            500,
+            fault(
+                "Server",
+                "Erreur d'authentification : connexion refusée au serveur LDAP",
+            ),
+        ),
+        (
+            500,
+            fault("Server", "Account service blocked by circuit breaker"),
+        ),
+        (
+            500,
+            fault("Server", "Compte: base de données bloquée (verrou)"),
+        ),
+        (
+            500,
+            fault(
+                "Server",
+                "Compte : traitement suspendu, service indisponible",
+            ),
+        ),
         (
             500,
             fault("Server", "java.net.UnknownHostException: account.internal"),
@@ -428,6 +451,8 @@ fn a_suspended_account_is_not_an_outage() {
     for text in [
         "Compte temporairement suspendu",
         "Compte clos",
+        "Account has been suspended",
+        "Blocked account",
         "Mot de passe invalide",
         // REV-26: a technical word never hides an explicit refusal.
         "Mot de passe invalide pour le service",
