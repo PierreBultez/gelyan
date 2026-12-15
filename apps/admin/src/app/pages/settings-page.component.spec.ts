@@ -220,6 +220,37 @@ describe('Configuration by topic', () => {
     request.flush({ scope_type: 'global', values: [] });
   });
 
+  it('P14C-015/016: edits relay weight bands in a table and names the refused rows', async () => {
+    const bands = [{ module_id: 'shipping_chronopost', section_id: 'main', category: 'shipping', scope_level: 'channel', label: 'Chronopost', fields: [
+      { path: 'weight_bands', field_type: 'json_table', label: 'Tranches', default_value: [{ country_code: 'FR', up_to_grams: 1000, price: '4.90' }] },
+    ] }];
+    const { fixture, root } = await start('shipping', [], bands);
+    expect(root.querySelector('textarea')).toBeNull();
+    click(root, '+ Ajouter une tranche');
+    await render(fixture);
+    fill(root, '[aria-label="Jusqu’à (g), tranche 2"]', '1000');
+    fill(root, '[aria-label="Prix, tranche 2"]', '5,90');
+    await render(fixture);
+    expect(root.textContent).toContain('Ligne 2 : ce pays a déjà une tranche avec ce poids maximum.');
+    expect(root.querySelector('[aria-label="Prix, tranche 2"]')?.getAttribute('aria-invalid')).toBe('true');
+
+    fill(root, '[aria-label="Jusqu’à (g), tranche 2"]', '2000');
+    await render(fixture);
+    click(root, 'Enregistrer');
+    const request = http.expectOne({ method: 'PUT', url: '/api/admin/v1/config/values' });
+    expect(request.request.body.updates[0].value).toEqual([
+      { country_code: 'FR', up_to_grams: 1000, price: '4.90' },
+      { country_code: 'FR', up_to_grams: 2000, price: '5.90' },
+    ]);
+    request.flush(
+      { type: 'urn:gelyan:error:invalid_shipping_config', detail: 'x', errors: { 'weight_bands[1].price': ['too high'] } },
+      { status: 422, statusText: 'x' },
+    );
+    await render(fixture);
+    expect(root.textContent).toContain('Vérifiez la ligne 2.');
+    expect(root.querySelector('[aria-label="Pays, tranche 2"]')?.getAttribute('aria-invalid')).toBe('true');
+  });
+
   it('shows search index health and the extensions empty state', async () => {
     const search = await start('search');
     expect(search.root.textContent).toContain('État de l’indexation');

@@ -281,6 +281,9 @@ struct RawPoint {
     localisation2: String,
     information: String,
     horaires: [Vec<String>; 7],
+    /// Days whose `Horaires_*` element was present: a missing day is "not provided", never
+    /// "closed" (P14C-011).
+    days_given: [bool; 7],
     closures: Vec<(String, String)>,
 }
 
@@ -393,6 +396,9 @@ pub fn parse_wsi4_response(
                 } else if in_point {
                     if let Some(day_idx) = weekday_index(&name) {
                         current_day = Some(day_idx);
+                        if let Some(pt) = current_point.as_mut() {
+                            pt.days_given[day_idx] = true;
+                        }
                     } else if name == "Periode" {
                         in_periode = true;
                         current_debut.clear();
@@ -688,6 +694,9 @@ fn normalize_raw_point(raw: RawPoint, method_code: &str, today_paris: Date) -> O
 
     let mut opening_hours = Vec::with_capacity(7);
     for (idx, entries) in raw.horaires.iter().enumerate() {
+        if !raw.days_given[idx] {
+            continue;
+        }
         let weekday = u8::try_from(idx + 1).ok()?;
         let slots = parse_opening_slots(entries);
         opening_hours.push(OpeningDay { weekday, slots });
@@ -938,6 +947,8 @@ pub async fn send_wsi4_request(
         envelope,
         REQUEST_TIMEOUT,
         "mondial_relay API1",
+        // Mondial Relay reports refusals in a 200 reply: an HTTP error carries nothing to read.
+        false,
     )
     .await?;
     if !reply.is_success() {

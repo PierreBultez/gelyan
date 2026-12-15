@@ -87,6 +87,14 @@ fn answer(code: &str, message: &str, points: &[Point]) -> String {
     )
 }
 
+/// The same answer, from the detail operation.
+fn detail_answer(code: &str, message: &str, points: &[Point]) -> String {
+    answer(code, message, points).replace(
+        "recherchePointChronopostInterResponse",
+        "rechercheDetailPointChronopostResponse",
+    )
+}
+
 fn fault(code: &str, text: &str) -> String {
     format!(
         "<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\"><soap:Body>\
@@ -157,6 +165,15 @@ fn serve(respond: impl Fn(&str) -> Reply + Send + 'static) -> (String, Arc<Atomi
             };
             counter.fetch_add(1, Ordering::SeqCst);
             let (status, reply) = respond(&body);
+            // The mock answers each operation with its own response element.
+            let reply = if body.contains("rechercheDetailPointChronopost") {
+                reply.replace(
+                    "recherchePointChronopostInterResponse",
+                    "rechercheDetailPointChronopostResponse",
+                )
+            } else {
+                reply
+            };
             let _ = write!(
                 stream,
                 "HTTP/1.1 {status} X\r\nContent-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
@@ -491,7 +508,7 @@ fn common_account_refusals_are_recognised() {
     // In a detail answer, « identifiant » is the point.
     let reply = SoapReply {
         status: 200,
-        body: answer("8", "Identifiant inconnu", &[]).into_bytes(),
+        body: detail_answer("8", "Identifiant inconnu", &[]).into_bytes(),
     };
     assert_eq!(
         soap::read_reply(&reply, TODAY, soap::Operation::Detail, Some("7501A")),
@@ -709,7 +726,8 @@ fn closures_use_paris_days_and_unreadable_ones_drop_the_point() {
         period("2026-01-01T00:00:00Z", "2026-01-09T00:00:00Z"),
         Some(vec![])
     );
-    assert_eq!(period("", ""), Some(vec![]));
+    // REV P14C-007: a period that cannot be read may close the point.
+    assert_eq!(period("", ""), None);
     assert_eq!(period("2027-08-01T00:00:00Z", ""), None);
     assert_eq!(period("", "2027-08-01T00:00:00Z"), None);
     assert_eq!(period("2027-08-15T00:00:00Z", "2027-08-01T00:00:00Z"), None);
@@ -1075,7 +1093,7 @@ async fn a_refused_lookup_withdraws_the_method_only_once_confirmed() {
     assert_eq!(status(&c).await, PickupCarrierStatus::CredentialsRefused);
 
     // A removed point is an ordinary refusal: no confirmation call.
-    let (origin, calls) = serve(|_| (200, answer("8", "Identifiant inconnu", &[])));
+    let (origin, calls) = serve(|_| (200, detail_answer("8", "Identifiant inconnu", &[])));
     let c = carrier(full_config(), &origin);
     assert_eq!(lookup(&c).await, Err(CarrierErrorCategory::Rejected));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -1148,25 +1166,92 @@ async fn an_abandoned_request_does_not_cancel_the_confirmation() {
 fn an_outdated_confirmation_never_overrides_an_admin_test() {
     let memory = RefusalMemory::default();
     let key = [7; 32];
-    let Confirmation::Run(started_after) = memory.claim_confirmation(key, NOW) else {
+    let Confirmation::Run(token) = memory.claim_confirmation(key, NOW) else {
         panic!("first claim runs");
     };
     memory.record_admin_test(key, None, NOW);
-    memory.settle_confirmation(key, started_after, Some(Refusal::Credentials), NOW);
+    memory.settle_confirmation(key, token, Some(Refusal::Credentials), NOW);
     assert_eq!(memory.get(&key, NOW), None);
+    // P14C-014: the Admin test keeps the pace of automatic searches.
     assert!(matches!(
-        memory.claim_confirmation(key, NOW),
-        Confirmation::Run(1)
+        memory.claim_confirmation(key, NOW + Duration::seconds(30)),
+        Confirmation::Recent(true)
+    ));
+    assert!(matches!(
+        memory.claim_confirmation(key, NOW + CONFIRMATION_INTERVAL),
+        Confirmation::Run(_)
     ));
 
     // REV-28: a test of another account does not cancel this one.
     let other = [8; 32];
-    let Confirmation::Run(started_after) = memory.claim_confirmation(other, NOW) else {
+    let Confirmation::Run(token) = memory.claim_confirmation(other, NOW) else {
         panic!("first claim runs");
     };
     memory.record_admin_test(key, None, NOW);
-    memory.settle_confirmation(other, started_after, Some(Refusal::Credentials), NOW);
+    memory.settle_confirmation(other, token, Some(Refusal::Credentials), NOW);
     assert_eq!(memory.get(&other, NOW), Some(Refusal::Credentials));
+}
+
+/// P14C-014: a failed Admin test does not allow a second automatic search either.
+#[test]
+fn an_admin_test_never_resets_the_pace_of_automatic_searches() {
+    let memory = RefusalMemory::default();
+    let key = [3; 32];
+    let Confirmation::Run(token) = memory.claim_confirmation(key, NOW) else {
+        panic!("first claim runs");
+    };
+    memory.settle_confirmation(key, token, None, NOW);
+    for outcome in [None, Some(Refusal::Unavailable)] {
+        memory.record_admin_test(key, outcome, NOW + Duration::seconds(10));
+        assert!(matches!(
+            memory.claim_confirmation(key, NOW + Duration::seconds(20)),
+            Confirmation::Recent(true)
+        ));
+    }
+}
+
+/// P14C-013: a full memory drops expired entries first, then the oldest one only.
+#[test]
+fn a_full_memory_never_forgets_every_account() {
+    let memory = RefusalMemory::default();
+    let key = |n: usize| {
+        let mut k = [0_u8; 32];
+        k[..8].copy_from_slice(&(n as u64).to_be_bytes());
+        k
+    };
+    let at = |n: usize| NOW + Duration::milliseconds(n as i64);
+    for n in 0..MAX_REMEMBERED_ACCOUNTS {
+        let Confirmation::Run(token) = memory.claim_confirmation(key(n), at(n)) else {
+            panic!("first claim runs");
+        };
+        memory.settle_confirmation(key(n), token, Some(Refusal::Credentials), at(n));
+    }
+    let late = at(MAX_REMEMBERED_ACCOUNTS);
+    let Confirmation::Run(token) = memory.claim_confirmation(key(999), late) else {
+        panic!("first claim runs");
+    };
+    memory.settle_confirmation(key(999), token, Some(Refusal::Credentials), late);
+    // Only the oldest refusal made room; every other one is still remembered.
+    assert_eq!(memory.get(&key(0), late), None);
+    for n in 1..MAX_REMEMBERED_ACCOUNTS {
+        assert_eq!(memory.get(&key(n), late), Some(Refusal::Credentials), "{n}");
+        assert!(matches!(
+            memory.claim_confirmation(key(n), late),
+            Confirmation::Recent(false)
+        ));
+    }
+    assert_eq!(memory.get(&key(999), late), Some(Refusal::Credentials));
+
+    // Expired entries go first: after an hour, a new refusal keeps the recent ones.
+    let much_later = NOW + REFUSAL_TTL + Duration::minutes(1);
+    let Confirmation::Run(token) = memory.claim_confirmation(key(1000), much_later) else {
+        panic!("first claim runs");
+    };
+    memory.settle_confirmation(key(1000), token, Some(Refusal::Credentials), much_later);
+    assert_eq!(
+        memory.get(&key(1000), much_later),
+        Some(Refusal::Credentials)
+    );
 }
 
 /// REV-22: a firewall page that blocks the whole server does not blame the account.
@@ -1467,5 +1552,474 @@ async fn live_search_75011_then_detail_of_the_first_point() {
             .iter()
             .filter(|p| p.max_weight_grams.is_some_and(|w| w < 20_000))
             .count(),
+    );
+}
+
+// ---- Independent review P14C ------------------------------------------------------------------
+
+/// P14C-005: a technical word never hides an explicit refusal of the password.
+#[test]
+fn an_explicit_refusal_wins_over_technical_words() {
+    for text in [
+        "Incident technique : mot de passe invalide",
+        "Erreur technique, mot de passe incorrect",
+        "Mot de passe invalide : service temporairement indisponible",
+    ] {
+        assert_eq!(
+            read(500, &fault("Server", text)),
+            Err(Refusal::Credentials),
+            "{text}"
+        );
+    }
+    // REV-29 witnesses stay outages.
+    assert_eq!(
+        read(
+            500,
+            &fault(
+                "Server",
+                "Erreur d'authentification : connexion refusée au serveur LDAP"
+            )
+        ),
+        Err(Refusal::Unavailable)
+    );
+    // « Produit non autorisé » names the product, not the account.
+    assert_eq!(
+        read(200, &answer("4", "Produit non autorisé", &[])),
+        Err(Refusal::Product)
+    );
+}
+
+/// P14C-006: a precise SOAP 1.1 client fault code is still a client fault.
+#[test]
+fn client_fault_subcodes_never_open_the_tolerance() {
+    for code in ["Client", "Client.Validation", "Client.Format.Date"] {
+        assert_eq!(
+            read(500, &fault(code, "Format")),
+            Err(Refusal::Rejected(None)),
+            "{code}"
+        );
+    }
+    for code in ["Server", "Server.Business", "ClientX"] {
+        assert_eq!(
+            read(500, &fault(code, "Format")),
+            Err(Refusal::Unavailable),
+            "{code}"
+        );
+    }
+}
+
+/// P14C-007: a closure without readable dates, or with an invalid time, drops the point.
+#[test]
+fn ambiguous_closures_drop_the_point() {
+    let closure_xml = |inner: &str| {
+        with_extra(&format!(
+            "<listePeriodeFermeture>{inner}</listePeriodeFermeture>"
+        ))
+    };
+    assert!(closure_xml("<numero>1</numero>").is_none());
+    assert!(closure_xml("<calendarDeDebut/><calendarDeFin/>").is_none());
+    assert!(
+        closure_xml(
+            "<calendarDeDebut>2027-08-01T00:00:61</calendarDeDebut>\
+             <calendarDeFin>2027-08-15T00:00:00</calendarDeFin>"
+        )
+        .is_none()
+    );
+    assert!(
+        closure_xml(
+            "<calendarDeDebut>2027-08-01T00:00:00.junk</calendarDeDebut>\
+             <calendarDeFin>2027-08-15T00:00:00</calendarDeFin>"
+        )
+        .is_none()
+    );
+    // Nil or empty: no closure announced.
+    let nil = with_extra(
+        "<listePeriodeFermeture xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" \
+         xsi:nil=\"true\"/>",
+    )
+    .unwrap();
+    assert!(nil.closures.is_empty());
+    assert!(
+        with_extra("<listePeriodeFermeture/>")
+            .unwrap()
+            .closures
+            .is_empty()
+    );
+}
+
+/// P14C-008: an answer to another operation or in another namespace is never a success.
+#[test]
+fn foreign_answers_are_not_trusted() {
+    let detail = SoapReply {
+        status: 200,
+        body: answer("0", "", &[Point::default()]).into_bytes(),
+    };
+    assert_eq!(
+        soap::read_reply(&detail, TODAY, soap::Operation::Detail, None),
+        Err(Refusal::Unavailable),
+        "a search answer to a detail request"
+    );
+    for body in [
+        answer("0", "", &[Point::default()])
+            .replace("recherchePointChronopostInterResponse", "WrongResponse"),
+        answer("0", "", &[Point::default()])
+            .replace(soap::SERVICE_NAMESPACE, "http://example.invalid/"),
+        answer("0", "", &[Point::default()]).replace(
+            "<errorCode>0</errorCode>",
+            "<errorCode>0</errorCode><errorCode>2</errorCode>",
+        ),
+        answer("0", "", &[Point::default()]).replace(
+            "http://schemas.xmlsoap.org/soap/envelope/",
+            "http://www.w3.org/2003/05/soap-envelope",
+        ),
+    ] {
+        assert_eq!(read(200, &body), Err(Refusal::Unavailable), "{body}");
+    }
+    // Any prefix is fine once it resolves to the right namespace.
+    let other_prefix = answer("0", "", &[Point::default()])
+        .replace("soap:", "S:")
+        .replace("xmlns:soap", "xmlns:S")
+        .replace("ns1:", "x:")
+        .replace("xmlns:ns1", "xmlns:x");
+    assert_eq!(read(200, &other_prefix).unwrap().len(), 1);
+}
+
+/// P14C-009: a 403 with a SOAP body comes from the service: the account is refused.
+#[test]
+fn a_soap_403_refuses_the_account_whatever_the_fault() {
+    for body in [fault("Client", "Interdit"), fault("Server", "Erreur")] {
+        assert_eq!(read(403, &body), Err(Refusal::Credentials), "{body}");
+    }
+    assert_eq!(
+        read(403, "<html>blocked</html>"),
+        Err(Refusal::Rejected(None))
+    );
+}
+
+/// P14C-024: control characters never reach an envelope.
+#[test]
+fn control_characters_are_not_plain_text() {
+    assert!(soap::is_plain_text("Saint-Étienne d’Orves"));
+    for bad in ["Pa\u{1}ris", "Paris\n", "\u{FFFF}"] {
+        assert!(!soap::is_plain_text(bad), "{bad:?}");
+    }
+}
+
+/// Resolver of one profile, counting its reads.
+struct ProfileResolver {
+    profile: gelyan_ext::ModuleProfile,
+    reads: AtomicUsize,
+}
+
+#[async_trait]
+impl ConfigResolver for ProfileResolver {
+    async fn get_value(
+        &self,
+        _scope: Scope,
+        _module_id: &str,
+        _path: &str,
+    ) -> Result<Option<serde_json::Value>, GelyanError> {
+        unreachable!("Chronopost reads whole profiles")
+    }
+
+    async fn get_module_values(
+        &self,
+        _scope: Scope,
+        _module_id: &str,
+    ) -> Result<BTreeMap<String, serde_json::Value>, GelyanError> {
+        unreachable!("Chronopost reads whole profiles")
+    }
+
+    async fn get_secret(
+        &self,
+        _scope: Scope,
+        _module_id: &str,
+        _path: &str,
+    ) -> Result<Option<String>, GelyanError> {
+        unreachable!("Chronopost reads whole profiles")
+    }
+
+    async fn get_module_profile(
+        &self,
+        _scope: Scope,
+        _module_id: &str,
+        _secret_paths: &[&str],
+    ) -> Result<gelyan_ext::ModuleProfile, GelyanError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        Ok(self.profile.clone())
+    }
+}
+
+fn stored_profile(enabled: bool, password: ProfileSecret) -> Arc<ProfileResolver> {
+    Arc::new(ProfileResolver {
+        profile: gelyan_ext::ModuleProfile {
+            values: BTreeMap::from([
+                (
+                    config::CONFIG_ENABLED.to_owned(),
+                    serde_json::json!(enabled),
+                ),
+                (
+                    config::CONFIG_PRODUCT_CODE.to_owned(),
+                    serde_json::json!("T1"),
+                ),
+            ]),
+            secrets: BTreeMap::from([
+                (
+                    config::CONFIG_ACCOUNT_NUMBER.to_owned(),
+                    ProfileSecret::Present(ACCOUNT.to_owned()),
+                ),
+                (config::CONFIG_PASSWORD.to_owned(), password),
+            ]),
+        },
+        reads: AtomicUsize::new(0),
+    })
+}
+
+/// P14C-004: an unreadable secret takes Chronopost out, never the other delivery modes.
+#[tokio::test]
+async fn an_unreadable_secret_only_withdraws_chronopost() {
+    let (origin, calls) = serve(|_| (200, answer("0", "", &[Point::default()])));
+    for enabled in [true, false] {
+        let c = carrier(ChronopostConfig::default(), &origin)
+            .with_config_resolver(stored_profile(enabled, ProfileSecret::Unreadable));
+        assert!(
+            c.quote_rates(&rate_request(1_000))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            !c.is_enabled_for_scope(Uuid::nil(), Uuid::nil())
+                .await
+                .unwrap()
+        );
+        let expected = if enabled {
+            PickupCarrierStatus::Unavailable
+        } else {
+            PickupCarrierStatus::Disabled
+        };
+        assert_eq!(status(&c).await, expected);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+/// P14C-022: one configuration read for everything a search needs to know.
+#[tokio::test]
+async fn a_search_profile_reads_the_configuration_once() {
+    let (origin, _) = serve(|_| (200, answer("0", "", &[Point::default()])));
+    let resolver = stored_profile(true, ProfileSecret::Present(PASSWORD.to_owned()));
+    let c = carrier(ChronopostConfig::default(), &origin).with_config_resolver(resolver.clone());
+    let profile = c
+        .pickup_search_profile(Uuid::nil(), Uuid::nil(), METHOD_PICKUP, "FR", 1_234)
+        .await
+        .unwrap();
+    assert!(profile.enabled);
+    assert_eq!(profile.eligible_countries, ["FR"]);
+    assert_eq!(profile.weight_band_grams, 1_234, "P14C-010: exact weight");
+    assert!(profile.config_version.is_some());
+    assert_eq!(resolver.reads.load(Ordering::SeqCst), 1);
+
+    // P14C-001: another product is another cache version.
+    let other = carrier(
+        ChronopostConfig {
+            product_code: ProductCode::parse("T2"),
+            ..full_config()
+        },
+        &origin,
+    );
+    let first = carrier(full_config(), &origin);
+    let version = |c: ChronopostCarrier| async move {
+        c.pickup_search_profile(Uuid::nil(), Uuid::nil(), METHOD_PICKUP, "FR", 1_000)
+            .await
+            .unwrap()
+            .config_version
+    };
+    assert_ne!(version(first).await, version(other).await);
+}
+
+/// P14C-001: a point chosen without a recent search needs the contract product accepted first.
+#[tokio::test]
+async fn a_lookup_proves_the_contract_product() {
+    let (origin, calls) = serve(|body| {
+        if body.contains("<zipCode>75001</zipCode>") {
+            (200, answer("4", "Produit refusé", &[]))
+        } else {
+            (200, answer("0", "", &[Point::default()]))
+        }
+    });
+    let c = carrier(full_config(), &origin);
+    assert_eq!(lookup(&c).await, Err(CarrierErrorCategory::Misconfigured));
+    assert_eq!(status(&c).await, PickupCarrierStatus::ProductCodeRefused);
+    assert!(
+        c.quote_rates(&rate_request(1_000))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "detail, then the synthetic search"
+    );
+
+    // A recent accepted search is the proof: no extra call.
+    let (origin, calls) = serve(|_| (200, answer("0", "", &[Point::default()])));
+    let c = carrier(full_config(), &origin);
+    search(&c).await.unwrap();
+    assert!(lookup(&c).await.unwrap().is_some());
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "search, then detail only");
+}
+
+/// P14C-002: an unknown capacity is proven only by a search sent with the parcel's weight.
+#[tokio::test]
+async fn an_unknown_capacity_needs_a_weighted_search() {
+    let unknown = || Point {
+        weight: "0",
+        ..Point::default()
+    };
+    // The carrier keeps the point for this weight.
+    let (origin, calls) = serve(move |_| (200, answer("0", "", &[unknown()])));
+    let c = carrier(full_config(), &origin);
+    let point = lookup(&c).await.unwrap().unwrap();
+    assert_eq!(point.max_weight_grams, Some(20_000));
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "detail, then a weighted search"
+    );
+
+    // The carrier drops it for this weight: not available.
+    let (origin, _) = serve(move |body| {
+        if body.contains("rechercheDetailPointChronopost") {
+            (200, answer("0", "", &[unknown()]))
+        } else {
+            (200, answer("0", "", &[]))
+        }
+    });
+    let c = carrier(full_config(), &origin);
+    assert_eq!(lookup(&c).await, Ok(None));
+
+    // An outage during that search never proves the weight.
+    let (origin, _) = serve(move |body| {
+        if body.contains("rechercheDetailPointChronopost") {
+            (200, answer("0", "", &[unknown()]))
+        } else {
+            (503, String::new())
+        }
+    });
+    let c = carrier(full_config(), &origin);
+    assert_eq!(lookup(&c).await, Err(CarrierErrorCategory::Unavailable));
+}
+
+/// P14C-016: two bands with the same country and limit are refused, on the repeated row.
+#[test]
+fn duplicate_weight_bands_are_refused_on_their_row() {
+    let band = |up_to_grams, price: &str| config::WeightBandRow {
+        country_code: "FR".to_owned(),
+        up_to_grams,
+        price: price.to_owned(),
+    };
+    let config = ChronopostConfig {
+        weight_bands: vec![
+            band(1_000, "4.90"),
+            band(2_000, "5.90"),
+            band(1_000, "3.90"),
+        ],
+        ..full_config()
+    };
+    let Err(GelyanError::Validation { fields, .. }) = config.validate() else {
+        panic!("duplicates are refused");
+    };
+    assert_eq!(
+        fields.keys().collect::<Vec<_>>(),
+        ["weight_bands[2].up_to_grams"]
+    );
+}
+
+/// How one live witness search ended, in the words of the R4 result grid.
+fn live_outcome(result: &Result<Vec<PickupPoint>, Refusal>) -> String {
+    match result {
+        Ok(points) => format!("accepted ({} points)", points.len()),
+        Err(Refusal::Unavailable) => "outage or unreadable answer".to_owned(),
+        Err(refusal) => format!("refused ({refusal:?})"),
+    }
+}
+
+/// P14C-020/021: the same search at 1 kg and at 20 kg, then with a product code outside any
+/// contract. Prints counts and the line of the result grid only, never a point or an answer.
+#[tokio::test]
+#[ignore = "calls the real Chronopost service with the owner's account; run with --ignored"]
+async fn live_weight_and_product_witnesses() {
+    let c = ChronopostCarrier::new(live_config()).expect("carrier");
+    let config = live_config();
+    let credentials = config.valid_credentials().expect("credentials");
+    let product = config.product_code.clone().expect("product");
+    async fn at(
+        c: &ChronopostCarrier,
+        credentials: &Credentials,
+        weight_grams: i64,
+        product: &ProductCode,
+    ) -> Result<Vec<PickupPoint>, Refusal> {
+        let request = soap::SearchRequest {
+            credentials: Some(credentials),
+            product_code: Some(product),
+            postcode: "75011",
+            city: None,
+            country_code: "FR",
+            weight_grams,
+            shipping_date: c.today_paris(),
+            max_points: config::MAX_ALLOWED_RESULTS,
+        };
+        c.search(&request, Instant::now() + REQUEST_TIMEOUT).await
+    }
+    let light = at(&c, &credentials, 1_000, &product).await;
+    let heavy = at(&c, &credentials, 20_000, &product).await;
+    println!("weight 1 kg: {}", live_outcome(&light));
+    println!("weight 20 kg: {}", live_outcome(&heavy));
+    if let (Ok(light), Ok(heavy)) = (&light, &heavy) {
+        let ids = |points: &[PickupPoint]| -> BTreeMap<String, Option<i64>> {
+            points
+                .iter()
+                .map(|p| (p.id.clone(), p.max_weight_grams))
+                .collect()
+        };
+        let (light, heavy) = (ids(light), ids(heavy));
+        let below = heavy
+            .values()
+            .filter(|cap| cap.is_some_and(|cap| cap < 20_000))
+            .count();
+        let unknown = heavy.values().filter(|cap| cap.is_none()).count();
+        let dropped = light.keys().filter(|id| !heavy.contains_key(*id)).count();
+        println!(
+            "20 kg answer: below_20kg={below} unknown_capacity={unknown} dropped_from_1kg={dropped}"
+        );
+        println!(
+            "grid: {}",
+            match (below, dropped) {
+                (0, 1..) => "weight controlled by the service",
+                (0, 0) => "no point below 20 kg here: inconclusive, try another postcode",
+                (1.., _) => "weight NOT controlled: points below 20 kg are returned",
+            }
+        );
+    }
+    let foreign = ProductCode::parse("ZZ9").expect("code");
+    println!(
+        "product ZZ9: {}",
+        live_outcome(&at(&c, &credentials, 1_000, &foreign).await)
+    );
+}
+
+/// P14C-023: no public source gives a delivery time for the merchant's contract.
+#[tokio::test]
+async fn no_delivery_time_is_announced() {
+    let (origin, _) = serve(|_| (200, answer("0", "", &[Point::default()])));
+    let rates = carrier(full_config(), &origin)
+        .quote_rates(&rate_request(1_000))
+        .await
+        .unwrap();
+    assert_eq!(rates.len(), 1);
+    assert_eq!(
+        (rates[0].estimated_days_min, rates[0].estimated_days_max),
+        (None, None)
     );
 }

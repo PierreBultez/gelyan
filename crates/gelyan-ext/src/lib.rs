@@ -96,6 +96,53 @@ pub trait ConfigResolver: Send + Sync {
     ) -> Result<Vec<(Scope, String)>, GelyanError> {
         Ok(Vec::new())
     }
+
+    /// Resolve a module's explicit values and the given secrets together, from one consistent
+    /// read when the implementation can, so a profile never mixes two saved versions.
+    ///
+    /// A secret that cannot be decrypted is reported as [`ProfileSecret::Unreadable`] instead of
+    /// failing the whole read: the module decides what it means (P14C-004). Database errors still
+    /// fail the call.
+    async fn get_module_profile(
+        &self,
+        scope: Scope,
+        module_id: &str,
+        secret_paths: &[&str],
+    ) -> Result<ModuleProfile, GelyanError> {
+        let values = self.get_module_values(scope, module_id).await?;
+        let mut secrets = BTreeMap::new();
+        for path in secret_paths {
+            if let Some(secret) = self.get_secret(scope, module_id, path).await? {
+                secrets.insert((*path).to_owned(), ProfileSecret::Present(secret));
+            }
+        }
+        Ok(ModuleProfile { values, secrets })
+    }
+}
+
+/// A secret of a [`ModuleProfile`].
+#[derive(Clone, PartialEq, Eq)]
+pub enum ProfileSecret {
+    Present(String),
+    /// Stored, but it cannot be decrypted (rotated master key, damaged row).
+    Unreadable,
+}
+
+impl std::fmt::Debug for ProfileSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Present(_) => "Present(<redacted>)",
+            Self::Unreadable => "Unreadable",
+        })
+    }
+}
+
+/// Explicit values and secrets of one module, as one scope sees them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModuleProfile {
+    pub values: BTreeMap<String, serde_json::Value>,
+    /// Secrets that are stored, by path. An absent path has no stored value.
+    pub secrets: BTreeMap<String, ProfileSecret>,
 }
 
 /// Context passed to a [`PaymentProvider`] during Phase 2 of `PlaceOrder`
@@ -436,6 +483,22 @@ pub struct PickupPointSearch {
     pub max_results: u8,
 }
 
+/// Everything a pick-up point search needs to know about a carrier's configuration, resolved
+/// together. See [`ShippingCarrier::pickup_search_profile`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickupSearchProfile {
+    /// The method can be offered to shoppers in this scope right now.
+    pub enabled: bool,
+    pub eligible_countries: Vec<String>,
+    /// Cache bucket of the cart weight; also the weight sent to the carrier.
+    pub weight_band_grams: i64,
+    pub max_results: u8,
+    /// Changes whenever a setting that changes the carrier's answer changes (account, contract
+    /// product…): cached results of another version are never served. `None` when results do not
+    /// depend on such settings.
+    pub config_version: Option<u64>,
+}
+
 /// Sanitized error category returned by carrier crates (`docs/specs/pickup-point-carriers.md §2`).
 ///
 /// Raw carrier error strings never cross into shopper responses.
@@ -694,6 +757,47 @@ pub trait ShippingCarrier: Send + Sync {
         _total_weight_grams: i64,
     ) -> Result<Vec<String>, GelyanError> {
         Ok(Vec::new())
+    }
+
+    /// Resolve, in one go, what [`Self::is_enabled_for_scope`], [`Self::pickup_eligible_countries`],
+    /// [`Self::pickup_weight_band_key`] and [`Self::pickup_max_results`] answer, plus a version of
+    /// the settings the results depend on. Carriers whose configuration is costly to read override
+    /// it to read it once (P14C-022).
+    async fn pickup_search_profile(
+        &self,
+        channel_id: Uuid,
+        store_id: Uuid,
+        method_code: &str,
+        country_code: &str,
+        total_weight_grams: i64,
+    ) -> Result<PickupSearchProfile, GelyanError> {
+        let enabled = self.is_enabled_for_scope(channel_id, store_id).await?;
+        if !enabled {
+            return Ok(PickupSearchProfile {
+                enabled,
+                eligible_countries: Vec::new(),
+                weight_band_grams: total_weight_grams,
+                max_results: 1,
+                config_version: None,
+            });
+        }
+        Ok(PickupSearchProfile {
+            enabled,
+            eligible_countries: self
+                .pickup_eligible_countries(channel_id, store_id, method_code, total_weight_grams)
+                .await?,
+            weight_band_grams: self
+                .pickup_weight_band_key(
+                    channel_id,
+                    store_id,
+                    method_code,
+                    country_code,
+                    total_weight_grams,
+                )
+                .await?,
+            max_results: self.pickup_max_results(channel_id, store_id).await?,
+            config_version: None,
+        })
     }
 
     /// Admin configuration module id (`config_values.module_id`) whose settings section hosts this

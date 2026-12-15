@@ -15,14 +15,16 @@ pub mod config;
 pub mod soap;
 
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use async_trait::async_trait;
 use gelyan_ext::{
     CarrierErrorCategory, ConfigResolver, GelyanModule, PickupCarrierStatus,
-    PickupConnectionOutcome, PickupPoint, PickupPointSearch, ShippingCarrier, ShippingRateQuote,
-    ShippingRateRequest, carrier_error, is_closed_for_coming_week,
+    PickupConnectionOutcome, PickupPoint, PickupPointSearch, PickupSearchProfile, ProfileSecret,
+    ShippingCarrier, ShippingRateQuote, ShippingRateRequest, carrier_error,
+    is_closed_for_coming_week,
 };
 use gelyan_shipping_support::{
     Clock, REQUEST_TIMEOUT, SoapReply, build_http_client, build_loopback_http_client,
@@ -54,7 +56,10 @@ pub const REFUSAL_TTL: Duration = Duration::HOUR;
 pub const UNKNOWN_REFUSAL_TTL: Duration = Duration::minutes(10);
 /// At most one synthetic search per account in this interval to confirm refusals seen by shoppers.
 pub const CONFIRMATION_INTERVAL: Duration = Duration::MINUTE;
-const MAX_REMEMBERED_REFUSALS: usize = 64;
+/// How long a search accepted with an account and its contract product proves that the product
+/// may be used, for a point chosen without searching again. Same as the search cache.
+pub const CONTRACT_PROOF_TTL: Duration = Duration::minutes(15);
+const MAX_REMEMBERED_ACCOUNTS: usize = 64;
 
 /// SHA-256 of one (account, password, product) combination: the memory never holds a secret.
 type Fingerprint = [u8; 32];
@@ -62,30 +67,59 @@ type Fingerprint = [u8; 32];
 #[derive(Default)]
 struct RefusalMemory(Mutex<RefusalState>);
 
+/// State of the last automatic synthetic search of one account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Check {
+    /// Still running. Only the search holding this token may record its result.
+    Running(u64),
+    /// Finished, or overtaken by an Admin test: `true` when the carrier accepted the account.
+    Done(bool),
+}
+
 #[derive(Default)]
 struct RefusalState {
     refused: HashMap<Fingerprint, (Refusal, OffsetDateTime)>,
-    /// Last synthetic search a shopper's refusal caused per account, and whether the carrier
-    /// accepted it (`false` while it runs).
-    confirmations: HashMap<Fingerprint, (OffsetDateTime, bool)>,
-    /// Finished Admin tests per account: a confirmation started before one of them is outdated.
-    admin_tests: HashMap<Fingerprint, u64>,
+    /// Start of the last automatic synthetic search per account, and its state. An Admin test
+    /// never resets it: the one-a-minute pace holds for automatic searches (P14C-014).
+    checks: HashMap<Fingerprint, (OffsetDateTime, Check)>,
+    /// Last time the carrier accepted a search sent with this account and product.
+    accepted: HashMap<Fingerprint, OffsetDateTime>,
+    next_token: u64,
 }
 
 /// What to do about a refusal seen by a shopper's request.
 enum Confirmation {
-    /// Run the synthetic search now. Holds the number of Admin tests finished so far for the
-    /// account.
+    /// Run the synthetic search now, holding this token.
     Run(u64),
     /// One started less than a minute ago; `true` when the carrier accepted it.
     Recent(bool),
 }
 
-fn insert_bounded<V>(map: &mut HashMap<Fingerprint, V>, key: Fingerprint, value: V) {
-    if map.len() >= MAX_REMEMBERED_REFUSALS && !map.contains_key(&key) {
-        map.clear();
+/// Insert one entry. When the map is full, expired entries go first, then only the oldest one:
+/// a busy shop never forgets every other account at once (P14C-013).
+fn insert_bounded<V>(
+    map: &mut HashMap<Fingerprint, V>,
+    key: Fingerprint,
+    value: V,
+    since: impl Fn(&V) -> OffsetDateTime,
+    expired: impl Fn(&V) -> bool,
+) {
+    if map.len() >= MAX_REMEMBERED_ACCOUNTS && !map.contains_key(&key) {
+        map.retain(|_, v| !expired(v));
+        if map.len() >= MAX_REMEMBERED_ACCOUNTS
+            && let Some(oldest) = map.iter().min_by_key(|(_, v)| since(v)).map(|(k, _)| *k)
+        {
+            map.remove(&oldest);
+        }
     }
     map.insert(key, value);
+}
+
+fn refusal_ttl(refusal: Refusal) -> Duration {
+    match refusal {
+        Refusal::Rejected(_) => UNKNOWN_REFUSAL_TTL,
+        _ => REFUSAL_TTL,
+    }
 }
 
 impl RefusalState {
@@ -95,10 +129,43 @@ impl RefusalState {
         match refusal {
             None => {
                 self.refused.remove(&key);
+                self.note_accepted(key, now);
             }
             Some(Refusal::Unavailable) => {}
-            Some(refusal) => insert_bounded(&mut self.refused, key, (refusal, now)),
+            Some(refusal) => insert_bounded(
+                &mut self.refused,
+                key,
+                (refusal, now),
+                |(_, at)| *at,
+                |(r, at)| now - *at >= refusal_ttl(*r),
+            ),
         }
+    }
+
+    fn note_accepted(&mut self, key: Fingerprint, now: OffsetDateTime) {
+        insert_bounded(
+            &mut self.accepted,
+            key,
+            now,
+            |at| *at,
+            |at| now - *at >= CONTRACT_PROOF_TTL,
+        );
+    }
+
+    fn set_check(
+        &mut self,
+        key: Fingerprint,
+        at: OffsetDateTime,
+        check: Check,
+        now: OffsetDateTime,
+    ) {
+        insert_bounded(
+            &mut self.checks,
+            key,
+            (at, check),
+            |(at, _)| *at,
+            |(at, _)| now - *at >= CONFIRMATION_INTERVAL,
+        );
     }
 }
 
@@ -106,20 +173,34 @@ impl RefusalMemory {
     fn get(&self, key: &Fingerprint, now: OffsetDateTime) -> Option<Refusal> {
         let state = self.0.lock().ok()?;
         let (refusal, at) = state.refused.get(key)?;
-        let ttl = match refusal {
-            Refusal::Rejected(_) => UNKNOWN_REFUSAL_TTL,
-            _ => REFUSAL_TTL,
-        };
-        (now - *at < ttl).then_some(*refusal)
+        (now - *at < refusal_ttl(*refusal)).then_some(*refusal)
     }
 
-    /// An Admin test has the last word: it starts the confirmations afresh.
+    /// Whether the carrier accepted a search with this account and product lately.
+    fn contract_proven(&self, key: &Fingerprint, now: OffsetDateTime) -> bool {
+        self.0.lock().is_ok_and(|state| {
+            state
+                .accepted
+                .get(key)
+                .is_some_and(|at| now - *at < CONTRACT_PROOF_TTL)
+        })
+    }
+
+    /// A shopper's search was accepted: the account and its product work.
+    fn note_accepted(&self, key: Fingerprint, now: OffsetDateTime) {
+        if let Ok(mut state) = self.0.lock() {
+            state.note_accepted(key, now);
+        }
+    }
+
+    /// An Admin test has the last word: an automatic search still running can no longer change
+    /// the decision, but the pace of automatic searches is kept.
     fn record_admin_test(&self, key: Fingerprint, refusal: Option<Refusal>, now: OffsetDateTime) {
         if let Ok(mut state) = self.0.lock() {
             state.record(key, refusal, now);
-            state.confirmations.remove(&key);
-            let tests = state.admin_tests.get(&key).copied().unwrap_or(0) + 1;
-            insert_bounded(&mut state.admin_tests, key, tests);
+            if let Some((at, Check::Running(_))) = state.checks.get(&key).copied() {
+                state.set_check(key, at, Check::Done(refusal.is_none()), now);
+            }
         }
     }
 
@@ -127,30 +208,33 @@ impl RefusalMemory {
         let Ok(mut state) = self.0.lock() else {
             return Confirmation::Recent(false);
         };
-        match state.confirmations.get(&key) {
-            Some((at, accepted)) if now - *at < CONFIRMATION_INTERVAL => {
-                Confirmation::Recent(*accepted)
+        match state.checks.get(&key) {
+            Some((at, check)) if now - *at < CONFIRMATION_INTERVAL => {
+                Confirmation::Recent(*check == Check::Done(true))
             }
             _ => {
-                insert_bounded(&mut state.confirmations, key, (now, false));
-                Confirmation::Run(state.admin_tests.get(&key).copied().unwrap_or(0))
+                state.next_token += 1;
+                let token = state.next_token;
+                state.set_check(key, now, Check::Running(token), now);
+                Confirmation::Run(token)
             }
         }
     }
 
-    /// Record a confirmation, unless an Admin test finished while it was running.
+    /// Record a synthetic search, unless an Admin test overtook it or its entry was evicted.
     fn settle_confirmation(
         &self,
         key: Fingerprint,
-        started_after: u64,
+        token: u64,
         refusal: Option<Refusal>,
         now: OffsetDateTime,
     ) {
         if let Ok(mut state) = self.0.lock()
-            && state.admin_tests.get(&key).copied().unwrap_or(0) == started_after
+            && let Some((at, Check::Running(running))) = state.checks.get(&key).copied()
+            && running == token
         {
             state.record(key, refusal, now);
-            insert_bounded(&mut state.confirmations, key, (now, refusal.is_none()));
+            state.set_check(key, at, Check::Done(refusal.is_none()), now);
         }
     }
 }
@@ -186,6 +270,14 @@ pub struct ChronopostCarrier {
     endpoint: Option<String>,
     clock: Clock,
     refusals: Arc<RefusalMemory>,
+    /// Per-process key that turns an account fingerprint into a search-cache version.
+    cache_versions: RandomState,
+}
+
+/// Configuration of one scope, and whether a stored secret could not be decrypted.
+struct Resolved {
+    config: ChronopostConfig,
+    unreadable_secret: bool,
 }
 
 impl std::fmt::Debug for ChronopostCarrier {
@@ -209,6 +301,7 @@ impl ChronopostCarrier {
             endpoint: Some(OFFICIAL_ENDPOINT.to_owned()),
             clock: Arc::new(OffsetDateTime::now_utc),
             refusals: Arc::default(),
+            cache_versions: RandomState::new(),
         })
     }
 
@@ -246,40 +339,58 @@ impl ChronopostCarrier {
         self
     }
 
+    /// Read the whole configuration of a scope in one consistent read (P14C-012). A secret that
+    /// cannot be decrypted takes this method out of checkout, never the other delivery modes
+    /// (P14C-004).
     async fn resolve_config(
         &self,
-        channel_id: Uuid,
+        _channel_id: Uuid,
         store_id: Uuid,
-    ) -> Result<ChronopostConfig, GelyanError> {
+    ) -> Result<Resolved, GelyanError> {
         let Some(resolver) = &self.config_resolver else {
-            return Ok(self.config.clone());
+            return Ok(Resolved {
+                config: self.config.clone(),
+                unreadable_secret: false,
+            });
         };
-        let mut overrides = resolver
-            .get_module_values(Scope::Store(store_id), CHRONOPOST_MODULE_ID)
+        let profile = resolver
+            .get_module_profile(
+                Scope::Store(store_id),
+                CHRONOPOST_MODULE_ID,
+                &[config::CONFIG_ACCOUNT_NUMBER, config::CONFIG_PASSWORD],
+            )
             .await?;
-        for path in [config::CONFIG_ACCOUNT_NUMBER, config::CONFIG_PASSWORD] {
-            for scope in [Scope::Store(store_id), Scope::Channel(channel_id)] {
-                if let Some(secret) = resolver
-                    .get_secret(scope, CHRONOPOST_MODULE_ID, path)
-                    .await?
-                {
-                    overrides.insert(path.to_owned(), serde_json::Value::String(secret));
-                    break;
+        let mut overrides = profile.values;
+        let mut unreadable_secret = false;
+        for (path, secret) in profile.secrets {
+            match secret {
+                ProfileSecret::Present(value) => {
+                    overrides.insert(path, serde_json::Value::String(value));
                 }
+                ProfileSecret::Unreadable => unreadable_secret = true,
             }
         }
-        Ok(self.config.apply_overrides(&overrides).unwrap_or_else(|_| {
+        let config = self.config.apply_overrides(&overrides).unwrap_or_else(|_| {
             // Invalid stored overrides disable the method instead of failing checkout.
             ChronopostConfig {
                 enabled: false,
                 ..self.config.clone()
             }
-        }))
+        });
+        Ok(Resolved {
+            config,
+            unreadable_secret,
+        })
     }
 
-    /// Configuration usable for shoppers: enabled, complete, network on, not refused lately.
-    fn ready(&self, config: ChronopostConfig) -> Option<ReadyConfig> {
-        if !config.enabled || self.endpoint.is_none() {
+    /// Configuration usable for shoppers: enabled, readable, complete, network on, not refused
+    /// lately.
+    fn ready(&self, resolved: Resolved) -> Option<ReadyConfig> {
+        let Resolved {
+            config,
+            unreadable_secret,
+        } = resolved;
+        if !config.enabled || unreadable_secret || self.endpoint.is_none() {
             return None;
         }
         let credentials = config.valid_credentials()?;
@@ -317,6 +428,8 @@ impl ChronopostCarrier {
             envelope,
             deadline.saturating_duration_since(Instant::now()),
             soap::SERVICE_LABEL,
+            // A SOAP fault arrives with an HTTP 500 or 403 and says who refused the request.
+            true,
         )
         .await
         .map_err(|_| Refusal::Unavailable)
@@ -357,51 +470,84 @@ impl ChronopostCarrier {
         }
     }
 
+    /// Run the synthetic search of this account on its own, with its own time limit, so a slow
+    /// carrier or a shopper who leaves cannot cancel it. Waits for it until `deadline` only.
+    /// `None` when it did not finish in time.
+    async fn run_check(
+        &self,
+        ready: &ReadyConfig,
+        token: u64,
+        deadline: Instant,
+    ) -> Option<Option<Refusal>> {
+        let key = ready.fingerprint;
+        let carrier = self.clone();
+        let credentials = ready.credentials.clone();
+        let product_code = ready.product_code.clone();
+        let check = tokio::spawn(async move {
+            let request = carrier.synthetic_request(Some(&credentials), Some(&product_code));
+            let refusal = carrier
+                .search(&request, Instant::now() + REQUEST_TIMEOUT)
+                .await
+                .err();
+            let now = (carrier.clock)();
+            carrier
+                .refusals
+                .settle_confirmation(key, token, refusal, now);
+            refusal
+        });
+        tokio::time::timeout_at(deadline.into(), check)
+            .await
+            .ok()?
+            .ok()
+    }
+
     /// Decide what a refusal of a shopper's request means.
     ///
     /// The shopper controls the postcode, the city and the point id, and a firewall or an echoed
     /// text can make one request look like an account refusal. Only the synthetic search, which
-    /// holds no shopper input, may withdraw the method for everybody. It runs on its own with its
-    /// own time limit, so a slow carrier or a shopper who leaves cannot cancel it. The shopper
-    /// waits for it only within the time limit of the request it explains.
+    /// holds no shopper input, may withdraw the method for everybody.
     async fn confirm(&self, ready: &ReadyConfig, seen: Refusal, deadline: Instant) -> Refusal {
         if seen == Refusal::Unavailable {
             return seen;
         }
-        let key = ready.fingerprint;
-        let accepted = match self.refusals.claim_confirmation(key, (self.clock)()) {
+        let accepted = match self
+            .refusals
+            .claim_confirmation(ready.fingerprint, (self.clock)())
+        {
             Confirmation::Recent(accepted) => accepted,
-            Confirmation::Run(started_after) => {
-                let carrier = self.clone();
-                let credentials = ready.credentials.clone();
-                let product_code = ready.product_code.clone();
-                let check = tokio::spawn(async move {
-                    let request =
-                        carrier.synthetic_request(Some(&credentials), Some(&product_code));
-                    let refusal = carrier
-                        .search(&request, Instant::now() + REQUEST_TIMEOUT)
-                        .await
-                        .err();
-                    let now = (carrier.clock)();
-                    carrier
-                        .refusals
-                        .settle_confirmation(key, started_after, refusal, now);
-                    refusal
-                });
-                match tokio::time::timeout_at(deadline.into(), check).await {
-                    Ok(Ok(None)) => true,
-                    // Confirmed: the method is withdrawn.
-                    Ok(Ok(Some(refusal))) if refusal != Refusal::Unavailable => {
-                        return Refusal::Credentials;
-                    }
-                    _ => false,
+            Confirmation::Run(token) => match self.run_check(ready, token, deadline).await {
+                Some(None) => true,
+                // Confirmed: the method is withdrawn.
+                Some(Some(refusal)) if refusal != Refusal::Unavailable => {
+                    return Refusal::Credentials;
                 }
-            }
+                _ => false,
+            },
         };
         match seen {
             // The account works: the carrier refused this request only.
             Refusal::Credentials | Refusal::Product if accepted => Refusal::Rejected(None),
             _ => seen,
+        }
+    }
+
+    /// The detail lookup sends neither the contract product nor a weight: a point chosen
+    /// without a search, or long after it, needs a recent search accepted with the current
+    /// account and product (P14C-001).
+    async fn prove_contract(&self, ready: &ReadyConfig, deadline: Instant) -> Result<(), Refusal> {
+        let now = (self.clock)();
+        if self.refusals.contract_proven(&ready.fingerprint, now) {
+            return Ok(());
+        }
+        match self.refusals.claim_confirmation(ready.fingerprint, now) {
+            Confirmation::Recent(true) => Ok(()),
+            Confirmation::Recent(false) => Err(Refusal::Unavailable),
+            Confirmation::Run(token) => match self.run_check(ready, token, deadline).await {
+                Some(None) => Ok(()),
+                Some(Some(Refusal::Unavailable)) | None => Err(Refusal::Unavailable),
+                // This search is the confirmation itself: the method is withdrawn.
+                Some(Some(refusal)) => Err(refusal),
+            },
         }
     }
 
@@ -566,8 +712,9 @@ impl ShippingCarrier for ChronopostCarrier {
                 request.currency_minor_units,
             ),
             price_tax_included: request.channel_tax_included,
-            estimated_days_min: Some(1),
-            estimated_days_max: Some(2),
+            // No source gives a delivery time for the merchant's contract (P14C-023).
+            estimated_days_min: None,
+            estimated_days_max: None,
             is_pickup_point: true,
             pickup_countries: config.eligible_countries(request.total_weight_grams),
         }])
@@ -592,6 +739,13 @@ impl ShippingCarrier for ChronopostCarrier {
         if weight < 0 || weight > cap || !soap::is_served_postcode(&country, postcode) {
             return Ok(Vec::new());
         }
+        if search
+            .city
+            .as_deref()
+            .is_some_and(|city| !soap::is_plain_text(city))
+        {
+            return Err(carrier_error(CarrierErrorCategory::Rejected));
+        }
         let max_points = search
             .max_results
             .min(ready.config.max_results)
@@ -610,7 +764,11 @@ impl ShippingCarrier for ChronopostCarrier {
             max_points,
         };
         let mut points = match self.search(&request, deadline).await {
-            Ok(points) => points,
+            Ok(points) => {
+                self.refusals
+                    .note_accepted(ready.fingerprint, (self.clock)());
+                points
+            }
             Err(seen) => {
                 let refusal = self.confirm(&ready, seen, deadline).await;
                 return Err(carrier_error(refusal.category()));
@@ -678,39 +836,64 @@ impl ShippingCarrier for ChronopostCarrier {
                 return Err(carrier_error(refusal.category()));
             }
         };
-        Ok(points
+        let Some(mut point) = points
             .into_iter()
             .find(|pt| pt.id == id.as_str() && pt.country_code == country)
-            .map(|mut pt| {
-                pt.max_weight_grams = Some(pt.max_weight_grams.map_or(cap, |w| w.min(cap)));
-                pt
-            })
-            .filter(|pt| {
-                pt.max_weight_grams
-                    .is_none_or(|max| total_weight_grams <= max)
-            }))
+        else {
+            return Ok(None);
+        };
+
+        if let Some(capacity) = point.max_weight_grams {
+            // The published capacity proves the weight; the product still needs its proof.
+            if let Err(refusal) = self.prove_contract(&ready, deadline).await {
+                return Err(carrier_error(refusal.category()));
+            }
+            point.max_weight_grams = Some(capacity.min(cap));
+            return Ok((total_weight_grams <= capacity.min(cap)).then_some(point));
+        }
+
+        // Unknown capacity: only a search sent with this weight and this product proves that
+        // the point takes the parcel (P14C-002). It holds no shopper text.
+        let request = soap::SearchRequest {
+            credentials: Some(&ready.credentials),
+            product_code: Some(&ready.product_code),
+            postcode: &point.postcode,
+            city: Some(&point.city),
+            country_code: &country,
+            weight_grams: total_weight_grams,
+            shipping_date: self.today_paris(),
+            max_points: config::MAX_ALLOWED_RESULTS,
+        };
+        match self.search(&request, deadline).await {
+            Ok(nearby) => {
+                self.refusals
+                    .note_accepted(ready.fingerprint, (self.clock)());
+                if !nearby.iter().any(|pt| pt.id == id.as_str()) {
+                    return Ok(None);
+                }
+            }
+            Err(seen) => {
+                let refusal = self.confirm(&ready, seen, deadline).await;
+                return Err(carrier_error(refusal.category()));
+            }
+        }
+        // The search proved this weight only. The merchant's limit bounds any other one, which
+        // is checked again by the carrier before an order.
+        point.max_weight_grams = Some(cap);
+        Ok(Some(point))
     }
 
+    /// The exact weight: Chronopost publishes no capacity tiers, and a rounded weight could hide
+    /// a point that takes the real parcel (P14C-010).
     async fn pickup_weight_band_key(
         &self,
-        channel_id: Uuid,
-        store_id: Uuid,
+        _channel_id: Uuid,
+        _store_id: Uuid,
         _method_code: &str,
-        country_code: &str,
+        _country_code: &str,
         total_weight_grams: i64,
     ) -> Result<i64, GelyanError> {
-        // Points differ in capacity: fine tiers keep a light cart from missing a small point.
-        const TIERS: [i64; 6] = [1_000, 3_000, 5_000, 10_000, 15_000, 20_000];
-        let config = self.resolve_config(channel_id, store_id).await?;
-        let cap = config.weight_cap_grams();
-        let band = config
-            .matching_band(country_code, total_weight_grams)
-            .map_or(cap, |(up_to, _)| up_to);
-        let tier = TIERS
-            .into_iter()
-            .find(|t| total_weight_grams <= *t)
-            .unwrap_or(cap);
-        Ok(band.min(tier).min(cap).max(total_weight_grams))
+        Ok(total_weight_grams)
     }
 
     async fn pickup_eligible_countries(
@@ -730,6 +913,38 @@ impl ShippingCarrier for ChronopostCarrier {
             .unwrap_or_default())
     }
 
+    /// One configuration read for the whole search (P14C-022). The cache version follows the
+    /// account and the contract product (P14C-001).
+    async fn pickup_search_profile(
+        &self,
+        channel_id: Uuid,
+        store_id: Uuid,
+        method_code: &str,
+        _country_code: &str,
+        total_weight_grams: i64,
+    ) -> Result<PickupSearchProfile, GelyanError> {
+        let ready = self.ready_for_scope(channel_id, store_id).await?;
+        Ok(match ready {
+            Some(ready) if method_code == METHOD_PICKUP => PickupSearchProfile {
+                enabled: true,
+                eligible_countries: ready.config.eligible_countries(total_weight_grams),
+                weight_band_grams: total_weight_grams,
+                max_results: ready
+                    .config
+                    .max_results
+                    .clamp(1, config::MAX_ALLOWED_RESULTS),
+                config_version: Some(self.cache_versions.hash_one(ready.fingerprint)),
+            },
+            other => PickupSearchProfile {
+                enabled: other.is_some(),
+                eligible_countries: Vec::new(),
+                weight_band_grams: total_weight_grams,
+                max_results: 1,
+                config_version: None,
+            },
+        })
+    }
+
     fn pickup_config_module_id(&self) -> Option<&'static str> {
         Some(CHRONOPOST_MODULE_ID)
     }
@@ -739,7 +954,7 @@ impl ShippingCarrier for ChronopostCarrier {
         channel_id: Uuid,
         store_id: Uuid,
     ) -> Result<u8, GelyanError> {
-        let config = self.resolve_config(channel_id, store_id).await?;
+        let config = self.resolve_config(channel_id, store_id).await?.config;
         Ok(config.max_results.clamp(1, config::MAX_ALLOWED_RESULTS))
     }
 
@@ -748,11 +963,18 @@ impl ShippingCarrier for ChronopostCarrier {
         channel_id: Uuid,
         store_id: Uuid,
     ) -> PickupCarrierStatus {
-        let Ok(config) = self.resolve_config(channel_id, store_id).await else {
+        let Ok(Resolved {
+            config,
+            unreadable_secret,
+        }) = self.resolve_config(channel_id, store_id).await
+        else {
             return PickupCarrierStatus::Unavailable;
         };
         if !config.enabled {
             return PickupCarrierStatus::Disabled;
+        }
+        if unreadable_secret {
+            return PickupCarrierStatus::Unavailable;
         }
         if self.endpoint.is_none() {
             return PickupCarrierStatus::NetworkDisabled;
@@ -798,10 +1020,13 @@ impl ShippingCarrier for ChronopostCarrier {
         if self.endpoint.is_none() {
             return Ok(PickupConnectionOutcome::NetworkDisabled);
         }
-        let config = self.resolve_config(channel_id, store_id).await?;
+        let Resolved {
+            config,
+            unreadable_secret,
+        } = self.resolve_config(channel_id, store_id).await?;
         let credentials = config.valid_credentials();
         let has_stored_credentials = config.account_number.is_some() && config.password.is_some();
-        if has_stored_credentials && credentials.is_none() {
+        if unreadable_secret || (has_stored_credentials && credentials.is_none()) {
             return Err(carrier_error(CarrierErrorCategory::Misconfigured));
         }
         let found = self

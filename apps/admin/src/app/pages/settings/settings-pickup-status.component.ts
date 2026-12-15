@@ -54,6 +54,12 @@ import { AdminStatusBadgeComponent } from '../../ui/admin-status-badge.component
         }
       </div>
 
+      @if (globalShop(); as shop) {
+        <p class="text-sm text-text-muted" data-testid="pickup-carrier-scope-note">
+          État et test pour la boutique {{ shop.label }}. Choisissez un canal ou une boutique pour en vérifier un autre.
+        </p>
+      }
+
       @if (alertTitles[st.status]; as title) {
         <gelyan-admin-alert
           [family]="badge.family"
@@ -104,7 +110,21 @@ export class SettingsPickupStatusComponent {
         store_id: selected.scopeId,
       };
     }
-    return {};
+    // Global scope: name the shop that is checked instead of letting the server pick one
+    // silently (P14C-017).
+    const shop = this.globalShop();
+    return shop ? { channel_id: shop.channelId, store_id: shop.storeId } : {};
+  });
+
+  /** Shop checked when the global scope is selected: the first channel and its first store. */
+  protected readonly globalShop = computed(() => {
+    const selected = this.scope.selectedScope();
+    if (selected.scopeType !== 'global') return null;
+    const channel = this.scope.channels()[0];
+    const store = channel?.stores[0];
+    return channel && store
+      ? { channelId: channel.id, storeId: store.id, label: `${channel.name} · ${store.name}` }
+      : null;
   });
 
   protected readonly statusResource = getAdminPickupCarriersStatusResource(this.scopeParams);

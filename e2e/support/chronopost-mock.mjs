@@ -6,7 +6,7 @@
  * Gelyan fixtures shaped after the public WSDL. The WSDL documents neither error numbers nor
  * message texts: those below are invented for the tests and prove nothing about the real service.
  *
- *   GET  /health     200 {"ok":true}
+ *   GET  /health     200 {"ok":true,"mock":"chronopost"}
  *   GET  /__state    call counters and current fault injection (never the received credentials)
  *   POST /__control  update { delayMs, failStatus, truncate, blockCity, forceError, requireAccount,
  *                             removedPointIds, closedWeekPointIds, lookupDelays,
@@ -247,7 +247,7 @@ const CONTROLS = {
 const server = createServer(async (req, res) => {
   const { pathname } = new URL(req.url ?? '/', `http://${HOST}:${PORT}`);
   const route = `${req.method} ${pathname}`;
-  if (route === 'GET /health') return sendJson(res, 200, { ok: true });
+  if (route === 'GET /health') return sendJson(res, 200, { ok: true, mock: 'chronopost' });
   if (route === 'GET /__state') {
     const { account: _a, password: _p, fixtures, removedPointIds, closedWeekPointIds, ...rest } = state;
     return sendJson(res, 200, {

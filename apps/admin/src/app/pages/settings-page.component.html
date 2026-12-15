@@ -106,5 +106,6 @@
 
 <ng-template #settingField let-index>
   <gelyan-settings-field [field]="fields.entries[index]" [initial]="initial()[index]"
-    [canEdit]="canWrite() && !saving() && initial()[index].editable" [serverError]="fieldError(index)" />
+    [canEdit]="canWrite() && !saving() && initial()[index].editable" [serverError]="fieldError(index)"
+    [serverRows]="fieldErrorRows(index)" />
 </ng-template>

@@ -351,8 +351,21 @@ impl ChronopostConfig {
         {
             reject(&mut fields, CONFIG_FREE_SHIPPING_THRESHOLD, "must be >= 0");
         }
+        // Two bands with the same country and limit make the price depend on their order
+        // (P14C-016).
+        let mut seen = std::collections::BTreeSet::new();
         for (idx, row) in self.weight_bands.iter().enumerate() {
             let at = |name: &str| format!("{CONFIG_WEIGHT_BANDS}[{idx}].{name}");
+            if !seen.insert((
+                row.country_code.trim().to_ascii_uppercase(),
+                row.up_to_grams,
+            )) {
+                reject(
+                    &mut fields,
+                    &at("up_to_grams"),
+                    "repeats the country and weight limit of an earlier band",
+                );
+            }
             if !SUPPORTED_COUNTRIES.contains(&row.country_code.trim().to_ascii_uppercase().as_str())
             {
                 reject(&mut fields, &at("country_code"), "must be FR");

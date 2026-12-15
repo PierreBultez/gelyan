@@ -37,6 +37,9 @@ pub use config::{
     METHOD_RELAY_XL, MONDIAL_RELAY_CARRIER_CODE, MONDIAL_RELAY_MODULE_ID, MondialRelayConfig,
     WeightBandRow, config_section_schema_with_defaults, default_weight_bands,
 };
+/// Kept for callers of P1.4b, which imported them from this crate (P14C-028). They now live in
+/// `gelyan-shipping-support`, shared by every carrier.
+pub use gelyan_shipping_support::{CONNECT_TIMEOUT, MAX_RESPONSE_BYTES, REQUEST_TIMEOUT};
 pub use gelyan_shipping_support::{Clock, is_closed_for_coming_week, paris_date_of};
 pub use soap::{
     OFFICIAL_API1_ENDPOINT, Wsi4Outcome, Wsi4SearchParams, build_wsi4_soap_envelope,
@@ -672,6 +675,17 @@ mod tests {
 </soap:Envelope>"#
     }
 
+    /// Per weekday: `None` not provided, `Some(true)` closed, `Some(false)` open.
+    fn day_states(days: &[gelyan_ext::OpeningDay]) -> Vec<Option<bool>> {
+        (1..=7_u8)
+            .map(|w| {
+                days.iter()
+                    .find(|d| d.weekday == w)
+                    .map(|d| d.slots.is_empty())
+            })
+            .collect()
+    }
+
     #[test]
     fn md5_security_key_matches_documented_concatenation_order() {
         let params = Wsi4SearchParams::for_postcode_search(
@@ -753,6 +767,13 @@ mod tests {
         assert_eq!(pts[0].distance_meters, Some(320));
         assert_eq!(pts[0].point_kind, PickupPointKind::Shop);
         assert_eq!(pts[0].opening_hours[0].slots.len(), 2);
+        // P14C-011: only the days the carrier gave; the others are "not provided", not closed.
+        let given: Vec<u8> = pts[0].opening_hours.iter().map(|d| d.weekday).collect();
+        assert_eq!(given, [1, 2, 7]);
+        assert!(pts[0].opening_hours[2].slots.is_empty());
+        let shown = day_states(&pts[0].opening_hours);
+        assert_eq!(shown[2], None, "Wednesday is not provided");
+        assert_eq!(shown[6], Some(true), "Sunday is given and closed");
         assert_eq!(pts[0].closures.len(), 1);
         assert_eq!(pts[0].closures[0].from, date!(2026 - 12 - 24));
         assert_eq!(pts[0].closures[0].to, date!(2026 - 12 - 26));

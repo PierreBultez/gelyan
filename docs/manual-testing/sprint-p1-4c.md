@@ -176,7 +176,27 @@ You need PostgreSQL 18 with the development roles, Meilisearch CE and the npm pa
 
    ✅ Same points and same days. If the days are shifted by one, the weekday numbering is wrong: do not enable the method.
 
-5. **Optional: see the answer to a wrong password.** This sends one search with the password `000000`. Skip it if Chronopost may lock your account after a wrong password.
+5. **Check that the service controls the weight and the product.** This sends three searches for `75011`: 1 kg, 20 kg, then 1 kg with the product code `ZZ9`, which belongs to no contract.
+
+   ```bash
+   cargo test -p gelyan-shipping-chronopost live_weight_and_product_witnesses -- --ignored --nocapture
+   ```
+
+   It prints one line per search and a `grid:` line. Read them with this grid:
+
+   | Printed | Meaning | What to do |
+   | --- | --- | --- |
+   | `accepted (n points)` for 1 kg and 20 kg, `grid: weight controlled by the service` | Success: the 20 kg answer drops the points that cannot take it | Nothing |
+   | `grid: weight NOT controlled` | Absence of control: points below 20 kg come back for a 20 kg parcel | Do not enable the method; send me the line |
+   | `grid: … inconclusive` | No point below 20 kg near `75011` | Run it again later, or tell me: I add another postcode |
+   | `product ZZ9: refused (Product)` or `refused (Credentials)` | The product is controlled | Nothing |
+   | `product ZZ9: accepted (n points)` | Absence of control of the product | Send me the line: Gelyan then relies on the Admin test only |
+   | `refused (…)` for 1 kg with your product | Refusal of your account or product | Check the values, then run step 2 again |
+   | `outage or unreadable answer` | Outage, or an answer Gelyan cannot read | Run it again in a few minutes; if it stays, run step 2 and send me its line |
+
+   ✅ `1 passed`, and the first and last rows of the grid.
+
+6. **Optional: see the answer to a wrong password.** This sends one search with the password `000000`. Skip it if Chronopost may lock your account after a wrong password.
 
    ```bash
    GELYAN_CHRONOPOST_LIVE_PASSWORD=000000 cargo test -p gelyan-shipping-chronopost live_status_diagnostic -- --ignored --nocapture
@@ -184,7 +204,7 @@ You need PostgreSQL 18 with the development roles, Meilisearch CE and the npm pa
 
    ✅ The test **fails**, as expected, and prints how the service answers a wrong password. Note `error_code` and `result`. `Err(Credentials)` means that Gelyan recognises the refusal. `Err(Rejected(…))` means that this number must be added to the code. `Ok(…)` means that the service does not check the password.
 
-6. **Forget the values.**
+7. **Forget the values.**
 
    ```bash
    unset GELYAN_CHRONOPOST_LIVE_ACCOUNT GELYAN_CHRONOPOST_LIVE_PASSWORD GELYAN_CHRONOPOST_LIVE_PRODUCT_CODE
@@ -235,3 +255,58 @@ Independent review and two counter-reviews, 14 and 15 December 2026. The last fi
    ```
 
    ✅ « le transporteur a accepté la recherche de test », and Chronopost is offered again.
+
+### Retest after fix — independent review P14C (15 December 2026)
+
+The review found 30 problems. Most are covered by automated tests. These steps check, in the browser, the ones you can see. Start them after step 18 of the main list, before the clean-up, with the shop still running. Each step starts from a clean mock.
+
+1. **Reset the mock (terminal 2).**
+
+   ```bash
+   curl -sS -X POST http://127.0.0.1:12114/__reset
+   ```
+
+   ✅ `{"ok":true}`.
+
+2. **Change the product code (browser, Admin).** In **Paramètres → Livraison**, channel scope, set the Chronopost **Code produit** to `T2` and save. In the storefront, open the checkout of a cart, choose « Chronopost Pickup » and search `75011` again. Then run:
+
+   ```bash
+   curl -sS http://127.0.0.1:12114/__state | grep -o '"searchCalls":[0-9]*'
+   ```
+
+   ✅ Chronopost leaves the list: « Ce mode de livraison n’est plus proposé. Choisissez-en un autre. » The number of searches has grown: the old points were not reused. In the Admin, the badge shows **Code produit refusé**.
+
+3. **Put the product code back.** Set `T1`, save, then click **Tester la connexion**.
+
+   ✅ « le transporteur a accepté la recherche de test », badge **Prêt**.
+
+4. **Damage the stored password (terminal 2).** This copies what a lost encryption key does.
+
+   ```bash
+   psql -qc "UPDATE config_values SET encrypted_value = decode('00', 'hex') || encrypted_value WHERE module_id = 'shipping_chronopost' AND path = 'credentials.password'" postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14c
+   ```
+
+   Reload the checkout, then the Admin shipping settings.
+
+   ✅ Home delivery and Mondial Relay are offered, Chronopost is not, and no error is shown. The Chronopost badge shows **Indisponible**. The settings page still opens and saves.
+
+5. **Type the password again (browser, Admin).** Set the Chronopost password `505152` and save. Reload the checkout.
+
+   ✅ Badge **Prêt**, and « Chronopost Pickup » is offered again.
+
+6. **Repeat a weight band (browser, Admin).** In the Chronopost section, under **Tranches de poids par pays**, click **+ Ajouter une tranche**. In the new row, keep `FR`, type `1000` in « Jusqu’à (g) » and `5,90` in « Prix ».
+
+   ✅ « Ligne 5 : ce pays a déjà une tranche avec ce poids maximum. » appears under the table, and **Enregistrer** stays disabled. Remove the row with **Supprimer**.
+
+7. **Look at the global scope (browser, Admin).** In **Réglages pour**, choose « Global ».
+
+   ✅ The Chronopost panel says « État et test pour la boutique … », naming your channel and store.
+
+8. **Refuse two services on one port (terminal 2).**
+
+   ```bash
+   GELYAN_DEV_CHRONOPOST_MOCK_PORT=12113 npm run dev -- --no-build --mondial-relay-mock --chronopost-mock
+   ```
+
+   ✅ It stops at once with « port 12113 is configured for two services ». The running shop is not touched.
+

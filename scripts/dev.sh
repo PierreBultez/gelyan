@@ -134,6 +134,11 @@ psql "${MIG_ROOT}/postgres" -Atqc 'SELECT 1' >/dev/null 2>&1 ||
 CHECK_PORTS=("$API_PORT" "$STORE_PORT")
 $STRIPE_MOCK && CHECK_PORTS+=("$STRIPE_MOCK_PORT")
 $KULAMAIL_MOCK && CHECK_PORTS+=("$KULAMAIL_MOCK_PORT")
+$MONDIAL_RELAY_MOCK && CHECK_PORTS+=("$MONDIAL_RELAY_MOCK_PORT")
+$CHRONOPOST_MOCK && CHECK_PORTS+=("$CHRONOPOST_MOCK_PORT")
+# Two services on one port would answer for each other (P14C-025).
+DUPLICATE_PORT="$(printf '%s\n' "${CHECK_PORTS[@]}" | sort | uniq -d | head -n 1)"
+[[ -z "$DUPLICATE_PORT" ]] || fail "port ${DUPLICATE_PORT} is configured for two services: give each GELYAN_DEV_*_PORT its own value"
 for port in "${CHECK_PORTS[@]}"; do
   port_in_use "$port" && fail "port ${port} is already in use (stop that process or override GELYAN_DEV_API_PORT / GELYAN_DEV_STORE_PORT)"
 done
@@ -282,23 +287,31 @@ fi
 # Local carrier mocks: each one waits for its health endpoint, then hands its origin to the API.
 CARRIER_ENV=()
 start_carrier_mock() {
-  local prefix="$1" color="$2" label="$3" port_var="$4" port="$5" script="$6" origin_var="$7"
+  local prefix="$1" color="$2" label="$3" port_var="$4" port="$5" script="$6" origin_var="$7" name="$8"
+  local healthy=false pid
   run_prefixed "$prefix" "$color" env "${port_var}=${port}" node "$script"
+  pid="${PIDS[-1]}"
+  # The reply must come from this mock, still running, never from another service (P14C-025).
   for _ in $(seq 40); do
-    curl -sf -o /dev/null "http://127.0.0.1:${port}/health" && break
+    kill -0 "$pid" 2>/dev/null || break
+    if curl -sf "http://127.0.0.1:${port}/health" 2>/dev/null | grep -q "\"mock\":\"${name}\""; then
+      healthy=true
+      break
+    fi
     sleep 0.25
   done
-  curl -sf -o /dev/null "http://127.0.0.1:${port}/health" ||
-    fail "${label} mock did not become healthy (see [${prefix}] logs above)"
+  if ! $healthy || ! kill -0 "$pid" 2>/dev/null; then
+    fail "${label} mock did not become healthy on port ${port} (see [${prefix}] logs above)"
+  fi
   CARRIER_ENV+=("${origin_var}=http://127.0.0.1:${port}")
 }
 if $MONDIAL_RELAY_MOCK; then
   start_carrier_mock mr 35 "Mondial Relay" MONDIAL_RELAY_MOCK_PORT "$MONDIAL_RELAY_MOCK_PORT" \
-    e2e/support/mondial-relay-mock.mjs GELYAN_MONDIAL_RELAY_TEST_ORIGIN
+    e2e/support/mondial-relay-mock.mjs GELYAN_MONDIAL_RELAY_TEST_ORIGIN mondial_relay
 fi
 if $CHRONOPOST_MOCK; then
   start_carrier_mock chr 33 "Chronopost" CHRONOPOST_MOCK_PORT "$CHRONOPOST_MOCK_PORT" \
-    e2e/support/chronopost-mock.mjs GELYAN_CHRONOPOST_TEST_ORIGIN
+    e2e/support/chronopost-mock.mjs GELYAN_CHRONOPOST_TEST_ORIGIN chronopost
 fi
 
 RATE_LIMIT_ENV=()

@@ -420,8 +420,24 @@ impl MondialRelayConfig {
                 vec!["must be >= 0".to_owned()],
             );
         }
+        // Two bands with the same country, method and limit make the price depend on their
+        // order (P14C-016).
+        let mut seen = std::collections::BTreeSet::new();
         for (idx, row) in self.weight_bands.iter().enumerate() {
             let cc = row.country_code.trim().to_ascii_uppercase();
+            if !seen.insert((
+                cc.clone(),
+                row.method_code.trim().to_owned(),
+                row.up_to_grams,
+            )) {
+                fields.insert(
+                    format!("{CONFIG_WEIGHT_BANDS}[{idx}].up_to_grams"),
+                    vec![
+                        "repeats the country, method and weight limit of an earlier band"
+                            .to_owned(),
+                    ],
+                );
+            }
             if !SUPPORTED_COUNTRIES.contains(&cc.as_str()) {
                 fields.insert(
                     format!("{CONFIG_WEIGHT_BANDS}[{idx}].country_code"),

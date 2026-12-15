@@ -36,6 +36,7 @@ pub const SOAP_ACTION: &str = "";
 pub const SERVICE_LABEL: &str = "chronopost PointRelaisServiceWS";
 pub const TEST_ORIGIN_ENV: &str = "GELYAN_CHRONOPOST_TEST_ORIGIN";
 
+const SOAP_ENVELOPE_NAMESPACE: &str = "http://schemas.xmlsoap.org/soap/envelope/";
 const SEARCH_OPERATION: &str = "recherchePointChronopostInter";
 const DETAIL_OPERATION: &str = "rechercheDetailPointChronopost";
 
@@ -144,6 +145,47 @@ pub enum Operation {
     Detail,
 }
 
+impl Operation {
+    fn response_name(self) -> &'static str {
+        match self {
+            Self::Search => "recherchePointChronopostInterResponse",
+            Self::Detail => "rechercheDetailPointChronopostResponse",
+        }
+    }
+}
+
+/// The `Body` of a SOAP 1.1 envelope, or `None` for anything else.
+fn soap_body(reply: &SoapReply) -> Option<XmlNode> {
+    let root = parse_xml_tree(&reply.body).filter(|root| {
+        root.name == "Envelope" && root.namespace.as_deref() == Some(SOAP_ENVELOPE_NAMESPACE)
+    })?;
+    let mut bodies = root
+        .children
+        .into_iter()
+        .filter(|c| c.name == "Body" && c.namespace.as_deref() == Some(SOAP_ENVELOPE_NAMESPACE));
+    let body = bodies.next()?;
+    bodies.next().is_none().then_some(body)
+}
+
+/// The single `return` of the expected operation's answer. An answer to another operation, in
+/// another namespace, or with a repeated element is not trusted.
+fn operation_result(body: &XmlNode, operation: Operation) -> Option<&XmlNode> {
+    let mut answers = body
+        .children
+        .iter()
+        .filter(|c| c.name.ends_with("Response"));
+    let answer = answers.next()?;
+    if answers.next().is_some()
+        || answer.name != operation.response_name()
+        || answer.namespace.as_deref() != Some(SERVICE_NAMESPACE)
+    {
+        return None;
+    }
+    let mut results = answer.children_named("return");
+    let result = results.next()?;
+    (results.next().is_none() && result.children_named("errorCode").count() == 1).then_some(result)
+}
+
 /// Why an answer carries no usable point list. Never holds carrier text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
@@ -190,10 +232,7 @@ pub fn read_reply(
         408 | 429 | 502..=504 => return Err(Refusal::Unavailable),
         _ => {}
     }
-    let body = parse_xml_tree(&reply.body)
-        .filter(|root| root.name == "Envelope")
-        .and_then(|root| root.children.into_iter().find(|c| c.name == "Body"));
-    let Some(body) = body else {
+    let Some(body) = soap_body(reply) else {
         return Err(if reply.is_success() {
             Refusal::Unavailable
         } else if reply.status == 403 {
@@ -203,15 +242,25 @@ pub fn read_reply(
             by_status()
         });
     };
-    if let Some(fault) = body.child("Fault") {
-        let message = fault.value("faultstring").unwrap_or_default();
+    // The service itself forbids the request: the account is refused, whatever the fault says.
+    if reply.status == 403 {
+        return Err(Refusal::Credentials);
+    }
+    if let Some(fault) = body
+        .children
+        .iter()
+        .find(|c| c.name == "Fault" && c.namespace.as_deref() == Some(SOAP_ENVELOPE_NAMESPACE))
+    {
+        let text = clean_text(fault.value("faultstring").unwrap_or_default(), echoed_input);
+        // `soap:Client`, or a more precise `soap:Client.Validation` (SOAP 1.1 §4.4.1).
         let code = fault.value("faultcode").unwrap_or_default();
-        let is_client = code.rsplit(':').next() == Some("Client");
+        let local = code.rsplit_once(':').map_or(code, |(_, local)| local);
+        let is_client = local.split('.').next() == Some("Client");
         // CXF answers every fault with HTTP 500: a `Server` fault is an outage unless its text
         // explicitly refuses the credentials or says that the account is suspended, closed or
         // blocked.
-        let named = refusal_from_message(message, operation, echoed_input)
-            .filter(|_| is_client || refuses_credentials(message));
+        let named = refusal_from_text(&text, operation)
+            .filter(|_| is_client || refuses_credentials(&text, operation));
         return Err(match named {
             Some(refusal) => refusal,
             None if is_client => Refusal::Rejected(None),
@@ -222,21 +271,18 @@ pub fn read_reply(
     if !reply.is_success() {
         return Err(by_status());
     }
-    let result = body
-        .children
-        .iter()
-        .find(|c| c.name.ends_with("Response"))
-        .and_then(|c| c.child("return"))
-        .ok_or(Refusal::Unavailable)?;
+    let result = operation_result(&body, operation).ok_or(Refusal::Unavailable)?;
     // `errorCode` is mandatory in the WSDL: an answer without a readable one is not trusted.
     let code: i32 = result
         .value("errorCode")
         .and_then(|raw| raw.parse().ok())
         .ok_or(Refusal::Unavailable)?;
     if code != 0 {
-        let message = result.value("errorMessage").unwrap_or_default();
-        return Err(refusal_from_message(message, operation, echoed_input)
-            .unwrap_or(Refusal::Rejected(Some(code))));
+        let text = clean_text(
+            result.value("errorMessage").unwrap_or_default(),
+            echoed_input,
+        );
+        return Err(refusal_from_text(&text, operation).unwrap_or(Refusal::Rejected(Some(code))));
     }
     Ok(result
         .children_named("listePointRelais")
@@ -264,16 +310,9 @@ fn fold(text: &str) -> String {
     format!(" {} ", collapse_spaces(&folded))
 }
 
-/// Recognise a credential or product refusal in the carrier's message.
-///
-/// Error codes are undocumented, so the message is the only hint. It only ever turns one refusal
-/// into a more precise one: the words never produce a success nor an outage. A shopper's request
-/// never withdraws the method on this hint alone (see `ChronopostCarrier::confirm`).
-fn refusal_from_message(
-    message: &str,
-    operation: Operation,
-    echoed_input: Option<&str>,
-) -> Option<Refusal> {
+/// The carrier's message folded, without the text the shopper typed and without idioms that
+/// name no account and no product.
+fn clean_text(message: &str, echoed_input: Option<&str>) -> String {
     let mut text = fold(message);
     if let Some(input) = echoed_input.map(fold).filter(|i| !i.trim().is_empty()) {
         text = text.replace(&input, " ");
@@ -288,9 +327,19 @@ fn refusal_from_message(
     ] {
         text = text.replace(idiom, " ");
     }
+    text
+}
+
+/// Recognise a credential or product refusal in a [`clean_text`].
+///
+/// Error codes are undocumented, so the message is the only hint. It only ever turns one refusal
+/// into a more precise one: the words never produce a success nor an outage. A shopper's request
+/// never withdraws the method on this hint alone (see `ChronopostCarrier::confirm`).
+fn refusal_from_text(text: &str, operation: Operation) -> Option<Refusal> {
     let has = |words: &[&str]| words.iter().any(|w| text.contains(&format!(" {w} ")));
-    // « Compte temporairement suspendu » is about the account, not about the service.
-    if account_is_refused(&text) {
+    // An explicit refusal wins over any technical word: « Incident technique : mot de passe
+    // invalide » refuses the password.
+    if refuses_credentials(text, operation) {
         return Some(Refusal::Credentials);
     }
     // An incident is not a refusal, even when it concerns the account service.
@@ -366,23 +415,20 @@ fn says_refused(message: &str) -> bool {
         .any(|word| STEMS.iter().any(|stem| word.starts_with(stem)))
 }
 
-/// Whether a message explicitly refuses the credentials (« mot de passe invalide », « compte
-/// inconnu », « accès refusé »), or says that the account itself is suspended, closed or blocked.
-/// « Connexion refusée » or « timed out » describe the transport and refuse nobody.
-fn refuses_credentials(message: &str) -> bool {
-    let text = fold(message);
+/// Whether a [`clean_text`] explicitly refuses the credentials (« mot de passe invalide »,
+/// « compte inconnu », « accès refusé »), or says that the account itself is suspended, closed or
+/// blocked. « Connexion refusée » or « timed out » describe the transport and refuse nobody.
+///
+/// In a detail answer « identifiant » is the point, not the login. A refusal that names the
+/// product (« produit non autorisé ») is about the product, not about the account.
+fn refuses_credentials(text: &str, operation: Operation) -> bool {
     let has = |words: &[&str]| words.iter().any(|w| text.contains(&format!(" {w} ")));
-    let names_credentials = has(&[
-        "mot de passe",
-        "mdp",
-        "password",
-        "identifiant",
-        "identifiants",
-        "credentials",
-        "login",
-    ]) || text.contains(" authentif");
+    let names_credentials = has(&["mot de passe", "mdp", "password", "credentials", "login"])
+        || (operation == Operation::Search && has(&["identifiant", "identifiants"]))
+        || text.contains(" authentif");
+    let names_product = has(&["produit", "produits", "product", "productcode"]);
     // « Connexion refusée » or « timed out » describe the transport, not the credentials.
-    let mut refusal = text.clone();
+    let mut refusal = text.to_owned();
     for phrase in [
         " connexion refusee ",
         " connection refused ",
@@ -402,8 +448,9 @@ fn refuses_credentials(message: &str) -> bool {
         " unauthorized ",
     ]
     .iter()
-    .any(|phrase| refusal.contains(phrase));
-    (names_credentials && says_refused(&refusal)) || explicit || account_is_refused(&text)
+    .any(|phrase| refusal.contains(phrase))
+        && !names_product;
+    (names_credentials && says_refused(&refusal)) || explicit || account_is_refused(text)
 }
 
 /// Whether a folded text says that the account itself is suspended, closed or blocked:
@@ -459,13 +506,10 @@ fn account_is_refused(text: &str) -> bool {
 /// Whether the body is a readable SOAP envelope, its error number and the first `poidsMaxi` as
 /// sent (diagnostic only).
 pub(crate) fn describe_reply(reply: &SoapReply) -> (bool, Option<i32>, Option<i64>) {
-    let body = parse_xml_tree(&reply.body)
-        .filter(|root| root.name == "Envelope")
-        .and_then(|root| root.children.into_iter().find(|c| c.name == "Body"));
+    let body = soap_body(reply);
     let result = body
         .as_ref()
-        .and_then(|b| b.children.iter().find(|c| c.name.ends_with("Response")))
-        .and_then(|response| response.child("return"));
+        .and_then(|b| operation_result(b, Operation::Search));
     let number = |node: Option<&XmlNode>, tag: &str| node?.value(tag)?.parse::<i64>().ok();
     let first_point = result.and_then(|r| r.child("listePointRelais"));
     (
@@ -524,6 +568,13 @@ fn normalize_point(node: &XmlNode, today_paris: Date) -> Option<PickupPoint> {
         )
         .then_some(true),
     })
+}
+
+/// Whether every character may appear in an XML 1.0 text node and is not a control character.
+#[must_use]
+pub fn is_plain_text(text: &str) -> bool {
+    text.chars()
+        .all(|c| !c.is_control() && !matches!(c, '\u{FFFE}' | '\u{FFFF}'))
 }
 
 /// Mainland France and Corsica: overseas postcodes (`97…`, `98…`) belong to another offer and
@@ -645,13 +696,13 @@ fn parse_clock(raw: &str, is_closing: bool) -> Option<Time> {
 fn closures(node: &XmlNode, today_paris: Date) -> Option<Vec<ClosurePeriod>> {
     let mut periods = Vec::new();
     for period in node.children_named("listePeriodeFermeture") {
-        let (from, to) = match (
-            period.value("calendarDeDebut"),
-            period.value("calendarDeFin"),
-        ) {
-            (None, None) => continue,
-            (from, to) => (parse_paris_day(from?)?, parse_paris_day(to?)?),
-        };
+        // `xsi:nil` or an empty element announces no closure. Anything else must give both
+        // dates: a period with only its number, or with blank dates, may close the point.
+        if period.is_nil || (period.children.is_empty() && period.text.trim().is_empty()) {
+            continue;
+        }
+        let from = parse_paris_day(period.value("calendarDeDebut")?)?;
+        let to = parse_paris_day(period.value("calendarDeFin")?)?;
         if to < from {
             return None;
         }
@@ -668,8 +719,20 @@ fn parse_paris_day(raw: &str) -> Option<Date> {
     if let Ok(instant) = OffsetDateTime::parse(raw, &Rfc3339) {
         return Some(paris_date_of(instant));
     }
+    // Without an offset: `YYYY-MM-DDTHH:MM:SS` with optional decimal seconds, nothing else.
     let (day, clock) = raw.split_once('T')?;
-    parse_clock(clock.split('.').next()?, true)?;
+    let (clock, fraction) = clock.split_once('.').unwrap_or((clock, "0"));
+    if fraction.is_empty() || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let units: Vec<&str> = clock.split(':').collect();
+    let [h, m, sec] = units.as_slice() else {
+        return None;
+    };
+    if [h, m, sec].iter().any(|u| u.len() != 2) {
+        return None;
+    }
+    Time::from_hms(h.parse().ok()?, m.parse().ok()?, sec.parse().ok()?).ok()?;
     let mut parts = day.split('-');
     let (y, m, d) = (parts.next()?, parts.next()?, parts.next()?);
     if parts.next().is_some() || y.len() != 4 || m.len() != 2 || d.len() != 2 {

@@ -691,6 +691,8 @@ export class CheckoutPageComponent implements OnInit {
   /** Rates were read at least once: an empty list then means that nothing is offered. */
   private readonly ratesLoaded = signal(false);
   private ratesRefreshSeq = 0;
+  /** Latest rates reload: an order waits for it, then reads the methods it returned (P14C-003). */
+  private ratesRefresh: Promise<void> = Promise.resolve();
   protected readonly pageError = signal<string | null>(null);
   protected readonly showCartLink = signal(false);
   protected readonly shippingError = signal<string | null>(null);
@@ -1265,13 +1267,27 @@ export class CheckoutPageComponent implements OnInit {
     await this.refreshRates();
   }
 
-  private async refreshRates(): Promise<void> {
-    // Only the latest reload decides: an older one that fails later must not block the order.
-    const seq = ++this.ratesRefreshSeq;
+  private refreshRates(): Promise<void> {
+    this.ratesRefresh = this.loadRates(++this.ratesRefreshSeq);
+    return this.ratesRefresh;
+  }
+
+  /** Wait until no rates reload is pending, even one started while waiting. */
+  private async settledRates(): Promise<void> {
+    let pending: Promise<void>;
+    do {
+      pending = this.ratesRefresh;
+      await pending;
+    } while (pending !== this.ratesRefresh);
+  }
+
+  private async loadRates(seq: number): Promise<void> {
+    // Only the latest reload decides: an older one that fails later must not block the order. A
+    // failure stays visible until a reload succeeds, so no order leaves while one is pending.
     try {
-      this.ratesFailed.set(false);
       await this.cartState.loadShippingRates();
       if (seq === this.ratesRefreshSeq) {
+        this.ratesFailed.set(false);
         this.ratesLoaded.set(true);
       }
     } catch (err) {
@@ -1354,6 +1370,8 @@ export class CheckoutPageComponent implements OnInit {
       this.pendingDestinationRun?.();
       await this.destinationSync;
       await this.shippingSelection;
+      // The order is checked against the methods of the latest reload, never an older list.
+      await this.settledRates();
       await this.placeOrder();
     } finally {
       this.submitting.set(false);

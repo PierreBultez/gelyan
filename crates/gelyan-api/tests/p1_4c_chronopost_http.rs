@@ -9,7 +9,7 @@
 
 use std::io::Write;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::Router;
@@ -120,7 +120,8 @@ fn tag<'a>(xml: &'a str, name: &str) -> &'a str {
 
 fn chronopost_point(id: &str, name: &str, distance: u32) -> String {
     format!(
-        "<listePointRelais><actif>true</actif><adresse1>21 RUE OBERKAMPF</adresse1>\
+        "<listePointRelais><accesPersonneMobiliteReduite>false</accesPersonneMobiliteReduite>\
+         <actif>true</actif><adresse1>21 RUE OBERKAMPF</adresse1>\
          <codePays>FR</codePays><codePostal>75011</codePostal>\
          <distanceEnMetre>{distance}</distanceEnMetre><identifiant>{id}</identifiant>\
          <listeHoraireOuverture><jour>1</jour><listeHoraireOuverture><debut>09:00</debut>\
@@ -170,7 +171,7 @@ async fn chronopost_mock(State(mock): State<Mock>, body: String) -> (StatusCode,
             "<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\"><soap:Body>\
              <n:{operation}Response xmlns:n=\"http://cxf.rechercheBt.soap.chronopost.fr/\"><return>\
              <errorCode>{code}</errorCode><errorMessage>{message}</errorMessage>{points}\
-             </return></n:{operation}Response></soap:Body></soap:Envelope>"
+             <qualiteReponse>1</qualiteReponse></return></n:{operation}Response></soap:Body></soap:Envelope>"
         ),
     )
 }
@@ -248,6 +249,8 @@ struct Shop {
     pool: PgPool,
     chronopost: Mock,
     mondial_relay: Mock,
+    /// Minutes added to the Chronopost carrier's clock.
+    minutes_later: Arc<AtomicI64>,
     channel_id: Uuid,
     product_id: Uuid,
     admin: String,
@@ -316,12 +319,18 @@ impl Shop {
                 .unwrap()
                 .with_config_resolver(config.clone()),
         );
+        let minutes_later = Arc::new(AtomicI64::new(0));
+        let offset = minutes_later.clone();
         let chr = Arc::new(
             ChronopostCarrier::with_defaults()
                 .unwrap()
                 .with_loopback_test_origin(&chr_origin)
                 .unwrap()
-                .with_config_resolver(config.clone()),
+                .with_config_resolver(config.clone())
+                .with_clock(Arc::new(move || {
+                    time::OffsetDateTime::now_utc()
+                        + time::Duration::minutes(offset.load(Ordering::SeqCst))
+                })),
         );
         let registry = Arc::new(
             GelyanBuilder::new()
@@ -365,6 +374,7 @@ impl Shop {
             pool,
             chronopost,
             mondial_relay,
+            minutes_later,
             channel_id,
             product_id,
             admin: String::new(),
@@ -447,6 +457,11 @@ impl Shop {
             )
             .await;
         assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    }
+
+    /// Move the Chronopost carrier's clock forward.
+    fn later(&self, minutes: i64) {
+        self.minutes_later.fetch_add(minutes, Ordering::SeqCst);
     }
 
     async fn configure_chronopost_account(&self) {
@@ -800,6 +815,97 @@ async fn r1_r3_both_carriers_have_their_own_cache_outages_and_shared_limits(owne
     );
 }
 
+/// P14C-001: after a change of contract product, neither a cached search nor a point chosen
+/// directly may lead to an order with a product the carrier refuses.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn a_new_contract_product_is_proven_before_any_order(owner: PgPool) {
+    let shop = Shop::open(&owner).await;
+    shop.configure_chronopost_account().await;
+    let ip = "203.0.113.35";
+    let cart = shop.new_cart(ip).await;
+    assert_eq!(
+        shop.search("chronopost", "75011", &cart, ip).await.status,
+        StatusCode::OK
+    );
+
+    shop.configure(json!([
+        { "module_id": "shipping_chronopost", "path": "product_code", "value": "T2" }
+    ]))
+    .await;
+    shop.chronopost.set(Mode::RefuseProduct);
+    let searches = shop.chronopost.searches();
+    let again = shop.search("chronopost", "75011", &cart, ip).await;
+    assert_eq!(
+        again.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{:?}",
+        again.body
+    );
+    assert!(
+        shop.chronopost.searches() > searches,
+        "never served from the old cache"
+    );
+
+    // A point chosen without searching first is refused too, and nothing is ordered.
+    let other = shop.new_cart("203.0.113.36").await;
+    let direct = shop
+        .select("chronopost", Some(SHARED_POINT), &other, "203.0.113.36")
+        .await;
+    assert!(!direct.status.is_success(), "{:?}", direct.body);
+    assert_eq!(
+        shop.offered(&other, "203.0.113.36").await,
+        WITHOUT_CHRONOPOST
+    );
+    let orders: i64 = sqlx::query_scalar("SELECT count(*) FROM orders")
+        .fetch_one(&shop.pool)
+        .await
+        .unwrap();
+    assert_eq!(orders, 0);
+}
+
+/// P14C-004: a secret that cannot be decrypted takes Chronopost out, never the other modes,
+/// whether Chronopost is enabled or not.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn an_unreadable_chronopost_secret_never_blocks_checkout(owner: PgPool) {
+    let shop = Shop::open(&owner).await;
+    shop.configure_chronopost_account().await;
+    let ip = "203.0.113.37";
+    let cart = shop.new_cart(ip).await;
+    assert_eq!(shop.offered(&cart, ip).await, ALL);
+    sqlx::query(
+        "UPDATE config_values SET encrypted_value = decode('00', 'hex') || encrypted_value
+          WHERE module_id = 'shipping_chronopost' AND path = 'credentials.password'",
+    )
+    .execute(&owner)
+    .await
+    .unwrap();
+    let lookups = shop.chronopost.lookups.load(Ordering::SeqCst);
+    assert_eq!(shop.offered(&cart, ip).await, WITHOUT_CHRONOPOST);
+    assert_eq!(
+        shop.carrier_status("chronopost").await["status"],
+        "unavailable"
+    );
+    shop.configure(json!([
+        { "module_id": "shipping_chronopost", "path": "enabled", "value": false }
+    ]))
+    .await;
+    assert_eq!(shop.offered(&cart, ip).await, WITHOUT_CHRONOPOST);
+    assert_eq!(
+        shop.carrier_status("chronopost").await["status"],
+        "disabled"
+    );
+    assert_eq!(shop.chronopost.lookups.load(Ordering::SeqCst), lookups);
+    assert!(!captured_logs().text().contains(PASSWORD));
+
+    // Entering the password again brings the method back.
+    shop.configure(json!([
+        { "module_id": "shipping_chronopost", "path": "enabled", "value": true },
+        { "module_id": "shipping_chronopost", "path": "credentials.password", "value": PASSWORD }
+    ]))
+    .await;
+    assert_eq!(shop.offered(&cart, ip).await, ALL);
+}
+
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn r2_switching_carriers_leaves_no_ghost_point_and_logs_stay_quiet(owner: PgPool) {
     let shop = Shop::open(&owner).await;
@@ -845,6 +951,8 @@ async fn r2_switching_carriers_leaves_no_ghost_point_and_logs_stay_quiet(owner: 
     shop.select("chronopost", Some(SHARED_POINT), &cart, ip)
         .await;
     shop.chronopost.set(Mode::RefuseAccount);
+    // Past the one-a-minute pace of the synthetic search that proved the product at selection.
+    shop.later(2);
     let refused = shop.place(&total, &cart, ip).await;
     assert_eq!(refused.status, StatusCode::CONFLICT, "{:?}", refused.body);
     // Confirmed without any shopper input, the refusal withdraws the method (REV-06).
@@ -877,9 +985,23 @@ async fn r2_switching_carriers_leaves_no_ghost_point_and_logs_stay_quiet(owner: 
         ("chronopost", "pickup")
     );
 
-    // Outage during a search and during a test, to log those paths too.
+    // Outage during a search on an active cart, outside the cache, then during a test, to log
+    // those paths too (P14C-018).
+    let active = shop.new_cart(ip).await;
     shop.chronopost.set(Mode::Outage);
-    shop.search("chronopost", "75011", &cart, ip).await;
+    let searches = shop.chronopost.searches();
+    let down = shop.search("chronopost", "75020", &active, ip).await;
+    assert_eq!(
+        down.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{:?}",
+        down.body
+    );
+    assert_eq!(
+        shop.chronopost.searches(),
+        searches + 1,
+        "the search reached the carrier"
+    );
     shop.test_connection("chronopost").await;
 
     let logs = captured_logs().text();

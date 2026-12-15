@@ -1830,6 +1830,8 @@ pub async fn get_pickup_carriers_status(
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "Insufficient role or missing CSRF header", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Carrier not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 429, description = "Too many connection tests by this administrator", body = ProblemDetails, content_type = "application/problem+json",
+            headers(("Retry-After" = u64, description = "Seconds to wait before the next test"))),
     )
 )]
 pub async fn post_test_pickup_carrier(

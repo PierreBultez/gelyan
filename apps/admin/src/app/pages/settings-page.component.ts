@@ -122,7 +122,21 @@ export class SettingsPageComponent implements HasUnsavedChanges {
 
   protected fieldError(index: number): boolean {
     const entry = this.initial()[index];
-    return this.serverErrors().has(entryKey(entry)) || this.serverErrors().has(entry.schema.path);
+    return this.serverErrors().has(entryKey(entry)) || this.serverErrors().has(entry.schema.path)
+      || this.fieldErrorRows(index).length > 0;
+  }
+
+  /** Table rows (1-based) named by the last refusal, e.g. `weight_bands[1].price` (P14C-015). */
+  protected fieldErrorRows(index: number): number[] {
+    const entry = this.initial()[index];
+    const rows = new Set<number>();
+    for (const key of this.serverErrors()) {
+      for (const prefix of [`${entryKey(entry)}[`, `${entry.schema.path}[`]) {
+        const match = key.startsWith(prefix) ? /^(\d+)\]/.exec(key.slice(prefix.length)) : null;
+        if (match) rows.add(Number(match[1]) + 1);
+      }
+    }
+    return [...rows].sort((a, b) => a - b);
   }
 
   protected advancedInvalid(indexes: readonly number[]): boolean {

@@ -110,6 +110,10 @@ impl SoapReply {
 /// `service` is a fixed label for the logs. The request, the response and the endpoint are never
 /// logged: they carry credentials or the searched postcode. A body that cannot be read in full is
 /// `Unavailable` on success, and empty on an HTTP error so the status keeps deciding the category.
+///
+/// `read_error_body` says whether the carrier explains an HTTP error in its body (a SOAP fault).
+/// When it does not, an error reply returns at once with an empty body instead of waiting for a
+/// body nobody reads (P14C-030).
 pub async fn post_soap(
     client: &reqwest::Client,
     endpoint: &str,
@@ -117,6 +121,7 @@ pub async fn post_soap(
     envelope: String,
     timeout: Duration,
     service: &'static str,
+    read_error_body: bool,
 ) -> Result<SoapReply, GelyanError> {
     let mut response = client
         .post(endpoint)
@@ -139,6 +144,12 @@ pub async fn post_soap(
     let success = response.status().is_success();
     if !success {
         tracing::warn!(status, "{service} error status");
+        if !read_error_body {
+            return Ok(SoapReply {
+                status,
+                body: Vec::new(),
+            });
+        }
     }
     match read_bounded(&mut response).await {
         Some(body) => Ok(SoapReply { status, body }),
@@ -249,7 +260,16 @@ mod tests {
 
     async fn post(origin: &str, timeout: Duration) -> Result<SoapReply, GelyanError> {
         let client = build_loopback_http_client().unwrap();
-        post_soap(&client, origin, "", "<x/>".to_owned(), timeout, "test").await
+        post_soap(
+            &client,
+            origin,
+            "",
+            "<x/>".to_owned(),
+            timeout,
+            "test",
+            true,
+        )
+        .await
     }
 
     #[tokio::test]
@@ -278,6 +298,34 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(post(&origin, Duration::from_millis(400)).await.is_err());
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    /// P14C-030: a carrier that reads no error body does not wait for a slow one.
+    #[tokio::test]
+    async fn an_unread_error_body_is_not_awaited() {
+        let mut chunks = vec!["HTTP/1.1 503 Busy\r\nContent-Length: 1000\r\n\r\n".to_owned()];
+        chunks.extend(std::iter::repeat_n("x".to_owned(), 60));
+        let (origin, _) = serve_raw(chunks.clone(), Duration::from_millis(50));
+        let client = build_loopback_http_client().unwrap();
+        let started = std::time::Instant::now();
+        let reply = post_soap(
+            &client,
+            &origin,
+            "",
+            "<x/>".to_owned(),
+            REQUEST_TIMEOUT,
+            "test",
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!((reply.status, reply.body.len()), (503, 0));
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        // A carrier that reads its faults still gets the status within its time limit.
+        let (origin, _) = serve_raw(chunks, Duration::from_millis(50));
+        let reply = post(&origin, Duration::from_millis(400)).await.unwrap();
+        assert_eq!((reply.status, reply.body.len()), (503, 0));
     }
 
     #[tokio::test]

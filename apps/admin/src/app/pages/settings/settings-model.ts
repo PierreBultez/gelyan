@@ -2,15 +2,13 @@ import type { ConfigFieldSchema, ConfigSectionSchema, ConfigValueSourceDto, Reso
 
 import { normalizeAdminDecimal } from '../../core/admin-decimal';
 
-export interface ShippingRateDraft {
-  country_code: string;
-  method_code: string;
-  title: string;
-  min_weight_grams: string;
-  max_weight_grams: string;
-  min_order_amount: string;
-  max_order_amount: string;
-  price: string;
+/** Text of each cell of an edited table row, by column key. */
+export type ShippingRateDraft = Record<string, string>;
+
+export interface TableColumn {
+  key: string;
+  label: string;
+  mode: 'text' | 'numeric' | 'decimal';
 }
 
 export const SHIPPING_RATE_COLUMNS = [
@@ -22,7 +20,24 @@ export const SHIPPING_RATE_COLUMNS = [
   { key: 'min_order_amount', label: 'Montant min', mode: 'decimal' },
   { key: 'max_order_amount', label: 'Montant max', mode: 'decimal' },
   { key: 'price', label: 'Prix', mode: 'decimal' },
-] as const;
+] as const satisfies readonly TableColumn[];
+
+/** Weight bands of the relay carriers: country, weight limit, price (P14C-015). */
+export const WEIGHT_BAND_COLUMNS = [
+  { key: 'country_code', label: 'Pays', mode: 'text' },
+  { key: 'up_to_grams', label: 'Jusqu’à (g)', mode: 'numeric' },
+  { key: 'price', label: 'Prix', mode: 'decimal' },
+] as const satisfies readonly TableColumn[];
+
+/** Mondial Relay prices its two methods (relay, relay_xl) in the same table. */
+export const RELAY_BAND_COLUMNS = [
+  { key: 'country_code', label: 'Pays', mode: 'text' },
+  { key: 'method_code', label: 'Méthode', mode: 'text' },
+  { key: 'up_to_grams', label: 'Jusqu’à (g)', mode: 'numeric' },
+  { key: 'price', label: 'Prix', mode: 'decimal' },
+] as const satisfies readonly TableColumn[];
+
+const WEIGHT_BAND_MODULES = ['shipping_chronopost', 'shipping_mondial_relay'];
 
 export interface ShippingRateRow {
   key: number;
@@ -58,8 +73,40 @@ export const SCOPE_NAMES: Record<ScopeLevel, string> = { global: 'Global', chann
 export const SOURCE_NAMES: Record<ConfigValueSourceDto, string> = { ...SCOPE_NAMES, default: 'Défaut', unset: 'Défaut' };
 
 export function isShippingTable(entry: Pick<SettingsEntry, 'moduleId' | 'schema'>): boolean {
+  return isRateTable(entry) || isWeightBandTable(entry);
+}
+
+function isRateTable(entry: Pick<SettingsEntry, 'moduleId' | 'schema'>): boolean {
   return entry.moduleId === 'shipping_standard' && entry.schema.path === 'table_rates.rows';
 }
+
+export function isWeightBandTable(entry: Pick<SettingsEntry, 'moduleId' | 'schema'>): boolean {
+  return WEIGHT_BAND_MODULES.includes(entry.moduleId) && entry.schema.path === 'weight_bands';
+}
+
+/** Columns of an editable table setting. */
+export function tableColumns(entry: Pick<SettingsEntry, 'moduleId' | 'schema'>): readonly TableColumn[] {
+  if (!isWeightBandTable(entry)) return SHIPPING_RATE_COLUMNS;
+  return entry.moduleId === 'shipping_mondial_relay' ? RELAY_BAND_COLUMNS : WEIGHT_BAND_COLUMNS;
+}
+
+export function weightBandRow(columns: readonly TableColumn[], key: number, original: Record<string, unknown> = {}): ShippingRateRow {
+  const blank: Record<string, string> = { country_code: 'FR', method_code: 'relay' };
+  return {
+    key, original,
+    draft: Object.fromEntries(columns.map(({ key: column }) => [column, String(original[column] ?? blank[column] ?? '')])),
+  };
+}
+
+/** A new or stored row of the table setting `entry`. */
+export function tableRow(entry: Pick<SettingsEntry, 'moduleId' | 'schema'>, key: number, original: Record<string, unknown> = {}): ShippingRateRow {
+  return isWeightBandTable(entry) ? weightBandRow(tableColumns(entry), key, original) : shippingRow(key, original);
+}
+
+const RATE_DEFAULTS = {
+  country_code: '', method_code: '', title: '', min_weight_grams: '', max_weight_grams: '',
+  min_order_amount: '', max_order_amount: '', price: '',
+};
 
 export function shippingRow(key: number, original: Record<string, unknown> = {}): ShippingRateRow {
   return {
@@ -85,7 +132,7 @@ export function hydrateEntry(section: ConfigSectionSchema, schema: ConfigFieldSc
     checked: value === true,
     options: (schema.options ?? []).map(({ value: option }) => ({ value: option, selected: Array.isArray(value) && value.includes(option) })),
     rows: isShippingTable({ moduleId: section.module_id, schema }) && Array.isArray(value)
-      ? value.map((row, index) => shippingRow(index, row)) : [],
+      ? value.map((row, index) => tableRow({ moduleId: section.module_id, schema }, index, row)) : [],
   };
 }
 
@@ -97,7 +144,7 @@ function integer(raw: string): number | null {
 }
 
 function ratePayload(row: ShippingRateRow): Record<string, unknown> | undefined {
-  const draft = row.draft;
+  const draft = row.draft as Record<keyof typeof RATE_DEFAULTS, string>;
   const minWeight = integer(draft.min_weight_grams || '0');
   const maxWeight = integer(draft.max_weight_grams);
   const minAmount = normalizeAdminDecimal(draft.min_order_amount || '0');
@@ -112,6 +159,30 @@ function ratePayload(row: ShippingRateRow): Record<string, unknown> | undefined 
     min_weight_grams: minWeight, max_weight_grams: maxWeight,
     min_order_amount: minAmount, max_order_amount: maxAmount, price,
   };
+}
+
+function weightBandPayload(row: ShippingRateRow): Record<string, unknown> | undefined {
+  const country = row.draft['country_code'].trim().toUpperCase();
+  const upTo = integer(row.draft['up_to_grams']);
+  const price = normalizeAdminDecimal(row.draft['price']);
+  const method = row.draft['method_code']?.trim();
+  if (!/^[A-Z]{2}$/.test(country) || upTo === null || upTo < 1 || price === null || method === '') return undefined;
+  return { ...row.original, country_code: country, ...(method === undefined ? {} : { method_code: method }), up_to_grams: upTo, price };
+}
+
+/** Rows (1-based) that repeat the country and weight limit of an earlier row (P14C-016). */
+export function duplicateBandRows(entry: SettingsEntry): number[] {
+  if (!isWeightBandTable(entry)) return [];
+  const seen = new Set<string>();
+  const repeated: number[] = [];
+  entry.rows.forEach((row, index) => {
+    const band = weightBandPayload(row);
+    if (!band) return;
+    const key = `${String(band['country_code'])}:${String(band['method_code'] ?? '')}:${String(band['up_to_grams'])}`;
+    if (seen.has(key)) repeated.push(index + 1);
+    seen.add(key);
+  });
+  return repeated;
 }
 
 /** Undefined denotes an invalid edit. Null clears an optional setting. */
@@ -130,8 +201,8 @@ export function settingsPayload(entry: SettingsEntry): unknown {
     case 'decimal': return raw ? normalizeAdminDecimal(raw, { allowSign: true }) ?? undefined : entry.schema.required ? undefined : null;
     case 'json_table': {
       if (isShippingTable(entry)) {
-        const rows = entry.rows.map(ratePayload);
-        return rows.includes(undefined) ? undefined : rows;
+        const rows = entry.rows.map(isWeightBandTable(entry) ? weightBandPayload : ratePayload);
+        return rows.includes(undefined) || duplicateBandRows(entry).length ? undefined : rows;
       }
       if (!raw) return entry.schema.required ? undefined : null;
       try {

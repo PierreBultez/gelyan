@@ -18651,7 +18651,7 @@
             }
           },
           "429": {
-            "description": "Request rate limit exceeded",
+            "description": "Too many connection tests by this administrator",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -18661,9 +18661,11 @@
               },
               "Retry-After": {
                 "schema": {
-                  "type": "integer"
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
                 },
-                "description": "Seconds until retry"
+                "description": "Seconds to wait before the next test"
               }
             },
             "content": {
@@ -21851,7 +21853,7 @@
             }
           },
           "422": {
-            "description": "Invalid carrier, method or postcode (`invalid_postcode`), city over 100 characters (`invalid_city`), or country not delivered by this method for this cart (`pickup_country_unavailable`)",
+            "description": "Invalid carrier, method or postcode (`invalid_postcode`), city over 100 characters or with control characters (`invalid_city`), or country not delivered by this method for this cart (`pickup_country_unavailable`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -26228,7 +26230,7 @@
           },
           "ok": {
             "type": "boolean",
-            "description": "`true` only when the carrier accepted the stored credentials."
+            "description": "`true` only for `ready`: the carrier accepted the stored account and returned at least one\npoint. An accepted account with no point (`no_points`) and a service that answers without\naccount (`reachable_without_account`) are `false`: read `status`."
           },
           "points_found": {
             "type": "integer",

@@ -746,6 +746,8 @@ pub struct PickupSearchCacheKey {
     pub city: Option<String>,
     pub weight_band_grams: i64,
     pub max_results: u8,
+    /// Version of the carrier settings the answer depends on (account, contract product).
+    pub config_version: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -941,6 +943,7 @@ mod tests {
             city: None,
             weight_band_grams: 1_000,
             max_results: 10,
+            config_version: None,
         };
 
         cache.insert(make_key("75011"), Vec::new());

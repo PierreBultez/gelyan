@@ -18,6 +18,9 @@ async function settle(fixture: ComponentFixture<SettingsPickupStatusComponent>):
   fixture.detectChanges();
 }
 
+/** Channels of the scope service; empty unless a test sets them. */
+const scopeChannels = signal<AdminScopeService['channels'] extends () => infer T ? T : never>([]);
+
 describe('SettingsPickupStatusComponent (P1.4b)', () => {
   let http: HttpTestingController;
 
@@ -40,7 +43,7 @@ describe('SettingsPickupStatusComponent (P1.4b)', () => {
               scopeType: 'global' as const,
               scopeId: null,
             }).asReadonly(),
-            channels: signal([]).asReadonly(),
+            channels: scopeChannels.asReadonly(),
           } satisfies Partial<AdminScopeService>,
         },
       ],
@@ -50,6 +53,38 @@ describe('SettingsPickupStatusComponent (P1.4b)', () => {
 
   afterEach(() => {
     http.verify();
+    scopeChannels.set([]);
+  });
+
+  it('P14C-017: at global scope, names the shop it checks and tests that one', async () => {
+    scopeChannels.set([
+      {
+        id: 'c1', code: 'web', name: 'Kopang', stores: [{ id: 's1', name: 'Boutique FR', locale: 'fr-FR' }],
+      },
+    ] as unknown as ReturnType<AdminScopeService['channels']>);
+    const fixture = TestBed.createComponent(SettingsPickupStatusComponent);
+    fixture.componentRef.setInput('moduleId', 'shipping_chronopost');
+    fixture.detectChanges();
+    http.expectOne('/api/admin/v1/shipping/pickup-carriers/status?channel_id=c1&store_id=s1').flush({
+      carriers: [
+        {
+          carrier_code: 'chronopost',
+          carrier_title: 'Chronopost',
+          config_module_id: 'shipping_chronopost',
+          status: 'ready',
+          message: 'Prêt.',
+          can_test_connection: true,
+        },
+      ],
+    });
+    await settle(fixture);
+    const note = fixture.nativeElement.querySelector('[data-testid="pickup-carrier-scope-note"]');
+    expect(note?.textContent).toContain('Kopang · Boutique FR');
+    (fixture.nativeElement.querySelector('[data-testid="pickup-carrier-test-btn"]') as HTMLButtonElement).click();
+    http.expectOne('/api/admin/v1/shipping/pickup-carriers/chronopost/test?channel_id=c1&store_id=s1')
+      .flush({ ok: true, status: 'ready', message: 'OK' });
+    await settle(fixture);
+    http.match(() => true).forEach((req) => req.flush({ carriers: [] }));
   });
 
   it('maps every pickup carrier status and verification label to French copy', () => {

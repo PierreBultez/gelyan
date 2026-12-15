@@ -10,7 +10,7 @@ use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE, URL_SAFE_NO_PAD};
-use gelyan_ext::{ConfigResolver, GelyanModule, GelyanRegistry};
+use gelyan_ext::{ConfigResolver, GelyanModule, GelyanRegistry, ModuleProfile, ProfileSecret};
 use gelyan_types::{
     ConfigFieldSchemaWithMetadata, ConfigFieldType, ConfigSectionSchemaWithMetadata, GelyanError,
     Scope, ScopeLevel,
@@ -942,11 +942,17 @@ impl ConfigService {
                         _ => continue,
                     };
                     let aad = config_aad(row_scope, module_id, &row.path);
-                    let plaintext = self.master_key.decrypt(&blob, &aad)?;
-                    let secret =
-                        String::from_utf8(plaintext).map_err(|_| GelyanError::Internal {
-                            message: "decrypted secret is not valid UTF-8".to_owned(),
-                        })?;
+                    // A secret that cannot be decrypted counts as absent here, so the merchant
+                    // can still disable the module or enter the secret again (P14C-004).
+                    let Some(secret) = self
+                        .master_key
+                        .decrypt(&blob, &aad)
+                        .ok()
+                        .and_then(|plain| String::from_utf8(plain).ok())
+                    else {
+                        tracing::warn!(module_id, "stored secret cannot be decrypted");
+                        continue;
+                    };
                     merged.insert(row.path, serde_json::Value::String(secret));
                 }
             } else if let Some(v) = row.value_json {
@@ -1214,6 +1220,87 @@ impl ConfigResolver for ConfigService {
             message: "decrypted secret is not valid UTF-8".to_owned(),
         })?;
         Ok(Some(secret))
+    }
+
+    /// One query reads every value and secret of the module along the scope chain, so a profile
+    /// never mixes two saved versions (P14C-012). A secret that cannot be decrypted is reported,
+    /// not raised (P14C-004).
+    async fn get_module_profile(
+        &self,
+        scope: Scope,
+        module_id: &str,
+        secret_paths: &[&str],
+    ) -> Result<ModuleProfile, GelyanError> {
+        type ProfileRow = (
+            String,
+            Option<Uuid>,
+            String,
+            bool,
+            Option<serde_json::Value>,
+            Option<Vec<u8>>,
+        );
+        let (channel_id, store_id) = self.resolve_scope_chain(scope).await?;
+        let rows: Vec<ProfileRow> = sqlx::query_as(
+            r#"
+            SELECT scope_type, scope_id, path, is_secret, value_json, encrypted_value
+            FROM config_values
+            WHERE module_id = $1
+              AND (
+                  (scope_type = 'global' AND scope_id IS NULL)
+                  OR ($2::uuid IS NOT NULL AND scope_type = 'channel' AND scope_id = $2)
+                  OR ($3::uuid IS NOT NULL AND scope_type = 'store' AND scope_id = $3)
+              )
+            "#,
+        )
+        .bind(module_id)
+        .bind(channel_id)
+        .bind(store_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        let rank = |scope_type: &str| match scope_type {
+            "store" => 0,
+            "channel" => 1,
+            _ => 2,
+        };
+        // Most specific row first, as in `get_module_values` and `get_secret`.
+        let mut rows = rows;
+        rows.sort_by_key(|row| rank(&row.0));
+        let mut profile = ModuleProfile::default();
+        let mut secret_seen = BTreeSet::new();
+        for (scope_type, scope_id, path, is_secret, value_json, encrypted) in rows {
+            if !is_secret {
+                if let Some(value) = value_json {
+                    profile.values.entry(path).or_insert(value);
+                }
+                continue;
+            }
+            if !secret_paths.contains(&path.as_str()) || !secret_seen.insert(path.clone()) {
+                continue;
+            }
+            let Some(blob) = encrypted else {
+                continue;
+            };
+            let row_scope = match (scope_type.as_str(), scope_id) {
+                ("global", None) => Scope::Global,
+                ("channel", Some(id)) => Scope::Channel(id),
+                ("store", Some(id)) => Scope::Store(id),
+                _ => {
+                    return Err(GelyanError::Internal {
+                        message: "invalid scope row in config_values".to_owned(),
+                    });
+                }
+            };
+            let aad = config_aad(row_scope, module_id, &path);
+            let secret = self
+                .master_key
+                .decrypt(&blob, &aad)
+                .ok()
+                .and_then(|plain| String::from_utf8(plain).ok())
+                .map_or(ProfileSecret::Unreadable, ProfileSecret::Present);
+            profile.secrets.insert(path, secret);
+        }
+        Ok(profile)
     }
 
     async fn list_secret_values_all_scopes(

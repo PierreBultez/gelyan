@@ -75,6 +75,17 @@ async function submitCompleteForm(fixture: ComponentFixture<unknown>, el: HTMLEl
   await settle(fixture);
 }
 
+/** A second checkout in the same test, after the first one's test bed is reset. */
+async function openCheckoutAgain(cart: Partial<CartDto>) {
+  TestBed.resetTestingModule();
+  document.body.replaceChildren();
+  const opened = await openCheckout([home], cart);
+  return {
+    ...opened,
+    component: opened.fixture.componentInstance as unknown as { refreshRates(): Promise<void> },
+  };
+}
+
 describe('Checkout when the chosen delivery method is withdrawn (P1.4c)', () => {
   beforeEach(() => writeStoredCartToken('tok'));
   afterEach(() => {
@@ -169,6 +180,41 @@ describe('Checkout when the chosen delivery method is withdrawn (P1.4c)', () => 
     await settle(fixture);
     expect(el.textContent).not.toContain('ne peuvent pas être chargés');
     expect(el.querySelector('input[name="shipping"]')).not.toBeNull();
+  });
+
+  it('P14C-003: an order waits for the reload in flight and follows its answer', async () => {
+    const homeCart = { shipping_carrier_code: 'standard', shipping_method_code: 'fr_colis_suivi' };
+    const { http, fixture, el } = await openCheckout([home], homeCart);
+    const component = fixture.componentInstance as unknown as { refreshRates(): Promise<void> };
+
+    // The method is withdrawn by the reload: no order at all.
+    void component.refreshRates();
+    await submitCompleteForm(fixture, el);
+    http.expectNone(PLACE_ORDER);
+    http.expectOne(RATES).flush({ rates: [] });
+    await settle(fixture);
+    http.expectNone(PLACE_ORDER);
+
+    // Still offered: exactly one order, sent after the answer.
+    const ok = await openCheckoutAgain(homeCart);
+    void ok.component.refreshRates();
+    await submitCompleteForm(ok.fixture, ok.el);
+    ok.http.expectNone(PLACE_ORDER);
+    ok.http.expectOne(RATES).flush({ rates: [home] });
+    await settle(ok.fixture);
+    expect(ok.http.match(PLACE_ORDER)).toHaveLength(1);
+  });
+
+  it('P14C-003: a reload that fails while ordering blocks the order', async () => {
+    const homeCart = { shipping_carrier_code: 'standard', shipping_method_code: 'fr_colis_suivi' };
+    const { http, fixture, el } = await openCheckout([home], homeCart);
+    const component = fixture.componentInstance as unknown as { refreshRates(): Promise<void> };
+    void component.refreshRates();
+    await submitCompleteForm(fixture, el);
+    http.expectOne(RATES).flush(problem('internal', 500), { status: 500, statusText: 'Error' });
+    await settle(fixture);
+    http.expectNone(PLACE_ORDER);
+    expect(el.querySelector('#shipping-error')?.textContent).toContain('ne peuvent pas être chargés');
   });
 
   it('REV-09: does not blame the address when nothing is offered', async () => {

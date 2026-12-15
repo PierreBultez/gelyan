@@ -6,10 +6,13 @@ use quick_xml::events::{BytesRef, BytesStart, Event};
 const MAX_NODES: usize = 50_000;
 const MAX_DEPTH: usize = 32;
 
-/// One element: local name, own text, children. Attributes are dropped except `xsi:nil`.
+/// One element: local name, namespace, own text, children. Attributes are dropped except
+/// `xsi:nil` and namespace declarations, which resolve [`XmlNode::namespace`].
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct XmlNode {
     pub name: String,
+    /// Namespace URI of the element, `None` when it is unqualified.
+    pub namespace: Option<String>,
     pub text: String,
     pub is_nil: bool,
     pub children: Vec<XmlNode>,
@@ -79,6 +82,8 @@ pub fn parse_xml_tree(body: &[u8]) -> Option<XmlNode> {
     reader.config_mut().trim_text(false);
 
     let mut stack: Vec<XmlNode> = Vec::new();
+    // Namespace declarations in scope, one frame per open element.
+    let mut scopes: Vec<Vec<(String, String)>> = Vec::new();
     let mut root: Option<XmlNode> = None;
     let mut nodes = 0_usize;
     loop {
@@ -88,17 +93,21 @@ pub fn parse_xml_tree(body: &[u8]) -> Option<XmlNode> {
                 if root.is_some() || nodes > MAX_NODES || stack.len() >= MAX_DEPTH {
                     return None;
                 }
-                stack.push(open_node(&e));
+                let (node, frame) = open_node(&e, &scopes);
+                stack.push(node);
+                scopes.push(frame);
             }
             Event::Empty(e) => {
                 nodes += 1;
                 if nodes > MAX_NODES {
                     return None;
                 }
-                stack.last_mut()?.children.push(open_node(&e));
+                let (node, _) = open_node(&e, &scopes);
+                stack.last_mut()?.children.push(node);
             }
             Event::End(_) => {
                 let done = stack.pop()?;
+                scopes.pop();
                 match stack.last_mut() {
                     Some(parent) => parent.children.push(done),
                     None => root = Some(done),
@@ -125,19 +134,44 @@ pub fn parse_xml_tree(body: &[u8]) -> Option<XmlNode> {
     if stack.is_empty() { root } else { None }
 }
 
-fn open_node(start: &BytesStart<'_>) -> XmlNode {
+/// Open one element. Returns it with its namespace resolved, and its own declarations.
+fn open_node(
+    start: &BytesStart<'_>,
+    scopes: &[Vec<(String, String)>],
+) -> (XmlNode, Vec<(String, String)>) {
     let qname = start.name();
     let raw: &str = qname.as_ref();
-    let is_nil = start.attributes().flatten().any(|attr| {
+    let mut is_nil = false;
+    let mut frame: Vec<(String, String)> = Vec::new();
+    for attr in start.attributes().flatten() {
         let key: &str = attr.key.as_ref();
-        let value: &str = attr.value.as_ref();
-        key.ends_with(":nil") && matches!(value, "true" | "1")
-    });
-    XmlNode {
-        name: raw.rsplit(':').next().unwrap_or(raw).to_owned(),
+        let value = attr
+            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+            .map(|v| v.into_owned())
+            .unwrap_or_default();
+        if key == "xmlns" {
+            frame.push((String::new(), value));
+        } else if let Some(prefix) = key.strip_prefix("xmlns:") {
+            frame.push((prefix.to_owned(), value));
+        } else if key.ends_with(":nil") && matches!(value.as_str(), "true" | "1") {
+            is_nil = true;
+        }
+    }
+    let (prefix, name) = raw.rsplit_once(':').unwrap_or(("", raw));
+    let namespace = frame
+        .iter()
+        .rev()
+        .chain(scopes.iter().rev().flat_map(|f| f.iter().rev()))
+        .find(|(p, _)| p == prefix)
+        .map(|(_, uri)| uri.clone())
+        .filter(|uri| !uri.is_empty());
+    let node = XmlNode {
+        name: name.to_owned(),
+        namespace,
         is_nil,
         ..XmlNode::default()
-    }
+    };
+    (node, frame)
 }
 
 #[cfg(test)]
@@ -152,9 +186,25 @@ mod tests {
         )
         .unwrap();
         assert_eq!(root.name, "A");
+        assert_eq!(root.namespace.as_deref(), Some("u"));
+        assert_eq!(root.child("b").unwrap().namespace, None);
         assert_eq!(root.value("b"), Some("x & é<z>"));
         assert_eq!(root.value("c"), None);
         assert_eq!(root.value("d"), None);
+    }
+
+    #[test]
+    fn resolves_prefixes_defaults_and_redeclarations() {
+        let root = parse_xml_tree(
+            br#"<e:E xmlns:e="env" xmlns="d"><x/><p:Y xmlns:p="one"><p:Z xmlns:p="two"/><w xmlns=""/></p:Y></e:E>"#,
+        )
+        .unwrap();
+        assert_eq!(root.namespace.as_deref(), Some("env"));
+        assert_eq!(root.child("x").unwrap().namespace.as_deref(), Some("d"));
+        let y = root.child("Y").unwrap();
+        assert_eq!(y.namespace.as_deref(), Some("one"));
+        assert_eq!(y.child("Z").unwrap().namespace.as_deref(), Some("two"));
+        assert_eq!(y.child("w").unwrap().namespace, None);
     }
 
     #[test]
