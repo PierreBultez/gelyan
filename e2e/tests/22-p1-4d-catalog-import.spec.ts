@@ -211,7 +211,13 @@ test(`I6 — four steps, keyboard only, axe clean · ${desktop.name}`, async ({ 
   await press(page, 'Avertissements');
   await expect(page.getByRole('button', { name: 'Avertissements' })).toHaveAttribute('aria-pressed', 'true');
   const warnings = page.getByRole('table', { name: "Lignes du rapport d'import" });
-  await expect(warnings.getByRole('row').filter({ hasText: SKUS[2] })).toContainText('5');
+  // Wait for the filtered page: the rows of « Tout » stay until its response arrives.
+  await expect(warnings.getByRole('row').filter({ hasText: 'Information' })).toHaveCount(0);
+  const missingImage = warnings.getByRole('row').filter({ hasText: SKUS[2] });
+  await expect(missingImage).toHaveCount(1);
+  await expect(missingImage).toContainText('Avertissement');
+  await expect(missingImage).toContainText('absente du ZIP');
+  await expect(missingImage.getByRole('cell').first()).toHaveText('5');
   const downloadPromise = page.waitForEvent('download');
   await press(page, 'Télécharger le rapport (CSV)');
   const download = await downloadPromise;
@@ -246,7 +252,9 @@ test(`I6 — history and resume entry point stay usable · ${mobile.name}`, asyn
   await checkStep(page, 'Fichiers', 'import step 1', mobile.width);
   const history = page.getByRole('region', { name: 'Imports récents', exact: true });
   await expect(history).toContainText('Terminé');
-  await press(page, /Voir.*l’import du/);
+  // Newest first: open the most recent import (earlier runs may have left others).
+  await history.getByRole('button', { name: /Voir.*l’import du/ }).first().focus();
+  await page.keyboard.press('Enter');
   await checkStep(page, 'Import', 'finished import', mobile.width);
   await press(page, 'Nouvel import');
   await expect(page.getByRole('heading', { level: 2, name: 'Fichiers', exact: true })).toBeFocused();

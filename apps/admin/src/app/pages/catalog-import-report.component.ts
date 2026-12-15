@@ -161,7 +161,11 @@ export class CatalogImportReportComponent {
     this.page.set(event.pageIndex);
   }
 
+  /** Number of the latest request: an older response arriving late never overwrites it. */
+  private requestSeq = 0;
+
   private async load(id: string, severity: SeverityFilter, page: number): Promise<void> {
+    const seq = ++this.requestSeq;
     this.loading.set(true);
     try {
       const res = await firstValueFrom(
@@ -171,13 +175,20 @@ export class CatalogImportReportComponent {
           limit: PAGE_SIZE,
         }),
       );
+      if (seq !== this.requestSeq) {
+        return;
+      }
       this.entries.set(res.items);
       this.total.set(res.total);
       this.error.set('');
     } catch (err) {
-      this.error.set(translateAdminApiError(err, 'Le rapport n’a pas pu être chargé.'));
+      if (seq === this.requestSeq) {
+        this.error.set(translateAdminApiError(err, 'Le rapport n’a pas pu être chargé.'));
+      }
     } finally {
-      this.loading.set(false);
+      if (seq === this.requestSeq) {
+        this.loading.set(false);
+      }
     }
   }
 

@@ -101,9 +101,9 @@ This part covers only the scenarios touched by the review fixes. Migration 32 ch
 
    ✅ It shows « Default Channel », never a code.
 
-3. **Download the report twice (browser).** Click **Télécharger le rapport (CSV)** twice quickly, then import (step 7).
+3. **Filter, then download the report twice (browser).** Click **Informations** then **Avertissements** quickly, then **Télécharger le rapport (CSV)** twice quickly, then import (step 7).
 
-   ✅ Both files open with the 19 lines and French accents intact.
+   ✅ The table shows only warnings (no « Information » row stays behind). Both files open with the 19 lines and French accents intact.
 
 4. **Description layout (browser).** Open `http://127.0.0.1:4200/p/plaid-granit` and expand the description.
 
