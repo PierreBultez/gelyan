@@ -1042,6 +1042,9 @@ async fn place_order_inner(
     };
 
     let mut verified_pickup_snapshot: Option<PickupPointSnapshot> = None;
+    // Carrier settings module and scope the verified snapshot relies on, with the version read
+    // before the carrier call; checked again under lock in Phase 1 (P14C-001).
+    let mut pickup_contract: Option<(String, Uuid, Uuid, Option<String>)> = None;
     let mut relay_shipping_address_owned: Option<Address> = None;
 
     if let (Some(carrier), Some(scope_row), Some((target_carrier, target_method))) = (
@@ -1189,7 +1192,7 @@ async fn place_order_inner(
                 }
                 stored_snap
                     .refresh_from(&fresh, recheck_now, parcel_weight)
-                    .with_contract_version(contract_version)
+                    .with_contract_version(contract_version.clone())
             }
             Ok(None) => {
                 return Err(reject_and_clear_pickup_if_unchanged(
@@ -1243,6 +1246,14 @@ async fn place_order_inner(
             }
         };
 
+        pickup_contract = carrier.pickup_config_module_id().map(|module_id| {
+            (
+                module_id.to_owned(),
+                scope_row.channel_id,
+                scope_row.store_id,
+                contract_version.clone(),
+            )
+        });
         relay_shipping_address_owned = Some(build_relay_shipping_address(
             &validated_recipient,
             &final_snap,
@@ -1412,6 +1423,34 @@ async fn place_order_inner(
                     });
                 }
             }
+        }
+    }
+
+    // The carrier settings the point was verified under must still be in force at commit: a save
+    // during the carrier call (seen here) or after this point (it waits for this order) never lets
+    // an older proof or the outage tolerance through (P14C-001).
+    if let Some((module_id, channel_id, store_id, checked_version)) = &pickup_contract {
+        let current =
+            crate::pickup::lock_pickup_contract_version(&mut tx, module_id, *channel_id, *store_id)
+                .await?;
+        if current != *checked_version {
+            tx.rollback().await.map_err(db_err)?;
+            let rejection = GelyanError::Conflict {
+                code: "pickup_point_unavailable".to_owned(),
+                message: "the carrier settings changed while the pick-up point was being verified"
+                    .to_owned(),
+            };
+            return Err(
+                match pre_cart_scope
+                    .as_ref()
+                    .and_then(|row| row.pickup_point_snapshot.as_ref())
+                {
+                    Some(raw) => {
+                        reject_and_clear_pickup_if_unchanged(pool, cart_id, raw, rejection).await
+                    }
+                    None => rejection,
+                },
+            );
         }
     }
 

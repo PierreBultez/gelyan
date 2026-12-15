@@ -326,3 +326,19 @@ The review found 30 problems. Most are covered by automated tests. These steps c
 
     ✅ « le transporteur a accepté la recherche de test », badge **Prêt**.
 
+#### Retest after fix — contract saved during the order (second counter-read of P14C-001)
+
+11. **Save the contract while the order waits for Chronopost (terminal 2, browser).** Choose `EPICERIE OBERKAMPF PICKUP` again in a new cart and fill in the form as in step 9. Keep the Admin open on the Chronopost settings, channel scope, with the **Code produit** already set to `T6` but not saved. Run the command, click « Commande avec obligation de paiement », then within 5 seconds click **Enregistrer** in the Admin.
+
+    ```bash
+    curl -sS -X POST http://127.0.0.1:12114/__control -H 'Content-Type: application/json' -d '{"delayMs":7000}'
+    ```
+
+    ✅ No order is created: the page says the point is no longer available. A save during the carrier call never lets the older proof through.
+
+12. **Restore** as in step 10 (reset the mock, **Code produit** `T1`, **Tester la connexion** → **Prêt**).
+
+    ```bash
+    curl -sS -X POST http://127.0.0.1:12114/__reset
+    ```
+

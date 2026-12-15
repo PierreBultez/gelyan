@@ -28,7 +28,7 @@ pub const PICKUP_CACHE_MAX_ENTRIES: usize = 2048;
 /// secret, survives restarts, and changes whenever a value is saved or reset. `None` when the
 /// carrier declares no settings module.
 pub async fn pickup_contract_version(
-    pool: &sqlx::PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     module_id: Option<&str>,
     channel_id: Uuid,
     store_id: Uuid,
@@ -52,12 +52,37 @@ pub async fn pickup_contract_version(
     .bind(module_id)
     .bind(channel_id)
     .bind(store_id)
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await
     .map_err(|e| GelyanError::Internal {
         message: format!("cannot read the carrier settings version: {e}"),
     })?;
     Ok(Some(version))
+}
+
+/// Exclusive lock on the settings of module `$1`, held by a save until it commits; orders relying
+/// on a version of those settings hold the same key shared ([`lock_pickup_contract_version`]).
+pub const LOCK_MODULE_SETTINGS_SQL: &str =
+    "SELECT pg_advisory_xact_lock(hashtextextended('gelyan:module-settings:' || $1, 0))";
+
+/// Within an order transaction: block saves of `module_id` until commit, then return the version
+/// in force. Any save committed earlier is seen; any later save waits for this order.
+pub async fn lock_pickup_contract_version(
+    tx: &mut sqlx::PgConnection,
+    module_id: &str,
+    channel_id: Uuid,
+    store_id: Uuid,
+) -> Result<Option<String>, GelyanError> {
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock_shared(hashtextextended('gelyan:module-settings:' || $1, 0))",
+    )
+    .bind(module_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| GelyanError::Internal {
+        message: format!("cannot lock the carrier settings: {e}"),
+    })?;
+    pickup_contract_version(&mut *tx, Some(module_id), channel_id, store_id).await
 }
 
 /// Injectable UTC clock for deterministic tests (24 h snapshot tolerance & 7 d Paris closures).

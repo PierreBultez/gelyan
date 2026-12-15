@@ -93,6 +93,8 @@ enum Mode {
     BlockCity,
     RefuseProduct,
     Outage,
+    /// Same outage, answered after 1.5 s: room for a change during the call.
+    SlowOutage,
     PointRemoved,
 }
 
@@ -131,6 +133,10 @@ fn chronopost_point(id: &str, name: &str, distance: u32) -> String {
 }
 
 async fn chronopost_mock(State(mock): State<Mock>, body: String) -> (StatusCode, String) {
+    if *mock.mode.lock().unwrap() == Mode::SlowOutage {
+        tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+        return (StatusCode::SERVICE_UNAVAILABLE, String::new());
+    }
     let is_lookup = body.contains("rechercheDetailPointChronopost");
     if is_lookup {
         mock.lookups.fetch_add(1, Ordering::SeqCst);
@@ -907,6 +913,37 @@ async fn an_outage_never_carries_a_proof_across_a_contract_change(owner: PgPool)
         .place(&chosen.body["cart"]["grand_total"], &cart, ip)
         .await;
     assert_eq!(placed.status, StatusCode::CREATED, "{:?}", placed.body);
+}
+
+/// P14C-001 (second counter-read): a contract saved while the order waits for the carrier never
+/// lets the outage tolerance through, whatever the order of the two.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn a_contract_saved_during_the_recheck_refuses_the_tolerance(owner: PgPool) {
+    let shop = Shop::open(&owner).await;
+    shop.configure_chronopost_account().await;
+    let ip = "203.0.113.39";
+    let cart = shop.new_cart(ip).await;
+    let chosen = shop
+        .select("chronopost", Some(SHARED_POINT), &cart, ip)
+        .await;
+    assert_eq!(chosen.status, StatusCode::OK, "{:?}", chosen.body);
+    let total = chosen.body["cart"]["grand_total"].clone();
+
+    shop.chronopost.set(Mode::SlowOutage);
+    let (placed, ()) = tokio::join!(shop.place(&total, &cart, ip), async {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        shop.configure(json!([
+            { "module_id": "shipping_chronopost", "path": "product_code", "value": "T2" }
+        ]))
+        .await;
+    });
+    assert_eq!(placed.status, StatusCode::CONFLICT, "{:?}", placed.body);
+    assert_eq!(placed.code(), "pickup_point_unavailable");
+    let orders: i64 = sqlx::query_scalar("SELECT count(*) FROM orders")
+        .fetch_one(&shop.pool)
+        .await
+        .unwrap();
+    assert_eq!(orders, 0);
 }
 
 /// P14C-004: a secret that cannot be decrypted takes Chronopost out, never the other modes,
