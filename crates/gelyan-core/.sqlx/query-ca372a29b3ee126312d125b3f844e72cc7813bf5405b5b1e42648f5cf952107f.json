@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT quantity, reserved_qty FROM inventory_items WHERE product_id = (SELECT id FROM products WHERE sku = 'KP-RESA')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "quantity",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "inventory_items",
+            "name": "quantity"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "reserved_qty",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "inventory_items",
+            "name": "reserved_qty"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "ca372a29b3ee126312d125b3f844e72cc7813bf5405b5b1e42648f5cf952107f"
+}

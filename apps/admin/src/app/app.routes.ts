@@ -150,6 +150,13 @@ export const routes: Routes = [
       import('./pages/categories-page.component').then((m) => m.CategoriesPageComponent),
   },
   {
+    path: 'catalog/import',
+    title: 'Import CSV · Gelyan Admin',
+    canActivate: [adminAuthGuard],
+    loadComponent: () =>
+      import('./pages/catalog-import-page.component').then((m) => m.CatalogImportPageComponent),
+  },
+  {
     path: 'attributes',
     title: 'Attributs · Gelyan Admin',
     canActivate: [adminAuthGuard],

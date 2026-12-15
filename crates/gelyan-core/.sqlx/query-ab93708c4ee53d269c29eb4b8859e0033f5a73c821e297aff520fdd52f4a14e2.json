@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                    UPDATE catalog_imports\n                    SET status = 'failed', failure_code = 'import_interrupted', finished_at = now(),\n                        lease_owner = NULL, lease_expires_at = NULL\n                    WHERE id = $1 AND status = 'importing' AND lease_owner = $2\n                    ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ab93708c4ee53d269c29eb4b8859e0033f5a73c821e297aff520fdd52f4a14e2"
+}

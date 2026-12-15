@@ -1373,6 +1373,507 @@
         }
       }
     },
+    "/api/admin/v1/catalog-imports": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List imports, newest first.",
+        "operationId": "listAdminCatalogImports",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1–100, default 20.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Imports",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogImportListDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing permission",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Upload a product export and, optionally, a ZIP of the image folder; the analysis starts.",
+        "operationId": "createAdminCatalogImport",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadCatalogImportFormDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Files stored; analysis queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogImportDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing « Catalogue — import » permission",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another import is open (`import_already_running`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "A file exceeds its limit (`file_too_large`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Missing CSV or invalid form",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/catalog-imports/{id}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "One import (polled by the Admin while a job runs).",
+        "operationId": "getAdminCatalogImport",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Import id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Import",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogImportDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown import",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/catalog-imports/{id}/apply": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Start writing the checked import into the catalogue.",
+        "operationId": "applyAdminCatalogImport",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Import id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Import",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogImportDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown import",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Wrong state (`import_state_conflict`, `import_already_running`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/catalog-imports/{id}/cancel": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Cancel an open import (batches already committed stay).",
+        "operationId": "cancelAdminCatalogImport",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Import id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Import",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogImportDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown import",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Wrong state (`import_state_conflict`, `import_already_running`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/catalog-imports/{id}/mappings": {
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Save the mappings and options and run the check (step 2 → 3).",
+        "operationId": "updateAdminCatalogImportMappings",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Import id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCatalogImportMappingsDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved; check queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogImportDto"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Wrong state (`import_state_conflict`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A value has no mapping (`mapping_missing`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/catalog-imports/{id}/report": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "A page of the report, filtered by severity (grouped entries first).",
+        "operationId": "getAdminCatalogImportReport",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Import id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "severity",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/CatalogImportSeverityDto"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1–500, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Report entries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogImportReportPageDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown import or files deleted",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/catalog-imports/{id}/report.csv": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Download the report as CSV (UTF-8 BOM, `;`, formulas escaped).",
+        "operationId": "downloadAdminCatalogImportReport",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Import id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Report CSV",
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown import or files deleted",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/catalog-imports/{id}/resume": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Resume an interrupted import from its last committed batch.",
+        "operationId": "resumeAdminCatalogImport",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Import id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Import",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogImportDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown import",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Wrong state (`import_state_conflict`, `import_already_running`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/v1/categories": {
       "post": {
         "tags": [
@@ -28415,6 +28916,611 @@
           }
         }
       },
+      "CatalogImportCountsDto": {
+        "type": "object",
+        "description": "Counters of the check or of the apply run.",
+        "required": [
+          "rows",
+          "skus",
+          "created",
+          "updated",
+          "unchanged",
+          "failed",
+          "categories_created",
+          "options_created",
+          "images_added",
+          "variants_linked",
+          "errors",
+          "warnings",
+          "infos",
+          "processed_skus",
+          "processed_parents",
+          "configurable_parents",
+          "can_apply",
+          "stopped_early"
+        ],
+        "properties": {
+          "can_apply": {
+            "type": "boolean"
+          },
+          "categories_created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "configurable_parents": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "errors": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "images_added": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "infos": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "options_created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "processed_parents": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "processed_skus": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "rows": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "skus": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "stopped_early": {
+            "type": "boolean"
+          },
+          "unchanged": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "updated": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "variants_linked": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "warnings": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "CatalogImportCreatedProductDto": {
+        "type": "object",
+        "description": "Product created by the import, linked from the final summary.",
+        "required": [
+          "product_id",
+          "sku"
+        ],
+        "properties": {
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sku": {
+            "type": "string"
+          }
+        }
+      },
+      "CatalogImportDateFormatDto": {
+        "type": "string",
+        "description": "Day order of the dates in the file.",
+        "enum": [
+          "day_month_year",
+          "month_day_year",
+          "year_month_day"
+        ]
+      },
+      "CatalogImportDto": {
+        "type": "object",
+        "description": "One import.",
+        "required": [
+          "id",
+          "status",
+          "csv_bytes",
+          "options",
+          "mappings",
+          "mapping_needs",
+          "counts",
+          "preview",
+          "has_report",
+          "can_resume",
+          "created_at",
+          "updated_at",
+          "created_products"
+        ],
+        "properties": {
+          "can_resume": {
+            "type": "boolean"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/CatalogImportCountsDto"
+          },
+          "created_at": {
+            "type": "string",
+            "description": "RFC 3339."
+          },
+          "created_by_admin_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "created_by_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_products": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogImportCreatedProductDto"
+            }
+          },
+          "csv_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "failure_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Machine code of the failure (`import_interrupted`, `encoding_invalid`, …)."
+          },
+          "files_deleted_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_report": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "images_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "mapping_needs": {
+            "$ref": "#/components/schemas/CatalogImportMappingNeedsDto"
+          },
+          "mappings": {
+            "$ref": "#/components/schemas/CatalogImportMappingsDto"
+          },
+          "options": {
+            "$ref": "#/components/schemas/CatalogImportOptionsDto"
+          },
+          "preview": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogImportPreviewDto"
+            }
+          },
+          "status": {
+            "$ref": "#/components/schemas/CatalogImportStatusDto"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        }
+      },
+      "CatalogImportErrorHandlingDto": {
+        "type": "string",
+        "description": "What happens to rows in error.",
+        "enum": [
+          "stop_on_error",
+          "skip_errors"
+        ]
+      },
+      "CatalogImportLanguageDto": {
+        "type": "string",
+        "description": "Language of the exporting shop's Admin.",
+        "enum": [
+          "fr",
+          "en"
+        ]
+      },
+      "CatalogImportListDto": {
+        "type": "object",
+        "description": "A page of imports, newest first.",
+        "required": [
+          "items",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogImportDto"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "CatalogImportMappingNeedsDto": {
+        "type": "object",
+        "description": "Values found by the analysis that need a mapping, with the number of rows using each.",
+        "required": [
+          "website",
+          "store_view",
+          "category_root",
+          "tax_class",
+          "attribute_set"
+        ],
+        "properties": {
+          "attribute_set": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "category_root": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "store_view": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "tax_class": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "website": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "CatalogImportMappingsDto": {
+        "type": "object",
+        "description": "Mappings: value found in the file → Gelyan id. A store view mapped to `null` is ignored.",
+        "properties": {
+          "attribute_set": {
+            "type": "object",
+            "description": "Attribute set name → attribute set id.",
+            "additionalProperties": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "category_root": {
+            "type": "object",
+            "description": "First level of the category paths → root category id.",
+            "additionalProperties": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "store_view": {
+            "type": "object",
+            "description": "Store view code → store id, or `null` to ignore its rows.",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "tax_class": {
+            "type": "object",
+            "description": "Tax class label → tax class id.",
+            "additionalProperties": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "website": {
+            "type": "object",
+            "description": "Website code → channel id.",
+            "additionalProperties": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "CatalogImportOptionsDto": {
+        "type": "object",
+        "description": "Options of an import (§4).",
+        "required": [
+          "export_language",
+          "prices_include_tax",
+          "weight_unit",
+          "date_format",
+          "allow_price_rounding",
+          "create_categories",
+          "create_options",
+          "error_handling",
+          "allowed_errors"
+        ],
+        "properties": {
+          "allow_price_rounding": {
+            "type": "boolean",
+            "description": "Round prices with more decimals than the currency instead of refusing them."
+          },
+          "allowed_errors": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 100000,
+            "minimum": 0
+          },
+          "create_categories": {
+            "type": "boolean"
+          },
+          "create_options": {
+            "type": "boolean"
+          },
+          "date_format": {
+            "$ref": "#/components/schemas/CatalogImportDateFormatDto"
+          },
+          "error_handling": {
+            "$ref": "#/components/schemas/CatalogImportErrorHandlingDto"
+          },
+          "export_language": {
+            "$ref": "#/components/schemas/CatalogImportLanguageDto"
+          },
+          "prices_include_tax": {
+            "type": "boolean",
+            "description": "Prices in the file include VAT (prefilled from the channel's display mode)."
+          },
+          "weight_unit": {
+            "$ref": "#/components/schemas/CatalogImportWeightUnitDto"
+          }
+        }
+      },
+      "CatalogImportPreviewDto": {
+        "type": "object",
+        "description": "One product of the price preview: the imported price and the price customers will see.",
+        "required": [
+          "sku",
+          "name",
+          "channel_code",
+          "imported_price_display",
+          "imported_tax_included",
+          "displayed_price_display",
+          "displayed_tax_included",
+          "is_new"
+        ],
+        "properties": {
+          "channel_code": {
+            "type": "string"
+          },
+          "displayed_price_display": {
+            "type": "string"
+          },
+          "displayed_tax_included": {
+            "type": "boolean"
+          },
+          "imported_price_display": {
+            "type": "string"
+          },
+          "imported_tax_included": {
+            "type": "boolean"
+          },
+          "is_new": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sku": {
+            "type": "string"
+          }
+        }
+      },
+      "CatalogImportReportEntryDto": {
+        "type": "object",
+        "description": "One report entry. `message` is French text for the operator; `code` is stable.",
+        "required": [
+          "severity",
+          "code",
+          "message",
+          "count"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "column": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Occurrences grouped in this entry.",
+            "minimum": 0
+          },
+          "line": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Physical line of the CSV (`null` for file-level and grouped entries).",
+            "minimum": 0
+          },
+          "message": {
+            "type": "string"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/CatalogImportSeverityDto"
+          },
+          "sku": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CatalogImportReportPageDto": {
+        "type": "object",
+        "description": "A page of the report.",
+        "required": [
+          "total",
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogImportReportEntryDto"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "CatalogImportSeverityDto": {
+        "type": "string",
+        "description": "Severity of a report entry.",
+        "enum": [
+          "error",
+          "warning",
+          "info"
+        ]
+      },
+      "CatalogImportStatusDto": {
+        "type": "string",
+        "description": "Lifecycle of an import.",
+        "enum": [
+          "uploaded",
+          "analysing",
+          "awaiting_mapping",
+          "checking",
+          "checked",
+          "importing",
+          "completed",
+          "completed_with_errors",
+          "failed",
+          "canceled"
+        ]
+      },
+      "CatalogImportWeightUnitDto": {
+        "type": "string",
+        "description": "Unit of the weights in the file.",
+        "enum": [
+          "kilogram",
+          "pound"
+        ]
+      },
       "ConfigFieldSchema": {
         "type": "object",
         "description": "Declarative definition of a single configuration setting field.",
@@ -35088,6 +36194,22 @@
           }
         }
       },
+      "UpdateCatalogImportMappingsDto": {
+        "type": "object",
+        "description": "Mappings and options sent from step 2 (« Correspondances »).",
+        "required": [
+          "mappings",
+          "options"
+        ],
+        "properties": {
+          "mappings": {
+            "$ref": "#/components/schemas/CatalogImportMappingsDto"
+          },
+          "options": {
+            "$ref": "#/components/schemas/CatalogImportOptionsDto"
+          }
+        }
+      },
       "UpdateLegalEntityTaxRegimeRequestDto": {
         "type": "object",
         "required": [
@@ -35136,6 +36258,28 @@
               "null"
             ],
             "description": "Optional media role (`main`, `gallery`, `thumbnail`, `swatch`)."
+          }
+        }
+      },
+      "UploadCatalogImportFormDto": {
+        "type": "object",
+        "description": "Upload form (step 1).",
+        "required": [
+          "csv"
+        ],
+        "properties": {
+          "csv": {
+            "type": "string",
+            "format": "binary",
+            "description": "Product export (`.csv`, UTF-8, comma-separated)."
+          },
+          "images": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "binary",
+            "description": "Optional ZIP of the image folder."
           }
         }
       },

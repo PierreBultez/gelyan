@@ -72,6 +72,16 @@ The verification script downloads the Factur-X 1.07.3 EN 16931 profile XSDs dist
 Saxon-HE 10.9 (MPL-2.0) and veraPDF Greenfield 1.30.4 (GPL-3.0-or-later / MPL-2.0). Their SHA-256
 digests are pinned in `scripts/check-facturx.sh`. These are local and CI test inputs.
 
+## Product CSV import — test files (P1.4d)
+
+| Asset | Use | Origin and licence |
+| :--- | :--- | :--- |
+| `crates/gelyan-core/tests/fixtures/catalog-import/catalog_product_kopang.csv` | I1–I3 fixture in the Magento 2.4 product export **format** | Original work written for Gelyan (Kopang products, French labels). Only the column names come from the public format listed in [`sources.md`](../sources.md#p14-evidence-register). No merchant export was copied. Project licence. |
+| `crates/gelyan-core/tests/fixtures/catalog-import/images_kopang.zip` | I1–I3 image archive (with `cache/` and `placeholder/` decoys) | Generated pictures (flat colours) written for Gelyan. Project licence. |
+| Hostile archives of I5, the 450-SKU file of I4 and the e2e CSV/ZIP | Built in memory by the tests | Generated at test time; nothing is shipped. The e2e ZIP reuses Gelyan's own `apps/storefront-angular/public/icon-192.png`. |
+
+The owner's real Magento export and image folder are used only for the local I7 check and are never copied into the repository.
+
 ## Brand marks & icons
 
 | Asset | Origin | Licence |

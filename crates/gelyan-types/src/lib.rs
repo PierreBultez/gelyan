@@ -6,6 +6,7 @@ pub mod money;
 pub mod order;
 pub mod scope;
 pub mod time_utils;
+pub mod weight;
 
 pub use config::{
     ConfigFieldSchema, ConfigFieldSchemaWithMetadata, ConfigFieldType, ConfigI18nText,
@@ -27,3 +28,4 @@ pub use time_utils::{
     TimeError, calendar_year_bounds_utc, calendar_year_in_timezone, parse_local_date_midnight_utc,
     subtract_calendar_days_in_timezone,
 };
+pub use weight::{WeightUnit, weight_to_grams};

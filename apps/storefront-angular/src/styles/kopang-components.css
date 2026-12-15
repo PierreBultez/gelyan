@@ -188,6 +188,14 @@
 .kp-acc__trigger{display:flex;width:100%;align-items:center;justify-content:space-between;gap:12px;min-height:56px;padding:0;border:0;background:transparent;font-size:13px;line-height:20px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;text-align:left;cursor:pointer}
 .kp-acc__trigger:hover{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:6px}
 .kp-acc__panel{padding:0 0 18px}
+/* Product descriptions: sanitized HTML (paragraphs, lists, emphasis, links, simple tables). */
+.kp-rich-text p+p,.kp-rich-text p+ul,.kp-rich-text p+ol,.kp-rich-text ul+p,.kp-rich-text ol+p{margin-top:.75em}
+.kp-rich-text ul{list-style:disc;padding-left:1.25em}
+.kp-rich-text ol{list-style:decimal;padding-left:1.25em}
+.kp-rich-text a{text-decoration:underline}
+.kp-rich-text h2,.kp-rich-text h3,.kp-rich-text h4{font-weight:600;margin:1em 0 .4em}
+.kp-rich-text table{border-collapse:collapse;margin:.75em 0}
+.kp-rich-text th,.kp-rich-text td{border:1px solid var(--color-border);padding:.3em .6em;text-align:left}
 .kp-dl{display:grid;grid-template-columns:120px minmax(0,1fr);gap:8px 12px;font-size:14px;line-height:20px}
 .kp-dl dt{color:var(--color-text-muted)}
 @media (min-width: 64rem) {

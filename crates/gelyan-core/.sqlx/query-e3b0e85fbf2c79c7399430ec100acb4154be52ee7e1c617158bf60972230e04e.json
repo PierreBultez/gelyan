@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT status FROM products WHERE sku IN ('KP-PARENT-DUP', 'KP-PARENT-MISSING') ORDER BY sku",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "status"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e3b0e85fbf2c79c7399430ec100acb4154be52ee7e1c617158bf60972230e04e"
+}

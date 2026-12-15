@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE catalog_imports SET lease_owner = gen_random_uuid(), lease_expires_at = now() + interval '10 minutes' WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "23f230a28cd2fd64206547663f2b6b4e0c689737b21f5b0d1b926c509fde732a"
+}

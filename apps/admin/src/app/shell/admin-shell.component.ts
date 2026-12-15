@@ -33,6 +33,8 @@ interface ShellNavEntry {
   readonly exact?: boolean;
   /** Entry shown only to roles allowed to manage the e-mail queue. */
   readonly mailQueueOnly?: boolean;
+  /** Shown only with the « Catalogue — import » permission. */
+  readonly catalogImportOnly?: boolean;
 }
 
 interface ShellNavGroup {
@@ -70,6 +72,13 @@ const FIRST_PARTY_NAV: readonly ShellNavGroup[] = [
       { id: 'products', label: 'Produits', path: '/products', icon: 'products' },
       { id: 'categories', label: 'Catégories', path: '/categories', icon: 'categories' },
       { id: 'attributes', label: 'Attributs', path: '/attributes', icon: 'attributes' },
+      {
+        id: 'catalog-import',
+        label: 'Import CSV',
+        path: '/catalog/import',
+        icon: 'upload',
+        catalogImportOnly: true,
+      },
     ],
   },
   {
@@ -109,7 +118,9 @@ const KNOWN_ICONS: ReadonlySet<string> = new Set<AdminIconName>([
 /** Builds the sidebar groups: first-party entries + extension routes, empty groups hidden. */
 export function buildShellNav(
   extensions: readonly AdminNavRouteExtension[],
-  access: { readonly canManageMailQueue: boolean } = { canManageMailQueue: true },
+  access: { readonly canManageMailQueue: boolean; readonly canImportCatalog?: boolean } = {
+    canManageMailQueue: true,
+  },
 ): readonly ShellNavGroup[] {
   const sorted = [...extensions].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   return FIRST_PARTY_NAV.map((group) => {
@@ -121,7 +132,11 @@ export function buildShellNav(
         path: ext.path.startsWith('/') ? ext.path : `/${ext.path}`,
         icon: (ext.icon && KNOWN_ICONS.has(ext.icon) ? ext.icon : 'extensions') as AdminIconName,
       }));
-    const own = group.entries.filter((entry) => !entry.mailQueueOnly || access.canManageMailQueue);
+    const own = group.entries.filter(
+      (entry) =>
+        (!entry.mailQueueOnly || access.canManageMailQueue) &&
+        (!entry.catalogImportOnly || (access.canImportCatalog ?? access.canManageMailQueue)),
+    );
     return { ...group, entries: [...own, ...extra] };
   }).filter((group) => group.entries.length > 0);
 }
@@ -297,6 +312,7 @@ export class AdminShellComponent {
   protected readonly navGroups = computed(() =>
     buildShellNav(flattenAdminExtensions(this.navExtensions), {
       canManageMailQueue: this.auth.canManageMailQueue(),
+      canImportCatalog: this.auth.canImportCatalog(),
     }),
   );
   protected readonly stores = computed(() => this.scope.allStores().filter((s) => s.is_active));

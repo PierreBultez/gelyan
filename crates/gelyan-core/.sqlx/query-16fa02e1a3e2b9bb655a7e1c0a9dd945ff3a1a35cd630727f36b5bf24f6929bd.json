@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO catalog_imports (\n            id, csv_storage_key, csv_bytes, images_storage_key, images_bytes, created_by_admin_id\n        )\n        VALUES ($1, $2, $3, $4, $5, $6)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8",
+        "Text",
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "16fa02e1a3e2b9bb655a7e1c0a9dd945ff3a1a35cd630727f36b5bf24f6929bd"
+}

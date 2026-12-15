@@ -202,3 +202,47 @@ Original fixtures in `crates/gelyan-core/tests/fixtures/catalog-import/`, writte
 | I5 | A ZIP with `../` names, a symbolic link, an encrypted entry, a 1 GB zero-filled entry and a `.jpg` that is really a script is refused or reported without writing outside the job folder. Formula-like cells are escaped in the report. |
 | I6 | Playwright and axe WCAG 2.1 AA at 375 and 1280 px on the four steps; keyboard-only import of the fixture. |
 | I7 | Manual check with the owner's real Magento 2.4.9 export and image folder, run locally and recorded in the walkthrough without committing the file. |
+
+## Implementation notes (P1.4d)
+
+Built in Sprint P1.4d. This section records what the code does where the spec above leaves room, and every deliberate deviation.
+
+### Storage, limits and configuration
+
+- Migration 32 (`20260101000032_p1_4d_catalog_import.sql`) adds the tables of section 8. A partial unique index allows **one open import** (any status except the four final ones); the transition trigger refuses every status change not drawn in section 2, so two workers or two tabs cannot move an import out of order. `gelyan_app` has no `DELETE` on either table: imports are history.
+- Files live in a private folder, `GELYAN_CATALOG_IMPORT_DIR` (default `var/catalog-imports`), one sub-folder per import. The server refuses to start when that folder is inside `GELYAN_MEDIA_DIR`, which is public. Storage keys are checked by a SQL `CHECK` (UUID folder + fixed file name), so a key can never point elsewhere.
+- Limits: `GELYAN_CATALOG_IMPORT_MAX_CSV_MB` (100), `GELYAN_CATALOG_IMPORT_MAX_CSV_ROWS` (200,000) and `GELYAN_CATALOG_IMPORT_MAX_ZIP_MB` (2,048). The request body limit is raised **only** on the upload route, to the sum of both file limits; every other Admin route keeps its limit. The upload is streamed to disk in 64 KiB chunks and answers `413 file_too_large` (extension `field`, `max_bytes`) as soon as a file goes over, deleting what was written.
+- Housekeeping runs hourly: after 30 days, the import's files and report are deleted and `files_deleted_at` is set. The row stays.
+
+### Jobs
+
+- Two job types on the queue `catalog_import`, served by a second worker in `gelyan-server` with a 2-hour visibility timeout and without the maintenance loop (the main worker keeps it). The jobs work in **60-second slices** and re-enqueue themselves, so a 200,000-line import never holds a job for hours.
+- `apply` takes a 15-minute **lease** on the import row with a conditional `UPDATE`. Each batch commit also checks the lease; a worker that lost it rolls back and stops. A cancelled import stops before its next batch.
+- The checkpoint stores the pass, the number of SKU groups done and the report offset. On resume the report is cut back to that offset, so replayed lines are not duplicated.
+- The analysis also votes on the date format: a day above 12 in a date column tells which of `dd/mm` and `mm/dd` is possible, and the check reports `date_format_suspect` when the chosen format contradicts the file.
+- The dry run checks pass 2 against the options that pass 1 will create, so its counts match the apply job's (variants to link, errors).
+- Logs carry the import id, counts and codes only: never a cell, a SKU, a file name or a path.
+
+### Admin API
+
+Permission *Catalogue — import* is the role list `CATALOG_IMPORT_ROLES` (`super_admin`, `admin`). Every route is `no-store`, needs the anti-CSRF header on writes, and answers RFC 9457 errors.
+
+| Route | Notes |
+| --- | --- |
+| `POST /api/admin/v1/catalog-imports` | Multipart fields `csv` (required) and `images` (optional). `409 import_already_running` when an import is open. |
+| `GET /api/admin/v1/catalog-imports`, `/{id}` | List (paged) and detail: status, counts, progress, preview, mapping needs, saved mappings, options, `can_resume`, first 50 created products. |
+| `PUT /api/admin/v1/catalog-imports/{id}/mappings` | From `awaiting_mapping` or `checked`. `422 mapping_missing` lists each value without a target (`mappings.<kind>`). Starts the check. |
+| `POST …/{id}/apply`, `/resume`, `/cancel` | `409 import_state_conflict` on any other status. |
+| `GET …/{id}/report` | **Deviation:** a JSON page (`severity`, `offset`, `limit`) for the on-screen table. |
+| `GET …/{id}/report.csv` | The downloadable report (UTF-8 with BOM, comma-separated, formula escaping of section 6). |
+
+### Deviations and additions
+
+1. **Sanitiser.** Section 3.5 names `ammonia`. Its current releases depend on crates under MPL-2.0, which `deny.toml` does not allow. Gelyan ships its own sanitiser, `gelyan_core::rich_text`, on `html5ever` (MIT/Apache-2.0, the parser `ammonia` itself uses): same allow-list, output serialised from the parsed tree, idempotent, fuzzed by property tests. It is applied to every product description saved through the Admin as well. The parser turns CRLF into LF inside descriptions; the rendering does not change. Switching to `ammonia` later only needs the MPL-2.0 exception in `deny.toml`.
+2. **Storefront.** Product descriptions are now rendered as rich text (`kp-rich-text`) instead of plain text, since they are sanitised on write and Angular sanitises again on render.
+3. **Extra report codes**, all with French messages: `header_invalid`, `file_too_large`, `archive_invalid`, `images_archive_missing`, `image_entry_unsafe` (encrypted entry, symbolic link, entry over 40 MB, ratio over 100, unknown compression), `global_row_missing`, `store_view_ignored`, `store_override_ignored`, `store_status_conflict`, `product_archived`, `price_rounded`, `special_price_not_lower`, `special_price_expired`, `stock_status_ignored`, `category_not_found`, `category_created`, `attribute_not_in_set`, `option_created`, `value_fragment_attached`, `variant_axis_mismatch`, `variant_attached_elsewhere`, `variant_limit_exceeded`, `description_sanitized`, `write_failed`, `import_stopped`, `import_interrupted`.
+4. **File-level errors** (`encoding_invalid`, `header_missing_sku`, `header_invalid`, an unreadable ZIP) stop the analysis: the import goes to `failed` with that code and a report, because no row can be trusted.
+5. **Configurable parents** with a row error in pass 2 (missing child, duplicate combination, axis mismatch) stay drafts even when their other children were linked, with an `imported_as_draft` warning.
+6. **A product that no channel enables** is imported as a draft, with a warning that names the reason.
+7. **Stop on error** is evaluated before each batch is written, so the batch that would exceed the limit is not committed (`import_stopped`).
+8. Images are decoded once per distinct file within an import, keyed by the source SHA-256, then staged on disk before the batch transaction and deleted if it rolls back.

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE catalog_imports SET files_deleted_at = now() WHERE id = $1 AND files_deleted_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9bf96ca15f86daa29b0783970b6c7e64e2bfe141c8860204100ca46e69a9e21f"
+}

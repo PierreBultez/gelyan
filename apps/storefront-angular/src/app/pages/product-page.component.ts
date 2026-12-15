@@ -522,7 +522,8 @@ function variantDisplaySuffix(
                   aria-labelledby="acc-desc-trigger"
                   [hidden]="!desc.expanded"
                 >
-                  <p class="whitespace-pre-line">{{ product.description }}</p>
+                  <!-- Sanitized server-side with the shared allow-list (P1.4d); Angular sanitizes again. -->
+                  <div class="kp-rich-text whitespace-pre-line" [innerHTML]="product.description"></div>
                 </div>
               </cdk-accordion-item>
             }

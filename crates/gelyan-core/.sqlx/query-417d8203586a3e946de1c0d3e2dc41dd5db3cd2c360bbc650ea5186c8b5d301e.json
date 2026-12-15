@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT EXISTS (\n            SELECT 1 FROM catalog_imports\n            WHERE status IN ('uploaded','analysing','awaiting_mapping','checking','checked','importing')\n        ) AS \"open!\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "open!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "417d8203586a3e946de1c0d3e2dc41dd5db3cd2c360bbc650ea5186c8b5d301e"
+}

@@ -1,5 +1,7 @@
 import type {
   AdminProductStockStateDto,
+  CatalogImportSeverityDto,
+  CatalogImportStatusDto,
   FulfillmentStatus,
   OrderNextAction,
   OrderPaymentStatus,
@@ -931,4 +933,48 @@ export const CUSTOMER_ACTION_COPY: Readonly<Record<AdminCustomerAction, {
     done: 'Compte réactivé.',
     destructive: false,
   },
+};
+
+/** P1.4d — product CSV import. */
+export const CATALOG_IMPORT_STATUS_LABELS: Readonly<Record<CatalogImportStatusDto, AdminStatusLabel>> = {
+  uploaded: { label: 'Fichiers reçus', family: 'info' },
+  analysing: { label: 'Analyse en cours', family: 'info' },
+  awaiting_mapping: { label: 'Correspondances à faire', family: 'todo' },
+  checking: { label: 'Vérification en cours', family: 'info' },
+  checked: { label: 'Vérifié', family: 'todo' },
+  importing: { label: 'Import en cours', family: 'info' },
+  completed: { label: 'Terminé', family: 'done' },
+  completed_with_errors: { label: 'Terminé avec erreurs', family: 'warn' },
+  failed: { label: 'Échec', family: 'danger' },
+  canceled: { label: 'Annulé', family: 'neutral' },
+};
+
+export function catalogImportStatusLabel(code: string): AdminStatusLabel {
+  return (
+    CATALOG_IMPORT_STATUS_LABELS[code as CatalogImportStatusDto] ?? { label: 'Statut inconnu', family: 'neutral' }
+  );
+}
+
+export const CATALOG_IMPORT_FAILURE_LABELS: Readonly<Record<string, string>> = {
+  encoding_invalid: 'Le fichier n’est pas encodé en UTF-8. Exportez-le à nouveau depuis Magento.',
+  header_missing_sku: 'La première ligne du fichier n’a pas de colonne « sku ».',
+  header_invalid: 'La première ligne du fichier est illisible.',
+  field_count_mismatch: 'Une ligne du fichier n’a pas le bon nombre de colonnes.',
+  file_too_large: 'Le fichier dépasse la taille ou le nombre de lignes autorisés.',
+  archive_invalid: 'Le ZIP d’images est illisible ou dépasse les limites.',
+  import_interrupted: 'L’import a été interrompu. Les lots déjà enregistrés sont conservés : vous pouvez le reprendre.',
+  check_failed: 'La vérification a échoué. Relancez-la depuis les correspondances.',
+};
+
+export function catalogImportFailureLabel(code: string | null | undefined): string {
+  if (!code) {
+    return '';
+  }
+  return CATALOG_IMPORT_FAILURE_LABELS[code] ?? 'L’import a échoué. Consultez le rapport.';
+}
+
+export const CATALOG_IMPORT_SEVERITY_LABELS: Readonly<Record<CatalogImportSeverityDto, AdminStatusLabel>> = {
+  error: { label: 'Erreur', family: 'danger' },
+  warning: { label: 'Avertissement', family: 'warn' },
+  info: { label: 'Information', family: 'info' },
 };

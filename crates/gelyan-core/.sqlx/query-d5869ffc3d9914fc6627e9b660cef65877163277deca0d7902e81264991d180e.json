@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE catalog_imports SET options = jsonb_set(options, '{allowed_errors}', '0') WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d5869ffc3d9914fc6627e9b660cef65877163277deca0d7902e81264991d180e"
+}

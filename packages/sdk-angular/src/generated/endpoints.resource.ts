@@ -44,11 +44,15 @@ import type {
   AttachableVariantCandidatesResponseDto,
   CartResponseDto,
   CartShippingRatesResponseDto,
+  CatalogImportDto,
+  CatalogImportListDto,
+  CatalogImportReportPageDto,
   CustomerOrderDetailDto,
   CustomerOrdersPageDto,
   CustomerProfileDto,
   DisposalHealthDto,
   ExportAdminOrdersCsvParams,
+  GetAdminCatalogImportReportParams,
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
   GetAdminCustomerParams,
@@ -62,6 +66,7 @@ import type {
   KulamailDomainDto,
   KulamailOverviewDto,
   ListAdminAttachableVariantCandidatesParams,
+  ListAdminCatalogImportsParams,
   ListAdminCreditMemosParams,
   ListAdminCustomersParams,
   ListAdminInvoicesParams,
@@ -309,6 +314,72 @@ export function getAdminMeResource(options: OrvalHttpResourceOptions<AdminAuthRe
 export function getAdminMeResource(options?: OrvalHttpResourceOptions<AdminAuthResponseDto, unknown>): HttpResourceRef<AdminAuthResponseDto | undefined>;
 export function getAdminMeResource(options?: OrvalHttpResourceOptions<AdminAuthResponseDto, unknown>): HttpResourceRef<AdminAuthResponseDto | undefined> {
   return httpResource<AdminAuthResponseDto>(() => applyOrvalRequestExtension(`/api/admin/v1/auth/me`, options), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function listAdminCatalogImportsResource(params: Signal<ListAdminCatalogImportsParams | undefined> | undefined,
+  options: OrvalHttpResourceOptions<CatalogImportListDto, unknown> & { defaultValue: NoInfer<CatalogImportListDto> }): HttpResourceRef<CatalogImportListDto>;
+export function listAdminCatalogImportsResource(params?: Signal<ListAdminCatalogImportsParams | undefined>,
+  options?: OrvalHttpResourceOptions<CatalogImportListDto, unknown>): HttpResourceRef<CatalogImportListDto | undefined>;
+export function listAdminCatalogImportsResource(params?: Signal<ListAdminCatalogImportsParams | undefined>,
+  options?: OrvalHttpResourceOptions<CatalogImportListDto, unknown>): HttpResourceRef<CatalogImportListDto | undefined> {
+  return httpResource<CatalogImportListDto>(() => {
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/catalog-imports`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function getAdminCatalogImportResource(id: Signal<string | undefined>,
+  options: OrvalHttpResourceOptions<CatalogImportDto, unknown> & { defaultValue: NoInfer<CatalogImportDto> }): HttpResourceRef<CatalogImportDto>;
+export function getAdminCatalogImportResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<CatalogImportDto, unknown>): HttpResourceRef<CatalogImportDto | undefined>;
+export function getAdminCatalogImportResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<CatalogImportDto, unknown>): HttpResourceRef<CatalogImportDto | undefined> {
+  return httpResource<CatalogImportDto>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/catalog-imports/${id()}`, options)), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function getAdminCatalogImportReportResource(id: Signal<string | undefined>,
+    params: Signal<GetAdminCatalogImportReportParams | undefined> | undefined,
+  options: OrvalHttpResourceOptions<CatalogImportReportPageDto, unknown> & { defaultValue: NoInfer<CatalogImportReportPageDto> }): HttpResourceRef<CatalogImportReportPageDto>;
+export function getAdminCatalogImportReportResource(id: Signal<string | undefined>,
+    params?: Signal<GetAdminCatalogImportReportParams | undefined>,
+  options?: OrvalHttpResourceOptions<CatalogImportReportPageDto, unknown>): HttpResourceRef<CatalogImportReportPageDto | undefined>;
+export function getAdminCatalogImportReportResource(id: Signal<string | undefined>,
+    params?: Signal<GetAdminCatalogImportReportParams | undefined>,
+  options?: OrvalHttpResourceOptions<CatalogImportReportPageDto, unknown>): HttpResourceRef<CatalogImportReportPageDto | undefined> {
+  return httpResource<CatalogImportReportPageDto>(() => {
+    if (id() === undefined) return undefined;
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/catalog-imports/${id()}/report`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function downloadAdminCatalogImportReportResource(id: Signal<string | undefined>,
+  options: OrvalHttpResourceOptions<string, string> & { defaultValue: NoInfer<string> }): HttpResourceRef<string>;
+export function downloadAdminCatalogImportReportResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<string, string>): HttpResourceRef<string | undefined>;
+export function downloadAdminCatalogImportReportResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<string, string>): HttpResourceRef<string | undefined> {
+  return httpResource.text<string>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/catalog-imports/${id()}/report.csv`, options)), options);
 }
 
 /**
@@ -1216,6 +1287,10 @@ export type GetAdminAttributeSetResourceResult = NonNullable<AdminAttributeSetDt
 export type ListAdminAttributesResourceResult = NonNullable<AdminAttributeListResponseDto>
 export type GetAdminAttributeResourceResult = NonNullable<AdminAttributeDefinitionDto>
 export type GetAdminMeResourceResult = NonNullable<AdminAuthResponseDto>
+export type ListAdminCatalogImportsResourceResult = NonNullable<CatalogImportListDto>
+export type GetAdminCatalogImportResourceResult = NonNullable<CatalogImportDto>
+export type GetAdminCatalogImportReportResourceResult = NonNullable<CatalogImportReportPageDto>
+export type DownloadAdminCatalogImportReportResourceResult = NonNullable<string>
 export type GetAdminCategoryTreeResourceResult = NonNullable<AdminCategoryTreeResponseDto>
 export type GetAdminConfigSchemaResourceResult = NonNullable<AdminConfigSchemaResponseDto>
 export type GetAdminConfigValuesResourceResult = NonNullable<AdminConfigValuesResponseDto>

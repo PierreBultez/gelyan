@@ -1,0 +1,378 @@
+<nav aria-label="Fil d'Ariane" class="mb-4 flex flex-wrap items-baseline gap-2 text-sm text-text-muted">
+  <a routerLink="/products" class="text-link underline">Catalogue</a>
+  <span aria-hidden="true">/</span> <span aria-current="page">Import CSV</span>
+</nav>
+<header class="mb-5">
+  <h1 class="text-xl font-semibold">Importer des produits depuis Magento</h1>
+  <p class="mt-1 max-w-3xl text-text-muted">
+    Envoyez l’export produits de Magento 2 et, si vous le souhaitez, le dossier d’images compressé en ZIP.
+    Gelyan vérifie tout avant d’écrire le moindre produit.
+  </p>
+</header>
+
+<p class="sr-only" role="status" aria-live="polite">{{ announcement() }}</p>
+
+<ol class="mb-6 flex flex-wrap gap-2" aria-label="Étapes de l'import">
+  @for (label of steps; track label; let i = $index) {
+    <li
+      class="flex items-center gap-2 rounded-full border px-3 py-1 text-sm"
+      [class.border-primary]="i === step()"
+      [class.font-semibold]="i === step()"
+      [class.border-line]="i !== step()"
+      [class.text-text-muted]="i > step()"
+      [attr.aria-current]="i === step() ? 'step' : null"
+    >
+      <span aria-hidden="true">{{ i + 1 }}.</span>
+      {{ label }}
+      @if (i < step()) {
+        <span class="sr-only">(terminée)</span>
+      }
+    </li>
+  }
+</ol>
+
+@if (error()) {
+  <gelyan-admin-alert family="danger" class="mb-4 block" data-testid="import-error">{{ error() }}</gelyan-admin-alert>
+}
+
+@if (loading()) {
+  <mat-progress-bar mode="indeterminate" aria-label="Chargement de la page d'import" />
+} @else {
+  <section class="rounded-lg border border-line bg-surface p-5" aria-labelledby="step-heading">
+    <h2 id="step-heading" #stepHeading tabindex="-1" class="mb-1 text-lg font-semibold">
+      {{ steps[step()] }}
+    </h2>
+
+    @if (current(); as item) {
+      <p class="mb-4 flex flex-wrap items-center gap-2 text-sm text-text-muted">
+        <gelyan-admin-status-badge [label]="statusLabel().label" [family]="statusLabel().family" />
+        Import du {{ date(item.created_at) }}
+        @if (item.created_by_name) {
+          · par {{ item.created_by_name }}
+        }
+      </p>
+    }
+
+    @switch (step()) {
+      @case (0) {
+        @if (current(); as item) {
+          <p>Analyse du fichier en cours. Vous pouvez quitter la page : l’analyse continue.</p>
+          <mat-progress-bar mode="indeterminate" class="mt-3" aria-label="Analyse du fichier" />
+        } @else {
+          <form class="flex max-w-2xl flex-col gap-5" (submit)="$event.preventDefault(); startUpload()">
+            <div class="flex flex-col gap-1">
+              <label for="import-csv" class="font-medium">Export produits (CSV) <span aria-hidden="true">*</span></label>
+              <input
+                id="import-csv"
+                type="file"
+                accept=".csv,text/csv"
+                required
+                aria-describedby="import-csv-help"
+                [disabled]="busy()"
+                (change)="pickFile($event, 'csv')"
+              />
+              <p id="import-csv-help" class="text-sm text-text-muted">
+                Fichier de « Système → Exporter → Produits » de Magento 2.4, en UTF-8, 100 Mo et 200 000 lignes au plus.
+                @if (csvFile(); as f) {
+                  Choisi : {{ f.name }} ({{ size(f.size) }}).
+                }
+              </p>
+            </div>
+            <div class="flex flex-col gap-1">
+              <label for="import-zip" class="font-medium">Images (ZIP, facultatif)</label>
+              <input
+                id="import-zip"
+                type="file"
+                accept=".zip,application/zip"
+                aria-describedby="import-zip-help"
+                [disabled]="busy()"
+                (change)="pickFile($event, 'zip')"
+              />
+              <p id="import-zip-help" class="text-sm text-text-muted">
+                Le dossier « pub/media/catalog/product » compressé, 2 Go au plus. Le sous-dossier « cache » est ignoré :
+                retirez-le avant de compresser pour aller plus vite.
+                @if (zipFile(); as f) {
+                  Choisi : {{ f.name }} ({{ size(f.size) }}).
+                }
+              </p>
+            </div>
+            @if (uploadPercent() !== null) {
+              <div>
+                <p class="mb-1 text-sm" id="upload-progress-label">Envoi : {{ uploadPercent() }} %</p>
+                <mat-progress-bar
+                  mode="determinate"
+                  [value]="uploadPercent() ?? 0"
+                  aria-labelledby="upload-progress-label"
+                />
+              </div>
+            }
+            <div>
+              <button matButton="filled" type="submit" [disabled]="!csvFile() || busy()">Envoyer et analyser</button>
+            </div>
+          </form>
+        }
+      }
+
+      @case (1) {
+        <form class="flex flex-col gap-6" (submit)="$event.preventDefault(); submitMappings()">
+          <p class="text-text-muted">
+            Associez chaque valeur trouvée dans le fichier à son équivalent Gelyan. Vos choix sont retenus pour les
+            prochains imports.
+          </p>
+          @for (section of sections; track section.kind) {
+            @let rows = rowsOf(section.kind);
+            @if (rows.length) {
+              <fieldset class="flex flex-col gap-3">
+                <legend class="mb-1 font-semibold">{{ section.title }}</legend>
+                <p class="text-sm text-text-muted">{{ section.help }}</p>
+                @for (entry of rows; track entry.row.value) {
+                  <div class="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] sm:items-center">
+                    <label class="break-words" [for]="'map-' + section.kind + '-' + entry.index">
+                      « {{ entry.row.value }} »
+                      <span class="block text-xs text-text-muted">{{ count(entry.row.rows) }} ligne{{ entry.row.rows > 1 ? 's' : '' }}</span>
+                    </label>
+                    <select
+                      class="rounded border border-line bg-surface px-2 py-2"
+                      [id]="'map-' + section.kind + '-' + entry.index"
+                      [formField]="mappingForm[entry.index].target"
+                    >
+                      <option value="">— Choisir —</option>
+                      @for (target of targets(section.kind); track target.id) {
+                        <option [value]="target.id">{{ target.label }}</option>
+                      }
+                      @if (section.kind === 'store_view') {
+                        <option [value]="ignore">Ignorer ces lignes</option>
+                      }
+                    </select>
+                  </div>
+                }
+              </fieldset>
+            }
+          }
+
+          <fieldset class="flex flex-col gap-4">
+            <legend class="mb-1 font-semibold">Options</legend>
+            <div class="grid gap-4 sm:grid-cols-2">
+              <div class="flex flex-col gap-1">
+                <label for="opt-language">Langue de l’administration Magento à l’export</label>
+                <select id="opt-language" class="rounded border border-line bg-surface px-2 py-2" [formField]="optionsForm.exportLanguage">
+                  <option value="fr">Français</option>
+                  <option value="en">Anglais</option>
+                </select>
+              </div>
+              <div class="flex flex-col gap-1">
+                <label for="opt-prices">Prix du fichier</label>
+                <select id="opt-prices" class="rounded border border-line bg-surface px-2 py-2" aria-describedby="opt-prices-help" [formField]="optionsForm.priceMode">
+                  <option value="ttc">TTC (toutes taxes comprises)</option>
+                  <option value="ht">HT (hors taxes)</option>
+                </select>
+                <p id="opt-prices-help" class="text-xs text-text-muted">Prérempli selon l’affichage des prix de votre canal.</p>
+              </div>
+              <div class="flex flex-col gap-1">
+                <label for="opt-weight">Unité des poids</label>
+                <select id="opt-weight" class="rounded border border-line bg-surface px-2 py-2" [formField]="optionsForm.weightUnit">
+                  <option value="kilogram">Kilogrammes</option>
+                  <option value="pound">Livres (lb)</option>
+                </select>
+              </div>
+              <div class="flex flex-col gap-1">
+                <label for="opt-dates">Format des dates</label>
+                <select id="opt-dates" class="rounded border border-line bg-surface px-2 py-2" aria-describedby="opt-dates-help" [formField]="optionsForm.dateFormat">
+                  <option value="day_month_year">jour/mois/année (31/12/2026)</option>
+                  <option value="month_day_year">mois/jour/année (12/31/2026)</option>
+                  <option value="year_month_day">année-mois-jour (2026-12-31)</option>
+                </select>
+                <p id="opt-dates-help" class="text-xs text-text-muted">Détecté dans le fichier quand c’est possible.</p>
+              </div>
+            </div>
+            <mat-checkbox [formField]="optionsForm.allowPriceRounding">
+              Arrondir les prix qui ont plus de décimales que la devise
+            </mat-checkbox>
+            <mat-checkbox [formField]="optionsForm.createCategories">Créer les catégories manquantes</mat-checkbox>
+            <mat-checkbox [formField]="optionsForm.createOptions">Créer les options d’attribut manquantes</mat-checkbox>
+            <div class="grid gap-4 sm:grid-cols-2">
+              <div class="flex flex-col gap-1">
+                <label for="opt-errors">En cas d’erreur</label>
+                <select id="opt-errors" class="rounded border border-line bg-surface px-2 py-2" [formField]="optionsForm.errorHandling">
+                  <option value="stop_on_error">Arrêter au-delà d’un nombre d’erreurs</option>
+                  <option value="skip_errors">Ignorer les lignes en erreur et continuer</option>
+                </select>
+              </div>
+              <mat-form-field>
+                <mat-label>Nombre d’erreurs accepté</mat-label>
+                <input matInput type="number" [formField]="optionsForm.allowedErrors" />
+              </mat-form-field>
+            </div>
+          </fieldset>
+
+          <div class="flex flex-wrap gap-3">
+            <button matButton="filled" type="submit" [disabled]="busy()">Vérifier le fichier</button>
+            @if (editingMappings()) {
+              <button matButton="outlined" type="button" (click)="editingMappings.set(false)">Revenir à la vérification</button>
+            }
+            <button matButton type="button" (click)="cancel()" [disabled]="busy()">Annuler l’import</button>
+          </div>
+          @if (missingMappings() > 0) {
+            <p class="text-sm text-text-muted" role="note">
+              {{ missingMappings() }} correspondance{{ missingMappings() > 1 ? 's' : '' }} à choisir.
+            </p>
+          }
+        </form>
+      }
+
+      @case (2) {
+        @if (current(); as item) {
+          @if (item.status === 'checking') {
+            <p>Vérification du fichier en cours : aucun produit n’est encore modifié.</p>
+            <mat-progress-bar mode="indeterminate" class="mt-3" aria-label="Vérification du fichier" />
+          } @else {
+            <dl class="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4" data-testid="check-counts">
+              <div class="rounded border border-line p-3"><dt class="text-sm text-text-muted">À créer</dt><dd class="text-xl font-semibold">{{ count(item.counts.created) }}</dd></div>
+              <div class="rounded border border-line p-3"><dt class="text-sm text-text-muted">À mettre à jour</dt><dd class="text-xl font-semibold">{{ count(item.counts.updated) }}</dd></div>
+              <div class="rounded border border-line p-3"><dt class="text-sm text-text-muted">Inchangés</dt><dd class="text-xl font-semibold">{{ count(item.counts.unchanged) }}</dd></div>
+              <div class="rounded border border-line p-3"><dt class="text-sm text-text-muted">En erreur</dt><dd class="text-xl font-semibold">{{ count(item.counts.failed) }}</dd></div>
+              <div class="rounded border border-line p-3"><dt class="text-sm text-text-muted">Catégories à créer</dt><dd class="text-xl font-semibold">{{ count(item.counts.categories_created) }}</dd></div>
+              <div class="rounded border border-line p-3"><dt class="text-sm text-text-muted">Options à créer</dt><dd class="text-xl font-semibold">{{ count(item.counts.options_created) }}</dd></div>
+              <div class="rounded border border-line p-3"><dt class="text-sm text-text-muted">Images à ajouter</dt><dd class="text-xl font-semibold">{{ count(item.counts.images_added) }}</dd></div>
+              <div class="rounded border border-line p-3"><dt class="text-sm text-text-muted">Variantes à rattacher</dt><dd class="text-xl font-semibold">{{ count(item.counts.variants_linked) }}</dd></div>
+            </dl>
+
+            @if (item.preview.length) {
+              <h3 class="mb-2 text-base font-semibold">Aperçu des prix affichés</h3>
+              <div class="mb-5 overflow-x-auto" tabindex="0" role="region" aria-label="Aperçu des prix">
+                <table class="w-full text-left text-sm">
+                  <caption class="sr-only">Prix importés et prix affichés aux clients</caption>
+                  <thead class="bg-surface-2">
+                    <tr>
+                      <th scope="col" class="px-3 py-2">Produit</th>
+                      <th scope="col" class="px-3 py-2">Canal</th>
+                      <th scope="col" class="px-3 py-2 text-right">Prix du fichier</th>
+                      <th scope="col" class="px-3 py-2 text-right">Prix affiché aux clients</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-line">
+                    @for (p of item.preview; track p.sku) {
+                      <tr>
+                        <td class="px-3 py-2">{{ p.name }} <span class="block font-mono text-xs text-text-muted">{{ p.sku }}</span></td>
+                        <td class="px-3 py-2">{{ p.channel_code }}</td>
+                        <td class="px-3 py-2 text-right tabular-nums">{{ p.imported_price_display }} {{ p.imported_tax_included ? 'TTC' : 'HT' }}</td>
+                        <td class="px-3 py-2 text-right tabular-nums">{{ p.displayed_price_display }} {{ p.displayed_tax_included ? 'TTC' : 'HT' }}</td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+            }
+
+            @if (!item.counts.can_apply) {
+              <gelyan-admin-alert family="warn" class="mb-4 block">
+                Le fichier contient plus d’erreurs que le nombre accepté ({{ count(item.counts.errors) }}). Corrigez le fichier,
+                ou modifiez les correspondances et les options, puis vérifiez à nouveau.
+              </gelyan-admin-alert>
+            }
+            <div class="mb-6 flex flex-wrap gap-3">
+              <button matButton="filled" type="button" (click)="apply()" [disabled]="busy() || !item.counts.can_apply">
+                @let writes = item.counts.created + item.counts.updated;
+                @if (writes > 0) {
+                  Importer {{ count(writes) }} produit{{ writes > 1 ? 's' : '' }}
+                } @else {
+                  Terminer l’import (aucun changement)
+                }
+              </button>
+              <button matButton="outlined" type="button" (click)="editMappings()" [disabled]="busy()">Modifier les correspondances</button>
+              <button matButton type="button" (click)="cancel()" [disabled]="busy()">Annuler l’import</button>
+            </div>
+            <gelyan-admin-catalog-import-report [importId]="item.id" [version]="reportVersion()" />
+          }
+        }
+      }
+
+      @case (3) {
+        @if (current(); as item) {
+          @if (item.status === 'importing') {
+            <p class="mb-2" id="import-progress-label">
+              Import en cours : {{ progress() }} %. Vous pouvez quitter la page, l’import continue.
+            </p>
+            <mat-progress-bar mode="determinate" [value]="progress()" aria-labelledby="import-progress-label" />
+            <div class="mt-4">
+              <button matButton type="button" (click)="cancel()" [disabled]="busy()">Arrêter après le lot en cours</button>
+            </div>
+          } @else {
+            @if (item.status === 'failed') {
+              <gelyan-admin-alert family="danger" class="mb-4 block">{{ failure(item.failure_code) }}</gelyan-admin-alert>
+            } @else if (item.counts.stopped_early) {
+              <gelyan-admin-alert family="warn" class="mb-4 block">
+                L’import s’est arrêté : le nombre d’erreurs accepté a été dépassé. Les lots précédents sont enregistrés.
+              </gelyan-admin-alert>
+            }
+            <dl class="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4" data-testid="import-counts">
+              <div class="rounded border border-line p-3"><dt class="text-sm text-text-muted">Créés</dt><dd class="text-xl font-semibold">{{ count(item.counts.created) }}</dd></div>
+              <div class="rounded border border-line p-3"><dt class="text-sm text-text-muted">Mis à jour</dt><dd class="text-xl font-semibold">{{ count(item.counts.updated) }}</dd></div>
+              <div class="rounded border border-line p-3"><dt class="text-sm text-text-muted">Inchangés</dt><dd class="text-xl font-semibold">{{ count(item.counts.unchanged) }}</dd></div>
+              <div class="rounded border border-line p-3"><dt class="text-sm text-text-muted">Non importés</dt><dd class="text-xl font-semibold">{{ count(item.counts.failed) }}</dd></div>
+            </dl>
+            @if (item.created_products.length) {
+              <details class="mb-5">
+                <summary class="cursor-pointer font-medium">Produits créés ({{ count(item.created_products.length) }} premiers)</summary>
+                <ul class="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+                  @for (p of item.created_products; track p.product_id) {
+                    <li><a class="font-mono text-link underline" [routerLink]="['/products', p.product_id]">{{ p.sku }}</a></li>
+                  }
+                </ul>
+              </details>
+            }
+            <div class="mb-6 flex flex-wrap gap-3">
+              @if (item.can_resume) {
+                <button matButton="filled" type="button" (click)="resume()" [disabled]="busy()">Reprendre l’import</button>
+              }
+              <button matButton="outlined" type="button" (click)="newImport()">Nouvel import</button>
+            </div>
+            @if (item.has_report) {
+              <gelyan-admin-catalog-import-report [importId]="item.id" [version]="reportVersion()" />
+            } @else if (item.files_deleted_at) {
+              <p class="text-sm text-text-muted">Les fichiers et le rapport ont été supprimés 30 jours après l’import.</p>
+            }
+          }
+        }
+      }
+    }
+  </section>
+
+  @if (history().length) {
+    <section class="mt-8" aria-labelledby="history-heading">
+      <h2 id="history-heading" class="mb-2 text-lg font-semibold">Imports récents</h2>
+      <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Tableau des imports récents">
+        <table class="w-full text-left text-sm">
+          <thead class="bg-surface-2">
+            <tr>
+              <th scope="col" class="px-3 py-2">Date</th>
+              <th scope="col" class="px-3 py-2">État</th>
+              <th scope="col" class="px-3 py-2 text-right">Créés</th>
+              <th scope="col" class="px-3 py-2 text-right">Mis à jour</th>
+              <th scope="col" class="px-3 py-2 text-right">Erreurs</th>
+              <th scope="col" class="px-3 py-2"><span class="sr-only">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-line">
+            @for (h of history(); track h.id) {
+              <tr>
+                <td class="whitespace-nowrap px-3 py-2">{{ date(h.created_at) }}</td>
+                <td class="px-3 py-2"><gelyan-admin-status-badge [label]="rowStatus(h.status).label" [family]="rowStatus(h.status).family" /></td>
+                <td class="px-3 py-2 text-right tabular-nums">{{ count(h.counts.created) }}</td>
+                <td class="px-3 py-2 text-right tabular-nums">{{ count(h.counts.updated) }}</td>
+                <td class="px-3 py-2 text-right tabular-nums">{{ count(h.counts.errors) }}</td>
+                <td class="px-3 py-2 text-right">
+                  @if (current()?.id !== h.id) {
+                    <button matButton type="button" (click)="open(h)">
+                      Voir<span class="sr-only"> l’import du {{ date(h.created_at) }}</span>
+                    </button>
+                  }
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    </section>
+  }
+}

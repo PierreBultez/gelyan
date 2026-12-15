@@ -1,0 +1,1457 @@
+//! P1.4d — product CSV import (`docs/specs/product-csv-import.md` §10, I1–I5).
+//!
+//! The fixtures in `tests/fixtures/catalog-import/` are original (Kopang « Granite » goods);
+//! hostile archives are generated in code.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
+
+use std::collections::BTreeMap;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use gelyan_core::catalog_import::files::{self, ImportFileStore};
+use gelyan_core::catalog_import::report::{ReportEntry, ReportFilter};
+use gelyan_core::catalog_import::runner::CatalogImportRuntime;
+use gelyan_core::catalog_import::service;
+use gelyan_core::catalog_import::{
+    CatalogImportView, DateFormat, ErrorHandling, ImportMappings, ImportOptions, ImportStatus,
+};
+use gelyan_core::{
+    AttributeSetItemInput, CreateAttributeDefinitionInput, CreateAttributeOptionInput,
+    CreateAttributeSetInput, LocalMediaStorage, create_attribute_definition,
+    create_attribute_option, create_attribute_set, seed_baseline,
+};
+use serde_json::json;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/catalog-import");
+
+async fn connect_as_gelyan_app(migrator_pool: &PgPool) -> PgPool {
+    let connect_options = (*migrator_pool.connect_options()).clone();
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(8)
+        .after_connect(|conn, _meta| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE gelyan_app").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect_with(connect_options)
+        .await
+        .expect("failed to build gelyan_app pool")
+}
+
+/// The test shop: one channel and store from the baseline seed, the attributes and sets the
+/// fixture uses.
+struct Shop {
+    channel_id: Uuid,
+    store_id: Uuid,
+    root_category_id: Uuid,
+    tax_class_id: Uuid,
+    linen_set: Uuid,
+    apparel_set: Uuid,
+}
+
+async fn attribute(pool: &PgPool, code: &str, label: &str, data_type: &str, axis: bool) -> Uuid {
+    create_attribute_definition(
+        pool,
+        &CreateAttributeDefinitionInput {
+            code: code.to_owned(),
+            label_i18n: json!({ "fr-FR": label }),
+            data_type: data_type.to_owned(),
+            is_translatable: false,
+            is_filterable: axis,
+            is_searchable: false,
+            is_variant_axis: axis,
+            is_required: false,
+            display_mode: if axis {
+                Some("text_swatch".to_owned())
+            } else {
+                None
+            },
+            update_preview_image: false,
+            use_product_image_for_swatch: false,
+            show_in_product_list: false,
+            sort_order: 1,
+        },
+    )
+    .await
+    .expect("create attribute")
+    .id
+}
+
+async fn option(pool: &PgPool, attribute_id: Uuid, code: &str, label: &str, swatch: bool) {
+    create_attribute_option(
+        pool,
+        attribute_id,
+        &CreateAttributeOptionInput {
+            code: code.to_owned(),
+            label_i18n: json!({ "fr-FR": label }),
+            swatch_type: "text".to_owned(),
+            swatch_value: swatch.then(|| label.to_owned()),
+            sort_order: 1,
+        },
+    )
+    .await
+    .expect("create option");
+}
+
+async fn setup_shop(pool: &PgPool) -> Shop {
+    let seed = seed_baseline(pool).await.expect("seed");
+    let tax_class_id: Uuid =
+        sqlx::query_scalar!("SELECT id FROM tax_classes WHERE code = 'product_standard'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let color = attribute(pool, "color", "Couleur", "select", true).await;
+    option(pool, color, "noir", "Noir", true).await;
+    option(pool, color, "gris-granit", "Gris granit", true).await;
+    let size = attribute(pool, "size", "Taille", "select", true).await;
+    for s in ["S", "M", "L", "XXL"] {
+        option(pool, size, &s.to_lowercase(), s, true).await;
+    }
+    let matiere = attribute(pool, "matiere", "Matière", "multiselect", false).await;
+    option(pool, matiere, "laine", "Laine", false).await;
+    let entretien = attribute(pool, "entretien", "Entretien", "text", false).await;
+    let item = |id: Uuid, n: i32| AttributeSetItemInput {
+        attribute_id: id,
+        group_name: "general".to_owned(),
+        sort_order: n,
+    };
+    let linen_set = create_attribute_set(
+        pool,
+        &CreateAttributeSetInput {
+            code: "linge".to_owned(),
+            name: "Linge de maison".to_owned(),
+            items: vec![item(matiere, 1), item(entretien, 2)],
+        },
+    )
+    .await
+    .unwrap()
+    .id;
+    let apparel_set = create_attribute_set(
+        pool,
+        &CreateAttributeSetInput {
+            code: "vetements".to_owned(),
+            name: "Vêtements".to_owned(),
+            items: vec![item(color, 1), item(size, 2)],
+        },
+    )
+    .await
+    .unwrap()
+    .id;
+    Shop {
+        channel_id: seed.channel_id,
+        store_id: seed.store_id,
+        root_category_id: seed.root_category_id,
+        tax_class_id,
+        linen_set,
+        apparel_set,
+    }
+}
+
+fn mappings(shop: &Shop) -> ImportMappings {
+    let mut m = ImportMappings::default();
+    m.website.insert("base".to_owned(), shop.channel_id);
+    m.store_view.insert("fr".to_owned(), Some(shop.store_id));
+    m.store_view.insert("en".to_owned(), None);
+    m.category_root
+        .insert("Catalogue par défaut".to_owned(), shop.root_category_id);
+    m.tax_class
+        .insert("Biens taxables".to_owned(), shop.tax_class_id);
+    m.tax_class.insert("Aucun".to_owned(), shop.tax_class_id);
+    m.attribute_set.insert("Linge".to_owned(), shop.linen_set);
+    m.attribute_set
+        .insert("Vêtements".to_owned(), shop.apparel_set);
+    m
+}
+
+struct Harness {
+    pool: PgPool,
+    runtime: Arc<CatalogImportRuntime>,
+    root: PathBuf,
+}
+
+impl Harness {
+    fn new(app_pool: PgPool) -> Self {
+        let root = std::env::temp_dir().join(format!("gelyan-import-test-{}", Uuid::now_v7()));
+        let media = Arc::new(LocalMediaStorage::new(root.join("media")));
+        let runtime = CatalogImportRuntime::new(
+            app_pool.clone(),
+            ImportFileStore::new(root.join("imports")),
+            media,
+        );
+        Self {
+            pool: app_pool,
+            runtime: Arc::new(runtime),
+            root,
+        }
+    }
+
+    fn with_runtime(mut self, f: impl FnOnce(&mut CatalogImportRuntime)) -> Self {
+        let mut rt = (*self.runtime).clone();
+        f(&mut rt);
+        self.runtime = Arc::new(rt);
+        self
+    }
+
+    /// Store the files as the upload route does and run the analysis.
+    async fn upload(&self, csv: &[u8], zip: Option<&[u8]>) -> CatalogImportView {
+        let id = Uuid::now_v7();
+        let store = &self.runtime.files;
+        store.create_import_dir(id).await.unwrap();
+        std::fs::write(store.file(id, files::CSV_FILE), csv).unwrap();
+        if let Some(z) = zip {
+            std::fs::write(store.file(id, files::ZIP_FILE), z).unwrap();
+        }
+        service::register_import(
+            &self.pool,
+            id,
+            None,
+            csv.len() as u64,
+            zip.map(|z| z.len() as u64),
+        )
+        .await
+        .unwrap();
+        self.runtime.run_analyse_check(id).await.unwrap();
+        service::get_import(&self.pool, id).await.unwrap()
+    }
+
+    async fn check(&self, id: Uuid, m: &ImportMappings, o: &ImportOptions) -> CatalogImportView {
+        service::update_mappings(&self.pool, id, m, o)
+            .await
+            .unwrap();
+        self.runtime.run_analyse_check(id).await.unwrap();
+        service::get_import(&self.pool, id).await.unwrap()
+    }
+
+    /// Apply, running every time slice the job would re-enqueue.
+    async fn apply(&self, id: Uuid) -> CatalogImportView {
+        service::apply_import(&self.pool, id).await.unwrap();
+        self.drain(id).await
+    }
+
+    async fn drain(&self, id: Uuid) -> CatalogImportView {
+        for _ in 0..200 {
+            let view = service::get_import(&self.pool, id).await.unwrap();
+            if view.status != ImportStatus::Importing {
+                return view;
+            }
+            self.runtime.run_apply(id).await.unwrap();
+        }
+        panic!("import did not finish");
+    }
+
+    async fn report(&self, id: Uuid) -> Vec<ReportEntry> {
+        service::report_entries(
+            &self.pool,
+            &self.runtime.files,
+            id,
+            ReportFilter {
+                severity: None,
+                offset: 0,
+                limit: 500,
+            },
+        )
+        .await
+        .unwrap()
+        .entries
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn fixture(name: &str) -> Vec<u8> {
+    std::fs::read(Path::new(FIXTURES).join(name)).expect("fixture")
+}
+
+fn options() -> ImportOptions {
+    ImportOptions {
+        date_format: DateFormat::DayMonthYear,
+        error_handling: ErrorHandling::SkipErrors,
+        ..ImportOptions::default()
+    }
+}
+
+fn codes(report: &[ReportEntry]) -> BTreeMap<String, u64> {
+    let mut out = BTreeMap::new();
+    for e in report {
+        *out.entry(e.code.as_str().to_owned()).or_insert(0) += e.count;
+    }
+    out
+}
+
+fn dump(report: &[ReportEntry]) -> String {
+    report
+        .iter()
+        .map(|e| {
+            format!(
+                "{:?} {} line={:?} sku={:?} col={:?} x{}: {}",
+                e.severity,
+                e.code.as_str(),
+                e.line,
+                e.sku,
+                e.column,
+                e.count,
+                e.message
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn i1_i2_fixture_imports_then_reimports_unchanged(migrator_pool: PgPool) {
+    let shop = setup_shop(&migrator_pool).await;
+    let h = Harness::new(connect_as_gelyan_app(&migrator_pool).await);
+    let csv = fixture("catalog_product_kopang.csv");
+    let zip = fixture("images_kopang.zip");
+
+    let analysed = h.upload(&csv, Some(&zip)).await;
+    assert_eq!(
+        analysed.status,
+        ImportStatus::AwaitingMapping,
+        "{analysed:?}"
+    );
+    assert_eq!(analysed.counts.rows, 14);
+    assert_eq!(analysed.counts.skus, 12);
+    assert_eq!(analysed.counts.configurable_parents, 1);
+    assert_eq!(analysed.options.date_format, DateFormat::DayMonthYear);
+    assert!(analysed.mapping_needs.store_view.contains_key("en"));
+    assert!(
+        analysed
+            .mapping_needs
+            .category_root
+            .contains_key("Catalogue par défaut")
+    );
+
+    let checked = h.check(analysed.id, &mappings(&shop), &options()).await;
+    let report = h.report(checked.id).await;
+    assert_eq!(checked.status, ImportStatus::Checked, "{}", dump(&report));
+    assert_eq!(checked.counts.created, 12, "{}", dump(&report));
+    assert_eq!(checked.counts.errors, 0, "{}", dump(&report));
+    assert!(checked.counts.can_apply);
+    assert!(!checked.preview.is_empty());
+
+    let done = h.apply(checked.id).await;
+    let report = h.report(done.id).await;
+    assert_eq!(done.status, ImportStatus::Completed, "{}", dump(&report));
+    assert_eq!(done.counts.created, 12);
+    assert_eq!(done.counts.variants_linked, 8);
+    assert_eq!(done.counts.images_added, 7);
+    assert_eq!(done.counts.categories_created, 5);
+    assert_eq!(done.counts.options_created, 1);
+    let found = codes(&report);
+    assert_eq!(
+        found.get("imported_as_draft"),
+        Some(&1),
+        "{}",
+        dump(&report)
+    );
+    assert_eq!(found.get("description_sanitized"), Some(&1));
+    assert_eq!(found.get("store_view_ignored"), Some(&1));
+    assert_eq!(found.get("value_fragment_attached"), Some(&1));
+    assert!(report.iter().all(|e| e.code.as_str() != "image_not_found"));
+
+    assert_fixture_catalogue(&migrator_pool, &shop).await;
+    let before = fingerprint(&migrator_pool).await;
+
+    // I2: the same files a second time change nothing.
+    let again = h.upload(&csv, Some(&zip)).await;
+    let again = h.check(again.id, &mappings(&shop), &options()).await;
+    assert_eq!(
+        again.counts.created,
+        0,
+        "{}",
+        dump(&h.report(again.id).await)
+    );
+    assert_eq!(
+        again.counts.updated,
+        0,
+        "{}",
+        dump(&h.report(again.id).await)
+    );
+    assert_eq!(again.counts.unchanged, 12);
+    assert_eq!(again.counts.images_added, 0);
+    assert_eq!(again.counts.categories_created, 0);
+    assert_eq!(again.counts.options_created, 0);
+    let again = h.apply(again.id).await;
+    assert_eq!(
+        again.status,
+        ImportStatus::Completed,
+        "{}",
+        dump(&h.report(again.id).await)
+    );
+    assert_eq!(
+        (
+            again.counts.created,
+            again.counts.updated,
+            again.counts.unchanged
+        ),
+        (0, 0, 12)
+    );
+    assert_eq!(again.counts.images_added, 0);
+    assert_eq!(again.counts.variants_linked, 0);
+    assert_eq!(fingerprint(&migrator_pool).await, before);
+}
+
+/// Every table the import writes, summarised: equal fingerprints mean no row changed.
+async fn fingerprint(pool: &PgPool) -> String {
+    sqlx::query_scalar!(
+        r#"
+        SELECT concat_ws(' | ',
+            (SELECT string_agg(sku || ':' || status || ':' || updated_at::text, ',' ORDER BY sku) FROM products),
+            (SELECT count(*)::text FROM product_translations),
+            (SELECT string_agg(id::text || valid_period::text, ',' ORDER BY id) FROM product_prices),
+            (SELECT string_agg(id::text || valid_period::text, ',' ORDER BY id) FROM product_promotions),
+            (SELECT string_agg(product_id::text || quantity::text || updated_at::text, ',' ORDER BY product_id) FROM inventory_items),
+            (SELECT count(*)::text FROM product_media),
+            (SELECT count(*)::text FROM categories),
+            (SELECT count(*)::text FROM attribute_options),
+            (SELECT count(*)::text FROM product_categories)
+        ) AS "f!"
+        "#
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn assert_fixture_catalogue(pool: &PgPool, shop: &Shop) {
+    // The simple product with its store-view rows, prices, promotion, stock and attributes.
+    let plaid = sqlx::query!(
+        r#"
+        SELECT p.id, p.status, p.product_type, p.weight_grams, p.visibility, p.attributes,
+               p.tax_class_id, p.attribute_set_id,
+               t.name, t.slug, t.short_description, t.description, t.meta_description,
+               pc.is_enabled
+        FROM products p
+        JOIN product_translations t ON t.product_id = p.id AND t.store_id = $2
+        JOIN product_channels pc ON pc.product_id = p.id AND pc.channel_id = $3
+        WHERE p.sku = $1
+        "#,
+        "KP-PLAID-GRANIT",
+        shop.store_id,
+        shop.channel_id,
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(plaid.status, "active");
+    assert_eq!(plaid.product_type, "simple");
+    assert_eq!(plaid.weight_grams, Some(1200));
+    assert_eq!(plaid.visibility, "catalog_search");
+    assert_eq!(plaid.tax_class_id, shop.tax_class_id);
+    assert_eq!(plaid.attribute_set_id, shop.linen_set);
+    assert!(plaid.is_enabled);
+    assert_eq!(plaid.name, "Plaid Granit");
+    assert_eq!(plaid.slug, "plaid-granit");
+    // The `fr` store-view row overrides the meta description; the `en` row is ignored.
+    assert_eq!(
+        plaid.meta_description.as_deref(),
+        Some("Plaid en laine tissé dans les Vosges.")
+    );
+    let description = plaid.description.unwrap();
+    assert!(description.starts_with("<p>Plaid tissé en laine des Vosges.</p>"));
+    assert!(description.contains("<li>130 × 170 cm</li>"));
+    assert!(!description.contains("script") && !description.contains("onclick"));
+    assert_eq!(
+        plaid.attributes,
+        json!({ "matiere": ["laine", "coton"], "entretien": "Lavage à la main, à froid" })
+    );
+    let price = sqlx::query!(
+        r#"SELECT price, tax_included, currency_code FROM product_prices WHERE product_id = $1"#,
+        plaid.id
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(price.price.to_string(), "89.0000");
+    assert!(price.tax_included);
+    assert_eq!(price.currency_code, "EUR");
+    // Promotion from 1 to 28 February 2027 inclusive, in the Europe/Paris time zone.
+    let promo = sqlx::query!(
+        r#"SELECT promotional_price, tax_included, lower(valid_period) AS "start!", upper(valid_period) AS "end!"
+           FROM product_promotions WHERE product_id = $1"#,
+        plaid.id
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(promo.promotional_price.to_string(), "79.0000");
+    assert!(promo.tax_included);
+    assert_eq!(promo.start.to_string(), "2027-01-31 23:00:00.0 +00:00:00");
+    assert_eq!(promo.end.to_string(), "2027-02-28 23:00:00.0 +00:00:00");
+    let stock = sqlx::query!(
+        "SELECT quantity, manage_stock, allow_backorder FROM inventory_items WHERE product_id = $1",
+        plaid.id
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(stock.quantity.to_string(), "14.0000");
+    assert!(stock.manage_stock);
+    assert!(!stock.allow_backorder);
+    let categories: Vec<String> = sqlx::query_scalar!(
+        r#"SELECT ct.name FROM product_categories pc
+           JOIN category_translations ct ON ct.category_id = pc.category_id AND ct.store_id = $2
+           WHERE pc.product_id = $1 ORDER BY ct.name"#,
+        plaid.id,
+        shop.store_id,
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(categories, vec!["Nouveautés", "Plaids"]);
+    let media = sqlx::query!(
+        r#"SELECT role, alt_i18n, source_sha256 IS NOT NULL AS "has_sha!" FROM product_media
+           WHERE product_id = $1 ORDER BY position"#,
+        plaid.id
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(media.len(), 2, "the hidden image is not imported");
+    assert_eq!(media[0].role, "main");
+    assert_eq!(media[0].alt_i18n["fr"], "Plaid Granit plié");
+    assert!(media.iter().all(|m| m.has_sha));
+
+    // The configurable parent and its eight variants, two out of stock.
+    let parent = sqlx::query!(r#"SELECT id, status FROM products WHERE sku = 'KP-CABAS'"#)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(parent.status, "active");
+    let children = sqlx::query!(
+        r#"SELECT p.sku, p.visibility, p.attributes, i.quantity
+           FROM products p JOIN inventory_items i ON i.product_id = p.id
+           WHERE p.parent_id = $1 ORDER BY p.sku"#,
+        parent.id
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(children.len(), 8);
+    assert!(children.iter().all(|c| c.visibility == "not_visible"));
+    let empty: Vec<&str> = children
+        .iter()
+        .filter(|c| c.quantity.is_zero())
+        .map(|c| c.sku.as_str())
+        .collect();
+    assert_eq!(empty, vec!["KP-CABAS-GRANIT-S", "KP-CABAS-NOIR-XXL"]);
+    let axes: i64 = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!" FROM product_variant_axes WHERE product_id = $1"#,
+        parent.id
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(axes, 2);
+
+    // The virtual product has no weight; the disabled one is a draft, off its channel.
+    let virtual_product = sqlx::query!(
+        "SELECT status, product_type, weight_grams FROM products WHERE sku = 'KP-CARTE-CADEAU'"
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (
+            virtual_product.status.as_str(),
+            virtual_product.product_type.as_str()
+        ),
+        ("active", "virtual")
+    );
+    assert_eq!(virtual_product.weight_grams, None);
+    let disabled = sqlx::query!(
+        r#"SELECT p.status, pc.is_enabled FROM products p
+           JOIN product_channels pc ON pc.product_id = p.id WHERE p.sku = 'KP-BOUGIE-ANCIENNE'"#
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(disabled.status, "draft");
+    assert!(!disabled.is_enabled);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Files built in code
+// ---------------------------------------------------------------------------------------------
+
+const HEADER: &[&str] = &[
+    "sku",
+    "store_view_code",
+    "attribute_set_code",
+    "product_type",
+    "categories",
+    "product_websites",
+    "name",
+    "weight",
+    "product_online",
+    "tax_class_name",
+    "visibility",
+    "price",
+    "url_key",
+    "base_image",
+    "additional_attributes",
+    "qty",
+    "is_in_stock",
+    "manage_stock",
+    "use_config_manage_stock",
+    "configurable_variations",
+];
+
+/// A simple product row; `extra` overrides cells by column name.
+fn simple(sku: &str, extra: &[(&str, &str)]) -> Vec<String> {
+    let slug = sku.to_lowercase();
+    let base: Vec<(&str, String)> = vec![
+        ("sku", sku.to_owned()),
+        ("attribute_set_code", "Linge".to_owned()),
+        ("product_type", "simple".to_owned()),
+        ("categories", "Catalogue par défaut/Maison".to_owned()),
+        ("product_websites", "base".to_owned()),
+        ("name", format!("Produit {sku}")),
+        ("weight", "0.5".to_owned()),
+        ("product_online", "1".to_owned()),
+        ("tax_class_name", "Biens taxables".to_owned()),
+        ("visibility", "Catalogue, Recherche".to_owned()),
+        ("price", "10.000000".to_owned()),
+        ("url_key", slug),
+        ("qty", "5.0000".to_owned()),
+        ("is_in_stock", "1".to_owned()),
+        ("manage_stock", "1".to_owned()),
+        ("use_config_manage_stock", "1".to_owned()),
+    ];
+    HEADER
+        .iter()
+        .map(|h| {
+            extra
+                .iter()
+                .find(|(k, _)| k == h)
+                .map(|(_, v)| (*v).to_owned())
+                .or_else(|| base.iter().find(|(k, _)| k == h).map(|(_, v)| v.clone()))
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+fn csv_of(rows: &[Vec<String>]) -> Vec<u8> {
+    let mut w = csv::WriterBuilder::new()
+        .flexible(true)
+        .terminator(csv::Terminator::Any(b'\n'))
+        .from_writer(Vec::new());
+    w.write_record(HEADER).unwrap();
+    for r in rows {
+        w.write_record(r).unwrap();
+    }
+    w.into_inner().unwrap()
+}
+
+fn jpeg() -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(32, 24, image::Rgb([90, 90, 90]))
+        .write_to(&mut out, image::ImageFormat::Jpeg)
+        .unwrap();
+    out.into_inner()
+}
+
+fn report_line(report: &[ReportEntry], code: &str) -> Option<u64> {
+    report
+        .iter()
+        .find(|e| e.code.as_str() == code)
+        .and_then(|e| e.line)
+}
+
+fn shop_mappings_with_axes(shop: &Shop) -> ImportMappings {
+    mappings(shop)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn i3_every_rule_has_a_failing_case_with_code_and_line(migrator_pool: PgPool) {
+    let shop = setup_shop(&migrator_pool).await;
+    let h = Harness::new(connect_as_gelyan_app(&migrator_pool).await);
+
+    // Wrong encoding: Latin-1 bytes stop the analysis with the line of the first bad byte.
+    let mut latin1 = csv_of(&[simple("KP-A", &[])]);
+    latin1.extend_from_slice(b"KP-B,,Linge,simple,,base,Plaid \xe9cru,0.5,1,Biens taxables,Catalogue,10,kp-b,,,5,1,1,1,\n");
+    let failed = h.upload(&latin1, None).await;
+    assert_eq!(failed.status, ImportStatus::Failed);
+    assert_eq!(failed.failure_code.as_deref(), Some("encoding_invalid"));
+    let report = h.report(failed.id).await;
+    assert_eq!(
+        report_line(&report, "encoding_invalid"),
+        Some(3),
+        "{}",
+        dump(&report)
+    );
+    service::cancel_import(&h.pool, failed.id).await.ok();
+
+    // An existing product with reservations, for « quantity below reservations ».
+    let seeded = h.upload(&csv_of(&[simple("KP-RESA", &[])]), None).await;
+    let seeded = h.check(seeded.id, &mappings(&shop), &options()).await;
+    assert_eq!(h.apply(seeded.id).await.status, ImportStatus::Completed);
+    sqlx::query!(
+        "UPDATE inventory_items SET reserved_qty = 4 WHERE product_id = (SELECT id FROM products WHERE sku = 'KP-RESA')"
+    )
+    .execute(&migrator_pool)
+    .await
+    .unwrap();
+
+    let mut ragged = simple("KP-RAGGED", &[]);
+    ragged.pop();
+    let rows = vec![
+        simple("KP-OK", &[]),                             // line 2
+        ragged,                                           // line 3
+        simple("KP-LABEL", &[("visibility", "Partout")]), // line 4
+        simple(
+            "KP-ATTR",
+            &[("additional_attributes", "couleur_inconnue=Bleu")],
+        ), // line 5
+        simple("KP-DECIMALS", &[("price", "10.12345")]),  // line 6
+        simple("KP-RESA", &[("qty", "2.0000")]),          // line 7
+        simple("KP-IMG", &[("base_image", "/x/y/photo.jpg")]), // line 8
+        simple(
+            "KP-V-1",
+            &[
+                ("attribute_set_code", "Vêtements"),
+                ("visibility", "Non visible individuellement"),
+                ("additional_attributes", "color=Noir,size=S"),
+            ],
+        ), // line 9
+        simple(
+            "KP-V-2",
+            &[
+                ("attribute_set_code", "Vêtements"),
+                ("visibility", "Non visible individuellement"),
+                ("additional_attributes", "color=Noir,size=S"),
+            ],
+        ), // line 10
+        simple(
+            "KP-PARENT-DUP",
+            &[
+                ("attribute_set_code", "Vêtements"),
+                ("product_type", "configurable"),
+                (
+                    "configurable_variations",
+                    "sku=KP-V-1,color=Noir,size=S|sku=KP-V-2,color=Noir,size=S",
+                ),
+            ],
+        ), // line 11
+        simple(
+            "KP-PARENT-MISSING",
+            &[
+                ("attribute_set_code", "Vêtements"),
+                ("product_type", "configurable"),
+                ("configurable_variations", "sku=KP-ABSENT,color=Noir,size=M"),
+            ],
+        ), // line 12
+    ];
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opts = zip::write::SimpleFileOptions::default();
+    for name in [
+        "catalog/product/a/b/photo.jpg",
+        "catalog/product/c/d/photo.jpg",
+        "catalog/product/cache/9f/k/p/plaid.jpg",
+        "catalog/product/k/p/plaid.jpg",
+    ] {
+        zip.start_file(name, opts).unwrap();
+        zip.write_all(&jpeg()).unwrap();
+    }
+    let zip = zip.finish().unwrap().into_inner();
+    let mut rows = rows;
+    rows[0] = simple("KP-OK", &[("base_image", "/k/p/plaid.jpg")]);
+
+    let up = h.upload(&csv_of(&rows), Some(&zip)).await;
+    assert_eq!(up.status, ImportStatus::AwaitingMapping);
+    let checked = h
+        .check(up.id, &shop_mappings_with_axes(&shop), &options())
+        .await;
+    let report = h.report(checked.id).await;
+    let expect = [
+        ("field_count_mismatch", 3),
+        ("label_unknown", 4),
+        ("attribute_unknown", 5),
+        ("price_not_exact", 6),
+        ("stock_below_reservations", 7),
+        ("image_ambiguous", 8),
+        ("variant_combination_duplicate", 11),
+        ("variant_missing", 12),
+    ];
+    for (code, line) in expect {
+        assert_eq!(
+            report_line(&report, code),
+            Some(line),
+            "{code}\n{}",
+            dump(&report)
+        );
+    }
+    // The `cache/` copy of `plaid.jpg` never makes the name ambiguous.
+    assert_eq!(checked.counts.images_added, 1, "{}", dump(&report));
+
+    let done = h.apply(checked.id).await;
+    let report = h.report(done.id).await;
+    assert_eq!(
+        done.status,
+        ImportStatus::CompletedWithErrors,
+        "{}",
+        dump(&report)
+    );
+    for (code, line) in expect {
+        assert_eq!(
+            report_line(&report, code),
+            Some(line),
+            "{code}\n{}",
+            dump(&report)
+        );
+    }
+    let resa = sqlx::query!(
+        "SELECT quantity, reserved_qty FROM inventory_items WHERE product_id = (SELECT id FROM products WHERE sku = 'KP-RESA')"
+    )
+    .fetch_one(&migrator_pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        resa.quantity.to_string(),
+        "5.0000",
+        "the refused quantity is not written"
+    );
+    assert_eq!(resa.reserved_qty.to_string(), "4.0000");
+    // Both parents exist as drafts so the merchant can fix them in the Admin.
+    let parents: Vec<String> = sqlx::query_scalar!(
+        "SELECT status FROM products WHERE sku IN ('KP-PARENT-DUP', 'KP-PARENT-MISSING') ORDER BY sku"
+    )
+    .fetch_all(&migrator_pool)
+    .await
+    .unwrap();
+    assert_eq!(parents, vec!["draft", "draft"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn i4_crash_after_batch_three_resumes_without_duplicates(migrator_pool: PgPool) {
+    let shop = setup_shop(&migrator_pool).await;
+    let h = Harness::new(connect_as_gelyan_app(&migrator_pool).await)
+        .with_runtime(|rt| rt.fail_after_batches = Some(3));
+    let rows: Vec<Vec<String>> = (0..450)
+        .map(|i| simple(&format!("KP-LOT-{i:03}"), &[]))
+        .collect();
+    let up = h.upload(&csv_of(&rows), None).await;
+    let checked = h.check(up.id, &mappings(&shop), &options()).await;
+    assert_eq!(checked.counts.created, 450);
+
+    service::apply_import(&h.pool, checked.id).await.unwrap();
+    let crashed = h.drain(checked.id).await;
+    assert_eq!(crashed.status, ImportStatus::Failed);
+    assert_eq!(crashed.failure_code.as_deref(), Some("import_interrupted"));
+    assert!(crashed.can_resume);
+    let committed: i64 = sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM products"#)
+        .fetch_one(&migrator_pool)
+        .await
+        .unwrap();
+    assert_eq!(committed, 300, "batches 1–3 are committed");
+    // Committed batches were queued for reindexing in their own transaction.
+    let reindex: i64 = sqlx::query_scalar!(
+        r#"SELECT count(DISTINCT payload->>'product_id') AS "n!" FROM async_jobs WHERE job_type = 'search.upsert_product'"#
+    )
+    .fetch_one(&migrator_pool)
+    .await
+    .unwrap();
+    assert_eq!(reindex, 300);
+
+    let h = h.with_runtime(|rt| rt.fail_after_batches = None);
+    service::resume_import(&h.pool, checked.id).await.unwrap();
+    let done = h.drain(checked.id).await;
+    assert_eq!(
+        done.status,
+        ImportStatus::Completed,
+        "{}",
+        dump(&h.report(done.id).await)
+    );
+    assert_eq!(done.counts.created, 450);
+    let total: i64 = sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM products"#)
+        .fetch_one(&migrator_pool)
+        .await
+        .unwrap();
+    assert_eq!(total, 450);
+    let media_or_dupes: i64 = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!" FROM (SELECT product_id FROM product_prices GROUP BY product_id HAVING count(*) > 1) d"#
+    )
+    .fetch_one(&migrator_pool)
+    .await
+    .unwrap();
+    assert_eq!(media_or_dupes, 0, "no duplicate price after the resume");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn i5_hostile_archives_are_refused_without_escaping_the_job_folder(migrator_pool: PgPool) {
+    use zip::unstable::write::FileOptionsExt;
+    let shop = setup_shop(&migrator_pool).await;
+    let h = Harness::new(connect_as_gelyan_app(&migrator_pool).await);
+
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opts = zip::write::SimpleFileOptions::default();
+    zip.start_file("../../evil.jpg", opts).unwrap();
+    zip.write_all(&jpeg()).unwrap();
+    zip.add_symlink("k/p/link.jpg", "/etc/passwd", opts)
+        .unwrap();
+    zip.start_file(
+        "k/p/secret.jpg",
+        opts.with_deprecated_encryption(b"kopang").unwrap(),
+    )
+    .unwrap();
+    zip.write_all(&jpeg()).unwrap();
+    zip.start_file(
+        "k/p/bomb.jpg",
+        opts.compression_method(zip::CompressionMethod::Deflated)
+            .large_file(true),
+    )
+    .unwrap();
+    let zeros = vec![0_u8; 1024 * 1024];
+    for _ in 0..1024 {
+        zip.write_all(&zeros).unwrap();
+    }
+    zip.start_file("k/p/script.jpg", opts).unwrap();
+    zip.write_all(b"#!/bin/sh\necho owned > /tmp/owned\n")
+        .unwrap();
+    zip.start_file("k/p/fine.jpg", opts).unwrap();
+    zip.write_all(&jpeg()).unwrap();
+    let zip = zip.finish().unwrap().into_inner();
+
+    let rows = vec![
+        simple("KP-EVIL", &[("base_image", "/../../evil.jpg")]), // line 2
+        simple("KP-LINK", &[("base_image", "/k/p/link.jpg")]),   // line 3
+        simple("KP-SECRET", &[("base_image", "/k/p/secret.jpg")]), // line 4
+        simple("KP-BOMB", &[("base_image", "/k/p/bomb.jpg")]),   // line 5
+        simple("KP-SCRIPT", &[("base_image", "/k/p/script.jpg")]), // line 6
+        simple(
+            "=HYPERLINK(\"https://example.invalid\")",
+            &[("visibility", "@SUM(1)")],
+        ), // line 7
+        simple("KP-FINE", &[("base_image", "/k/p/fine.jpg")]),   // line 8
+    ];
+    let up = h.upload(&csv_of(&rows), Some(&zip)).await;
+    assert_eq!(
+        up.status,
+        ImportStatus::AwaitingMapping,
+        "{}",
+        dump(&h.report(up.id).await)
+    );
+    let checked = h.check(up.id, &mappings(&shop), &options()).await;
+    let done = h.apply(checked.id).await;
+    let report = h.report(done.id).await;
+    let line_of = |sku: &str| {
+        report
+            .iter()
+            .filter(|e| e.sku.as_deref() == Some(sku) && e.code.as_str().starts_with("image"))
+            .map(|e| (e.code.as_str(), e.line))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        line_of("KP-EVIL"),
+        vec![("image_not_found", Some(2))],
+        "{}",
+        dump(&report)
+    );
+    assert_eq!(line_of("KP-LINK"), vec![("image_entry_unsafe", Some(3))]);
+    assert_eq!(line_of("KP-SECRET"), vec![("image_entry_unsafe", Some(4))]);
+    assert_eq!(line_of("KP-BOMB"), vec![("image_entry_unsafe", Some(5))]);
+    assert_eq!(line_of("KP-SCRIPT"), vec![("image_invalid", Some(6))]);
+    assert_eq!(
+        done.counts.images_added, 1,
+        "only the real image is imported"
+    );
+
+    // Nothing was written outside the import's own folder.
+    assert!(!h.root.join("evil.jpg").exists());
+    assert!(!h.root.join("imports").join("evil.jpg").exists());
+    let stray: Vec<_> = walk(&h.root)
+        .into_iter()
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n == "evil.jpg" || n == "bomb.jpg")
+        })
+        .collect();
+    assert!(stray.is_empty(), "{stray:?}");
+
+    // Formula-like cells are escaped in the downloadable report.
+    let csv_path = service::report_csv_file(&h.pool, &h.runtime.files, done.id)
+        .await
+        .unwrap();
+    let text = std::fs::read_to_string(csv_path).unwrap();
+    assert!(text.contains("'=HYPERLINK("), "{text}");
+    assert!(!text.contains(";=HYPERLINK("));
+    let mut reader = csv::ReaderBuilder::new()
+        .has_headers(true)
+        .from_reader(text.trim_start_matches('\u{feff}').as_bytes());
+    for record in reader.records() {
+        for cell in record.unwrap().iter() {
+            assert!(
+                !cell.starts_with(['=', '+', '-', '@', '\t', '\r']),
+                "unescaped formula cell {cell:?}"
+            );
+        }
+    }
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                out.extend(walk(&p));
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// Database invariants and engine guarantees
+// ---------------------------------------------------------------------------------------------
+
+#[sqlx::test(migrations = "./migrations")]
+async fn database_enforces_one_open_import_and_legal_transitions(migrator_pool: PgPool) {
+    let _shop = setup_shop(&migrator_pool).await;
+    let app = connect_as_gelyan_app(&migrator_pool).await;
+    let h = Harness::new(app.clone());
+    let first = h.upload(&csv_of(&[simple("KP-A", &[])]), None).await;
+    assert_eq!(first.status, ImportStatus::AwaitingMapping);
+
+    // A second open import is refused by the partial unique index, also through the service.
+    let err = service::register_import(&app, Uuid::now_v7(), None, 10, None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, gelyan_types::GelyanError::Conflict { code, .. } if code == "import_already_running"),
+        "{err:?}"
+    );
+    assert!(service::ensure_no_open_import(&app).await.is_err());
+
+    // Illegal transitions and identity changes are refused by the trigger, even as the app.
+    for sql in [
+        "UPDATE catalog_imports SET status = 'completed', finished_at = now() WHERE id = $1",
+        "UPDATE catalog_imports SET status = 'importing' WHERE id = $1",
+        "UPDATE catalog_imports SET csv_storage_key = '00000000-0000-0000-0000-000000000000/x.csv' WHERE id = $1",
+    ] {
+        let res = sqlx::query(sql).bind(first.id).execute(&app).await;
+        assert!(res.is_err(), "{sql} must be refused");
+    }
+    // A failed import without checkpoint cannot be resumed.
+    let resumed = service::resume_import(&app, first.id).await.unwrap_err();
+    assert!(
+        matches!(&resumed, gelyan_types::GelyanError::Conflict { code, .. } if code == "import_state_conflict")
+    );
+    // The application role cannot delete imports.
+    assert!(
+        sqlx::query("DELETE FROM catalog_imports")
+            .execute(&app)
+            .await
+            .is_err()
+    );
+
+    // Apply is refused before the check.
+    let early = service::apply_import(&app, first.id).await.unwrap_err();
+    assert!(
+        matches!(&early, gelyan_types::GelyanError::Conflict { code, .. } if code == "import_state_conflict")
+    );
+
+    // Cancel frees the slot; a finished import cannot be cancelled again.
+    let canceled = service::cancel_import(&app, first.id).await.unwrap();
+    assert_eq!(canceled.status, ImportStatus::Canceled);
+    assert!(canceled.finished_at.is_some());
+    assert!(service::cancel_import(&app, first.id).await.is_err());
+    service::ensure_no_open_import(&app).await.unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn jobs_run_on_the_dedicated_queue_and_mappings_are_remembered(migrator_pool: PgPool) {
+    let shop = setup_shop(&migrator_pool).await;
+    let h = Harness::new(connect_as_gelyan_app(&migrator_pool).await);
+    let csv = fixture("catalog_product_kopang.csv");
+    let up = h.upload(&csv, None).await;
+    let queues: Vec<(String, String)> = sqlx::query!(
+        "SELECT queue, job_type FROM async_jobs WHERE job_type LIKE 'catalog_import.%'"
+    )
+    .fetch_all(&migrator_pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|r| (r.queue, r.job_type))
+    .collect();
+    assert_eq!(
+        queues,
+        vec![(
+            "catalog_import".to_owned(),
+            "catalog_import.analyse_check".to_owned()
+        )]
+    );
+
+    // A value without mapping is a 422 that names it.
+    let mut partial = mappings(&shop);
+    partial.tax_class.remove("Aucun");
+    let err = service::update_mappings(&h.pool, up.id, &partial, &options())
+        .await
+        .unwrap_err();
+    match err {
+        gelyan_types::GelyanError::Validation { code, fields, .. } => {
+            assert_eq!(code, "mapping_missing");
+            assert_eq!(fields["mappings.tax_class"], vec!["Aucun".to_owned()]);
+        }
+        other => panic!("{other:?}"),
+    }
+    let checked = h.check(up.id, &mappings(&shop), &options()).await;
+    assert_eq!(checked.status, ImportStatus::Checked);
+    service::apply_import(&h.pool, checked.id).await.unwrap();
+    let apply_jobs: Vec<String> =
+        sqlx::query_scalar!("SELECT queue FROM async_jobs WHERE job_type = 'catalog_import.apply'")
+            .fetch_all(&migrator_pool)
+            .await
+            .unwrap();
+    assert_eq!(apply_jobs, vec!["catalog_import".to_owned()]);
+    h.drain(checked.id).await;
+
+    // The next import starts with the remembered mappings.
+    let next = h.upload(&csv, None).await;
+    assert_eq!(next.mappings, mappings(&shop));
+    // Prices are prefilled from the channel's display mode (TTC for the seed channel).
+    assert!(next.options.prices_include_tax);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn lease_lets_only_one_worker_apply_and_cancel_stops_between_batches(migrator_pool: PgPool) {
+    let shop = setup_shop(&migrator_pool).await;
+    let h = Harness::new(connect_as_gelyan_app(&migrator_pool).await)
+        .with_runtime(|rt| rt.slice = std::time::Duration::ZERO);
+    let rows: Vec<Vec<String>> = (0..250)
+        .map(|i| simple(&format!("KP-L-{i:03}"), &[]))
+        .collect();
+    let up = h.upload(&csv_of(&rows), None).await;
+    let checked = h.check(up.id, &mappings(&shop), &options()).await;
+    service::apply_import(&h.pool, checked.id).await.unwrap();
+
+    // A lease held by another worker: this run does nothing.
+    sqlx::query!(
+        "UPDATE catalog_imports SET lease_owner = gen_random_uuid(), lease_expires_at = now() + interval '10 minutes' WHERE id = $1",
+        checked.id
+    )
+    .execute(&migrator_pool)
+    .await
+    .unwrap();
+    h.runtime.run_apply(checked.id).await.unwrap();
+    let products: i64 = sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM products"#)
+        .fetch_one(&migrator_pool)
+        .await
+        .unwrap();
+    assert_eq!(products, 0);
+
+    // An expired lease is taken over. With a zero time slice, one batch runs per job.
+    sqlx::query!(
+        "UPDATE catalog_imports SET lease_expires_at = now() - interval '1 second' WHERE id = $1",
+        checked.id
+    )
+    .execute(&migrator_pool)
+    .await
+    .unwrap();
+    h.runtime.run_apply(checked.id).await.unwrap();
+    let after_one: i64 = sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM products"#)
+        .fetch_one(&migrator_pool)
+        .await
+        .unwrap();
+    assert_eq!(after_one, 100);
+    let next_jobs: i64 = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!" FROM async_jobs WHERE job_type = 'catalog_import.apply' AND status = 'pending'"#
+    )
+    .fetch_one(&migrator_pool)
+    .await
+    .unwrap();
+    assert!(next_jobs >= 1, "the slice re-enqueued itself");
+
+    // Cancel between two batches: the next slice writes nothing more.
+    service::cancel_import(&h.pool, checked.id).await.unwrap();
+    h.runtime.run_apply(checked.id).await.unwrap();
+    let after_cancel: i64 = sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM products"#)
+        .fetch_one(&migrator_pool)
+        .await
+        .unwrap();
+    assert_eq!(after_cancel, 100);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn stop_on_error_stops_before_the_batch_that_exceeds_the_limit(migrator_pool: PgPool) {
+    let shop = setup_shop(&migrator_pool).await;
+    let h = Harness::new(connect_as_gelyan_app(&migrator_pool).await);
+    let mut rows: Vec<Vec<String>> = (0..100)
+        .map(|i| simple(&format!("KP-S-{i:03}"), &[]))
+        .collect();
+    for i in 0..3 {
+        rows.push(simple(&format!("KP-BAD-{i}"), &[("visibility", "Partout")]));
+    }
+    let up = h.upload(&csv_of(&rows), None).await;
+    let strict = ImportOptions {
+        error_handling: ErrorHandling::StopOnError,
+        allowed_errors: 2,
+        ..options()
+    };
+    let checked = h.check(up.id, &mappings(&shop), &strict).await;
+    assert_eq!(checked.counts.errors, 3);
+    assert!(!checked.counts.can_apply, "more errors than allowed");
+    assert!(service::apply_import(&h.pool, checked.id).await.is_err());
+
+    // Allowing them lets the import run; the stop rule is re-evaluated per batch.
+    let lenient = ImportOptions {
+        allowed_errors: 3,
+        ..strict
+    };
+    let checked = h.check(up.id, &mappings(&shop), &lenient).await;
+    assert!(checked.counts.can_apply);
+    let done = h.apply(checked.id).await;
+    assert_eq!(done.status, ImportStatus::CompletedWithErrors);
+    assert_eq!(done.counts.created, 100);
+    assert_eq!(done.counts.failed, 3);
+    assert!(!done.counts.stopped_early);
+
+    // A catalogue change between check and apply that adds errors stops the run.
+    let up = h.upload(&csv_of(&rows), None).await;
+    let checked = h.check(up.id, &mappings(&shop), &lenient).await;
+    sqlx::query!("UPDATE catalog_imports SET options = jsonb_set(options, '{allowed_errors}', '0') WHERE id = $1", checked.id)
+        .execute(&migrator_pool)
+        .await
+        .unwrap();
+    let stopped = h.apply(checked.id).await;
+    let report = h.report(stopped.id).await;
+    assert_eq!(
+        stopped.status,
+        ImportStatus::CompletedWithErrors,
+        "{}",
+        dump(&report)
+    );
+    assert!(stopped.counts.stopped_early);
+    assert!(report.iter().any(|e| e.code.as_str() == "import_stopped"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn files_are_purged_after_thirty_days(migrator_pool: PgPool) {
+    let shop = setup_shop(&migrator_pool).await;
+    let h = Harness::new(connect_as_gelyan_app(&migrator_pool).await);
+    let up = h.upload(&csv_of(&[simple("KP-P", &[])]), None).await;
+    let checked = h.check(up.id, &mappings(&shop), &options()).await;
+    let done = h.apply(checked.id).await;
+    assert!(done.has_report);
+    let dir = h.runtime.files.import_dir(done.id);
+    assert!(dir.exists());
+
+    assert_eq!(
+        service::purge_expired_import_files(&h.pool, &h.runtime.files)
+            .await
+            .unwrap(),
+        0,
+        "a fresh import keeps its files"
+    );
+    sqlx::query!("ALTER TABLE catalog_imports DISABLE TRIGGER trg_catalog_imports_transition")
+        .execute(&migrator_pool)
+        .await
+        .unwrap();
+    sqlx::query!(
+        "UPDATE catalog_imports SET finished_at = now() - interval '31 days' WHERE id = $1",
+        done.id
+    )
+    .execute(&migrator_pool)
+    .await
+    .unwrap();
+    sqlx::query!("ALTER TABLE catalog_imports ENABLE TRIGGER trg_catalog_imports_transition")
+        .execute(&migrator_pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        service::purge_expired_import_files(&h.pool, &h.runtime.files)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(!dir.exists());
+    let purged = service::get_import(&h.pool, done.id).await.unwrap();
+    assert!(purged.files_deleted_at.is_some());
+    assert!(!purged.has_report);
+    assert!(
+        service::report_entries(
+            &h.pool,
+            &h.runtime.files,
+            done.id,
+            ReportFilter {
+                severity: None,
+                offset: 0,
+                limit: 10
+            }
+        )
+        .await
+        .is_err()
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn file_level_problems_fail_the_analysis_with_a_report(migrator_pool: PgPool) {
+    let _shop = setup_shop(&migrator_pool).await;
+    let h = Harness::new(connect_as_gelyan_app(&migrator_pool).await)
+        .with_runtime(|rt| rt.limits.max_csv_rows = 3);
+    let rows: Vec<Vec<String>> = (0..5).map(|i| simple(&format!("KP-R-{i}"), &[])).collect();
+    let too_many = h.upload(&csv_of(&rows), None).await;
+    assert_eq!(too_many.status, ImportStatus::Failed);
+    assert_eq!(too_many.failure_code.as_deref(), Some("file_too_large"));
+
+    let no_sku = h.upload(b"name,price\nPlaid,10\n", None).await;
+    assert_eq!(no_sku.failure_code.as_deref(), Some("header_missing_sku"));
+
+    let not_contiguous = h
+        .upload(
+            &csv_of(&[
+                simple("KP-X", &[]),
+                simple("KP-Y", &[]),
+                simple("KP-X", &[]),
+            ]),
+            None,
+        )
+        .await;
+    assert_eq!(not_contiguous.status, ImportStatus::AwaitingMapping);
+    service::cancel_import(&h.pool, not_contiguous.id)
+        .await
+        .unwrap();
+
+    let bad_zip = h
+        .upload(
+            &csv_of(&[simple("KP-Z", &[])]),
+            Some(b"PK\x03\x04 not a zip"),
+        )
+        .await;
+    assert_eq!(bad_zip.status, ImportStatus::Failed);
+    assert_eq!(bad_zip.failure_code.as_deref(), Some("archive_invalid"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn i4_concurrent_checkout_and_import_keep_the_stock_invariant(migrator_pool: PgPool) {
+    use gelyan_core::{PlaceOrderInput, add_cart_item, place_order};
+    let shop = setup_shop(&migrator_pool).await;
+    let app = connect_as_gelyan_app(&migrator_pool).await;
+    let h = Harness::new(app.clone());
+    let up = h.upload(&csv_of(&[simple("KP-STOCK", &[])]), None).await;
+    let checked = h.check(up.id, &mappings(&shop), &options()).await;
+    assert_eq!(h.apply(checked.id).await.status, ImportStatus::Completed);
+    let product_id: Uuid = sqlx::query_scalar!("SELECT id FROM products WHERE sku = 'KP-STOCK'")
+        .fetch_one(&migrator_pool)
+        .await
+        .unwrap();
+
+    for round in 0..4 {
+        // Stock back to 5, then a 3-unit checkout races an import that sets the stock to 2.
+        sqlx::query!(
+            "UPDATE inventory_items SET quantity = 5, reserved_qty = 0 WHERE product_id = $1",
+            product_id
+        )
+        .execute(&migrator_pool)
+        .await
+        .unwrap();
+        let cart = add_cart_item(
+            &app,
+            None,
+            None,
+            product_id,
+            rust_decimal::Decimal::from(3),
+            json!({}),
+        )
+        .await
+        .unwrap();
+        let up = h
+            .upload(&csv_of(&[simple("KP-STOCK", &[("qty", "2.0000")])]), None)
+            .await;
+        let checked = h.check(up.id, &mappings(&shop), &options()).await;
+        service::apply_import(&app, checked.id).await.unwrap();
+        let address = gelyan_types::Address {
+            first_name: "Jeanne".to_owned(),
+            last_name: "Martin".to_owned(),
+            company: None,
+            street_line1: "4 rue des Granits".to_owned(),
+            street_line2: None,
+            city: "Rennes".to_owned(),
+            region: None,
+            postcode: "35000".to_owned(),
+            country_code: "FR".to_owned(),
+            phone: None,
+        };
+        let bank = gelyan_payment_bank_transfer::BankTransferProvider::demo();
+        let input = PlaceOrderInput {
+            cart_token: cart.cart_token.clone().unwrap(),
+            customer_email: format!("client{round}@example.fr"),
+            customer_first_name: "Jeanne".to_owned(),
+            customer_last_name: "Martin".to_owned(),
+            billing_address: address.clone(),
+            shipping_address: Some(address),
+            buyer_company_name: None,
+            buyer_siren: None,
+            buyer_vat_number: None,
+            payment_provider_code: "bank_transfer".to_owned(),
+            expected_grand_total: cart.cart.grand_total,
+            terms_accepted: true,
+            terms_version: "2026-v1".to_owned(),
+        };
+        let (order, import) = tokio::join!(place_order(&app, &input, &bank), h.drain(checked.id));
+        let stock = sqlx::query!(
+            "SELECT quantity, reserved_qty FROM inventory_items WHERE product_id = $1",
+            product_id
+        )
+        .fetch_one(&migrator_pool)
+        .await
+        .unwrap();
+        assert!(
+            stock.quantity >= stock.reserved_qty,
+            "round {round}: {} < {}",
+            stock.quantity,
+            stock.reserved_qty
+        );
+        // Exactly one of the two wins: the order reserved 3 (the import then refuses 2), or the
+        // import set 2 (the order then fails for lack of stock).
+        let import_wrote = stock.quantity.to_string() == "2.0000";
+        assert_eq!(
+            import_wrote,
+            order.is_err(),
+            "round {round}: {order:?} {import:?}"
+        );
+        if !import_wrote {
+            assert_eq!(import.counts.failed, 1);
+        }
+    }
+}
+
+/// The dry run must validate configurable variations against the axis options that pass 1
+/// will create, exactly as the apply job sees them (regression found on the demo catalogue).
+#[sqlx::test(migrations = "./migrations")]
+async fn check_counts_axis_options_it_will_create(migrator_pool: PgPool) {
+    let shop = setup_shop(&migrator_pool).await;
+    sqlx::query(
+        "DELETE FROM attribute_options WHERE code = 'gris-granit' \
+         AND attribute_id = (SELECT id FROM attribute_definitions WHERE code = 'color')",
+    )
+    .execute(&migrator_pool)
+    .await
+    .unwrap();
+    let h = Harness::new(connect_as_gelyan_app(&migrator_pool).await);
+    let analysed = h
+        .upload(
+            &fixture("catalog_product_kopang.csv"),
+            Some(&fixture("images_kopang.zip")),
+        )
+        .await;
+    let checked = h.check(analysed.id, &mappings(&shop), &options()).await;
+    let report = h.report(checked.id).await;
+    assert_eq!(checked.counts.errors, 0, "{}", dump(&report));
+    assert_eq!(checked.counts.variants_linked, 8, "{}", dump(&report));
+    assert!(checked.counts.options_created >= 1);
+    let done = h.apply(checked.id).await;
+    assert_eq!(done.counts.errors, 0);
+    assert_eq!(done.counts.variants_linked, 8);
+}

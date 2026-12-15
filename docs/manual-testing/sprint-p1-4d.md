@@ -1,0 +1,116 @@
+# Sprint P1.4d — Product CSV import from a Magento export
+
+This list runs on your machine with the original Kopang fixtures of the repository. It proves that Gelyan imports a file in the Magento 2.4 export format as specified. Your own export is a separate check, [I7](#i7--your-own-magento-export), at the end.
+
+You need PostgreSQL 18 with the development roles, Meilisearch CE and the npm packages ([setup](../development-setup.md)). The database `gelyan_p14d` is created for this test and dropped at the end. The Admin runs on port 8090 and the storefront on 4200; port 8080 is not used. Run the commands from the repository root.
+
+1. **Start everything (terminal 1).** Keep this terminal open.
+
+   ```bash
+   GELYAN_DEV_DB=gelyan_p14d npm run dev -- --fresh
+   ```
+
+   ✅ The summary lists the storefront on `http://127.0.0.1:4200/` and the Admin on `http://127.0.0.1:8090/admin/`.
+
+2. **Open the import screen (browser).** Open `http://127.0.0.1:8090/admin/login` and sign in with `owner@gelyan.local` / `OwnerPassword!2026`. In the menu, open **Catalogue → Import CSV**.
+
+   ✅ The page « Importer des produits depuis Magento » shows four steps, **Fichiers** highlighted. *Envoyer et analyser* is disabled until a CSV is chosen.
+
+3. **Send the fixture files (browser).** In **Export produits (CSV)**, choose `crates/gelyan-core/tests/fixtures/catalog-import/catalog_product_kopang.csv`. In **Images (ZIP, facultatif)**, choose `crates/gelyan-core/tests/fixtures/catalog-import/images_kopang.zip`. Click **Envoyer et analyser**.
+
+   ✅ After a few seconds the step **Correspondances** opens. Every value already has a choice: Gelyan proposed the single channel, the single root, « Standard Rate Goods » for both tax classes, « Default » for both attribute sets, and « Ignorer ces lignes » for the two store views, whose codes match no store.
+
+4. **Correct two mappings (browser).** Change only these two, leave the options as they are, then click **Vérifier le fichier**.
+
+   | Value of the file | Choice |
+   | --- | --- |
+   | « fr » (Vues magasin) | Boutique France — Default Channel |
+   | « Aucun » (Classes de TVA) | VAT Exempt |
+
+   ✅ The step **Vérification** opens after a few seconds.
+
+5. **Read the dry run (browser).**
+
+   ✅ À créer **12**, À mettre à jour **0**, Inchangés **0**, En erreur **0**, Catégories à créer **5**, Options à créer **3**, Images à ajouter **7**, Variantes à rattacher **8**. The price preview lists five products with the price of the file and the price shown to customers. The report has no error. It lists 19 lines: warnings for the unknown attributes « entretien » and « matiere » and for the columns Gelyan does not import (line 2), the ignored store view « en » (line 9) and the draft of `KP-BOUGIE-ANCIENNE` (line 20, disabled on every channel); informations for the cleaned description (line 2), the 3 new options and the 5 new categories. No technical code is displayed.
+
+6. **Filter and download the report (browser).** Click **Avertissements**, then **Tout**, then **Télécharger le rapport (CSV)**.
+
+   ✅ The table follows the filter. The downloaded file opens in a spreadsheet with French accents intact.
+
+7. **Import (browser).** Click **Importer 12 produits**.
+
+   ✅ « Terminé » after a few seconds: Créés **12**, Mis à jour **0**, Inchangés **0**, Non importés **0**. **Produits créés (12 premiers)** opens the list of SKUs; `KP-PLAID-GRANIT` opens its product page in the Admin.
+
+8. **See a product in the shop (browser).** Open `http://127.0.0.1:4200/p/plaid-granit`.
+
+   ✅ « Plaid Granit » is displayed with its photo. The description is a formatted paragraph; the script that the file contained is gone.
+
+9. **Import the same files again (browser).** Back on **Catalogue → Import CSV**, click **Nouvel import** if the finished import is still shown, then send the same two files as in step 3 and click **Vérifier le fichier** without changing anything.
+
+   ✅ The mappings are the ones you chose at step 4. The dry run says À créer **0**, Inchangés **12**, Images à ajouter **0**, and the button reads **Terminer l’import (aucun changement)**. After it: Créés **0**, Inchangés **12**. The list **Imports récents** shows two imports « Terminé ».
+
+10. **Refuse a file that is not UTF-8 (terminal 2, then browser).** Create the file, then send it in **Fichiers** (CSV only).
+
+    ```bash
+    printf 'sku,name\nKP-LATIN,\xe9t\xe9\n' > /tmp/p14d-latin1.csv
+    ```
+
+    ✅ The import ends in **Échec** with « Le fichier n’est pas encodé en UTF-8. Exportez-le à nouveau depuis Magento. » The report has one error on line 2. No product is created.
+
+11. **Check the API protections (terminal 2).** Run the four commands in order.
+
+    ```bash
+    curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8090/api/admin/v1/catalog-imports
+    ```
+
+    ```bash
+    curl -sS -c /tmp/p14d-cookies -H 'X-Gelyan-Client: manual' -H 'Content-Type: application/json' -d '{"email":"owner@gelyan.local","password":"OwnerPassword!2026"}' -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8090/api/admin/v1/auth/login
+    ```
+
+    ```bash
+    curl -sS -b /tmp/p14d-cookies -F csv=@crates/gelyan-core/tests/fixtures/catalog-import/catalog_product_kopang.csv -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8090/api/admin/v1/catalog-imports
+    ```
+
+    ```bash
+    curl -sS -b /tmp/p14d-cookies -H 'X-Gelyan-Client: manual' -D - -o /dev/null http://127.0.0.1:8090/api/admin/v1/catalog-imports | grep -i '^cache-control'
+    ```
+
+    ✅ `401` without a session, `200` for the sign-in, `403` for an upload without the anti-CSRF header (no import is created), and `cache-control: no-store`.
+
+12. **Clean up.** Press `Ctrl+C` in terminal 1, then drop the test database and the temporary files.
+
+    ```bash
+    psql postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres -c "DROP DATABASE IF EXISTS gelyan_p14d"
+    ```
+
+    ```bash
+    rm -f /tmp/p14d-latin1.csv /tmp/p14d-cookies
+    ```
+
+    ✅ The first command prints `DROP DATABASE`.
+
+## I7 — your own Magento export
+
+This check uses your real export and, if you have it, the ZIP of `pub/media/catalog/product` without its `cache` folder. Nothing is copied into the repository. Use a database of its own.
+
+1. **Start a clean shop (terminal 1).**
+
+   ```bash
+   GELYAN_DEV_DB=gelyan_p14d_i7 npm run dev -- --fresh
+   ```
+
+   ✅ The Admin is on `http://127.0.0.1:8090/admin/`.
+
+2. **Prepare Gelyan (browser).** Create the attributes used by your products (**Catalogue → Attributs**), including the variant axes of your configurable products (a list attribute with **Axe de variante** switched on). Without them, the report lists « Attribut inconnu » and the configurable products stay drafts.
+
+3. **Import (browser).** In **Catalogue → Import CSV**, send your CSV and your ZIP, map every value, read the dry run, then import.
+
+   ✅ Every line of the report names a line number of your file. The counts of the dry run match the counts of the import. Importing the same files a second time gives *Créés 0* and adds no image.
+
+4. **Clean up.** Press `Ctrl+C` in terminal 1, then drop the database.
+
+   ```bash
+   psql postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres -c "DROP DATABASE IF EXISTS gelyan_p14d_i7"
+   ```
+
+   ✅ `DROP DATABASE`.

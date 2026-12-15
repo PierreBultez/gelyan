@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT status, mapping_needs FROM catalog_imports WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "catalog_imports",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "mapping_needs",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "catalog_imports",
+            "name": "mapping_needs"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "0ee325dcccb0655fe1b7ea548d26e56005e5c05d88478d4787cf78e5963d1a24"
+}

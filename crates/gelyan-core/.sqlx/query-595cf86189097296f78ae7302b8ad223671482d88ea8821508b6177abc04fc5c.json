@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT product_id, quantity, reserved_qty, manage_stock, allow_backorder, low_stock_threshold\n        FROM inventory_items\n        WHERE product_id = ANY($1) AND source_code = 'default'\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "product_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "inventory_items",
+            "name": "product_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "quantity",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "inventory_items",
+            "name": "quantity"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "reserved_qty",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "inventory_items",
+            "name": "reserved_qty"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "manage_stock",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "inventory_items",
+            "name": "manage_stock"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "allow_backorder",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "inventory_items",
+            "name": "allow_backorder"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "low_stock_threshold",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "inventory_items",
+            "name": "low_stock_threshold"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "595cf86189097296f78ae7302b8ad223671482d88ea8821508b6177abc04fc5c"
+}

@@ -1302,6 +1302,21 @@ pub async fn create_admin_product(
     pool: &PgPool,
     input: &CreateAdminProductInput,
 ) -> Result<AdminProductDetail, GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let product_id = create_admin_product_tx(&mut tx, None, input).await?;
+    tx.commit().await.map_err(db_err)?;
+    get_admin_product(pool, product_id).await
+}
+
+/// [`create_admin_product`] inside the caller's transaction (P1.4d import batches).
+///
+/// `preassigned_id` lets the import write a product's media files under their final
+/// `products/{id}/` storage key before the batch transaction opens.
+pub(crate) async fn create_admin_product_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    preassigned_id: Option<Uuid>,
+    input: &CreateAdminProductInput,
+) -> Result<Uuid, GelyanError> {
     let sku = input.sku.trim();
     let product_type = input
         .product_type
@@ -1383,14 +1398,12 @@ pub async fn create_admin_product(
         });
     }
 
-    let mut tx = pool.begin().await.map_err(db_err)?;
-
     // Verify tax class exists and is a product tax class.
     let tax_class_type: Option<String> = sqlx::query_scalar!(
         "SELECT class_type FROM tax_classes WHERE id = $1",
         input.tax_class_id
     )
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(db_err)?;
     if tax_class_type.as_deref() != Some("product") {
@@ -1411,7 +1424,7 @@ pub async fn create_admin_product(
         r#"SELECT EXISTS(SELECT 1 FROM attribute_sets WHERE id = $1) AS "exists!""#,
         input.attribute_set_id,
     )
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(db_err)?;
     if !set_exists {
@@ -1427,7 +1440,7 @@ pub async fn create_admin_product(
         });
     }
 
-    let set_items = load_attribute_definitions_for_set_tx(&mut tx, input.attribute_set_id).await?;
+    let set_items = load_attribute_definitions_for_set_tx(tx, input.attribute_set_id).await?;
     let enforce_required = status == "active";
     validate_product_attributes(
         &set_items,
@@ -1460,7 +1473,7 @@ pub async fn create_admin_product(
     let product_id: Uuid = sqlx::query_scalar!(
         r#"
         INSERT INTO products (
-            sku, product_type, attribute_set_id, tax_class_id,
+            id, sku, product_type, attribute_set_id, tax_class_id,
             status, visibility, weight_grams,
             unit_measure, unit_quantity,
             is_withdrawal_excluded, withdrawal_exclusion_reason,
@@ -1468,7 +1481,7 @@ pub async fn create_admin_product(
             attributes, rapidly_perishable
         )
         VALUES (
-            $1, $15, $2, $3,
+            COALESCE($17::uuid, uuidv7()), $1, $15, $2, $3,
             $4, $5, $6,
             $7, $8,
             $9, $10,
@@ -1493,8 +1506,9 @@ pub async fn create_admin_product(
         input.attributes,
         product_type,
         input.rapidly_perishable,
+        preassigned_id,
     )
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(|err| map_product_conflict(err, sku))?;
 
@@ -1510,7 +1524,7 @@ pub async fn create_admin_product(
             ch.channel_id,
             ch.is_enabled,
         )
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(db_err)?;
     }
@@ -1518,6 +1532,7 @@ pub async fn create_admin_product(
     // Translations & canonical route_aliases (omitted for `not_visible` products, Spec §6.5.3)
     for tr in &input.translations {
         let slug = tr.slug.trim();
+        let description = sanitized_description(tr.description.as_deref());
         sqlx::query!(
             r#"
             INSERT INTO product_translations (
@@ -1531,24 +1546,23 @@ pub async fn create_admin_product(
             tr.name.trim(),
             slug,
             tr.short_description.as_deref().map(str::trim),
-            tr.description.as_deref().map(str::trim),
+            description.as_deref(),
             tr.meta_title.as_deref().map(str::trim),
             tr.meta_description.as_deref().map(str::trim),
             tr.attributes_i18n,
         )
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|err| map_slug_conflict(err, slug))?;
 
         if visibility != "not_visible" {
             let _ =
-                sync_canonical_route_alias_tx(&mut tx, tr.store_id, "product", product_id, slug)
-                    .await?;
+                sync_canonical_route_alias_tx(tx, tr.store_id, "product", product_id, slug).await?;
         }
     }
 
     // Categories
-    replace_product_categories_tx(&mut tx, product_id, &input.category_ids).await?;
+    replace_product_categories_tx(tx, product_id, &input.category_ids).await?;
 
     // Default warehouse inventory row (skipped for `configurable`; default `manage_stock = false` for `virtual`)
     if product_type != "configurable" {
@@ -1572,7 +1586,7 @@ pub async fn create_admin_product(
             inv.allow_backorder,
             inv.low_stock_threshold,
         )
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(db_err)?;
     }
@@ -1607,14 +1621,14 @@ pub async fn create_admin_product(
                 fields: price_fields,
             });
         }
-        let tx_now = transaction_now_tx(&mut tx).await?;
+        let tx_now = transaction_now_tx(tx).await?;
         let valid_from =
             guard_new_period_start(status, price_in.valid_from, price_in.valid_to, tx_now)?;
         let minor_units: i16 = sqlx::query_scalar!(
             "SELECT minor_units FROM currencies WHERE code = $1",
             price_in.currency_code.as_str(),
         )
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(db_err)?
         .ok_or_else(|| {
@@ -1648,22 +1662,21 @@ pub async fn create_admin_product(
             valid_from,
             price_in.valid_to,
         )
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(map_price_range_err)?;
     }
 
     // `price_history` is ONLY populated once `status == 'active'`.
     if status == "active" {
-        snapshot_active_prices_to_history_tx(&mut tx, product_id).await?;
-        enqueue_search_product_job_tx(&mut tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, product_id).await?;
+        snapshot_active_prices_to_history_tx(tx, product_id).await?;
+        enqueue_search_product_job_tx(tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, product_id).await?;
     }
 
     if enforce_required {
-        ensure_admin_product_required_attributes(&mut tx, product_id).await?;
+        ensure_admin_product_required_attributes(tx, product_id).await?;
     }
-    tx.commit().await.map_err(db_err)?;
-    get_admin_product(pool, product_id).await
+    Ok(product_id)
 }
 
 /// Update an existing simple product (partial dirty-only patch).
@@ -1679,10 +1692,20 @@ pub async fn update_admin_product(
     input: &UpdateAdminProductInput,
 ) -> Result<AdminProductDetail, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    update_admin_product_tx(&mut tx, product_id, input).await?;
+    tx.commit().await.map_err(db_err)?;
+    get_admin_product(pool, product_id).await
+}
 
+/// [`update_admin_product`] inside the caller's transaction (P1.4d import batches).
+pub(crate) async fn update_admin_product_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    product_id: Uuid,
+    input: &UpdateAdminProductInput,
+) -> Result<(), GelyanError> {
     let locked_parent =
         sqlx::query_scalar!("SELECT parent_id FROM products WHERE id = $1", product_id)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await
             .map_err(db_err)?
             .flatten();
@@ -1691,7 +1714,7 @@ pub async fn update_admin_product(
             "SELECT id FROM products WHERE id = $1 FOR UPDATE",
             parent_id
         )
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(db_err)?;
     }
@@ -1713,7 +1736,7 @@ pub async fn update_admin_product(
         "#,
         product_id,
     )
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(db_err)?
     .ok_or_else(|| GelyanError::NotFound {
@@ -1762,7 +1785,7 @@ pub async fn update_admin_product(
         )
         .bind(product_id)
         .bind(sku)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|error| map_product_conflict(error, sku))?;
         if updated.rows_affected() == 0 {
@@ -1899,7 +1922,7 @@ pub async fn update_admin_product(
             "SELECT class_type FROM tax_classes WHERE id = $1",
             new_tax_class_id
         )
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(db_err)?;
         if tc_type.as_deref() != Some("product") {
@@ -1935,7 +1958,7 @@ pub async fn update_admin_product(
                 "#,
                 product_id,
             )
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await
             .map_err(db_err)?;
             if locked {
@@ -1949,7 +1972,7 @@ pub async fn update_admin_product(
     }
 
     // Validate attributes & attributes_i18n against the target attribute set.
-    let set_items = load_attribute_definitions_for_set_tx(&mut tx, new_attribute_set_id).await?;
+    let set_items = load_attribute_definitions_for_set_tx(tx, new_attribute_set_id).await?;
     let enforce_required = new_status == "active";
     if input.attributes.is_some()
         || input.attribute_set_id.is_some()
@@ -1960,7 +1983,7 @@ pub async fn update_admin_product(
                 "SELECT attribute_id FROM product_variant_axes WHERE product_id = $1",
                 product_id,
             )
-            .fetch_all(&mut *tx)
+            .fetch_all(&mut **tx)
             .await
             .map_err(db_err)?
             .into_iter()
@@ -1986,7 +2009,7 @@ pub async fn update_admin_product(
     let updated_combination_key: Option<String> = if let Some(parent_id) = existing.parent_id
         && input.attributes.is_some()
     {
-        let parent_axes = load_product_variant_axes_tx(&mut tx, parent_id).await?;
+        let parent_axes = load_product_variant_axes_tx(tx, parent_id).await?;
         let locked_options = sqlx::query_scalar!(
             r#"
             SELECT ao.attribute_id
@@ -2000,7 +2023,7 @@ pub async fn update_admin_product(
             parent_id,
             new_attributes,
         )
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut **tx)
         .await
         .map_err(db_err)?;
         if locked_options.len() != parent_axes.len() {
@@ -2087,7 +2110,7 @@ pub async fn update_admin_product(
         updated_combination_key,
         input.rapidly_perishable,
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(|err| {
         if let sqlx::Error::Database(ref db_info) = err
@@ -2116,7 +2139,7 @@ pub async fn update_admin_product(
                 ch.channel_id,
                 ch.is_enabled,
             )
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(db_err)?;
         }
@@ -2125,6 +2148,7 @@ pub async fn update_admin_product(
     if let Some(ref translations) = input.translations {
         for tr in translations {
             let slug = tr.slug.trim();
+            let description = sanitized_description(tr.description.as_deref());
             sqlx::query!(
                 r#"
                 INSERT INTO product_translations (
@@ -2146,53 +2170,41 @@ pub async fn update_admin_product(
                 tr.name.trim(),
                 slug,
                 tr.short_description.as_deref().map(str::trim),
-                tr.description.as_deref().map(str::trim),
+                description.as_deref(),
                 tr.meta_title.as_deref().map(str::trim),
                 tr.meta_description.as_deref().map(str::trim),
                 tr.attributes_i18n,
             )
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(|err| map_slug_conflict(err, slug))?;
 
             if new_visibility != "not_visible" {
                 // Automatic 301 redirect in `route_aliases` (`is_system_managed = TRUE`) when slug changes.
-                let _ = sync_canonical_route_alias_tx(
-                    &mut tx,
-                    tr.store_id,
-                    "product",
-                    product_id,
-                    slug,
-                )
-                .await?;
+                let _ = sync_canonical_route_alias_tx(tx, tr.store_id, "product", product_id, slug)
+                    .await?;
             }
         }
     }
 
     if new_visibility == "not_visible" {
-        delete_canonical_200_routes_tx(&mut tx, "product", product_id).await?;
+        delete_canonical_200_routes_tx(tx, "product", product_id).await?;
     } else if existing.visibility == "not_visible" {
         let existing_tr = sqlx::query!(
             "SELECT store_id, slug FROM product_translations WHERE product_id = $1",
             product_id,
         )
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut **tx)
         .await
         .map_err(db_err)?;
         for tr in existing_tr {
-            let _ = sync_canonical_route_alias_tx(
-                &mut tx,
-                tr.store_id,
-                "product",
-                product_id,
-                &tr.slug,
-            )
-            .await?;
+            let _ = sync_canonical_route_alias_tx(tx, tr.store_id, "product", product_id, &tr.slug)
+                .await?;
         }
     }
 
     if let Some(ref category_ids) = input.category_ids {
-        replace_product_categories_tx(&mut tx, product_id, category_ids).await?;
+        replace_product_categories_tx(tx, product_id, category_ids).await?;
     }
 
     if let Some(ref inv) = input.inventory {
@@ -2206,7 +2218,7 @@ pub async fn update_admin_product(
             "#,
             product_id,
         )
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(db_err)?;
 
@@ -2240,7 +2252,7 @@ pub async fn update_admin_product(
                 inv.allow_backorder,
                 inv.low_stock_threshold,
             )
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(db_err)?;
         } else {
@@ -2258,7 +2270,7 @@ pub async fn update_admin_product(
                 inv.allow_backorder,
                 inv.low_stock_threshold,
             )
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(db_err)?;
         }
@@ -2267,13 +2279,13 @@ pub async fn update_admin_product(
     // Any transition into `active` (first activation or reactivation after archival) snapshots
     // the effective prices, so changes made while unpublished are not missing from the audit trail.
     if existing.status != "active" && new_status == "active" {
-        snapshot_active_prices_to_history_tx(&mut tx, product_id).await?;
+        snapshot_active_prices_to_history_tx(tx, product_id).await?;
     }
 
     if new_status == "active" && matches!(new_visibility.as_str(), "catalog_search" | "search") {
-        enqueue_search_product_job_tx(&mut tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, product_id).await?;
+        enqueue_search_product_job_tx(tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, product_id).await?;
     } else if existing.status == "active" || new_status == "archived" {
-        enqueue_search_product_job_tx(&mut tx, JOB_TYPE_SEARCH_DELETE_PRODUCT, product_id).await?;
+        enqueue_search_product_job_tx(tx, JOB_TYPE_SEARCH_DELETE_PRODUCT, product_id).await?;
     }
 
     if enforce_required
@@ -2283,10 +2295,9 @@ pub async fn update_admin_product(
             || input.attribute_set_id.is_some()
             || input.attributes.is_some())
     {
-        ensure_admin_product_required_attributes(&mut tx, product_id).await?;
+        ensure_admin_product_required_attributes(tx, product_id).await?;
     }
-    tx.commit().await.map_err(db_err)?;
-    get_admin_product(pool, product_id).await
+    Ok(())
 }
 
 /// Soft-archive a product (`status = 'archived'`), preserving accounting/price history and
@@ -2740,6 +2751,15 @@ fn map_product_conflict(err: sqlx::Error, sku: &str) -> GelyanError {
         };
     }
     db_err(err)
+}
+
+/// Product descriptions are stored as sanitized HTML (P1.4d): the same allow-list for the
+/// Admin editor, the CSV import and the storefront rendering (`rich_text`).
+fn sanitized_description(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(|d| crate::rich_text::sanitize_rich_text(d).html)
+        .filter(|d| !d.trim().is_empty())
 }
 
 pub(crate) fn map_slug_conflict(err: sqlx::Error, slug: &str) -> GelyanError {

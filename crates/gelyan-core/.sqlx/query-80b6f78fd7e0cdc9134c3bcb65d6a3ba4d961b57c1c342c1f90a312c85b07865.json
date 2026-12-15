@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "ALTER TABLE catalog_imports ENABLE TRIGGER trg_catalog_imports_transition",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "80b6f78fd7e0cdc9134c3bcb65d6a3ba4d961b57c1c342c1f90a312c85b07865"
+}

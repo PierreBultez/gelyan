@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT status, checkpoint, files_deleted_at FROM catalog_imports WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "catalog_imports",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "checkpoint",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "catalog_imports",
+            "name": "checkpoint"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "files_deleted_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "catalog_imports",
+            "name": "files_deleted_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "0122f4c63f491ca4a062fcc34b20840af220ec7b6bf77b859314fcec4cafcea6"
+}
