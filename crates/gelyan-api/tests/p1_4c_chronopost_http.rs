@@ -863,6 +863,52 @@ async fn a_new_contract_product_is_proven_before_any_order(owner: PgPool) {
     assert_eq!(orders, 0);
 }
 
+/// P14C-001 (counter-review): a point proven under one contract never uses the outage tolerance
+/// once the merchant changed the contract, even though it was chosen less than 24 hours ago.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn an_outage_never_carries_a_proof_across_a_contract_change(owner: PgPool) {
+    let shop = Shop::open(&owner).await;
+    shop.configure_chronopost_account().await;
+    let ip = "203.0.113.38";
+    let cart = shop.new_cart(ip).await;
+    let chosen = shop
+        .select("chronopost", Some(SHARED_POINT), &cart, ip)
+        .await;
+    assert_eq!(chosen.status, StatusCode::OK, "{:?}", chosen.body);
+    let total = chosen.body["cart"]["grand_total"].clone();
+
+    shop.configure(json!([
+        { "module_id": "shipping_chronopost", "path": "product_code", "value": "T2" }
+    ]))
+    .await;
+    shop.chronopost.set(Mode::Outage);
+    let refused = shop.place(&total, &cart, ip).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{:?}", refused.body);
+    assert_eq!(refused.code(), "pickup_point_unavailable");
+    let orders: i64 = sqlx::query_scalar("SELECT count(*) FROM orders")
+        .fetch_one(&shop.pool)
+        .await
+        .unwrap();
+    assert_eq!(orders, 0);
+
+    // Control: without a contract change, the same outage keeps the tolerance.
+    let cart = shop.new_cart(ip).await;
+    shop.chronopost.set(Mode::Normal);
+    shop.configure(json!([
+        { "module_id": "shipping_chronopost", "path": "product_code", "value": "T1" }
+    ]))
+    .await;
+    let chosen = shop
+        .select("chronopost", Some(SHARED_POINT), &cart, ip)
+        .await;
+    assert_eq!(chosen.status, StatusCode::OK, "{:?}", chosen.body);
+    shop.chronopost.set(Mode::Outage);
+    let placed = shop
+        .place(&chosen.body["cart"]["grand_total"], &cart, ip)
+        .await;
+    assert_eq!(placed.status, StatusCode::CREATED, "{:?}", placed.body);
+}
+
 /// P14C-004: a secret that cannot be decrypted takes Chronopost out, never the other modes,
 /// whether Chronopost is enabled or not.
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]

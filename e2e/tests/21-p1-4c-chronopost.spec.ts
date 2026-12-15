@@ -101,12 +101,22 @@ async function switchTo(page: Page, name: RegExp): Promise<void> {
 
 async function searchPoints(page: Page, postcode: string): Promise<void> {
   await page.getByTestId('pickup-postcode').fill(postcode);
+  // Wait for this search's answer: the previous list may still be on screen while it is replaced.
+  const answered = page.waitForResponse(
+    (r) => r.url().includes('/api/store/v1/pickup-points') && r.request().method() === 'GET',
+  );
   await page.getByTestId('pickup-search-btn').click();
+  await answered;
 }
 
 async function pickFirstPoint(page: Page, name: string): Promise<void> {
   await searchPoints(page, '75011');
-  await page.getByTestId('pickup-point-card').nth(0).locator('input[type="radio"]').check({ force: true });
+  // The list renders just after the answer: retry until the new first card is ticked.
+  const first = page.getByTestId('pickup-point-card').nth(0).locator('input[type="radio"]');
+  await expect(async () => {
+    await first.check({ force: true, timeout: 2_000 });
+    await expect(first).toBeChecked({ timeout: 1_000 });
+  }).toPass();
   await page.getByTestId('pickup-confirm-btn').click();
   await expect(page.getByTestId('selected-pickup-name')).toContainText(name);
 }

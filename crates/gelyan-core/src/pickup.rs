@@ -23,6 +23,43 @@ pub const PICKUP_CACHE_TTL: Duration = Duration::minutes(15);
 /// Maximum entries retained in the in-memory pick-up search cache.
 pub const PICKUP_CACHE_MAX_ENTRIES: usize = 2048;
 
+/// Opaque version of the settings of a carrier's module, as they apply to one store: a SHA-256 of
+/// the scope, path and last change of every stored value in its scope chain. Holds no value and no
+/// secret, survives restarts, and changes whenever a value is saved or reset. `None` when the
+/// carrier declares no settings module.
+pub async fn pickup_contract_version(
+    pool: &sqlx::PgPool,
+    module_id: Option<&str>,
+    channel_id: Uuid,
+    store_id: Uuid,
+) -> Result<Option<String>, GelyanError> {
+    let Some(module_id) = module_id else {
+        return Ok(None);
+    };
+    let version: String = sqlx::query_scalar(
+        r"
+        SELECT 'v1:' || encode(sha256(convert_to(coalesce(string_agg(
+                   scope_type || ':' || coalesce(scope_id::text, '') || ':' || path || ':'
+                   || extract(epoch FROM updated_at)::text,
+                   '|' ORDER BY scope_type, scope_id, path), ''), 'UTF8')), 'hex')
+          FROM config_values
+         WHERE module_id = $1
+           AND ((scope_type = 'global' AND scope_id IS NULL)
+             OR (scope_type = 'channel' AND scope_id = $2)
+             OR (scope_type = 'store' AND scope_id = $3))
+        ",
+    )
+    .bind(module_id)
+    .bind(channel_id)
+    .bind(store_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| GelyanError::Internal {
+        message: format!("cannot read the carrier settings version: {e}"),
+    })?;
+    Ok(Some(version))
+}
+
 /// Injectable UTC clock for deterministic tests (24 h snapshot tolerance & 7 d Paris closures).
 pub type PickupClock = Arc<dyn Fn() -> OffsetDateTime + Send + Sync>;
 
@@ -103,6 +140,11 @@ pub struct PickupPointSnapshot {
     /// carrier and never benefits from the outage tolerance (P14B-002).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked_weight_grams: Option<i64>,
+    /// Version of the carrier's settings under which the carrier accepted this point
+    /// ([`pickup_contract_version`]). A proof obtained under other settings (another account or
+    /// contract product) never benefits from the outage tolerance (P14C-001).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract_version: Option<String>,
 }
 
 impl PickupPointSnapshot {
@@ -143,7 +185,21 @@ impl PickupPointSnapshot {
             checked_at,
             max_weight_grams: point.max_weight_grams,
             checked_weight_grams: None,
+            contract_version: None,
         }
+    }
+
+    /// Record the carrier settings under which this point was accepted.
+    #[must_use]
+    pub fn with_contract_version(mut self, version: Option<String>) -> Self {
+        self.contract_version = version;
+        self
+    }
+
+    /// Whether the proof of this point was obtained under the carrier settings `current`.
+    #[must_use]
+    pub fn proven_under(&self, current: Option<&str>) -> bool {
+        self.contract_version.as_deref() == current
     }
 
     /// Record the parcel weight the carrier accepted during this lookup.

@@ -301,6 +301,6 @@ Both can be active. Each has its own points, prices and refusals, so one can fai
 
 ### 4. Orders and labels until P1.4h
 
-- « Point non revérifié » means Chronopost did not answer when the order was placed. Check the point on the Chronopost site before you ship.
+- « Point non revérifié » means Chronopost did not answer when the order was placed. Check the point on the Chronopost site before you ship. This only happens for a point chosen less than 24 hours before, under the settings still in force: after you save the Chronopost settings, a point chosen before is refused during an outage, and the customer chooses again.
 - Create the label on your Chronopost customer site with the recipient's name, mobile number and the point id copied from the order. Then create the shipment in Gelyan with carrier `Chronopost` and the parcel number.
 - Gelyan never creates a Chronopost shipment or label by itself in this version.

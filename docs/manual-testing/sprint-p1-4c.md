@@ -310,3 +310,19 @@ The review found 30 problems. Most are covered by automated tests. These steps c
 
    ✅ It stops at once with « port 12113 is configured for two services ». The running shop is not touched.
 
+9. **Change the contract during an outage (browser, then terminal 2).** In the storefront, add the « Hoodie Essentiel Kopang — Noir » to a new cart, open the checkout, choose « Chronopost Pickup », search `75011` and confirm `EPICERIE OBERKAMPF PICKUP`. Fill in the form as in step 12 of the main list. In the Admin, channel scope, set the Chronopost **Code produit** to `T5` and save. Then run the command and click « Commande avec obligation de paiement ».
+
+   ```bash
+   curl -sS -X POST http://127.0.0.1:12114/__control -H 'Content-Type: application/json' -d '{"delayMs":7000}'
+   ```
+
+   ✅ No order is created: the page says the point is no longer available. A point accepted under the old product code never uses the outage tolerance.
+
+10. **Restore.** Reset the mock, set the **Code produit** back to `T1`, save and click **Tester la connexion**.
+
+    ```bash
+    curl -sS -X POST http://127.0.0.1:12114/__reset
+    ```
+
+    ✅ « le transporteur a accepté la recherche de test », badge **Prêt**.
+

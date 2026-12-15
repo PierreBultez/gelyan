@@ -1322,6 +1322,15 @@ pub async fn select_cart_shipping_method_with_pickup(
                 .map(str::to_ascii_uppercase)
                 .unwrap_or_else(|| search_ctx.destination_country.clone());
 
+            // The settings the proof below is obtained under, read first: a change during the call
+            // leaves an older version, which then never earns the outage tolerance (P14C-001).
+            let contract_version = crate::pickup::pickup_contract_version(
+                pool,
+                carrier.pickup_config_module_id(),
+                search_ctx.channel_id,
+                search_ctx.store_id,
+            )
+            .await?;
             // Fetch point from carrier strictly OUTSIDE any SQL transaction.
             let point_opt = match carrier
                 .get_pickup_point(
@@ -1390,7 +1399,8 @@ pub async fn select_cart_shipping_method_with_pickup(
             }
 
             let snapshot = PickupPointSnapshot::from_pickup_point(&point, now, Some(now))
-                .with_checked_weight(search_ctx.total_weight_grams);
+                .with_checked_weight(search_ctx.total_weight_grams)
+                .with_contract_version(contract_version);
             let base_res = resolve_selected_shipping_outside_tx(
                 pool,
                 cart_token,
